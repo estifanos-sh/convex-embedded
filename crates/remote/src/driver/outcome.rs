@@ -27,6 +27,8 @@ pub enum Answer {
     Taken,
     /// docs/spec/fields/log.yaml, Prepared
     Stale,
+    /// docs/spec/sync/keys.yaml, Resealed
+    Reseal,
 }
 
 /// docs/spec/mutations/settlement.yaml, Outcomes
@@ -52,6 +54,8 @@ pub enum Event {
     Replay,
     /// docs/spec/sync/reclaim.yaml, Rotate
     Rotate,
+    /// docs/spec/sync/keys.yaml, Resealed
+    Resealed,
 }
 
 /// docs/spec/sync/push.yaml, Refused, Untyped; docs/spec/mutations/admission.yaml, Asked
@@ -83,6 +87,8 @@ pub enum State {
     Ended,
     /// docs/spec/sync/push.yaml, Resent
     Prepared,
+    /// docs/spec/sync/keys.yaml, Resealed
+    Unloaded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +119,8 @@ pub enum Effect {
     End,
     Replayed,
     Renamed,
+    /// docs/spec/sync/keys.yaml, Resealed
+    Reseal,
 }
 
 /// docs/spec/sync/remote.yaml, Stepped
@@ -145,7 +153,8 @@ impl State {
             | Self::Refused(_)
             | Self::Forgotten
             | Self::Ended
-            | Self::Prepared => None,
+            | Self::Prepared
+            | Self::Unloaded => None,
         }
     }
 
@@ -181,18 +190,21 @@ impl State {
             (Self::Wire(_, _), Event::Fail) => {
                 (Self::Stub(Refusal::Rejected), Effects::one(Effect::Stubbed))
             }
+            (Self::Unloaded, Event::Resealed) => (Self::Queued, Effects::one(Effect::Resend)),
             (
                 Self::Queued
                 | Self::Stub(_)
                 | Self::Wire(..)
                 | Self::Forgotten
                 | Self::Ended
-                | Self::Prepared,
+                | Self::Prepared
+                | Self::Unloaded,
                 Event::Replay,
             ) => (Self::Queued, Effects::one(Effect::Replayed)),
-            (Self::Queued | Self::Stub(_) | Self::Ended | Self::Prepared, Event::Rotate) => {
-                (Self::Queued, Effects::one(Effect::Renamed))
-            }
+            (
+                Self::Queued | Self::Stub(_) | Self::Ended | Self::Prepared | Self::Unloaded,
+                Event::Rotate,
+            ) => (Self::Queued, Effects::one(Effect::Renamed)),
             (
                 Self::Queued
                 | Self::Stub(_)
@@ -201,14 +213,16 @@ impl State {
                 | Self::Refused(_)
                 | Self::Forgotten
                 | Self::Ended
-                | Self::Prepared,
+                | Self::Prepared
+                | Self::Unloaded,
                 Event::Send
                 | Event::Ask
                 | Event::Past
                 | Event::Deliver { .. }
                 | Event::Fail
                 | Event::Replay
-                | Event::Rotate,
+                | Event::Rotate
+                | Event::Resealed,
             ) => (self, Effects::default()),
         }
     }
@@ -238,5 +252,6 @@ const fn delivered(entry: Entry, answer: Answer, gap: bool) -> (State, Effects) 
         (_, Answer::Unbound, _) => (State::Queued, Effects::two(Effect::Unbind, Effect::Resend)),
         (_, Answer::Taken, _) => (State::Queued, Effects::two(Effect::Remint, Effect::Resend)),
         (_, Answer::Stale, _) => (State::Prepared, Effects::one(Effect::Prepare)),
+        (_, Answer::Reseal, _) => (State::Unloaded, Effects::one(Effect::Reseal)),
     }
 }

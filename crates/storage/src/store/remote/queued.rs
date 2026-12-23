@@ -5,6 +5,7 @@ use super::super::{
 use crate::keyspace::ledger::MutationRow;
 use crate::push::{Image, Push};
 use crate::store::views::outbox::{Held, Waited, Witness};
+use value::Value;
 
 impl Txn<'_> {
     pub(in super::super) fn write_projection_head(
@@ -144,10 +145,10 @@ impl Txn<'_> {
         id: &str,
         claim: crate::outbox::Claim,
     ) -> Result<(), StorageError> {
-        let Some(call) = self.driver.outbox_read(&mut |outbox| outbox.read(id))? else {
+        let Some(mut call) = self.driver.outbox_read(&mut |outbox| outbox.read(id))? else {
             return Ok(());
         };
-        let outcome = match call.outcome {
+        call.outcome = match call.outcome {
             crate::outbox::Outcome::Run(_) => crate::outbox::Outcome::Run(claim),
             crate::outbox::Outcome::Answered(receipt, _) => {
                 crate::outbox::Outcome::Answered(receipt, claim)
@@ -156,6 +157,11 @@ impl Txn<'_> {
             | crate::outbox::Outcome::Parked(_)
             | crate::outbox::Outcome::Gated { .. } => return Ok(()),
         };
+        self.outbox_relaid(id, &call)
+    }
+
+    /// docs/spec/storage/outbox.md, Claim, Named
+    fn outbox_relaid(&self, id: &str, call: &crate::outbox::Carried) -> Result<(), StorageError> {
         let inserts: Vec<(&str, &str)> = call
             .inserts
             .iter()
@@ -176,8 +182,79 @@ impl Txn<'_> {
             &call.sealed,
             &call.allocated,
             &call.seals,
-            &outcome,
+            &call.outcome,
         ))
+    }
+
+    /// docs/spec/sync/keys.yaml, Resealed; docs/spec/storage/outbox.md, Named
+    pub(in super::super) fn queued_resealed(
+        &self,
+        mutation_id: &str,
+        swaps: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<(), StorageError> {
+        let Some(mut push) = self.queued_push_held(mutation_id)? else {
+            return Ok(());
+        };
+        swapped(&mut push.args, swaps);
+        if let Some(crate::types::Origin::PushSealed(mut sealed)) =
+            self.queued_origin(OriginKind::PushSealed, mutation_id.as_bytes())?
+        {
+            for image in &mut sealed {
+                let Some((_, envelope)) = swaps.iter().find(|(old, _)| *old == image.envelope)
+                else {
+                    continue;
+                };
+                for after in &mut push.after_images {
+                    if let Image::Value {
+                        table,
+                        row_id,
+                        value: Value::Object(fields),
+                        ..
+                    } = after
+                        && *table == image.table
+                        && *row_id == image.row
+                    {
+                        fields.insert(image.field.as_str(), Value::Bytes(envelope.clone()));
+                    }
+                }
+                image.envelope.clone_from(envelope);
+            }
+            self.origin_record_put(
+                mutation_id.as_bytes(),
+                &crate::types::Origin::PushSealed(sealed),
+            )?;
+        }
+        if let Some(crate::types::Origin::PushWritten(mut written)) =
+            self.queued_origin(OriginKind::PushWritten, mutation_id.as_bytes())?
+        {
+            for row in &mut written.0 {
+                swapped(&mut row.set, swaps);
+            }
+            self.origin_record_put(
+                mutation_id.as_bytes(),
+                &crate::types::Origin::PushWritten(written),
+            )?;
+        }
+        self.queued_push_held_write(mutation_id, &push)?;
+        let Some(mut call) = self
+            .driver
+            .outbox_read(&mut |outbox| outbox.read(mutation_id))?
+        else {
+            return Ok(());
+        };
+        if !matches!(
+            call.outcome,
+            crate::outbox::Outcome::Run(_) | crate::outbox::Outcome::Answered(..)
+        ) {
+            return Ok(());
+        }
+        swapped(&mut call.args, swaps);
+        for image in &mut call.images {
+            if let Image::Value { value, .. } = image {
+                swapped(value, swaps);
+            }
+        }
+        self.outbox_relaid(mutation_id, &call)
     }
 
     /// docs/spec/storage/outbox.md, Call, Coded; docs/spec/fields/sealed.yaml, Image
@@ -976,4 +1053,26 @@ pub(in super::super) struct QueuedRecords {
     pub(in super::super) shown: Vec<(String, String)>,
     pub(in super::super) frames: Vec<crate::room::Pushed>,
     pub(in super::super) sealed: Vec<crate::types::SealedImage>,
+}
+
+/// docs/spec/sync/keys.yaml, Resealed
+fn swapped(value: &mut Value, swaps: &[(Vec<u8>, Vec<u8>)]) {
+    match value {
+        Value::Bytes(bytes) => {
+            if let Some((_, envelope)) = swaps.iter().find(|(old, _)| old == bytes) {
+                bytes.clone_from(envelope);
+            }
+        }
+        Value::Object(fields) => {
+            for field in fields.values_mut() {
+                swapped(field, swaps);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                swapped(item, swaps);
+            }
+        }
+        _ => {}
+    }
 }

@@ -884,6 +884,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/lifecycle.yaml, Stepped
     pub(crate) fn land(&mut self, now: Time) {
+        self.reseal(now);
         // docs/spec/sync/keys.yaml, Borne
         if !self.landings.is_empty()
             && let ClientState::Active(client) = &mut self.client
@@ -919,6 +920,67 @@ impl Core {
                 }
             }
         }
+    }
+
+    /// docs/spec/sync/keys.yaml, Resealed
+    fn reseal(&mut self, now: Time) {
+        let ClientState::Active(client) = &mut self.client else {
+            self.resealing = None;
+            return;
+        };
+        let Some((mutation_id, reseals)) = client.resealing() else {
+            self.resealing = None;
+            return;
+        };
+        let seen = self.outbox.sealer.seen();
+        if self
+            .resealing
+            .as_ref()
+            .is_some_and(|(waiting, at)| *waiting == mutation_id && *at == seen)
+        {
+            return;
+        }
+        let handlers = self.handlers.as_ref();
+        let sealer = &mut self.outbox.sealer;
+        let entropy = &mut self.sealing;
+        let mut swaps = None;
+        let took = crate::broken::Broken::held(self.broken.own(
+            &self.store,
+            crate::broken::Asked::Nobody,
+            &mut self.budgets.stored,
+            |step| {
+                let envelope = step.remote().envelope();
+                let Some(push) = envelope.resealing(&mutation_id)? else {
+                    swaps = Some(Vec::new());
+                    return Ok(());
+                };
+                let placed =
+                    handlers.map_or_else(Vec::new, |handlers| handlers.placed(sealer, &push));
+                swaps = sealer.reseal_push(step, entropy, placed, &reseals)?;
+                if let Some(swaps) = swaps.as_ref().filter(|swaps| !swaps.is_empty()) {
+                    envelope.resealed(&mutation_id, swaps)?;
+                }
+                Ok(())
+            },
+        ));
+        if took.is_err() {
+            return;
+        }
+        if swaps.is_none() {
+            self.resealing = Some((mutation_id, seen));
+            return;
+        }
+        self.resealing = None;
+        client.resealed(
+            now,
+            &mutation_id,
+            (
+                &self.store,
+                &mut self.outbox,
+                &mut self.watches,
+                &mut self.broken,
+            ),
+        );
     }
 
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/end.md, Watches; docs/spec/storage/close.md, Drained

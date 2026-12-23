@@ -126,6 +126,9 @@ export const receiptValidator = () =>
   });
 export type Receipt = Infer<ReturnType<typeof receiptValidator>>;
 
+/** docs/spec/sync/keys.yaml, Resealed */
+export const resealValidator = () => v.object({ handle: v.bytes(), generation: v.number() });
+
 /** {@link Verdict}, {@link Bound}, {@link Lost} */
 export const answerValidator = () =>
   v.object({
@@ -138,8 +141,11 @@ export const answerValidator = () =>
       v.literal("unbound"),
       v.literal("taken"),
       v.literal("stale"),
+      v.literal("reseal"),
     ),
     readyThrough: v.number(),
+    /** docs/spec/sync/keys.yaml, Resealed */
+    reseal: v.optional(v.array(resealValidator())),
     at: v.optional(v.int64()),
     clock: v.optional(v.number()),
     stamp: v.optional(v.number()),

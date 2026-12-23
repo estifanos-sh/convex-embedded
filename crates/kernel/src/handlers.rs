@@ -1081,6 +1081,29 @@ impl Handlers {
         sealer.seal_laid(step, entropy, (&declared.sealed, own), args)
     }
 
+    /// docs/spec/sync/keys.yaml, Resealed; docs/spec/fields/sealed.yaml, Bound, Call
+    pub(crate) fn placed(
+        &self,
+        sealer: &crate::sealer::Sealer,
+        push: &storage::push::Push,
+    ) -> Vec<(Vec<u8>, crate::sealer::Place)> {
+        let mut placed = Vec::new();
+        for image in &push.after_images {
+            if let storage::push::Image::Value { table, value, .. } = image {
+                let row = value.encode();
+                if let Ok(found) = sealer.places(table, &row, &mut Vec::new()) {
+                    placed.extend(found);
+                }
+            }
+        }
+        if let Some(function) = self.registry.get(canonical(&push.function_name))
+            && let Ok(declared) = self.registry.declared(function)
+        {
+            placed.extend(sealer.argued(&declared.sealed, &push.args));
+        }
+        placed
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Harness
     #[cfg(feature = "counters")]
     pub(crate) fn forge(&mut self, prefix: [u8; 8]) {

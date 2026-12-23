@@ -1642,7 +1642,6 @@ export const unfile = replicated.mutation({
   args: { id: v.id("sealedFiles") },
   handler: async (ctx, { id }) => await ctx.db.delete(id),
 });
-
 /** The URL of the stored file `id`, read as a query watches it. */
 export const link = replicated.query({
   args: { id: v.id("_storage") },

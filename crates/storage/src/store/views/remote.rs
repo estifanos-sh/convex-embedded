@@ -268,6 +268,21 @@ impl Envelope<'_> {
         self.store.read(|txn| txn.queued_push(mutation_id))
     }
 
+    /// docs/spec/sync/keys.yaml, Resealed
+    pub fn resealing(&self, mutation_id: &str) -> Result<Option<crate::push::Push>, StorageError> {
+        self.store.read(|txn| txn.queued_push(mutation_id))
+    }
+
+    /// docs/spec/sync/keys.yaml, Resealed
+    pub fn resealed(
+        &self,
+        mutation_id: &str,
+        swaps: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<(), StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.queued_resealed(mutation_id, swaps)))
+    }
+
     /// docs/spec/storage/outbox.md, Seals
     pub fn seals(&self, mutation_id: &str) -> Result<Vec<crate::outbox::SealEntry>, StorageError> {
         self.store

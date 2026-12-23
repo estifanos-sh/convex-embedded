@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core ordered record",
-  "gate": "a write sealed under a record its store lost to an emptying: the deployment refuses it moved",
-  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-  "cause": "the deployment applies a write sealed under a sender record no keyring files, so the write lands with no record any member's device finds and nobody else opens it (docs/spec/sync/keys.yaml, Ordered)"
-}

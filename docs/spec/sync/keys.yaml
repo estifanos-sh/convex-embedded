@@ -1761,11 +1761,46 @@ Withheld:
     finds holding one unanswered pushes nothing until its append is answered: the record is signed
     and kept already, so a device whose keys are not loaded appends it again from the bytes its
     store holds, and the answer ends the hold whether or not the keys ever load. So the
-    deployment refuses an envelope whose sender handle names no filed record as `moved`
-    (sync/peers.yaml, Departed; fields/sealed.yaml, Audience), unless a root the same push carries
-    names the row's audience (Borne), and no honest seal meets that refusal.
+    deployment refuses an envelope whose sender handle names no filed record as `moved`, every
+    sealed write's, whatever route carries it (sync/peers.yaml, Departed; fields/sealed.yaml,
+    Audience), unless a root the same push carries names the row's audience (Borne), and no honest
+    seal meets that refusal; one whose handle names a record of an older generation of the same
+    keyring is answered as Resealed says.
   from:
     [Unfiled, Declined, Borne, fields/sealed.Audience, principles.Deterministic, principles.NoLoss]
+
+Resealed:
+  rule: >-
+    A sealed write whose sender handle names a record of its audience's keyring under a generation
+    older than the newest `Key` is decided in the write's own transaction by one read: whether the
+    newest generation seats the writer's account. Where it does, the deployment answers the record
+    `reseal`, naming each such handle with the newest generation, and files nothing, as it answers
+    `stale` (fields/log.yaml, Prepared), so its counter stays unanswered and a later re-add never
+    meets a refusal filed before it; where it does not, it files the refusal `moved` at once
+    (Withheld), true at its serve, and no later re-add reopens it. A write sealing to several
+    audiences is decided per keyring and folded over the record: `moved` if any keyring's newest
+    generation does not seat the account, otherwise `reseal` if any value is under an older
+    generation of its keyring, each such handle named with its own keyring's newest, otherwise
+    applied, one refusal covering the whole record (principles.Deterministic). The named generation says only
+    how far the device loads: the device judges nothing about refusal and keeps no final mark. Its
+    push waits, sending nothing, until its keys are loaded and its own verified log of each named
+    handle's keyring holds the named generation; then, in one store commit that keeps the call's
+    mutation id, seed, counter and place, it seals each value the push carries under a named
+    handle's keyring again, opened at its place (fields/sealed.yaml, Bound): an after-image's table
+    and field with the audience row its value names, a sealed argument's declared place with the
+    row its audience argument names, and an argument declaring no audience by the equal bytes of
+    the after-image its run wrote it to (fields/sealed.yaml, Call), one index of the push's
+    envelopes looked up once an argument; it seals each under the newest generation its own verified
+    log holds, where that
+    generation seats its account, the call's kept secret of that audience replaced by the new
+    generation's (storage/outbox.md, Seals), and otherwise leaves the push as it was; then it sends
+    the push once. So no deployment chooses whom a device's values reach, each `reseal` names a
+    newer generation than the seal it answers, and a relaunch between the commit and the send sends
+    the resealed push (`lean/Embedded/Resealed.lean`, `refused_true`, `resealed_newest`,
+    `reseal_newer`, `resealed_newer`, `filed_stays`, `replayed`, `never_reclaimed`,
+    `readded_after`, `readded_before`, `forged_older`, `forged_unseated`, `relaunched`,
+    `fold_settles`, `fold_refused`, `fold_reseal`, `mixed_refused`, `mixed_settles`).
+  from: [Withheld, Sender, Generation, principles.Deterministic, principles.NoLoss]
 
 Held:
   rule: >-

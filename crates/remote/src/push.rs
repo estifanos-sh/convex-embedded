@@ -1162,6 +1162,29 @@ pub struct RecordAnswer {
     pub refused: Vec<String>,
     /// docs/spec/fields/log.yaml, Hold
     pub held: Vec<crate::held::Verdict>,
+    /// docs/spec/sync/keys.yaml, Resealed
+    pub reseal: Vec<Reseal>,
+}
+
+/// docs/spec/sync/keys.yaml, Resealed
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reseal {
+    pub handle: [u8; seal::HANDLE],
+    pub generation: u32,
+}
+
+impl Reseal {
+    fn decode(bytes: &[u8]) -> RemoteResult<Self> {
+        let named = Spans::exact(bytes, "resealed generation", &["handle", "generation"])?;
+        let handle = named.bytes("handle")?;
+        Ok(Self {
+            handle: handle
+                .try_into()
+                .map_err(|_| named.invalid("handle", "a sender handle"))?,
+            generation: u32::try_from(named.count("generation")?)
+                .map_err(|_| named.invalid("generation", "a generation"))?,
+        })
+    }
 }
 
 /// docs/spec/sync/push.yaml, Refused
@@ -1241,6 +1264,7 @@ impl RecordAnswer {
                 "held",
                 "rows",
                 "same",
+                "reseal",
             ],
         )?;
         let outcome = wire.word("outcome")?;
@@ -1280,6 +1304,7 @@ impl RecordAnswer {
             stamp,
             refused,
             held,
+            reseal: each(wire.paged("reseal")?, Reseal::decode)?,
         };
         if let Some(effects) = wire.present("effects") {
             answer.effects(effects, record)?;
@@ -1295,6 +1320,7 @@ impl RecordAnswer {
             ("reclaimed", None) => Answer::Refused(RejectionCode::Reclaimed),
             ("taken", None) => Answer::Taken,
             ("stale", None) => Answer::Stale,
+            ("reseal", None) if !answer.reseal.is_empty() => Answer::Reseal,
             (
                 outcome @ ("rejected" | "limitExceeded"),
                 Some(Failure {

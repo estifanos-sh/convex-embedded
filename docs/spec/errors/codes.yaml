@@ -120,8 +120,9 @@ Rejected:
     `superseded`: every write it makes is a cell a later blind write of another principal claimed
     and stands, so its run rolls back, its counter is spent, and its device keeps it as a `rejected`
     revision (mutations/admission.yaml, Superseded; sync/peers.yaml, Superseded); and, with
-    `data.reason` `moved`, to a room record whose write carries an envelope sealed to a keyring
-    other than the one the audience its own run leaves the row in roots, the row having moved, and
+    `data.reason` `moved`, to a write carrying an envelope whose sender handle names no record filed
+    with the keyring the audience its own run leaves the row in roots, the row having moved or its
+    sender's record refused, and
     to a move whose envelope swap names an old envelope the row no longer holds, each refused whole
     and kept so, and to a forwarded call that moves a row and leaves its envelope as it was
     (fields/sealed.yaml, Audience); and, with `data.reason` `signedOut`, the device's

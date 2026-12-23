@@ -9,6 +9,7 @@ inductive State where
   | Ended
   | Prepared
   | Isolated
+  | Unloaded (mutation : Nat) (generation : Nat)
   deriving DecidableEq, Repr
 
 inductive Input where
@@ -16,6 +17,8 @@ inductive Input where
   | Untyped
   | Again
   | Stale
+  | Reseal (generation : Nat)
+  | Resealed (mutation : Nat)
   deriving DecidableEq, Repr
 
 inductive Step : State → Input → State → Prop where
@@ -27,6 +30,8 @@ inductive Step : State → Input → State → Prop where
       Step .Piped .Again .Piped
   | Piped_Stale_Prepared :
       Step .Piped .Stale .Prepared
+  | Piped_Reseal_Unloaded {i_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
+      Step .Piped (.Reseal i_generation) (.Unloaded t_mutation t_generation)
   | Alone_Answered_Piped :
       Step .Alone .Answered .Piped
   | Alone_Untyped_Stubbed :
@@ -35,23 +40,37 @@ inductive Step : State → Input → State → Prop where
       Step .Alone .Again .Alone
   | Alone_Stale_Prepared :
       Step .Alone .Stale .Prepared
+  | Alone_Reseal_Unloaded {i_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
+      Step .Alone (.Reseal i_generation) (.Unloaded t_mutation t_generation)
   | Prepared_Answered_Piped :
       Step .Prepared .Answered .Piped
   | Prepared_Untyped_Isolated :
       Step .Prepared .Untyped .Isolated
   | Prepared_Again_Prepared :
       Step .Prepared .Again .Prepared
+  | Prepared_Reseal_Unloaded {i_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
+      Step .Prepared (.Reseal i_generation) (.Unloaded t_mutation t_generation)
   | Isolated_Answered_Piped :
       Step .Isolated .Answered .Piped
   | Isolated_Untyped_Stubbed :
       Step .Isolated .Untyped .Stubbed
   | Isolated_Again_Isolated :
       Step .Isolated .Again .Isolated
+  | Isolated_Reseal_Unloaded {i_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
+      Step .Isolated (.Reseal i_generation) (.Unloaded t_mutation t_generation)
   | Stubbed_Answered_Piped :
       Step .Stubbed .Answered .Piped
   | Stubbed_Untyped_Ended :
       Step .Stubbed .Untyped .Ended
   | Stubbed_Again_Stubbed :
       Step .Stubbed .Again .Stubbed
+  | Unloaded_Untyped_Unloaded {s_mutation : Nat} {s_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
+      Step (.Unloaded s_mutation s_generation) .Untyped (.Unloaded t_mutation t_generation)
+  | Unloaded_Again_Unloaded {s_mutation : Nat} {s_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
+      Step (.Unloaded s_mutation s_generation) .Again (.Unloaded t_mutation t_generation)
+  | Unloaded_Resealed_Piped {s_mutation : Nat} {s_generation : Nat} {i_mutation : Nat} (h : s_mutation = i_mutation) :
+      Step (.Unloaded s_mutation s_generation) (.Resealed i_mutation) .Piped
+  | Unloaded_Resealed_stale {s_mutation : Nat} {s_generation : Nat} {i_mutation : Nat} (h : s_mutation ≠ i_mutation) :
+      Step (.Unloaded s_mutation s_generation) (.Resealed i_mutation) (.Unloaded s_mutation s_generation)
 
 end Spec.sync.push.Resent

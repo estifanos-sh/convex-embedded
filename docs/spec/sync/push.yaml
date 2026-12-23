@@ -223,7 +223,7 @@ Resent:
     fails untyped again there, the one call of a session nothing else shares, goes as a stub
     (Stubbed), which carries the record's seed, so a counter the deployment already filed answers its receipt (mutations/admission.yaml, Claim) and only a counter never filed is filed
     refused in the deployment's words (Refused): a record that committed is never stubbed, a 1011 from a query or another call refuses no valid write, a record whose failure is deterministic is
-    refused the first time it fails alone, and none is retried forever. A stub that fails untyped ends replication (Ended; Untyped). A record answered `stale` (fields/log.yaml, Prepared) is sent again once (Prepared), as its answer arrives, the same counter and seed, prepared first: a fresh call whose first crossing prepares it from the deployment's head and whose transaction runs its handler once on what it prepared, so it is never answered `stale` again and no wait follows it: its filing crossing that still finds an argument other than the one it prepared, which only a fault can cause, files the record refused `EMBEDDED_REJECTED`, the invariant its error's data (Refused), so its counter is spent in order and the device keeps it as a `rejected` revision from that receipt, its handler run no third time; one that fails untyped goes again alone, still prepared first (Isolated). Every record then queued behind it that names a field it names was made without what others wrote there too, so one `stale` speaks for all of them: each goes prepared first from its first call, in whatever state it is sent, until the last record then queued is answered. So a backlog behind another writer hears one `stale` however long it is, and one more for each `stale` answer lost before it is heard; the device keeps none of this in its store, and a restart hears `stale` once more (`lean/Embedded/Law.lean` decides one history of three records, `backlog_linear`, and the same with a `stale` answer lost, `backlog_lost`). Once the record is answered the device sends every
+    refused the first time it fails alone, and none is retried forever. A stub that fails untyped ends replication (Ended; Untyped). A record answered `stale` (fields/log.yaml, Prepared) is sent again once (Prepared), as its answer arrives, the same counter and seed, prepared first: a fresh call whose first crossing prepares it from the deployment's head and whose transaction runs its handler once on what it prepared, so it is never answered `stale` again and no wait follows it: its filing crossing that still finds an argument other than the one it prepared, which only a fault can cause, files the record refused `EMBEDDED_REJECTED`, the invariant its error's data (Refused), so its counter is spent in order and the device keeps it as a `rejected` revision from that receipt, its handler run no third time; one that fails untyped goes again alone, still prepared first (Isolated). Every record then queued behind it that names a field it names was made without what others wrote there too, so one `stale` speaks for all of them: each goes prepared first from its first call, in whatever state it is sent, until the last record then queued is answered. So a backlog behind another writer hears one `stale` however long it is, and one more for each `stale` answer lost before it is heard; the device keeps none of this in its store, and a restart hears `stale` once more (`lean/Embedded/Law.lean` decides one history of three records, `backlog_linear`, and the same with a `stale` answer lost, `backlog_lost`). A record answered `reseal` (sync/keys.yaml, Resealed) ends its pass as a `stale` one does, and waits (Unloaded), holding its mutation, sending nothing, for the commit that seals its values again or leaves them, then is sent again once, the same counter and seed. Once the record is answered the device sends every
     record waiting again (Batch). A close Convex marks as load (1013: a full queue, a conflict past
     Convex's retries) or the network's leaves each record in the state it was. An answer a
     socket took with it, a commit's among them, is answered again from the receipt, and what the
@@ -238,13 +238,23 @@ Resent:
       Ended: {}
       Prepared: {}
       Isolated: {}
-    inputs: { Answered: {}, Untyped: {}, Again: {}, Stale: {} }
+      Unloaded: { holds: { mutation: id, generation: u32 }, ends: [Resealed] }
+    inputs:
+      {
+        Answered: {},
+        Untyped: {},
+        Again: {},
+        Stale: {},
+        Reseal: { holds: { generation: u32 } },
+        Resealed: { holds: { mutation: id } },
+      }
     transitions:
-      Piped: { Answered: Piped, Untyped: Alone, Again: Piped, Stale: Prepared }
-      Alone: { Answered: Piped, Untyped: Stubbed, Again: Alone, Stale: Prepared }
-      Prepared: { Answered: Piped, Untyped: Isolated, Again: Prepared }
-      Isolated: { Answered: Piped, Untyped: Stubbed, Again: Isolated }
+      Piped: { Answered: Piped, Untyped: Alone, Again: Piped, Stale: Prepared, Reseal: Unloaded }
+      Alone: { Answered: Piped, Untyped: Stubbed, Again: Alone, Stale: Prepared, Reseal: Unloaded }
+      Prepared: { Answered: Piped, Untyped: Isolated, Again: Prepared, Reseal: Unloaded }
+      Isolated: { Answered: Piped, Untyped: Stubbed, Again: Isolated, Reseal: Unloaded }
       Stubbed: { Answered: Piped, Untyped: Ended, Again: Stubbed }
+      Unloaded: { Untyped: Unloaded, Again: Unloaded, Resealed: Piped }
 
 Sized:
   rule: >-

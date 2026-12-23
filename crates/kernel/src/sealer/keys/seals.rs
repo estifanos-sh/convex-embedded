@@ -74,6 +74,20 @@ impl Keys {
         Ok(())
     }
 
+    /// docs/spec/sync/keys.yaml, Resealed
+    pub(crate) fn holds_generation(&self, audience: (&str, &str), at: u32) -> bool {
+        self.audiences
+            .get(&(audience.0.to_owned(), audience.1.to_owned()))
+            .is_some_and(|held| {
+                held.ring
+                    .log
+                    .as_ref()
+                    .and_then(super::Log::newest)
+                    .and_then(|newest| held.succession().1.checked_add(newest))
+                    .is_some_and(|newest| newest >= at)
+            })
+    }
+
     /// docs/spec/fields/sealed.yaml, Call
     pub(crate) fn seal(
         &mut self,

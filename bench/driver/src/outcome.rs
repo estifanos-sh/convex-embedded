@@ -27,6 +27,7 @@ fn event_of(op: &[Json], plain: bool) -> Option<Event> {
         "send" => Event::Send,
         "ask" => Event::Ask,
         "past" => Event::Past,
+        "resealed" => Event::Resealed,
         "deliver" => Event::Deliver {
             gap: op.get(2).and_then(Json::as_bool)? != plain,
         },
@@ -96,6 +97,7 @@ fn answer_json(answer: Answer) -> Json {
         Answer::Unbound => json!("unbound"),
         Answer::Taken => json!("taken"),
         Answer::Stale => json!("stale"),
+        Answer::Reseal => json!("reseal"),
     }
 }
 
@@ -114,6 +116,7 @@ fn answer_of(json: &Json) -> Option<Answer> {
         "unbound" => Some(Answer::Unbound),
         "taken" => Some(Answer::Taken),
         "stale" => Some(Answer::Stale),
+        "reseal" => Some(Answer::Reseal),
         _ => None,
     }
 }
@@ -156,6 +159,7 @@ fn state_json(state: State) -> Json {
         State::Forgotten => json!("forgotten"),
         State::Ended => json!("ended"),
         State::Prepared => json!("prepared"),
+        State::Unloaded => json!("unloaded"),
     }
 }
 
@@ -181,6 +185,7 @@ fn held_of(json: &Json) -> Option<Held> {
         "forgotten" => device(State::Forgotten),
         "ended" => device(State::Ended),
         "prepared" => device(State::Prepared),
+        "unloaded" => device(State::Unloaded),
         _ => None,
     }
 }
@@ -205,6 +210,7 @@ fn effect_json(effect: Effect) -> Json {
         Effect::Renamed => json!("rename"),
         Effect::Prepare => json!("prepare"),
         Effect::Prepares => json!("prepares"),
+        Effect::Reseal => json!("reseal"),
     }
 }
 

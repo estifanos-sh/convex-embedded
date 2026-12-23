@@ -88,7 +88,9 @@ import type {
   Borne,
   Invited,
   Forwarded as ForwardedRule,
+  Resealed,
 } from "../../../../docs/spec/sync/keys.yaml";
+import type { AudienceHandle } from "../component/senders";
 import type { Audience, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type {
   Scope,
@@ -243,6 +245,17 @@ export class Replays {
       });
     }
     return admits;
+  }
+
+  /** {@link Resealed} */
+  static async #senders(
+    this: void,
+    ctx: Ctx,
+    senders: AudienceHandle[],
+  ): Promise<{ senders: AudienceHandle[]; principal?: string }> {
+    const opened = await Principal.open(ctx);
+    const principal = opened?.user ?? opened?.identity.tokenIdentifier;
+    return principal === undefined ? { senders } : { senders, principal };
   }
 
   /** {@link Borne} */
@@ -510,6 +523,7 @@ export class Replays {
     run.uploads.finish();
     const capture = run.capture;
     const admits = await this.#admits(ctx, capture);
+    const senders = await capture.senders();
     // The rows the device's inserts took, by hosted id, go by `effects.inserts` alone (Inserts.taken).
     const took = new Set<string>();
     const minted = new Map<string, string>();
@@ -619,6 +633,7 @@ export class Replays {
       ...(pushed.roots === undefined
         ? {}
         : await this.#roots(ctx, capture, pushed.roots, inserts.taken)),
+      ...(senders.length === 0 ? {} : await Replays.#senders(ctx, senders)),
       ...Replays.#room(capture, pushed, verdicts, {
         plain:
           inserts.taken.length === 0 &&
@@ -892,8 +907,7 @@ export class Replays {
    * envelopes it is left holding ({@link Audience}), so every unit its push renders takes its marks
    * and its cells' sources, a synthesized one where no frame made it; the cells its run read; and
    * whether every write it made is a plain field of an existing row. None for a record that writes
-   * no room row.
-   */
+   * no room row.   */
   static #room(
     this: void,
     capture: Recorder,

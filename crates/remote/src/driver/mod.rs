@@ -760,6 +760,24 @@ impl RemoteDriver {
         }
     }
 
+    /// docs/spec/sync/keys.yaml, Resealed
+    #[must_use]
+    pub fn resealing(&self) -> Option<(String, Vec<crate::push::Reseal>)> {
+        self.pushes
+            .resealing()
+            .map(|(mutation_id, named)| (mutation_id.to_owned(), named.to_vec()))
+    }
+
+    /// docs/spec/sync/keys.yaml, Resealed
+    pub fn resealed(&mut self, turn: Turn<'_>, mutation_id: &str) {
+        let Turn { now, names } = turn;
+        if self.ended() {
+            return;
+        }
+        self.pushes.resealed(mutation_id);
+        self.event(names, now, Event::Listed);
+    }
+
     /// docs/spec/sync/remote.yaml, Keyrings
     /// docs/spec/sync/remote.yaml, Ended
     #[must_use]

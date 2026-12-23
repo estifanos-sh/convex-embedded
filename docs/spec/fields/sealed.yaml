@@ -283,10 +283,14 @@ Audience:
     and the old room learns only that the row left (sync/peers.yaml, Departed): each swap names the
     digest of the old envelope it sealed again, and admission refuses a move whose row holds another
     at its admission, an edit sealed to the old audience committed after the mover read the row, so
-    no swap reverts it blindly; and it refuses a record whose write carries an envelope sealed to a
-    keyring other than the one the audience its own run leaves the row in roots, and a call a
-    device forwards (fields/disclosure.yaml, Withheld) whose run moves a row under an envelope it
-    leaves as it was, for the deployment holds no key to seal it again; each
+    no swap reverts it blindly; and it refuses a write carrying an envelope whose sender handle
+    names no record filed with the keyring the audience its own run leaves the row in roots, so
+    one sealed to another keyring, whatever carries it: a pushed record with a room or without, a
+    replay after an emptying, a forwarded call, a hosted run and a nested call's writes, which the
+    run it joined checks as its own, each distinct audience and handle read once and a write sealing
+    nothing reading none, and a call a device forwards (fields/disclosure.yaml, Withheld) whose run
+    moves a row under an envelope it leaves as it was, for the deployment holds no key to seal it
+    again; each
     `EMBEDDED_REJECTED` with `data.reason` `moved`, writing nothing, its author keeping it as a
     `rejected` revision (mutations/admission.yaml, Superseded), a forwarded call's only where no
     caller is left to hear it (mutations/revisions.yaml, Called). Bytes too short to hold a sender

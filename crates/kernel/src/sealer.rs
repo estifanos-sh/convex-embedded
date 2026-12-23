@@ -18,6 +18,9 @@ use value::{Limits, Reader, RowId, Tag, Validator, Value};
 
 pub(crate) use files::{Plain, Unread};
 pub(crate) use kept::{Inputs, Kept, Marked, Place, marked};
+
+/// docs/spec/sync/keys.yaml, Resealed
+pub(crate) type Swaps = Vec<(Vec<u8>, Vec<u8>)>;
 #[cfg(feature = "counters")]
 pub use keys::Bench;
 pub use keys::Share;
@@ -2633,6 +2636,76 @@ impl Sealer {
             Some(keys) => keys.keep(store),
             None => Ok(()),
         }
+    }
+
+    /// docs/spec/sync/keys.yaml, Resealed
+    #[inline(never)]
+    pub(crate) fn reseal_push(
+        &mut self,
+        store: &storage::Step<'_>,
+        entropy: &mut Entropy,
+        placed: Vec<(Vec<u8>, Place)>,
+        reseals: &[remote::Reseal],
+    ) -> Result<Option<Swaps>, StorageError> {
+        let asking = self.stance.online();
+        let Some(keys) = self.held.keys_mut() else {
+            return Ok(None);
+        };
+        let mut swaps: BTreeMap<Vec<u8>, Option<Vec<u8>>> = BTreeMap::new();
+        for (envelope, place) in placed {
+            let Ok(seal::Under { handle, .. }) = seal::sealed_under(&envelope) else {
+                continue;
+            };
+            let Some(reseal) = reseals.iter().find(|reseal| reseal.handle == handle) else {
+                continue;
+            };
+            if swaps.contains_key(&envelope) {
+                continue;
+            }
+            let audience = place.audience.0.as_str();
+            let Some(row) = named(store, audience, &place.audience.1)? else {
+                swaps.insert(envelope, None);
+                continue;
+            };
+            if !keys.holds_generation((audience, &row), reseal.generation) {
+                return Ok(None);
+            }
+            let resolved = resolved(store, keys, &[(audience, &row)])?;
+            let at = (place.table.as_str(), place.field.as_str());
+            let sealed = draw(keys, store, |keys| {
+                keys.open((audience, &row), at, &envelope, asking)
+                    .and_then(|plain| {
+                        keys.seal(
+                            entropy,
+                            (audience, &row),
+                            at,
+                            &plain,
+                            &|_, row| resolved.get(row).cloned(),
+                            asking,
+                        )
+                    })
+            })?;
+            match sealed {
+                Ok(sealed) => {
+                    swaps.insert(envelope, Some(sealed));
+                }
+                Err(Unopened::Unloaded) => return Ok(None),
+                Err(
+                    Unopened::Unheld(_)
+                    | Unopened::Forged
+                    | Unopened::Lacked(_)
+                    | Unopened::Unsuited(_),
+                ) => {
+                    swaps.insert(envelope, None);
+                }
+            }
+        }
+        Ok(Some(
+            swaps
+                .into_iter()
+                .filter_map(|(old, sealed)| Some((old, sealed?)))
+                .collect(),
+        ))
     }
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings

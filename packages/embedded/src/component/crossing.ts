@@ -16,6 +16,7 @@ import { DocumentSize } from "../lib/size";
 import { Patched } from "./chunked/patched";
 import { type Id, type MutationCtx, type QueryCtx } from "./server";
 import { DENIED, Keyrings } from "./keyring";
+import { type AudienceHandle, Senders } from "./senders";
 import { Secret } from "./sequenced/secret";
 import { Carrier, type Decision } from "./carrier";
 import { Pass } from "./pass";
@@ -58,7 +59,6 @@ import { UnitRow } from "./unitrow";
 import { Hex } from "../lib/digest";
 import { Taken } from "./sequenced/taken";
 import { Room as Rooms } from "./room";
-import { Senders } from "./senders";
 import { Stamp } from "./stamp";
 import { Tail, tailValidator } from "./sequenced/tail";
 import { View } from "./sequenced/view";
@@ -145,7 +145,7 @@ interface Framed {
   readonly rooms: Rows<string>;
 }
 
-/** {@link Verified}, {@link SupersededLaw}, {@link Audience} */
+/** {@link Verified}, {@link SupersededLaw} */
 const framing = async (
   room: Rooms,
   record: Pushed,
@@ -451,6 +451,8 @@ export class Cross {
   readonly #writer: ArrayBuffer;
   /** {@link Housed} */
   readonly #room: Rooms;
+  /** docs/spec/fields/sealed.yaml, Audience */
+  readonly #senders: Senders;
   /** {@link Shared} */
   readonly #insertions: Insertions;
   /** {@link Hold} */
@@ -487,6 +489,7 @@ export class Cross {
     this.#writer = ReplicaName.held(args.replicaId).writer.bytes.slice().buffer;
     for (const row of Paged.decode(args.rows)) this.#snapped.set(row.table, row.rowId, row);
     this.#room = new Rooms(ctx);
+    this.#senders = new Senders(ctx);
     for (const [table, rowId, { row }] of this.#snapped.entries()) {
       const { units, room } = Embedded.decode(row);
       this.#room.holds(table, rowId, units, room);
@@ -841,9 +844,11 @@ export class Cross {
     if (returned) throw Unfiled.encode(this.#cut(judgment));
     switch (judgment.kind) {
       case "stale":
+      case "reseal":
         if (this.#at < this.args.records.length - 1) throw Unfiled.encode(this.#cut(judgment));
         this.#answer({
-          outcome: "stale",
+          ...(judgment.kind === "reseal" ? { reseal: judgment.reseal } : {}),
+          outcome: judgment.kind,
           readyThrough: this.#through ?? -1,
           rows: [],
         });
@@ -876,6 +881,22 @@ export class Cross {
         );
     }
     return undefined;
+  }
+
+  /** {@link Audience}; docs/spec/sync/keys.yaml, Ordered, Resealed */
+  async #sealed(
+    senders: readonly AudienceHandle[],
+    principal: string | undefined,
+  ): Promise<Extract<Judgment, { kind: "refused" | "reseal" }> | undefined> {
+    const decided = await this.#senders.decide(senders, principal);
+    switch (decided?.kind) {
+      case undefined:
+        return undefined;
+      case "moved":
+        return { kind: "refused", error: await Runs.refusal(this.ctx, decided.error, undefined) };
+      case "reseal":
+        return { kind: "reseal", reseal: decided.reseal };
+    }
   }
 
   /** {@link Files} */
@@ -924,7 +945,7 @@ export class Cross {
           );
     if (decided?.kind === "denied") throw hostedError("EMBEDDED_INVALID_ARGUMENT", DENIED);
     // docs/spec/fields/sealed.yaml, Audience; docs/spec/mutations/admission.yaml, Superseded
-    if (!(await new Senders(ctx.db).hold(record.room?.units ?? [], decided?.rows ?? new Rows())))
+    if (!(await this.#senders.hold(record.room?.units ?? [], decided?.rows ?? new Rows())))
       throw Unfiled.encode(
         this.#cut({
           kind: "refused",
@@ -939,6 +960,8 @@ export class Cross {
           ),
         }),
       );
+    const sealed = await this.#sealed(record.senders ?? [], record.principal);
+    if (sealed !== undefined) throw Unfiled.encode(this.#cut(sealed));
     const handed = new Map<string, Handed>();
     for (const { field, tail } of sent)
       handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));

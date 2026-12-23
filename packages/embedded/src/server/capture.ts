@@ -48,6 +48,10 @@ import { Walked } from "./walked";
 import { Value } from "../client/value";
 import { type Kind } from "../sequence/schema";
 import { Veiled } from "./veiled";
+import { Hex } from "../lib/digest";
+import { Reader } from "../lib/reader";
+import type { AudienceHandle, Enveloped } from "../component/senders";
+
 import { Turn } from "./turn";
 import { Writes } from "./writes";
 import { Tally } from "./tally";
@@ -94,6 +98,9 @@ import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Document } from "../../../../docs/spec/runtime/limits/documents.yaml";
 import type { Versioned } from "../../../../docs/spec/runtime/schema.yaml";
 import type { Page } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+
+/** The bytes of an envelope's sender handle (docs/spec/fields/sealed.yaml, Envelope). */
+const HANDLE = 8;
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
@@ -175,6 +182,7 @@ export class Capture implements HostedReader {
   readonly #placements = new Map<string, { unit: Placement; units: ArrayBuffer }>();
   /** {@link Unframed} */
   #placing = false;
+  readonly #enveloped = new Rows<Map<string, AudienceHandle | undefined>>();
   /** {@link Sourced} */
   #named: { held: ArrayBuffer; cells: ReadonlySet<string> } | undefined;
   /** {@link Unframed} */
@@ -632,7 +640,7 @@ export class Capture implements HostedReader {
   /** {@link Audience}, {@link File} */
   async attached(): Promise<void> {
     for (const { table, rowId, field, audience: from, digest } of this.priors) {
-      const declared = this.installation.sealed.get(table)?.find((each) => each.field === field);
+      const declared = this.installation.sealed.get(table)?.get(field);
       if (declared === undefined || !Capture.filed(declared.validator)) continue;
       const row = await this.known(table, rowId);
       const to = row?.[declared.audience];
@@ -649,7 +657,8 @@ export class Capture implements HostedReader {
 
   /** {@link Audience} */
   #prior(table: string, id: string, current: GenericDocument, next: GenericDocument): void {
-    for (const { field, audience, validator } of this.installation.sealed.get(table) ?? []) {
+    for (const { field, audience, validator } of this.installation.sealed.get(table)?.values() ??
+      []) {
       const from = current[audience];
       const held = current[field];
       if (typeof from !== "string" || held === undefined) continue;
@@ -683,7 +692,7 @@ export class Capture implements HostedReader {
   async resealed(): Promise<void> {
     for (const { table, rowId, field, audience: from, digest } of this.priors) {
       const row = await this.known(table, rowId);
-      const declared = this.installation.sealed.get(table)?.find((each) => each.field === field);
+      const declared = this.installation.sealed.get(table)?.get(field);
       const to = declared === undefined ? undefined : row?.[declared.audience];
       if (declared === undefined || typeof to !== "string" || to === from) continue;
       if (Capture.filed(declared.validator)) continue;
@@ -1150,6 +1159,85 @@ export class Capture implements HostedReader {
   /** {@link Unframed} */
   get cells(): Rows<{ readonly cells: ReadonlySet<string> }> {
     return this.#cells;
+  }
+
+  /** docs/spec/sync/keys.yaml, Ordered; docs/spec/fields/sealed.yaml, Audience */
+  async senders(): Promise<AudienceHandle[]> {
+    const handles = new Map<string, AudienceHandle>();
+    for (const { sealed } of await this.enveloped())
+      if (sealed !== undefined)
+        handles.set(`${sealed.table}\u0000${sealed.row}\u0000${sealed.handle}`, sealed);
+    return [...handles.values()];
+  }
+
+  /** docs/spec/sync/keys.yaml, Ordered; docs/spec/mutations/nested.yaml, Seated */
+  async enveloped(): Promise<Enveloped[]> {
+    for (const [table, rowId, { cells }] of this.#cells.entries())
+      await this.#envelops(table, rowId, cells);
+    for (const [table, rowId, fields] of this.#enveloped.entries())
+      await this.#envelops(table, rowId, new Set(fields.keys()));
+    return [...this.#enveloped.entries()].flatMap(([table, rowId, fields]) =>
+      [...fields].map(([field, sealed]) => ({
+        table,
+        rowId,
+        field,
+        ...(sealed === undefined ? {} : { sealed }),
+      })),
+    );
+  }
+
+  /** docs/spec/mutations/nested.yaml, Seated */
+  async joins(
+    rows: readonly { table: string; rowId: string; deleted?: boolean }[],
+    enveloped: readonly Enveloped[],
+  ): Promise<void> {
+    for (const { table, rowId, deleted } of rows)
+      if (deleted === true) this.#enveloped.delete(table, rowId);
+      else await this.#envelops(table, rowId, this.#cells.get(table, rowId)?.cells ?? new Set());
+    for (const { table, rowId, field, sealed } of enveloped)
+      this.#envelopes(table, rowId).set(field, sealed);
+  }
+
+  /** docs/spec/fields/sealed.yaml, Audience */
+  async #envelops(table: string, rowId: string, fields: ReadonlySet<string>): Promise<void> {
+    const declared = this.installation.sealed.get(table);
+    if (declared === undefined) return;
+    if (this.#rows.value(table, rowId) === null) return this.#enveloped.delete(table, rowId);
+    const left = this.left(table, rowId);
+    if (left === undefined) return;
+    for (const { field, table: audiences, audience } of declared.values()) {
+      if (!fields.has(field)) continue;
+      const value = left[field];
+      const row = left[audience];
+      const handle = value instanceof ArrayBuffer ? Capture.handle(value) : undefined;
+      this.#envelopes(table, rowId).set(
+        field,
+        handle === undefined || typeof row !== "string"
+          ? undefined
+          : { table: audiences, row: await this.lineages.lineage(audiences, row), handle },
+      );
+    }
+  }
+
+  #envelopes(table: string, rowId: string): Map<string, AudienceHandle | undefined> {
+    let held = this.#enveloped.get(table, rowId);
+    if (held === undefined)
+      this.#enveloped.set(table, rowId, (held = new Map<string, AudienceHandle | undefined>()));
+    return held;
+  }
+
+  /** An envelope's sender handle, the 8 bytes after its version and generation, each a varint
+   * (docs/spec/fields/sealed.yaml, Envelope); none for a value too short to be one. */
+  static handle(this: void, envelope: ArrayBuffer): string | undefined {
+    const input = new Reader(new Uint8Array(envelope));
+    try {
+      input.u32();
+      input.u32();
+      return Hex.encode(input.take(HANDLE));
+    } catch {
+      // A value too short to spell a header and a handle names no sender.
+      return undefined;
+    }
   }
 
   /** {@link Unframed} */

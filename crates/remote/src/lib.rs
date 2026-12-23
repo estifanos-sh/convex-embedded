@@ -33,7 +33,7 @@ pub use driver::{
     RemoteDriver, RemoteScope, RemoteSubscription, Ridden, Route, Sends, Turn, handles, stored, unfiled,
 };
 pub use error::{Behind, Halt, RemoteError, RemoteExit, Said};
-pub use push::{Hosted, RuntimeWireIdentity};
+pub use push::{Hosted, Reseal, RuntimeWireIdentity};
 pub use sync::AuthenticationToken;
 pub use tick::{
     ChangedRow, Paused, QueryRefusal, RemoteMutationCause, RemoteMutationOutcome,

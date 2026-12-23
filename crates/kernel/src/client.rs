@@ -345,6 +345,24 @@ impl Client {
         }
     }
 
+    /// docs/spec/sync/keys.yaml, Resealed
+    pub(crate) fn resealing(&self) -> Option<(String, Vec<remote::Reseal>)> {
+        self.driver.resealing()
+    }
+
+    /// docs/spec/sync/keys.yaml, Resealed
+    pub(crate) fn resealed(
+        &mut self,
+        now: Time,
+        mutation_id: &str,
+        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
+    ) {
+        self.driver.resealed(watches.turn(now), mutation_id);
+        for effect in self.driver.effects() {
+            self.release(effect, store, outbox, watches, broken);
+        }
+    }
+
     pub(crate) fn carried(&mut self) -> Vec<remote::CarriedAnswer> {
         self.driver.carried()
     }

@@ -78,6 +78,7 @@ import { Amends } from "./sequenced/amends";
 import { Receipts } from "./sequenced/receipts";
 import { Replicas } from "./sequenced/replicas";
 import { type Rendered, Room as Rooms } from "./room";
+import { Senders, sendersValidator } from "./senders";
 import { Secret } from "./sequenced/secret";
 import { Display } from "./sequenced/display";
 import { Tail, type Tailed, tailValidator } from "./sequenced/tail";
@@ -848,6 +849,8 @@ export const hosted = mutation({
       handles: v.optional(handlesValidator()),
       /** {@link Collected} */
       dropped: v.optional(v.bytes()),
+      /** docs/spec/sync/keys.yaml, Ordered; docs/spec/fields/sealed.yaml, Audience */
+      senders: sendersValidator(),
     };
   },
   get returns() {
@@ -855,8 +858,10 @@ export const hosted = mutation({
   },
   handler: async (
     ctx,
-    { audiences, held, owed, writes, handles, dropped },
+    { audiences, held, owed, writes, handles, dropped, senders },
   ): Promise<Infer<ReturnType<typeof hostedValidator>>> => {
+    const moved = await new Senders(ctx).moved(senders ?? []);
+    if (moved !== undefined) throw moved;
     if (dropped !== undefined) await collected(ctx, dropped);
     if (audiences.length === 0 && held.length === 0 && writes.length === 0)
       return { kind: "hosted", held: [], logged: [], named: [], woken: [] };

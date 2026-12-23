@@ -299,6 +299,8 @@ pub struct Core {
     slot: Slot,
     /// docs/spec/sync/keys.yaml, Entropy
     sealing: seal::Entropy,
+    /// docs/spec/sync/keys.yaml, Resealed
+    resealing: Option<(String, Option<sealer::Seen>)>,
     #[cfg(feature = "counters")]
     corrupting: Option<u32>,
     #[cfg(feature = "counters")]
@@ -621,6 +623,7 @@ impl Core {
             session_token: None,
             answers: Vec::new(),
             reconcile: carry::Reconcile::default(),
+            resealing: None,
             broken,
             budgets: step::Budgets::default(),
             landings: VecDeque::new(),

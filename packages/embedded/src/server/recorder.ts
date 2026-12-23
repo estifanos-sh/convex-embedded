@@ -11,8 +11,6 @@ import { validateJson, worded } from "../client/validate";
 import { validatorText, valueText } from "../client/shown";
 import type { Reserved } from "../../../../docs/spec/runtime/schema.yaml";
 import { Cells } from "../lib/cells";
-import { Hex } from "../lib/digest";
-import { Reader } from "../lib/reader";
 import { Rows } from "../lib/rows";
 import { TableNumber } from "../lib/table";
 import { fieldValue } from "../schema/field";
@@ -63,9 +61,6 @@ import type { Nested } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Overlay } from "./overlay";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
-
-/** The bytes of an envelope's sender handle (fields/sealed.yaml, Envelope). */
-const HANDLE = 8;
 
 /** {@link Removed} */
 const UNCHANGED: ReadonlyMap<string, ConvexValue | undefined> = new Map();
@@ -350,25 +345,11 @@ export class Recorder extends Capture implements HostedWriter {
     for (const [field, value] of Object.entries(row)) {
       const declared = value instanceof ArrayBuffer ? fields.get(field) : undefined;
       if (declared === undefined || !(value instanceof ArrayBuffer)) continue;
-      const handle = Recorder.#sender(value);
+      const handle = Capture.handle(value);
       const { table: owner, audience } = declared;
       if (handle !== undefined) sealed.push({ field, audience, table: owner, handle });
     }
     return sealed;
-  }
-
-  /** {@link Audience}: an envelope's sender handle, the 8 bytes after its version and generation,
-   * each a varint (fields/sealed.yaml, Envelope); none for a value too short to be one. */
-  static #sender(this: void, envelope: ArrayBuffer): string | undefined {
-    const input = new Reader(new Uint8Array(envelope));
-    try {
-      input.u32();
-      input.u32();
-      return Hex.encode(input.take(HANDLE));
-    } catch {
-      // A value too short to spell a header and a handle names no sender.
-      return undefined;
-    }
   }
 
   /** {@link Audience}, {@link Stated} */

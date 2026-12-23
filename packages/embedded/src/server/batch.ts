@@ -15,6 +15,7 @@ import {
   epochValidator,
   errorValidator,
   heldAnswerValidator,
+  resealValidator,
 } from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
 import { Judged } from "../component/sequenced/judged";
@@ -29,7 +30,8 @@ import { carriedValidator } from "../component/carried";
 import { appendValidator, appendedValidator } from "../component/keyring";
 import { stoodValidator } from "../component/carrier";
 import { droppedValidator } from "../component/sequenced/collect";
-import { roomClaimValidator, roomFrameValidator, roomUnitValidator } from "../component/room";
+import { roomClaimValidator, roomFramedFields, roomUnitValidator } from "../component/room";
+import { envelopedValidator } from "../component/senders";
 import { pairValidator, versionValidator } from "../component/chunked/version";
 import { rowValidator, writtenValidator } from "../schema/embedded";
 import { enteredValidator, heldLeftValidator, placeValidator } from "../component/chunked/heads";
@@ -227,10 +229,7 @@ export const pushedValidator = () =>
     unfolded: v.optional(v.array(unfoldedValidator())),
     /** {@link Untyped}, {@link RefusedLaw} */
     failed: v.optional(failedValidator()),
-    /** {@link Headed}: its room frames, one a room it wrote rows of. */
-    frames: v.optional(v.array(roomFrameValidator())),
-    /** {@link SupersededLaw}: the foreign room records it overwrote blindly. */
-    claims: v.optional(v.array(roomClaimValidator())),
+    ...roomFramedFields(),
     /** {@link Image} */
     sealed: v.optional(v.array(sealedImageValidator())),
     /** {@link Borne} */
@@ -419,7 +418,7 @@ export type RecordAnswer = Infer<ReturnType<typeof recordAnswerValidator>>;
  */
 export const sentAnswerValidator = () =>
   v.object({
-    ...answerValidator().omit("readyThrough", "effects", "fields", "held").fields,
+    ...answerValidator().omit("readyThrough", "effects", "fields", "held", "reseal").fields,
     readyThrough: v.optional(v.number()),
     effects: v.optional(
       v.object({
@@ -431,18 +430,21 @@ export const sentAnswerValidator = () =>
     held: v.optional(pagedValidator(heldAnswerValidator())),
     rows: v.optional(pagedValidator(changeValidator())),
     same: v.optional(pagedValidator(v.number())),
+    /** docs/spec/sync/keys.yaml, Resealed */
+    reseal: v.optional(pagedValidator(resealValidator())),
   });
 export type SentAnswer = Infer<ReturnType<typeof sentAnswerValidator>>;
 
 /** {@link Answered}: `answer` as the device reads it, the answer of the record of `counter`. */
 export function encodeAnswer(answer: RecordAnswer, counter: number | undefined): SentAnswer {
-  const { readyThrough, rows, same, effects, fields, held, bare: _, ...rest } = answer;
+  const { readyThrough, rows, same, effects, fields, held, reseal, bare: _, ...rest } = answer;
   const sent: SentAnswer = rest;
   if (readyThrough !== counter) sent.readyThrough = readyThrough;
   if (rows.length > 0) sent.rows = Paged.encode(rows);
   if (same !== undefined && same.length > 0) sent.same = Paged.encode(same);
   if (fields !== undefined && fields.length > 0) sent.fields = Paged.encode(fields);
   if (held !== undefined && held.each.length > 0) sent.held = Paged.encode(Judged.decode(held));
+  if (reseal !== undefined && reseal.length > 0) sent.reseal = Paged.encode(reseal);
   if (effects !== undefined) {
     const { inserts, ...made } = effects;
     sent.effects = made;
@@ -819,6 +821,8 @@ export const judgmentValidator = () =>
       held: v.optional(v.array(heldAnswerValidator())),
     }),
     v.object({ kind: v.literal("again") }),
+    /** docs/spec/sync/keys.yaml, Resealed */
+    v.object({ kind: v.literal("reseal"), reseal: v.array(resealValidator()) }),
   );
 export type Judgment = Infer<ReturnType<typeof judgmentValidator>>;
 
@@ -1118,6 +1122,8 @@ export const joinedValidator = () =>
     files: v.optional(v.array(claimValidator())),
     /** docs/spec/fields/lineage.yaml, Inline */
     refiled: v.optional(refiledValidator()),
+    /** docs/spec/sync/keys.yaml, Ordered; docs/spec/mutations/nested.yaml, Seated */
+    enveloped: v.optional(v.array(envelopedValidator())),
     value: v.any(),
     refused: v.optional(v.string()),
     /** docs/spec/sync/peers.yaml, Housed */

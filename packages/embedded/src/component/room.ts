@@ -81,11 +81,16 @@ export const roomUnitValidator = () =>
   });
 export type RoomUnit = Infer<ReturnType<typeof roomUnitValidator>>;
 
+/** {@link Headed}, {@link SupersededLaw} */
+export const roomFramedFields = () => ({
+  frames: v.optional(v.array(roomFrameValidator())),
+  claims: v.optional(v.array(roomClaimValidator())),
+});
+
 /** {@link Headed} */
 export const roomPushValidator = () =>
   v.object({
-    frames: v.optional(v.array(roomFrameValidator())),
-    claims: v.optional(v.array(roomClaimValidator())),
+    ...roomFramedFields(),
     units: v.optional(v.array(roomUnitValidator())),
     /** {@link SupersededLaw} */
     read: v.optional(v.array(readCellValidator())),

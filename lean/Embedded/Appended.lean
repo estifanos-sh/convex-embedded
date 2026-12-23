@@ -198,9 +198,14 @@ def adv : Resent.State → Resent.Input → Resent.State
   | .Stubbed, .Untyped => .Ended
   | .Prepared, .Untyped => .Isolated
   | .Isolated, .Untyped => .Stubbed
+  | .Unloaded m g, .Untyped => .Unloaded m g
   | .Piped, .Stale | .Alone, .Stale => .Prepared
   | m, .Stale => m
   | m, .Again => m
+  | .Piped, .Reseal g | .Alone, .Reseal g | .Prepared, .Reseal g | .Isolated, .Reseal g => .Unloaded 0 g
+  | m, .Reseal _ => m
+  | .Unloaded m g, .Resealed k => if m = k then .Piped else .Unloaded m g
+  | m, .Resealed _ => m
 
 /-- A 1011 blames a record only when one was on the session. -/
 def blame (s : Sys) : Resent.Input :=
@@ -850,9 +855,10 @@ theorem queue_bound (h : Reach B kind growth s) : s.inbox.countP (cur s) ≤ win
   have i := reach_inv B kind growth h
   have := i.queue; have := i.window; omega
 
-theorem adv_step (hm : m ≠ .Ended) (hi : i = .Answered ∨ i = .Untyped ∨ i = .Again) :
+theorem adv_step (hm : m ≠ .Ended) (hu : ∀ a g, m ≠ .Unloaded a g) (hi : i = .Answered ∨ i = .Untyped ∨ i = .Again) :
     Resent.Step m i (adv m i) := by
-  cases m <;> rcases hi with rfl | rfl | rfl <;> first | exact absurd rfl hm | constructor
+  cases m <;> rcases hi with rfl | rfl | rfl <;> 
+    first | exact absurd rfl hm | exact absurd rfl (hu _ _) | constructor
 
 theorem blame_is (s : Sys) : blame s = .Answered ∨ blame s = .Untyped ∨ blame s = .Again := by
   unfold blame; split <;> simp
@@ -870,26 +876,34 @@ theorem answered_inbox (s : Sys) (r : Reply) (o : Outcome) : (answered s r o).in
 
 /-- `docs/spec/sync/push.yaml, Resent`: a step moves the device's mode exactly as the machine's
 step for the event it names, and a step naming none leaves the mode. -/
-theorem mode_resent (hs : Step B kind growth s l t) :
+theorem mode_resent (hs : Step B kind growth s l t) (hu : ∀ a g, s.mode ≠ .Unloaded a g) :
     (∀ i, l = .device (some i) → Resent.Step s.mode i t.mode) ∧
       ((∀ i, l ≠ .device (some i)) → t.mode = s.mode) := by
   cases hs with
   | answered r o hm =>
     refine ⟨fun i e => ?_, fun n => absurd rfl (n _)⟩
     cases e; rw [answered_mode]
-    have := adv_step hm (i := .Answered) (Or.inl rfl)
+    have := adv_step hm hu (i := .Answered) (Or.inl rfl)
     cases k : s.mode <;> rw [k] at this hm <;> first | exact absurd rfl hm | exact this
   | failed _ hm =>
-    exact ⟨fun i e => (by cases e; exact adv_step hm (Or.inr (Or.inl rfl))), fun n => absurd rfl (n _)⟩
+    exact ⟨fun i e => (by cases e; exact adv_step hm hu (Or.inr (Or.inl rfl))), fun n => absurd rfl (n _)⟩
   | closed hm =>
-    exact ⟨fun i e => (by cases e; exact adv_step hm (blame_is s)), fun n => absurd rfl (n _)⟩
+    exact ⟨fun i e => (by cases e; exact adv_step hm hu (blame_is s)), fun n => absurd rfl (n _)⟩
   | again hm =>
-    exact ⟨fun i e => (by cases e; exact adv_step hm (Or.inr (Or.inr rfl))), fun n => absurd rfl (n _)⟩
+    exact ⟨fun i e => (by cases e; exact adv_step hm hu (Or.inr (Or.inr rfl))), fun n => absurd rfl (n _)⟩
   | _ => exact ⟨fun i e => (by cases e), fun _ => rfl⟩
 
 theorem adv_stub (h : adv m i = .Stubbed) (hn : m ≠ .Stubbed) :
     (m = .Alone ∨ m = .Isolated) ∧ i = .Untyped := by
-  cases m <;> cases i <;> simp_all [adv]
+  cases m <;> cases i <;> simp only [adv] at h <;> (try split at h) <;> simp_all
+
+theorem label_reseal (hs : Step B kind growth s l t) (g : Nat) :
+    l ≠ .device (some (.Reseal g)) := by
+  cases hs with
+  | closed _ =>
+    intro e; simp only [Label.device.injEq, Option.some.injEq] at e
+    rcases blame_is s with k | k | k <;> rw [k] at e <;> cases e
+  | _ => intro e; cases e
 
 theorem label_stale (hs : Step B kind growth s l t) : l ≠ .device (some .Stale) := by
   cases hs with
@@ -904,21 +918,29 @@ theorem resent_prepared (h : Resent.Step m i .Prepared) (hm : m ≠ .Prepared) :
 theorem resent_isolated (h : Resent.Step m i .Isolated) (hm : m ≠ .Isolated) : m = .Prepared := by
   cases h <;> first | rfl | exact absurd rfl hm
 
+theorem resent_unloaded (h : Resent.Step m i (.Unloaded a g)) (hm : ∀ a g, m ≠ .Unloaded a g) :
+    ∃ g, i = .Reseal g := by
+  cases h <;> first | exact ⟨_, rfl⟩ | exact absurd rfl (hm _ _)
+
 theorem step_unprepared (hs : Step B kind growth s l t)
-    (hm : s.mode ≠ .Prepared ∧ s.mode ≠ .Isolated) : t.mode ≠ .Prepared ∧ t.mode ≠ .Isolated := by
-  obtain ⟨hd, hn⟩ := mode_resent B kind growth hs
+    (hm : s.mode ≠ .Prepared ∧ s.mode ≠ .Isolated ∧ ∀ a g, s.mode ≠ .Unloaded a g) :
+    t.mode ≠ .Prepared ∧ t.mode ≠ .Isolated ∧ ∀ a g, t.mode ≠ .Unloaded a g := by
+  obtain ⟨hd, hn⟩ := mode_resent B kind growth hs hm.2.2
   by_cases e : ∃ i, l = .device (some i)
   · obtain ⟨i, rfl⟩ := e
     have k := hd i rfl
-    refine ⟨fun ht => ?_, fun ht => ?_⟩ <;> rw [ht] at k
+    refine ⟨fun ht => ?_, fun ht => ?_, fun a g ht => ?_⟩ <;> rw [ht] at k
     · exact label_stale B kind growth hs (by rw [resent_prepared k hm.1])
-    · exact hm.1 (resent_isolated k hm.2)
+    · exact hm.1 (resent_isolated k hm.2.1)
+    · obtain ⟨g, rfl⟩ := resent_unloaded k hm.2.2
+      exact label_reseal B kind growth hs g rfl
   · rw [hn (fun i e' => e ⟨i, e'⟩)]; exact hm
 
-/-- `docs/spec/sync/push.yaml, Resent`: no step of this model answers stale, so its device never
-prepares a record first, nor sends one so prepared alone. -/
+/-- `docs/spec/sync/push.yaml, Resent`: no step of this model answers stale or reseal, so its device
+never prepares a record first, sends one so prepared alone, nor waits to seal one again
+(`Resealed.lean` models that wait). -/
 theorem reach_unprepared (h : Reach B kind growth s) :
-    s.mode ≠ .Prepared ∧ s.mode ≠ .Isolated := by
+    s.mode ≠ .Prepared ∧ s.mode ≠ .Isolated ∧ ∀ a g, s.mode ≠ .Unloaded a g := by
   induction h with
   | init => simp [init]
   | step _ hs ih => exact step_unprepared B kind growth hs ih
@@ -941,12 +963,12 @@ theorem stub_isolated (h : Reach B kind growth s) (hs : Step B kind growth s l t
   | answered r o =>
     rw [answered_mode] at ht; cases ht
   | failed r _ hr he hl hf =>
-    have am := (adv_stub ht hn).1.resolve_right (reach_unprepared B kind growth h).2
+    have am := (adv_stub ht hn).1.resolve_right (reach_unprepared B kind growth h).2.1
     obtain ⟨l1, l2, l3⟩ := i.lone (Or.inl am)
     rw [alone am] at l1 l2 l3
     exact ⟨am, rfl, Or.inr ⟨r, hr, l3 r hr (by simp [cur, he]), hf⟩, l1, l2, l3⟩
   | closed _ =>
-    have am := (adv_stub ht hn).1.resolve_right (reach_unprepared B kind growth h).2
+    have am := (adv_stub ht hn).1.resolve_right (reach_unprepared B kind growth h).2.1
     have ai := (adv_stub ht hn).2
     obtain ⟨l1, l2, l3⟩ := i.lone (Or.inl am)
     rw [alone am] at l1 l2 l3

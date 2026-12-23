@@ -625,6 +625,11 @@ enum Resent {
     Isolated {
         counter: u64,
     },
+    /// docs/spec/sync/keys.yaml, Resealed
+    Unloaded {
+        mutation: String,
+        named: Vec<crate::push::Reseal>,
+    },
     Ended,
 }
 
@@ -635,6 +640,7 @@ impl Resent {
             Self::Stubbed { refusal, .. } => State::Stub(*refusal),
             Self::Ended => State::Ended,
             Self::Prepared { .. } | Self::Isolated { .. } => State::Prepared,
+            Self::Unloaded { .. } => State::Unloaded,
             Self::Piped | Self::Alone { .. } => State::Queued,
         }
     }
@@ -673,6 +679,7 @@ impl Resent {
             | Self::Stubbed { .. }
             | Self::Prepared { .. }
             | Self::Isolated { .. }
+            | Self::Unloaded { .. }
             | Self::Ended => State::Queued,
         })
     }
@@ -715,7 +722,7 @@ impl Resent {
             | Self::Stubbed { counter, .. }
             | Self::Prepared { counter }
             | Self::Isolated { counter } => Some(*counter),
-            Self::Piped | Self::Ended => None,
+            Self::Piped | Self::Unloaded { .. } | Self::Ended => None,
         };
         if through.is_some_and(|through| counter >= through) {
             *self = Self::Piped;
@@ -728,7 +735,7 @@ impl Resent {
             Self::Alone { counter, .. }
             | Self::Stubbed { counter, .. }
             | Self::Isolated { counter } => Some(*counter),
-            Self::Piped | Self::Prepared { .. } | Self::Ended => None,
+            Self::Piped | Self::Prepared { .. } | Self::Unloaded { .. } | Self::Ended => None,
         }
     }
 }
@@ -967,6 +974,31 @@ impl PushLane {
             (true, true) | (false, false) => {}
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/keys.yaml, Resealed
+    pub(crate) fn resealing(&self) -> Option<(&str, &[crate::push::Reseal])> {
+        match &self.resent {
+            Resent::Unloaded { mutation, named } => Some((mutation, named)),
+            Resent::Piped
+            | Resent::Alone { .. }
+            | Resent::Stubbed { .. }
+            | Resent::Prepared { .. }
+            | Resent::Isolated { .. }
+            | Resent::Ended => None,
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Resealed
+    pub(crate) fn resealed(&mut self, mutation_id: &str) {
+        if !matches!(&self.resent, Resent::Unloaded { mutation: waiting, .. } if waiting == mutation_id)
+        {
+            return;
+        }
+        let (_, effects) = self.resent.outcome().step(Event::Resealed);
+        if effects.iter().any(|effect| effect == Effect::Resend) {
+            self.resent = Resent::Piped;
+        }
     }
 
     /// docs/spec/fields/sequencer.yaml, Lag; docs/spec/sync/status.yaml, Idle
@@ -1671,6 +1703,14 @@ impl PushLane {
                             .stale(sent, last.map_or(sent.commit_seq, |(seq, _)| seq));
                         break 'answers;
                     }
+                    // docs/spec/sync/keys.yaml, Resealed
+                    Effect::Reseal => {
+                        self.resent = Resent::Unloaded {
+                            mutation: sent.mutation_id.clone(),
+                            named: std::mem::take(&mut answer.reseal),
+                        };
+                        break 'answers;
+                    }
                     _ => continue,
                 };
                 // docs/spec/sync/push.yaml, Lost
@@ -2143,6 +2183,7 @@ impl PushLane {
         if self.syncing()
             || self.unbound
             || session.refused()
+            || self.resealing().is_some()
             || matches!(self.keys, Keys::Keyless { .. })
             || self.awaits(session, rows)?
         {

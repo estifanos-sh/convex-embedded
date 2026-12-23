@@ -698,7 +698,9 @@ seals each keyring's values under the newest generation of it that it holds, whe
 seats its account. With every keyring loaded to the generation its `reseal` names, the push it sends
 next is applied (`fold_settles`); a keyring that moved refuses it whole (`fold_refused`), and a
 `reseal` needs a value under an older generation of a keyring that seats the account
-(`fold_reseal`). -/
+(`fold_reseal`). `Fold` is a stateless decision, not a second machine: the step model's theorems
+(`filed_stays`, `replayed`, `never_reclaimed`, `resealed_newest`, `refused_true`) hold for the
+record as a whole, `serve`'s one-keyring condition read as this fold's decision. -/
 
 namespace Fold
 

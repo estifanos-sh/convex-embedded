@@ -12,6 +12,7 @@ import { positionsValidator } from "./sequenced/lineage";
 import { showsValidator } from "./sequenced/shows";
 import { tailValidator } from "./sequenced/tail";
 import { roomPushValidator } from "./room";
+import { sendersValidator } from "./senders";
 import { appendValidator } from "./keyring";
 import { stoodValidator } from "./carrier";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
@@ -113,4 +114,8 @@ export const pushedValidator = () =>
     starts: v.optional(v.array(startValidator())),
     /** docs/spec/sync/peers.yaml, Headed */
     room: v.optional(roomPushValidator()),
+    /** docs/spec/sync/keys.yaml, Ordered; docs/spec/fields/sealed.yaml, Audience */
+    senders: sendersValidator(),
+    /** docs/spec/sync/keys.yaml, Resealed */
+    principal: v.optional(v.string()),
   });

@@ -133,12 +133,14 @@ export class Mutation {
       const asking = await this.asking(run.capture, writes);
       const { logged } = asking;
       const audiences = run.capture.cross();
+      const senders = await run.capture.senders();
       // docs/spec/storage/component/tables.md, Crossed
       const answered =
         logged.length === 0 &&
         asking.held.length === 0 &&
         audiences.length === 0 &&
-        dropped.length === 0
+        dropped.length === 0 &&
+        senders.length === 0
           ? undefined
           : await ctx.runMutation(component.fields.hosted, {
               audiences: Mutation.#audiences(audiences),
@@ -147,6 +149,7 @@ export class Mutation {
               writes: await Promise.all(logged.map(async (write) => await author.hosting(write))),
               ...(handles === undefined ? {} : { handles }),
               ...(dropped.length === 0 ? {} : { dropped: Rows.encode(dropped) }),
+              ...(senders.length === 0 ? {} : { senders }),
             });
       if (answered?.kind === "refused") throw Mutation.#refused(audiences, answered.at);
       const { renders } = await this.held(

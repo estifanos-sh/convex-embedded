@@ -1,11 +1,19 @@
-import { type Infer, v } from "convex/values";
+import { ConvexError, type Infer, v } from "convex/values";
 
 import { Cells } from "../lib/cells";
-import type { Rows } from "../lib/rows";
+import { Hex } from "../lib/digest";
+import { Rows } from "../lib/rows";
+import { Keyrings } from "./keyring";
 import type { RoomUnit } from "./room";
 import type { Doc, QueryCtx } from "./server";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
-import type { Borne, Ordered, Sender, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
+import type {
+  Borne,
+  Ordered,
+  Resealed,
+  Sender,
+  Succeeded,
+} from "../../../../docs/spec/sync/keys.yaml";
 
 /** {@link Audience}; docs/spec/fields/sealed.yaml, Envelope */
 export const sealedHandleValidator = () =>
@@ -17,9 +25,40 @@ export const sealedHandleValidator = () =>
   });
 export type SealedHandle = Infer<ReturnType<typeof sealedHandleValidator>>;
 
-/** {@link Sender}, {@link Audience} */
+/** {@link Audience}, {@link Resealed} */
+export const audienceHandleValidator = () =>
+  v.object({ table: v.string(), row: v.string(), handle: v.string() });
+export type AudienceHandle = Infer<ReturnType<typeof audienceHandleValidator>>;
+
+/** {@link Audience}; docs/spec/mutations/nested.yaml, Seated */
+export const envelopedValidator = () =>
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    field: v.string(),
+    sealed: v.optional(audienceHandleValidator()),
+  });
+export type Enveloped = Infer<ReturnType<typeof envelopedValidator>>;
+
+/** {@link Ordered}, {@link Audience} */
+export const sendersValidator = () => v.optional(v.array(audienceHandleValidator()));
+
+type Moved = { code: "EMBEDDED_REJECTED"; reason: "moved"; message: string };
+
+/** {@link Resealed} */
+export type Reseal = { handle: ArrayBuffer; generation: number };
+
+/** {@link Resealed} */
+export type Decided =
+  | { kind: "moved"; error: ConvexError<Moved> }
+  | { kind: "reseal"; reseal: Reseal[] }
+  | undefined;
+
+/** {@link Sender}, {@link Audience}, {@link Ordered}, {@link Resealed} */
 export class Senders {
-  constructor(private readonly db: QueryCtx["db"]) {}
+  readonly #filed = new Map<string, Doc<"senders">[]>();
+
+  constructor(private readonly ctx: QueryCtx) {}
 
   /** {@link Audience}, {@link Ordered}, {@link Borne} */
   async hold(units: readonly RoomUnit[], rooted: Rows<true>): Promise<boolean> {
@@ -31,10 +70,7 @@ export class Senders {
         if (room === undefined) return false;
         if (seen.has(table, room, handle)) continue;
         seen.add(table, room, handle);
-        const records = await this.db
-          .query("senders")
-          .withIndex("by_sender", (q) => q.gte("sender", handle).lt("sender", `${handle}g`))
-          .collect();
+        const records = await this.#records(handle);
         const held =
           records.length === 0 ? rooted.has(table, room) : await this.#names(records, table, room);
         if (!held) return false;
@@ -43,13 +79,86 @@ export class Senders {
     return true;
   }
 
+  /** {@link Resealed} */
+  async decide(
+    handles: readonly AudienceHandle[],
+    principal: string | undefined,
+  ): Promise<Decided> {
+    const keyrings = new Keyrings(this.ctx);
+    const heads = new Rows<Doc<"keyrings"> | null>();
+    const older = new Rows<string[]>();
+    for (const { table, row, handle } of handles) {
+      let head = heads.get(table, row);
+      if (head === undefined) {
+        head = await this.ctx.db
+          .query("keyrings")
+          .withIndex("by_table_and_row_and_status", (q) =>
+            q.eq("table", table).eq("row", row).eq("status.kind", "keyed"),
+          )
+          .first();
+        heads.set(table, row, head);
+      }
+      if (head?.status.kind !== "keyed") continue;
+      const key = head.status.key;
+      const id = head._id;
+      if ((await this.#records(handle)).some((filed) => filed.keyring === id && filed.key === key))
+        continue;
+      const stale = older.get(table, row) ?? [];
+      stale.push(handle);
+      older.set(table, row, stale);
+    }
+    const reseal: Reseal[] = [];
+    for (const [table, row, stale] of older.entries()) {
+      const head = heads.get(table, row);
+      if (head === undefined || head === null) continue;
+      if (principal === undefined || !(await keyrings.seats(principal, head))) {
+        return Senders.#moved();
+      }
+      const generation = await keyrings.newest(head);
+      for (const handle of stale) {
+        const bytes = Hex.decode(handle);
+        if (bytes !== undefined) reseal.push({ handle: bytes.slice().buffer, generation });
+      }
+    }
+    return reseal.length === 0 ? undefined : { kind: "reseal", reseal };
+  }
+
+  /** {@link Resealed} */
+  async moved(handles: readonly AudienceHandle[]): Promise<ConvexError<Moved> | undefined> {
+    const decided = await this.decide(handles, undefined);
+    return decided === undefined ? undefined : Senders.#moved().error;
+  }
+
+  /** {@link Sender} */
+  async #records(handle: string): Promise<readonly Doc<"senders">[]> {
+    const held = this.#filed.get(handle);
+    if (held !== undefined) return held;
+    const records = await this.ctx.db
+      .query("senders")
+      .withIndex("by_sender", (q) => q.gte("sender", handle).lt("sender", `${handle}g`))
+      .collect();
+    this.#filed.set(handle, records);
+    return records;
+  }
+
   /** {@link Succeeded} */
   async #names(records: readonly Doc<"senders">[], table: string, row: string): Promise<boolean> {
     for (const keyring of new Set(records.map((record) => record.keyring))) {
-      const head = await this.db.get("keyrings", keyring);
+      const head = await this.ctx.db.get("keyrings", keyring);
       if (head?.table !== table || head.row !== row) continue;
       if (head.status.kind === "keyed" || head.status.kind === "succeeded") return true;
     }
     return false;
+  }
+
+  static #moved(this: void): { kind: "moved"; error: ConvexError<Moved> } {
+    return {
+      kind: "moved",
+      error: new ConvexError({
+        code: "EMBEDDED_REJECTED",
+        reason: "moved",
+        message: "A sealed write's envelope is sealed to an audience its row no longer has.",
+      }),
+    };
   }
 }

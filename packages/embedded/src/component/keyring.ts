@@ -49,6 +49,7 @@ import type {
   Staged as Staging,
   Strict,
   Succeeded,
+  Resealed,
 } from "../../../../docs/spec/sync/keys.yaml";
 import type { Requested } from "../../../../docs/spec/sync/seal.yaml";
 
@@ -712,7 +713,7 @@ export class Keyrings {
       }));
       await part("senders", async () => ({
         key,
-        records: await this.#sendersOf(head, key, "", count),
+        records: await this.sendersOf(head, key, "", count),
       }));
       if (refusals["recipients"] !== undefined) refusals["key"] = key;
     }
@@ -1158,11 +1159,11 @@ export class Keyrings {
     after: string,
     count: number,
   ): Promise<Array<{ sender: string; bytes: ArrayBuffer }>> {
-    return await this.#sendersOf(await this.#member(principal, root), key, after, count);
+    return await this.sendersOf(await this.#member(principal, root), key, after, count);
   }
 
   /** {@link Sender} */
-  async #sendersOf(
+  async sendersOf(
     head: Head,
     key: string,
     after: string,
@@ -1407,6 +1408,18 @@ export class Keyrings {
   /** {@link Staging} */
   async #logged(head: Head, at: number): Promise<Doc<"entries"> | undefined> {
     return await new Named(this.ctx, head, false).row(at);
+  }
+
+  /** {@link Resealed} */
+  async seats(principal: string, head: Head): Promise<boolean> {
+    return (await this.#seat(principal, head)) === "member";
+  }
+
+  /** {@link Resealed}, {@link Succeeded} */
+  async newest(head: Head): Promise<number> {
+    const first = head.succeeds === undefined ? undefined : await this.#logged(head, 1);
+    const stated = first === undefined ? undefined : Keyrings.entry(first.bytes).entry.body.op;
+    return (stated?.op === "succeeds" ? stated.generations : 0) + head.generations - 1;
   }
 
   async #member(principal: string, root: string | undefined): Promise<Head> {
