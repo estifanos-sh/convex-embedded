@@ -1561,6 +1561,13 @@
   {
     "side": "scale",
     "harness": "enterprise scale",
+    "gate": "shapes runs: each write's runs, lost attempts and crossings a call beside its plain twin",
+    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a collaborative text edit's push loses an OCC race to `_embedded/transport/_settle:run` on `embedded/rowControls` 29 times in 30 calls while the edit before it settles, and 80 times in 60 calls with two writers on one field where plain loses 30, and its pushes cross into Embedded twice at most; with no job pending it loses none but still runs 150 functions in 30 calls (its push, the settles it schedules and the pulls they wake) where plain runs 30 (docs/spec/fields/log.yaml, Settled, Hold)"
+  },
+  {
+    "side": "scale",
+    "harness": "enterprise scale",
     "gate": "shapes pushed: documents each write's push reads and writes beside its plain twin",
     "owner": "fence-ask (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
     "cause": "a push reads about 4 documents and writes 2 before its handler's rows, and 1 more read and 1 more write each row it inserts, where its record owns its admission row and a mints row each insert and pages no receipt (docs/spec/mutations/admission.yaml, Slot): one insert reads 5 and writes 4 where its plain twin reads 0 and writes 1, 20 inserts 24 and 42 beside 0 and 20; the rest is the push's own reads beside its run, its admission row's 2 reads, its stamp and rooting reads, and the get of each row its handler inserted, charged as Convex charges a get (docs/spec/fields/log.yaml, Snapshot); a collaborative edit beside a running settle reads 42 and writes 10 a call, its push losing an OCC race to `_settle:run` on `embedded/rowControls` 0.9 times a call"

@@ -318,14 +318,19 @@ export const entered = query({
   },
 });
 
-// How many of the deployment's newest scheduled jobs are still to run: a settle a push scheduled
-// runs before this answers 0.
+// Whether any of the deployment's scheduled jobs is still to run: a settle a push scheduled runs
+// before this answers 0.
 export const pending = query({
   args: {},
   handler: async (ctx) =>
-    (await ctx.db.system.query("_scheduled_functions").order("desc").take(8)).filter(
-      (job) => job.state.kind === "pending" || job.state.kind === "inProgress",
-    ).length,
+    (await ctx.db.system
+      .query("_scheduled_functions")
+      .filter((q) =>
+        q.or(q.eq(q.field("state.kind"), "pending"), q.eq(q.field("state.kind"), "inProgress")),
+      )
+      .first()) === null
+      ? 0
+      : 1,
 });
 
 export const spent = query({
@@ -1206,11 +1211,26 @@ const grownRows = (events: readonly Record<string, unknown>[]): void => {
 };
 
 /**
- * The documents each write shape's pushes read and write a call beside its plain twin's run, from
- * `events`: red past the twin's, plus each record's own admission row, which holds its receipt in
- * its slot, and the `mints` row of each row it inserts, which reads none
- * (docs/spec/fields/log.yaml, Snapshot; fields/lineage.yaml, Filed; mutations/admission.yaml,
- * Slot; Principle 7).
+ * Whether a shape's counts leave `event` out: the bench's own `ranges:` watch, and the runs of an
+ * application component other than Embedded (Convex Auth's sign-in loop), which neither arm's
+ * calls make (storage/component/tables.md, Crossed).
+ */
+const unshaped = (event: Record<string, unknown>): boolean => {
+  const component = event.componentPath;
+  return (
+    (text(event.identifier) ?? "").startsWith("ranges:") ||
+    (typeof component === "string" && component !== "" && component !== "embedded")
+  );
+};
+
+/**
+ * Each write shape's counted work a call beside its plain twin's, from `events`: two verdicts, each
+ * red past the twin's. The documents its pushes read and write, plus each record's own admission
+ * row, which holds its receipt in its slot, and the `mints` row of each row it inserts, which reads
+ * none (docs/spec/fields/log.yaml, Snapshot; fields/lineage.yaml, Filed; mutations/admission.yaml,
+ * Slot; Principle 7). And its runs, its attempts that lost an optimistic concurrency race, and the
+ * Embedded crossings its pushes made under the call stamps, at most one a push
+ * (docs/spec/fields/log.yaml, Hold).
  */
 const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
   const sizes = new Set<number>();
@@ -1219,60 +1239,85 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
     if (size !== undefined) sizes.add(Number(size));
   }
   for (const size of sizes) {
-    const counted: Record<string, number> = {};
-    const reds: string[] = [];
+    const documents: Record<string, number> = {};
+    const runs: Record<string, number> = {};
+    const [unread, over, busy]: string[][] = [[], [], []];
     for (const { name, write } of shapes) {
       if (write === undefined) continue;
       const calls = SAMPLES * (write.records ?? 1) * (write.writers ?? 1);
       const side = (identifier: string, arm: string) => {
         const found = windows.find((one) => one.name === `shapes ${size} ${name} ${arm}`);
-        let runs = 0;
-        let unmetered = 0;
-        let reads = 0;
-        let writes = 0;
+        const tally = { runs: 0, unmetered: 0, reads: 0, writes: 0, all: 0, lost: 0 };
         for (const event of events) {
-          if (text(event.identifier) !== identifier || typeof event.timestamp !== "number")
-            continue;
+          const named = text(event.identifier) ?? "";
+          if (unshaped(event) || typeof event.timestamp !== "number") continue;
           if (found === undefined || event.timestamp < found.first || event.timestamp > found.last)
             continue;
+          tally.all += 1;
+          if (event.occInfo) tally.lost += 1;
+          if (named !== identifier) continue;
           const usage = record(event.usageStats);
           const read = Number(usage?.databaseReadDocuments);
           const wrote = Number(usage?.databaseWriteDocuments);
           if (!Number.isFinite(read) || !Number.isFinite(wrote)) {
-            unmetered += 1;
+            tally.unmetered += 1;
             continue;
           }
-          runs += 1;
-          reads += read;
-          writes += wrote;
+          tally.runs += 1;
+          tally.reads += read;
+          tally.writes += wrote;
         }
-        const per = (value: number): number => Math.round((value / calls) * 10) / 10;
-        return { runs, unmetered, reads: per(reads), writes: per(writes) };
+        return tally;
       };
+      // Shown a call, rounded; compared as totals, so one document more in all the calls is red.
+      const per = (value: number): number => Math.round((value / calls) * 10) / 10;
       const push = side("embedded:push", "device");
       const plain = side("twins:write", "plain");
       const own = 1 + (write.inserts ?? 0);
-      Object.assign(counted, {
-        [`${name}: pushReads`]: push.reads,
-        [`${name}: pushWrites`]: push.writes,
-        [`${name}: plainReads`]: plain.reads,
-        [`${name}: plainWrites`]: plain.writes,
+      const crossed =
+        rows.find((row) => row.operation === `crossings: ${name}: embedded:push`)?.counted
+          ?.embeddedMost ?? 0;
+      Object.assign(documents, {
+        [`${name}: pushReads`]: per(push.reads),
+        [`${name}: pushWrites`]: per(push.writes),
+        [`${name}: plainReads`]: per(plain.reads),
+        [`${name}: plainWrites`]: per(plain.writes),
+      });
+      Object.assign(runs, {
+        [`${name}: runs`]: per(push.all),
+        [`${name}: plainRuns`]: per(plain.all),
+        [`${name}: lost`]: per(push.lost),
+        [`${name}: plainLost`]: per(plain.lost),
+        [`${name}: crossingsMost`]: crossed,
       });
       if (push.runs === 0 || plain.runs < calls || push.unmetered + plain.unmetered > 0)
-        reds.push(
+        unread.push(
           `${name}: the logs hold ${push.runs} metered pushes and ${plain.runs} metered plain runs (${push.unmetered + plain.unmetered} without usage) for ${calls} calls`,
         );
-      else if (push.reads > plain.reads + own || push.writes > plain.writes + own)
-        reds.push(
-          `${name}: a call's push read ${push.reads} and wrote ${push.writes} where its plain twin read ${plain.reads} and wrote ${plain.writes}, and its record owns ${own} more`,
+      else if (push.reads > plain.reads + own * calls || push.writes > plain.writes + own * calls)
+        over.push(
+          `${name}: its ${calls} calls' pushes read ${push.reads} and wrote ${push.writes} where its plain twin read ${plain.reads} and wrote ${plain.writes}, and each record owns ${own} more`,
+        );
+      if (push.all > plain.all || push.lost > plain.lost || crossed > 1)
+        busy.push(
+          `${name}: its ${calls} calls ran ${push.all} functions, ${push.lost} of them lost to a conflict, where its plain twin ran ${plain.all} and lost ${plain.lost}; its pushes crossed into Embedded at most ${crossed} times`,
         );
     }
+    const verdict = (red: readonly string[]) => (red.length === 0 ? {} : { red: red.join("; ") });
     report({
       axis: "shapes",
       size,
       operation: "pushed: documents each write's push reads and writes beside its plain twin",
-      counted,
-      ...(reds.length === 0 ? {} : { red: reds.join("; ") }),
+      counted: documents,
+      ...verdict([...unread, ...over]),
+    });
+    report({
+      axis: "shapes",
+      size,
+      operation:
+        "runs: each write's runs, lost attempts and crossings a call beside its plain twin",
+      counted: runs,
+      ...verdict([...unread, ...busy]),
     });
   }
 };
@@ -1316,6 +1361,7 @@ const stampedRows = (events: readonly Record<string, unknown>[]): void => {
       named.set(name, [...(named.get(name) ?? []), event]);
     }
     for (const [name, runs] of named) {
+      if (axis === "shapes" && name.startsWith("ranges:")) continue;
       const targets = runs.map((event) =>
         stamps(event).flatMap(({ mark, rest }) => {
           const target = rest[1];
@@ -1336,9 +1382,9 @@ const stampedRows = (events: readonly Record<string, unknown>[]): void => {
         (each) => each.filter((target) => target.includes("auth/public/getSession")).length,
       );
       report({
-        axis: "crossings",
+        axis: axis === "pages" ? "crossings" : "shapes",
         size,
-        operation: shape === undefined ? name : `${shape}: ${name}`,
+        operation: shape === undefined ? name : `crossings: ${shape}: ${name}`,
         counted: {
           runs: runs.length,
           componentCallsPerRun: per(targets.map((each) => each.length)),
@@ -3435,6 +3481,10 @@ interface ShapeWriter {
  */
 const shapesAxis = async (size: number): Promise<void> => {
   const owner = await writing();
+  // The writer's first start mints the account's keyring and pushes it; that is no shape's work.
+  await owner.hold("keys", "_embedded/keys:state");
+  await owner.until("keys", '"kind":"unlocked"');
+  await owner.ask("drop", { tag: "keys" });
   const plain = new ConvexClient(backend.url, { logger: false });
   const plainOther = new ConvexClient(backend.url, { logger: false });
   let other: Device | undefined;
@@ -3518,6 +3568,9 @@ const shapesAxis = async (size: number): Promise<void> => {
     const group = window.replaceAll(" ", "-");
     const ms: number[] = [];
     const local: number[] = [];
+    // The shape before it, and the device's own start, leave nothing running into this window.
+    await owner.ask("idle");
+    await settled();
     if (shape.write !== undefined) {
       const { reads = 0, inserts = 0, fields = 0, bytes = 100, edit, records = 1 } = shape.write;
       const calling = await writers(arm, shape.write.writers ?? 1);
@@ -3620,8 +3673,10 @@ const shapesAxis = async (size: number): Promise<void> => {
             });
             await seen;
           } else if (arm === "device") {
-            await owner.hold(`got#${at}`, `${twin[arm]}:get`, { id });
+            // The device's own time to the first answer; dropping the watch after it is no read's.
+            ms.push((await owner.hold(`got#${at}`, `${twin[arm]}:get`, { id })).ms);
             await owner.ask("drop", { tag: `got#${at}` });
+            continue;
           } else await plain.query(makeFunctionReference<"query">(`${twin[arm]}:get`), { id });
           ms.push(performance.now() - began);
         }
@@ -3730,19 +3785,29 @@ try {
     let pulls = 0;
     let exec = 0;
     let writtenBytes = 0;
-    let lost = 0;
-    let lostMs = 0;
-    let settleMs = 0;
+    // Each attempt in one class: a settle's, one that lost a conflict, or one that completed.
+    const attempts = { completed: 0, lost: 0, settle: 0, lostRuns: 0 };
     for (const event of row.axis === "shapes" ? functions.within(found) : []) {
+      if (unshaped(event)) continue;
+      const name = text(event.identifier) ?? "";
       const ms = Number(event.executionTime) * 1000;
-      if (event.occInfo) {
-        lost += 1;
-        lostMs += ms;
-      }
-      if (text(event.identifier)?.includes("_settle") === true) settleMs += ms;
+      if (name.includes("_settle")) attempts.settle += ms;
+      else if (event.occInfo) {
+        attempts.lost += ms;
+        attempts.lostRuns += 1;
+      } else attempts.completed += ms;
     }
-    for (const [name, stats] of functions.functions(found)) {
-      if (row.axis === "shapes" && name.startsWith("ranges:")) continue;
+    const shaped = new Map<string, Record<string, unknown>[]>();
+    for (const event of row.axis === "shapes" ? functions.within(found) : []) {
+      if (unshaped(event)) continue;
+      const name = `${text(event.componentPath) ? `${text(event.componentPath)}/` : ""}${text(event.identifier) ?? ""}`;
+      shaped.set(name, [...(shaped.get(name) ?? []), event]);
+    }
+    const measured =
+      row.axis === "shapes"
+        ? [...shaped].map(([name, events]) => [name, Functions.stats(events)] as const)
+        : functions.functions(found);
+    for (const [name, stats] of measured) {
       if (pulled(name)) pulls += stats.count;
       runs += stats.count;
       read += stats.databaseReadDocuments * stats.count;
@@ -3752,6 +3817,10 @@ try {
       exec += stats.totalMs;
     }
     const per = (value: number): number => Math.round((value / units) * 10) / 10;
+    const classified = attempts.completed + attempts.lost + attempts.settle;
+    // `totalMs` sums each function's attempts rounded to 0.1 ms, so the two part by its rounding.
+    if (row.axis === "shapes" && Math.abs(classified - exec) > 0.05 * runs + 0.1)
+      row.red = `its attempts' ${Math.round(classified)} ms classified are not the ${Math.round(exec)} ms it ran`;
     row.counted = {
       ...row.counted,
       runsPerOp: per(runs),
@@ -3762,10 +3831,10 @@ try {
       ...(row.axis === "shapes"
         ? {
             bytesWritten: per(writtenBytes),
-            execMs: per(exec - lostMs),
-            conflictedRuns: per(lost),
-            conflictedMs: per(lostMs),
-            settleMs: per(settleMs),
+            execMs: per(attempts.completed),
+            conflictedRuns: per(attempts.lostRuns),
+            conflictedMs: per(attempts.lost),
+            settleMs: per(attempts.settle),
           }
         : {}),
     };
