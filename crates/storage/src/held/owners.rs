@@ -34,7 +34,9 @@ pub struct Owners {
     /// docs/spec/sync/reclaim.yaml, Owners
     retired: Vec<Retired>,
     /// docs/spec/principles.yaml, Cost
-    firsts: FxHashMap<Writer, usize>,
+    entries: FxHashMap<Writer, Vec<usize>>,
+    /// docs/spec/principles.yaml, Cost
+    unnamed_at: std::collections::BTreeSet<usize>,
     /// docs/spec/principles.yaml, Cost
     indexes: FxHashSet<u32>,
     pub framed: Option<Writer>,
@@ -79,10 +81,14 @@ impl Owners {
 
     /// docs/spec/principles.yaml, Cost
     fn indexed(&mut self) {
-        self.firsts.clear();
+        self.entries.clear();
+        self.unnamed_at.clear();
         self.indexes.clear();
         for (at, retired) in self.retired.iter().enumerate() {
-            self.firsts.entry(retired.writer).or_insert(at);
+            self.entries.entry(retired.writer).or_default().push(at);
+            if retired.index.is_none() {
+                self.unnamed_at.insert(at);
+            }
             self.indexes.extend(retired.index);
         }
     }
@@ -91,7 +97,7 @@ impl Owners {
     #[must_use]
     pub fn retires(&self, writer: Writer) -> bool {
         owned(1);
-        self.firsts.contains_key(&writer)
+        self.entries.contains_key(&writer)
     }
 
     /// docs/spec/sync/peers.yaml, Indexed
@@ -104,11 +110,13 @@ impl Owners {
     /// docs/spec/sync/peers.yaml, Indexed
     pub fn name(&mut self, writer: Writer, index: u32) -> Option<Retired> {
         owned(1);
-        let retired = self.retired.get_mut(*self.firsts.get(&writer)?)?;
+        let at = *self.entries.get(&writer)?.first()?;
+        let retired = self.retired.get_mut(at)?;
         if retired.index.is_some() {
             return None;
         }
         retired.index = Some(index);
+        self.unnamed_at.remove(&at);
         self.indexes.insert(index);
         Some(*retired)
     }
@@ -164,7 +172,13 @@ impl Owners {
             minted,
             framed: self.framed == Some(writer),
         };
-        self.firsts.entry(writer).or_insert(self.retired.len());
+        self.entries
+            .entry(writer)
+            .or_default()
+            .push(self.retired.len());
+        if index.is_none() {
+            self.unnamed_at.insert(self.retired.len());
+        }
         self.indexes.extend(index);
         self.retired.push(retired);
         Ok(Some(retired))
@@ -249,18 +263,46 @@ impl Owners {
     /// docs/spec/sync/reclaim.yaml, Owners
     #[must_use]
     pub fn unnamed(&self, writer: Writer) -> bool {
-        self.retired
-            .iter()
-            .take_while(|retired| retired.writer != writer)
-            .any(|retired| retired.index.is_none())
+        owned(1);
+        let before = self
+            .entries
+            .get(&writer)
+            .and_then(|at| at.first().copied())
+            .unwrap_or(self.retired.len());
+        self.unnamed_at.first().is_some_and(|first| *first < before)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Owners
+    #[must_use]
+    pub fn unnamed_entry(&self, writer: Writer) -> bool {
+        self.entries.get(&writer).is_some_and(|at| {
+            owned(at.len());
+            at.iter().any(|at| self.unnamed_at.contains(at))
+        })
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Owners
+    pub fn ranges(&self, writer: Writer) -> impl Iterator<Item = (i64, i64)> + '_ {
+        self.entries
+            .get(&writer)
+            .into_iter()
+            .flatten()
+            .filter_map(|at| {
+                owned(1);
+                let from = at
+                    .checked_sub(1)
+                    .and_then(|before| self.retired.get(before))
+                    .map_or(i64::MIN, |before| before.through.saturating_add(1));
+                Some((from, self.retired.get(*at)?.through))
+            })
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners
     pub fn unnamed_writers(&self) -> impl Iterator<Item = Writer> + '_ {
-        self.retired
-            .iter()
-            .filter(|retired| retired.index.is_none())
-            .map(|retired| retired.writer)
+        self.unnamed_at.iter().filter_map(|at| {
+            owned(1);
+            self.retired.get(*at).map(|retired| retired.writer)
+        })
     }
 
     pub fn encode(&self, out: &mut Bytes) {

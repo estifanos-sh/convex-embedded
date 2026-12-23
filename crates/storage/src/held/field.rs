@@ -462,13 +462,12 @@ impl Field {
     /// docs/spec/sync/reclaim.yaml, Owners
     pub fn unlisted(&mut self, writer: Writer) {
         let owners = self.owners();
-        if !owners
-            .retired()
-            .iter()
-            .any(|retired| retired.writer == writer && retired.index.is_none())
-            || self
-                .recorded()
-                .any(|record| owners.writer_of(record.counter) == Some(writer))
+        if !owners.unnamed_entry(writer)
+            || owners.ranges(writer).any(|(from, through)| {
+                self.recorded_from(from)
+                    .next()
+                    .is_some_and(|record| record.counter <= through)
+            })
         {
             return;
         }

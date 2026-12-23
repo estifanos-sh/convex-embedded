@@ -15,6 +15,7 @@ mod deployment;
 mod growth;
 mod history;
 mod model;
+mod pending;
 mod values;
 mod vectors;
 
@@ -3337,6 +3338,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("copies") => copies(&mut model),
         Some("ahead") => ahead(&mut model),
         Some("retired") => retired(),
+        Some("pending") => pending::rows(),
         Some("tails") => growth::tails(
             &mut model,
             kind,
@@ -3344,7 +3346,7 @@ pub fn run(args: &[String]) -> ExitCode {
         ),
         _ => {
             eprintln!(
-                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | copies | ahead | retired | vectors [from] [count]"
+                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | copies | ahead | retired | pending | vectors [from] [count]"
             );
             return ExitCode::FAILURE;
         }

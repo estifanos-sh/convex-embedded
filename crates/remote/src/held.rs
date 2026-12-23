@@ -16,7 +16,7 @@ use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
 use sequence::chunk::values::{Valued, Values};
 use storage::held::{
-    Answered, Chars, Containers, Dot, Field, Handle, Head, Mutation, Phase, State, Unkeyed,
+    Answered, Chars, Containers, Dot, Field, Handle, Head, Mutation, Phase, Place, State, Unkeyed,
 };
 pub use storage::held::{Pair, Version};
 use value::{Hex, Reader, Value};
@@ -382,6 +382,304 @@ impl Tracked {
 }
 
 /// docs/spec/sync/link.yaml, Folded
+#[derive(Clone, Debug, Default)]
+struct Tracks {
+    tracked: BTreeMap<Dot, Tracked>,
+    /// docs/spec/principles.yaml, Cost
+    unfolded: BTreeSet<(Writer, Dot)>,
+    /// docs/spec/principles.yaml, Cost
+    folded: BTreeSet<(u64, Dot)>,
+    /// docs/spec/principles.yaml, Cost
+    writers: BTreeMap<Writer, usize>,
+    owned: usize,
+    folds: usize,
+}
+
+const LOWEST: Dot = Dot {
+    place: Place::Own,
+    counter: i64::MIN,
+};
+
+impl Tracks {
+    fn count(&mut self, dot: Dot, tracked: &Tracked, by: isize) {
+        let writers = self.writers.entry(tracked.writer).or_default();
+        *writers = writers.saturating_add_signed(by);
+        if *writers == 0 {
+            self.writers.remove(&tracked.writer);
+        }
+        if dot.owned().is_some() && !tracked.retracted {
+            self.owned = self.owned.saturating_add_signed(by);
+        }
+        if tracked.folded.is_some() {
+            self.folds = self.folds.saturating_add_signed(by);
+        }
+    }
+
+    fn insert(&mut self, dot: Dot, tracked: Tracked) {
+        self.remove(&dot);
+        self.count(dot, &tracked, 1);
+        match tracked.folded {
+            None => {
+                self.unfolded.insert((tracked.writer, dot));
+            }
+            Some(at) if !tracked.retracted => {
+                self.folded.insert((at, dot));
+            }
+            Some(_) => {}
+        }
+        self.tracked.insert(dot, tracked);
+    }
+
+    fn remove(&mut self, dot: &Dot) -> Option<Tracked> {
+        let tracked = self.tracked.remove(dot)?;
+        self.count(*dot, &tracked, -1);
+        match tracked.folded {
+            None => {
+                self.unfolded.remove(&(tracked.writer, *dot));
+            }
+            Some(at) => {
+                self.folded.remove(&(at, *dot));
+            }
+        }
+        Some(tracked)
+    }
+
+    fn unfolded(&self, writer: Writer) -> impl Iterator<Item = Dot> + '_ {
+        self.unfolded
+            .range((writer, LOWEST)..)
+            .take_while(move |(of, _)| *of == writer)
+            .map(|(_, dot)| *dot)
+    }
+
+    fn done(&self, through: u64) -> impl Iterator<Item = Dot> + '_ {
+        self.folded
+            .range(
+                ..=(
+                    through,
+                    Dot {
+                        place: Place::Member(u32::MAX),
+                        counter: i64::MAX,
+                    },
+                ),
+            )
+            .map(|(_, dot)| *dot)
+    }
+}
+
+/// docs/spec/sync/link.yaml, Folded; docs/spec/principles.yaml, Cost
+#[derive(Clone, Debug, Default)]
+struct Awaited {
+    base: Arc<Tracks>,
+    staged: Option<Staged>,
+}
+
+/// docs/spec/sync/link.yaml, Folded
+#[derive(Clone, Debug, Default)]
+struct Staged {
+    index: Tracks,
+    hidden: BTreeSet<Dot>,
+    /// docs/spec/principles.yaml, Cost
+    gone: Tracks,
+}
+
+impl Awaited {
+    fn stage(&self) -> Self {
+        Self {
+            base: Arc::clone(&self.base),
+            staged: Some(Staged::default()),
+        }
+    }
+
+    fn absorb(&mut self) {
+        let Some(staged) = self.staged.take() else {
+            return;
+        };
+        crate::visit(staged.hidden.len() + staged.index.tracked.len());
+        let base = Arc::make_mut(&mut self.base);
+        for dot in &staged.hidden {
+            base.remove(dot);
+        }
+        for (dot, tracked) in staged.index.tracked {
+            base.insert(dot, tracked);
+        }
+    }
+
+    fn get(&self, dot: &Dot) -> Option<&Tracked> {
+        match &self.staged {
+            Some(staged) if staged.hidden.contains(dot) => staged.index.tracked.get(dot),
+            Some(staged) => staged
+                .index
+                .tracked
+                .get(dot)
+                .or_else(|| self.base.tracked.get(dot)),
+            None => self.base.tracked.get(dot),
+        }
+    }
+
+    fn contains(&self, dot: &Dot) -> bool {
+        self.get(dot).is_some()
+    }
+
+    fn len(&self) -> usize {
+        match &self.staged {
+            Some(staged) => {
+                self.base.tracked.len() + staged.index.tracked.len() - staged.gone.tracked.len()
+            }
+            None => self.base.tracked.len(),
+        }
+    }
+
+    fn remove(&mut self, dot: &Dot) -> Option<Tracked> {
+        let Some(staged) = &mut self.staged else {
+            return Arc::make_mut(&mut self.base).remove(dot);
+        };
+        if let Some(tracked) = staged.index.remove(dot) {
+            return Some(tracked);
+        }
+        let tracked = *self.base.tracked.get(dot)?;
+        if staged.hidden.insert(*dot) {
+            staged.gone.insert(*dot, tracked);
+            return Some(tracked);
+        }
+        None
+    }
+
+    fn insert(&mut self, dot: Dot, tracked: Tracked) {
+        self.remove(&dot);
+        match &mut self.staged {
+            Some(staged) => staged.index.insert(dot, tracked),
+            None => Arc::make_mut(&mut self.base).insert(dot, tracked),
+        }
+    }
+
+    /// docs/spec/sync/link.yaml, Folded
+    fn fold(&mut self, dot: Dot, at: u64) {
+        if let Some(mut tracked) = self.get(&dot).copied()
+            && tracked.folded.is_none()
+        {
+            tracked.folded = Some(at);
+            self.insert(dot, tracked);
+        }
+    }
+
+    fn holds(&self, writer: Writer) -> bool {
+        let of = |index: &Tracks| index.writers.get(&writer).copied().unwrap_or(0);
+        match &self.staged {
+            Some(staged) => of(&self.base) + of(&staged.index) > of(&staged.gone),
+            None => of(&self.base) > 0,
+        }
+    }
+
+    fn writers(&self) -> Vec<Writer> {
+        let mut writers: Vec<Writer> = self.base.writers.keys().copied().collect();
+        if let Some(staged) = &self.staged {
+            writers.extend(staged.index.writers.keys());
+            writers.sort_unstable();
+            writers.dedup();
+        }
+        writers.retain(|writer| self.holds(*writer));
+        crate::visit(writers.len());
+        writers
+    }
+
+    /// docs/spec/sync/link.yaml, Folded
+    fn waits(&self, writer: Writer) -> bool {
+        let folds = match &self.staged {
+            Some(staged) => self.base.folds + staged.index.folds > staged.gone.folds,
+            None => self.base.folds > 0,
+        };
+        folds || self.holds(writer)
+    }
+
+    /// docs/spec/fields/sequencer.yaml, Lag
+    fn lags(&self) -> bool {
+        match &self.staged {
+            Some(staged) => self.base.owned + staged.index.owned > staged.gone.owned,
+            None => self.base.owned > 0,
+        }
+    }
+
+    fn last(&self) -> Option<Dot> {
+        let base = self.base.tracked.keys().rev().find(|dot| {
+            self.staged
+                .as_ref()
+                .is_none_or(|staged| !staged.hidden.contains(*dot))
+        });
+        let staged = self
+            .staged
+            .as_ref()
+            .and_then(|staged| staged.index.tracked.keys().next_back());
+        base.into_iter().chain(staged).max().copied()
+    }
+
+    fn sources(&self) -> impl Iterator<Item = (&Tracks, Option<&BTreeSet<Dot>>)> {
+        std::iter::once((
+            &*self.base,
+            self.staged.as_ref().map(|staged| &staged.hidden),
+        ))
+        .chain(self.staged.as_ref().map(|staged| (&staged.index, None)))
+    }
+
+    /// docs/spec/sync/link.yaml, Folded
+    fn foldable(&self, writer: Writer, status: Option<&Status>, ts: u64) -> Vec<Dot> {
+        let mut out = Vec::new();
+        for (index, hidden) in self.sources() {
+            let mut past: Option<Place> = None;
+            for dot in index.unfolded(writer) {
+                if past == Some(dot.place) {
+                    continue;
+                }
+                crate::visit(1);
+                if hidden.is_some_and(|hidden| hidden.contains(&dot)) {
+                    continue;
+                }
+                if !folds(status, dot.counter) {
+                    past = Some(dot.place);
+                    continue;
+                }
+                if index
+                    .tracked
+                    .get(&dot)
+                    .is_some_and(|tracked| tracked.judged(ts))
+                {
+                    out.push(dot);
+                }
+            }
+        }
+        out
+    }
+
+    fn unfolded(&self, writer: Writer) -> Vec<(Dot, Tracked)> {
+        let mut out = Vec::new();
+        for (index, hidden) in self.sources() {
+            for dot in index.unfolded(writer) {
+                crate::visit(1);
+                if hidden.is_some_and(|hidden| hidden.contains(&dot)) {
+                    continue;
+                }
+                if let Some(tracked) = index.tracked.get(&dot) {
+                    out.push((dot, *tracked));
+                }
+            }
+        }
+        out
+    }
+
+    fn done(&self, through: u64) -> Vec<Dot> {
+        let mut out = Vec::new();
+        for (index, hidden) in self.sources() {
+            for dot in index.done(through) {
+                crate::visit(1);
+                if hidden.is_none_or(|hidden| !hidden.contains(&dot)) {
+                    out.push(dot);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// docs/spec/sync/link.yaml, Folded
 pub type Fields = BTreeMap<String, Field>;
 
 fn field<'f>(fields: &'f mut Fields, name: &str) -> Out<&'f mut Field> {
@@ -443,7 +741,7 @@ struct Hold {
     chunked: u64,
     /// docs/spec/sync/link.yaml, Folded
     landed: Option<(Writer, u64, Option<Status>)>,
-    pending: BTreeMap<Dot, Tracked>,
+    pending: Awaited,
     /// docs/spec/sync/link.yaml, Folded
     ask: bool,
     /// docs/spec/fields/log.yaml, Unlanded
@@ -461,6 +759,8 @@ struct Hold {
     fresh: u64,
     /// docs/spec/mutations/revisions.yaml, Patch
     framed: i64,
+    /// docs/spec/sync/reclaim.yaml, Wait
+    unanswered: i64,
 }
 
 /// docs/spec/sync/peers.yaml, Ranked, Indexed
@@ -645,6 +945,13 @@ impl Passed {
             }
         }
     }
+}
+
+/// docs/spec/sync/reclaim.yaml, Wait, Owners
+#[derive(Default)]
+struct Scan {
+    passed: Vec<(Writer, i64)>,
+    unanswered: Option<i64>,
 }
 
 /// docs/spec/sync/reclaim.yaml, Wait
@@ -853,7 +1160,7 @@ impl Held {
                 refused: false,
                 chunked: 0,
                 landed: None,
-                pending: BTreeMap::new(),
+                pending: Awaited::default(),
                 ask: false,
                 row: None,
                 seeded: Seeded::Landed,
@@ -863,6 +1170,7 @@ impl Held {
                 rooms: Roomed::default(),
                 fresh: 0,
                 framed: 0,
+                unanswered: i64::MIN,
             },
         );
     }
@@ -1013,8 +1321,7 @@ impl Held {
         self.fields.get(name).is_some_and(|holding| {
             holding
                 .pending
-                .keys()
-                .next_back()
+                .last()
                 .is_some_and(|dot| dot.owned().is_none())
                 || holding.rooms.telling()
         })
@@ -1582,11 +1889,11 @@ impl Held {
         chunks: &Chunks,
         held: &Field,
         (source, from): (Option<&Self>, i64),
-        passed: &mut Vec<(Writer, i64)>,
+        scan: &mut Scan,
     ) -> Admits {
         let mut from = from;
         if let Chunks::Started { .. } = chunks {
-            match self.retired_waits(name, held, (source, from), passed) {
+            match self.retired_waits(name, held, (source, from), &mut scan.passed) {
                 ControlFlow::Break(from) => return Admits::Wait { from },
                 ControlFlow::Continue(passed) => from = passed,
             }
@@ -1606,13 +1913,19 @@ impl Held {
         if *writer != self.writer || self.heard.is_none_or(|(current, _)| current != *writer) {
             return Admits::Own;
         }
-        let answered = self.fields.get(name).map(|holding| &holding.pending);
-        let unanswered = held
-            .recorded()
-            .find(|record| {
-                answered.is_none_or(|answered| !answered.contains_key(&Dot::own(record.counter)))
-            })
-            .map(|record| record.counter);
+        let holding = self.fields.get(name);
+        let start = holding.map_or(i64::MIN, |holding| holding.unanswered);
+        let mut next = start;
+        let mut unanswered = None;
+        for record in held.recorded_from(start) {
+            crate::visit(1);
+            if holding.is_none_or(|holding| !holding.pending.contains(&Dot::own(record.counter))) {
+                unanswered = Some(record.counter);
+                break;
+            }
+            next = record.counter.saturating_add(1);
+        }
+        scan.unanswered = Some(unanswered.unwrap_or(next));
         let any = Admits::Any {
             folded: *folded,
             own: *own,
@@ -1652,9 +1965,8 @@ impl Held {
                 {
                     crate::visit(1);
                     if record.mutation.push.is_some_and(|push| push <= ready)
-                        && answered.is_none_or(|answered| {
-                            !answered.contains_key(&Dot::own(record.counter))
-                        })
+                        && answered
+                            .is_none_or(|answered| !answered.contains(&Dot::own(record.counter)))
                     {
                         return ControlFlow::Break(record.counter);
                     }
@@ -1675,18 +1987,22 @@ impl Held {
         source: Option<&Self>,
     ) -> Out<Vec<Settled>> {
         self.admit_members(fields, (name, &chunks), source);
-        let mut passed = Vec::new();
+        let mut scan = Scan::default();
         let admits = self.admits(
             name,
             &chunks,
             field(fields, name)?,
             (source, from),
-            &mut passed,
+            &mut scan,
         );
         let current = (admits == Admits::Own).then_some(self.writer);
         let Some(holding) = self.fields.get_mut(name) else {
             return Ok(Vec::new());
         };
+        if let Some(unanswered) = scan.unanswered {
+            holding.unanswered = unanswered;
+        }
+        let passed = scan.passed;
         if let Admits::Wait { from } = admits {
             self.counts.deferred += 1;
             for (writer, start) in passed {
@@ -1864,7 +2180,7 @@ impl Held {
                 if judged {
                     holding.pending.remove(&dot);
                     settled.extend(refused(fields, &marker.field, *counter, *code)?);
-                } else if !holding.pending.contains_key(&dot)
+                } else if !holding.pending.contains(&dot)
                     && field(fields, &marker.field)?.record(*counter).is_some()
                     && (marker.writer == self.writer
                         || field(fields, &marker.field)?.writer_of(*counter) == Some(marker.writer))
@@ -1942,7 +2258,7 @@ impl Held {
                     refused: old.refused,
                     chunked: old.chunked,
                     landed: old.landed,
-                    pending: old.pending.clone(),
+                    pending: old.pending.stage(),
                     ask: old.ask,
                     row: old.row.clone(),
                     seeded: old.seeded,
@@ -1955,6 +2271,7 @@ impl Held {
                     },
                     fresh: old.fresh,
                     framed: old.framed,
+                    unanswered: old.unanswered,
                 },
             );
         }
@@ -2019,6 +2336,8 @@ impl Held {
             if let Some(old) = self.fields.get_mut(&name) {
                 std::mem::swap(&mut old.rooms.unnamed, &mut change.rooms.unnamed);
                 change.rooms = std::mem::take(&mut old.rooms);
+                drop(std::mem::take(&mut old.pending));
+                change.pending.absorb();
                 *old = change;
             }
         }
@@ -2061,8 +2380,9 @@ impl Held {
                     Some(index) => held.named_as(*writer, index)?,
                     None => held.unlisted(*writer),
                 }
-                let unnamed: BTreeSet<Writer> = held.owners().unnamed_writers().collect();
-                holding.naming.retain(|writer| unnamed.contains(writer));
+                if !held.owners().unnamed_entry(*writer) {
+                    holding.naming.remove(writer);
+                }
             }
             if chunked.contains(name) || self.deferred.contains_key(name) {
                 holding.statused.push((*writer, *status, *admission));
@@ -2184,17 +2504,13 @@ impl Held {
         };
         let behind = holding.answered.is_some() && !Self::agrees(holding);
         let first = holding.answered.is_none();
-        let waits = holding
-            .pending
-            .values()
-            .any(|pending| pending.folded.is_some() || pending.writer == self.writer)
-            || holding.rooms.telling();
+        let waits = holding.pending.waits(self.writer) || holding.rooms.telling();
         let chunks = (behind || first || waits || holding.ask)
             .then(|| holding.answered.and_then(|(control, _)| control));
         let mut status: BTreeMap<Writer, Option<u64>> = BTreeMap::new();
-        for pending in holding.pending.values() {
-            if pending.writer != self.writer {
-                status.entry(pending.writer).or_default();
+        for writer in holding.pending.writers() {
+            if writer != self.writer {
+                status.entry(writer).or_default();
             }
         }
         for writer in holding.naming.iter().chain(&holding.rooms.unnamed) {
@@ -2207,13 +2523,9 @@ impl Held {
     /// docs/spec/fields/sequencer.yaml, Lag
     #[must_use]
     pub fn lags(&self, name: &str) -> bool {
-        self.fields.get(name).is_some_and(|holding| {
-            !holding.refused
-                && holding
-                    .pending
-                    .iter()
-                    .any(|(dot, pending)| dot.owned().is_some() && !pending.retracted)
-        })
+        self.fields
+            .get(name)
+            .is_some_and(|holding| !holding.refused && holding.pending.lags())
     }
 
     /// docs/spec/sync/status.yaml, Idle; docs/spec/fields/base.yaml, Trailed
@@ -2475,14 +2787,10 @@ fn bare(
 ) -> Out<(Vec<Settled>, Vec<Unkeyed>)> {
     let done: Vec<Dot> = holding
         .pending
-        .iter()
-        .filter(|(_, pending)| {
-            pending.writer == writer
-                && pending.folded.is_none()
-                && !pending.retracted
-                && pending.judged(ts)
-        })
-        .map(|(dot, _)| *dot)
+        .unfolded(writer)
+        .into_iter()
+        .filter(|(_, pending)| !pending.retracted && pending.judged(ts))
+        .map(|(dot, _)| dot)
         .collect();
     let last = done.iter().filter_map(|dot| dot.owned()).max();
     let bare = match (&*field, bare.zip(last)) {
@@ -2639,13 +2947,10 @@ fn landing(
     };
     if let Chunks::Started { members, .. } = &chunks {
         for named in members {
-            let writers: BTreeSet<Writer> = holding
-                .pending
-                .values()
-                .map(|pending| pending.writer)
-                .filter(|writer| Hex::encode(&writer.0) == named.writer)
-                .collect();
-            for writer in writers {
+            let Some(writer) = Hex::array(&named.writer).map(Writer) else {
+                continue;
+            };
+            if holding.pending.holds(writer) {
                 placed_status(
                     holding,
                     field,
@@ -2672,14 +2977,8 @@ fn landing(
     holding.fresh = holding.fresh.max(ts);
     if let Some((writer, status)) = read {
         holding.landed = Some((writer, ts, status));
-        for (dot, pending) in &mut holding.pending {
-            if pending.writer == writer
-                && pending.folded.is_none()
-                && pending.judged(ts)
-                && folds(status.as_ref(), dot.counter)
-            {
-                pending.folded = Some(at);
-            }
+        for dot in holding.pending.foldable(writer, status.as_ref(), ts) {
+            holding.pending.fold(dot, at);
         }
     }
     Ok(unkeyed)
@@ -2727,13 +3026,8 @@ fn placed_status(
     {
         held.named_as(writer, index)?;
     }
-    for (dot, pending) in &mut holding.pending {
-        if pending.writer != writer || pending.folded.is_some() {
-            continue;
-        }
-        if pending.judged(ts) && folds(status, dot.counter) {
-            pending.folded = Some(at);
-        }
+    for dot in holding.pending.foldable(writer, status, ts) {
+        holding.pending.fold(dot, at);
     }
     Ok(())
 }
@@ -2747,17 +3041,7 @@ fn folds(status: Option<&Status>, counter: i64) -> bool {
 
 /// docs/spec/sync/link.yaml, Folded; docs/spec/fields/log.yaml, Unlanded
 fn forget_folded(name: &str, holding: &mut Hold, held: &mut Field) -> Out<Vec<Settled>> {
-    let done: Vec<Dot> = holding
-        .pending
-        .iter()
-        .filter(|(_, pending)| {
-            !pending.retracted
-                && pending
-                    .folded
-                    .is_some_and(|folded| folded <= holding.chunked)
-        })
-        .map(|(dot, _)| *dot)
-        .collect();
+    let done = holding.pending.done(holding.chunked);
     let own: Vec<i64> = done.iter().filter_map(|dot| dot.owned()).collect();
     if let Some(chars) = held.chars_mut().filter(|_| !own.is_empty()) {
         chars.unlanded(&own)?;
