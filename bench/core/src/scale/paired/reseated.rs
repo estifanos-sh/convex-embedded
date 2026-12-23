@@ -81,18 +81,21 @@ fn approved(
     world.peers.push(device);
     world.settle()?;
     let at = world.peers.len() - 1;
+    unlocked(world, at, by)?;
+    world.settle()
+}
+
+/// The device at `by` approves the one at `at` of its account (docs/spec/sync/keys.yaml, Unlocked).
+pub(super) fn unlocked(world: &mut World, at: usize, by: usize) -> Result<(), String> {
     let state = world.call(at, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
     let request = state
         .get("request")
         .and_then(Value::as_str)
-        .ok_or_else(|| format!("{user}'s device {session} asks no approval"))?;
-    world.call(
-        by,
-        CallKind::Mutation,
-        "_embedded/keys:unlock",
-        &object(&[("value", Value::String(request.to_owned()))]),
-    )?;
-    world.settle()
+        .ok_or_else(|| format!("device {at} asks no approval"))?;
+    let value = object(&[("value", Value::String(request.to_owned()))]);
+    world
+        .call(by, CallKind::Mutation, "_embedded/keys:unlock", &value)
+        .map(drop)
 }
 
 fn removed(world: &mut World, at: usize, vault: &Value, user: &str) -> Result<(), String> {

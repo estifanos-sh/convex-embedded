@@ -47,6 +47,8 @@ const DEPTHS: [u64; 3] = [1, 19, 1_000];
 const TWO: u32 = 12;
 /// A part run alone: its faults, none when it holds.
 type Part = fn(&str, &str, &Path) -> Result<Vec<String>, String>;
+/// The behind part's verdict text.
+const BEHIND_RED: &str = "a member types into the text they are shown while an earlier write waits for their device's keys, and another member's mark lands before the keystroke runs, their app closed and opened between or not: the deployment keeps that mark, and keeps the keystroke or their device its refusal (storage/outbox.md, Parked; fields/base.yaml, Landed, Restart; principles.yaml, Lost)";
 /// The holder part's verdict text.
 const HOLDER_RED: &str = "a member whose device was handed a text field's document types their own mark into their own paragraph of the text they were shown, their call forwarded after another member's mark landed there: the deployment compiles the forwarded call from the view its capability names and keeps both marks (fields/disclosure.yaml, Capability; sync/push.yaml, Forward; principles.yaml, Lost)";
 /// The projection part's verdict text.
@@ -1241,6 +1243,140 @@ fn restarted(pack: &str, program: &str, dir: &Path, kept: Kept) -> Result<Vec<St
         faults.push(format!(
             "the deployment's text lacks {missing:?} (alice typed from landing {from:?}; the calls answered {outcomes:?} at once): {deployment:?}"
         ));
+    }
+    Ok(faults)
+}
+
+/// When Bob's app relaunches while his keystroke waits for his second device's keys.
+#[derive(Clone, Copy, Debug)]
+enum Relaunch {
+    /// Alice's mark lands on his device, which stays open.
+    Open,
+    /// His app closes and opens again, then Alice's mark lands on his device.
+    Before,
+    /// Alice's mark lands on his device, then his app closes and opens again.
+    After,
+}
+
+/// The faults of `by` in the note's text the deployment ends with, none when it keeps both marks
+/// or, where his app closed after her mark landed, his device keeps the refused keystroke
+/// (fields/base.yaml, Restart).
+fn kept_both(by: Relaunch, deployment: &str, codes: &[String]) -> Vec<String> {
+    let mut faults = Vec::new();
+    if !deployment.contains("[w0r1]") {
+        faults.push(format!(
+            "{by:?}: the deployment's text lacks alice's [w0r1]: {deployment:?}"
+        ));
+    }
+    let kept = matches!(by, Relaunch::After) && codes == ["EMBEDDED_REJECTED"];
+    if !deployment.contains("[w1r1]") && !kept {
+        faults.push(format!(
+            "{by:?}: bob's [w1r1] is neither the deployment's nor kept as refused ({codes:?}): {deployment:?}"
+        ));
+    }
+    faults
+}
+
+/// Alice and Bob's second device hold a note's text, and that device holds no key of his account
+/// until his first approves it (docs/spec/sync/keys.yaml, Unlocked). On it Bob makes a sealed vault
+/// and then types his mark into the text he is shown, so both calls wait in order
+/// (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked). Alice's mark lands on his device as
+/// `by` names, and his first device approves the second. The faults, none when the deployment keeps
+/// both marks or, where his app closed after her mark landed, his device keeps the refused
+/// keystroke (fields/base.yaml, Restart).
+fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<String>, String> {
+    const FRESH: usize = 2;
+    let mut world = super::parked::booted(pack, program, dir)?;
+    let id = world.socket.write("notes:create", &serde_json::json!({}))?;
+    let id = id.as_str().ok_or("the create returned no id")?.to_owned();
+    let seed = (0..4)
+        .map(|k| format!("p{k} {}", "lorem ipsum ".repeat(16).trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    world
+        .socket
+        .write("notes:set", &serde_json::json!({ "id": id, "plain": seed }))?;
+    let note = Value::String(id);
+    let retitle = |title: String| object(&[("id", note.clone()), ("title", Value::String(title))]);
+    let mut fresh = Peer::new("bob", 3, Driven::apart(pack, &dir.join("bob-fresh"))?);
+    fresh.token = token("bob");
+    fresh.boot()?;
+    world.peers.push(fresh);
+    for at in [0, FRESH] {
+        read_text(&mut world, at, &note)?;
+    }
+    world.settle_within(ROUNDS)?;
+    for (at, by) in [(0, 0), (FRESH, 1)] {
+        let first =
+            marked(&shown_text(&world, at)?, by, 0).ok_or("the text has no paragraph to mark")?;
+        let landed = world.peers.get(at).ok_or("no such device")?.driven.landed;
+        retitled(&mut world, at, &retitle(first), landed)?;
+        world.settle_within(ROUNDS)?;
+    }
+    let shown = shown_text(&world, FRESH)?;
+    let landed = world
+        .peers
+        .get(FRESH)
+        .ok_or("no fresh device")?
+        .driven
+        .landed;
+    let vault = object(&[
+        ("run", Value::String("waited".to_owned())),
+        (
+            "pay",
+            object(&[
+                ("owner", Value::String("bob".to_owned())),
+                ("salary", Value::Float64(1.0)),
+            ]),
+        ),
+    ]);
+    let (_, made) = called(&mut world, FRESH, "vaults:create", &vault, landed)?;
+    let his = marked(&shown, 1, 1).ok_or("the text has no paragraph to mark")?;
+    let typed = retitled(&mut world, FRESH, &retitle(his), landed)?;
+    if [made.as_str(), typed.as_str()] != ["waiting", "waiting"] {
+        return Err(format!(
+            "{by:?}: the calls answered {made:?} and {typed:?}, not waiting"
+        ));
+    }
+    if matches!(by, Relaunch::Before) {
+        world.restart_between(FRESH, true, &|_| Ok(()))?;
+        read_text(&mut world, FRESH, &note)?;
+        world.settle_within(ROUNDS)?;
+    }
+    let hers = marked(&shown_text(&world, 0)?, 0, 1).ok_or("the text has no paragraph to mark")?;
+    let from = world.peers.first().ok_or("no alice")?.driven.landed;
+    retitled(&mut world, 0, &retitle(hers), from)?;
+    world.settle_within(ROUNDS)?;
+    let waits = shown_text(&world, FRESH)?;
+    if !waits.contains("[w0r1]") || waits.contains("[w1r1]") && !matches!(by, Relaunch::Before) {
+        return Err(format!(
+            "{by:?}: bob's device shows {waits:?} while his keystroke waits"
+        ));
+    }
+    if matches!(by, Relaunch::After) {
+        world.restart_between(FRESH, true, &|_| Ok(()))?;
+        read_text(&mut world, FRESH, &note)?;
+        world.settle_within(ROUNDS)?;
+    }
+    super::reseated::unlocked(&mut world, FRESH, 1)?;
+    world.settle_within(ROUNDS)?;
+    let deployment = deployed(&mut world, &note)?;
+    let codes = rejected(&mut world, FRESH)?;
+    let mut faults = parted(&world, &deployment, &["alice"]);
+    world.socket.close();
+    let (alice, bob) = (deployment.contains("[w0r1]"), deployment.contains("[w1r1]"));
+    eprintln!(
+        "{}",
+        serde_json::json!({ "waited": format!("{by:?}"), "from": landed, "alice": alice, "bob": bob, "rejected": codes })
+    );
+    faults.extend(kept_both(by, &deployment, &codes));
+    Ok(faults)
+}
+
+fn behind(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for by in [Relaunch::Open, Relaunch::Before, Relaunch::After] {
+        faults.extend(waited_by(pack, program, &dir.join(format!("{by:?}")), by)?);
     }
     Ok(faults)
 }
@@ -4678,6 +4814,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("newer") => Some((newer as Part, NEWER_RED)),
         Some("mixed") => Some((mixed as Part, MIXED_RED)),
         Some("parked") => Some((parked as Part, PARKED_RED)),
+        Some("behind") => Some((behind as Part, BEHIND_RED)),
         Some("stayed") => Some((stayed as Part, STAYED_RED)),
         Some("seeded") => Some((seeded as Part, SEEDED_RED)),
         Some("outside") => Some((outside as Part, OUTSIDE_RED)),
@@ -4692,7 +4829,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|newer|stayed|seeded|outside|unshown|unnamed|backlog|undeleted|waited|unseen <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|newer|stayed|seeded|outside|unshown|unnamed|backlog|undeleted|waited|unseen <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };
