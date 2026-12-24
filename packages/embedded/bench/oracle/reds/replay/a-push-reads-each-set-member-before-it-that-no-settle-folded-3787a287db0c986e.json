@@ -1,0 +1,6 @@
+{
+  "side": "replay",
+  "check": "a push reads each set member before it that no settle folded",
+  "owner": "server ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+  "cause": "a push of members to a set kept in a field's log renders the field to judge the record, and looks up every member still unsettled before it twice in `fieldKeys` (packages/embedded/src/component/sequenced/field.ts, view and cuts; keyed.ts, #winner): 325 ranges with 100 members waiting and 2,125 with 1,000. The 17th record of 250 members with no settle between is refused EMBEDDED_REJECTED, carrying EMBEDDED_INADMISSIBLE limitExceeded, \"Too many reads in a single function execution (limit: 4096)\", so the protocol's backlog refuses the application's write, which it never may (docs/spec/principles.yaml, OnePath, Cost). The push is to read what its own record names."
+}

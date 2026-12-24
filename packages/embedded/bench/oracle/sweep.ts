@@ -56,6 +56,8 @@ if (kind === "listed") {
   process.exitCode = (await Growth.stood(say)).failed === 0 ? 0 : 1;
 } else if (kind === "narrowed") {
   process.exitCode = (await Growth.narrowed(say)).failed === 0 ? 0 : 1;
+} else if (kind === "unsettled") {
+  process.exitCode = (await Growth.unsettled(say)).failed === 0 ? 0 : 1;
 } else if (kind === "buried") {
   process.exitCode = (await Growth.buried(say)).failed === 0 ? 0 : 1;
 } else if (kind === "unowned") {

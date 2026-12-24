@@ -460,6 +460,8 @@ const LEFT: readonly {
       : []),
   ];
 });
+/** {@link Replay.unsettled}'s row in `reds/`. */
+export const BACKLOGGED = "a push reads each set member before it that no settle folded";
 /** {@link Replay.overlong}'s row in `reds/`. */
 export const UNCODED = "a write a settle refused names no code";
 /** {@link Replay.overlong}: the items its list starts at. */
@@ -1335,6 +1337,44 @@ export class Replay {
           const refusals = this.#store.docs("amends");
           out.refused = refusals.map(({ writer }) => writers.indexOf(String(writer)) + 1).join();
           out.coded = refusals.every(({ code }) => code === "EMBEDDED_INADMISSIBLE");
+        });
+        return out;
+      } catch (error) {
+        if (error instanceof Stop) return { ...out, failure: error.failure };
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/principles.yaml, OnePath, Cost: `records` records each add `added` members to a set
+   * a row's logged {@link FOLIO} holds, and none settles until the last is pushed: how each push was
+   * answered, the index ranges it read, and the members the row then shows. */
+  async unsettled(
+    records: number,
+    added: number,
+  ): Promise<{ failure?: Failure; answers: string[]; ranges: number[]; shows: number }> {
+    return await this.#quiet(async () => {
+      const out = { answers: new Array<string>(), ranges: new Array<number>(), shows: 0 };
+      try {
+        await this.#guard(async () => {
+          const { key, id, kind, granted } = await this.#disclosed(FOLIO, { text: "", parts: [] });
+          const fold = new Fold(kind, Fold.TOP);
+          const names: string[] = [];
+          let clock = 0;
+          for (let at = 0; at < records; at += 1) {
+            for (let member = 0; member < added; member += 1) names.push(`${at}.${member}`);
+            const written = { text: "", parts: [], names };
+            const [sent, next] = this.#lay(key, id, fold, written, clock, granted, REPLICA, FOLIO);
+            clock = next;
+            await this.#push([{ ...sent, asked: true }]);
+            out.ranges.push(this.#store.queried.length);
+            out.answers.push(this.#answers.get(sent.counter) ?? "none");
+          }
+          await this.#registry.drain(JOBS);
+          const row = this.#store
+            .docs(this.#store.scoped(App.TABLE))
+            .find((doc) => doc.key === key);
+          out.shows = valueItems(valueField(Registry.value(row?.folio), "names")).length;
         });
         return out;
       } catch (error) {

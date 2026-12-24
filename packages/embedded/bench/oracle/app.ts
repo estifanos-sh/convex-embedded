@@ -237,6 +237,7 @@ const schema = defineEmbeddedSchema({
           parts: v.optional(
             e.list(v.object({ t: e.text(), tags: v.optional(e.list(v.string())) })),
           ),
+          names: v.optional(e.set(v.string())),
         }),
       ),
     ),
