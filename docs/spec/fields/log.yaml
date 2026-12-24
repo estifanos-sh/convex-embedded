@@ -20,32 +20,34 @@ Cursor:
 Slice:
   rule: >-
     A fold takes the rows past the control's cursor `(ts, seq)` at or below its snapshot, in cursor
-    order, at most 1,024 rows, and applies each row's record as its push judged it (Prepared). A
-    fold of an application row's collaborative fields walks the row's log past `through` in one
-    order over every field, by the index `["table", "rowId", "ts", "seq"]`, and takes the slice so
-    bounded over the whole row, each field's rows judged by the field's own rule, ending only
-    between two places: a pure record's rows in every field it wrote stand at its own place
-    (Cursor); a row at or below its field's own cursor is passed unfolded. The slice's first place
-    is taken whole, for a slice ending before it would fold nothing. It folds each field's rows of
-    the slice in the one call, and sets `through` to the slice's last key, so a record is folded in
-    every field it wrote or in none (fields/merge.yaml, Cut), and the rows past it wait for the next
-    link. A fold that failed narrows the next slice by places, half the last one's, down to one
-    (Settled), and a slice so narrowed may stop between two places of a transaction, a call carrying
-    one record and so each record's rows one place (sync/push.yaml, Batch): `through` then names the
-    last place folded, a cursor inside the transaction (Cursor), so the next slice resumes at that
-    transaction's next place and a status query sees the record folded. A push folds its record of a
-    field held as chunks in its own transaction, so no row of one waits, and an answer of the field
-    at or past a push's commit shows the push's record folded: a chunk answer so shows the asking
-    writer's own records, and the status of another writer that writer's, naming its index and the
-    writer that succeeded it (sync/peers.yaml, Released). So a device holding its own pending
-    records asks the field's chunks, one query, and no status query but a retired writer's; it
-    forgets each record those chunks show folded as it lands them, and judges by it a record whose
-    push answer arrives after them, committed at or below their snapshot: a record is never both in
-    the chunks it shows and pending over them, which a count's difference would show twice. The fold
-    deletes a folded row by the id its slice's range read holds, so the delete reads nothing more. A
-    push reads the logs of the fields it names alone. A fold that takes all of a narrowed slice
-    doubles the next, and one whose rows ran out inside it ends the narrowing, so a failure no later
-    record repeats narrows no fold after it.
+    order, up to 2 MiB or 2,048 commands (Bounded), and applies each row's record as its push judged
+    it (Prepared). A fold of an application row's collaborative fields walks the row's log past
+    `through` in one order over every field, by the index `["table", "rowId", "ts", "seq"]`, and
+    takes the slice so bounded over the whole row, each field's rows judged by the field's own rule,
+    ending only between two places: a pure record's rows in every field it wrote stand at its own
+    place (Cursor); a row at or below its field's own cursor is passed unfolded. The slice's first
+    place is taken whole, for a slice ending before it would fold nothing. It folds each field's
+    rows of the slice in the one call, and sets `through` to the slice's last key, so a record is
+    folded in every field it wrote or in none (fields/merge.yaml, Cut), and the rows past it wait
+    for the next link. A fold that failed narrows the next slice to half the rows it took, or to one
+    where it failed before it said how many, and one that failed at a single row refuses that row
+    (Settled): how far a slice narrows follows from what the failed one held, and no number stands
+    for a fold that never narrowed. A slice so narrowed may stop between two places of a
+    transaction, a call carrying one record and so each record's rows one place (sync/push.yaml,
+    Batch): `through` then names the last place folded, a cursor inside the transaction (Cursor), so
+    the next slice resumes at that transaction's next place and a status query sees the record
+    folded. A push folds its record of a field held as chunks in its own transaction, so no row of
+    one waits, and an answer of the field at or past a push's commit shows the push's record folded:
+    a chunk answer so shows the asking writer's own records, and the status of another writer that
+    writer's, naming its index and the writer that succeeded it (sync/peers.yaml, Released). So a
+    device holding its own pending records asks the field's chunks, one query, and no status query
+    but a retired writer's; it forgets each record those chunks show folded as it lands them, and
+    judges by it a record whose push answer arrives after them, committed at or below their
+    snapshot: a record is never both in the chunks it shows and pending over them, which a count's
+    difference would show twice. The fold deletes a folded row by the id its slice's range read
+    holds, so the delete reads nothing more. A push reads the logs of the fields it names alone. A
+    fold that takes all of a narrowed slice doubles the next, and one whose rows ran out inside it
+    ends the narrowing, so a failure no later record repeats narrows no fold after it.
   from: [Cursor, Bounded, sync/push.Batch]
 
 Rendered:

@@ -34,6 +34,7 @@ import { fieldValue } from "../schema/field";
 import { decodeValue } from "../runtime/context/values";
 import { bounded } from "./capture";
 import { Folds } from "./folds";
+import { type Narrowed, narrowedValidator } from "../component/status";
 import { HeldKind } from "./held";
 import { pathReference } from "./hosted";
 import { Installation } from "./installation";
@@ -52,6 +53,7 @@ import type {
   Seeded,
   Settled,
   Shown,
+  Slice,
   Snapshot,
   Wedged,
 } from "../../../../docs/spec/fields/log.yaml";
@@ -69,7 +71,7 @@ const settleArgs = () => ({
   rowId: v.string(),
   rest: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
   term: v.optional(v.number()),
-  limit: v.optional(v.number()),
+  narrowed: v.optional(narrowedValidator()),
   failure: v.optional(v.string()),
   entered: v.optional(v.literal(true)),
 });
@@ -77,7 +79,7 @@ const foldArgs = () => ({
   table: v.string(),
   rowId: v.string(),
   term: v.optional(v.number()),
-  limit: v.optional(v.number()),
+  narrowed: v.optional(narrowedValidator()),
   entered: v.optional(v.literal(true)),
 });
 const foldReturns = () =>
@@ -86,6 +88,7 @@ const foldReturns = () =>
     v.object({ kind: v.literal("flipped"), flipped: v.boolean(), term: v.number() }),
     v.object({
       kind: v.literal("folded"),
+      rows: v.number(),
       more: v.boolean(),
       term: v.number(),
       digests: v.array(v.object({ field: v.string(), digest: v.string() })),
@@ -118,9 +121,6 @@ const HELD: Partial<Usage> = {
   documentsWritten: Meter.STEP.documentsWritten,
   bytesWritten: Meter.STEP.bytesWritten,
 };
-/** {@link Settled} */
-const NARROWED = 1024;
-const FLIP = 0;
 /** {@link Settled}, {@link Wedged} */
 const LIMIT = "EMBEDDED_INADMISSIBLE";
 /** {@link Wedged} */
@@ -244,7 +244,10 @@ export class Settle {
       get returns() {
         return foldReturns();
       },
-      handler: async (ctx: Ctx, { table, rowId, term: asked, limit, entered }): Promise<Folded> => {
+      handler: async (
+        ctx: Ctx,
+        { table, rowId, term: asked, narrowed, entered },
+      ): Promise<Folded> => {
         const job = (await ctx.meta.getRequestMetadata()).scheduledFunctionId;
         if (job === null) throw hostedError("EMBEDDED_INVARIANT", "a settle runs only as a job");
         const view = await ctx.runQuery(
@@ -256,7 +259,7 @@ export class Settle {
             job,
             ...(asked === undefined ? {} : { term: asked }),
             ...(entered === undefined ? {} : { entered }),
-            ...(limit === FLIP ? { flip: true as const } : {}),
+            ...(narrowed?.kind === "flip" ? { flip: true as const } : {}),
           },
           { useStaleSnapshot: true },
         );
@@ -266,7 +269,7 @@ export class Settle {
           HeldKind.decode(kind) === undefined ? [{ name, kind }] : [],
         );
         const id = ctx.db.normalizeId(table, rowId);
-        if (limit === FLIP && asked !== undefined) {
+        if (narrowed?.kind === "flip" && asked !== undefined) {
           const control = await ctx.runQuery(component.fields.driving, { table, rowId });
           if (asked === control?.term) {
             const flipped = await ctx.runMutation(component.fields.flip, {
@@ -297,7 +300,7 @@ export class Settle {
               },
             ]),
           });
-          return { kind: "folded", more: false, term: 0, digests: [] };
+          return { kind: "folded", rows: 0, more: false, term: 0, digests: [] };
         }
         const lineages = new Lineages(ctx, installation, ctx.db);
         const held = fields.map((each) => {
@@ -319,7 +322,7 @@ export class Settle {
             },
           })),
           job,
-          ...(limit === undefined ? {} : { limit: Math.max(limit, 1) }),
+          ...(narrowed === undefined ? {} : { limit: Settle.#limit(narrowed) }),
         });
         for (const { cuts, named } of folded.fields) lineages.answered(cuts, named);
         if (
@@ -352,6 +355,7 @@ export class Settle {
         );
         return {
           kind: "folded",
+          rows: folded.rows,
           more: folded.more,
           term: folded.term,
           digests,
@@ -366,13 +370,13 @@ export class Settle {
       get returns() {
         return v.null();
       },
-      handler: async (ctx: Ctx, { table, rowId, rest, term, limit, failure, entered }) => {
+      handler: async (ctx: Ctx, { table, rowId, rest, term, narrowed, failure, entered }) => {
         if (rest !== undefined && rest.length > 0) {
           await new Settles(ctx.scheduler).hand([{ table, rowId }, ...rest]);
           return null;
         }
         const again = async (
-          next: number | undefined,
+          next: Narrowed | undefined,
           at: number,
           failed?: string,
           digests: { field: string; digest: string }[] = [],
@@ -386,7 +390,7 @@ export class Settle {
               table,
               rowId,
               term: at,
-              ...(next === undefined ? {} : { limit: next }),
+              ...(next === undefined ? {} : { narrowed: next }),
               ...(failed === undefined ? {} : { failure: failed }),
               ...(enter === undefined ? {} : { entered: enter }),
             },
@@ -412,7 +416,7 @@ export class Settle {
               table,
               rowId,
               ...(term === undefined ? {} : { term }),
-              ...(limit === undefined ? {} : { limit }),
+              ...(narrowed === undefined ? {} : { narrowed }),
               ...(entered === undefined ? {} : { entered }),
             },
             { transactionLimits: limits },
@@ -422,15 +426,15 @@ export class Settle {
         } catch (error) {
           const control = await ctx.runQuery(component.fields.driving, { table, rowId });
           if (Settle.#code(error) === EMBEDDED_SNAPSHOT_STALE) {
-            await again(limit, control?.term ?? 0, undefined, [], true, control?.control);
+            await again(narrowed, control?.term ?? 0, undefined, [], true, control?.control);
             return null;
           }
-          const flipping = limit === FLIP && term !== undefined && term === control?.term;
+          const flipping =
+            narrowed?.kind === "flip" && term !== undefined && term === control?.term;
           const faulted = !flipping && (await Settle.#faulted(ctx, error));
           if (faulted) {
-            const tried = Settle.#rows(error);
             await again(
-              Math.floor(Math.min(limit ?? 2 * NARROWED, tried ?? Number.POSITIVE_INFINITY) / 2),
+              Settle.#narrower(narrowed, Settle.#rows(error)),
               control?.term ?? 0,
               errorMessage(error),
               [],
@@ -449,12 +453,12 @@ export class Settle {
         }
         if (folded.kind === "exit") return null;
         if (folded.kind === "flipped") {
-          await again(1, folded.term);
+          await again({ kind: "rows", limit: 1 }, folded.term);
           return null;
         }
         if (folded.more)
           await again(
-            limit === undefined || limit * 2 >= NARROWED ? undefined : limit * 2,
+            Settle.#wider(narrowed, folded.rows),
             folded.term,
             undefined,
             folded.digests,
@@ -471,6 +475,34 @@ export class Settle {
     if (Meter.timed(error) || (await new Meter(ctx).refuse(error)) !== undefined) return true;
     const code = Settle.#code(error);
     return code === "EMBEDDED_INVALID_ARGUMENT" || code === "EMBEDDED_INADMISSIBLE";
+  }
+
+  /** {@link Slice} */
+  static #limit(this: void, narrowed: Narrowed): number {
+    return narrowed.kind === "flip" ? 1 : narrowed.limit;
+  }
+
+  /** {@link Slice}, {@link Settled} */
+  static #narrower(
+    this: void,
+    narrowed: Narrowed | undefined,
+    tried: number | undefined,
+  ): Narrowed {
+    const took = [
+      ...(narrowed === undefined ? [] : [Settle.#limit(narrowed)]),
+      ...(tried === undefined ? [] : [tried]),
+    ];
+    if (took.length === 0) return { kind: "rows", limit: 1 };
+    const limit = Math.floor(Math.min(...took) / 2);
+    return limit === 0 ? { kind: "flip" } : { kind: "rows", limit };
+  }
+
+  /** {@link Slice} */
+  static #wider(this: void, narrowed: Narrowed | undefined, rows: number): Narrowed | undefined {
+    if (narrowed === undefined) return undefined;
+    const limit = Settle.#limit(narrowed);
+    if (rows === 0) return { kind: "rows", limit };
+    return rows < limit ? undefined : { kind: "rows", limit: limit * 2 };
   }
 
   /** {@link Settled} */

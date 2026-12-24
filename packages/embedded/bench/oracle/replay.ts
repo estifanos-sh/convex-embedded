@@ -23,6 +23,7 @@ import type { Frame } from "../../src/component/viewed";
 import { writerTie } from "../../src/component/chunked/records";
 import { digest } from "../../src/component/chunked/version";
 import { Meter } from "../../src/component/meter";
+import { Field as LogField } from "../../src/component/sequenced/field";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
@@ -46,6 +47,7 @@ import { Writer } from "../../src/sequence/writer";
 import { Row as Logged, opMinted } from "../../src/sequence/fold/row";
 import { Frontier } from "../../src/sequence/fold/frontier";
 import { Fold } from "../../src/sequence/fold/field";
+import { PENDING as UNSETTLED } from "../../src/sequence/fold/rows";
 import { closedRow } from "../../src/component/sequenced/log";
 import { arrayBuffer } from "../../src/component/sequenced/bytes";
 import { commitTsPlaceholder } from "../../src/lib/commit";
@@ -1026,6 +1028,161 @@ export class Replay {
     });
   }
 
+  /** A row whose logged `refs` stands empty, an open having granted its capability. */
+  async #disclosed(): Promise<{
+    key: string;
+    id: string;
+    kind: Kind;
+    granted: { cap: string; upTo: bigint };
+  }> {
+    const key = this.#key();
+    this.#counter += 1;
+    await this.#push([
+      this.#sent("insert", { key }, this.#counter, key, false, [], this.#local(), (rows) => {
+        rows.set(key, { ...EMPTY, key });
+      }),
+    ]);
+    await this.#settle();
+    const id = this.#ids.get(key);
+    if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
+    const kind = this.#app.installation.kinds.get(App.TABLE)?.get(REFS);
+    if (kind === undefined) this.#fail("threw", "the app declares no refs kind");
+    this.#counter += 1;
+    await this.#push([
+      this.#sent(
+        "lay",
+        { id, field: REFS, value: [] },
+        this.#counter,
+        key,
+        false,
+        [],
+        undefined,
+        (rows) => {
+          const held = rows.get(key);
+          if (held !== undefined) rows.set(key, { ...held, refs: [] });
+        },
+      ),
+    ]);
+    await this.#settle();
+    const page = await this.#landed(`${Transport.READS}/notes:listed`, {
+      [Transport.READ]: { kind: "open" },
+      [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, fail: false },
+    });
+    const pageUpTo = valueField(page, "upTo");
+    const change = valueItems(valueField(page, "changes") ?? []).find(
+      (each) => valueField(each, "rowId") === id,
+    );
+    const capped = valueItems(valueField(change ?? null, "caps") ?? []).find(
+      (each) => valueText(valueField(each, "field")) === REFS,
+    );
+    if (capped === undefined || typeof pageUpTo !== "bigint")
+      this.#fail(
+        "read",
+        `the page disclosed no refs capability: ${valueItems(
+          valueField(change ?? null, "caps") ?? [],
+        )
+          .map((each) => valueText(valueField(each, "field")))
+          .join(",")}`,
+      );
+    const handed = {
+      cap: Seal.held(
+        valueText(valueField(capped, "tag")),
+        fieldValue(valueField(change ?? null, "fields"), REFS) ?? null,
+      ),
+      upTo: pageUpTo,
+    };
+    const opened = Registry.value(
+      await this.#registry.mutation(App.PUSH, {
+        request: {
+          kind: "open",
+          contract: CURRENT_WIRE_CONTRACT_ID,
+          epoch: this.#epoch ?? null,
+          fields: [
+            {
+              table: App.TABLE,
+              rowId: id,
+              field: REFS,
+              digest: hashValue(Domain.PLAIN, []),
+              ...handed,
+            },
+          ],
+        },
+      }),
+    );
+    const [granted] = valueItems(valueField(opened, "fields") ?? []);
+    const cap = valueField(granted ?? null, "cap");
+    const upTo = valueField(granted ?? null, "upTo");
+    if (typeof cap !== "string" || typeof upTo !== "bigint")
+      this.#fail("threw", `the open of refs granted ${JSON.stringify(granted ?? null, int64s)}`);
+    await this.#settle();
+    return { key, id, kind, granted: { cap, upTo } };
+  }
+
+  /** docs/spec/fields/log.yaml, Slice, Settled, Wedged: `n` records of a row's logged `refs` pushed
+   * and none settled, the first placing `n` items and each later one typing in its own, then folded where a fold taking more than `most` of them fails with no count
+   * of what it took, and so does each that takes the record at `poison`: the settles run, and the
+   * records refused, by their place. */
+  async narrowed(
+    n: number,
+    most: number,
+    poison?: number,
+  ): Promise<{ failure?: Failure; settles: number; refused: number[] }> {
+    const folds = Object.getOwnPropertyDescriptor(LogField.prototype, "fold");
+    if (folds === undefined)
+      throw new EmbeddedInvariantError("oracle: a logged field folds nowhere");
+    return await this.#quiet(async () => {
+      try {
+        const out = { settles: 0, refused: new Array<number>() };
+        await this.#guard(async () => {
+          const { key, id, kind, granted } = await this.#disclosed();
+          const fold = new Fold(kind, Fold.TOP);
+          const counters: number[] = [];
+          let clock = 0;
+          for (let at = 0; at < n; at += 1) {
+            const items =
+              at === 0
+                ? Array.from({ length: n }, () => ({ t: "" }))
+                : valueItems(fold.value(undefined)).map((item, place) =>
+                    place === at ? { ...record(item), t: `r${at}` } : item,
+                  );
+            const [sent, next] = this.#lay(key, id, fold, items, clock, granted);
+            clock = next;
+            counters.push(sent.counter + 1);
+            await this.#push([sent]);
+          }
+          const named = poison === undefined ? undefined : counters[poison];
+          LogField.prototype.fold = async function (db, slice, seeds) {
+            const taken = slice.filter(({ refused }) => !refused);
+            if (taken.length > most || taken.some(({ row }) => row.counter === named))
+              throw new ConvexError({
+                code: "EMBEDDED_INADMISSIBLE",
+                message: "a fold past its limits",
+              });
+            return await Reflect.apply(folds.value, this, [db, slice, seeds]);
+          };
+          this.#registry.ran.clear();
+          const { failed } = await this.#registry.drain(JOBS);
+          if (failed.length > 0) this.#fail("threw", `a settle failed: ${failed.join("; ")}`);
+          for (const [name, runs] of this.#registry.ran)
+            if (name.endsWith("_settle:run")) out.settles += runs;
+          const control = this.#store.docs("rowControls").find((doc) => doc.rowId === id);
+          const link = Registry.value(control?.link);
+          if (valueField(link, "kind") === "wedged")
+            this.#fail("threw", `the row wedged: ${valueText(valueField(link, "message"))}`);
+          for (const doc of this.#store.docs("fieldLog"))
+            if (doc.rowId === id && doc.verdict === "refused")
+              out.refused.push(counters.indexOf(Number(doc.counter)));
+        });
+        return out;
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, settles: 0, refused: [] };
+        throw error;
+      } finally {
+        Object.defineProperty(LogField.prototype, "fold", folds);
+      }
+    });
+  }
+
   /** docs/spec/fields/log.yaml, Listed: `n` lays of one row's logged `refs`, each pushed and
    * settled, then one more: the dead index entries that last settle walked in the field's seed
    * marks, and the marks it left ({@link Versions.tombs}). */
@@ -1034,95 +1191,13 @@ export class Replay {
     return await this.#quiet(async () => {
       try {
         await this.#guard(async () => {
-          const key = this.#key();
-          this.#counter += 1;
-          await this.#push([
-            this.#sent("insert", { key }, this.#counter, key, false, [], this.#local(), (rows) => {
-              rows.set(key, { ...EMPTY, key });
-            }),
-          ]);
-          await this.#settle();
-          const id = this.#ids.get(key);
-          if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
-          const kind = this.#app.installation.kinds.get(App.TABLE)?.get(REFS);
-          if (kind === undefined) this.#fail("threw", "the app declares no refs kind");
-          this.#counter += 1;
-          await this.#push([
-            this.#sent(
-              "lay",
-              { id, field: REFS, value: [] },
-              this.#counter,
-              key,
-              false,
-              [],
-              undefined,
-              (rows) => {
-                const held = rows.get(key);
-                if (held !== undefined) rows.set(key, { ...held, refs: [] });
-              },
-            ),
-          ]);
-          await this.#settle();
-          const page = await this.#landed(`${Transport.READS}/notes:listed`, {
-            [Transport.READ]: { kind: "open" },
-            [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, fail: false },
-          });
-          const pageUpTo = valueField(page, "upTo");
-          const change = valueItems(valueField(page, "changes") ?? []).find(
-            (each) => valueField(each, "rowId") === id,
-          );
-          const capped = valueItems(valueField(change ?? null, "caps") ?? []).find(
-            (each) => valueText(valueField(each, "field")) === REFS,
-          );
-          if (capped === undefined || typeof pageUpTo !== "bigint")
-            this.#fail(
-              "read",
-              `the page disclosed no refs capability: ${valueItems(
-                valueField(change ?? null, "caps") ?? [],
-              )
-                .map((each) => valueText(valueField(each, "field")))
-                .join(",")}`,
-            );
-          const handed = {
-            cap: Seal.held(
-              valueText(valueField(capped, "tag")),
-              fieldValue(valueField(change ?? null, "fields"), REFS) ?? null,
-            ),
-            upTo: pageUpTo,
-          };
-          const opened = Registry.value(
-            await this.#registry.mutation(App.PUSH, {
-              request: {
-                kind: "open",
-                contract: CURRENT_WIRE_CONTRACT_ID,
-                epoch: this.#epoch ?? null,
-                fields: [
-                  {
-                    table: App.TABLE,
-                    rowId: id,
-                    field: REFS,
-                    digest: hashValue(Domain.PLAIN, []),
-                    ...handed,
-                  },
-                ],
-              },
-            }),
-          );
-          const [granted] = valueItems(valueField(opened, "fields") ?? []);
-          const cap = valueField(granted ?? null, "cap");
-          const upTo = valueField(granted ?? null, "upTo");
-          if (typeof cap !== "string" || typeof upTo !== "bigint")
-            this.#fail(
-              "threw",
-              `the open of refs granted ${JSON.stringify(granted ?? null, int64s)}`,
-            );
-          await this.#settle();
+          const { key, id, kind, granted } = await this.#disclosed();
           const fold = new Fold(kind, Fold.TOP);
           this.#store.tombs = new Map();
           let clock = 0;
           for (let at = 0; at <= n; at += 1) {
             const before = this.#store.deadIn.get("fieldSeeded") ?? 0;
-            const [sent, next] = this.#lay(key, id, fold, [{ t: `r${at}` }], clock, { cap, upTo });
+            const [sent, next] = this.#lay(key, id, fold, [{ t: `r${at}` }], clock, granted);
             clock = next;
             await this.#push([sent]);
             await this.#settle();
@@ -9084,7 +9159,7 @@ export class Replay {
     const from = Math.max(clock, counter);
     const ops = fold.write(frontier, [writer, counter + 1], [writer, from], value);
     const minted = ops.reduce((sum, op) => sum + opMinted(op), 0);
-    const row = new Logged(writer, counter + 1, 0, frontier, ops);
+    const row = new Logged(writer, counter + 1, UNSETTLED, frontier, ops);
     const sent: Sent = {
       ...this.#sent(
         "lay",

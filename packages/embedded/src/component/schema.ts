@@ -52,6 +52,7 @@ import type { Validated } from "../../../../docs/spec/sync/reset.md";
 import { recipientValidator } from "./keyring";
 import { stagingStateValidator } from "./staged";
 import { contractStatusValidator, sliceStatusValidator } from "./stamped";
+import { narrowedValidator } from "./status";
 
 /** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Listed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Hold}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Reappended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Housed}, {@link Verified}, {@link SupersededLaw}, {@link Signed}, {@link Retired}, {@link Sealed}, {@link Validated}, {@link Published}, {@link Requested} */
 export default defineSchema({
@@ -130,7 +131,8 @@ export default defineSchema({
         kind: v.literal("linked"),
         job: v.string(),
         bound: v.commitTs(),
-        narrowed: v.optional(v.number()),
+        /** docs/spec/fields/log.yaml, Slice */
+        narrowed: v.optional(narrowedValidator()),
       }),
       v.object({
         kind: v.literal("wedged"),

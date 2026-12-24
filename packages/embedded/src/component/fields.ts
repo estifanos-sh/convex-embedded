@@ -22,6 +22,7 @@ import { Pass } from "./pass";
 import { Cross } from "./crossing";
 import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
+import { narrowedValidator } from "./status";
 import { crossAnswerValidator, crossingValidator, forwardedValidator } from "../server/batch";
 import { heldFields, rowValidator, writtenValidator } from "../schema/embedded";
 import { Stamp } from "./stamp";
@@ -1533,7 +1534,7 @@ export const hand = mutation({
       term: v.number(),
       job: v.string(),
       digests: v.array(v.object({ field: v.string(), digest: v.string() })),
-      narrowed: v.optional(v.number()),
+      narrowed: v.optional(narrowedValidator()),
       control: v.optional(v.id("rowControls")),
     };
   },

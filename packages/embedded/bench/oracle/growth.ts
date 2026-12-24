@@ -1909,6 +1909,29 @@ export class Growth {
     return { failed: red ? 1 : 0 };
   }
 
+  /** docs/spec/fields/log.yaml, Slice, Wedged: a backlog past what one fold takes folds in links
+   * that grow with its logarithm, and the one record no fold passes is the one refused
+   * ({@link Replay.narrowed}). */
+  static async narrowed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    let failed = 0;
+    for (const [n, most, poison] of [
+      [100, 1000, undefined],
+      [100, 30, undefined],
+      [100, 30, 37],
+      [100, 1000, 99],
+      [1, 1000, 0],
+    ] as const) {
+      const { failure, settles, refused } = await new Replay(SEED).narrowed(n, most, poison);
+      const expected = poison === undefined ? [] : [poison];
+      const wrong = failure !== undefined || JSON.stringify(refused) !== JSON.stringify(expected);
+      if (wrong) failed += 1;
+      print(
+        `growth: ${wrong ? "RED " : ""}deployment ${n} logged records, ${most} a fold, ${poison === undefined ? "none refused" : `#${poison} refused by every fold`}: ${settles} settles, refused ${JSON.stringify(refused)}${failure === undefined ? "" : `, ${failure.message}`}`,
+      );
+    }
+    return { failed };
+  }
+
   /** docs/spec/fields/log.yaml, Listed: a logged list's settle after 100 and 1,000 settles, each of
    * which may mark a seed and drop an older one ({@link Replay.respaced}), walks the dead index
    * entries of none of the marks those settles dropped. */
