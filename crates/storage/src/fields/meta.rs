@@ -634,6 +634,8 @@ pub(crate) struct Replica {
     pub(crate) moved: Option<Move>,
     pub(crate) base: u64,
     pub(crate) landed: u64,
+    /// docs/spec/fields/base.yaml, Unwritten
+    pub(crate) gone: u64,
     pub(crate) draw: u64,
     pub(crate) drawn: u64,
     /// docs/spec/fields/ids.yaml, Prefix
@@ -672,6 +674,7 @@ impl Replica {
         });
         out.u64(self.base);
         out.u64(self.landed);
+        out.u64(self.gone);
         out.u64(self.draw);
         out.u64(self.drawn);
         out.u64(self.rows);
@@ -692,6 +695,7 @@ impl Replica {
         })?;
         let base = reader.u64()?;
         let landed = reader.u64()?;
+        let gone = reader.u64()?;
         let draw = reader.u64()?;
         let drawn = reader.u64()?;
         let rows = reader.u64()?;
@@ -704,6 +708,7 @@ impl Replica {
             moved,
             base,
             landed,
+            gone,
             draw,
             drawn,
             rows,

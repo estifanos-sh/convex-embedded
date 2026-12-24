@@ -52,6 +52,8 @@ mod plan;
 mod records;
 mod refs;
 mod remote;
+mod replaced;
+pub use replaced::{Named, Namers};
 mod replica;
 mod result;
 mod revision;

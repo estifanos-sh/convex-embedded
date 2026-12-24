@@ -616,7 +616,9 @@ The device's held fields (docs/spec/storage/fields/cost.md, Resident), each unde
   it, and under container 0 each retired owner, and each spent writer's tie and index, by the order
   it retired in, which the key alone holds;
 - records: `[FieldHeldRecords]…[place][counter]` → a pending record as its row holds it, by its
-  dot: place 0 this device's own, `1 + m` session member `m`'s.
+  dot: place 0 this device's own, `1 + m` session member `m`'s;
+- replaced: `[FieldReplaced]…[landing]` → a value a page replaced at that landing in a field the
+  device holds no state of, and the pages that name it (docs/spec/fields/base.yaml, Unwritten).
 
 ## Numbers
 

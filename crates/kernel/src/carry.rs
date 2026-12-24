@@ -384,6 +384,7 @@ impl Core {
     /// docs/engineering/lexicon.yaml, Outbox
     pub(super) fn carry(&mut self) {
         if self.handlers.is_some() {
+            self.outbox.acks.open(self.calls.partition());
             self.reconcile = Reconcile::Owed {
                 partition: self.calls.partition().to_owned(),
                 step: Owed::Fresh(Carry::Requeue),
@@ -512,6 +513,9 @@ impl Core {
             let call = self.hosted.relaunched();
             self.outbox
                 .relaid(call, carried.id, carried.args, waited.witness);
+            if let Some(landed) = waited.landed.and_then(|landed| u64::try_from(landed).ok()) {
+                self.outbox.acks.named(call, landed, true);
+            }
             if let Some(receipt) = &receipt {
                 self.scope.relaunched(call, receipt.clone());
             }
@@ -569,9 +573,16 @@ impl Core {
                 for durable in &requeued.gone {
                     self.outbox.ungive(durable);
                 }
+                for client in self.outbox.acks.adopt(requeued.named) {
+                    if self.scope.attend(&client) {
+                        self.outbox.effect(&binding::CoreEffect::Attend { client });
+                    }
+                }
                 // docs/spec/mutations/online.yaml, Offline
                 self.relaunched(requeued.waiting);
                 self.reload(requeued.loading);
+                self.outbox.acks.reconciled();
+                self.floored();
                 if requeued.replays.is_empty() {
                     self.unrejoined();
                     Carry::Land

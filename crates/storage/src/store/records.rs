@@ -1744,6 +1744,16 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::FieldOwed
         | Table::FieldWindow => field_samples(keys)?,
         Table::FieldHeld | Table::FieldHeldDocs | Table::FieldHeldRecords => held_samples(keys)?,
+        Table::FieldReplaced => {
+            let place = crate::keyspace::fields::Place {
+                identity: IDENTITY,
+                table: TABLE,
+                row: "row",
+                field: "field",
+            };
+            keys.held_replaced_write(place, 7, (&["page".to_owned()], Some(&value::Value::Null)))?;
+            keys.held_replaced_write(place, 9, (&[], None))?;
+        }
         Table::FieldAsks => {
             let place = crate::keyspace::fields::Place {
                 identity: IDENTITY,
@@ -2137,6 +2147,7 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
                 }),
                 base: 1,
                 landed: 1,
+                gone: 6,
                 draw: 1,
                 drawn: 1,
                 rows: 1,

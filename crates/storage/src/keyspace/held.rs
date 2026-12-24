@@ -1,6 +1,7 @@
 //! docs/spec/storage/layout.md, Held
 
 use sequence::Writer;
+use value::{Reader, Value};
 
 use super::Keys;
 use super::documents::read_id;
@@ -295,6 +296,87 @@ impl Keys<'_> {
         Ok(holding)
     }
 
+    /// docs/spec/fields/base.yaml, Unwritten
+    pub(crate) fn held_replaced_write(
+        &mut self,
+        place: Place<'_>,
+        landing: u64,
+        (pages, value): (&[String], Option<&Value>),
+    ) -> Result<(), StorageError> {
+        let key = self
+            .place(Table::FieldReplaced, place)?
+            .fixed(&landing.to_be_bytes());
+        let mut out = value::Writer::measure();
+        replaced(&mut out, pages, value);
+        let mut bytes = value::Writer::with_capacity(out.size());
+        replaced(&mut bytes, pages, value);
+        self.write(key, bytes.finish());
+        Ok(())
+    }
+
+    /// docs/spec/fields/base.yaml, Unwritten
+    pub(crate) fn held_replaced_read(
+        &self,
+        place: Place<'_>,
+        landing: u64,
+    ) -> Result<Option<Value>, StorageError> {
+        let key = self
+            .place(Table::FieldReplaced, place)?
+            .fixed(&landing.to_be_bytes());
+        let bytes = self.read(key)?.ok_or_else(|| unheld("a replaced value"))?;
+        let mut reader = Reader::new(&bytes);
+        reader
+            .list(&mut |reader| reader.text().map(drop))
+            .and_then(|_| match reader.rest() {
+                [] => Ok(None),
+                value => Value::decode(value).map(Some),
+            })
+            .map_err(|refusal| StorageError::unread("a replaced value", &refusal))
+    }
+
+    /// docs/spec/fields/base.yaml, Unwritten
+    pub(crate) fn held_replaced_delete(
+        &mut self,
+        place: Place<'_>,
+        landing: u64,
+    ) -> Result<(), StorageError> {
+        let key = self
+            .place(Table::FieldReplaced, place)?
+            .fixed(&landing.to_be_bytes());
+        self.delete(key);
+        Ok(())
+    }
+
+    /// docs/spec/fields/base.yaml, Unwritten; docs/spec/runtime/kernel.yaml, Acked
+    pub(crate) fn held_replaced(
+        &self,
+        identity: &str,
+        each: &mut dyn FnMut(FieldPlace, u64, Vec<String>),
+    ) -> Result<(), StorageError> {
+        let prefix = self.scoped(Table::FieldReplaced, identity)?;
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, bytes| {
+                let table = self.named(Kind::Table, fields.ordinal()?)?;
+                let id = read_id(&mut fields, &table)?;
+                let field = self.named(Kind::Field, fields.ordinal()?)?;
+                let landing = fields
+                    .fixed(8)?
+                    .try_into()
+                    .map(u64::from_be_bytes)
+                    .map_err(|_| unheld("a replaced value's landing"))?;
+                let pages = Reader::new(bytes)
+                    .list(&mut |reader| reader.str())
+                    .map_err(|refusal| StorageError::unread("a replaced value", &refusal))?;
+                each((table, id, field), landing, pages);
+                Ok(true)
+            },
+        )
+    }
+
     pub(crate) fn held_clear(&mut self, place: Place<'_>) -> Result<(), StorageError> {
         let key = self.place(Table::FieldHeld, place)?;
         self.delete(key);
@@ -304,6 +386,13 @@ impl Keys<'_> {
             self.delete_range(prefix.into_bytes(), end);
         }
         Ok(())
+    }
+}
+
+fn replaced(out: &mut value::Writer, pages: &[String], value: Option<&Value>) {
+    out.list(pages, &mut |out, page| out.str(page));
+    if let Some(value) = value {
+        value.write(out);
     }
 }
 

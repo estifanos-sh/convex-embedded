@@ -122,17 +122,25 @@ impl Scope {
     ) -> Vec<String> {
         let mut attended = Vec::new();
         for owner in owners {
-            let entry = self.clients.entry(owner.clone()).or_default();
-            if !entry.attended {
-                entry.attended = true;
-                if !matches!(entry.presence, Presence::Ended) {
-                    entry.presence = Presence::Carries;
-                }
+            if self.attend(&owner) {
                 attended.push(owner);
             }
         }
         self.term = Some(Term { fence, leader });
         attended
+    }
+
+    /// docs/spec/runtime/tabs.yaml, Carried
+    pub(crate) fn attend(&mut self, client: &str) -> bool {
+        let entry = self.clients.entry(client.to_owned()).or_default();
+        if entry.attended {
+            return false;
+        }
+        entry.attended = true;
+        if !matches!(entry.presence, Presence::Ended) {
+            entry.presence = Presence::Carries;
+        }
+        true
     }
 
     /// docs/spec/runtime/kernel.yaml, Fenced

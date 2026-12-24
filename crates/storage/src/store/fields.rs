@@ -383,6 +383,16 @@ impl Txn<'_> {
         Ok(replica.landed)
     }
 
+    /// docs/spec/fields/base.yaml, Unwritten
+    pub(super) fn fields_gone(&self, landing: u64) -> Result<(), StorageError> {
+        let mut replica = self.fields_replica()?;
+        if replica.gone < landing {
+            replica.gone = landing;
+            self.fields_replica_write(&replica)?;
+        }
+        Ok(())
+    }
+
     /// docs/spec/sync/reclaim.yaml, Refused
     pub(crate) fn fields_reclaimed(&self, through: u64) -> Result<(), StorageError> {
         let mut replica = self.fields_replica()?;

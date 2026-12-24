@@ -145,6 +145,14 @@ pub(super) struct Driven {
     pub(super) logged: BTreeMap<Option<u32>, u64>,
     /// The landing the core's last `landed` effect named (docs/spec/fields/base.yaml, Landed).
     pub(super) landed: Option<i64>,
+    /// Whether the clients this device answers apply each landing as it is handed to them, and the
+    /// last they told the core they applied (docs/spec/runtime/kernel.yaml, Acked).
+    pub(super) applies: bool,
+    /// The clients that tell the core what they applied: each a watch was made for.
+    pub(super) clients: BTreeSet<u32>,
+    told: Option<i64>,
+    /// The clients whose end the core asked its host to tell (docs/spec/runtime/tabs.yaml, Carried).
+    pub(super) attended: BTreeSet<String>,
     /// The admissions of a named token source the core reported, in order, each its provider and
     /// the token its host last answered that provider's read with, where it authenticated
     /// (docs/spec/runtime/kernel.yaml, Admitted).
@@ -594,6 +602,10 @@ impl Driven {
             refused: BTreeMap::new(),
             logged: BTreeMap::new(),
             landed: None,
+            applies: true,
+            clients: BTreeSet::new(),
+            told: None,
+            attended: BTreeSet::new(),
             identities: Vec::new(),
             accounts: BTreeMap::new(),
             asked: BTreeMap::new(),
@@ -679,8 +691,31 @@ impl Driven {
         self.given.contains(&provider)
     }
 
+    /// The device with clients that stand at the first landing they are handed, a call they made
+    /// waiting on the core's take ever since (docs/spec/queries/watches.yaml, Taken).
+    pub(super) const fn late(mut self) -> Self {
+        self.applies = false;
+        self
+    }
+
+    /// What each client tells the core before its next input, where it applied another landing.
+    fn applied(&mut self) -> Vec<CoreInput<'static>> {
+        let (Some(landed), true) = (self.landed, self.applies && self.landed != self.told) else {
+            return Vec::new();
+        };
+        self.told = self.landed;
+        self.clients
+            .iter()
+            .map(|provider| CoreInput::Applied {
+                provider: *provider,
+                landed,
+            })
+            .collect()
+    }
+
     /// Hands the core `inputs`, then runs it until it idles.
     pub(super) fn drive(&mut self, mut inputs: Vec<CoreInput>) -> Result<(), String> {
+        inputs.splice(0..0, self.applied());
         for _ in 0..10_000 {
             self.step += 1;
             if inputs
@@ -707,7 +742,13 @@ impl Driven {
                             self.sourceless.insert(*provider);
                         }
                     }
-                    CoreInput::Watch { watch, request, .. } => {
+                    CoreInput::Watch {
+                        watch,
+                        provider,
+                        request,
+                        ..
+                    } => {
+                        self.clients.insert(*provider);
                         let made = match request.stand {
                             Stand::Provider { provider } => Some(provider),
                             Stand::Any | Stand::Partition { .. } => None,
@@ -777,6 +818,7 @@ impl Driven {
         let staged = &mut self.staged;
         let peered = &mut self.peered;
         let others = &mut self.others;
+        let attended = &mut self.attended;
         let held = &mut self.held;
         let refused = &mut self.refused;
         let logged = &mut self.logged;
@@ -839,6 +881,9 @@ impl Driven {
                                 .flatten()
                                 .filter(|_| authenticated),
                         ));
+                    }
+                    CoreEffect::Attend { client } => {
+                        attended.insert(client);
                     }
                     CoreEffect::Landed { at } => {
                         *landed = Some(at);

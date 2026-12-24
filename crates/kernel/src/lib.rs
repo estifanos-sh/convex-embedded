@@ -253,7 +253,6 @@ pub struct Core {
     /// docs/spec/runtime/kernel.yaml, Installed
     install: install::Install,
     replication: Replication,
-    acks: acks::Acks,
     /// docs/spec/runtime/kernel.yaml, Awaited
     awaiting: BTreeMap<u32, (u64, u64)>,
     next_wait: u32,
@@ -608,7 +607,6 @@ impl Core {
             entropy,
             client: ClientState::default(),
             replication: Replication::default(),
-            acks: acks::Acks::default(),
             outbox: Outbox::default(),
             calls: Calls::new(Tenure {
                 key: standing_key,

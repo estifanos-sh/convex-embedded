@@ -63,6 +63,7 @@ pub struct Waited {
     pub landed: Option<i64>,
 }
 
+#[derive(Default)]
 pub struct Requeued {
     /// docs/spec/storage/outbox.md, Reconcile
     pub replays: Vec<Carried>,
@@ -72,6 +73,8 @@ pub struct Requeued {
     pub loading: Vec<(Carried, Waited)>,
     /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen
     pub gone: Vec<String>,
+    /// docs/spec/runtime/kernel.yaml, Acked
+    pub named: Vec<(u64, Vec<String>)>,
 }
 
 pub struct Replayed {
@@ -400,8 +403,7 @@ impl Outbox<'_> {
                     let mut requeued = Requeued {
                         replays: Vec::with_capacity(replays.len()),
                         waiting: Vec::with_capacity(waiting.len()),
-                        loading: Vec::new(),
-                        gone: Vec::new(),
+                        ..Requeued::default()
                     };
                     let mut loading = Vec::new();
                     for id in given {
@@ -434,6 +436,7 @@ impl Outbox<'_> {
                     }
                     Ok((requeued, loading))
                 })?;
+                requeued.named = txn.held_awaited()?;
                 // docs/spec/storage/outbox.md, Crossed
                 for call in loading {
                     let waited = txn.laid_carry(&identity, &call.id)?;

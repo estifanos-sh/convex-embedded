@@ -58,6 +58,14 @@ const EMPTIED_RED: &str = "a member types into the text they are shown while an 
 const PINNED_RED: &str = "a member writes a row's text and its nested list offline while another member's mark lands in the text, and returns, their link dropping again after any frame that brings the row or none: once everything settles their page shows both marks (fields/log.yaml, Unrendered; fields/merge.yaml, Holds; principles.yaml, Events)";
 /// The respanned part's verdict text.
 const RESPANNED_RED: &str = "a member types twice while another member's mark stands in the row and not in the chunks their device holds, their core opened again between: the second, typed into the fold as the first was, lands (fields/base.yaml, Trailed, Restart; principles.yaml, NoLoss)";
+/// The begun part's verdict text.
+const BEGUN_RED: &str = "a member who only read a text, empty or not, types their first mark into the text their page showed, from the landing it was handed with it, after their device took none, one or each of the frames that bring another member's first or later mark: the deployment and both devices hold every mark once, or, their app reopened between, the call is refused to them and the other's marks stand (fields/base.yaml, Device, Landed, Restart; principles.yaml, NoLoss)";
+/// The lagging part's verdict text.
+const LAGGING_RED: &str = "two tabs of one device show a text another member's mark moved between them, and each types into the one it shows, in either order, the first call pushed before the second or not: the first typed lands, the second is refused EMBEDDED_REJECTED to its tab, and the deployment and both devices hold every other mark once (fields/base.yaml, Trailed, Unwritten; principles.yaml, NoLoss)";
+/// The away part's verdict text.
+const AWAY_RED: &str = "a tab that read a text suspends, or its leader's process ends, while another member types 20 and 200 marks into it: the device keeps one text for it whichever the count, none once its client ends, and the tab, back and typing into the text it still shows, lands its mark beside every other (runtime/kernel.yaml, Acked; fields/base.yaml, Unwritten; principles.yaml, NoLoss, Cost)";
+/// The idle part's verdict text.
+const IDLE_RED: &str = "a member only reads a text while another types 20 and 60 marks into it: their device keeps at most one text their page no longer shows, whichever the count (runtime/kernel.yaml, Acked; fields/base.yaml, Unwritten; principles.yaml, Cost)";
 /// The raced part's verdict text.
 const RACED_RED: &str = "a member types their own mark after their device took none, one or each of the frames that bring another member's mark, their app open or reopened, their link dropped or not: typed into the text their page shows, the call runs on their device, and typed into the one the row held before its chunks landed it is the deployment's, and the deployment holds every mark once (fields/base.yaml, Trailed; queries/watches.yaml, Late; principles.yaml, NoLoss)";
 /// The holder part's verdict text.
@@ -587,7 +595,7 @@ pub(super) fn space(
 ) -> Result<(World, Value, [Value; 2]), String> {
     let mut world = World::on(Socket::serving(program, "notes", entropy)?);
     for (user, session) in [("alice", 1), ("bob", 2)] {
-        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?.late());
         peer.token = token(user);
         peer.boot()?;
         world.peers.push(peer);
@@ -809,7 +817,11 @@ fn two(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
             break;
         }
     }
-    let mut fresh = Peer::new("alice", 3, Driven::apart(pack, &dir.join("two-fresh"))?);
+    let mut fresh = Peer::new(
+        "alice",
+        3,
+        Driven::apart(pack, &dir.join("two-fresh"))?.late(),
+    );
     fresh.token = token("alice");
     fresh.boot()?;
     world.peers.push(fresh);
@@ -1029,6 +1041,459 @@ fn raced(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     Ok(faults)
 }
 
+/// How far the other member's mark is when a member who only read the text types into it.
+#[derive(Clone, Copy, Debug)]
+struct Begun {
+    /// The marks of hers his page showed before the one on its way.
+    read: u32,
+    /// The frames that bring that one his device took.
+    frames: usize,
+    /// Whether his app closed and opened again offline between them and his call.
+    reopened: bool,
+}
+
+/// Alice and Bob are shown a note's text, `seed`, into which he never typed; `begun.read` marks of
+/// hers reach his page, one more lands, and once his device took `begun.frames` of the frames that
+/// bring it he types his into the text he was shown before them, from the landing he was handed with
+/// it. The faults, none when the deployment and both devices hold each mark once, his refused to him
+/// allowed where his app reopened (fields/base.yaml, Restart).
+fn begun_by(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (seed, begun): (&str, Begun),
+) -> Result<Vec<String>, String> {
+    let mut world = World::open(program)?;
+    for (user, session) in [("alice", 1), ("bob", 2)] {
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?.late());
+        peer.token = token(user);
+        peer.boot()?;
+        world.peers.push(peer);
+    }
+    world.settle_within(ROUNDS)?;
+    let id = world.socket.write("notes:create", &serde_json::json!({}))?;
+    world
+        .socket
+        .write("notes:set", &serde_json::json!({ "id": id, "plain": seed }))?;
+    let note = Value::String(id.as_str().ok_or("the create returned no id")?.to_owned());
+    for at in 0..2 {
+        read_text(&mut world, at, &note)?;
+    }
+    world.settle_within(ROUNDS)?;
+    let typed = |text: &str, by: usize, round: u32| {
+        let title = marked(text, by, round).unwrap_or_else(|| format!("{text}[w{by}r{round}]"));
+        object(&[("id", note.clone()), ("title", Value::String(title))])
+    };
+    for round in 0..begun.read {
+        let hers = typed(&shown_text(&world, 0)?, 0, round);
+        let landed = world.peer(0)?.driven.landed;
+        retitled(&mut world, 0, &hers, landed)?;
+        world.settle_within(ROUNDS)?;
+    }
+    let (shown, handed) = (shown_text(&world, 1)?, world.peer(1)?.driven.landed);
+    if shown.matches("[w0r").count() != usize::try_from(begun.read).unwrap_or_default() {
+        return Err(format!("{begun:?}: bob's page shows {shown:?}"));
+    }
+    let hers = typed(&shown_text(&world, 0)?, 0, begun.read);
+    let landed = world.peer(0)?.driven.landed;
+    retitled(&mut world, 0, &hers, landed)?;
+    while stepped(&mut world, 0)? {}
+    if begun.frames > 0 {
+        let bob = world.peers.get_mut(1).ok_or("no bob")?;
+        world.socket.seat(bob.session);
+        world.socket.moved(&mut bob.driven)?;
+    }
+    for _ in 1..begun.frames {
+        stepped(&mut world, 1)?;
+    }
+    if begun.reopened {
+        world.restart_between(1, false, &|_| Ok(()))?;
+        read_text(&mut world, 1, &note)?;
+    }
+    let stands = world.peer(1)?.driven.landed;
+    let answered = retitled(&mut world, 1, &typed(&shown, 1, 0), handed)?;
+    world.settle_within(ROUNDS)?;
+    if begun.reopened {
+        world.network(1, true)?;
+        world.settle_within(ROUNDS)?;
+    }
+    let deployment = deployed(&mut world, &note)?;
+    let refused = begun.reopened && answered.starts_with("EMBEDDED_REJECTED");
+    eprintln!(
+        "{}",
+        serde_json::json!({ "bytes": seed.len(), "begun": format!("{begun:?}"), "handed": handed, "stands": stands, "answered": answered.split(' ').next() })
+    );
+    let mut faults = parted(&world, &deployment, &["alice", "bob"]);
+    world.socket.close();
+    let hers = (0..=begun.read).map(|round| (format!("[w0r{round}]"), 1));
+    for (mark, times) in hers.chain([("[w1r0]".to_owned(), usize::from(!refused))]) {
+        let held = deployment.matches(&mark).count();
+        if held != times {
+            faults.push(format!(
+                "{begun:?}, a text of {} bytes: the deployment holds {mark} {held} times, his call {answered}: {deployment:?}",
+                seed.len()
+            ));
+        }
+    }
+    Ok(faults)
+}
+
+fn begun(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    let paragraphs = (0..4)
+        .map(|k| format!("p{k} {}", "lorem ipsum ".repeat(16).trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    for seed in ["", paragraphs.as_str()] {
+        for read in 0..3 {
+            for (frames, reopened) in [(0, false), (1, false), (2, false), (3, false), (1, true)] {
+                let begun = Begun {
+                    read,
+                    frames,
+                    reopened,
+                };
+                let dir = dir.join(format!("begun-{}-{read}-{frames}-{reopened}", seed.len()));
+                faults.extend(begun_by(pack, program, &dir, (seed, begun))?);
+            }
+        }
+    }
+    Ok(faults)
+}
+
+/// Bob only reads a text while Alice types `marks` marks into it, each landed on his device before
+/// the next: how many of the texts his page no longer shows his store still keeps, his page telling
+/// it each landing it applied or none, and how many once his app is opened again
+/// (runtime/kernel.yaml, Acked).
+fn idle_by(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (marks, applies): (u32, bool),
+) -> Result<[usize; 2], String> {
+    let (mut world, note) = read_by_two(pack, program, dir, ("", applies))?;
+    for round in 0..marks {
+        let hers = ended(&note, &shown_text(&world, 0)?, 0, round);
+        let landed = world.peer(0)?.driven.landed;
+        retitled(&mut world, 0, &hers, landed)?;
+        world.settle_within(ROUNDS)?;
+    }
+    let shown = shown_text(&world, 1)?;
+    if !shown.contains(&format!("[w0r{}]", marks - 1)) {
+        return Err(format!("bob's page never showed the last mark: {shown:?}"));
+    }
+    let kept = replaced(&world, 1)?;
+    world.restart_between(1, true, &|_| Ok(()))?;
+    world.settle_within(ROUNDS)?;
+    let reopened = replaced(&world, 1)?;
+    world.socket.close();
+    Ok([kept, reopened])
+}
+
+fn idle(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for (marks, applies) in [(20, true), (60, true), (20, false)] {
+        let dir = dir.join(format!("idle-{marks}-{applies}"));
+        let [kept, reopened] = idle_by(pack, program, &dir, (marks, applies))?;
+        eprintln!(
+            "{}",
+            serde_json::json!({ "marks": marks, "applies": applies, "texts kept": kept, "reopened": reopened })
+        );
+        if reopened != 0 {
+            faults.push(format!(
+                "opened again after {marks} marks his store keeps {reopened} texts no page names"
+            ));
+        }
+        if applies && kept > 1 {
+            faults.push(format!(
+                "after {marks} marks his store keeps {kept} texts his page no longer shows"
+            ));
+        }
+        if !applies && kept != usize::try_from(marks).unwrap_or_default() {
+            return Err(format!(
+                "a page that applied none keeps {kept} of {marks} texts, so the count reads nothing"
+            ));
+        }
+    }
+    Ok(faults)
+}
+
+/// Alice and Bob on a note's text `seed`, neither device ever having written it.
+fn read_by_two(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (seed, applies): (&str, bool),
+) -> Result<(World, Value), String> {
+    let mut world = World::open(program)?;
+    for (user, session) in [("alice", 1), ("bob", 2)] {
+        let driven = Driven::apart(pack, &dir.join(user))?;
+        let driven = if applies { driven } else { driven.late() };
+        let mut peer = Peer::new(user, session, driven);
+        peer.token = token(user);
+        peer.boot()?;
+        world.peers.push(peer);
+    }
+    world.settle_within(ROUNDS)?;
+    let id = world.socket.write("notes:create", &serde_json::json!({}))?;
+    world
+        .socket
+        .write("notes:set", &serde_json::json!({ "id": id, "plain": seed }))?;
+    let note = Value::String(id.as_str().ok_or("the create returned no id")?.to_owned());
+    for at in 0..2 {
+        read_text(&mut world, at, &note)?;
+    }
+    world.settle_within(ROUNDS)?;
+    Ok((world, note))
+}
+
+/// `text` with writer `by`'s mark for `round` typed at its end.
+fn ended(note: &Value, text: &str, by: usize, round: u32) -> Value {
+    let title = format!("{text}[w{by}r{round}]");
+    object(&[("id", note.clone()), ("title", Value::String(title))])
+}
+
+/// What the deployment holds amiss of `marks`, each beside how often it should.
+fn miscounted(deployment: &str, marks: &[(String, usize)]) -> Vec<String> {
+    marks
+        .iter()
+        .filter_map(|(mark, times)| {
+            let held = deployment.matches(mark.as_str()).count();
+            (held != *times).then(|| {
+                format!("the deployment holds {mark} {held} times, not {times}: {deployment:?}")
+            })
+        })
+        .collect()
+}
+
+/// One landing of Bob's device behind the other, a call typed into the text each shows, by two tabs
+/// or by one client (runtime/kernel.yaml, Passed): the one behind first or last, the first call
+/// pushed before the second or not.
+fn lagging_by(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (seed, tabs, behind_first, pushed): (&str, bool, bool, bool),
+) -> Result<Vec<String>, String> {
+    let (mut world, note) = read_by_two(pack, program, dir, (seed, tabs))?;
+    let ahead = world.peer(1)?.provider;
+    let behind = if tabs {
+        tabbed(&mut world.peer_mut(1)?.driven, &note, (1, None))?
+    } else {
+        ahead
+    };
+    world.settle_within(ROUNDS)?;
+    let (older, handed) = (shown_text(&world, 1)?, world.peer(1)?.driven.landed);
+    let hers = ended(&note, &shown_text(&world, 0)?, 0, 0);
+    let landed = world.peer(0)?.driven.landed;
+    retitled(&mut world, 0, &hers, landed)?;
+    world.settle_within(ROUNDS)?;
+    let (newer, stands) = (shown_text(&world, 1)?, world.peer(1)?.driven.landed);
+    let mut calls = [
+        (behind, ended(&note, &older, 1, 0), handed),
+        (ahead, ended(&note, &newer, 1, 1), stands),
+    ];
+    if !behind_first {
+        calls.reverse();
+    }
+    let [(first, typed, at_first), (second, after, at_second)] = calls;
+    let retitle = "notes:retitle";
+    let (_, landed) = called_as(&mut world, (1, first), retitle, &typed, at_first)?;
+    if pushed {
+        world.settle_within(ROUNDS)?;
+    }
+    let (_, refused) = called_as(&mut world, (1, second), retitle, &after, at_second)?;
+    world.settle_within(ROUNDS)?;
+    let deployment = deployed(&mut world, &note)?;
+    let mut faults = parted(&world, &deployment, &["alice", "bob"]);
+    world.socket.close();
+    let world = format!(
+        "two tabs {tabs}, behind first {behind_first}, pushed {pushed}, {} bytes",
+        seed.len()
+    );
+    eprintln!(
+        "{}",
+        serde_json::json!({ "world": world, "first": landed, "second": refused.split(' ').next() })
+    );
+    if landed != "returned" || !refused.starts_with("EMBEDDED_REJECTED") {
+        faults.push(format!(
+            "the first call answered {landed}, the second {refused}"
+        ));
+    }
+    let (kept, left) = if behind_first { (0, 1) } else { (1, 0) };
+    faults.extend(miscounted(
+        &deployment,
+        &[
+            ("[w0r0]".to_owned(), 1),
+            (format!("[w1r{kept}]"), 1),
+            (format!("[w1r{left}]"), 0),
+        ],
+    ));
+    Ok(faults
+        .into_iter()
+        .map(|fault| format!("{world}: {fault}"))
+        .collect())
+}
+
+fn lagging(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for seed in ["", "lorem ipsum dolor sit amet"] {
+        for (tabs, behind_first) in [(true, true), (true, false), (false, false)] {
+            for pushed in [true, false] {
+                let named = format!("lagging-{}-{tabs}-{behind_first}-{pushed}", seed.len());
+                let world = (seed, tabs, behind_first, pushed);
+                faults.extend(lagging_by(pack, program, &dir.join(named), world)?);
+            }
+        }
+    }
+    Ok(faults)
+}
+
+/// How a tab is away while the other member types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Away {
+    /// Its worker departed, its page still showing the text (runtime/tabs.yaml, Suspended).
+    Suspended,
+    /// Its leader's process ended under it once its device kept the text it shows.
+    Crashed,
+    /// Its worker departed and then its client ended (runtime/tabs.yaml, Carried).
+    Ended,
+    /// Its leader's process ended under it, and the next leader heard its client had ended.
+    Lost,
+}
+
+/// Attaches the tab's `generation`th worker, standing at `landed`, as a provider that watches the
+/// note and tells the core of no landing it applied since.
+fn tabbed(
+    driven: &mut Driven,
+    note: &Value,
+    (generation, landed): (i64, Option<i64>),
+) -> Result<u32, String> {
+    let attach = driven.next_call();
+    driven.drive(vec![CoreInput::Attach {
+        call: attach,
+        worker: format!("tab-{generation}"),
+        client: "tab".to_owned(),
+        generation,
+        hosted: false,
+        carries: true,
+        held: false,
+        reset: false,
+        landed,
+        carried: Vec::new(),
+    }])?;
+    let Some(CoreAnswer::Attached { provider, .. }) = driven.settled(attach) else {
+        return Err("the tab attached as no provider".to_owned());
+    };
+    let args = object(&[("id", note.clone())]);
+    driven.drive(vec![CoreInput::Watch {
+        watch: TABBED + u32::try_from(generation).unwrap_or_default(),
+        provider,
+        request: request(CallKind::Query, "notes:whole", &args),
+        hosted: false,
+    }])?;
+    driven.clients.remove(&provider);
+    Ok(provider)
+}
+
+const TABBED: u32 = TYPED + 300;
+
+fn away_by(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (marks, away): (u32, Away),
+) -> Result<Vec<String>, String> {
+    let (mut world, note) = read_by_two(pack, program, dir, ("lorem", true))?;
+    let bob = world.peer_mut(1)?;
+    tabbed(&mut bob.driven, &note, (1, None))?;
+    world.settle_within(ROUNDS)?;
+    let (shown, stands) = (shown_text(&world, 1)?, world.peer(1)?.driven.landed);
+    let gone = CoreInput::Gone {
+        worker: "tab-1".to_owned(),
+    };
+    let crashes = matches!(away, Away::Crashed | Away::Lost);
+    if !crashes {
+        world.peer_mut(1)?.driven.drive(vec![gone])?;
+    }
+    for round in 0..marks {
+        if round == 1 && crashes {
+            world.peer_mut(1)?.driven.attended.clear();
+            world.restart_between(1, true, &|_| Ok(()))?;
+            if !world.peer(1)?.driven.attended.contains("tab") {
+                return Err(
+                    "the reopened core attends no end of the tab it keeps a text for".to_owned(),
+                );
+            }
+            read_text(&mut world, 1, &note)?;
+            world.settle_within(ROUNDS)?;
+        }
+        let hers = ended(&note, &shown_text(&world, 0)?, 0, round);
+        let landed = world.peer(0)?.driven.landed;
+        retitled(&mut world, 0, &hers, landed)?;
+        world.settle_within(ROUNDS)?;
+    }
+    let lands = matches!(away, Away::Suspended | Away::Crashed);
+    if !lands {
+        world.peer_mut(1)?.driven.drive(vec![CoreInput::Ended {
+            client: "tab".to_owned(),
+        }])?;
+        world.settle_within(ROUNDS)?;
+    }
+    let kept = replaced(&world, 1)?;
+    let provider = tabbed(&mut world.peer_mut(1)?.driven, &note, (2, stands))?;
+    let typed = ended(&note, &shown, 1, 0);
+    let (call, at_once) = called_as(&mut world, (1, provider), "notes:retitle", &typed, stands)?;
+    world.settle_within(ROUNDS)?;
+    let answered = (world.peer_mut(1)?.driven)
+        .settled(call)
+        .map_or(at_once, |answer| kind_of(&answer));
+    let deployment = deployed(&mut world, &note)?;
+    world.socket.close();
+    eprintln!(
+        "{}",
+        serde_json::json!({ "away": format!("{away:?}"), "marks": marks, "texts kept": kept, "stands": stands, "answered": answered.split(' ').next() })
+    );
+    let mut faults = Vec::new();
+    if kept != usize::from(lands) {
+        faults.push(format!("his device keeps {kept} texts for it"));
+    }
+    if lands != (answered == "returned") {
+        faults.push(format!("its keystroke answered {answered}"));
+    }
+    let mut counted: Vec<_> = (0..marks)
+        .map(|round| (format!("[w0r{round}]"), 1))
+        .collect();
+    counted.push(("[w1r0]".to_owned(), usize::from(lands)));
+    faults.extend(miscounted(&deployment, &counted));
+    Ok(faults
+        .into_iter()
+        .map(|fault| format!("{away:?} over {marks} marks: {fault}"))
+        .collect())
+}
+
+/// The replaced texts the store of device `at` keeps.
+fn replaced(world: &World, at: usize) -> Result<usize, String> {
+    let mut kept = 0;
+    (world.peer(at)?.driven.core)
+        .store_held(&mut |store| {
+            kept = store.fields().replaced()?;
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(kept)
+}
+
+fn away(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for away in [Away::Suspended, Away::Crashed, Away::Ended, Away::Lost] {
+        for marks in [20, 200] {
+            let dir = dir.join(format!("away-{away:?}-{marks}"));
+            faults.extend(away_by(pack, program, &dir, (marks, away))?);
+        }
+    }
+    Ok(faults)
+}
+
 /// A row holding a text beside a nested list, each device following the list by its log and the text
 /// by its chunks, so the row renders both together (docs/spec/fields/log.yaml, Unrendered). Bob is
 /// the member whose device the rows below watch.
@@ -1046,7 +1511,7 @@ impl Beside {
     fn open(pack: &str, program: &str, dir: &Path) -> Result<Self, String> {
         let mut world = World::open(program)?;
         for (user, session) in [("alice", 1), ("bob", 2)] {
-            let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+            let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?.late());
             peer.token = token(user);
             peer.boot()?;
             world.peers.push(peer);
@@ -1371,7 +1836,7 @@ fn projected(world: &mut World, at: usize, note: &Value) -> Result<(), String> {
 fn forwarded(pack: &str, program: &str, dir: &Path, shown: Shown) -> Result<Vec<String>, String> {
     let mut world = World::open(program)?;
     for (user, session) in [("alice", 1), ("bob", 2)] {
-        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?.late());
         peer.token = token(user);
         peer.boot()?;
         world.peers.push(peer);
@@ -1624,7 +2089,7 @@ fn rejected(world: &mut World, at: usize) -> Result<Vec<String>, String> {
 fn restarted(pack: &str, program: &str, dir: &Path, kept: Kept) -> Result<Vec<String>, String> {
     let mut world = World::open(program)?;
     for (user, session) in [("alice", 1), ("bob", 2)] {
-        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?.late());
         peer.token = token(user);
         peer.boot()?;
         world.peers.push(peer);
@@ -1885,7 +2350,11 @@ fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<
         .write("notes:set", &serde_json::json!({ "id": id, "plain": seed }))?;
     let note = Value::String(id);
     let retitle = |title: String| object(&[("id", note.clone()), ("title", Value::String(title))]);
-    let mut fresh = Peer::new("bob", 3, Driven::apart(pack, &dir.join("bob-fresh"))?);
+    let mut fresh = Peer::new(
+        "bob",
+        3,
+        Driven::apart(pack, &dir.join("bob-fresh"))?.late(),
+    );
     fresh.token = token("bob");
     fresh.boot()?;
     world.peers.push(fresh);
@@ -1901,12 +2370,7 @@ fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<
         world.settle_within(ROUNDS)?;
     }
     let shown = shown_text(&world, FRESH)?;
-    let landed = world
-        .peers
-        .get(FRESH)
-        .ok_or("no fresh device")?
-        .driven
-        .landed;
+    let landed = world.peer(FRESH)?.driven.landed;
     let vault = object(&[
         ("run", Value::String("waited".to_owned())),
         (
@@ -1925,6 +2389,7 @@ fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<
             "{by:?}: the calls answered {made:?} and {typed:?}, not waiting"
         ));
     }
+    world.peer_mut(FRESH)?.driven.applies = true;
     if matches!(by, Relaunch::Before) {
         world.restart_between(FRESH, true, &|_| Ok(()))?;
         read_text(&mut world, FRESH, &note)?;
@@ -2361,7 +2826,7 @@ fn marked_past(
 ) -> Result<(World, Value, String, Option<i64>), String> {
     let mut world = World::open(program)?;
     for (user, session) in [("alice", 1), ("bob", 2)] {
-        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?.late());
         peer.token = token(user);
         peer.boot()?;
         world.peers.push(peer);
@@ -2524,7 +2989,7 @@ enum Mover {
 fn moved(pack: &str, program: &str, dir: &Path, mover: Mover) -> Result<Vec<String>, String> {
     let mut world = World::open(program)?;
     for (user, session) in [("alice", 1), ("bob", 2)] {
-        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?.late());
         peer.token = token(user);
         peer.boot()?;
         world.peers.push(peer);
@@ -3483,7 +3948,7 @@ fn noted_by(
 ) -> Result<(World, Value), String> {
     let mut world = World::open(program)?;
     for (user, session) in [("alice", 1), ("bob", 2)] {
-        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?.late());
         peer.token = token(user);
         peer.boot()?;
         world.peers.push(peer);
@@ -4027,7 +4492,7 @@ fn obliged_at(pack: &str, program: &str, dir: &Path, n: u32) -> Result<u64, Stri
     let mut bob = Peer::new(
         "bob",
         1,
-        Driven::apart(pack, &dir.join(format!("bob-{n}")))?,
+        Driven::apart(pack, &dir.join(format!("bob-{n}")))?.late(),
     );
     bob.token = token("bob");
     bob.boot()?;
@@ -4225,7 +4690,7 @@ fn unnamed_at(
     let mut alice = Peer::new(
         "alice",
         1,
-        Driven::apart(pack, &dir.join(format!("alice-{n}")))?,
+        Driven::apart(pack, &dir.join(format!("alice-{n}")))?.late(),
     );
     alice.token = token("alice");
     alice.boot()?;
@@ -4555,7 +5020,7 @@ fn drained(
 ) -> Result<(Drained, Vec<String>), String> {
     let mut world = World::open(program)?;
     for (user, session) in [("alice", 1), ("bob", 2)] {
-        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?.late());
         peer.token = token(user);
         peer.boot()?;
         world.peers.push(peer);
@@ -4787,9 +5252,19 @@ fn called(
     args: &Value,
     landed: Option<i64>,
 ) -> Result<(u32, String), String> {
-    let peer = world.peers.get_mut(at).ok_or("no such device")?;
-    let provider = peer.provider;
-    let driven = &mut peer.driven;
+    let provider = world.peer(at)?.provider;
+    called_as(world, (at, provider), name, args, landed)
+}
+
+/// [`called`] by the client `provider` of device `at`.
+fn called_as(
+    world: &mut World,
+    (at, provider): (usize, u32),
+    name: &str,
+    args: &Value,
+    landed: Option<i64>,
+) -> Result<(u32, String), String> {
+    let driven = &mut world.peer_mut(at)?.driven;
     let call = driven.next_call();
     let typed = CallRequest {
         stand: Stand::Provider { provider },
@@ -6888,7 +7363,11 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool, bool), Stri
     let dir = dir.join("cut");
     let mut world = World::on(Socket::serving(program, "notes", 0)?);
     for (name, session) in [("first", 1), ("second", 3)] {
-        let mut peer = Peer::new("alice", session, Driven::apart(pack, &dir.join(name))?);
+        let mut peer = Peer::new(
+            "alice",
+            session,
+            Driven::apart(pack, &dir.join(name))?.late(),
+        );
         peer.token = token("alice");
         peer.boot()?;
         world.peers.push(peer);
@@ -7481,6 +7960,10 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let part = match args.first().map(String::as_str) {
         Some("two") => Some((two as Part, TWO_RED)),
         Some("holder") => Some((holder as Part, HOLDER_RED)),
+        Some("begun") => Some((begun as Part, BEGUN_RED)),
+        Some("idle") => Some((idle as Part, IDLE_RED)),
+        Some("lagging") => Some((lagging as Part, LAGGING_RED)),
+        Some("away") => Some((away as Part, AWAY_RED)),
         Some("raced") => Some((raced as Part, RACED_RED)),
         Some("respanned") => Some((respanned as Part, RESPANNED_RED)),
         Some("pinned") => Some((pinned as Part, PINNED_RED)),
@@ -7526,7 +8009,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed|barred <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|begun|idle|lagging|away|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed|barred <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };

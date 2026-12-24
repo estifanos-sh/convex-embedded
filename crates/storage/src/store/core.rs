@@ -736,7 +736,7 @@ impl EmbeddedStore {
     /// docs/spec/sync/auth/partitions.yaml, Clear
     pub(super) fn partition_forget(&self) {
         self.fields.lock().forget();
-        self.held.lock().forget();
+        *self.held.lock() = super::held::Holds::default();
         self.rowed.write(None);
         self.lease.write(self.entropy.lock().uuid());
     }

@@ -26,8 +26,8 @@ pub(crate) enum Receipt {
         answer: CoreAnswer,
     },
     /// docs/spec/runtime/kernel.yaml, Acked
-    Floor {
-        floor: Option<u64>,
+    Named {
+        names: Vec<storage::Named>,
     },
     Flush,
 }
@@ -88,7 +88,7 @@ fn written(store: &storage::Step<'_>, receipt: &Receipt) -> Result<(), StorageEr
             mutation,
             answer,
         } => crate::handlers::keep(store, client, mutation, answer),
-        Receipt::Floor { floor } => store.fields().floor(*floor),
+        Receipt::Named { names } => store.fields().named(names),
         Receipt::Flush => held.flush(),
     }
 }

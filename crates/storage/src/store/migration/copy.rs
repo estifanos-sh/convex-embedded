@@ -326,7 +326,10 @@ impl Txn<'_> {
     ) -> Result<bool, StorageError> {
         if !matches!(
             table,
-            Table::FieldHeld | Table::FieldHeldDocs | Table::FieldHeldRecords
+            Table::FieldHeld
+                | Table::FieldHeldDocs
+                | Table::FieldHeldRecords
+                | Table::FieldReplaced
         ) {
             return Ok(true);
         }

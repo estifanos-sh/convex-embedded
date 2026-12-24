@@ -462,9 +462,19 @@ impl Fields<'_> {
         })
     }
 
-    /// docs/spec/fields/floor.yaml, Retained
-    pub fn floor(&self, floor: Option<u64>) -> Result<(), StorageError> {
-        self.store.read(|txn| txn.atomic(|| txn.held_floor(floor)))
+    /// docs/spec/runtime/kernel.yaml, Acked
+    pub fn named(&self, told: &[crate::Named]) -> Result<(), StorageError> {
+        self.store.read(|txn| txn.atomic(|| txn.held_names(told)))
+    }
+
+    /// docs/spec/fields/base.yaml, Unwritten
+    #[cfg(feature = "counters")]
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
+    )]
+    pub fn replaced(&self) -> Result<usize, StorageError> {
+        self.store.read(|txn| txn.held_replaced())
     }
 
     /// docs/spec/fields/log.yaml, Unlanded

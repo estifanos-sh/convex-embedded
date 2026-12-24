@@ -55,9 +55,11 @@ impl Core {
                     );
                 }
                 let provider = self.number(hosted);
-                if let Some(landed) = landed {
-                    self.acked(provider, Some(u64::try_from(landed).unwrap_or(0)));
-                }
+                self.outbox.acks.attached(
+                    provider,
+                    carries.then_some(&client),
+                    landed.and_then(|landed| u64::try_from(landed).ok()),
+                );
                 let judged = self.scope.attach(&Attachment {
                     worker: &worker,
                     client: &client,
@@ -105,12 +107,15 @@ impl Core {
                 }
             }
             CoreInput::Ended { client } => {
+                self.outbox.acks.ended(&client);
                 if self.scope.ended(&client) {
                     self.receipts(Receipt::Clear { client });
                 }
             }
             CoreInput::Applied { provider, landed } => {
-                self.acked(provider, Some(u64::try_from(landed).unwrap_or(0)));
+                self.outbox
+                    .acks
+                    .applied(provider, u64::try_from(landed).unwrap_or(0));
             }
             CoreInput::Heard { fence, leader } => {
                 if let Some(failure) = self.scope.heard(&fence, &leader) {
@@ -217,20 +222,14 @@ impl Core {
         for (call, request) in self.outbox.unjoined() {
             self.called(call, request);
         }
+        self.floored();
     }
 
     /// docs/spec/runtime/kernel.yaml, Acked
-    pub(super) fn acked(&mut self, client: u32, landed: Option<u64>) {
-        let floor = self.acks.floor();
-        match landed {
-            Some(landed) => {
-                self.acks.ack(client, landed);
-            }
-            None => self.acks.leave(client),
-        }
-        let moved = self.acks.floor();
-        if moved != floor {
-            self.receipts(Receipt::Floor { floor: moved });
+    pub(super) fn floored(&mut self) {
+        let names = self.outbox.acks.moved();
+        if !names.is_empty() {
+            self.receipts(Receipt::Named { names });
         }
     }
 
@@ -238,7 +237,6 @@ impl Core {
     #[inline(never)]
     pub(super) fn leave(&mut self, provider: u32) {
         self.journal.retired(provider);
-        self.acked(provider, None);
         if self.identity.retire(
             provider,
             &mut self.calls,
@@ -292,8 +290,12 @@ impl Core {
             trace.call(CallId::Made(call), &request);
         }
         self.coordinate();
-        if let (Some(client), Some(landed)) = (provider_of(&request.stand), request.landed) {
-            self.acked(client, Some(u64::try_from(landed).unwrap_or(0)));
+        if let Some(landed) = request.landed.and_then(|landed| u64::try_from(landed).ok()) {
+            self.outbox.acks.named(CallId::Made(call), landed, false);
+            if let Some(client) = provider_of(&request.stand) {
+                self.outbox.acks.applied(client, landed);
+            }
+            self.floored();
         }
         self.outbox.call(CallId::Made(call), &request.stand);
         let replay = request.replay.take();

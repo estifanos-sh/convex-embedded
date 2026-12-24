@@ -7,6 +7,7 @@ use binding::{CallRequest, CoreAnswer, CoreEffect, HostFailure, Stand, Writer};
 use storage::EmbeddedStore;
 use value::Value;
 
+use crate::acks::Acks;
 use crate::broken::Broken;
 use crate::calls::{Account, CallId};
 use crate::edits;
@@ -177,6 +178,8 @@ pub struct Outbox {
     found: BTreeMap<u32, (CallId, CoreAnswer)>,
     /// docs/spec/runtime/kernel.yaml, Released
     stamps: BTreeMap<Client, u64>,
+    /// docs/spec/runtime/kernel.yaml, Acked
+    pub(crate) acks: Acks,
     /// docs/spec/runtime/kernel.yaml, Released
     stamped: Option<u64>,
     /// docs/spec/runtime/kernel.yaml, Released
@@ -253,6 +256,7 @@ impl Outbox {
     /// docs/spec/runtime/calls.yaml, Call; docs/spec/runtime/kernel.yaml, Released
     pub(crate) fn forget(&mut self, call: CallId) -> Option<Call> {
         self.tracking.remove(&call);
+        self.acks.settled(call);
         self.calls.remove(&call)
     }
 
@@ -360,6 +364,7 @@ impl Outbox {
             .collect();
         for client in leaving {
             self.stamps.insert(client, landed);
+            self.acks.handed(client, landed);
             self.leave(Some(client), Some(landed));
         }
         if let Gate::Waits(waiting) = &self.gate
@@ -624,6 +629,7 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Crossed
     pub(crate) fn emptied(&mut self) {
+        self.acks.emptied();
         for call in self.tracking.clone() {
             self.cross(call);
         }
@@ -959,6 +965,7 @@ impl Outbox {
         }
         self.leave(Some(client), None);
         self.stamps.remove(&client);
+        self.acks.leave(client);
         // docs/spec/mutations/revisions.yaml, Called
         for Call { caller, .. } in self.calls.values_mut() {
             if *caller == Some(Caller::Live(client)) {

@@ -718,6 +718,7 @@ impl Core {
         (self.broken).read(&self.store, &mut self.budgets.flush, |step| {
             outbox.flush(step)
         });
+        self.floored();
         if let Some(unread) = self.broken.turned() {
             self.outbox.effect(&CoreEffect::Trace {
                 span: "store.read".to_owned(),

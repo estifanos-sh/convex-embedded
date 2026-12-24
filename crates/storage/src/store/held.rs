@@ -8,6 +8,7 @@ use value::Value;
 
 use super::Txn;
 use super::batch::BatchRows;
+use super::replaced::{Kept, Named, Replaced};
 use crate::error::StorageError;
 use crate::fields::Kinds;
 use crate::held::{Basis, Field, Mutation, Phase, Rendition, SHOWN, Shows, Unkeyed};
@@ -121,8 +122,8 @@ pub struct Holds {
     renderings: BTreeMap<String, Rendition>,
     /// docs/spec/fields/base.yaml, Restart
     landings: BTreeMap<String, Vec<(u64, Landed)>>,
-    /// docs/spec/fields/floor.yaml, Retained
-    pub floor: Option<u64>,
+    /// docs/spec/fields/base.yaml, Unwritten
+    replaced: Replaced,
     /// docs/spec/fields/floor.yaml, Retained
     trailing: BTreeSet<String>,
     cache: Cache,
@@ -140,11 +141,16 @@ pub struct Holds {
 #[derive(Clone, Copy, Debug)]
 enum Landed {
     Fold(u64),
-    Page,
+    Page {
+        /// docs/spec/fields/base.yaml, Unwritten
+        written: bool,
+    },
 }
 
 enum Undo {
     Loaded,
+    Replaced(u64),
+    Dropped(Vec<(u64, Kept)>),
     Touched {
         name: String,
         landings: usize,
@@ -169,9 +175,9 @@ pub(super) struct Mark {
 
 impl Holds {
     pub(super) fn forget(&mut self) {
-        let floor = self.floor;
+        let replaced = std::mem::take(&mut self.replaced).renamed();
         *self = Self {
-            floor,
+            replaced,
             ..Self::default()
         };
     }
@@ -186,9 +192,11 @@ impl Holds {
     }
 
     /// docs/spec/fields/base.yaml, Restart
-    fn hold(&mut self, name: &str, field: Field) {
-        self.landings
-            .insert(name.to_owned(), vec![(0, Landed::Fold(field.sequence()))]);
+    fn hold(&mut self, name: &str, from: u64, field: Field) {
+        self.landings.insert(
+            name.to_owned(),
+            vec![(from, Landed::Fold(field.sequence()))],
+        );
         self.fields.insert(name.to_owned(), field);
     }
 
@@ -241,6 +249,14 @@ impl Holds {
                     self.forget();
                     self.journal = journal;
                     return;
+                }
+                Undo::Replaced(landing) => {
+                    self.replaced.lift(landing);
+                }
+                Undo::Dropped(dropped) => {
+                    for (landing, kept) in dropped {
+                        self.replaced.keep(landing, kept);
+                    }
                 }
                 Undo::Touched {
                     name,
@@ -358,7 +374,7 @@ impl Holds {
         };
         match self.landing_at(name, handed).first() {
             Some((_, Landed::Fold(sequence))) => Some(*sequence),
-            Some((_, Landed::Page)) => None,
+            Some((_, Landed::Page { .. })) => None,
             None => Some(0),
         }
     }
@@ -379,7 +395,7 @@ impl Holds {
         let landings = self.landing_at(name, floor);
         let next = landings.iter().find_map(|(_, landing)| match landing {
             Landed::Fold(sequence) => Some(*sequence),
-            Landed::Page => None,
+            Landed::Page { .. } => None,
         });
         match next {
             Some(sequence) => sequence,
@@ -388,13 +404,30 @@ impl Holds {
         }
     }
 
-    /// docs/spec/fields/base.yaml, Restart
+    /// docs/spec/fields/base.yaml, Restart, Trailed, Unwritten; docs/spec/runtime/kernel.yaml, Passed
     #[must_use]
     pub fn rewound(&self, name: &str, handed: Option<u64>) -> bool {
-        self.fields
-            .get(name)
-            .zip(handed)
-            .is_some_and(|(field, handed)| handed < field.opened())
+        let Some(handed) = handed else {
+            return false;
+        };
+        match self.fields.get(name) {
+            Some(field) => {
+                handed < field.opened()
+                    || (self.landings.get(name).and_then(|kept| kept.first()))
+                        .is_some_and(|(first, _)| handed < *first)
+                    || matches!(
+                        self.landing_at(name, handed).first(),
+                        Some((_, Landed::Page { written: true }))
+                    )
+            }
+            None => !self.replaced.named(handed),
+        }
+    }
+
+    fn dropped(&mut self, dropped: Vec<(u64, Kept)>) {
+        if !dropped.is_empty() {
+            self.note(Undo::Dropped(dropped));
+        }
     }
 
     /// docs/spec/fields/base.yaml, Landed
@@ -408,7 +441,7 @@ impl Holds {
     fn collect(&mut self, names: &[&String]) -> Result<(), StorageError> {
         for name in names {
             self.retire(name);
-            let version = self.floor.map(|floor| self.floored(name, floor));
+            let version = self.replaced.floor().map(|floor| self.floored(name, floor));
             let Some(field) = self.fields.get_mut(*name) else {
                 continue;
             };
@@ -426,7 +459,7 @@ impl Holds {
     }
 
     fn retire(&mut self, name: &str) {
-        let Some(floor) = self.floor else {
+        let Some(floor) = self.replaced.floor() else {
             return;
         };
         let Some(landings) = self.landings.get_mut(name) else {
@@ -643,7 +676,12 @@ impl Txn<'_> {
     }
 
     /// docs/spec/fields/base.yaml, Trailed
-    fn held_folded(&self, holds: &mut Holds, name: &String) -> Result<(), StorageError> {
+    fn held_folded(
+        &self,
+        holds: &mut Holds,
+        name: &String,
+        written: bool,
+    ) -> Result<(), StorageError> {
         let Some(field) = holds.fields.get_mut(name) else {
             return Ok(());
         };
@@ -658,7 +696,7 @@ impl Txn<'_> {
             .landings
             .entry(name.clone())
             .or_default()
-            .extend([(since, Landed::Page), (token, fold)]);
+            .extend([(since, Landed::Page { written }), (token, fold)]);
         Ok(())
     }
 
@@ -705,7 +743,7 @@ impl Txn<'_> {
                 let name = super::reference(table, row, &def.field);
                 self.held_open(&mut held, [&name])?;
                 if !held.fields.contains_key(&name) {
-                    self.held_seeded(&mut held, &name, (table, row, &def.field))?;
+                    self.held_seeded(&mut held, &name, (table, row, &def.field), None)?;
                 }
                 names.push(name);
             }
@@ -716,17 +754,41 @@ impl Txn<'_> {
         Ok(names)
     }
 
+    /// docs/spec/fields/base.yaml, Unwritten
     fn held_seeded(
         &self,
         holds: &mut Holds,
         name: &str,
         (table, row, field): (&str, &str, &str),
+        handed: Option<u64>,
     ) -> Result<(), StorageError> {
         let kind = self.fields_kind(table, field)?;
-        let seed = self
-            .doc_before(table, row)?
-            .and_then(|mut doc| doc.remove(field));
-        holds.hold(name, Field::seed(&kind, seed.as_ref())?);
+        let gone = self.fields_replica()?.gone;
+        let (from, since) = holds.replaced.shown(name, handed, gone);
+        let identity = self.identity_key.read();
+        let at = Place {
+            identity: &identity,
+            table,
+            row,
+            field,
+        };
+        let (seed, stands) = if let Some(since) = since {
+            (
+                (self.driver).keys(&mut |keys| keys.held_replaced_read(at, since))?,
+                Shows::Ahead { since, fold: None },
+            )
+        } else {
+            let mut doc = self.doc_before(table, row)?;
+            (doc.as_mut().and_then(|doc| doc.remove(field)), Shows::Head)
+        };
+        drop(identity);
+        let kept = holds.replaced.field(name);
+        self.held_replaced_drop(&kept)?;
+        holds.dropped(kept);
+        let mut seeded = Field::seed(&kind, seed.as_ref())?;
+        seeded.landed_at(from);
+        seeded.show(stands)?;
+        holds.hold(name, from, seeded);
         holds.places.insert(
             name.to_owned(),
             HeldPlace {
@@ -764,26 +826,25 @@ impl Txn<'_> {
             }
             let name = super::reference(&table, &document_id, &field);
             self.held_open(&mut holds, [&name])?;
+            let argument = argument(args, declared, &value);
+            // docs/spec/fields/base.yaml, Restart, Unwritten
+            if argument.is_some()
+                && (handed == crate::Handed::Lost || holds.rewound(&name, handed.at()))
+            {
+                holds.unwrite(&written)?;
+                return Err(rewound(&table, &document_id, &field));
+            }
+            let handed = handed.at().filter(|_| argument.is_some());
             if !holds.fields.contains_key(&name) {
-                self.held_seeded(&mut holds, &name, (&table, &document_id, &field))?;
+                self.held_seeded(&mut holds, &name, (&table, &document_id, &field), handed)?;
             }
             if !before.contains_key(&name) {
                 holds.touch(&name);
                 let sequence = holds.fields.get(&name).map_or_default(Field::sequence);
                 before.insert(name.clone(), sequence);
             }
-            let argument = argument(args, declared, &value);
-            // docs/spec/fields/base.yaml, Restart
-            if argument.is_some() && handed == crate::Handed::Lost {
+            let Some((version, at)) = holds.based(&name, handed) else {
                 holds.unwrite(&written)?;
-                return Err(rewound(&table, &document_id, &field));
-            }
-            let handed = handed.at();
-            let Some((version, at)) = holds.based(&name, argument.and(handed)) else {
-                holds.unwrite(&written)?;
-                if holds.rewound(&name, argument.and(handed)) {
-                    return Err(rewound(&table, &document_id, &field));
-                }
                 return Err(super::fields::pending(&table, &document_id, &field));
             };
             let Some(held) = holds.fields.get_mut(&name) else {
@@ -839,7 +900,7 @@ impl Txn<'_> {
             }
         }
         for name in before.keys() {
-            self.held_folded(&mut holds, name)?;
+            self.held_folded(&mut holds, name, true)?;
         }
         self.held_landed(&mut holds, &before, mutation.is_none())?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
@@ -1085,7 +1146,7 @@ impl Txn<'_> {
             }
         }
         for name in rendered {
-            self.held_folded(&mut holds, name)?;
+            self.held_folded(&mut holds, name, false)?;
             if let Some(field) = holds.fields.get_mut(name) {
                 field.show(Shows::Head)?;
             }
@@ -1413,6 +1474,13 @@ impl Txn<'_> {
             })
         })?;
         drop(identity);
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            keys.held_replaced(&identity, &mut |(table, row, name), landing, _| {
+                holds.replaced.load(landing, HeldPlace { table, row, name });
+            })
+        })?;
+        drop(identity);
         holds.cache = Cache::Loaded;
         holds.note(Undo::Loaded);
         self.held_open(&mut holds, &recorded)?;
@@ -1437,7 +1505,7 @@ impl Txn<'_> {
             let Some(field) = self.held_opened(&identity, place)? else {
                 continue;
             };
-            holds.hold(name, field);
+            holds.hold(name, 0, field);
             opened.push(name.clone());
         }
         Ok(opened)
@@ -1705,7 +1773,7 @@ impl Txn<'_> {
                         waits: true,
                     });
                 }
-                holds.hold(&name, seeded);
+                holds.hold(&name, 0, seeded);
                 holds.places.insert(
                     name.clone(),
                     HeldPlace {
@@ -1835,16 +1903,21 @@ impl Txn<'_> {
         let mut holds = self.holds()?;
         let opened = self.held_open(&mut holds, [&name])?;
         let mut rendering = holds.renderings.remove(&name);
-        let (shows, stands) = match holds.fields.get_mut(&name) {
-            Some(held) => {
-                let at = held.stands().at();
-                let mut local = |view: &mut Value| self.localize_ids(&runtime.def, field, view);
-                (
-                    held.shows(value, at, (&mut rendering, &mut local))?,
-                    held.stands(),
-                )
+        let (shows, stands) = if let Some(held) = holds.fields.get_mut(&name) {
+            let at = held.stands().at();
+            let mut local = |view: &mut Value| self.localize_ids(&runtime.def, field, view);
+            (
+                held.shows(value, at, (&mut rendering, &mut local))?,
+                held.stands(),
+            )
+        } else {
+            if let Some(mut shown) = self.doc_before(table, row)? {
+                let was = shown.remove(field);
+                if was.as_ref() != value {
+                    self.held_replace(&mut holds, (table, row, field), was.as_ref())?;
+                }
             }
-            None => (Basis::Seed, Shows::Head),
+            (Basis::Seed, Shows::Head)
         };
         // docs/spec/fields/base.yaml, Trailed
         match (&shows, stands) {
@@ -1861,7 +1934,7 @@ impl Txn<'_> {
             }
             (Basis::Fold(_), Shows::Ahead { .. }) => {
                 holds.touch(&name);
-                self.held_folded(&mut holds, &name)?;
+                self.held_folded(&mut holds, &name, false)?;
                 self.held_flush(&mut holds, [&name])?;
             }
             _ => {}
@@ -1876,10 +1949,92 @@ impl Txn<'_> {
         })
     }
 
-    pub(crate) fn held_floor(&self, floor: Option<u64>) -> Result<(), StorageError> {
+    /// docs/spec/fields/base.yaml, Unwritten
+    #[cfg(feature = "counters")]
+    pub(crate) fn held_replaced(&self) -> Result<usize, StorageError> {
+        Ok(self.holds()?.replaced.len())
+    }
+
+    /// docs/spec/fields/base.yaml, Unwritten
+    fn held_replace(
+        &self,
+        holds: &mut Holds,
+        (table, row, field): (&str, &str, &str),
+        was: Option<&Value>,
+    ) -> Result<(), StorageError> {
+        let landing = self.fields_landed_next()?;
+        let place = HeldPlace {
+            table: table.to_owned(),
+            row: row.to_owned(),
+            name: field.to_owned(),
+        };
+        let Some(pages) = holds.replaced.file(landing, place) else {
+            return self.fields_gone(landing);
+        };
+        holds.note(Undo::Replaced(landing));
+        let identity = self.identity_key.read();
+        let at = Place {
+            identity: &identity,
+            table,
+            row,
+            field,
+        };
+        self.driver
+            .keys(&mut |keys| keys.held_replaced_write(at, landing, (&pages, was)))
+    }
+
+    fn held_replaced_drop(&self, dropped: &[(u64, Kept)]) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            dropped.iter().try_for_each(|(landing, kept)| {
+                let at = Place {
+                    identity: &identity,
+                    table: &kept.place.table,
+                    row: &kept.place.row,
+                    field: &kept.place.name,
+                };
+                keys.held_replaced_delete(at, *landing)
+            })
+        })
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Acked
+    pub(crate) fn held_awaited(&self) -> Result<Vec<(u64, Vec<String>)>, StorageError> {
+        let identity = self.identity_key.read();
+        let mut awaited = Vec::new();
+        self.driver.keys(&mut |keys| {
+            keys.held_replaced(&identity, &mut |_, landing, pages| {
+                awaited.push((landing.saturating_sub(1), pages));
+            })
+        })?;
+        Ok(awaited)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Acked, Passed
+    pub(crate) fn held_names(&self, told: &[Named]) -> Result<(), StorageError> {
+        let gone = self.fields_replica()?.gone;
         let names: Vec<String> = {
-            let mut holds = self.store().held.lock();
-            holds.floor = floor;
+            let mut holds = self.holds()?;
+            let floor = holds.replaced.floor();
+            for Named { landing, by } in told {
+                if let Some(by) = by
+                    && (by.held || gone <= *landing || holds.replaced.named(*landing))
+                {
+                    holds.replaced.name(*landing, by.pages.clone());
+                }
+            }
+            let mut dropped = Vec::new();
+            for named in told.iter().filter(|named| named.by.is_none()) {
+                dropped.extend(holds.replaced.unname(named.landing));
+            }
+            if let Some(last) = dropped.iter().map(|(landing, _)| *landing).max() {
+                self.held_replaced_drop(&dropped)?;
+                self.fields_gone(last)?;
+            }
+            holds.dropped(dropped);
+            if holds.replaced.floor() == floor {
+                return Ok(());
+            }
             holds.trailing.iter().cloned().collect()
         };
         if names.is_empty() {

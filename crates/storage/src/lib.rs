@@ -302,8 +302,8 @@ pub use store::views::replica::{Replica, ReplicaName, Rotated};
 pub use store::walk;
 pub use store::{
     Archived, Builds, Built, Documents, EmbeddedStore, FieldAt, HeldPlace, Holds, LeftHeld,
-    MaintenanceStep, Moved, Passed, PlacedHeld, Rejected, Rendered, Retaken, SEALED, Step, Target,
-    Written, reference,
+    MaintenanceStep, Moved, Named, Namers, Passed, PlacedHeld, Rejected, Rendered, Retaken, SEALED,
+    Step, Target, Written, reference,
 };
 pub use store::{CALLED, REVISIONS};
 pub use types::push;
