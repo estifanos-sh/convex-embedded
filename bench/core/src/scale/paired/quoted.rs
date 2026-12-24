@@ -337,7 +337,7 @@ impl Later {
         match self {
             Self::Opened | Self::Answered | Self::Scheduled => SAID,
             Self::Refused => "Server Error",
-            Self::Forwarded => "is a sealed field",
+            Self::Forwarded => "encrypts an argument",
             Self::Overspent | Self::Limited => "Too many reads",
         }
     }
@@ -473,9 +473,9 @@ fn later(pack: &str, program: &str, dir: &Path, case: Later) -> Result<Left, Str
                 std::fs::write(dir.join("pack").join("manifest"), &*sealing.borrow())
                     .map_err(|error| error.to_string())
             })?;
-            let refused = world.socket.refused()?;
-            if !refused.iter().any(|forward| forward["path"] == name) {
-                return Err("the deployment refused no forward of the call".to_owned());
+            let mut receipts = world.socket.rows("receipts")?.into_iter();
+            if !receipts.any(|receipt| receipt["refusal"].is_string()) {
+                return Err("the deployment filed no refusal of the call".to_owned());
             }
         }
         let outcomes = world.call(1, CallKind::Query, "local/spreads:outcomes", &object(&[]))?;

@@ -13,7 +13,14 @@ import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, wireContractId } from "../contra
 import { unbase64 } from "../lib/base64";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
-import { hostedError, peerRefused, replicaRefused } from "../lib/error";
+import {
+  hostedError,
+  inadmissible,
+  peerRefused,
+  redacted,
+  replicaRefused,
+  sealedSince,
+} from "../lib/error";
 import {
   contractValidator,
   decodeSentPush,
@@ -33,12 +40,15 @@ import { ensureReplicated } from "./query";
 import { Principal } from "./principal";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
+import { Forwards } from "./forwards";
 import { Call } from "./call";
+import { Meter } from "../component/meter";
 import { Nest } from "./nest";
 import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
 import type { Begin } from "../../../../docs/spec/sync/reset.md";
 import type { Forward } from "../../../../docs/spec/sync/push.yaml";
+import type { Barrier } from "../../../../docs/spec/mutations/online.yaml";
 import type { Carried as CarriedLaw } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Wire } from "../../../../docs/spec/sync/contracts.yaml";
@@ -49,6 +59,19 @@ import type {
   Partitioned,
   Provenance,
 } from "../../../../docs/spec/files/upload.yaml";
+
+/** {@link Forward}, {@link Barrier} */
+const waitingFields = () => ({
+  replicaId: v.string(),
+  /** docs/spec/storage/outbox.md, Twice */
+  mutationId: v.string(),
+  /** docs/spec/storage/outbox.md, Late */
+  next: v.optional(v.number()),
+  /** {@link PartitionedLane} */
+  partition: v.string(),
+  replicaRoot: v.optional(v.string()),
+  contract: contractValidator(),
+});
 
 /** {@link Seeded}, {@link Begin}, {@link Forward} */
 const pushRequestValidator = () =>
@@ -101,18 +124,16 @@ const pushRequestValidator = () =>
       proof: v.bytes(),
       published: v.bytes(),
     }),
+    /** {@link Barrier} */
+    v.object({
+      kind: v.literal("refuse"),
+      ...waitingFields(),
+      refusal: v.union(v.literal("sealed"), v.literal("limit")),
+    }),
     /** {@link Forward} */
     v.object({
       kind: v.literal("forward"),
-      replicaId: v.string(),
-      /** docs/spec/storage/outbox.md, Twice */
-      mutationId: v.string(),
-      /** docs/spec/storage/outbox.md, Late */
-      next: v.optional(v.number()),
-      /** {@link PartitionedLane} */
-      partition: v.string(),
-      replicaRoot: v.optional(v.string()),
-      contract: contractValidator(),
+      ...waitingFields(),
       /** docs/spec/fields/base.yaml, Restart */
       crossed: v.boolean(),
       functionName: v.string(),
@@ -146,6 +167,7 @@ export const pushReturnsValidator = () =>
   );
 
 type Request = Infer<ReturnType<typeof pushRequestValidator>>;
+type ForwardKey = Pick<Extract<Request, { kind: "forward" }>, "replicaId" | "mutationId" | "next">;
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
@@ -172,6 +194,8 @@ export class Push {
             return await this.open(ctx, request);
           case "forward":
             return await this.forward(ctx, request);
+          case "refuse":
+            return await this.refuse(ctx, request);
           case "directory":
             return await this.list(ctx, request);
           case "reset":
@@ -261,42 +285,78 @@ export class Push {
     ctx: Ctx,
     request: Extract<Request, { kind: "forward" }>,
   ): Promise<Kept | { unbound: true }> {
-    if (
-      ReplicaName.decode(request.replicaId) === undefined ||
-      ReplicaId.decode(request.replicaRoot ?? request.replicaId) === undefined
-    )
-      throw replicaRefused();
-    const { next } = request;
-    if (next !== undefined && (!Number.isSafeInteger(next) || next < 0))
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A forward's next record is no counter.");
-    wireContractId(request.contract);
-    const identity = (await Principal.open(ctx))?.key;
-    if (request.partition !== (identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY))
-      return { unbound: true };
+    const waiting = await Push.#waiting(ctx, request);
+    if (waiting === undefined) return { unbound: true };
     const { functionName } = request;
-    ensureReplicated(this.installation.manifest, functionName, "mutation");
-    /** {@link Behind} */
-    const { bound: authored } = await new Lineages(ctx, this.installation, {
-      get: async (_table, id) => await ctx.db.get(id),
-    }).bind({ bound: request.args });
     const token = Nest.token();
-    const forward = {
-      token,
-      replicaId: request.replicaId,
-      mutationId: request.mutationId,
-      crossed: request.crossed,
-      ...(next === undefined ? {} : { next }),
-    };
     try {
+      ensureReplicated(this.installation.manifest, functionName, "mutation");
+      /** {@link Behind} */
+      const { bound: authored } = await new Lineages(ctx, this.installation, {
+        get: async (_table, id) => await ctx.db.get(id),
+      }).bind({ bound: request.args });
       return await ctx.runMutation(new Transport(functionName).reference<"mutation">(), {
-        [Transport.FIELD]: { forward },
+        [Transport.FIELD]: { forward: { ...waiting, token, crossed: request.crossed } },
         [Transport.ARGS]: authored,
       });
     } catch (error) {
       // docs/spec/storage/outbox.md, Twice
       const kept = Nest.parted(error, token);
-      if (kept === undefined) throw error;
-      return keptCrossing.decode(kept);
+      if (kept !== undefined) return keptCrossing.decode(kept);
+      return await this.#refused(ctx, waiting, error);
+    }
+  }
+
+  /** {@link Barrier}, {@link PartitionedLane} */
+  private async refuse(
+    ctx: Ctx,
+    request: Extract<Request, { kind: "refuse" }>,
+  ): Promise<Kept | { unbound: true }> {
+    const waiting = await Push.#waiting(ctx, request);
+    if (waiting === undefined) return { unbound: true };
+    return await this.#refused(
+      ctx,
+      waiting,
+      request.refusal === "sealed"
+        ? sealedSince()
+        : inadmissible(
+            "limitExceeded",
+            "The call crossed one of Convex's transaction limits, so none of its writes were kept.",
+          ),
+    );
+  }
+
+  /** {@link PartitionedLane} */
+  static async #waiting(
+    this: void,
+    ctx: Ctx,
+    request: Extract<Request, { kind: "forward" | "refuse" }>,
+  ): Promise<ForwardKey | undefined> {
+    const { replicaId, mutationId, next } = request;
+    if (
+      ReplicaName.decode(replicaId) === undefined ||
+      ReplicaId.decode(request.replicaRoot ?? replicaId) === undefined
+    )
+      throw replicaRefused();
+    if (next !== undefined && (!Number.isSafeInteger(next) || next < 0))
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A forward's next record is no counter.");
+    wireContractId(request.contract);
+    const identity = (await Principal.open(ctx))?.key;
+    if (request.partition !== (identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY)) return undefined;
+    return { replicaId, mutationId, ...(next === undefined ? {} : { next }) };
+  }
+
+  /** docs/spec/storage/outbox.md, Twice; {@link Barrier} */
+  async #refused(ctx: Ctx, waiting: ForwardKey, error: unknown): Promise<Kept> {
+    const meter = new Meter(ctx);
+    try {
+      const { requestId } = await ctx.meta.getRequestMetadata();
+      const outcome = { refused: redacted((await meter.refuse(error)) ?? error, requestId) };
+      const forwards = new Forwards(this.installation.component);
+      const kept = await forwards.file(ctx, { ...waiting, outcome });
+      return kept === "reclaimed" ? { reclaimed: true } : (kept ?? outcome);
+    } catch (unfiled) {
+      throw (await meter.refuse(unfiled)) ?? unfiled;
     }
   }
 

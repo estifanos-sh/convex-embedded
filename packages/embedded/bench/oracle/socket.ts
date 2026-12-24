@@ -968,6 +968,8 @@ class Socket {
           String(Reflect.get(Object(request), "replicaId")),
         );
         this.#answered(request, value);
+        const refused: unknown = Reflect.get(Object(value), "refused");
+        if (refused !== undefined) this.#refuse(request, Reflect.get(Object(refused), "data"));
       }
       response = {
         success: true,
@@ -986,17 +988,7 @@ class Socket {
     } catch (error) {
       const data: unknown = Reflect.get(Object(error), "data");
       const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
-      if (own && name === "embedded:push" && Reflect.get(Object(request), "kind") === "forward")
-        this.refused.push({
-          seat: this.#seat,
-          mutation: String(Reflect.get(Object(request), "mutationId")),
-          path: String(Reflect.get(Object(request), "functionName")),
-          args: convexToJson(jsonToConvex(Reflect.get(Object(request), "args") ?? null)),
-          code:
-            data === undefined
-              ? null
-              : convexToJson(Registry.value(Reflect.get(Object(data), "code") ?? null)),
-        });
+      if (own && name === "embedded:push") this.#refuse(request, data);
       response = {
         success: false,
         result: error instanceof Error ? error.message : String(error),
@@ -1241,6 +1233,21 @@ class Socket {
     "reclaimed",
     "acked",
   ]);
+
+  /** Files a forward the deployment refused with `data` ({@link refused}); no other request. */
+  #refuse(request: unknown, data: unknown): void {
+    if (Reflect.get(Object(request), "kind") !== "forward") return;
+    this.refused.push({
+      seat: this.#seat,
+      mutation: String(Reflect.get(Object(request), "mutationId")),
+      path: String(Reflect.get(Object(request), "functionName")),
+      args: convexToJson(jsonToConvex(Reflect.get(Object(request), "args") ?? null)),
+      code:
+        data === undefined
+          ? null
+          : convexToJson(Registry.value(Reflect.get(Object(data), "code") ?? null)),
+    });
+  }
 
   /** A push's answers, the asked counters' in order and then its record's: each decided one of a
    * record its writer pushed is {@link Socket.decided}, each refused one {@link Socket.rejected}. */

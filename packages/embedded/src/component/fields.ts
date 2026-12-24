@@ -23,7 +23,7 @@ import { Cross } from "./crossing";
 import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
 import { narrowedValidator } from "./status";
-import { crossAnswerValidator, crossingValidator, forwardedValidator } from "../server/batch";
+import { crossAnswerValidator, crossingValidator, outcomeValidator } from "../server/batch";
 import { heldFields, rowValidator, writtenValidator } from "../schema/embedded";
 import { Stamp } from "./stamp";
 import { Keyrings } from "./keyring";
@@ -1039,7 +1039,7 @@ export const push = mutation({
       replicaId: v.string(),
       mutationId: v.string(),
       next: v.optional(v.number()),
-      answered: v.optional(forwardedValidator()),
+      outcome: outcomeValidator(),
     });
     return { request: v.union(crossingValidator(), v.object({ forwarded })) };
   },
@@ -1047,19 +1047,19 @@ export const push = mutation({
     return v.union(
       crossAnswerValidator(),
       v.object({ embeddedUnfiled: v.any() }),
-      v.object({ kept: v.union(forwardedValidator(), v.literal("reclaimed"), v.null()) }),
+      v.object({ kept: v.union(outcomeValidator(), v.literal("reclaimed"), v.null()) }),
     );
   },
   handler: async (ctx, { request }) => {
     if (!("forwarded" in request)) return await new Cross(ctx, request).run();
     // docs/spec/storage/outbox.md, Twice
-    const { replicaId, mutationId, next, answered } = request.forwarded;
+    const { replicaId, mutationId, next, outcome } = request.forwarded;
     const { hex: writer } = ReplicaName.held(replicaId).writer;
     const kept = await Receipts.forwarded(
       ctx.db,
       await Replicas.row(ctx.db, writer),
       { writer, forwarded: mutationId, next },
-      answered,
+      outcome,
     );
     return { kept };
   },

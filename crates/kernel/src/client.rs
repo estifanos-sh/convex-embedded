@@ -1045,6 +1045,12 @@ impl Client {
                         self.kept(&asked, &answer);
                         outbox.settle_at((store, broken), call, answer, at, On::Deployment);
                     }
+                    // docs/spec/storage/outbox.md, Twice
+                    Some(Forwarded::Refused { message, data }) => {
+                        let answer = crate::hosted::threw(asked.path(), message, data);
+                        self.kept(&asked, &answer);
+                        outbox.settle((store, broken), call, answer);
+                    }
                     // docs/spec/storage/outbox.md, Late
                     Some(Forwarded::Reclaimed) => {
                         let code = RejectionCode::Reclaimed;
@@ -1063,6 +1069,18 @@ impl Client {
                         );
                         outbox.settle((store, broken), call, CoreAnswer::Failed { failure });
                     }
+                }
+            }
+            // docs/spec/mutations/online.yaml, Barrier
+            Ok(Answered::Mutation(remote::ActionEnd::Answered(
+                remote::sync::FunctionResult::ConvexError(ref error),
+            ))) if asked.forwards() && limited(&error.data) => {
+                if self.state.closed() {
+                    let answer = crate::hosted::unanswered(true, storage::StorageError::Closed);
+                    outbox.settle((store, broken), call, answer);
+                } else {
+                    let refusal = remote::Refusal::Limit;
+                    self.report.unsent.push(asked.refusing(refusal));
                 }
             }
             Ok(Answered::Unanswered { sent, .. }) if self.state.closed() => {
@@ -1148,6 +1166,11 @@ pub(crate) fn uploaded(
 /// docs/spec/sync/push.yaml, Forward
 enum Forwarded {
     Ran(Value),
+    /// docs/spec/storage/outbox.md, Twice
+    Refused {
+        message: String,
+        data: Option<Value>,
+    },
     /// docs/spec/storage/outbox.md, Late
     Reclaimed,
 }
@@ -1157,11 +1180,26 @@ impl Forwarded {
         let Value::Object(mut answer) = answer else {
             return None;
         };
-        match answer.get("reclaimed") {
-            Some(Value::Boolean(true)) => Some(Self::Reclaimed),
+        if let Some(Value::Boolean(true)) = answer.get("reclaimed") {
+            return Some(Self::Reclaimed);
+        }
+        match answer.remove("refused") {
+            Some(Value::Object(mut refused)) => match refused.remove("message") {
+                Some(Value::String(message)) => Some(Self::Refused {
+                    message,
+                    data: refused.remove("data"),
+                }),
+                _ => None,
+            },
             _ => answer.remove("value").map(Self::Ran),
         }
     }
+}
+
+/// docs/spec/mutations/online.yaml, Barrier
+fn limited(data: &Value) -> bool {
+    let text = |name| data.get(name).and_then(Value::as_str);
+    text("code") == Some("EMBEDDED_INADMISSIBLE") && text("refusal") == Some("limitExceeded")
 }
 
 fn answered(answer: Result<Answered, RemoteError>) -> CoreAnswer {

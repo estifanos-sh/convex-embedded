@@ -1067,8 +1067,16 @@ export const forwardedValidator = () => v.object({ value: v.any() });
 export type Forwarded = Infer<ReturnType<typeof forwardedValidator>>;
 
 /** docs/spec/storage/outbox.md, Twice */
+export const refusedValidator = () =>
+  v.object({ refused: v.object({ message: v.string(), data: v.optional(v.any()) }) });
+
+/** docs/spec/storage/outbox.md, Twice */
+export const outcomeValidator = () => v.union(forwardedValidator(), refusedValidator());
+export type ForwardOutcome = Infer<ReturnType<typeof outcomeValidator>>;
+
+/** docs/spec/storage/outbox.md, Twice, Late */
 export const keptValidator = () =>
-  v.union(forwardedValidator(), v.object({ reclaimed: v.literal(true) }));
+  v.union(outcomeValidator(), v.object({ reclaimed: v.literal(true) }));
 export type Kept = Infer<ReturnType<typeof keptValidator>>;
 export const keptCrossing = new Crossed(keptValidator);
 

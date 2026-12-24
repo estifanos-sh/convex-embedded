@@ -283,6 +283,14 @@ export default defineSchema({
         part: v.number(),
         text: v.string(),
       }),
+      /** docs/spec/storage/outbox.md, Twice */
+      v.object({
+        writer: v.string(),
+        ready: v.number(),
+        forwarded: v.string(),
+        part: v.number(),
+        refusal: v.string(),
+      }),
     ),
   )
     .index("by_writer_and_through_and_from", ["writer", "through", "from"])

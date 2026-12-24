@@ -3,10 +3,12 @@ import { ConvexError, convexToJson, jsonToConvex, type Infer, type Value, v } fr
 import { type Skip, Skips } from "./skips";
 import { hostedError, inadmissible } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
+import { record } from "../../lib/record";
 import { DocumentSize } from "../../lib/size";
 import { type Bound, Walk } from "../walk";
 import type { Doc, MutationCtx } from "../server";
 import type { Fields, Patch } from "../chunked/store";
+import type { ForwardOutcome } from "../../server/batch";
 import {
   type Bare,
   type Committed,
@@ -301,26 +303,24 @@ export class Receipts {
     db: MutationCtx["db"],
     row: Doc<"admissions"> | null,
     { writer, forwarded, next }: { writer: string; forwarded: string; next: number | undefined },
-    answered: { value: Value } | undefined,
-  ): Promise<{ value: Value } | "reclaimed" | null> {
+    outcome: ForwardOutcome,
+  ): Promise<ForwardOutcome | "reclaimed" | null> {
     const key = { writer, ready: (row?.readyThrough ?? -1) + 1, forwarded };
     const parts = await db
       .query("receipts")
       .withIndex(FORWARDED, (q) => q.eq("writer", key.writer).eq("forwarded", key.forwarded))
       .collect();
-    if (parts.length > 0)
-      return {
-        value: jsonToConvex(JSON.parse(parts.map((part) => Receipts.#part(part).text).join(""))),
-      };
+    if (parts.length > 0) return Receipts.#outcome(parts.map((part) => Receipts.#forwarded(part)));
     // docs/spec/storage/outbox.md, Late
     if (row?.ended !== undefined || (next !== undefined && next <= (row?.acked ?? -1)))
       return "reclaimed";
-    if (answered === undefined) return null;
-    const text = JSON.stringify(convexToJson(answered.value));
-    const bare = DocumentSize.measure(
-      { ...key, part: Number.MAX_SAFE_INTEGER, text: "" },
-      LIMITS.longestId,
-    );
+    const text = JSON.stringify(convexToJson("value" in outcome ? outcome.value : outcome.refused));
+    const kept = (part: number, slice: string) => ({
+      ...key,
+      part,
+      ...("value" in outcome ? { text: slice } : { refusal: slice }),
+    });
+    const bare = DocumentSize.measure(kept(Number.MAX_SAFE_INTEGER, ""), LIMITS.longestId);
     const refused = DocumentSize.refusal(bare + CHARACTER_BYTES);
     if (refused !== undefined) throw inadmissible("limitExceeded", refused);
     const room = LIMITS.documentBytes - bare;
@@ -329,7 +329,7 @@ export class Receipts {
     let at = 0;
     while (part === 0 || at < text.length) {
       const { read } = encoder.encodeInto(text.slice(at, at + room), scratch);
-      await db.insert("receipts", { ...key, part, text: text.slice(at, at + read) });
+      await db.insert("receipts", kept(part, text.slice(at, at + read)));
       at += read;
       part += 1;
     }
@@ -339,12 +339,14 @@ export class Receipts {
   }
 
   /** {@link Twice} */
-  static #part(this: void, doc: Doc<"receipts">): Extract<Doc<"receipts">, { text: string }> {
-    if ("text" in doc) return doc;
-    throw new ConvexError({
-      code: "EMBEDDED_INVARIANT",
-      message: "a batch's receipt read as a forwarded call's",
-    });
+  static #outcome(this: void, parts: readonly Exclude<Doc<"receipts">, Batched>[]): ForwardOutcome {
+    const text = parts.map((part) => ("text" in part ? part.text : part.refusal)).join("");
+    const kept = jsonToConvex(JSON.parse(text));
+    if (parts.every((part) => "text" in part)) return { value: kept };
+    const refused = record(kept);
+    if (typeof refused?.message !== "string")
+      throw hostedError("EMBEDDED_INVARIANT", "a forwarded call's refusal holds no message");
+    return { refused: { ...refused, message: refused.message } };
   }
 
   file(receipt: Receipt): void {

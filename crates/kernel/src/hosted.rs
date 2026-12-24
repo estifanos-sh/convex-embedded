@@ -81,6 +81,29 @@ impl Asked {
         }
     }
 
+    /// docs/spec/mutations/online.yaml, Barrier
+    pub(crate) fn refusing(self, refusal: remote::Refusal) -> Self {
+        let forward = self.forward.map(|forward| {
+            Box::new(remote::Forward {
+                sends: remote::Sends::Refusal(refusal),
+                ..*forward
+            })
+        });
+        Self {
+            args: Args::Mapped(Value::Object(value::Object::new())),
+            request: None,
+            forward,
+            ..self
+        }
+    }
+
+    /// docs/spec/mutations/online.yaml, Barrier
+    pub(crate) fn forwards(&self) -> bool {
+        self.forward
+            .as_ref()
+            .is_some_and(|forward| matches!(forward.sends, remote::Sends::Call))
+    }
+
     /// docs/spec/storage/durability.md, Sent
     fn synced(&self, fences: u64) -> bool {
         self.forward.is_none() || self.fence.is_some_and(|fence| fence <= fences)
@@ -343,6 +366,7 @@ impl Kept {
                     key: None,
                 },
                 partition: String::new(),
+                sends: remote::Sends::Call,
             });
             hosted.rejoining.insert(mutation(at), asked);
             let since = Asked::new(
@@ -516,6 +540,7 @@ impl Hosted {
                     mutation: carried.id,
                     replica: forward.replica,
                     partition: partition.to_owned(),
+                    sends: remote::Sends::Call,
                 });
             // docs/spec/sync/reset.md, Carried
             placed.push((Asked { request, ..asked }, forwarded.barrier));
@@ -1333,6 +1358,22 @@ impl Core {
                 self.hosted.mutations.push(asked);
                 continue;
             }
+            // docs/spec/mutations/online.yaml, Barrier
+            let asked = if asked.forwards() {
+                let Some(handlers) = &self.handlers else {
+                    self.hosted.mutations.push(asked);
+                    continue;
+                };
+                if handlers.declares(&asked.path)
+                    && handlers.seals(&asked.path, &asked.args().encode())
+                {
+                    asked.refusing(remote::Refusal::Sealed)
+                } else {
+                    asked
+                }
+            } else {
+                asked
+            };
             let asked = if matches!(asked.args, Args::Mapped(_)) {
                 asked
             } else {
@@ -1504,7 +1545,7 @@ pub(crate) fn answered(path: &str, result: &remote::sync::FunctionResult) -> Cor
     }
 }
 
-fn threw(path: &str, message: String, data: Option<Value>) -> CoreAnswer {
+pub(crate) fn threw(path: &str, message: String, data: Option<Value>) -> CoreAnswer {
     CoreAnswer::Threw {
         failure: Failure {
             code: None,

@@ -962,11 +962,16 @@ under that id, found by the writer and the id alone, and records beside it, for 
 counter after the writer's `readyThrough`: a copy restored after the writer's pushes moved past the call resends it under
 the same writer and id (sync/reclaim.yaml, Copies), so a resend's identity never depends on a value
 a later push moves. A resend after a close took the answer finds that receipt in
-the same call, which unwinds the run's writes and answers the receipt's value. A refusal commits
-nothing and files no receipt, so a resend runs again until it is late (Late). The receipt retires
-once the writer acknowledges that counter, or ends (mutations/admission.yaml,
-Retired), for its device sends no push past the call before it holds the answer (runtime/kernel.yaml,
-Barred): a settle deletes one such receipt and hands any other to the collection pass a sealed
+the same call, which unwinds the run's writes and answers the receipt's value. A refusal
+commits nothing of the run and is filed as that receipt too, by the same component call once the
+run's writes unwound: the message and the `ConvexError` data its caller hears, so a resend is
+answered them and runs nothing. A receipt holds a returned value or a refusal, never both, and with
+it the application's data. A settle or a collection step deletes it after a later push of the writer
+acknowledges that counter, or the writer ends (mutations/admission.yaml, Retired). So a device that
+neither pushes again nor opens its store in reach leaves the receipt and its data on the deployment
+until `replicas:retire` names its replica (sync/retention.yaml, Silent). Nothing asks for the receipt
+once that counter is acknowledged, for its device sends no push past the call before it holds the
+answer (runtime/kernel.yaml, Barred): a settle deletes one such receipt and hands any other to the collection pass a sealed
 writer's receipts go by, since calls waiting at one barrier share one counter. The writer's
 admission row keeps the bound past which every such receipt stands: the one a settle deleted while
 another at or below `acked` remains, named by its counter and creation time and never by its
@@ -978,9 +983,10 @@ own transaction, so no document bound limits it but Convex's, which the run's ow
 the 16 MiB `bytesWritten` and 16,000 `documentsWritten` of one transaction
 (runtime/limits/transactions.yaml, Declared). A run whose own writes and kept parts together
 cross either is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, as the component answers a
-Convex limit its run crossed (errors/codes.yaml, Bridged), its transaction and
-every write of its run unwound, so nothing of it is half-written and a resend finds no receipt and
-runs again (principles.yaml, OnePath). So is a run under an id that leaves its receipt no room for
+Convex limit its run crossed (errors/codes.yaml, Bridged), every write of its run
+unwound, so nothing of it is half-written. Where the crossing leaves the transaction no room to file
+that refusal, the call throws it and its device files it by a call of its own (mutations/online.yaml,
+Barrier), so its caller hears it only once it stands. So is a run under an id that leaves its receipt no room for
 one character of the value.
 
 ## Late
@@ -1016,7 +1022,10 @@ tell either whether the call ran.
 A restored copy of a store can run a waiting call twice. A reopen (sync/reclaim.yaml, Fresh) or a
 rotation (sync/reclaim.yaml, Rotate) retires the call's writer, and with nothing queued past the call
 its frame then names no counter. Once the other copy ran the call and wrote on under that writer, its
-receipt is retired and the deployment runs the copy's `forward` as a first one.
+receipt is retired and the deployment runs the copy's `forward` as a first one, after those writes,
+though the first copy's caller may have heard the call refused. The other way round, a copy's refusal
+naming no counter (mutations/online.yaml, Barrier) is filed as a first one, and its caller hears the
+call refused though it ran.
 
 ## Dropped
 

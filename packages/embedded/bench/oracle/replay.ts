@@ -3287,7 +3287,7 @@ export class Replay {
    * whose data names Embedded's limit refusal or a control signal of its own, each of
    * {@link FORGED}, and a `forgeNested` record, which throws it from a nested call of `forge`, each
    * answered `rejected` `EMBEDDED_REJECTED` with that data whole, as Convex keeps an application's
-   * error's data, and each forwarded, which throws it whole; and docs/spec/fields/sealed.yaml, Opened: an
+   * error's data, and each forwarded, whose refusal is filed with it whole; and docs/spec/fields/sealed.yaml, Opened: an
    * `opened` record carrying no sealed after-image for the `ctx.open` result its run writes,
    * answered `rejected` `EMBEDDED_REJECTED` carrying `EMBEDDED_UNHELD`, writing nothing. */
   async forged(): Promise<Failure | undefined> {
@@ -3339,11 +3339,14 @@ export class Replay {
                   },
                 })
                 .then(
-                  (answer) => `was answered ${JSON.stringify(Registry.value(answer))}`,
-                  (error: unknown) =>
-                    error instanceof ConvexError && equalValues(error.data, thrown)
+                  (answer) => {
+                    const answered = Registry.value(answer);
+                    const filed = valueField(valueField(answered, "refused") ?? null, "data");
+                    return filed !== undefined && equalValues(filed, thrown)
                       ? undefined
-                      : `threw ${message(error)}`,
+                      : `was answered ${JSON.stringify(answered)}`;
+                  },
+                  (error: unknown) => `threw ${message(error)}`,
                 );
               if (forwarded !== undefined) wrong.push(`a forwarded ${told} ${forwarded}`);
             }
@@ -4298,10 +4301,19 @@ export class Replay {
     });
   }
 
+  /** docs/spec/storage/outbox.md, Twice: the refusal a forward was answered, or none. */
+  static #refusal(
+    this: void,
+    answer: Value,
+  ): { readonly message: unknown; readonly data: unknown } | undefined {
+    const refused = record(record(answer)?.refused);
+    return refused === undefined ? undefined : { message: refused.message, data: refused.data };
+  }
+
   /** docs/spec/storage/outbox.md, Twice: a forwarded `heavy` whose writes leave {@link ROOM} of
    * `bytesWritten`, answering a value whose kept parts fit it, answered with its receipt kept, and
-   * one whose parts pass it, refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with nothing written,
-   * though its writes alone fit. */
+   * one whose parts pass it, refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with no row written,
+   * though its writes alone fit, its refusal filed where it was answered and thrown where not. */
   async kept(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
@@ -4324,6 +4336,7 @@ export class Replay {
               (answer) => ({ answer: Registry.value(answer) }),
               (error: unknown) => ({ error: error instanceof ConvexError ? error.data : error }),
             );
+            const told = Replay.#refusal("answer" in answered ? answered.answer : null);
             const rows = this.#store
               .docs(this.#store.scoped(App.PARENTS))
               .filter((doc) => doc.key === key).length;
@@ -4336,10 +4349,10 @@ export class Replay {
               if (valueText(valueField(answer, "value")).length !== value || receipts === 0)
                 this.#fail("refused", `heavy ${key} answered ${text}, ${receipts} receipts kept`);
             } else {
-              const data = record("error" in answered ? answered.error : undefined);
+              const data = record("error" in answered ? answered.error : told?.data);
               if (data?.code !== "EMBEDDED_INADMISSIBLE" || data.refusal !== "limitExceeded")
                 this.#fail("refused", `heavy ${key} answered ${text}, not limitExceeded`);
-              if (rows + receipts > 0)
+              if (rows > 0 || receipts !== (told === undefined ? 0 : 1))
                 this.#fail(
                   "refused",
                   `heavy ${key} refused, ${rows} rows and ${receipts} receipts written`,
@@ -7803,7 +7816,11 @@ export class Replay {
                 args: { id: target, label: "forwarded" },
               };
               return await this.#registry.mutation(App.PUSH, { request }).then(
-                (answer) => JSON.stringify(Registry.value(answer), int64s),
+                (answer) => {
+                  const told = Registry.value(answer);
+                  const refusal = Replay.#refusal(told);
+                  return JSON.stringify(refusal ?? told, int64s);
+                },
                 (error: unknown) =>
                   error instanceof ConvexError ? JSON.stringify(error.data) : String(error),
               );
@@ -10089,7 +10106,15 @@ export class Replay {
     };
     const asked = async (request: Record<string, Value>): Promise<Value | string> =>
       await this.#registry.mutation(App.PUSH, { request: { ...common, ...request } }).then(
-        (answer) => Registry.value(answer),
+        (answer) => {
+          const refusal = Replay.#refusal(Registry.value(answer));
+          return refusal === undefined
+            ? Registry.value(answer)
+            : /"code":"EMBEDDED_INVALID_ARGUMENT"/.test(JSON.stringify(refusal.data)) ||
+                refusal.data === undefined
+              ? "refused"
+              : Registry.value(answer);
+        },
         (error: unknown) => {
           const told = error instanceof ConvexError ? JSON.stringify(error.data) : String(error);
           if (/ArgumentValidationError|"code":"EMBEDDED_INVALID_ARGUMENT"/.test(told))

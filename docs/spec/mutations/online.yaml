@@ -32,7 +32,18 @@ Barrier:
     held unshown, which no `owed` watch answers until then, waits for the attach
     (sync/replication.yaml, Unaccepted). A wedged field answers `wedged`, and a call ready but for it
     is refused `EMBEDDED_INVARIANT`, as is one whose watch the deployment fails, with the failure's
-    code (fields/log.yaml, Wedged).
+    code (fields/log.yaml, Wedged). An update of the application may seal an argument of a call that
+    waits. The step that sends a forward, one for every way a call comes back to its barrier, asks
+    the installed pack first, waiting while none is installed, and where that pack seals an argument
+    the call holds in plain it sends a refusal in the forward's place, under the call's id and
+    naming neither its function nor an argument; so no push, peer frame or failure record carries
+    the argument in plain (fields/sealed.yaml, Quoted), and the call's `rejected` revision alone
+    keeps it, in the store's encrypted files. The deployment files the refusal as the call's answer
+    unless one stands (storage/outbox.md, Twice), so a call the deployment had run is answered as it
+    ran and any other ends `EMBEDDED_REJECTED` with `data.reason` `sealed`. A forward answered
+    `EMBEDDED_INADMISSIBLE` `limitExceeded` with nothing filed is refused so too, under that code.
+    The device never runs it again, though that run might return: it would read, and follow, the
+    writes made after the call (`lean/Embedded/Decided.lean`, `ordered`).
   from:
     [
       Deployment,

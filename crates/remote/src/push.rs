@@ -719,25 +719,49 @@ pub(crate) struct Forward<'a> {
     pub root: &'a ReplicaId,
     pub runtime: &'a RuntimeWireIdentity,
     pub mutation: &'a str,
-    /// docs/spec/fields/base.yaml, Restart
-    pub crossed: bool,
     /// docs/spec/storage/outbox.md, Late
     pub next: Option<u64>,
-    pub function: &'a str,
-    pub args: crate::ConvexArgs,
+    pub sends: Sent<'a>,
+}
+
+/// docs/spec/mutations/online.yaml, Barrier
+pub(crate) enum Sent<'a> {
+    Call {
+        /// docs/spec/fields/base.yaml, Restart
+        crossed: bool,
+        function: &'a str,
+        args: crate::ConvexArgs,
+    },
+    Refusal(crate::Refusal),
 }
 
 impl Forward<'_> {
     pub(crate) fn args(self) -> crate::ConvexArgs {
-        let forward = Object::default()
-            .text("kind", "forward")
+        let forward = match self.sends {
+            Sent::Call {
+                crossed,
+                function,
+                args,
+            } => Object::default()
+                .text("kind", "forward")
+                .value("crossed", Value::Boolean(crossed))
+                .text("functionName", function)
+                .value("args", Value::Object(args)),
+            Sent::Refusal(refusal) => {
+                let refusal = match refusal {
+                    crate::Refusal::Sealed => "sealed",
+                    crate::Refusal::Limit => "limit",
+                };
+                Object::default()
+                    .text("kind", "refuse")
+                    .text("refusal", refusal)
+            }
+        };
+        let forward = forward
             .text("replicaId", self.replica.as_str())
             .text("contract", &self.runtime.contract_id)
             .text("mutationId", self.mutation)
-            .text("partition", self.partition)
-            .value("crossed", Value::Boolean(self.crossed))
-            .text("functionName", self.function)
-            .value("args", Value::Object(self.args));
+            .text("partition", self.partition);
         let forward = match self.next {
             Some(next) => forward.value("next", count(next)),
             None => forward,

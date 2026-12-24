@@ -252,6 +252,8 @@ impl Core {
         match Handlers::open(root, &mut self.entropy, options.as_ref()) {
             Ok(handlers) => {
                 self.handlers = Some(handlers);
+                // docs/spec/mutations/online.yaml, Barrier
+                self.hosted.stir();
                 self.outbox.sealer = checked.sealer;
                 if let Some(digest) = checked.opened {
                     self.record(&digest);

@@ -21,6 +21,7 @@ import { hostedError, inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { Lineages } from "./lineage";
+import { Forwards } from "./forwards";
 import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { worded, validateJson } from "../client/validate";
@@ -282,23 +283,15 @@ export class Replays {
       forward: { crossed, token, ...forward },
     }: Extract<Infer<ReturnType<typeof mutationTransportValidator>>, { forward: unknown }>,
   ): Promise<Forwarded> {
-    const ran = await this.#forwarded(ctx, authored, crossed).then(
-      (answered) => ({ answered }),
-      (error: unknown) => ({ error }),
-    );
+    const answered = await this.#forwarded(ctx, authored, crossed);
     const { component } = this.mutation.installation;
-    const forwarded = { ...forward, ...("answered" in ran ? { answered: ran.answered } : {}) };
-    const receipt = await ctx.runMutation(component.fields.push, { request: { forwarded } });
-    if (!("kept" in receipt))
-      throw hostedError("EMBEDDED_INVARIANT", "a forwarded call's receipt answered a batch's");
-    const { kept } = receipt;
+    const kept = await new Forwards(component).file(ctx, { ...forward, outcome: answered });
     if (kept !== null)
       throw Nest.part(
         token,
         keptCrossing.encode(kept === "reclaimed" ? { reclaimed: true } : kept),
       );
-    if ("error" in ran) throw ran.error;
-    return ran.answered;
+    return answered;
   }
 
   async #forwarded(ctx: Ctx, authored: unknown, crossed: boolean): Promise<Forwarded> {

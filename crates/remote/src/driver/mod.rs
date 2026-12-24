@@ -171,6 +171,21 @@ pub struct Forward {
     pub replica: storage::Replica,
     /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
     pub partition: String,
+    pub sends: Sends,
+}
+
+/// docs/spec/mutations/online.yaml, Barrier
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sends {
+    Call,
+    Refusal(Refusal),
+}
+
+/// docs/spec/mutations/online.yaml, Barrier
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Sealed,
+    Limit,
 }
 
 /// docs/spec/sync/remote.yaml, Called
@@ -1839,10 +1854,15 @@ impl RemoteDriver {
             root: &session.root()?,
             runtime: &session.config.runtime,
             mutation: &forwarding.mutation,
-            crossed: witness.crossed(),
             next,
-            function,
-            args: std::mem::take(args),
+            sends: match &forwarding.sends {
+                Sends::Call => crate::push::Sent::Call {
+                    crossed: witness.crossed(),
+                    function,
+                    args: std::mem::take(args),
+                },
+                Sends::Refusal(refusal) => crate::push::Sent::Refusal(*refusal),
+            },
         }
         .args();
         Ok((crate::protocol::push_function()?.into_udf_path(), args))

@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core belated forward",
-  "gate": "runs of a forwarded call the application refused whose frame arrives again",
-  "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
-  "cause": "a refusal unwinds its run and files no receipt (docs/spec/storage/outbox.md, Twice), so a frame of the call that arrives again before it is late (Late) runs it over the rows as they stand then: its caller heard it refused, and it applies, 1 run where the bound is 0. Main 5db4f9d5, before the late check, counts the same 1"
-}

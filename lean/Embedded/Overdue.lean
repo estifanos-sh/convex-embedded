@@ -56,7 +56,8 @@ structure World where
   receipt : Bool := false
   ended : End := .none
   runs : Nat := 0
-  /-- The application refused a run of the call, which files no receipt. -/
+  /-- The application refused a run of the call. No receipt of it is modelled here: `Decided.lean`
+  files one, which refuses more frames than this does. -/
   denied : Bool := false
   /-- The deployment refused as late a call it never ran and the application never refused, its
   device not removed. -/

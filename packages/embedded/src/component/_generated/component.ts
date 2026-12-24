@@ -976,9 +976,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             | {
                 forwarded: {
-                  answered?: { value: any };
                   mutationId: string;
                   next?: number;
+                  outcome:
+                    | { value: any }
+                    | { refused: { data?: any; message: string } };
                   replicaId: string;
                 };
               };
@@ -1134,7 +1136,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             unbound?: true;
           }
         | { embeddedUnfiled: any }
-        | { kept: { value: any } | "reclaimed" | null },
+        | {
+            kept:
+              | { value: any }
+              | { refused: { data?: any; message: string } }
+              | "reclaimed"
+              | null;
+          },
         Name
       >;
       rendered: FunctionReference<

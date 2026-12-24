@@ -637,6 +637,15 @@ export function inadmissible(refusal: AdmissionCode, message?: string) {
   );
 }
 
+/** docs/spec/mutations/online.yaml, Barrier */
+export function sealedSince(): EmbeddedError {
+  return new EmbeddedError(
+    "EMBEDDED_REJECTED",
+    "An update of the application encrypts an argument of this call, which waited to be sent, so it was not run.",
+    { data: { reason: "sealed" } },
+  );
+}
+
 /** {@link Hosted} {@link Embedded} */
 export function hostedFailure({
   message,

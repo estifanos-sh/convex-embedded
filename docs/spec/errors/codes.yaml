@@ -36,8 +36,8 @@ Forged:
     carries a token only the calling run drew and holds, a nested call's with the cells the callee
     read, in pages (sync/peers.yaml, Superseded; sync/push.yaml, Sent). The caller takes a refusal
     or a signal as Embedded's only from a throw carrying that token, and anything else that comes
-    back, whatever its data spells, is the application's, rethrown as
-    it is. The callee reads an application's error as convex-js and convex-backend read it:
+    back, whatever its data spells, is the application's: rethrown as it is, or filed as the
+    refusal of a forwarded call (storage/outbox.md, Twice) or a record (fields/log.yaml, Hold). The callee reads an application's error as convex-js and convex-backend read it:
     serialized as
     convex-js serializes it (`serializeConvexErrorData`), a throw of that serialization taken in
     its place; an `Error`, a value V8 marks native whose prototypes reach `Error.prototype`, its
@@ -126,7 +126,9 @@ Rejected:
     and kept so, and to a forwarded call that moves a row and leaves its envelope as it was
     (fields/sealed.yaml, Audience); and, with `data.reason` `signedOut`, the device's
     answer to a laid mutation whose account signed out on the device before it ran
-    (runtime/kernel.yaml, Gated); and the device's answer to a declared write of a held field from
+    (runtime/kernel.yaml, Gated); and, with `data.reason` `sealed`, the device's refusal of a waiting
+    call an update of the application seals an argument of (mutations/online.yaml, Barrier); and the
+    device's answer to a declared write of a held field from
     a landing before the one its store held when the field was read in (fields/base.yaml, Restart).
   from: [Argument, Typed, Settled, principles.NoLoss]
 

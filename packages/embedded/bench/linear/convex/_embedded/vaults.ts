@@ -687,6 +687,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       second: "mutation",
       secret: "query",
       serial: "mutation",
+      shelve: "mutation",
       spoilPages: "internal mutation",
       spoilRun: "internal mutation",
       spread: "mutation",
