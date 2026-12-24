@@ -53,7 +53,7 @@
  * documents (`{"frames": [], "settles": [{name, calls, components, reads, read, written,
  * tabled}]}`); `{"chains": true}` each writer a retire step ran for while another of its writer
  * waited (`{"frames": [], "chains": [writer]}`); `{"refused": true}` each forward the deployment
- * refused (`{"frames": [], "refused": [{seat, mutation, path, args, code}]}`, {@link
+ * refused (`{"frames": [], "refused": [{seat, mutation, path, args, code, logged}]}`, {@link
  * Socket.refused}); `{"rejected": true}` each pushed record the deployment refused
  * (`{"frames": [], "rejected": [{seat, mutation, path, inserts, code, reason, missing}]}`, {@link
  * Socket.rejected}); `{"decided": true}` each pushed record the deployment decided (`{"frames":
@@ -492,14 +492,18 @@ class Socket {
   /** Each scheduled job run, in commit order, with what it spent. */
   readonly settles: Ran[] = [];
   /** Each forward a device core's session sent that the deployment refused, in order: the seat
-   * that sent it, its mutation id, function and arguments, and the refusal's code. */
+   * that sent it, its mutation id, function and arguments, the refusal's code, and the errors its run
+   * logged, whole where its caller hears them redacted (docs/spec/errors/redaction.yaml, Redacted). */
   readonly refused: {
     seat: number;
     mutation: string;
     path: string;
     args: JSONValue;
     code: JSONValue;
+    logged: string[];
   }[] = [];
+  /** The errors the mutation that runs logged. */
+  logged: string[] = [];
   /** Each record a device core's session pushed that the deployment refused, in order: the seat
    * that sent it, its mutation id (the seed its device laid it under), function, the ids it
    * minted for the rows it inserted, the refusal's code and reason, and the id a `NOT_FOUND`
@@ -897,6 +901,7 @@ class Socket {
    * core's session is handed each commit's transition, another client's session its response
    * alone. */
   async #mutation(frame: Record<string, unknown>, own: boolean): Promise<string[]> {
+    this.logged = [];
     const requestId = counted(frame, "requestId");
     const args: unknown = frame.args;
     const name = String(frame.udfPath);
@@ -1246,6 +1251,7 @@ class Socket {
         data === undefined
           ? null
           : convexToJson(Registry.value(Reflect.get(Object(data), "code") ?? null)),
+      logged: this.logged,
     });
   }
 
@@ -1625,7 +1631,11 @@ const said = (...args: unknown[]): void => {
   if (process.env.SOCKET_DEBUG !== undefined)
     process.stderr.write(`${args.map(String).join(" ")}\n`);
 };
-Object.assign(console, { log: said, info: said, warn: said, error: said });
+const erred = (...args: unknown[]): void => {
+  socket.logged.push(args.map(String).join(" "));
+  said(...args);
+};
+Object.assign(console, { log: said, info: said, warn: said, error: erred });
 for await (const line of createInterface({ input: process.stdin })) {
   if (line === "") continue;
   const asked: unknown = JSON.parse(line);

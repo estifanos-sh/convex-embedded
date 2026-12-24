@@ -339,12 +339,20 @@ fn spread(
         .ok_or_else(|| format!("the deployment holds no row of {honest} before {how}"))?;
     let answered = world.call(0, CallKind::Mutation, "borns:spread", &object(&args));
     world.settle()?;
+    let refused = (world.socket.refused()?.iter()).any(|forward| {
+        forward["args"]["how"] == how
+            && (forward["logged"].as_array().into_iter().flatten())
+                .filter_map(serde_json::Value::as_str)
+                .any(|logged| logged.contains(REFUSED))
+    });
     let mut kept = Vec::new();
     match (&answered, how) {
         (Ok(_), "unset") => {}
         (Err(error), "unset") => kept.push(format!("{how} failed: {error}")),
-        (Err(error), _) if error.contains(REFUSED) => {}
-        (Err(error), _) => kept.push(format!("{how} failed otherwise: {error}")),
+        (Err(error), _) if refused && error.contains(REDACTED) => {}
+        (Err(error), _) => kept.push(format!(
+            "{how} failed otherwise: {error}, the deployment's log naming the field {refused}"
+        )),
         (Ok(_), _) => kept.push(format!("{how} was not refused")),
     }
     let stored = world.socket.rows("borns")?;
@@ -440,7 +448,11 @@ fn spreads((pack, program, dir): (&str, &str, &Path)) -> Result<Vec<String>, Str
 /// Reserved).
 const REFUSED: &str = "Object contains extra field `embedded` that is not in the validator.";
 
-pub(super) const SPREAD: &str = "a client's object naming `embedded`, spread into a replicated row by insert, patch, replace or a nested call's patch, is refused as Convex refuses a field the schema does not declare and stores nothing, the row it named unchanged at its hosted id; a patch unsetting `embedded` is answered and changes nothing; and a row replaced as its handler read it is written";
+/// What the caller of a forwarded call hears of an error its run threw that is no `ConvexError`, the
+/// words left in the deployment's log (docs/spec/errors/redaction.yaml, Redacted, Always).
+const REDACTED: &str = "Server Error";
+
+pub(super) const SPREAD: &str = "a client's object naming `embedded`, spread into a replicated row by insert, patch, replace or a nested call's patch, is refused as Convex refuses a field the schema does not declare, its caller hearing Convex's redacted error and the deployment's log naming the field, and stores nothing, the row it named unchanged at its hosted id; a patch unsetting `embedded` is answered and changes nothing; and a row replaced as its handler read it is written";
 
 /// [`spreads`], gated: each forged part stored, and a failed control, one red.
 fn spreaded(at: (&str, &str, &Path)) -> bool {
@@ -689,9 +701,9 @@ fn memo_text(world: &mut World) -> Result<String, String> {
 /// naming the pair's lineage, which the device files no row by: answered otherwise than
 /// [`UNAUDIENCED`], or sent; and of his rewrite of it by a `ctx.open` over memo 0's envelope:
 /// `unended` set whenever it still loads once the world settles, whatever follows, and wrong unless
-/// it is refused [`UNHELD`] then, forwarded before then and its caller told the deployment's
-/// [`FORWARD_REFUSED`], or, still loading, its rerun by his read of vault 8's row is forwarded,
-/// refused [`FORWARD_REFUSED`] by the deployment and its caller told [`UNHELD`].
+/// it is refused [`UNHELD`] then, forwarded before then, refused [`FORWARD_REFUSED`] by the deployment
+/// and its caller told that error [`REDACTED`], or, still loading, its rerun by his read of vault 8's
+/// row is forwarded, refused [`FORWARD_REFUSED`] by the deployment and its caller told [`UNHELD`].
 fn unaudienced(
     world: &mut World,
     (id, edit, eight): (&Value, &Value, &str),
@@ -745,7 +757,7 @@ fn unaudienced(
     *unended = matches!(waiting, Ok(None));
     let ended = match &waiting {
         Ok(None) => refused && heard_unheld,
-        Err(error) => error.contains(UNHELD) || refused && error.contains(FORWARD_REFUSED),
+        Err(error) => error.contains(UNHELD) || refused && error.contains(REDACTED),
         Ok(Some(_)) => false,
     };
     if !ended {

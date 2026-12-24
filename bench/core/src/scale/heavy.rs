@@ -248,7 +248,7 @@ impl Socket {
     }
 
     /// Each forward a device core sent that the deployment refused so far, in order: its seat,
-    /// mutation id, function, arguments and code.
+    /// mutation id, function, arguments, code and the errors its run logged.
     pub(super) fn refused(&mut self) -> Result<Vec<serde_json::Value>, String> {
         let answer = self.line(r#"{"refused":true}"#)?;
         Ok(answer["refused"].as_array().cloned().unwrap_or_default())
