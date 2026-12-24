@@ -91,7 +91,7 @@ fn held(n: usize) -> Result<(), String> {
         .collect::<Vec<_>>()
         .join(",");
     let value = format!(
-        r#"{{"changes":[[{changes}]],"files":[],"result":{{"page":[{result}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"resultHash":"h"}}"#
+        r#"{{"changes":[[{changes}]],"files":[],"result":{{"page":[{result}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}]}}"#
     );
     let text = frame(subscriber.query(), &chunked(&value));
     CROSSINGS.take();

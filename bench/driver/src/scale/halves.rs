@@ -132,7 +132,6 @@ pub(super) fn answer(
         "files": [],
         "result": result,
         "resultRows": listed,
-        "resultHash": format!("{:064x}", rows.len() * 1_000 + rows.first().copied().unwrap_or(0)),
     });
     (text.to_string(), whole)
 }

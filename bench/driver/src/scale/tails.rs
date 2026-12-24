@@ -242,7 +242,7 @@ pub(super) fn page_of(
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        r#"{{"changes":[[{changes}]],"files":[],"result":{{"page":[{nulls}],"isDone":true,"continueCursor":"c"}},"resultRows":[{listed}],"resultHash":"{hash}{at}","upTo":{up_to}}}"#
+        r#"{{"changes":[[{changes}]],"files":[],"result":{{"page":[{nulls}],"isDone":true,"continueCursor":"{hash}{at}"}},"resultRows":[{listed}],"upTo":{up_to}}}"#
     )
 }
 
@@ -757,9 +757,8 @@ fn page_crowded(at: usize, fields: usize, (cap, up_to): (&str, i64)) -> String {
     serde_json::json!({
         "changes": [[{ "table": TABLE, "rowId": row, "fields": values, "caps": caps }]],
         "files": [],
-        "result": { "page": [null], "isDone": true, "continueCursor": "c" },
+        "result": { "page": [null], "isDone": true, "continueCursor": format!("{cap}{at}") },
         "resultRows": [{ "path": "/page/0", "table": TABLE, "rowId": row }],
-        "resultHash": format!("{cap}{at}"),
         "upTo": up_to,
     })
     .to_string()

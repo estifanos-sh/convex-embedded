@@ -135,7 +135,6 @@ impl PageAnswer {
             "resultItems",
             "withheld",
             "asked",
-            "resultHash",
             "upTo",
         ])?;
         Ok(Self::Rows {

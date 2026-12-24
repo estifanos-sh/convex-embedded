@@ -402,6 +402,30 @@ pub struct PullResult {
     pub withheld: Option<storage::Unreturned>,
 }
 
+impl PullResult {
+    /// docs/spec/sync/pages.yaml, Lean, Unchanged
+    fn digest(fields: &Spans<'_>, rows: &[PullResultRow]) -> String {
+        let mut hash = Hasher::new(Domain::SKELETON);
+        for name in ["result", "withheld", "asked"] {
+            hash.bytes(fields.present(name).unwrap_or_default());
+        }
+        for row in rows {
+            hash.bytes(row.path.as_bytes())
+                .bytes(row.table.as_bytes())
+                .bytes(row.row_id.as_bytes())
+                .fixed(
+                    &u32::try_from(row.keys.len())
+                        .unwrap_or(u32::MAX)
+                        .to_be_bytes(),
+                );
+            for key in &row.keys {
+                hash.bytes(key.as_bytes());
+            }
+        }
+        Hex::encode(&hash.finish())
+    }
+}
+
 /// docs/spec/sync/pages.yaml, Projected
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullResultRow {
@@ -647,10 +671,10 @@ impl PullPage {
             .take_while(|(row, member)| *row.table == *member.table && *row.row_id == *member.id)
             .count();
         let result = PullResult {
+            hash: Some(PullResult::digest(fields, &rows)),
             skeleton,
             rows,
             items,
-            hash: Some(fields.string("resultHash")?),
             withheld: match (
                 fields.optional_boolean("withheld")?,
                 fields.optional_string("asked")?,

@@ -116,7 +116,7 @@ fn own(dir: &Path, n: usize, times: usize) -> Result<[u64; 2], String> {
     deployment.hold_page(
         0,
         &format!(
-            r#"{{"changes":[[{puts}]],"files":[],"result":{{"page":[{skeleton}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"resultHash":"h","upTo":1}}"#
+            r#"{{"changes":[[{puts}]],"files":[],"result":{{"page":[{skeleton}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"upTo":1}}"#
         ),
     );
     let before = filed();

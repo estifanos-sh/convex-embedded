@@ -12,7 +12,6 @@ import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
-import { hashValue } from "../lib/hash";
 import { Prints } from "../lib/prints";
 import { record } from "../lib/record";
 import type { Bounded } from "../../../../docs/spec/runtime/kernel.yaml";
@@ -117,7 +116,6 @@ export const resultPartValidator = () =>
     asked: v.optional(v.string()),
     /** {@link Lean} */
     resultItems: v.optional(v.number()),
-    resultHash: v.string(),
   });
 
 /** {@link Scope} */
@@ -146,7 +144,6 @@ export const answeredValidator = () =>
     ),
     files: v.array(pageFileValidator()),
     part: v.optional(resultPartValidator()),
-    resultHash: v.string(),
   });
 export type Answered = Infer<ReturnType<typeof answeredValidator>>;
 
@@ -218,7 +215,6 @@ export class Answer {
       changes: answered,
       files: known.size === 0 ? files : files.filter(({ storageId }) => whole.has(storageId)),
       part: Answer.#part(value, rows, part),
-      resultHash: part.resultHash,
     };
   }
 
@@ -385,13 +381,12 @@ function resultPart(
   minted: readonly Minted[],
 ) {
   const matched = matchResult(authored, held);
-  const part = {
+  return {
     ...(minted.length === 0
       ? matched
       : { ...matched, result: stood(matched.result, held, minted) }),
     ...unreturned,
   };
-  return { ...part, resultHash: hashValue(Domain.SKELETON, part) };
 }
 
 /** {@link Stand} */

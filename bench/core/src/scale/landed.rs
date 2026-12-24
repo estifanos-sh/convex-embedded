@@ -74,12 +74,10 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"changes":[[{}]],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w{}:{}"}}"#,
+            r#"{{"changes":[[{}]],"files":[],"result":[{}],"resultRows":[{}]}}"#,
             changes.join(","),
             vec!["null"; spliced.len()].join(","),
-            spliced.join(","),
-            args["lo"],
-            0
+            spliced.join(",")
         )
     }
 

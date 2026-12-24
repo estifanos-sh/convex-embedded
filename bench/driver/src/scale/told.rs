@@ -383,7 +383,7 @@ fn paged(dir: &Path, unread: Unread) -> Result<Told, String> {
         deployment.hold_page(
             at,
             &format!(
-                r#"{{"changes":[[{{"table":"notes","rowId":"r{at}","fields":{{"body":"x","tags":["x"]}},"caps":[{{"field":"tags","tag":"A"}}]}}]],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"resultHash":"h{at}","upTo":1}}"#
+                r#"{{"changes":[[{{"table":"notes","rowId":"r{at}","fields":{{"body":"x","tags":["x"]}},"caps":[{{"field":"tags","tag":"A"}}]}}]],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"upTo":1}}"#
             ),
         );
     }

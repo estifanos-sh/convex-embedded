@@ -674,7 +674,6 @@ fn merged(page: &mut serde_json::Value, changed: &serde_json::Value) {
             "resultKeys",
             "resultItems",
             "withheld",
-            "resultHash",
         ] {
             match changed.get(name) {
                 Some(value) => page[name] = value.clone(),
@@ -1114,7 +1113,7 @@ impl Deployment {
             format!(r#""pageId":"{id}","removed":[],"#)
         });
         format!(
-            r#"{{{named}"changes":[[{{"table":"notes","rowId":"r{at}","fields":{{"body":{body}}}}}]],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"resultHash":"{hash}{at}"}}"#
+            r#"{{{named}"changes":[[{{"table":"notes","rowId":"r{at}","fields":{{"body":{body}}}}}]],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"{hash}{at}"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}]}}"#
         )
     }
 
@@ -1147,7 +1146,7 @@ impl Deployment {
             )
         });
         format!(
-            r#"{{"changes":[[{carried}]],"files":[],"result":{{"page":[{result}],"isDone":true,"continueCursor":"c"}},"resultRows":[{listed}],"resultHash":"{hash}{at}"}}"#
+            r#"{{"changes":[[{carried}]],"files":[],"result":{{"page":[{result}],"isDone":true,"continueCursor":"{hash}{at}"}},"resultRows":[{listed}]}}"#
         )
     }
 
@@ -1557,7 +1556,6 @@ fn watch_answer(id: &str, n: usize, changed: usize, hash: &str, whole: bool) -> 
         .map(|at| format!(r#"{{"table":"notes","rowId":"r{at}","fields":{{"title":"{hash}"}}}}"#))
         .collect::<Vec<_>>()
         .join(",");
-    let digest = format!("{n:064x}");
     let part = if whole {
         let skeleton = vec!["null"; n].join(",");
         let rows = (0..n)
@@ -1565,7 +1563,7 @@ fn watch_answer(id: &str, n: usize, changed: usize, hash: &str, whole: bool) -> 
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            r#","result":{{"page":[{skeleton}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"resultHash":"{digest}""#
+            r#","result":{{"page":[{skeleton}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}]"#
         )
     } else {
         String::new()
@@ -1801,8 +1799,7 @@ pub(super) fn roomed_answer(
         .collect::<Vec<_>>()
         .join(",");
     Ok(format!(
-        r#"{{"pageId":"{id}","removed":[],"changes":[[{puts}]],"files":[],"result":{{"page":[{skeleton}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"resultHash":"{:064x}"}}"#,
-        ids.len()
+        r#"{{"pageId":"{id}","removed":[],"changes":[[{puts}]],"files":[],"result":{{"page":[{skeleton}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}]}}"#
     ))
 }
 
@@ -1917,8 +1914,7 @@ fn unprinted(dir: &Path) -> Result<(String, Vec<String>), String> {
         .ok_or("no other page's rewrite dropped a print of the first page")?;
     let kept = if gone == "r0" { "r1" } else { "r0" };
     let left = format!(
-        r#"{{"pageId":"{first_id}","removed":[{{"table":"notes","rowId":"{gone}"}}],"changes":[[]],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"{kept}"}}],"resultHash":"{:064x}"}}"#,
-        7
+        r#"{{"pageId":"{first_id}","removed":[{{"table":"notes","rowId":"{gone}"}}],"changes":[[]],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"{kept}"}}]}}"#
     );
     let query = deployment
         .watch(first_id)
@@ -2286,25 +2282,28 @@ fn capped(dir: &Path, n: usize) -> Result<usize, String> {
 /// before the identity read answers, after an answer that keeps the store's partition, and after
 /// one that moves it, which must end the driver closed.
 fn authenticate(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
-    let took = |deployment: &Deployment| -> Result<usize, String> {
+    let parts = |deployment: &Deployment| -> Result<BTreeMap<String, Option<String>>, String> {
         Ok(deployment
             .store
             .remote()
             .held()
             .list()
             .map_err(|error| error.to_string())?
-            .iter()
-            .filter(|page| {
-                page.part
-                    .as_deref()
-                    .is_some_and(|part| part.starts_with('a'))
-            })
-            .count())
+            .into_iter()
+            .map(|page| (page.subscription, page.part))
+            .collect())
     };
     let mut taken = [0; 3];
     for (moves, key) in [(false, ""), (true, "user|moved")] {
         let name = format!("authenticate-{n}-{moves}");
         let mut deployment = watching(dir, &name, n, Some("unauthenticated"))?;
+        let held = parts(&deployment)?;
+        let took = |deployment: &Deployment| -> Result<usize, String> {
+            Ok(parts(deployment)?
+                .iter()
+                .filter(|(page, part)| held.get(*page) != Some(*part))
+                .count())
+        };
         deployment.input(Input::Call {
             call: 3,
             command: Command::Authenticate { provider: None },
@@ -3167,7 +3166,7 @@ pub(super) fn tagged(
     name: &str,
 ) -> Result<(Arc<EmbeddedStore>, Pages, String), String> {
     let schema = tagging();
-    let page = r#"{"changes":[[{"table":"notes","rowId":"ROW","lineage":"MINTED","fields":{"body":"x","tags":["x"]},"caps":[{"field":"tags","tag":"A"}]}]],"files":[],"result":{"page":[null],"isDone":true,"continueCursor":"c"},"resultRows":[{"path":"/page/0","table":"notes","rowId":"ROW"}],"resultHash":"h","upTo":1}"#
+    let page = r#"{"changes":[[{"table":"notes","rowId":"ROW","lineage":"MINTED","fields":{"body":"x","tags":["x"]},"caps":[{"field":"tags","tag":"A"}]}]],"files":[],"result":{"page":[null],"isDone":true,"continueCursor":"c"},"resultRows":[{"path":"/page/0","table":"notes","rowId":"ROW"}],"upTo":1}"#
         .replace("ROW", &super::store::convex_id(1))
         .replace("MINTED", &crate::fixture::minted("notes", 1));
     let mut deployment = entries_under(dir, name, 1, None, &schema)?;
@@ -4298,7 +4297,6 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
         "result",
         Value::String(storage::json::text(&Value::Object(result))),
     );
-    page.insert("resultHash", Value::String("h".into()));
     let end = StateVersion {
         query_set: 1,
         identity: 0,
