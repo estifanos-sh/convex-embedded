@@ -255,6 +255,8 @@ const DISMISSED: &str = "a member another member removes from a shared space he 
 const OBSERVED: &str = "a device whose app shows who is here and its keys keeps hearing both once its store ends and its core reopens it, a failed sync's end or a corrupt one: each report comes again, and names the room she makes next (runtime/kernel.yaml, Reported, Reopened; sync/peers.yaml, Observed; sync/keys.yaml, Observed)";
 /// The refused part's verdict text.
 const REFUSED: &str = "R1: a member away types a keystroke and writes a sealed value, both return, their store is emptied by a reset, and the deployment refuses both replays: the device keeps each call once, in its maker's partition, the keystroke with its text and the sealed one with its envelope and its refusal's code alone, and one card at its row's place shows it (storage/outbox.md, Rejected; mutations/revisions.yaml, Called, Refused; fields/sealed.yaml, Quoted; principles.yaml, NoLoss)";
+/// The projected watch part's verdict text.
+const TITLED: &str = "V1: a watch whose query returns a field's value and never its row shows each write another caller lands on that row, collaborative or plain, whoever made the row, landed while its device is online or away (queries/watches.yaml, Holds, Unreturned; sync/pages.yaml, Unreturned; principles.yaml, Deterministic)";
 /// The unseen part's verdict text.
 const UNSEEN: &str = "W2: a member away whose run finds a row a co-member deleted gone, or writes one the co-member wrote with no read of it, and who returns alone does not push that write before its reconnect's answers land (sync/peers.yaml, Waited)";
 const PLACED: &str = "P1: a member's write to a co-member's block waits for the block's held field, never pushed keyed on a seed while no answer reached it, and lands merged once one does (storage/ids.md, Settled; fields/log.yaml, Unlanded)";
@@ -1679,6 +1681,157 @@ fn refused(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
     }
     world.socket.close();
     Ok(faults)
+}
+
+/// One world of the projected watch part.
+struct Projection {
+    named: &'static str,
+    /// Whether Bob's device made the row, or a hosted write did.
+    own: bool,
+    /// Whether the query's field is collaborative, or plain.
+    text: bool,
+    /// Whether Bob's device also watches the rows whole.
+    listed: bool,
+}
+
+/// Bob watches one field of a row through a query that returns its value alone, and hosted writes
+/// change it online, away and to nothing. The faults: each write his watch does not show.
+fn projections(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for projection in [
+        Projection {
+            named: "his text",
+            own: true,
+            text: true,
+            listed: false,
+        },
+        Projection {
+            named: "his text, rows watched",
+            own: true,
+            text: true,
+            listed: true,
+        },
+        Projection {
+            named: "hosted text",
+            own: false,
+            text: true,
+            listed: false,
+        },
+        Projection {
+            named: "his plain field",
+            own: true,
+            text: false,
+            listed: false,
+        },
+        Projection {
+            named: "hosted plain field",
+            own: false,
+            text: false,
+            listed: false,
+        },
+    ] {
+        let dir = dir.join(projection.named.replace([' ', ','], "-"));
+        let found = projection.run(pack, program, &dir)?;
+        faults.extend(
+            found
+                .into_iter()
+                .map(|fault| format!("{}: {fault}", projection.named)),
+        );
+    }
+    Ok(faults)
+}
+
+impl Projection {
+    fn run(&self, pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+        const SHOWN: u32 = 1;
+        let mut world = super::parked::booted(pack, program, dir)?;
+        // `titles:labeled` returns the body of the run's control row alone.
+        let (name, run) = if self.text {
+            ("titles:titled", "v")
+        } else {
+            ("titles:labeled", "v:ctl")
+        };
+        watched(
+            &mut world,
+            SHOWN,
+            name,
+            &object(&[("run", Value::String("v".to_owned()))]),
+        )?;
+        world.settle()?;
+        let heard = world.peer(1)?.driven.published.as_ref().map_or(0, Vec::len);
+        if self.own {
+            let seed = object(&[
+                ("run", Value::String(run.to_owned())),
+                ("n", Value::Float64(1.0)),
+                ("title", Value::String("a".to_owned())),
+            ]);
+            world.call(1, CallKind::Mutation, "titles:seed", &seed)?;
+        } else {
+            let seed = serde_json::json!({ "run": run, "n": 1, "title": "a" });
+            world.socket.write("titles:seed", &seed)?;
+        }
+        world.settle()?;
+        let row = id(&mut world.socket, "titles", 0)?;
+        if self.listed {
+            watched(&mut world, SHOWN + 1, "titles:list", &object(&[]))?;
+        }
+        world.settle()?;
+        let mut faults = Vec::new();
+        // docs/spec/queries/watches.yaml, OwnWrites
+        if self.own && self.text {
+            let published = world.peer(1)?.driven.published.iter().flatten().skip(heard);
+            let shown: Vec<_> = published
+                .filter(|publication| publication.subscribers.contains(&SHOWN))
+                .map(|publication| match &publication.answer {
+                    Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+                    _ => None,
+                })
+                .collect();
+            let made = Some(Value::String("a".to_owned()));
+            if shown.is_empty() || shown.iter().any(|text| *text != made) {
+                faults.push(format!(
+                    "the watch open as he made the row showed {shown:?}"
+                ));
+            }
+        }
+        let mut before = 1;
+        for (text, away) in [("abQ", false), ("abQR", true), ("", false)] {
+            if away {
+                world.network(1, false)?;
+            }
+            if self.text {
+                let edit = serde_json::json!({ "id": json(&row), "pos": 0, "remove": before, "text": text });
+                world.socket.write("titles:edit", &edit)?;
+            } else {
+                let note = serde_json::json!({ "id": json(&row), "body": text });
+                world.socket.write("titles:annotate", &note)?;
+            }
+            before = text.len();
+            if away {
+                world.network(1, true)?;
+            }
+            world.settle()?;
+            let shown = match answer(&world, SHOWN) {
+                Some(CoreAnswer::Returned { value }) => {
+                    Value::decode(value).map_err(|error| error.to_string())?
+                }
+                other => return Err(format!("{}: the watch answered {other:?}", self.named)),
+            };
+            let value = if self.text {
+                Some(&shown)
+            } else {
+                shown.get("label")
+            };
+            if value.and_then(Value::as_str) != Some(text) {
+                let when = if away { "away" } else { "online" };
+                faults.push(format!(
+                    "the watch shows {value:?} once a hosted write landed {text:?} {when}"
+                ));
+            }
+        }
+        world.socket.close();
+        Ok(faults)
+    }
 }
 
 /// The revision watch of the parked part.
@@ -6334,12 +6487,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("dismissed") => Some((dismissed as Part, DISMISSED)),
         Some("observed") => Some((observed as Part, OBSERVED)),
         Some("refused") => Some((refused as Part, REFUSED)),
+        Some("projections") => Some((projections as Part, TITLED)),
         _ => None,
     };
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };
