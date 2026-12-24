@@ -202,7 +202,7 @@
     "packages/embedded/src/runtime/globals/intl/duration.ts:103-107|packages/embedded/src/runtime/globals/intl/duration.ts:98-102",
     "packages/embedded/src/runtime/engine.ts:119-137|packages/embedded/src/storage/peer.ts:21-39",
     "packages/embedded/src/component/sequenced/answers.ts:55-62|packages/embedded/src/server/batch.ts:98-112",
-    "packages/embedded/src/component/sequenced/lists.ts:200-209|packages/embedded/src/component/sequenced/lists.ts:56-65",
+    "packages/embedded/src/component/sequenced/lists.ts:201-210|packages/embedded/src/component/sequenced/lists.ts:57-66",
     "packages/embedded/src/runtime/globals/crypto.ts:7-15|packages/embedded/src/runtime/globals/events/target.ts:36-45",
     "tools/contract/digests.ts:119-128|tools/contract/digests.ts:92-100",
     "demos/notes/convex/pages.ts:222-227|demos/notes/convex/pages.ts:251-256",
