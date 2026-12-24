@@ -43,7 +43,6 @@ import { Transport } from "./transport";
 import { Forwards } from "./forwards";
 import { Call } from "./call";
 import { Meter } from "../component/meter";
-import { Told } from "./told";
 import { Nest } from "./nest";
 import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
@@ -222,20 +221,10 @@ export class Push {
       (request.retired ?? []).some((retired) => ReplicaName.decode(retired) === undefined)
     )
       throw replicaRefused();
+    if (request.records.length > 1)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A push call carries one record.");
     if (request.carried === true) Push.#carried(request);
-    const first = await Call.push(ctx, request, this.installation);
-    const told = new Told(first.answer);
-    const { from: _from, succeeds: _succeeds, retired: _retired, asked: _asked, ...rest } = request;
-    let { filed } = first;
-    let records = request.records.slice(filed);
-    while (filed > 0 && told.filed(records[0]?.counter)) {
-      const pass = await Call.behind(ctx, { ...rest, records }, this.installation, 2 * filed);
-      if (pass === undefined) break;
-      told.join(pass.answer);
-      ({ filed } = pass);
-      records = records.slice(filed);
-    }
-    return told.answer;
+    return (await Call.push(ctx, request, this.installation)).answer;
   }
 
   /** {@link Members} */

@@ -26,7 +26,8 @@ Clean:
 Batch:
   rule: >-
     A device's `embedded:push` call carries one record, its writer's next in counter order, as a
-    plain Convex client's call carries one mutation. The deployment runs a call's records in
+    plain Convex client's call carries one mutation, and a call of more is refused
+    `EMBEDDED_INVALID_ARGUMENT` with none of them filed. The deployment runs a call's records in
     passes, each one nested call of the module they name: the pass runs their handlers one
     after another, each on the rows as those before it left them, then crosses into the component
     once, which judges and folds them in order (fields/log.yaml, Hold). A handler that calls a

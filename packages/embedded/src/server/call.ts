@@ -178,37 +178,6 @@ export class Call {
     }
   }
 
-  /** {@link BatchLaw}, {@link Started} */
-  static async behind(
-    ctx: Ctx,
-    request: Push,
-    installation: Installation,
-    most: number,
-  ): Promise<Passed | undefined> {
-    const [sent] = request.records;
-    if (
-      sent === undefined ||
-      !(await new Meter(ctx).reserve(Runs.starting(request, sent, installation)))
-    )
-      return undefined;
-    const { call, records, ran } = await Call.#route(ctx, request, installation, {
-      behind: true,
-      most,
-    });
-    switch (ran?.kind) {
-      case "answered":
-        return ran.filed;
-      case "failed":
-        return undefined;
-      case "short":
-        return Call.#limited(ran.ended) ? undefined : await call.#file(records, ran.ended);
-      case "judged":
-        return Call.#limited(ran) ? undefined : await call.#file(records, ran);
-      case undefined:
-        return await call.#file(records);
-    }
-  }
-
   static #limited(this: void, ended: Ended | undefined): boolean {
     const error = ended?.kind === "thrown" ? ended.thrown.error : ended?.judgment;
     if (error === undefined) return false;
