@@ -3,7 +3,6 @@ import { Loaded } from "../component/loaded";
 import { Cells } from "../lib/cells";
 import { Watched } from "./watched";
 import { Tagged } from "./tagged";
-import { Unpushed } from "../component/chunked/unpushed";
 import type { Infer, Value, ValidatorJSON } from "convex/values";
 import { internalMutationGeneric } from "convex/server";
 import type { GenericDataModel, GenericMutationCtx, RegisteredMutation } from "convex/server";
@@ -43,6 +42,7 @@ import {
   type HostedRow,
   type Step,
   type Stepped,
+  keptCrossing,
   transportedCrossing,
 } from "./batch";
 import type { HeldLeft } from "../component/chunked/heads";
@@ -277,7 +277,7 @@ export class Replays {
     ctx: Ctx,
     authored: unknown,
     {
-      forward: { crossed, ...forward },
+      forward: { crossed, token, ...forward },
     }: Extract<Infer<ReturnType<typeof mutationTransportValidator>>, { forward: unknown }>,
   ): Promise<Forwarded> {
     const ran = await this.#forwarded(ctx, authored, crossed).then(
@@ -289,8 +289,12 @@ export class Replays {
     const receipt = await ctx.runMutation(component.fields.push, { request: { forwarded } });
     if (!("kept" in receipt))
       throw hostedError("EMBEDDED_INVARIANT", "a forwarded call's receipt answered a batch's");
-    if (receipt.kept === "reclaimed") throw Unpushed.encode({ kind: "reclaimed" });
-    if (receipt.kept !== null) throw Unpushed.encode({ kind: "forwarded", ...receipt.kept });
+    const { kept } = receipt;
+    if (kept !== null)
+      throw Nest.part(
+        token,
+        keptCrossing.encode(kept === "reclaimed" ? { reclaimed: true } : kept),
+      );
     if ("error" in ran) throw ran.error;
     return ran.answered;
   }
@@ -449,7 +453,6 @@ export class Replays {
       });
     } catch (error) {
       const audiences = run.capture.cross();
-      if (Runs.passes(error)) throw error;
       const limit = await Runs.limit(new Meter(ctx), error);
       throw Unfiled.encode({
         kind: "thrown",

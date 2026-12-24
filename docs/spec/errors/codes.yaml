@@ -29,11 +29,14 @@ Forged:
     carrying it as `data.data` (Rejected). Embedded reads a code there only from an error Embedded
     built in that run or a nested run of its own answered: a page's withheld answer (sync/pages.yaml,
     Withheld) and a record's limit refusal (mutations/replay.yaml, Runs) take none from an
-    application's data. Across a nested replicated call, a query's or a mutation's alike, the
-    callee's run throws its failure, so a mutation's writes roll back, and the throw carries a token
-    only the calling run drew and holds, with the cells the callee read, in pages (sync/peers.yaml,
-    Superseded; sync/push.yaml, Sent). The caller takes Embedded's refusal as its own only from a
-    throw carrying that token, and anything else that comes back is the application's, rethrown as
+    application's data. A call that runs an application's handler, a nested replicated call, a
+    query's or a mutation's alike, a forwarded call and a record's run, throws its failure, so a
+    mutation's writes roll back, and so each control signal of Embedded's own: a kept receipt
+    (storage/outbox.md, Twice) and a record's verdict (fields/log.yaml, Hold). Embedded's throw
+    carries a token only the calling run drew and holds, a nested call's with the cells the callee
+    read, in pages (sync/peers.yaml, Superseded; sync/push.yaml, Sent). The caller takes a refusal
+    or a signal as Embedded's only from a throw carrying that token, and anything else that comes
+    back, whatever its data spells, is the application's, rethrown as
     it is. The callee reads an application's error as convex-js and convex-backend read it:
     serialized as
     convex-js serializes it (`serializeConvexErrorData`), a throw of that serialization taken in

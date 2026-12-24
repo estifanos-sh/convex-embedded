@@ -609,6 +609,8 @@ export const routedCrossing = new Crossed(() =>
     push: pushValidator().omit("record"),
     record: crossedValidator(),
     session: v.optional(sessionValidator()),
+    /** docs/spec/errors/codes.yaml, Forged */
+    token: v.string(),
   }),
 );
 
@@ -1096,6 +1098,12 @@ export const transportedCrossing = new Crossed(transportedValidator);
 export const forwardedValidator = () => v.object({ value: v.any() });
 export type Forwarded = Infer<ReturnType<typeof forwardedValidator>>;
 
+/** docs/spec/storage/outbox.md, Twice */
+export const keptValidator = () =>
+  v.union(forwardedValidator(), v.object({ reclaimed: v.literal(true) }));
+export type Kept = Infer<ReturnType<typeof keptValidator>>;
+export const keptCrossing = new Crossed(keptValidator);
+
 /** {@link ForwardLaw} */
 export const mutationTransportValidator = () =>
   v.union(
@@ -1108,6 +1116,8 @@ export const mutationTransportValidator = () =>
         /** docs/spec/fields/base.yaml, Restart */
         crossed: v.boolean(),
         next: v.optional(v.number()),
+        /** docs/spec/errors/codes.yaml, Forged */
+        token: v.string(),
       }),
     }),
   );

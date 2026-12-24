@@ -1,10 +1,8 @@
 import type { GenericDataModel, GenericMutationCtx, TransactionMetrics } from "convex/server";
-import { ConvexError } from "convex/values";
 import { Loaded } from "../component/loaded";
 
 import { Meter, type Opened } from "../component/meter";
 import type { Refused } from "../component/sequenced/answers";
-import { Unpushed } from "../component/chunked/unpushed";
 import { Unfiled } from "../component/unfiled";
 import { WIRE_REASON_CHARS, WIRE_SURFACE } from "../contract/generated";
 import { builtData, hostedError, redacted } from "../lib/error";
@@ -91,7 +89,7 @@ export class Runs {
     } catch (error) {
       const unfiled = Unfiled.decode(error);
       if (unfiled?.kind === "thrown") await Runs.#held(ctx, standing, reserve);
-      if (unfiled !== undefined || Runs.passes(error)) throw error;
+      if (unfiled !== undefined) throw error;
       const limit = await Runs.limit(new Meter(ctx), error);
       throw Unfiled.encode({
         kind: "judged",
@@ -150,12 +148,6 @@ export class Runs {
         kind: "judged",
         judgment: { kind: "refused", error: Runs.limited(Limit.text(over)) },
       });
-  }
-
-  /** {@link RunsLaw} */
-  static passes(this: void, error: unknown): boolean {
-    const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
-    return data?.[Transport.REKEY] === true || Unpushed.decode(error) !== undefined;
   }
 
   static async limit(this: void, meter: Meter, error: unknown): Promise<string | undefined> {

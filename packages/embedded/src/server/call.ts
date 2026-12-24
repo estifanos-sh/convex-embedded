@@ -1,4 +1,4 @@
-import type { Value } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 import {
   type GenericDataModel,
   type GenericDocument,
@@ -60,6 +60,7 @@ import { Inserts } from "./inserts";
 import type { Installation } from "./installation";
 import { Lineages } from "./lineage";
 import { Paged } from "./paged";
+import { Nest } from "./nest";
 import { Principal } from "./principal";
 import { ensureReplicated, unplaced } from "./query";
 import { Cells } from "../lib/cells";
@@ -149,11 +150,13 @@ export class Call {
     )
       return { answer: await call.run(record), root: call.root };
     const transport = new Transport(new Transport(record.pushed.functionName).module).run;
+    const token = Nest.token();
     const carried = {
       [Transport.FIELD]: routedCrossing.encode({
         push,
         record,
         ...(session === undefined ? {} : { session }),
+        token,
       }),
     };
     const size = DocumentSize.value([carried]);
@@ -171,16 +174,17 @@ export class Call {
         }),
       );
     } catch (error) {
-      const unfiled = Unfiled.decode(error);
+      const judged = decodeValue(Nest.parted(error, token));
+      const unfiled = judged === undefined ? undefined : Unfiled.decode(new ConvexError(judged));
       const limit = unfiled === undefined ? await Runs.limit(new Meter(ctx), error) : undefined;
-      const judged: Ran | undefined =
+      const ran: Ran | undefined =
         unfiled?.kind === "judged"
           ? unfiled
           : limit === undefined
             ? undefined
             : { kind: "judged", judgment: { kind: "refused", error: Runs.limited(limit) } };
-      if (judged === undefined) throw error;
-      return { answer: await call.run(record, judged), root: call.root };
+      if (ran === undefined) throw error;
+      return { answer: await call.run(record, ran), root: call.root };
     }
   }
 
@@ -190,16 +194,19 @@ export class Call {
     carried: unknown,
     replaying: ReadonlyMap<string, Replays>,
   ): Promise<Routed> {
-    const { push, record, session } = routedCrossing.decode(carried);
+    const { push, record, session, token } = routedCrossing.decode(carried);
     const served = new Session(session).served(ctx);
     const target = replaying.get(record.pushed.functionName);
     if (target === undefined)
       throw hostedError("EMBEDDED_INVARIANT", `a push routed ${record.pushed.functionName} unrun`);
     const call = new Call(served, { ...push, record: record.pushed }, target.installation);
-    return {
-      answer: await call.run(record, { kind: "run", runs: new Runs(served, replaying) }),
-      ...(call.root === undefined ? {} : { root: call.root }),
-    };
+    const answer = await call
+      .run(record, { kind: "run", runs: new Runs(served, replaying) })
+      .catch((error: unknown) => {
+        const judged = Unfiled.decode(error)?.kind === "judged" && error instanceof ConvexError;
+        throw judged ? Nest.part(token, error.data) : error;
+      });
+    return { answer, ...(call.root === undefined ? {} : { root: call.root }) };
   }
 
   async #principal(): Promise<Principal | undefined> {

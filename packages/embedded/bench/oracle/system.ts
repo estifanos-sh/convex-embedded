@@ -44,7 +44,7 @@ import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import type { Left } from "../../src/component/chunked/heads";
 import { Paged } from "../../src/server/paged";
 import { Push } from "../../src/component/chunked/push";
-import { Unpushed } from "../../src/component/chunked/unpushed";
+import { Unpushed } from "./unpushed";
 import { Carried as Carry } from "./carried";
 import { entryOf } from "../../src/server/settles";
 import { Lineage } from "../../src/component/sequenced/lineage";
@@ -888,7 +888,7 @@ export class System {
   /** The device's one record in one call (docs/spec/sync/push.yaml, Batch): its run's one
    * `fields.push`, as `server/runs.ts` makes it, over the row its run read, handed back once when
    * its declared argument is not `render(S + ops)`, and ended where it is refused
-   * (`component/chunked/unpushed.ts`). */
+   * (`unpushed.ts`). */
   async #call(
     ctx: Ctx,
     device: Device,
@@ -906,8 +906,8 @@ export class System {
         const passed = await this.#pass(ctx, device, record, model.copy(), whole, seed, argued);
         return { outcomes: [passed], view };
       } catch (error) {
-        const unpush = Unpushed.decode(error);
-        if (unpush === undefined) throw error;
+        if (!(error instanceof Unpushed)) throw error;
+        const { unpush } = error;
         switch (unpush.kind) {
           case "argued": {
             const value = unpush.values[0]?.value;

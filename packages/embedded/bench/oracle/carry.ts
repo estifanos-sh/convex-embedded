@@ -22,7 +22,7 @@ import { Receipts } from "../../src/component/sequenced/receipts";
 import type { Bare, Receipt } from "../../src/component/sequenced/answers";
 import { LIMITS } from "../../src/lib/limits";
 import type { Left } from "../../src/component/chunked/heads";
-import { Unpushed } from "../../src/component/chunked/unpushed";
+import { Unpushed } from "./unpushed";
 import { Carried as Run, type HeadsAnswer, type HeadsArgs } from "./carried";
 import type { Kind } from "../../src/sequence/schema";
 import { equalValues } from "../../src/sequence/values";
@@ -373,8 +373,11 @@ export class Carry {
           WRITER,
           handle,
         ).catch((error: unknown) => {
-          const unpush = Unpushed.decode(error);
-          if (unpush?.kind !== "refused" || stand !== "member") {
+          if (
+            !(error instanceof Unpushed) ||
+            error.unpush.kind !== "refused" ||
+            stand !== "member"
+          ) {
             if (error instanceof Error && error.message === Limit.text("databaseQueries")) {
               short = error.message;
               return undefined;

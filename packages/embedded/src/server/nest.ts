@@ -227,8 +227,8 @@ export class Nest {
         return await call(chunk);
       } catch (error) {
         const data = error instanceof ConvexError ? record(error.data) : undefined;
-        if (chunk > 0 && data?.[Nest.TOKEN] === token && data.chunk !== undefined)
-          return data.chunk;
+        const part = chunk > 0 ? Nest.parted(error, token) : undefined;
+        if (part !== undefined) return part;
         if (chunk === 0) {
           const own = data?.[Nest.TOKEN] === token;
           take(
@@ -345,6 +345,12 @@ export class Nest {
   /** {@link Nested} */
   static part(this: void, token: string, chunk: unknown): ConvexError<Record<string, ConvexValue>> {
     return new ConvexError({ [Nest.TOKEN]: token, chunk: Value.check(chunk) });
+  }
+
+  /** {@link Forged} */
+  static parted(this: void, error: unknown, token: string): unknown {
+    const data = error instanceof ConvexError ? record(error.data) : undefined;
+    return data?.[Nest.TOKEN] === token ? data.chunk : undefined;
   }
 
   /** {@link Forged}, {@link SupersededLaw} */

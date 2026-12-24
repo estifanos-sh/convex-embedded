@@ -17,8 +17,9 @@ import { hostedError, peerRefused, replicaRefused } from "../lib/error";
 import {
   contractValidator,
   decodeSentPush,
-  type Forwarded,
-  forwardedValidator,
+  type Kept,
+  keptCrossing,
+  keptValidator,
   type Push as Pushing,
   type PushAnswer,
   pushAnswerValidator,
@@ -38,7 +39,7 @@ import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
 import { Partition } from "../lib/partition";
 import { DocumentSize } from "../lib/size";
-import { Unpushed } from "../component/chunked/unpushed";
+import { Nest } from "./nest";
 import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
 import type { Begin } from "../../../../docs/spec/sync/reset.md";
@@ -144,8 +145,7 @@ export const pushReturnsValidator = () =>
   v.union(
     pushAnswerValidator(),
     uploadAnswerValidator(),
-    forwardedValidator(),
-    v.object({ reclaimed: v.literal(true) }),
+    ...keptValidator().members,
     openAnswerValidator(),
     v.null(),
   );
@@ -158,7 +158,7 @@ export class Push {
   readonly mutation: RegisteredMutation<
     "public",
     { request: Request },
-    Promise<PushAnswer | UploadAnswer | Forwarded | { reclaimed: true } | OpenAnswer | null>
+    Promise<PushAnswer | UploadAnswer | Kept | OpenAnswer | null>
   >;
 
   constructor(private readonly installation: Installation) {
@@ -332,7 +332,7 @@ export class Push {
   private async forward(
     ctx: Ctx,
     request: Extract<Request, { kind: "forward" }>,
-  ): Promise<Forwarded | { unbound: true } | { reclaimed: true }> {
+  ): Promise<Kept | { unbound: true }> {
     if (
       ReplicaName.decode(request.replicaId) === undefined ||
       ReplicaId.decode(request.replicaRoot ?? request.replicaId) === undefined
@@ -351,7 +351,9 @@ export class Push {
     const { bound: authored } = await new Lineages(ctx, this.installation, {
       get: async (_table, id) => await ctx.db.get(id),
     }).bind({ bound: request.args });
+    const token = Nest.token();
     const forward = {
+      token,
       replicaId: request.replicaId,
       mutationId: request.mutationId,
       crossed: request.crossed,
@@ -364,10 +366,9 @@ export class Push {
       });
     } catch (error) {
       // docs/spec/storage/outbox.md, Twice
-      const unpush = Unpushed.decode(error);
-      if (unpush?.kind === "forwarded") return { value: unpush.value };
-      if (unpush?.kind === "reclaimed") return { reclaimed: true };
-      throw error;
+      const kept = Nest.parted(error, token);
+      if (kept === undefined) throw error;
+      return keptCrossing.decode(kept);
     }
   }
 

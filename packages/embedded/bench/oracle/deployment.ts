@@ -13,7 +13,7 @@ import { getFunctionName, makeFunctionReference } from "convex/server";
 
 import { hosted, status } from "../../src/component/chunks";
 import { Heads } from "../../src/component/chunked/heads";
-import { Unpushed } from "../../src/component/chunked/unpushed";
+import { Unpushed } from "./unpushed";
 import { Room } from "../../src/component/room";
 import type { HeldAnswer } from "../../src/component/sequenced/answers";
 import { Paged } from "../../src/server/paged";
@@ -127,7 +127,7 @@ export class Deployment {
         const prepared = await holds.prepare(record, hosted);
         if (prepared.kind === "refused") {
           const { error, held } = holds.reject(record);
-          throw Unpushed.encode({ kind: "refused", counter: record.counter, error, held });
+          throw new Unpushed({ kind: "refused", counter: record.counter, error, held });
         }
         const argued = record.held.flatMap((_entry, at) => {
           const head = prepared.held[at];
@@ -137,7 +137,7 @@ export class Deployment {
             : [{ argument: head.argument, value: head.expected ?? null }];
         });
         if (argued.length > 0)
-          throw Unpushed.encode(
+          throw new Unpushed(
             record.argued === true
               ? {
                   kind: "refused",
