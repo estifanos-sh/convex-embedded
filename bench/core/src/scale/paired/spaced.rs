@@ -101,6 +101,8 @@ const CORRECTED_RED: &str = "a member types into a text offline while the note i
 const UNWRITTEN_RED: &str = "a member types into a text offline while the note is locked outside, and back online the deployment's run of their call leaves the text unwritten, the page answer of its commit handed before the push's answer: their device shows the deployment's text, without the keystroke (fields/log.yaml, Follow)";
 /// The unwatched part's verdict text.
 const UNWATCHED_RED: &str = "a member types into a text they watch offline and drops the watch before they are back, so no page answer of their keystroke's fold is handed them: their device reads the fold once, no watch opened again (sync/link.yaml, Folded)";
+/// The departed part's verdict text.
+const DEPARTED_RED: &str = "a member reads a text, goes offline and types their own mark into it, edited in place or written whole, while another member moves its row out of the query and leaves the text alone, the text typed into before or still its seed, the query closed first or open: once back, no page returning the row, the deployment holds the row moved with their mark in it, a note they make next lands, and their device keeps no rejected revision, their core open throughout, or ended and opened again offline or after any frame of their return (fields/disclosure.yaml, Capability; fields/log.yaml, Unshown; principles.yaml, NoLoss)";
 /// The obliged part's verdict text.
 const OBLIGED_RED: &str = "a member types into 10, 100 and 1,000 texts offline whose rows leave every query meanwhile, beside as many settled queries and as many closed: once back each text is refused in turn, a note they make last lands, and what their device counts of the answers it is owed grows at most twofold a text from each size to the next (sync/driver.yaml, Follow; principles.yaml, Cost)";
 /// The unnamed part's verdict text.
@@ -3027,6 +3029,140 @@ fn unwatched(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, Strin
     }
     world.socket.close();
     Ok(faults)
+}
+
+/// When Bob's core, in [`DEPARTED_RED`], ends and opens again.
+#[derive(Clone, Copy, Debug)]
+enum Ended {
+    Never,
+    Offline,
+    /// After so many frames of his return.
+    After(usize),
+}
+
+/// The faults of [`DEPARTED_RED`]: Bob's write of a text only the capability he left with covers.
+fn departed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for started in [false, true] {
+        for by in [Unshown::Closed, Unshown::Left] {
+            for write in ["notes:retitle", "notes:set"] {
+                let mut ended = Some(Ended::Never);
+                while let Some(when) = ended {
+                    let named = format!("{by:?}, {write}, started {started}, {when:?}");
+                    let (found, rested) = apart(dir, "departed", |dir| {
+                        departed_by(pack, program, dir, (by, write), (started, when))
+                    })
+                    .map_err(|error| format!("{named}: {error}"))?;
+                    faults.extend(found.into_iter().map(|fault| format!("{named}: {fault}")));
+                    ended = match when {
+                        Ended::Never => Some(Ended::Offline),
+                        Ended::Offline => Some(Ended::After(1)),
+                        Ended::After(ROUNDS) if !rested => {
+                            faults.push(format!("{named}: bob's return never rests"));
+                            None
+                        }
+                        Ended::After(frames) => (!rested).then_some(Ended::After(frames + 1)),
+                    };
+                }
+            }
+        }
+    }
+    Ok(faults)
+}
+
+/// One world of [`departed`]: its faults, and whether Bob rested before his core was opened again.
+fn departed_by(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (by, write): (Unshown, &str),
+    (started, ended): (bool, Ended),
+) -> Result<(Vec<String>, bool), String> {
+    let (mut world, note) = noted(program, pack, dir, ("shown", started))?;
+    let run = object(&[("run", Value::String("shown".to_owned()))]);
+    watched(&mut world, TYPED, "notes:first", &run)?;
+    world.settle_within(ROUNDS)?;
+    let shown = shown_text(&world, 1)?;
+    if !by.open() {
+        let bob = world.peers.get_mut(1).ok_or("no bob")?;
+        bob.driven
+            .drive(vec![CoreInput::Unwatch { watch: TYPED }])?;
+        world.settle_within(ROUNDS)?;
+    }
+    world.network(1, false)?;
+    let away = object(&[
+        ("id", note.clone()),
+        ("run", Value::String("left".to_owned())),
+    ]);
+    world.call(0, CallKind::Mutation, "notes:rerun", &away)?;
+    world.settle_within(ROUNDS)?;
+    let listed = world.loaded(0, CallKind::Query, "notes:first", &run)?;
+    if listed != Some(Value::Null) {
+        return Err(format!(
+            "notes:first still answers {listed:?} once the row left it"
+        ));
+    }
+    let his = marked(&shown, 1, 1).ok_or("the text has no paragraph to mark")?;
+    let args = match write {
+        "notes:set" => object(&[("id", note.clone()), ("plain", Value::String(his.clone()))]),
+        _ => titled(&note, his.clone()),
+    };
+    let (_, offline) = called(&mut world, 1, write, &args, None)?;
+    if offline != "returned" {
+        return Err(format!(
+            "bob's offline write answered {offline} within its turn"
+        ));
+    }
+    let notes = world.socket.rows("notes")?.len();
+    let mut rested = false;
+    match ended {
+        Ended::Never => {}
+        Ended::Offline => world.restart_between(1, false, &|_| Ok(()))?,
+        Ended::After(frames) => {
+            let bob = world.peers.get_mut(1).ok_or("no bob")?;
+            bob.online = true;
+            bob.driven
+                .drive(vec![CoreInput::Network { online: true }])?;
+            for _ in 0..frames {
+                if !stepped(&mut world, 1)? {
+                    rested = true;
+                    break;
+                }
+            }
+            world.restart_between(1, true, &|_| Ok(()))?;
+        }
+    }
+    if !matches!(ended, Ended::After(_)) {
+        world.network(1, true)?;
+    }
+    world.settle_within(ROUNDS)?;
+    world.call(1, CallKind::Mutation, "notes:create", &object(&[]))?;
+    world.settle_within(ROUNDS)?;
+    let rows = world.socket.rows("notes")?;
+    let made = rows.len() - notes;
+    let id = json(&note).ok_or("the note's id is no JSON")?;
+    let row = rows.iter().find(|row| row["_id"] == id);
+    let row = row.ok_or("the deployment holds no note")?;
+    let mut faults = Vec::new();
+    if made != 1 {
+        faults.push(format!(
+            "the deployment holds {made} of the 1 note bob made next"
+        ));
+    }
+    if row["run"] != "left" || row["plain"] != his {
+        faults.push(format!(
+            "the deployment holds {:?} in run {}, not {his:?} in \"left\"",
+            row["plain"], row["run"]
+        ));
+    }
+    let refused = refusals(&mut world, 1, &note)?.len();
+    if refused != 0 {
+        faults.push(format!(
+            "bob's device keeps {refused} rejected revisions of the note"
+        ));
+    }
+    world.socket.close();
+    Ok((faults, rested))
 }
 
 /// The faults of [`UNANCHORED_RED`]: Bob's write whose row he dropped, and whose row left, beside a
@@ -7080,6 +7216,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("unwritten") => Some((unwritten as Part, UNWRITTEN_RED)),
         Some("corrected") => Some((corrected as Part, CORRECTED_RED)),
         Some("unwatched") => Some((unwatched as Part, UNWATCHED_RED)),
+        Some("departed") => Some((departed as Part, DEPARTED_RED)),
         Some("unnamed") => Some((unnamed as Part, UNNAMED_RED)),
         Some("obliged") => Some((obliged as Part, OBLIGED_RED)),
         Some("backlog") => Some((backlog as Part, BACKLOG_RED)),
