@@ -2460,7 +2460,7 @@ pub(super) fn bind(ids: &mut Resolved<'_, '_>, envelope: &mut PushEnvelope) -> R
         return Ok(false);
     }
     ids.bind(&mut envelope.args)?;
-    let sip = value::Sip::new(&envelope.mutation_id);
+    let sip = value::Sip::new(value::Domain::PRINT_KEY, &envelope.mutation_id);
     let places: HashMap<&str, usize> = envelope
         .inserts
         .iter()

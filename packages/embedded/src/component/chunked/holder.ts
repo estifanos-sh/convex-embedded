@@ -9,14 +9,16 @@ import { ensureKind, kindValidator } from "./kind";
 import { framedValidator, Patched } from "./patched";
 import type { Store } from "./store";
 import { pairValidator, versionValidator } from "./version";
-import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
+import type { Hold, Issued } from "../../../../../docs/spec/fields/log.yaml";
 import type { Cut } from "../../../../../docs/spec/fields/merge.yaml";
 
-/** {@link Hold} */
+/** {@link Hold}, {@link Issued} */
 export const ownedValidator = () =>
   v.object({
     writer: v.string(),
     records: v.bytes(),
+    /** {@link Issued} */
+    sent: v.optional(v.object({ seed: v.string(), rows: v.bytes() })),
     seed: v.optional(v.string()),
     pair: v.optional(pairValidator()),
     principal: v.optional(v.string()),

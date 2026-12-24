@@ -96,6 +96,7 @@ export class Deployment {
           ? undefined
           : {
               counter: sent.counter,
+              seed: sent.seed,
               ...(sent.argued === undefined ? {} : { argued: sent.argued }),
               ...(sent.declared === undefined ? {} : { declared: sent.declared }),
               wrote: Paged.decode(sent.wrote),
@@ -110,6 +111,7 @@ export class Deployment {
           forget: heads.forget,
           members: [],
           whole: heads.whole,
+          seed: record?.seed,
           ...(heads.identity === undefined ? {} : { identity: heads.identity }),
         },
         Paged.decode(heads.places),

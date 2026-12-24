@@ -825,10 +825,28 @@ type Respelled = (u32, u32);
 pub(crate) type Rows = BTreeMap<String, (u128, Arc<Value>)>;
 
 /// docs/spec/sync/link.yaml, Folded
+#[derive(Clone, Copy)]
+enum Listed {
+    Never,
+    Now(Page),
+    Once(Page),
+}
+
+impl Listed {
+    const fn page(self) -> Option<Page> {
+        match self {
+            Self::Never => None,
+            Self::Now(page) | Self::Once(page) => Some(page),
+        }
+    }
+}
+
+/// docs/spec/sync/link.yaml, Folded
 struct Hold {
     /// docs/spec/fields/log.yaml, Raw
     answered: Option<(Option<Version>, Page)>,
-    page: Option<Page>,
+    /// docs/spec/sync/link.yaml, Folded
+    page: Listed,
     /// docs/spec/sync/link.yaml, Folded
     paged: u64,
     /// docs/spec/fields/log.yaml, Confirmed
@@ -838,6 +856,8 @@ struct Hold {
     /// docs/spec/sync/link.yaml, Folded
     landed: Option<(Writer, u64)>,
     pending: Awaited,
+    /// docs/spec/fields/log.yaml, Issued
+    issued: Layer<i64, ()>,
     /// docs/spec/sync/link.yaml, Folded
     ask: bool,
     /// docs/spec/fields/log.yaml, Confirmed
@@ -1281,12 +1301,13 @@ impl Held {
             name.to_owned(),
             Hold {
                 answered: None,
-                page: None,
+                page: Listed::Never,
                 paged: 0,
                 refused: false,
                 chunked: 0,
                 landed: None,
                 pending: Awaited::default(),
+                issued: Layer::default(),
                 ask: false,
                 row: None,
                 seeded: Seeded::Landed,
@@ -1315,7 +1336,7 @@ impl Held {
     }
 
     fn agrees(holding: &Hold) -> bool {
-        match (holding.answered, holding.page) {
+        match (holding.answered, holding.page.page()) {
             (Some((_, answered)), Some(page)) => answered == page,
             (Some(_), None) => true,
             (None, _) => false,
@@ -1934,6 +1955,9 @@ impl Held {
         } in moves
         {
             self.flip(&name, counter);
+            if let Some(holding) = self.fields.get_mut(&name) {
+                holding.issued.remove(&counter);
+            }
             if let Becomes::Refused { ask: false } = becomes {
                 continue;
             }
@@ -1998,9 +2022,10 @@ impl Held {
                         verdicted.settled.extend(replaced(fields, name, *counter)?);
                     }
                     field(fields, name)?.answered(*counter);
-                    let landed = holding
-                        .landed
-                        .is_some_and(|(asked, landed)| asked == writer && ts <= landed);
+                    let landed = holding.issued.contains_key(counter)
+                        || holding
+                            .landed
+                            .is_some_and(|(asked, landed)| asked == writer && ts <= landed);
                     let folded = landed.then_some(holding.chunked);
                     Becomes::Kept(Tracked::own(writer, ts, folded))
                 }
@@ -2548,6 +2573,7 @@ impl Held {
                     chunked: old.chunked,
                     landed: old.landed,
                     pending: old.pending.stage(),
+                    issued: old.issued.stage(),
                     ask: old.ask,
                     row: old.row.clone(),
                     seeded: old.seeded,
@@ -2638,7 +2664,9 @@ impl Held {
                 drop(std::mem::take(&mut old.rooms.unnamed));
                 drop(std::mem::take(&mut old.flips));
                 drop(std::mem::take(&mut old.naming));
+                drop(std::mem::take(&mut old.issued));
                 change.rooms.unnamed.absorb();
+                change.issued.absorb();
                 change.flips.absorb();
                 change.naming.absorb();
                 std::mem::swap(&mut old.rooms.unnamed, &mut change.rooms.unnamed);
@@ -2724,10 +2752,10 @@ impl Held {
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
-            if holding.page != Some(*page) {
+            if holding.page.page() != Some(*page) {
                 holding.paged = at;
             }
-            holding.page = Some(*page);
+            holding.page = Listed::Now(*page);
         }
         for (name, digest, value) in transition.rows {
             self.row(fields, &name, digest, Arc::new(value))?;
@@ -2772,6 +2800,9 @@ impl Held {
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
+            if issued(holding, field(fields, name)?, self.writer, (ts, at))? {
+                mark(&mut self.dirty, name);
+            }
             let pending = holding.pending.len();
             settled.extend(forget_folded(name, holding, field(fields, name)?)?);
             if holding.pending.len() != pending {
@@ -2839,7 +2870,10 @@ impl Held {
         };
         let behind = holding.answered.is_some() && !Self::agrees(holding);
         let first = holding.answered.is_none();
-        let waits = holding.pending.waits(self.writer) || holding.rooms.telling();
+        // docs/spec/fields/log.yaml, Issued
+        let unlisted =
+            !matches!(holding.page, Listed::Now(_)) && holding.pending.waits(self.writer);
+        let waits = unlisted || holding.rooms.telling();
         let chunks = (behind || first || waits || holding.ask)
             .then(|| holding.answered.and_then(|(control, _)| control));
         let mut status: BTreeMap<Writer, Option<u64>> = BTreeMap::new();
@@ -2921,6 +2955,15 @@ impl Held {
     #[must_use]
     pub fn lagging(&self) -> usize {
         self.lagged.len()
+    }
+
+    /// docs/spec/sync/link.yaml, Folded
+    pub(crate) fn unseated(&mut self, name: &str) {
+        if let Some(holding) = self.fields.get_mut(name)
+            && let Listed::Now(page) = holding.page
+        {
+            holding.page = Listed::Once(page);
+        }
     }
 
     /// docs/spec/sync/driver.yaml, Follow
@@ -3334,6 +3377,56 @@ fn landing(
         fold_answered(holding, BTreeSet::from([writer]), (at, ts));
     }
     Ok(unkeyed)
+}
+
+/// docs/spec/fields/log.yaml, Issued
+fn issued(
+    holding: &mut Hold,
+    field: &mut Field,
+    writer: Writer,
+    (ts, at): (u64, u64),
+) -> Out<bool> {
+    let (Some((Some(from), answered)), Some(page)) = (holding.answered, holding.page.page()) else {
+        return Ok(false);
+    };
+    let (Some(to), Seeded::Landed, None) = (page.row, holding.seeded, &holding.row) else {
+        return Ok(false);
+    };
+    let Field::Text(chars) = &mut *field else {
+        return Ok(false);
+    };
+    let (pending, issued) = (&holding.pending, &holding.issued);
+    let folded = |counter: i64| {
+        issued.contains_key(&counter)
+            || pending
+                .get(&Dot::own(counter))
+                .is_some_and(|tracked| tracked.folded.is_some())
+    };
+    if answered == page {
+        return Ok(false);
+    }
+    let landed = chars.issued((from, to), writer, &folded)?;
+    if landed.is_empty() {
+        return Ok(false);
+    }
+    field.stood(to);
+    let framed = Pair {
+        control: Some(from),
+        ..Pair::default()
+    };
+    holding.framed = field.frame(holding.framed, framed);
+    holding.answered = Some((Some(to), page));
+    holding.chunked = at;
+    holding.fresh = holding.fresh.max(ts);
+    for counter in landed {
+        let dot = Dot::own(counter);
+        if holding.pending.contains(&dot) {
+            holding.pending.fold(dot, at);
+        } else {
+            holding.issued.insert(counter, ());
+        }
+    }
+    Ok(true)
 }
 
 /// docs/spec/sync/peers.yaml, Status

@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "enterprise scale",
+  "gate": "shapes device: one writer typing into one text every 100 ms, 40 ms each way from the deployment, keystrokes the deployment keeps",
+  "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+  "cause": "the deployment keeps 50, 50, 50 and, before the rebase onto 268f1229, 50, 50, 49 and 50 of 50 in runs on rift/keyed-version-3, where main 9c2ea178 kept 5: after the field's first chunk read a page answer naming the version his own sent record issues lands it with no read (docs/spec/fields/log.yaml, Issued), 3 chunk reads in 50 keystrokes, all at the first; the gate flips, most runs keeping all 50, so one green run of it shows nothing, and a keystroke lost is one written from a text lacking the one before it, which keystrokes is untraced, read as those typed while the field's first chunk read is asked, when his watch of the row answers nothing (docs/spec/queries/watches.yaml, Late)"
+}

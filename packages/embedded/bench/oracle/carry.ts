@@ -209,6 +209,7 @@ export class Carry {
     await handle(run);
     run.add({
       counter: entries[0]?.counter ?? 0,
+      seed: String(entries[0]?.counter ?? 0),
       wrote: entries.flatMap((entry) =>
         left(entry).kind === "unwritten" ? [] : [{ table: entry.table, rowId: entry.rowId }],
       ),

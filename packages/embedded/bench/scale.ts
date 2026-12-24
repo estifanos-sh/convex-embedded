@@ -3850,6 +3850,16 @@ const SHAPES: readonly Shape[] = [
     name: "one writer typing into one text every 200 ms, 40 ms each way from the deployment",
     typing: { every: 200, lag: 40 },
   },
+  {
+    key: "typeLag10",
+    name: "one writer typing into one text every 100 ms, 40 ms each way from the deployment",
+    typing: { every: 100, lag: 40 },
+  },
+  {
+    key: "typeLag20",
+    name: "one writer typing into one text every 50 ms, 40 ms each way from the deployment",
+    typing: { every: 50, lag: 40 },
+  },
   ...[40, 60, 100].flatMap((lag) => [
     {
       key: `readTyped${lag}`,
@@ -4488,7 +4498,9 @@ const shapesAxis = async (size: number): Promise<void> => {
      * writer's own watch showed each within {@link OWN_MS} of its call. A device's own write reads
      * back at once, online, before the deployment's copy lands (docs/spec/queries/watches.yaml,
      * OwnWrites), so no keystroke waits on the network and none is written from a text lacking
-     * the one before it.
+     * the one before it. The paragraph typed into opens with a character outside the basic plane,
+     * which a device and a deployment counting a chunk's length in different units would hash
+     * apart (docs/spec/fields/log.yaml, Issued).
      */
     const typing = async (shape: Shape, every: number, lag: number | undefined): Promise<void> => {
       const window = `shapes ${size} ${shape.name}`;
@@ -4503,7 +4515,7 @@ const shapesAxis = async (size: number): Promise<void> => {
         await each.start();
         await linked(each);
       }
-      const seed = paragraphed(2);
+      const seed = paragraphed(2).replace("\n\n", "\n\n\u{1F600} ");
       const [id = ""] = ids(
         (await each.mutate("shapes:write", { ...write, group, inserts: 1, fields: 1, body: seed }))
           .value,

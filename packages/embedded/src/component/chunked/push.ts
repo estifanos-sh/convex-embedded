@@ -18,6 +18,7 @@ import { Rows } from "../../lib/rows";
 import { Head } from "./head";
 import { Judged } from "../sequenced/judged";
 import { type Logged, Records, writerTie } from "./records";
+import { Imprint } from "./imprint";
 import { type Snap, Snapshot, spelled } from "./snapshot";
 import { FIRST, type Pair, type Version, digest } from "./version";
 import type { Edited } from "../../sequence/chunk/fold";
@@ -54,6 +55,7 @@ import type {
   Flipped,
   Hold,
   Inserted,
+  Issued,
   Prepared as Carried,
   Removed,
   Settled,
@@ -167,16 +169,21 @@ export class Push {
   readonly #furthered = new Map<string, readonly Doc<"chunkBodies">[]>();
   /** {@link CutLaw} */
   readonly #hosted = new Map<string, (HostedRow & { readonly record: number })[]>();
+  /** {@link Issued} */
+  readonly #sent = new Rows<ArrayBuffer>();
 
   constructor(
     private readonly source: Source,
-    private readonly call: HeldCall,
+    private readonly call: HeldCall & { readonly seed: string | undefined },
     private readonly places: readonly Place[],
     held: readonly HeldField[],
     private readonly born: Rows<true> = new Rows(),
   ) {
     const own = writerTie(call.writer);
+    const sent = call.seed === undefined ? undefined : new Imprint(call.seed);
     for (const entry of held) {
+      if (sent !== undefined)
+        this.#sent.set(entry.field, String(entry.counter), sent.rows(entry.rows));
       const edits = entry.rows.map(({ address, row }) => ({
         address,
         ops: Row.decode(new Uint8Array(row), Row.OWN, own).ops,
@@ -847,12 +854,20 @@ export class Push {
       holding.start.kind === "step"
         ? this.source.stored(place.field)
         : { value: holding.checked.value, digest: Push.#digest(holding, holding.checked.value) };
+    const [only, ...more] = holding.logged;
+    const rows =
+      only === undefined || more.length > 0
+        ? undefined
+        : this.#sent.get(place.field, String(only.counter));
     return {
       place,
       kind,
       own: {
         writer: this.call.writer,
         records: stored(new Records(holding.logged).encode(this.call.writer)),
+        ...(rows === undefined || this.call.seed === undefined
+          ? {}
+          : { sent: { seed: this.call.seed, rows } }),
         ...(holding.start.kind === "unstarted"
           ? { seed: Push.#digest(holding, holding.checked.value) }
           : {}),

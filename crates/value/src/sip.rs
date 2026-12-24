@@ -8,8 +8,8 @@ pub struct Sip {
 
 impl Sip {
     #[must_use]
-    pub fn new(seed: &str) -> Self {
-        let digest = Domain::PRINT_KEY.hash(seed.as_bytes());
+    pub fn new(domain: Domain, seed: &str) -> Self {
+        let digest = domain.hash(seed.as_bytes());
         let mut k0 = [0; 8];
         let mut k1 = [0; 8];
         k0.copy_from_slice(&digest[..8]);

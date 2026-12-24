@@ -541,6 +541,7 @@ export class Cross {
         this.ctx,
         {
           ...held,
+          seed: record.pushed.randomSeed,
           ...(args.identity === undefined ? {} : { identity: args.identity }),
         },
         places,

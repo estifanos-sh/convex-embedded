@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "enterprise scale",
-  "gate": "shapes device: one writer typing into one text every 50 ms, keystrokes the deployment keeps",
-  "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
-  "cause": "with no lag, at 20 keystrokes a second the deployment folds one keystroke about every 300 ms, so the writer always has a push unanswered and his row's chunk read waits behind the newest (docs/spec/sync/driver.yaml, Follow, queued): traced on main 0d2c231e, it was queued 95 times and no read was asked from 0.3 s until the last push answered at 15.0 s, the device's version unmoved; his watch answers nothing all that time (docs/spec/queries/watches.yaml, Late), and each keystroke is written from the text it shows, so the deployment keeps 6, 8, 8 and 9 of 50 in four runs; the protocol lane (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85) saw the text collapse in six runs of six on each of main e0b165d9 and 61a1ff57"
-}

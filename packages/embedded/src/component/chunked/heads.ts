@@ -124,7 +124,7 @@ export class Heads {
 
   constructor(
     ctx: MutationCtx,
-    private readonly call: HeldCall & { identity?: string },
+    private readonly call: HeldCall & { seed: string | undefined; identity?: string },
     places: readonly Place[],
     held: readonly HeldField[],
     private readonly born: Rows<true>,
@@ -139,7 +139,13 @@ export class Heads {
     }
     this.#push = new Push(
       new Stale(ctx, this.#rows, this.#kinds, room, places),
-      { writer: call.writer, forget: call.forget, members: [], whole: call.whole },
+      {
+        writer: call.writer,
+        forget: call.forget,
+        members: [],
+        whole: call.whole,
+        seed: call.seed,
+      },
       places.map(({ field, table, rowId, name }) => ({ field, table, rowId, name })),
       held,
       born,

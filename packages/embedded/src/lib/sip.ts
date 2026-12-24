@@ -1,5 +1,5 @@
 import { Hasher } from "./digest";
-import { Domain } from "./domain";
+import type { Domain } from "./domain";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Hashed } from "../../../../docs/spec/runtime/value.yaml";
 
@@ -10,8 +10,8 @@ export class Sip {
   readonly #key = new Int32Array(4);
   readonly #out = new Uint8Array(8);
 
-  constructor(seed: string) {
-    const digest = new Hasher(Domain.PRINT_KEY).fixed(encoder.encode(seed)).finish();
+  constructor(domain: Domain, seed: string) {
+    const digest = new Hasher(domain).fixed(encoder.encode(seed)).finish();
     for (let word = 0; word < 4; word += 1) this.#key[word] = Sip.#word(digest, word * 4);
   }
 

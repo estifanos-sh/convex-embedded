@@ -48,6 +48,7 @@ export const headsValidator = () =>
     record: v.optional(
       v.object({
         counter: v.number(),
+        seed: v.string(),
         argued: v.optional(v.literal(true)),
         /** The digest of the record's declared argument, which the product's step hands the run as
          * the fold's render instead (`component/crossing.ts`, `argued`). */

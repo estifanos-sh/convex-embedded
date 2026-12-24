@@ -470,8 +470,9 @@ Verdicts:
 
 Versioned:
   rule: >-
-    A held field's version is the control's fold counter and 64 bits of the fold's own randomness,
-    compared for equality only, so no version a device holds is issued again for another state, a
+    A held field's version is the control's fold counter and 64 bits, the fold's own randomness or
+    the digest its one record keys (fields/log.yaml, Issued), compared for equality only, so no
+    version a device holds is issued again for another state, a
     snapshot restore's included. Every fold that changes the chunk state issues a fresh one into the
     control and writes it as the application row's entry, which the control keeps as its row
     version, but the start of an unstarted field that leaves its value as it stands, which writes

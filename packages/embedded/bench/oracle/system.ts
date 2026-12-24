@@ -1003,6 +1003,7 @@ export class System {
       for (const intent of effect) model.apply(intent);
       carry.add({
         counter: record.counter,
+        seed: String(record.counter),
         ...(argued.has(record.counter) ? { argued: true as const } : {}),
         declared,
         wrote: left.kind === "wrote" ? [{ table: PLACE.table, rowId: PLACE.rowId }] : [],

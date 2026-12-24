@@ -98,7 +98,7 @@ fn answered(path: Option<&String>) -> ExitCode {
         eprintln!("the answered fixture names no seed and rows");
         return ExitCode::FAILURE;
     };
-    let sip = value::Sip::new(seed);
+    let sip = value::Sip::new(value::Domain::PRINT_KEY, seed);
     if rows.is_empty() {
         eprintln!("the answered fixture names no rows");
         return ExitCode::FAILURE;

@@ -2,6 +2,7 @@ import type { GenericDocument } from "convex/server";
 import type { Infer } from "convex/values";
 
 import { Value } from "../client/value";
+import { Domain } from "../lib/domain";
 import { Pointer } from "../lib/pointer";
 import { Prints } from "../lib/prints";
 import { Sip } from "../lib/sip";
@@ -29,7 +30,7 @@ export class Digests {
     seed: string,
     private readonly inserted: ReadonlyMap<string, number>,
   ) {
-    this.#sip = new Sip(seed);
+    this.#sip = new Sip(Domain.PRINT_KEY, seed);
     const bytes = new Uint8Array(rows ?? new ArrayBuffer(0));
     for (let at = 0; at * 8 < bytes.length; at += 1) this.#at.set(Digests.#key(bytes, at * 8), at);
   }

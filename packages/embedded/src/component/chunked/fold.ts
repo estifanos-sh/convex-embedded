@@ -6,6 +6,7 @@ import type { Usage } from "../../lib/limit";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import { Meter } from "../meter";
+import { Hex } from "../../lib/hex";
 import { Writer as Bytes } from "../../lib/writer";
 import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
@@ -13,9 +14,11 @@ import type { Rank } from "../../sequence/chunk/rank";
 import { type Kind, unnamedValue } from "../../sequence/schema";
 import type { Doc } from "../server";
 import { type First, Field, type Row, type Stored, type Written } from "./field";
+import { Addressed } from "./addressed";
 import { Authors } from "./authors";
 import { Dictionary, type Entry, type Last } from "./dictionary";
-import { type Logged, Records } from "./records";
+import { type Logged, Records, writerTie } from "./records";
+import { Imprint } from "./imprint";
 import { Bodies } from "./bodies";
 import { Folds, type Landed } from "./folds";
 import { type Fields, type Patch, type Store, sameAddress, stored } from "./store";
@@ -24,6 +27,7 @@ import type {
   Collected,
   Flipped,
   Hold,
+  Issued,
   Named,
   Parted,
   Prepared,
@@ -88,6 +92,8 @@ export interface Asked {
 export interface Owned {
   readonly writer: string;
   readonly records: ArrayBuffer;
+  /** {@link Issued} */
+  readonly sent?: { readonly seed: string; readonly rows: ArrayBuffer };
   readonly seed?: string;
   readonly pair?: Pair;
   readonly principal?: string;
@@ -535,6 +541,7 @@ export class Folder {
     }
     const bound = LIMITS.documentBytes - asked.rest;
     let row = from;
+    let sent: (NonNullable<Owned["sent"]> & { readonly index: number }) | undefined;
     if (own.length > 0) {
       const past =
         asked.moved !== true
@@ -547,7 +554,20 @@ export class Folder {
                   ops: Folder.#ordered(field.kind, adoption.edits),
                 }))
             : await this.#past(field, asked.value, given);
-      for (const owned of own) await this.#own(field, owned, given, bound);
+      const [only, ...more] = own;
+      for (const owned of own) {
+        const index = await this.#own(field, owned, given, bound);
+        if (
+          index !== undefined &&
+          only?.sent !== undefined &&
+          more.length === 0 &&
+          past.length === 0 &&
+          chain.length === 0 &&
+          first === undefined &&
+          !field.raw
+        )
+          sent = { ...only.sent, index };
+      }
       for (const { index, ops } of past) {
         if (ops.length === 0) continue;
         await field.need(ops, index);
@@ -569,7 +589,25 @@ export class Folder {
     }
     const value = await field.value(row);
     const folded = await field.finish(counter);
-    const version: Version = { counter, nonce: this.store.nonce() };
+    const text =
+      field.kind.kind === "text"
+        ? folded.find((each) => each.address.length === 0)?.folded
+        : undefined;
+    const version: Version = {
+      counter,
+      nonce:
+        sent === undefined ||
+        text === undefined ||
+        text.maps.length > 0 ||
+        field.next !== control.next
+          ? this.store.nonce()
+          : new Imprint(sent.seed).version(
+              control.version,
+              sent.index,
+              sent.rows,
+              Folds.entries(text.chunks),
+            ),
+    };
     const handed = field.digest(asked.value);
     const digested = field.digest(value);
     const named = !outside && digested === laid;
@@ -612,11 +650,7 @@ export class Folder {
           {
             digest: starting ? field.digest(from) : control.digest,
             next: control.next,
-            entries: Folds.entries(
-              field.kind.kind === "text"
-                ? (folded.find((each) => each.address.length === 0)?.folded.chunks ?? [])
-                : [],
-            ),
+            entries: Folds.entries(text?.chunks ?? []),
             landed: this.#landed,
           },
           {
@@ -662,7 +696,7 @@ export class Folder {
   }
 
   /** {@link Hold} */
-  async #own(field: Field, row: Owned, given: Given, bound: number): Promise<void> {
+  async #own(field: Field, row: Owned, given: Given, bound: number): Promise<number | undefined> {
     if (
       unseeded(row.pair?.control, field.control.seeded) ||
       (row.seed !== undefined && row.seed !== field.control.seed)
@@ -672,10 +706,15 @@ export class Folder {
     const records = Records.decode(row.records, row.writer).records;
     const own = await this.#index(field, row.writer, given);
     const rooms = await this.#rooms(row.writer, records);
+    const tie = writerTie(row.writer);
+    let sent = records.length === 1;
     for (const record of records) {
       this.#taken.push(Folder.#took(row.writer, record.record, rooms));
       await this.#feed(field, row.writer, record.counter);
-      if (record.retracted === true) continue;
+      if (record.retracted === true) {
+        sent = false;
+        continue;
+      }
       const ops = Records.folded(record);
       await field.need(ops, own);
       const judged = await field.judge(ops, own);
@@ -684,6 +723,12 @@ export class Folder {
       const rank = rooms?.get(record.record)?.rank;
       const refused = await field.apply(ops, own, judged, rank);
       if (refused !== undefined) throw new ConvexError({ code: FLIPS.limit });
+      if (
+        ops.length > 0 &&
+        Hex.encode(Addressed.encode(field.applied, tie)) !==
+          Hex.encode(Addressed.encode(record.ops, tie))
+      )
+        sent = false;
       if (ops.length > 0)
         this.#landed.push({
           writer: row.writer,
@@ -693,6 +738,7 @@ export class Folder {
           ...(rank === undefined ? {} : { rank }),
         });
     }
+    return sent ? own : undefined;
   }
 
   /** {@link Folded} */

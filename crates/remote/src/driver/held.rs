@@ -140,6 +140,17 @@ impl Paged {
             .insert(name, placed);
     }
 
+    /// docs/spec/sync/link.yaml, Folded
+    fn names(&self, row: &Row) -> impl Iterator<Item = Name> {
+        let (table, row) = &**row;
+        self.rows
+            .get(table)
+            .and_then(|rows| rows.get(row))
+            .into_iter()
+            .flat_map(BTreeMap::keys)
+            .copied()
+    }
+
     /// docs/spec/sync/driver.yaml, Follow
     fn unplace(&mut self, row: &Row) {
         let (table, row) = &**row;
@@ -1458,6 +1469,14 @@ impl Watch {
         }
         // docs/spec/sync/driver.yaml, Follow
         for row in seats.turned() {
+            let seated = seats.holds(&row);
+            // docs/spec/sync/link.yaml, Folded
+            if !seated {
+                for name in paged.names(&row) {
+                    held.unseated(&name.text());
+                    names.insert(name);
+                }
+            }
             let Some((row, followed)) = self.follows.get_key_value(&row) else {
                 continue;
             };
@@ -1465,7 +1484,7 @@ impl Watch {
             for name in &followed.names {
                 held.turned(name.owned());
             }
-            if followed.names.is_empty() && !seats.holds(row) {
+            if followed.names.is_empty() && !seated {
                 self.reasked.insert(std::sync::Arc::clone(row));
             }
         }

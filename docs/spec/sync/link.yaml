@@ -174,7 +174,9 @@ Folded:
     transition has landed, for a page pair an outside write restored can read current while the
     chunks are not. A chunk answer read before one already landed lands nothing. A field's chunk read stays
     open until its first answer, then while its page's pair is not its answer's, a record of its
-    writer is pending, a folded record waits on an answer past its fold or a refusal asked; a
+    writer is pending and no page its device watches lists its row, a folded record waits on an
+    answer past its fold or a refusal asked: where a watched page lists the row, the pair its next
+    answer brings lands the writer's record or differs and asks (fields/log.yaml, Issued); a
     retired writer's status is read while records of it are pending, and the markers of every
     writer a held record may name. Verdicts are taken in the commit that settles their push, so a
     store that reopens holds each verdict exactly when it no longer queues the push.

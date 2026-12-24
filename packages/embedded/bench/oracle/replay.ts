@@ -3620,7 +3620,7 @@ export class Replay {
             rows: readonly Record<string, Value>[],
           ): { p?: ArrayBuffer } => {
             if (rows.length === 0) return {};
-            const [prints, sip] = [new Prints(), new Sip(seed)];
+            const [prints, sip] = [new Prints(), new Sip(Domain.PRINT_KEY, seed)];
             const out = new Uint8Array(rows.length * 8);
             rows.forEach((row, place) =>
               out.set(prints.wrote(sip, place, row, [], new Map()), place * 8),
