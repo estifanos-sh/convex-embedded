@@ -29,6 +29,13 @@
 //!   admitted, then a call the deployment decides that reads its row, forwarded offline, the store
 //!   emptied twice before either was sent: the call replays before the forward, which the
 //!   deployment refuses over the call's row (docs/spec/storage/outbox.md, Reconcile).
+//! - `core lost lowered`: Alice adds a mark to a memo above one of Bob's she heard over their link
+//!   alone, which the deployment then logs with other ops. Bob's row as logged lands on her device
+//!   while the deployment is still to run her push, so her device lowers her record's frontier
+//!   (docs/spec/fields/log.yaml, Lowered); the push runs, and her app ends before it hears so.
+//!   Opened again, it sends the record rewritten under its seed. The deployment answers it from its
+//!   receipt (docs/spec/mutations/admission.yaml, Claim), and her device keeps no
+//!   refusal of it and shows the marks the deployment holds.
 //! - `core lost action`: a deployment action (`actions:echo`) the deployment runs and whose
 //!   socket dies before the device hears its answer: the device dials again and answers its caller
 //!   `Connection lost while action was in flight`, never sending it again, as Convex's client
@@ -41,10 +48,16 @@ use std::process::ExitCode;
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
+use super::moved::{pair, read, refusals};
+use super::ordered::watch;
 use super::{Cut, Dies, Severs, World, object, request};
 
 const RUN: &str = "lost";
 const TITLE: &str = "a title written offline";
+/// The marks the deployment holds at the end of [`lowered`].
+const MARKS: &str = "1,-2,3";
+/// Alice's standing list of the vault's memos in [`lowered`], whose page brings the marks' log.
+const WATCH: u32 = 90;
 
 /// One case's counts: `(name, unit, count, bound)` each.
 type Counted = Vec<(&'static str, &'static str, u64, u64)>;
@@ -377,6 +390,135 @@ fn reordered(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
     ])
 }
 
+/// The records of `heard` adding mark `n`, as sent, and the results that answered them.
+fn sent(heard: &[String], n: f64) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+    let (mut records, mut asked, mut results) = (Vec::new(), Vec::new(), Vec::new());
+    for frame in heard {
+        let Ok(frame) = serde_json::from_str::<serde_json::Value>(frame) else {
+            continue;
+        };
+        let record = &frame["args"][0]["request"]["record"];
+        if frame["type"] == "Mutation" && record["n"] == "vaults:mark" && record["a"]["n"] == n {
+            records.push(record.clone());
+            asked.push(frame["requestId"].clone());
+        } else if frame["type"] == "MutationResponse" && asked.contains(&frame["requestId"]) {
+            results.push(frame["result"].clone());
+        }
+    }
+    (records, results)
+}
+
+/// The marks the deployment holds of the first memo, joined by commas.
+fn deployed(world: &mut World) -> Result<String, String> {
+    let rows = world.socket.rows("memos")?;
+    let marks = rows
+        .iter()
+        .find(|row| row["n"] == 0.0)
+        .and_then(|row| row["marks"].as_array())
+        .ok_or("the deployment holds no marks")?;
+    let marks: Vec<String> = marks
+        .iter()
+        .map(|mark| mark["sub"][0].to_string())
+        .collect();
+    Ok(marks.join(","))
+}
+
+/// `core lost lowered`
+fn lowered(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
+    let (mut world, [vault, _], [memo, _]) = pair((pack, program, dir), "lowered")?;
+    let mark = |world: &mut World, at: usize, n: f64| {
+        let args = object(&[
+            ("memo", Value::String(memo.clone())),
+            ("n", Value::Float64(n)),
+            ("run", Value::String(format!("{RUN}{at}"))),
+        ]);
+        world
+            .call(at, CallKind::Mutation, "vaults:mark", &args)
+            .map(drop)
+    };
+    let marks = |world: &mut World, at: usize| read(world, at, "vaults:marks", (&vault, &memo));
+    mark(&mut world, 0, 1.0)?;
+    world.settle()?;
+    for at in 0..2 {
+        let shown = marks(&mut world, at)?;
+        if shown != "1" {
+            return Err(format!("device {at} holds the marks {shown}"));
+        }
+    }
+    watch(
+        &mut world,
+        0,
+        WATCH,
+        "vaults:memos",
+        &object(&[("vault", Value::String(vault.clone()))]),
+    )?;
+    world.refuse(0, true)?;
+    world.refuse(1, true)?;
+    mark(&mut world, 1, 2.0)?;
+    world.settle()?;
+    let heard = marks(&mut world, 0)?;
+    if heard != "1,2" {
+        return Err(format!("alice did not hear bob's mark: {heard}"));
+    }
+    mark(&mut world, 0, 3.0)?;
+    world.socket.write(
+        "notes:flag",
+        &serde_json::json!({ "run": format!("{RUN}1") }),
+    )?;
+    world.refuse(1, false)?;
+    let alice = world.peer(0)?.session;
+    world.socket.heard = Some(Vec::new());
+    world.socket.withhold("embedded:push");
+    world.refuse(0, false)?;
+    world.socket.seat(alice);
+    world.socket.unheard()?;
+    world.restart_between(0, true, &|_| Ok(()))?;
+    let (records, results) = sent(&world.socket.heard.take().unwrap_or_default(), 3.0);
+    let [first, again] = records.as_slice() else {
+        return Err(format!("alice's record was sent {} times", records.len()));
+    };
+    if first["s"] != again["s"] || first["w"] == again["w"] {
+        return Err("alice's record did not go again lowered".to_owned());
+    }
+    let held = deployed(&mut world)?;
+    if held != MARKS {
+        return Err(format!("the deployment holds the marks {held}"));
+    }
+    // docs/spec/mutations/revisions.yaml, Sequenced: a write applied as Head keeps one of no code.
+    let kept = refusals(&mut world, 0, &memo)?
+        .iter()
+        .filter(|code| !code.is_empty())
+        .count() as u64;
+    let online = marks(&mut world, 0)?;
+    world.network(0, false)?;
+    world.restart_between(0, false, &|_| Ok(()))?;
+    let offline = marks(&mut world, 0)?;
+    world.socket.close();
+    Ok(vec![
+        (
+            "answers telling a device its applied record is another",
+            "answers",
+            results
+                .iter()
+                .filter(|result| result.to_string().contains("reclaimed"))
+                .count() as u64,
+            0,
+        ),
+        (
+            "writes the deployment applied kept under a refusal's code on their device",
+            "revisions",
+            kept,
+            0,
+        ),
+        (
+            "reads of the marks other than the deployment's, online and reopened offline",
+            "reads",
+            u64::from(online != MARKS) + u64::from(offline != MARKS),
+            0,
+        ),
+    ])
+}
+
 /// Device 0 asks the action `name` with `args`: its call.
 fn act(world: &mut World, name: &str, args: &Value) -> Result<u32, String> {
     let peer = world.peers.first_mut().ok_or("no device")?;
@@ -467,13 +609,14 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("lost"),
         PathBuf::from,
     );
-    let cases: [Case; 7] = [
+    let cases: [Case; 8] = [
         ("core lost answer", answer),
         ("core lost forward", forward),
         ("core lost relaunched", relaunched),
         ("core lost renamed", renamed),
         ("core lost reforwarded", reforwarded),
         ("core lost reordered", reordered),
+        ("core lost lowered", lowered),
         ("core lost action", action),
     ];
     let mut pass = true;

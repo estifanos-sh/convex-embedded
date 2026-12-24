@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core lost answer",
+  "gate": "reads of the marks other than the deployment's, online and reopened offline",
+  "owner": "nested-inputs (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
+  "cause": "a record sent, applied and unheard goes again rewritten once a co-member's row its frontier named was logged with other ops (docs/spec/fields/log.yaml, Lowered), and the deployment compares it by a digest of what it carries, not by the seed it was minted with, so it answers reclaimed a record it applied: the device keeps the write as refused EMBEDDED_REPLAY_RECLAIMED and, reopened offline, no longer shows it (docs/spec/mutations/admission.yaml, Claim; principles.NoLoss)"
+}

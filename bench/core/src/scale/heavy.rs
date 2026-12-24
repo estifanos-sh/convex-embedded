@@ -727,6 +727,22 @@ impl Socket {
         self.answer(driven).map(drop)
     }
 
+    /// Stops [`Self::withhold`] and runs the frames withheld, in the order sent, no answer or
+    /// transition of theirs reaching the device, as a deployment slow to run them whose socket dies
+    /// then.
+    pub(super) fn unheard(&mut self) -> Result<(), String> {
+        self.holding = None;
+        for (socket, message) in std::mem::take(&mut self.withheld) {
+            self.reply(
+                CoreEffect::Send { socket, message },
+                &|_| false,
+                None,
+                &mut Vec::new(),
+            )?;
+        }
+        Ok(())
+    }
+
     fn rounds(
         &mut self,
         driven: &mut Driven,

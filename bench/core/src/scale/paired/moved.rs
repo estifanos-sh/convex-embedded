@@ -141,7 +141,7 @@ fn labelled(world: &mut World, at: usize, named: (&str, &str)) -> Result<String,
 
 /// What device `at`'s `query` of `memo` in `vault` answers, numbered by the calls it made so it
 /// asked none like it before.
-fn read(
+pub(super) fn read(
     world: &mut World,
     at: usize,
     query: &str,
@@ -1283,7 +1283,7 @@ fn arrived((pack, program, dir): (&str, &str, &Path)) -> Result<(usize, usize), 
 
 /// The codes device `at` keeps `memo`'s refused writes under (docs/spec/mutations/revisions.yaml,
 /// Archive).
-fn refusals(world: &mut World, at: usize, memo: &str) -> Result<Vec<String>, String> {
+pub(super) fn refusals(world: &mut World, at: usize, memo: &str) -> Result<Vec<String>, String> {
     let args = object(&[("memo", Value::String(memo.to_owned()))]);
     let kept = world.loaded(at, CallKind::Query, "vaults:memoRevisions", &args)?;
     let Some(Value::Array(kept)) = kept else {

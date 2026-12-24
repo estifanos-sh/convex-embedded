@@ -342,6 +342,19 @@ export const lines = replicated.query({
   },
 });
 
+/** {@link placed}, of `memo`'s `marks`, joined by commas. */
+export const marks = replicated.query({
+  args: { memo: v.id("memos"), vault: v.id("vaults"), read: v.number() },
+  handler: async (ctx, { memo, vault }) => {
+    const row = await ctx.db.get(memo);
+    if (row === null) return "absent";
+    await member(ctx, row.vault);
+    return row.vault === vault
+      ? (row.marks ?? []).map(({ sub }) => sub.join("+")).join(",")
+      : "elsewhere";
+  },
+});
+
 /** {@link placed}, of `memo`'s row, its sealed text opened. */
 export const opened = replicated.query({
   args: { memo: v.id("memos"), vault: v.id("vaults"), read: v.number() },
@@ -384,6 +397,21 @@ export const turned = replicated.query({
       .withIndex("by_vault", (q) => q.eq("vault", vault))
       .collect();
     return { row, seats, under };
+  },
+});
+
+/** `n` added to `memo`'s `marks`, which only a member of its vault may, or `-n` once the deployment
+ * flagged `run`: it then logs the mark's record with other ops than its device framed
+ * (docs/spec/fields/log.yaml, Lowered). */
+export const mark = replicated.mutation({
+  args: { memo: v.id("memos"), n: v.number(), run: v.string() },
+  handler: async (ctx, { memo, n, run }) => {
+    const row = await ctx.db.get(memo);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    const sub = [(await flagged(ctx, run)) ? -n : n];
+    await ctx.db.patch(memo, { marks: [...(row.marks ?? []), { sub }] });
+    return null;
   },
 });
 
