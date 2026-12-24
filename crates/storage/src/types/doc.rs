@@ -6,6 +6,8 @@ use value::Value;
 
 use super::{CommitOptions, CommitSource};
 use crate::StorageError;
+use crate::keyspace::documents::Layout;
+use crate::store::walk::Walk;
 
 /// docs/spec/storage/layout.md, Tagged
 #[derive(Debug, Clone, PartialEq)]
@@ -284,13 +286,13 @@ enum Placed {
 }
 
 /// docs/spec/storage/layout.md, Documents
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnDef {
     pub name: String,
     pub field: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexDef {
     pub name: String,
     pub fields: Vec<String>,
@@ -298,7 +300,7 @@ pub struct IndexDef {
 }
 
 /// docs/spec/search/vector.yaml, Defined
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VectorIndexDef {
     pub name: String,
     pub field: String,
@@ -355,6 +357,27 @@ pub enum MergeFieldKind {
 pub struct StoreSchema {
     pub hash: String,
     pub tables: Vec<Arc<TableDef>>,
+}
+
+impl StoreSchema {
+    /// docs/spec/storage/migration.md, Widened
+    pub(crate) fn widens(&self, earlier: &Self) -> Result<bool, StorageError> {
+        if self.tables.len() != earlier.tables.len() {
+            return Ok(false);
+        }
+        let held: rustc_hash::FxHashMap<&str, &TableDef> = (earlier.tables.iter())
+            .map(|table| (table.name.as_str(), &**table))
+            .collect();
+        for table in &self.tables {
+            let Some(before) = held.get(table.name.as_str()) else {
+                return Ok(false);
+            };
+            if !table.widens(before)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// docs/spec/storage/layout.md, Objects
@@ -808,6 +831,40 @@ impl TableDef {
             fields.remove(EMBEDDED);
         }
         Ok(document)
+    }
+
+    /// docs/spec/storage/migration.md, Widened
+    fn widens(&self, earlier: &Self) -> Result<bool, StorageError> {
+        let kept = self.placement == earlier.placement
+            && self.columns == earlier.columns
+            && self.merge_fields == earlier.merge_fields
+            && self.indexes == earlier.indexes
+            && self.search_indexes == earlier.search_indexes
+            && self.vector_indexes == earlier.vector_indexes
+            && self.staged_vectors == earlier.staged_vectors
+            && self.scope == earlier.scope;
+        if !kept || self.document == earlier.document {
+            return Ok(kept);
+        }
+        if self.placement != TablePlacement::Replicated {
+            return Ok(false);
+        }
+        let (document, held) = (self.validator()?, earlier.validator()?);
+        // docs/spec/storage/migration.md, Widened
+        let walk = |document: Option<&Value>| document.and_then(|held| Walk::compile(held, None));
+        if walk(document.as_ref()) != walk(held.as_ref())
+            || !Layout::new(self, document.as_ref()).reads_as(&Layout::new(earlier, held.as_ref()))
+        {
+            return Ok(false);
+        }
+        let compiled = |document: Option<Value>| {
+            document.map(|document| value::Validator::compile(&document, &[]))
+        };
+        Ok(match (compiled(document), compiled(held)) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(target), Some(held)) => target.covers(&held),
+        })
     }
 
     fn decode_layout(&self) -> Result<(), StorageError> {

@@ -201,6 +201,12 @@ impl Validator {
         failed.into_inner().map_or(Ok(refusal), Err)
     }
 
+    /// docs/spec/storage/migration.md, Widened
+    #[must_use]
+    pub fn covers(&self, earlier: &Self) -> bool {
+        self.root.covers(&earlier.root)
+    }
+
     #[inline(never)]
     fn checked(&self, value: &Value, owned: &dyn Fn(&str, u32) -> Owned) -> Option<Mismatch> {
         let mut check = Check {
@@ -218,6 +224,46 @@ impl Validator {
 }
 
 impl Node {
+    /// docs/spec/storage/migration.md, Widened
+    fn covers(&self, earlier: &Self) -> bool {
+        match (self, earlier) {
+            (Self::Any, _)
+            | (Self::String, Self::String | Self::Literal(Literal::String(_)))
+            | (Self::Number, Self::Number | Self::Literal(Literal::Number(_)))
+            | (Self::Boolean, Self::Boolean | Self::Literal(Literal::Boolean(_)))
+            | (Self::Null, Self::Null | Self::Literal(Literal::Null))
+            | (Self::Bigint, Self::Bigint)
+            | (Self::CommitTs, Self::CommitTs)
+            | (Self::Bytes, Self::Bytes) => true,
+            (_, Self::Union(members)) => members.iter().all(|member| self.covers(member)),
+            (Self::Union(members), _) => members.iter().any(|member| member.covers(earlier)),
+            (Self::Id(table), Self::Id(held)) => table == held,
+            (Self::Function(shape), Self::Function(held)) => shape == held,
+            (Self::Literal(literal), Self::Literal(held)) => literal.same(held),
+            (Self::Array(item), Self::Array(held)) => item.covers(held),
+            (Self::Record(entry), Self::Record(held)) => {
+                entry.0.covers(&held.0) && entry.1.covers(&held.1)
+            }
+            (Self::Object(fields), Self::Object(held)) => {
+                let named = |fields: &'_ [Field], name: &str| {
+                    fields
+                        .binary_search_by(|field| (*field.name).cmp(name))
+                        .ok()
+                };
+                held.iter().all(|was| {
+                    named(fields, &was.name)
+                        .and_then(|at| fields.get(at))
+                        .is_some_and(|field| {
+                            (field.optional || !was.optional) && field.node.covers(&was.node)
+                        })
+                }) && fields
+                    .iter()
+                    .all(|field| field.optional || named(held, &field.name).is_some())
+            }
+            _ => false,
+        }
+    }
+
     /// docs/spec/runtime/schema.yaml, Checked
     fn optional(&mut self, path: &str) {
         let Self::Object(fields) = self else {
@@ -310,6 +356,18 @@ impl Literal {
                     .unwrap_or(Self::Never)
             }
             _ => Self::Never,
+        }
+    }
+
+    /// docs/spec/storage/migration.md, Widened
+    fn same(&self, held: &Self) -> bool {
+        match (self, held) {
+            (Self::Number(left), Self::Number(right)) => left.to_bits() == right.to_bits(),
+            (Self::String(left), Self::String(right)) => left == right,
+            (Self::Boolean(left), Self::Boolean(right)) => left == right,
+            (Self::Int64(left), Self::Int64(right)) => left == right,
+            (Self::Null, Self::Null) => true,
+            _ => false,
         }
     }
 

@@ -8,7 +8,7 @@ use crate::error::StorageError;
 
 pub type Bind<'a> = dyn FnMut(&[String], &str) -> Result<Option<String>, StorageError> + 'a;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Walk {
     tables: Vec<String>,
     fields: Vec<(String, Walk)>,

@@ -88,6 +88,22 @@ impl Txn<'_> {
         })
     }
 
+    /// docs/spec/storage/migration.md, Widened
+    pub(crate) fn schema_widen(
+        &self,
+        schema: &StoreSchema,
+        contract: &[u8],
+    ) -> Result<(), StorageError> {
+        self.driver.synchronous(true);
+        let written = self.atomic(|| {
+            self.write_meta(SCHEMA_SIGNATURE_KEY, schema.hash.as_bytes())?;
+            self.write_meta(SCHEMA_MANIFEST_KEY, &schema.encode())?;
+            self.write_bootstrap(ACTIVE_CONTRACT_KEY, contract)
+        });
+        self.driver.synchronous(false);
+        written
+    }
+
     /// docs/spec/storage/migration.md, Units
     pub(crate) fn candidate_resume(
         &self,

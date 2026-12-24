@@ -427,6 +427,13 @@ impl Txn<'_> {
                     .to_owned(),
             ));
         }
+        // docs/spec/storage/migration.md, Widened
+        if let Some(stored) = self.stored_schema_manifest()?
+            && schema.widens(&stored)?
+        {
+            self.schema_widen(schema, &target_json)?;
+            return self.migration_stands(schema, active_generation, source.deleted_generations);
+        }
         if let Some(candidate_generation) =
             self.candidate_resume(active_generation, &target_json)?
         {

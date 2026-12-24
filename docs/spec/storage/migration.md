@@ -14,9 +14,22 @@ records that the store owes a restore in every partition (storage/outbox.md, Res
 that setup commits, keyspace work reads it as empty and assigns no name an ordinal, and any other write is
 refused `EMBEDDED_INVARIANT`, writing nothing.
 
+## Widened
+
+A schema that keeps every table of the active one, with its placement, columns, field kinds,
+indexes and scope, keeps each local table's document validator, and whose replicated tables'
+validators each admit every value the active one admits and read the stored rows as it does,
+stands without a candidate: preparation writes its schema and contract over the active ones in a
+FULL commit. A row is encoded against its validator's top-level field names (storage/layout.md, Data), an
+index or filter key by the table its `v.id` field names (storage/layout.md, Tagged), and a row's references are those
+its validator types (Walk), so a change of any takes a candidate, a top-level field added among
+them; a type made `any` within a field, a union with a member more, a field made optional or a
+nested optional field added does not. Every row the store holds passes the new schema already, no queued write can newly be refused (Policy) and nothing is owed a restore
+(storage/outbox.md, Restored), so the upgrade costs no row, whatever the tables hold.
+
 ## Candidate
 
-Preparation finds the schema active or prepares a candidate generation; units copy the active one
+Preparation finds the schema active, stands it in place (Widened) or prepares a candidate generation; units copy the active one
 in, run the queue policy, finalize, bind and hydrate it (dropped tables keeping no rows), check
 every row against the document validator whole, and cut over in a FULL commit, once the store
 synced and compacted its outbox whole (storage/outbox.md, Restored). The copy carries a

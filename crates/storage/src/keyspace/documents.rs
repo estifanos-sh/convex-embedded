@@ -390,6 +390,15 @@ impl Layout {
         }
     }
 
+    /// docs/spec/storage/migration.md, Widened
+    pub(crate) fn reads_as(&self, earlier: &Self) -> bool {
+        self.data.reads_as(&earlier.data)
+            && (self.search.iter().map(|index| &index.filters))
+                .eq(earlier.search.iter().map(|index| &index.filters))
+            && (self.vector.iter().map(|index| &index.filters))
+                .eq(earlier.vector.iter().map(|index| &index.filters))
+    }
+
     pub(crate) fn clustered(keys: &[String]) -> bool {
         matches!(keys, [key] if key == CREATION_TIME)
     }

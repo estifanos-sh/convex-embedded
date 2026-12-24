@@ -92,6 +92,15 @@ impl Data {
         }
     }
 
+    /// docs/spec/storage/migration.md, Widened
+    pub(crate) fn reads_as(&self, earlier: &Self) -> bool {
+        self.shape == earlier.shape
+            && (self.columns.iter().map(|column| (column.at, &column.ids))).eq(earlier
+                .columns
+                .iter()
+                .map(|column| (column.at, &column.ids)))
+    }
+
     pub(crate) const fn numbered(&self) -> bool {
         self.numbered
     }
