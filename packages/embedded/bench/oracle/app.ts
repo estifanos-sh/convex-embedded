@@ -3381,8 +3381,9 @@ const notes = {
       steps: v.array(v.string()),
       body: v.optional(v.string()),
       job: v.id("_scheduled_functions"),
+      file: v.optional(v.id("_storage")),
     },
-    handler: async (ctx, { id, steps, body, job }) => {
+    handler: async (ctx, { id, steps, body, job, file }) => {
       if (body !== undefined && !steps.includes("skip")) await ctx.db.patch("notes", id, { body });
       for (const step of steps) {
         const row = await ctx.db.get("notes", id);
@@ -3447,6 +3448,15 @@ const notes = {
             await ctx.scheduler.cancel(job);
             break;
           }
+          case "schedule":
+            await ctx.scheduler.runAfter(0, labelled, { id, label: `${label}s` });
+            break;
+          case "file":
+            if (file !== undefined) await ctx.storage.delete(file);
+            break;
+          case "tried":
+            await ctx.runMutation(labelled, { id, label: `${label}t` }).catch(() => null);
+            break;
           case "keep":
             await history.create(ctx, id);
             break;

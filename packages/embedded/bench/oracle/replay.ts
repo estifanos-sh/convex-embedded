@@ -601,6 +601,25 @@ const UNCHANGING: readonly (readonly (readonly (typeof STEPS)[number][])[])[] = 
   [["same"], ["insert", "ask", "keep"]],
   [["same"], ["find", "keep"]],
 ];
+/** What each record {@link Replay.passed} pushes as another account does, one for each kind of thing a
+ * run leaves behind: its patches, inserts, jobs, files and revisions, and a call it catches. */
+const FOREIGN: readonly {
+  readonly steps: readonly string[];
+  readonly typing: boolean;
+  readonly prepared: boolean;
+}[] = [
+  { steps: ["mark"], typing: false, prepared: false },
+  { steps: ["insert", "mark"], typing: false, prepared: false },
+  { steps: ["schedule"], typing: false, prepared: false },
+  { steps: ["cancel"], typing: false, prepared: false },
+  { steps: ["file"], typing: false, prepared: false },
+  { steps: ["call"], typing: false, prepared: false },
+  { steps: ["tried", "insert"], typing: false, prepared: false },
+  { steps: ["keep"], typing: false, prepared: false },
+  { steps: ["caught", "insert"], typing: false, prepared: false },
+  { steps: ["insert"], typing: true, prepared: false },
+  { steps: ["insert"], typing: true, prepared: true },
+];
 /** The rows one `fill` call of {@link Replay.absorbed} inserts. */
 const ABSORBED = 500;
 
@@ -5815,41 +5834,103 @@ export class Replay {
         partition: Partition.encode(`oracle|${subject}`),
       }));
       if (alice === undefined || bob === undefined) throw new TypeError("two accounts");
-      for (const named of [true, false])
-        for (const steps of [["mark"], ["insert"], ["insert", "mark"]])
-          for (const records of [1, 3]) {
-            const at = await row();
-            const replicaId = replica();
-            const stands = (): string =>
-              JSON.stringify([
-                this.#row(at.key).label ?? "",
-                this.#store
-                  .docs(this.#store.scoped(App.PARENTS))
-                  .filter(({ key }) => key === at.key).length,
-              ]);
-            this.#registry.identity = alice.identity;
-            await push(replicaId, [wired("insert", { key: this.#key() }, 0)], alice.partition);
-            const sent = Array.from({ length: records }, (_, each) =>
-              wired("stride", { id: at.id, job, steps }, each + 1),
-            );
-            const before = stands();
-            this.#registry.identity = bob.identity;
-            const answers = await push(replicaId, sent, alice.partition, named);
-            const left = stands();
-            this.#registry.identity = alice.identity;
-            await push(replicaId, sent, alice.partition, false);
-            const landed = stands();
-            this.#registry.identity = null;
-            const outcomes = answers.map((answer) => valueText(valueField(answer, "outcome")));
-            const own = JSON.stringify([
-              steps.includes("mark") ? "m".repeat(records) : "",
-              steps.includes("insert") ? records : 0,
-            ]);
-            if (outcomes.some((each) => each !== "unbound") || left !== before || landed !== own)
-              failed.push(
-                `${records} records that ${steps.join(" and ")}, pushed as another account naming ${named ? "its partition" : "an answer"}, answered ${outcomes.join(", ")} and left ${left} where ${before} stood, then ${landed} once pushed as their own, not ${own}`,
-              );
+      const everything = (): Map<string, string> =>
+        new Map(
+          [...this.#store.newest].map(([table]) => [
+            table,
+            JSON.stringify(this.#store.docs(table), int64s),
+          ]),
+        );
+      const pushedAs = async (
+        { steps, typing, prepared }: (typeof FOREIGN)[number],
+        records: number,
+        other?: { named: boolean },
+      ): Promise<{ left: string[]; heard: string[]; landed: string }> => {
+        const at = await row();
+        const replicaId = replica();
+        const [file, job] = await this.#store.write(async (ctx) => [
+          await ctx.db.insert("_storage", { sha256: "", size: 0 }),
+          await ctx.db.insert("_scheduled_functions", {
+            name: "notes:insert",
+            args: { key: this.#key() },
+            scheduledTime: EPOCH,
+            // ast-grep-ignore: no-ing-name-ts
+            state: { kind: "pending" },
+          }),
+        ]);
+        this.#registry.identity = alice.identity;
+        await push(replicaId, [wired("insert", { key: this.#key() }, 0)], alice.partition);
+        await this.#registry.drain(JOBS);
+        const bodies = Array.from({ length: records }, (_, each) =>
+          typing ? "t".repeat(each + 1) : undefined,
+        );
+        const held = await typed(at, replicaId, bodies, 1);
+        const sent = bodies.map((body, each) => ({
+          ...wired(
+            "stride",
+            { id: at.id, job, file, steps: [...steps], ...(body === undefined ? {} : { body }) },
+            each + 1,
+            held[each] ?? [],
+            prepared && each === 0,
+          ),
+          ...(steps.includes("schedule") ? { e: 1 } : {}),
+          ...(steps.some((step) => step === "keep" || step === "caught")
+            ? {
+                r: [{ ordinal: 0, frame: [], operation: "create", table: "notes", rowId: at.id }],
+              }
+            : {}),
+        }));
+        const before = everything();
+        const sizes = new Map([...before.keys()].map((table) => [table, this.#store.count(table)]));
+        let heard: string[] = [];
+        let left: string[] = [];
+        if (other !== undefined) {
+          this.#registry.identity = bob.identity;
+          const answers = await push(replicaId, sent, alice.partition, other.named);
+          heard = answers.map((answer) => valueText(valueField(answer, "outcome")));
+          left = [...everything()].flatMap(([table, rows]) =>
+            rows === (before.get(table) ?? "[]") ? [] : [table],
+          );
+          this.#registry.identity = alice.identity;
+        }
+        let next = 0;
+        while (next < records) {
+          const answers = await push(replicaId, sent.slice(next), alice.partition, false);
+          if (answers.length === 0) throw new TypeError("a push answered no record");
+          next += answers.length;
+        }
+        const doc = this.#row(at.key);
+        const landed = JSON.stringify([
+          doc.label ?? "",
+          doc.body,
+          [...this.#store.newest.keys()].sort().flatMap((table) => {
+            const grew = this.#store.count(table) - (sizes.get(table) ?? 0);
+            return grew === 0 ? [] : [[table, grew]];
+          }),
+        ]);
+        await this.#registry.drain(JOBS);
+        this.#registry.identity = null;
+        return { left, heard, landed };
+      };
+      for (const foreign of FOREIGN)
+        for (const records of [1, 3]) {
+          const own = await pushedAs(foreign, records);
+          for (const named of [true, false]) {
+            const said = `${records} records that ${foreign.typing ? "type and " : ""}${foreign.steps.join(" and ")}${foreign.prepared ? ", prepared first" : ""}, pushed as another account naming ${named ? "its partition" : "an answer"}`;
+            try {
+              const { left, heard, landed } = await pushedAs(foreign, records, { named });
+              if (heard.length === 0 || heard.some((each) => each !== "unbound"))
+                failed.push(`${said}, answered ${heard.join(", ")}, not unbound`);
+              if (left.length > 0) failed.push(`${said}, wrote ${left.join(", ")}`);
+              if (landed !== own.landed)
+                failed.push(
+                  `${said}, then as their own left ${landed}, where once left ${own.landed}`,
+                );
+            } catch (error) {
+              failed.push(`${said}, threw ${message(error).slice(0, 300)}`);
+            }
           }
+        }
 
       const draws = new Random(this.seed);
       const pick = <T>(from: readonly T[]): T | undefined =>
