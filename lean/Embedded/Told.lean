@@ -715,34 +715,193 @@ theorem writer_told :
     (push counted quiet (his sentFirst)).answer = .filed 8 [true] ∧
     (push counted typed (his sentAgain)).answer = .filed 14 [true] := by decide
 
-/-! ## Follows -/
+/-! ## Follows
 
-/-- Main's follow under a capability its page handed (docs/spec/fields/disclosure.yaml, Capability):
-`true` is `renew`, answered where the value is not the page's or the field's head, which only a field
-with a log has, moved past the page. -/
-def follow (page : Nat × Nat) (value : Nat) (head : Option Nat) : Bool :=
-  value != page.2 || head.any (· > page.1)
+A former reader keeps the capability his last page handed him. The capability seals whether the page's row
+bore its log's entry, which the page holds in the row, and a follow judges the log against the capability,
+never the row's value. Its replies are today's three. -/
 
-/-- A former reader learns that the text moved: once where it has a log, which answers `renew` for good,
-and each time it leaves the page's value and comes back where it has none. -/
-theorem follow_tells : [some 5, some 6, some 7].map (follow (5, 8) 8) = [false, true, true] ∧
-    [8, 14, 8].map (follow (5, 8) · none) = [false, true, false] := by decide
+/-- What a page seals of a field: its snapshot, the digest of the value it returned and whether the row
+bore its log's entry (docs/spec/fields/merge.yaml, Versioned). -/
+structure Cap where
+  upTo : Nat
+  digest : Nat
+  entry : Bool
+deriving DecidableEq
 
-/-- **The conflict.** A rule over the capability and the text alone cannot both answer a reader's page's
-own state otherwise than a moved one, which is all a follow is for, and answer a former reader alike of
-both: the two hold one capability, and only the application says which is which. -/
-theorem follow_blind {Cap State A : Type} (rule : Cap → State → A) (cap : Cap) (page now : State) :
-    ¬ (rule cap page ≠ rule cap now ∧ rule cap page = rule cap now) := fun both => both.1 both.2
+/-- A field's log: the commit its fold last wrote the row at, the digest of what it rendered there, and
+the writers its dictionary names. -/
+structure Log where
+  at_ : Nat
+  digest : Nat
+  names : List Nat
+deriving DecidableEq
 
-/-- The follow whose read runs its page's query first, and answers of a row that run returns. -/
-def followed {Cap State A : Type} (rule : Cap → State → A) (returns : Bool) (cap : Cap) (now : State) :
-    Option A := if returns then some (rule cap now) else none
+/-- A field: whether its row is there, its log, and the row's value and entry. -/
+structure Stored where
+  here : Bool
+  log : Option Log
+  row : Nat
+  entry : Bool
+deriving DecidableEq
 
-theorem followed_untold {Cap State A : Type} (rule : Cap → State → A) (cap : Cap) (a b : State) :
-    followed rule false cap a = followed rule false cap b := rfl
+def page (upTo : Nat) (now : Stored) : Cap := ⟨upTo, now.row, now.entry⟩
 
-theorem followed_serves {Cap State A : Type} (rule : Cap → State → A) (cap : Cap) (now : State) :
-    followed rule true cap now = some (rule cap now) := rfl
+inductive Reply where
+  /-- The log's state, with the index of each writer the follow named. -/
+  | state (log : Log)
+  /-- The page's value is all there is: the device seeds from it. -/
+  | unstarted
+  /-- The page that says more is on its way. -/
+  | renew
+deriving DecidableEq
+
+def follow (cap : Cap) (now : Stored) : Reply :=
+  if cap.entry then
+    if now.here then match now.log with
+      | none => .unstarted
+      | some log =>
+        if log.at_ ≤ cap.upTo then if log.digest = cap.digest then .state log else .unstarted else .renew
+    else .renew
+  else .unstarted
+
+/-- Main's, which compares the row's value first. -/
+def followToday (cap : Cap) (now : Stored) : Reply :=
+  if now.row ≠ cap.digest then .renew else match now.log with
+    | none => .unstarted
+    | some log => if log.at_ ≤ cap.upTo then .state log else .renew
+
+/-- What may come after a page's snapshot: a write outside Embedded, of the value and the entry both; a
+fold, which commits past it; the row deleted; and then its log collected. A log goes no other way. -/
+inductive Next (cap : Cap) : Stored → Stored → Prop where
+  | outside {log row entry row' entry'} : Next cap ⟨true, log, row, entry⟩ ⟨true, log, row', entry'⟩
+  | fold {log log' row entry row' entry'} (past : cap.upTo < log'.at_) :
+      Next cap ⟨true, log, row, entry⟩ ⟨true, some log', row', entry'⟩
+  | deleted {now} : Next cap now { now with here := false }
+  | collected {log row entry} : Next cap ⟨false, log, row, entry⟩ ⟨false, none, row, entry⟩
+
+inductive After (cap : Cap) (from_ : Stored) : Stored → Prop where
+  | here : After cap from_ from_
+  | next {now then_} (after : After cap from_ now) (step : Next cap now then_) :
+      After cap from_ then_
+
+/-- **A write outside Embedded tells a follow nothing**, of a text with a log or without. -/
+theorem outside_untold (cap : Cap) (log : Option Log) (row row' : Nat) (entry entry' : Bool) :
+    follow cap ⟨true, log, row', entry'⟩ = follow cap ⟨true, log, row, entry⟩ := rfl
+
+/-- Each change after his page leaves a former reader's answer as it was or makes it `renew`. -/
+theorem follow_step {cap : Cap} {now then_ : Stored} (next : Next cap now then_) :
+    follow cap then_ = follow cap now ∨ follow cap then_ = .renew := by
+  rcases cap with ⟨upTo, digest, entry⟩
+  cases entry with
+  | false => exact .inl rfl
+  | true =>
+    cases next with
+    | outside => exact .inl rfl
+    | fold past =>
+      right
+      simp only [follow]
+      split
+      · split
+        · rename_i le; exact absurd le (Nat.not_le.mpr past)
+        · rfl
+      · contradiction
+    | deleted => exact .inr rfl
+    | collected => exact .inl rfl
+
+theorem renew_stays {cap : Cap} {now then_ : Stored} (renew : follow cap now = .renew)
+    (next : Next cap now then_) : follow cap then_ = .renew :=
+  (follow_step next).elim (·.trans renew) id
+
+/-- **Once, and never of a text whose page had no log.** Whatever is written after his page, a former
+reader hears his page's own answer or `renew`, and once `renew`, that for good. -/
+theorem told_once {cap : Cap} {shown now : Stored} (after : After cap shown now) :
+    (follow cap now = follow cap shown ∨ follow cap now = .renew) ∧
+    (∀ later, After cap now later → follow cap now = .renew → follow cap later = .renew) ∧
+    (cap.entry = false → follow cap now = follow cap shown) := by
+  refine ⟨?_, fun later path renew => ?_, fun bare => by simp [follow, bare]⟩
+  · induction after with
+    | here => exact .inl rfl
+    | next _ step ih =>
+      rcases follow_step step with eq | renew
+      · rw [eq]; exact ih
+      · exact .inr renew
+  · induction path with
+    | here => exact renew
+    | next _ step ih => exact renew_stays ih step
+
+/-- **A reader is served.** Under the capability of a page run now, a follow answers the log's state where
+the page's value is the log's, and otherwise that the page's value is all there is. -/
+theorem reader_served {now : Stored} {upTo : Nat} (here : now.here = true)
+    (seen : ∀ log, now.log = some log → log.at_ ≤ upTo) :
+    follow (page upTo now) now = match now.log with
+      | some log => if now.entry ∧ log.digest = now.row then .state log else .unstarted
+      | none => .unstarted := by
+  rcases now with ⟨h, log, row, entry⟩
+  cases here
+  cases log with
+  | none => cases entry <;> rfl
+  | some log =>
+    have seen := seen log rfl
+    cases entry with
+    | false => simp [follow, page]
+    | true => by_cases same : log.digest = row <;> simp [follow, page, seen, same]
+
+/-- **No reader waits on a page that never comes**: `renew` is answered only under a page the row has moved
+past, whose rerun hands the next capability. -/
+theorem renew_ends {now : Stored} {upTo : Nat} (here : now.here = true)
+    (seen : ∀ log, now.log = some log → log.at_ ≤ upTo) :
+    follow (page upTo now) now ≠ .renew := by
+  rw [reader_served here seen]
+  split
+  · split <;> simp
+  · simp
+
+/-- Main's follow tells him of each write outside and back, with a log as without. -/
+theorem follow_tells :
+    [(⟨true, some ⟨5, 8, []⟩, 8, true⟩ : Stored), ⟨true, some ⟨5, 8, []⟩, 14, true⟩,
+        ⟨true, some ⟨5, 8, []⟩, 8, true⟩].map (followToday ⟨5, 8, true⟩) =
+      [.state ⟨5, 8, []⟩, .renew, .state ⟨5, 8, []⟩] ∧
+    [(⟨true, none, 8, false⟩ : Stored), ⟨true, none, 14, false⟩, ⟨true, none, 8, false⟩].map
+        (followToday ⟨5, 8, false⟩) = [.unstarted, .renew, .unstarted] := by decide
+
+/-- The entry unsealed: a text with no log at his page tells him of its first record, and, once its row is
+gone with its log, of that too. -/
+def followUnsealed (cap : Cap) (now : Stored) : Reply := match now.log with
+  | none => .unstarted
+  | some log =>
+    if log.at_ ≤ cap.upTo then if log.digest = cap.digest then .state log else .unstarted else .renew
+
+theorem unsealed_tells :
+    [(⟨true, none, 8, false⟩ : Stored), ⟨true, some ⟨6, 9, []⟩, 9, true⟩, ⟨false, none, 9, true⟩].map
+      (followUnsealed ⟨5, 8, false⟩) = [.unstarted, .renew, .unstarted] := by decide
+
+/-! ## A writer's status
+
+A read of a writer's own standing names any writer and no capability. A device asks it only of its own
+account's writers; the index of a room's writer comes with the follow that names it (`Log.names`). -/
+
+/-- What the deployment holds of a writer: its account, and its standing in a field and its pushes. -/
+structure Known where
+  account : Nat
+  standing : Nat
+deriving DecidableEq
+
+/-- The rule: another account's writer is answered as one the deployment never met. -/
+def status (caller : Nat) (writer : Option Known) : Option Nat :=
+  match writer with
+  | some held => if held.account = caller then some held.standing else none
+  | none => none
+
+theorem status_untold {caller : Nat} {held : Known} (other : held.account ≠ caller) :
+    status caller (some held) = status caller none := by simp [status, other]
+
+theorem status_served {held : Known} : status held.account (some held) = some held.standing := by
+  simp [status]
+
+/-- Main's answers whoever asks. -/
+theorem status_tells : (none : Option Known).map (·.standing) ≠
+    (some (⟨1, 0⟩ : Known)).map (·.standing) := by decide
 
 /-- The rule, on the pushes `today_tells` tells apart. -/
 theorem rule_tells_none : ∀ turn ∈ [sentFirst, sentAgain, .check],
