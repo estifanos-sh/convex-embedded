@@ -914,15 +914,18 @@ impl Chars {
         let floor = self.floor();
         self.retained = self.retained.split_off(&(floor + 1));
         self.unarrive();
-        let mut passed: Vec<(Handle, u32)> = Vec::new();
-        for (first, len) in self.dead.through(floor) {
-            for (handle, len) in self.arrived.unpinned(first, len) {
-                match passed.last_mut() {
-                    Some((at, n)) if *at + *n == handle => *n += len,
-                    _ => passed.push((handle, len)),
-                }
+        let mut passed: Vec<(Handle, u32)> = (self.dead.through(floor))
+            .flat_map(|(first, len)| self.arrived.unpinned(first, len))
+            .collect();
+        // docs/spec/principles.yaml, Cost
+        passed.sort_unstable();
+        passed.dedup_by(|next, held| {
+            let joins = held.0 + held.1 == next.0;
+            if joins {
+                held.1 += next.1;
             }
-        }
+            joins
+        });
         for (first, len) in passed {
             self.dead.remove(first, len);
             self.drop_gaps(first, len)?;
