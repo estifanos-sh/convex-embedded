@@ -2660,13 +2660,8 @@ impl RowsLane {
             held.pace = Pace::Current;
             held.switch = Switch::Owed;
         }
-        self.told_behind.clear();
-        self.stirred_behind.clear();
-        for key in self.standings.keys() {
-            if self.scope_behind(key) {
-                self.stirred_behind.insert(key.clone());
-            }
-        }
+        self.stirred_behind.extend(self.told_behind.keys().cloned());
+        self.stirred_behind.extend(self.standings.keys().cloned());
         self.said.clear();
         for page_id in std::mem::take(&mut self.refusing).into_keys() {
             self.ledger.moved(&page_id);

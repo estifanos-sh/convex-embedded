@@ -1103,7 +1103,6 @@ impl PushLane {
     pub(crate) fn rebind(&mut self) {
         self.unbound = false;
         self.keys = Keys::Free;
-        self.watch.reconnected();
     }
 
     /// docs/spec/sync/driver.yaml, Follow

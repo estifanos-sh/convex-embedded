@@ -718,14 +718,6 @@ impl Watches {
 
     /// docs/spec/queries/watches.yaml, Late
     fn followed(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
-        if tick.reconnected {
-            self.behind.clear();
-            self.hosts.behind.clear();
-            let late = std::mem::take(&mut self.late);
-            if !late.is_empty() {
-                self.owe(late, outbox);
-            }
-        }
         let mut caught = BTreeMap::new();
         let mut pages_behind = BTreeSet::new();
         let mut pages_caught = BTreeSet::new();

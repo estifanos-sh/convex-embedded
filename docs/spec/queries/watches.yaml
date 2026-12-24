@@ -567,8 +567,10 @@ Late:
     read answers, leaves or its wait is spent, which runs every such watch again over what the
     device holds: every answer of one transition reaches the client at one version, as Convex's
     client lands a transition whole, never a list of rows beside an outline or another page still
-    naming the version before. A reconnect ends every such wait, and offline none holds, the store
-    being the device's whole truth.
+    naming the version before. The session that asked the read alone says when such a wait begins
+    and ends, so a reconnect or a renewed token, which leaves the read asked, ends none; a session
+    that replaces it begins with none, and offline none holds, the store being the device's whole
+    truth.
   from:
     [
       Landed,

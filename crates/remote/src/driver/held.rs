@@ -1027,12 +1027,6 @@ impl Watch {
         Ok(spent)
     }
 
-    /// docs/spec/queries/watches.yaml, Late
-    pub(crate) fn reconnected(&mut self) {
-        self.stirred
-            .extend(std::mem::take(&mut self.told).into_keys());
-    }
-
     /// docs/spec/sync/remote.yaml, Transited
     fn admit(
         &self,
