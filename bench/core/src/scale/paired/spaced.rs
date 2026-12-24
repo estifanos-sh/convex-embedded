@@ -64,7 +64,7 @@ const BEGUN_RED: &str = "a member who only read a text, empty or not, types thei
 /// The lagging part's verdict text.
 const LAGGING_RED: &str = "two tabs of one device show a text another member's mark moved between them, and each types into the one it shows, in either order, the first call pushed before the second or not: the first typed lands, the second is refused EMBEDDED_REJECTED to its tab, and the deployment and both devices hold every other mark once (fields/base.yaml, Trailed, Unwritten; principles.yaml, NoLoss)";
 /// The away part's verdict text.
-const AWAY_RED: &str = "a tab that read a text suspends, or its leader's process ends, while another member types 20 and 200 marks into it: the device keeps one text for it whichever the count, none once its client ends, and the tab, back and typing into the text it still shows, lands its mark beside every other, or, its core never told it showed the text, is refused (runtime/kernel.yaml, Acked; fields/base.yaml, Unwritten; principles.yaml, NoLoss, Cost)";
+const AWAY_RED: &str = "a tab that read a text suspends, or its leader's process ends, while another member types 20 and 200 marks into it: the device keeps one text for it whichever the count, none once its client ends, and the tab, back and typing into the text it still shows, lands its mark beside every other, or, its core never told it showed the text, is refused, though its worker departs again first (runtime/kernel.yaml, Acked; fields/base.yaml, Unwritten; principles.yaml, NoLoss, Cost)";
 /// The idle part's verdict text.
 const IDLE_RED: &str = "a member only reads a text while another types 20 and 60 marks into it: their device keeps at most one text their page no longer shows, whichever the count (runtime/kernel.yaml, Acked; fields/base.yaml, Unwritten; principles.yaml, Cost)";
 /// The raced part's verdict text.
@@ -1494,6 +1494,17 @@ enum Away {
     Lost,
     /// Its worker departed once the page showed another mark, before the core heard it did.
     Unheard,
+    /// As [`Self::Unheard`], and the worker it came back with departed before it typed.
+    Twice,
+    /// As [`Self::Unheard`], and the end of its first worker was heard once it was back.
+    Outlived,
+}
+
+impl Away {
+    /// The page shows a landing the core never heard it applied.
+    const fn unheard(self) -> bool {
+        matches!(self, Self::Unheard | Self::Twice | Self::Outlived)
+    }
 }
 
 /// Attaches the tab's `generation`th worker, standing at `landed`, as a provider that watches the
@@ -1549,7 +1560,7 @@ fn away_by(
         world.settle_within(ROUNDS)?;
         Ok(())
     };
-    let first = u32::from(away == Away::Unheard);
+    let first = u32::from(away.unheard());
     for round in 0..first {
         typed(&mut world, round)?;
     }
@@ -1583,7 +1594,24 @@ fn away_by(
         world.settle_within(ROUNDS)?;
     }
     let kept = replaced(&world, 1)?;
-    let provider = tabbed(&mut world.peer_mut(1)?.driven, &note, (2, stands))?;
+    let mut provider = tabbed(&mut world.peer_mut(1)?.driven, &note, (2, stands))?;
+    match away {
+        Away::Twice => {
+            world.settle_within(ROUNDS)?;
+            let driven = &mut world.peer_mut(1)?.driven;
+            driven.drive(vec![CoreInput::Gone {
+                worker: "tab-2".to_owned(),
+            }])?;
+            provider = tabbed(driven, &note, (3, stands))?;
+        }
+        Away::Outlived => {
+            world.settle_within(ROUNDS)?;
+            world.peer_mut(1)?.driven.drive(vec![CoreInput::Ended {
+                client: "tab".to_owned(),
+            }])?;
+        }
+        Away::Suspended | Away::Crashed | Away::Ended | Away::Lost | Away::Unheard => {}
+    }
     let typed = ended(&note, &shown, 1, 0);
     let (call, at_once) = called_as(&mut world, (1, provider), "notes:retitle", &typed, stands)?;
     world.settle_within(ROUNDS)?;
@@ -1597,7 +1625,7 @@ fn away_by(
         serde_json::json!({ "away": format!("{away:?}"), "marks": marks, "texts kept": kept, "stands": stands, "answered": answered.split(' ').next() })
     );
     let mut faults = Vec::new();
-    if kept != usize::from(lands || away == Away::Unheard) {
+    if kept != usize::from(lands || away.unheard()) {
         faults.push(format!("his device keeps {kept} texts for it"));
     }
     if lands != (answered == "returned") {
@@ -1634,6 +1662,8 @@ fn away(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
         Away::Ended,
         Away::Lost,
         Away::Unheard,
+        Away::Twice,
+        Away::Outlived,
     ] {
         for marks in [20, 200] {
             let dir = dir.join(format!("away-{away:?}-{marks}"));
