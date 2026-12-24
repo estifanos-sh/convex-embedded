@@ -143,7 +143,11 @@ impl Session<'_, '_> {
             }
             // docs/spec/runtime/dispatch.yaml, Revised
             Some("refused") => {
-                let revision = argument.get("revision").cloned().unwrap_or(Value::Null);
+                let mut revision = argument.get("revision").cloned().unwrap_or(Value::Null);
+                // docs/spec/mutations/revisions.yaml, Replayed
+                if let Value::Object(fields) = &mut revision {
+                    fields.remove("call");
+                }
                 let local = self.revision_local(revision)?;
                 let table = text(&local, "table").unwrap_or("").to_owned();
                 let frame = self.state.frame();

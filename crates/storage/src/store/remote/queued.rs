@@ -459,35 +459,27 @@ impl Txn<'_> {
                     held.map_or(signed_out, String::as_str),
                     (mutation_id, (&call.path, call.args)),
                     refused,
-                    (None, held.is_none()),
+                    held.is_none(),
                 )
                 .map(Some);
         }
-        self.called_bound((mutation_id, call), refused, None)
+        self.called_bound((mutation_id, call), refused)
     }
 
     /// docs/spec/storage/outbox.md, Rejected; docs/spec/mutations/revisions.yaml, Called
-    pub(in super::super) fn replay_refused(
+    pub(in super::super) fn replay_called(
         &self,
         mutation_id: &str,
-        refused: (&str, &value::Value),
-        place: Option<String>,
-    ) -> Result<Option<CommitResult>, StorageError> {
-        match self
-            .driver
-            .outbox_read(&mut |outbox| outbox.read(mutation_id))?
-        {
-            Some(call) => self.called_bound((mutation_id, call), refused, place),
-            None => Ok(None),
-        }
+    ) -> Result<Option<crate::outbox::Carried>, StorageError> {
+        self.driver
+            .outbox_read(&mut |outbox| outbox.read(mutation_id))
     }
 
     /// docs/spec/mutations/revisions.yaml, Called
-    fn called_bound(
+    pub(in super::super) fn called_bound(
         &self,
         (mutation_id, call): (&str, crate::outbox::Carried),
         refused: (&str, &value::Value),
-        place: Option<String>,
     ) -> Result<Option<CommitResult>, StorageError> {
         match self
             .driver
@@ -498,7 +490,7 @@ impl Txn<'_> {
                     &identity,
                     (mutation_id, (&call.path, call.args)),
                     refused,
-                    (place, false),
+                    false,
                 )
                 .map(Some),
             None => Ok(None),
@@ -511,11 +503,11 @@ impl Txn<'_> {
         partition: &str,
         (mutation_id, call): (&str, (&str, value::Value)),
         refused: (&str, &value::Value),
-        placed: (Option<String>, bool),
+        unread: bool,
     ) -> Result<CommitResult, StorageError> {
         let standing = self.identity_key.read();
         self.identity_key.write(partition.into());
-        let called = self.rev_called(mutation_id, call, refused, placed);
+        let called = self.rev_called(mutation_id, call, refused, unread);
         self.identity_key.write(standing);
         called
     }

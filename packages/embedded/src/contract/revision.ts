@@ -35,6 +35,9 @@ export const revisionFields = {
 };
 
 /** {@link Validators} */
+export const revisionCalledValidator = v.object({ path: v.string(), args: v.any() });
+
+/** {@link Validators} */
 export const revisionRowValidator = v.object({
   ...revisionFields,
   subject: v.literal("row"),
@@ -44,6 +47,8 @@ export const revisionRowValidator = v.object({
   /** docs/spec/mutations/revisions.yaml, Scope */
   scope: v.string().optional(),
   value: v.any().optional(),
+  /** docs/spec/mutations/revisions.yaml, Called */
+  call: revisionCalledValidator.optional(),
 });
 
 /** {@link Validators} */

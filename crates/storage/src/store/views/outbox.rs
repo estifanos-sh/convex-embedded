@@ -310,7 +310,7 @@ impl Outbox<'_> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let call = (path, args.clone());
-                txn.called_under(partition, (mutation_id, call), refused, (None, unread))
+                txn.called_under(partition, (mutation_id, call), refused, unread)
                     .map(|kept| kept.rows)
             })
         })

@@ -8,7 +8,7 @@ import { admittedValidator, receiptValidator } from "./sequenced/answers";
 import { showsValidator } from "./sequenced/shows";
 import { containerValidator, entryValidator } from "./sequenced/tree";
 import { versionValidator } from "./chunked/version";
-import { revisionFields } from "../contract/revision";
+import { revisionCalledValidator, revisionFields } from "../contract/revision";
 import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
 import type {
   Bound,
@@ -407,6 +407,8 @@ export default defineSchema({
         rowId: v.string(),
         value: v.bytes().optional(),
         deleted: v.boolean(),
+        /** docs/spec/mutations/revisions.yaml, Called */
+        call: revisionCalledValidator.optional(),
         /** docs/spec/mutations/revisions.yaml, Scope */
         scope: v.string().optional(),
         /** docs/spec/mutations/revisions.yaml, Refused */

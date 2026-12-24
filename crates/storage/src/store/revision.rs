@@ -317,7 +317,10 @@ impl Txn<'_> {
         &self,
         settling: &Subject<'_>,
         refused: Option<Refused<'_>>,
-        retained: &[crate::types::RetainedRevision],
+        (retained, called): (
+            &[crate::types::RetainedRevision],
+            Option<(String, value::Value)>,
+        ),
         now_ms: i64,
     ) -> Result<Option<CommitResult>, StorageError> {
         if retained.is_empty() {
@@ -327,7 +330,7 @@ impl Txn<'_> {
             refused,
             ..settling.archive(self)?
         };
-        self.rev_list_indexed(&archive, settling.images(self)?, retained, now_ms)
+        self.rev_list_indexed(&archive, settling.images(self)?, (retained, called), now_ms)
     }
 
     pub(super) fn rev_list_archived(
@@ -340,20 +343,30 @@ impl Txn<'_> {
         if retained.is_empty() {
             return Ok(None);
         }
-        self.rev_list_indexed(archive, images, retained, now_ms)
+        self.rev_list_indexed(archive, images, (retained, None), now_ms)
     }
 
     fn rev_list_indexed(
         &self,
         archive: &Archive<'_>,
         images: &Images<'_>,
-        retained: &[crate::types::RetainedRevision],
+        (retained, called): (
+            &[crate::types::RetainedRevision],
+            Option<(String, value::Value)>,
+        ),
         now_ms: i64,
     ) -> Result<Option<CommitResult>, StorageError> {
         let def = self.store().def(REVISIONS)?;
         let mut doc_writes = Vec::with_capacity(retained.len());
         let mut places = Vec::with_capacity(retained.len());
         let data = archive.refused.and_then(Refused::data);
+        // docs/spec/mutations/revisions.yaml, Called
+        let mut called = called.zip(
+            retained
+                .iter()
+                .map(|revision| revision.archived_rev_id.as_str())
+                .max(),
+        );
         for revision in retained {
             let rev_id = revision.archived_rev_id.as_str();
             let origin = match archive.refused {
@@ -361,6 +374,15 @@ impl Txn<'_> {
                 None => "replaced",
             };
             let mut row = self.rev_listing(archive, images, revision, rev_id, origin)?;
+            if let Some(((path, args), _)) = called.take_if(|(_, on)| *on == rev_id) {
+                row.insert(
+                    CALLED.to_owned(),
+                    value::Value::Object(value::Object::from([
+                        ("args", delivered(args)),
+                        ("path", value::Value::String(path)),
+                    ])),
+                );
+            }
             // docs/spec/mutations/revisions.yaml, Refused
             if archive.refused.is_some() {
                 let place = match row.get("scope") {
@@ -401,7 +423,7 @@ impl Txn<'_> {
         mutation_id: &str,
         (path, args): (&str, value::Value),
         (code, failure): (&str, &value::Value),
-        (place, unread): (Option<String>, bool),
+        unread: bool,
     ) -> Result<CommitResult, StorageError> {
         let def = self.store().def(REVISIONS)?;
         let (now_ms, created) = {
@@ -416,8 +438,7 @@ impl Txn<'_> {
         row.insert("subject".to_owned(), text(CALLED));
         row.insert("path".to_owned(), text(path));
         // docs/spec/mutations/revisions.yaml, Refused
-        let place = place.unwrap_or_else(|| rev_id.clone());
-        row.insert("place".to_owned(), text(&place));
+        row.insert("place".to_owned(), text(&rev_id));
         row.insert("origin".to_owned(), text("rejected"));
         row.insert("status".to_owned(), text("retained"));
         row.insert("createdAt".to_owned(), value::Value::Float64(created));
@@ -436,7 +457,7 @@ impl Txn<'_> {
             std::borrow::Cow::Owned(value::Value::Object(row).encode()),
             now_ms,
         )?];
-        doc_writes.extend(self.rev_noticed(&def, [(place, rev_id, created)], now_ms)?);
+        doc_writes.extend(self.rev_noticed(&def, [(rev_id.clone(), rev_id, created)], now_ms)?);
         // docs/spec/errors/codes.yaml, Settled
         self.commit(
             &mut WriteBatch {
@@ -448,17 +469,6 @@ impl Txn<'_> {
                 ..CommitOptions::default()
             },
         )
-    }
-
-    /// docs/spec/mutations/revisions.yaml, Refused
-    pub(super) fn rev_place(&self, rev_id: &str) -> Result<Option<String>, StorageError> {
-        let id = self.rev_local_id(rev_id)?;
-        Ok(self
-            .doc_before(REVISIONS, &id)?
-            .and_then(|row| match row.get("place") {
-                Some(value::Value::String(place)) => Some(place.clone()),
-                _ => None,
-            }))
     }
 
     /// docs/spec/mutations/revisions.yaml, Kept
@@ -506,15 +516,36 @@ impl Txn<'_> {
         mutation_id: &str,
         path: &str,
     ) -> Result<Option<value::Value>, StorageError> {
-        let id = self.rev_local_id(&super::snapshot::called_rev_id(mutation_id, path))?;
-        Ok(self
-            .doc_before(REVISIONS, &id)?
-            .map(|row| match row.get("data") {
-                Some(value::Value::Object(data)) => {
-                    data.get("args").cloned().unwrap_or(value::Value::Null)
-                }
-                _ => value::Value::Null,
-            }))
+        let runtime = self.store().runtime(REVISIONS)?;
+        let scan = super::documents::doc_scan(
+            &runtime,
+            Some("by_mutationid"),
+            &[Bound::Eq {
+                value: ColValue::Text(mutation_id.to_owned()),
+            }],
+            false,
+        )?;
+        let hits =
+            super::documents::doc_scan_run(self, &runtime, scan, usize::MAX, 0, &mut |_, _, _| {
+                Ok(true)
+            })?;
+        for hit in &hits.hits {
+            let Some(row) = self.doc_before(REVISIONS, hits.id(hit))? else {
+                continue;
+            };
+            let row = value::Value::Object(row.into_iter().collect());
+            let (held, args) = match row.get(CALLED) {
+                Some(call) => (call.get("path"), call.get("args")),
+                None => (
+                    row.get("path"),
+                    row.get("data").and_then(|data| data.get("args")),
+                ),
+            };
+            if held.and_then(value::Value::as_str) == Some(path) {
+                return Ok(Some(args.cloned().unwrap_or(value::Value::Null)));
+            }
+        }
+        Ok(None)
     }
 
     fn rev_local_id(&self, rev_id: &str) -> Result<String, StorageError> {
@@ -546,7 +577,7 @@ impl Txn<'_> {
             std::collections::BTreeMap::new();
         for (place, rev_id, created) in refusals {
             match newest.get(&place) {
-                Some((_, held)) if *held > created => {}
+                Some((held, at)) if (*at, held.as_str()) > (created, rev_id.as_str()) => {}
                 _ => {
                     newest.insert(place, (rev_id, created));
                 }
@@ -557,9 +588,10 @@ impl Txn<'_> {
             let notice = format!("notice:{place}");
             let id = hashed(&notice);
             let held = self.doc_before(REVISIONS, &id)?;
-            if let Some(value::Value::Float64(at)) =
-                held.as_ref().and_then(|row| row.get("createdAt"))
-                && *at > created
+            let field = |name: &str| held.as_ref().and_then(|row| row.get(name));
+            if let (Some(value::Value::Float64(at)), Some(value::Value::String(refused))) =
+                (field("createdAt"), field("refused"))
+                && (*at, refused.as_str()) > (created, rev_id.as_str())
             {
                 continue;
             }

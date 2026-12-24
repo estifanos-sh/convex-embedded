@@ -73,17 +73,28 @@ export function inHistory(unsaved: Unsaved): boolean {
 }
 
 /**
+ * The call a refusal keeps: a call's own, or the one a write replayed after its store was emptied
+ * keeps on its row's revision (docs/spec/mutations/revisions.yaml, Called).
+ */
+function callOf(unsaved: Unsaved): { path: string; args: unknown } | undefined {
+  return unsaved.subject === "row"
+    ? unsaved.call
+    : { path: unsaved.path, args: field(unsaved.data, "args") };
+}
+
+/**
  * The text a refused block edit kept, for its banner to show and copy, a keystroke's call by the
  * text it typed: a sealed block's reads locked; `undefined` for any other refusal.
  */
 export function keptText(unsaved: Unsaved): string | undefined {
-  if (unsaved.subject === "call") {
-    if (unsaved.path !== "blocks:type") return undefined;
-    const typed = field(field(unsaved.data, "args"), "text");
+  const call = callOf(unsaved);
+  if (call !== undefined) {
+    if (call.path !== "blocks:type") return undefined;
+    const typed = field(call.args, "text");
     if (typed instanceof ArrayBuffer) return LOCKED;
     return typeof typed === "string" ? typed : undefined;
   }
-  if (unsaved.table !== "blocks") return undefined;
+  if (unsaved.subject === "call" || unsaved.table !== "blocks") return undefined;
   const content = field(unsaved.value, "content");
   if (content instanceof ArrayBuffer) return LOCKED;
   const text = field(content, "text");
@@ -109,7 +120,7 @@ export function called(unsaved: Unsaved): Pick<Revision, "code" | "data"> {
 
 /**
  * The page a card names, by its place: a refused page's row, a row scoped to its page, or a call
- * whose row's refusal is kept beside it.
+ * whose place is not its own.
  */
 export function unsavedPage(unsaved: Unsaved): string | undefined {
   if (unsaved.subject === "call")
@@ -118,18 +129,15 @@ export function unsavedPage(unsaved: Unsaved): string | undefined {
 }
 
 /**
- * A card's heading, the same in every state: a call named by the arguments its person wrote
- * ("Your new page “Plans” wasn’t saved"), a row by its table alone, never by a value it kept,
- * which may name a page its reader lost ("Your edit wasn’t saved").
+ * A card's heading, the same in every state: a refusal that keeps its call named by the arguments
+ * its person wrote ("Your new page “Plans” wasn’t saved"), any other row by its table alone, never
+ * by a value it kept, which may name a page its reader lost ("Your edit wasn’t saved").
  */
 export function unsavedTitle(unsaved: Unsaved): string {
-  const [what, title] =
-    unsaved.subject === "row"
-      ? [CALLED[unsaved.table] ?? CALLED_OTHER, undefined]
-      : [
-          CALLED[unsaved.path] ?? CALLED[unsaved.path.split(":")[0] ?? ""] ?? CALLED_OTHER,
-          field(field(unsaved.data, "args"), "title"),
-        ];
+  const call = callOf(unsaved);
+  const named = call?.path ?? (unsaved.subject === "row" ? unsaved.table : "");
+  const what = CALLED[named] ?? CALLED[named.split(":")[0] ?? ""] ?? CALLED_OTHER;
+  const title = field(call?.args, "title");
   return typeof title === "string" && title !== ""
     ? `Your ${what} “${title}” wasn’t saved`
     : `Your ${what} wasn’t saved`;

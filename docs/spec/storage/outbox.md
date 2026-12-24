@@ -937,9 +937,10 @@ A refusal settles it `rejected` with one `rejected` revision per image (mutation
 Archive): its `mutationId`, the plain values its run left, the refusal's `code` and `data`, its row
 named by the id the store files it under then, since a replay is queued before the kept pairs are
 restored (Restored) and so may name it by its hosted id. An image holds no collaborative value
-(Images), so the refusal of a call the outbox replayed keeps the call too, its arguments with it, as
-a `rejected` revision of the call (mutations/revisions.yaml, Called), in the transaction that settles
-it: its caller was told it returned, and what it typed is nowhere else. The store marks a push a
+(Images), so the refusal of a call the outbox replayed keeps the call too, its arguments with it, on
+one of those revisions, or as a `rejected` revision of the call where it keeps none
+(mutations/revisions.yaml, Called), in the transaction that settles it: its caller was told it
+returned, and what it typed is nowhere else. The store marks a push a
 replay queued, and whether its function declares a sealed argument (fields/sealed.yaml, Quoted), in an
 Origin record of kind `PushReplayed`, never in the outbox, whose format does not change (Frozen).
 

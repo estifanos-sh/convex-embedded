@@ -288,8 +288,9 @@ Items:
 
 Replayed:
   rule: >-
-    A restore of a revision only its device holds (Kept) carries it, so the deployment replays the
-    restore of one it never held; an id in the value names the restoring replica's row on the device and the hosted row
+    A restore of a revision only its device holds (Kept) carries it, without the call it keeps
+    (Called), so the deployment replays the restore of one it never held and is sent no arguments of
+    it; an id in the value names the restoring replica's row on the device and the hosted row
     on replay.
   from: [Denial, mutations/replay.Truth]
 
@@ -344,9 +345,8 @@ Called:
     table, row and whether the row was deleted; a call's names its function path. A notice
     (Refused) is the revisions table's third subject and no revision. A parked or
     forwarded call refused once no caller is left (mutations/online.yaml, Offline), or one
-    refused as its account was given up (sync/auth/switch.yaml, Refused), wrote no row and names none, and a call an outbox replayed holds in no image what it wrote to a collaborative
-    field (storage/outbox.md, Rejected), so each keeps a `rejected` revision of the call, keyed by its
-    path and the mutation id
+    refused as its account was given up (sync/auth/switch.yaml, Refused), wrote no row and names
+    none, so it keeps a `rejected` revision of the call, keyed by its path and the mutation id
     it was laid under, its `revId` a hash of the two: `code` the refusal's typed code, the handler's
     own refusal `EMBEDDED_REJECTED`, and `data` the call's arguments and its failure, that
     code alone where fields/sealed.yaml, Quoted, keeps no more, each sealed
@@ -367,6 +367,14 @@ Called:
     signed-out list shows its function path, code and failure with `data.args` null. Its maker
     cannot list those arguments either, a known limit until a refusal is kept under the sign-in it
     was made with. No revision is ever run again.
+    A call an outbox replayed holds in no image what it wrote to a collaborative field
+    (storage/outbox.md, Rejected), so a row's revision its refusal keeps holds the call too, as
+    `call`: its path and its arguments, laid marks held as above. A refusal is then one revision,
+    and each of a row's refusals is listed with what was typed by whatever lists that row's
+    revisions. A call that wrote several rows keeps its arguments once, on the revision of the
+    greatest `revId`, the one a notice names where their place is one (Refused), so removing that
+    revision removes them, the other rows' refusals staying. One whose refusal keeps no row keeps a
+    revision of the call.
   from:
     [
       principles.NoLoss,
@@ -380,14 +388,12 @@ Called:
 Refused:
   rule: >-
     A refusal is a `rejected` revision, never a `replaced` one, whose write stands (Origin). A
-    device keeps, beside its refusals,
-    one notice for each place where its maker has some they have not dismissed: a refused row's place is its scope (Scope), else its row, and
-    a refused call's is the place of its row where the call kept that row's refusal too (Called), so
-    one refusal shows one card, the call's, which holds what was typed, and else its own `revId`,
-    since no row's history lists it, so two such calls never share a card; each is written on the
-    refusal as its `place`. A notice is a row of the revisions table, its subject
+    device keeps, beside its refusals, one notice for each place where its maker has some they have
+    not dismissed: a refused row's place is its scope (Scope), else its row, and a refused call's is
+    its own `revId`, since no row's history lists it, so two such calls never share a card; each is
+    written on the refusal as its `place`. A notice is a row of the revisions table, its subject
     `notice`, its origin `unseen` and its `revId` `notice:` then its place, naming the newest
-    refusal there by its `revId` and `createdAt`. The transaction that writes a
+    refusal there, the greatest `createdAt` and then `revId`, by the two. The transaction that writes a
     refusal looks its place's notice up once and writes it once, made or moved to the
     newer refusal; a write the deployment applies touches no notice, so it adds no read and no
     write. Every path that keeps a refusal writes its notice in that transaction: a settled
@@ -419,7 +425,8 @@ Validators:
     a replicated row, as the `rev` component returns it: what a hosted function that forwards a
     revision declares as its `returns`. One page of revisions, as `rev.list` returns it. One
     retained revision of a replicated row. A revision of a call (Called). A revision of either
-    subject. A notice's place and newest refusal, and one page of them (Refused).
+    subject. The call a replayed write's row keeps (Called). A notice's place and newest refusal, and
+    one page of them (Refused).
   from: [principles.Typed]
 
 Bound:

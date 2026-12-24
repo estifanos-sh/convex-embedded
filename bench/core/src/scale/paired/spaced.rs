@@ -267,7 +267,7 @@ const DISMISSED: &str = "a member another member removes from a shared space he 
 /// The observed part's verdict text.
 const OBSERVED: &str = "a device whose app shows who is here and its keys keeps hearing both once its store ends and its core reopens it, a failed sync's end or a corrupt one: each report comes again, and names the room she makes next (runtime/kernel.yaml, Reported, Reopened; sync/peers.yaml, Observed; sync/keys.yaml, Observed)";
 /// The refused part's verdict text.
-const REFUSED: &str = "R1: a member away types a keystroke and writes a sealed value, both return, their store is emptied by a reset, and the deployment refuses both replays: the device keeps each call once, in its maker's partition, the keystroke with its text and the sealed one with its envelope and its refusal's code alone, and one card at its row's place shows it (storage/outbox.md, Rejected; mutations/revisions.yaml, Called, Refused; fields/sealed.yaml, Quoted; principles.yaml, NoLoss)";
+const REFUSED: &str = "R1: a member away types a keystroke and writes a sealed value, both return, their store is emptied by a reset, and the deployment refuses both replays: the device keeps each call once, on its row's revision in its maker's partition, the keystroke with its text and the sealed one with its envelope, and one card at its row's place shows it (storage/outbox.md, Rejected; mutations/revisions.yaml, Called, Refused; fields/sealed.yaml, Quoted; principles.yaml, NoLoss)";
 /// The projected watch part's verdict text.
 const TITLED: &str = "V1: a watch whose query returns a field's value and never its row shows each write another caller lands on that row, collaborative or plain, whoever made the row, landed while its device is online or away (queries/watches.yaml, Holds, Unreturned; sync/pages.yaml, Unreturned; principles.yaml, Deterministic)";
 /// The unseen part's verdict text.
@@ -1899,27 +1899,27 @@ fn revisions_of(page: &Value, field: &str, value: &str) -> Vec<Value> {
         })
 }
 
-/// What is wrong with the sealed call's revision `kept`: its pay is no envelope, its text or its
-/// failure quotes the value, or its code is another.
+/// What is wrong with the revision `kept` that keeps the sealed call: its pay is no envelope, its
+/// bytes quote the value, or its code is another.
 fn quoted(kept: &Value, owner: &str) -> Vec<String> {
     let mut faults = Vec::new();
-    let data = kept.get("data");
-    let pay = data.and_then(|data| data.get("args")?.get("pay"));
+    let pay = super::oracle::call_of(kept).and_then(|(_, args)| args?.get("pay"));
     if !matches!(pay, Some(Value::Bytes(envelope)) if !envelope.is_empty()) {
         faults.push(format!(
             "the sealed call keeps its pay as {pay:?}, no envelope"
         ));
     }
+    if kept.get("subject").and_then(Value::as_str) != Some("row") {
+        faults.push("the sealed call is kept beside its row's revision".to_owned());
+    }
     let bytes = kept.encode();
     if bytes.windows(owner.len()).any(|at| at == owner.as_bytes()) {
         faults.push("the sealed call's revision holds its value in the clear".to_owned());
     }
-    let failure = data.and_then(|data| data.get("failure"));
-    if failure.is_none_or(|failure| failure.get("data").is_some())
-        || kept.get("code").and_then(Value::as_str) != Some("EMBEDDED_REJECTED")
-    {
+    let code = kept.get("code").and_then(Value::as_str);
+    if code != Some("EMBEDDED_REJECTED") {
         faults.push(format!(
-            "the sealed call keeps its failure as {failure:?}, not its code alone"
+            "the sealed call keeps its refusal's code as {code:?}"
         ));
     }
     faults
@@ -1988,9 +1988,7 @@ fn traced(world: &mut World, at: usize) -> Result<(), String> {
 
 /// The fault of a kept `notes:retitle` call whose arguments hold another text than `typed`.
 fn untyped(call: &Value, typed: &str) -> Option<String> {
-    let text = call
-        .get("data")
-        .and_then(|data| data.get("args")?.get("title"));
+    let text = super::oracle::call_of(call).and_then(|(_, args)| args?.get("title"));
     (text.and_then(Value::as_str) != Some(typed))
         .then(|| format!("notes:retitle: the call keeps the text {text:?}"))
 }
@@ -2077,7 +2075,7 @@ fn refused(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
         }
         let mut kept = cards
             .iter()
-            .filter(|card| card.get("path").and_then(Value::as_str) == Some(path));
+            .filter(|card| super::oracle::call_of(card).is_some_and(|(held, _)| held == path));
         let (Some(call), None) = (kept.next(), kept.next()) else {
             faults.push(format!("{path}: not one card shows the call of {cards:?}"));
             continue;

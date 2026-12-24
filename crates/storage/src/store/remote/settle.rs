@@ -247,7 +247,7 @@ impl Txn<'_> {
             projection.committed.extend(self.rev_list_retained(
                 settling,
                 None,
-                &retained,
+                (&retained, None),
                 settlement.now_ms,
             )?);
             projection.reroots.extend(retained);
@@ -622,20 +622,27 @@ impl Txn<'_> {
             committed.extend(commit);
         }
         self.held_stood(targets)?;
-        committed.extend(self.rev_list_retained(settling, refused, &reroots, settlement.now_ms)?);
-        // docs/spec/storage/outbox.md, Rejected; docs/spec/mutations/revisions.yaml, Called, Refused
-        if let (Some(refused), Some(quotes)) =
-            (refused, self.queued_replayed(settlement.mutation_id)?)
-        {
-            let failure = refused.failure(quotes);
-            let place = match reroots.first() {
-                Some(row) => self.rev_place(&row.archived_rev_id)?,
-                None => None,
-            };
-            committed.extend(self.replay_refused(
-                settlement.mutation_id,
-                (refused.code(), &failure),
-                place,
+        // docs/spec/storage/outbox.md, Rejected; docs/spec/mutations/revisions.yaml, Called
+        let replayed = match (refused, self.queued_replayed(settlement.mutation_id)?) {
+            (Some(refused), Some(quotes)) => self
+                .replay_called(settlement.mutation_id)?
+                .map(|call| (call, refused, quotes)),
+            _ => None,
+        };
+        if reroots.is_empty() {
+            if let Some((call, refused, quotes)) = replayed {
+                committed.extend(self.called_bound(
+                    (settlement.mutation_id, call),
+                    (refused.code(), &refused.failure(quotes)),
+                )?);
+            }
+        } else {
+            let called = replayed.map(|(call, ..)| (call.path, call.args));
+            committed.extend(self.rev_list_retained(
+                settling,
+                refused,
+                (&reroots, called),
+                settlement.now_ms,
             )?);
         }
         for target in targets {

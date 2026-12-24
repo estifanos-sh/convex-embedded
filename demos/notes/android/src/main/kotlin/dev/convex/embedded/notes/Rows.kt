@@ -345,6 +345,10 @@ sealed interface Unsaved {
     /** The page it stands for, or the call's own `revId` (docs/spec/mutations/revisions.yaml, Refused). */
     val place: String
 
+    /** The call a replayed write's row keeps (docs/spec/mutations/revisions.yaml, Called). */
+    @Serializable
+    data class Kept(val path: String, val args: JsonElement)
+
     /** A row's write, its after-image kept in its table. */
     @Serializable
     @SerialName("row")
@@ -357,10 +361,11 @@ sealed interface Unsaved {
         override val data: JsonElement? = null,
         /** The row's after-image as its device showed it. */
         val value: JsonElement? = null,
+        val call: Kept? = null,
         override val place: String,
     ) : Unsaved
 
-    /** A call that wrote no row, or whose text no row's refusal holds, kept by its function path. */
+    /** A call that kept no row's refusal, by its function path. */
     @Serializable
     @SerialName("call")
     data class Call(
@@ -374,11 +379,17 @@ sealed interface Unsaved {
 
     /**
      * The page it names, by its place: a refused page's row, a row scoped to its page, or a call
-     * whose row's refusal is kept beside it (demos/notes/lib/refused.ts, unsavedPage).
+     * whose place is not its own (demos/notes/lib/refused.ts, unsavedPage).
      */
     fun page(): String? = when (this) {
         is Row -> place.takeIf { table == "pages" || scope != null }
         is Call -> place.takeIf { it != revId.raw }
+    }
+
+    /** The call it keeps: a call's own, or a replayed write's on its row (demos/notes/lib/refused.ts, callOf). */
+    private fun called(): Kept? = when (this) {
+        is Row -> call
+        is Call -> Kept(path, (data as? JsonObject)?.get("args") ?: JsonNull)
     }
 
     /** The handler's own code its error carried, else the refusal's (demos/notes/lib/refused.ts, called). */
@@ -400,11 +411,12 @@ sealed interface Unsaved {
      * The text a refused block edit kept, to show and copy, a keystroke's call by the text it typed;
      * a sealed block's reads [LOCKED] (demos/notes/lib/refused.ts, keptText).
      */
-    fun kept(): String? = when (this) {
-        is Row -> (value as? JsonObject)?.get("content")?.takeIf { table == "blocks" }
-            ?.let { it.stringField("text") ?: LOCKED }
-        is Call -> ((data as? JsonObject)?.get("args") as? JsonObject)
-            ?.takeIf { path == "blocks:type" && it["text"].let { text -> text != null && text != JsonNull } }
+    fun kept(): String? {
+        val call = called()
+            ?: return ((this as? Row)?.takeIf { it.table == "blocks" }?.value as? JsonObject)?.get("content")
+                ?.let { it.stringField("text") ?: LOCKED }
+        return (call.args as? JsonObject)
+            ?.takeIf { call.path == "blocks:type" && it["text"].let { text -> text != null && text != JsonNull } }
             ?.let { it.stringField("text") ?: LOCKED }
     }
 
@@ -412,15 +424,14 @@ sealed interface Unsaved {
     fun unexplained(): String? = named().let { if (it?.let(Sentences.refused::get) == null) it ?: "No code" else null }
 
     /**
-     * Its heading, the same in every state (demos/notes/lib/refused.ts, unsavedTitle): a call by
-     * the arguments its person wrote, a row by its table alone, never a value it kept.
+     * Its heading, the same in every state (demos/notes/lib/refused.ts, unsavedTitle): a call it
+     * keeps by the arguments its person wrote, any other row by its table alone, never a value it kept.
      */
     fun title(): String {
-        val (what, title) = when (this) {
-            is Row -> (Sentences.called[table] ?: Sentences.CALLED_OTHER) to null
-            is Call -> (Sentences.called[path] ?: Sentences.called[path.substringBefore(":")] ?: Sentences.CALLED_OTHER) to
-                (data as? JsonObject)?.get("args").stringField("title")
-        }
+        val call = called()
+        val named = call?.path ?: (this as? Row)?.table.orEmpty()
+        val what = Sentences.called[named] ?: Sentences.called[named.substringBefore(":")] ?: Sentences.CALLED_OTHER
+        val title = call?.args.stringField("title")
         return if (title.isNullOrEmpty()) "Your $what wasn’t saved" else "Your $what “$title” wasn’t saved"
     }
 }

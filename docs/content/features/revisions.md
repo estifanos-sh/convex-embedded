@@ -79,6 +79,9 @@ the write but not as its device showed it.
   A call that has a sealed argument or opened a sealed value keeps its failure's code alone, since
   the error may quote the value.
   A row's revision carries `subject: "row"`.
+- A write made before the device emptied its store is pushed again from the call alone. If the
+  deployment refuses it, one of its rows' revisions also carries `call`, its function `path` and
+  `args`, since the row's value can't show what was typed into a collaborative field.
 
 `revisions.refused.list(ctx, paginationOpts)` pages the places where this device's signed-in user
 has refusals they have not dismissed, newest first: one item per page (a row's `e.scope`, else the

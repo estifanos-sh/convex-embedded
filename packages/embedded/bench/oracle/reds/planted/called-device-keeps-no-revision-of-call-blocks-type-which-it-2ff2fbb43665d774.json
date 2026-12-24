@@ -1,0 +1,30 @@
+{
+  "side": "planted",
+  "class": "called | device # keeps no revision of call # (\"blocks:type\"), which its emptied store's outbox replayed and the deployment refused",
+  "steps": [
+    {
+      "op": "type",
+      "at": 1,
+      "block": 1
+    },
+    {
+      "op": "remove",
+      "at": 0,
+      "block": 1
+    },
+    {
+      "op": "drag",
+      "at": 1,
+      "block": 1
+    },
+    {
+      "op": "rotate"
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 67,
+  "owner": "oracle (T-01a29263-1ba9)",
+  "cause": "seed 67: a keystroke and then a drag of a block a co-member removed, replayed after a contract rotation and both refused NOT_FOUND: the two calls shared the page's one notice, which named the drag, and no read listed the keystroke (docs/spec/mutations/revisions.yaml, Called, Refused; docs/spec/principles.yaml, NoLoss). Each refusal's row revision now holds its call, listed by the gone block's history"
+}

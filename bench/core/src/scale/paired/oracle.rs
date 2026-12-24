@@ -1203,12 +1203,8 @@ enum Then {
         refusal: Refusal,
         rev: String,
     },
-    /// Refused revision `rev` of row `row` removed, `next` the newest refusals left at its place.
-    Unrefused {
-        row: String,
-        rev: String,
-        next: Vec<String>,
-    },
+    /// A refusal removed.
+    Unrefused(Removed),
     /// A pin toggled on `page`, named `id` as its device named it: its answer whether the page
     /// is pinned now.
     Pinned {
@@ -1944,8 +1940,8 @@ enum Refusal {
 }
 
 /// One device's refusals read once: its Not saved list's first page as the app's watch asks it and
-/// every card it shows, what its app reaches through those cards (each refused call a card shows,
-/// and each refused row, by table and id, of a place one does), and every `rejected` revision its
+/// every card it shows, each refused row, by table and id, of a place one shows, the revisions that
+/// keep a call (each one a card shows, and each row's), and every `rejected` revision its
 /// partition keeps, reached or not (docs/spec/mutations/revisions.yaml, Refused, Kept).
 struct Unsaved {
     first: Value,
@@ -1956,50 +1952,51 @@ struct Unsaved {
 }
 
 /// A removal of a refusal whose device run returned: its device and that device's seat, which no
-/// relaunch changes, the row and revision it removed, and the newest refusals left at its place.
+/// relaunch changes, and what it removed.
 struct Unrefused {
     at: usize,
     seat: u64,
+    removed: Removed,
+}
+
+/// Refused revision `rev` of row `row`, a write of `mutation`, `next` the newest refusals left at
+/// its place once it goes.
+struct Removed {
     row: String,
     rev: String,
+    mutation: String,
     next: Vec<String>,
 }
 
 /// A device's [`SignedOff`] entries, dismissed refusals and replayed calls as its backup held them.
 type SignedBackup = (Vec<SignedOff>, Vec<(usize, Refusal)>, Vec<(usize, String)>);
 
-/// Where `revision`'s card stands among the refusals `kept` with it: a row's scope, else its row; a
-/// call's, its row's where the call kept that row's refusal too, else its own revision
+/// Where `revision`'s card stands: a row's scope, else its row; a call's, its own revision
 /// (docs/spec/mutations/revisions.yaml, Refused).
-fn place_of(kept: &[Value], revision: &Value) -> String {
-    fn text<'v>(revision: &'v Value, field: &str) -> Option<&'v str> {
-        revision.get(field).and_then(Value::as_str)
+fn place_of(revision: &Value) -> String {
+    let text = |field: &str| revision.get(field).and_then(Value::as_str);
+    if text("subject") == Some("row") {
+        text("scope").or_else(|| text("rowId"))
+    } else {
+        text("revId")
     }
-    let of_row = |row: &Value| {
-        text(row, "scope")
-            .or_else(|| text(row, "rowId"))
-            .unwrap_or_default()
-            .to_owned()
+    .unwrap_or_default()
+    .to_owned()
+}
+
+/// The call `revision` keeps, its path and arguments: a call's own, or the one a replayed write's
+/// row keeps (docs/spec/mutations/revisions.yaml, Called).
+pub(super) fn call_of(revision: &Value) -> Option<(String, Option<&Value>)> {
+    let (held, args) = if revision.get("subject").and_then(Value::as_str) == Some("call") {
+        (
+            revision,
+            revision.get("data").and_then(|data| data.get("args")),
+        )
+    } else {
+        let held = revision.get("call")?;
+        (held, held.get("args"))
     };
-    if text(revision, "subject") == Some("row") {
-        return of_row(revision);
-    }
-    let rows: Vec<String> = kept
-        .iter()
-        .filter(|row| {
-            text(row, "subject") == Some("row")
-                && text(row, "mutationId") == text(revision, "mutationId")
-        })
-        .map(of_row)
-        .collect();
-    match rows.first() {
-        None => text(revision, "revId").unwrap_or_default().to_owned(),
-        Some(first) => rows
-            .iter()
-            .find(|place| text(revision, "place") == Some(place.as_str()))
-            .unwrap_or(first)
-            .clone(),
-    }
+    Some((held.get("path")?.as_str()?.to_owned(), args))
 }
 
 /// Whether a call revision of device `at` that no forward names, laid under `mutation` and refusing
@@ -3265,15 +3262,9 @@ impl Rooms {
                 };
                 // A removal's device run returns before the deployment decides it, so it is
                 // judged once quiet (docs/spec/mutations/revisions.yaml, Refused).
-                if let Then::Unrefused { row, rev, next } = then {
+                if let Then::Unrefused(removed) = then {
                     let seat = u64::from(self.world.peer(at)?.session);
-                    self.removals.push(Unrefused {
-                        at,
-                        seat,
-                        row,
-                        rev,
-                        next,
-                    });
+                    self.removals.push(Unrefused { at, seat, removed });
                     return Ok(Some(value));
                 }
                 self.made(at, then, value.clone())?;
@@ -4429,7 +4420,7 @@ impl Rooms {
                 }
             }
             Then::Reverted
-            | Then::Unrefused { .. }
+            | Then::Unrefused(_)
             | Then::Intruded
             | Then::Dragged { .. }
             | Then::Seated
@@ -4650,7 +4641,7 @@ impl Rooms {
                         .filter_map(|card| text(card, "place"))
                         .collect();
                     for revision in &kept {
-                        if places.contains(&place_of(&kept, revision))
+                        if places.contains(&place_of(revision))
                             && let (Some(table), Some(id)) =
                                 (text(revision, "table"), text(revision, "rowId"))
                         {
@@ -4661,6 +4652,10 @@ impl Rooms {
                         .cards
                         .iter()
                         .filter(|card| text(card, "subject").as_deref() == Some("call"))
+                        .chain(
+                            kept.iter()
+                                .filter(|revision| revision.get("call").is_some()),
+                        )
                         .cloned()
                         .collect();
                     list.kept = kept;
@@ -4687,7 +4682,7 @@ impl Rooms {
                 continue;
             };
             let at_place = newest
-                .entry(place_of(&list.kept, revision))
+                .entry(place_of(revision))
                 .or_insert((f64::NEG_INFINITY, BTreeSet::new()));
             let time = created(revision);
             if time > at_place.0 {
@@ -4757,9 +4752,8 @@ impl Rooms {
     fn unrefused(&mut self) -> Result<(), String> {
         let decided = self.world.socket.decided()?;
         for removal in std::mem::take(&mut self.removals) {
-            let Unrefused {
-                at, seat, ref rev, ..
-            } = removal;
+            let Unrefused { at, seat, .. } = removal;
+            let rev = &removal.removed.rev;
             let claimed = decided.iter().find(|record| {
                 record["path"].as_str() == Some("rev:remove")
                     && record["seat"].as_u64() == Some(seat)
@@ -4817,13 +4811,17 @@ impl Rooms {
                 }
                 continue;
             }
-            let Unrefused {
-                at, row, rev, next, ..
-            } = removal;
+            let Removed {
+                row,
+                rev,
+                mutation,
+                next,
+            } = removal.removed;
             for kept in self.kept[at].values_mut() {
                 kept.rows.remove(&rev);
             }
             self.dismissed.insert((at, Refusal::Row(row)));
+            self.dismissed.insert((at, Refusal::Call(mutation)));
             if self.dismissed.contains(&(at, Refusal::Card(rev))) {
                 self.dismissed
                     .extend(next.into_iter().map(|rev| (at, Refusal::Card(rev))));
@@ -4848,9 +4846,8 @@ impl Rooms {
         Ok(())
     }
 
-    /// The newest refusal of a page row device `at` keeps, as its row and revision, with the
-    /// newest refusals left at its place once it goes.
-    fn unrefusable(&self, at: usize) -> Result<Option<(String, String, Vec<String>)>, String> {
+    /// The newest refusal of a page row device `at` keeps.
+    fn unrefusable(&self, at: usize) -> Result<Option<Removed>, String> {
         let kept = self
             .world
             .peer(at)?
@@ -4878,13 +4875,17 @@ impl Rooms {
         else {
             return Ok(None);
         };
-        let (Some(row), Some(rev)) = (text(removed, "rowId"), text(removed, "revId")) else {
+        let (Some(row), Some(rev), Some(mutation)) = (
+            text(removed, "rowId"),
+            text(removed, "revId"),
+            text(removed, "mutationId"),
+        ) else {
             return Ok(None);
         };
         let left: Vec<&Value> = kept
             .iter()
             .filter(|revision| {
-                place_of(&kept, revision) == place_of(&kept, removed)
+                place_of(revision) == place_of(removed)
                     && text(revision, "revId").as_deref() != Some(&rev)
             })
             .collect();
@@ -4897,7 +4898,12 @@ impl Rooms {
             .filter(|revision| created(revision) >= newest)
             .filter_map(|revision| text(revision, "revId"))
             .collect();
-        Ok(Some((row, rev, next)))
+        Ok(Some(Removed {
+            row,
+            rev,
+            mutation,
+            next,
+        }))
     }
 
     /// The refusals device `at`'s "Not saved" list shows now, each its revision's id and what it
@@ -6176,7 +6182,7 @@ impl Rooms {
                 }
             }
             Act::Unrefuse { at } => {
-                let Some((row, rev, next)) = self.unrefusable(at)? else {
+                let Some(removed) = self.unrefusable(at)? else {
                     self.untaken(act, "its device keeps no refusal of a page row");
                     return Ok(());
                 };
@@ -6184,11 +6190,11 @@ impl Rooms {
                     at,
                     "rev:remove",
                     &object(&[
-                        ("id", Value::String(row.clone())),
-                        ("revId", Value::String(rev.clone())),
+                        ("id", Value::String(removed.row.clone())),
+                        ("revId", Value::String(removed.rev.clone())),
                     ]),
                     false,
-                    Then::Unrefused { row, rev, next },
+                    Then::Unrefused(removed),
                 )?;
             }
             Act::Search { at, page } => {
@@ -8088,7 +8094,8 @@ impl Rooms {
                         }),
                     )
                 });
-                let held = (text("path"), text("code"));
+                let (path, args) = call_of(revision).unzip();
+                let held = (path, text("code"));
                 // A call made under a token the core never read was made as no account, so only
                 // the signed-out partition lists it (docs/spec/mutations/revisions.yaml, Called;
                 // Principle 6).
@@ -8097,7 +8104,7 @@ impl Rooms {
                     .is_none()
                     .then(|| self::left(&mut left, at, &mutation, &held))
                     .flatten();
-                let args = revision.get("data").and_then(|data| data.get("args"));
+                let args = args.flatten();
                 let path = &held.0;
                 let unread = match credit {
                     Some(Left::Unread(_)) if !signed_out => Some(format!(
@@ -8125,6 +8132,7 @@ impl Rooms {
                     ));
                 }
             }
+            self.reached_calls(at, &listed)?;
             for (mutation, record) in &replays {
                 let dismissed = self
                     .dismissed
@@ -8197,6 +8205,67 @@ impl Rooms {
                         ),
                     ));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Each call a row's refusal keeps on device `at` holds the arguments its device pushed, and its
+    /// app reaches it where the app lists that row's history, a page's (`rev:list`) or a block's
+    /// (`rev:block`), its own access check allowing the read (**called**;
+    /// docs/spec/mutations/revisions.yaml, Called; principles.NoLoss).
+    fn reached_calls(&mut self, at: usize, listed: &Unsaved) -> Result<(), String> {
+        let decided = self.world.socket.decided()?;
+        for kept in &listed.kept {
+            let text = |field: &str| kept.get(field).and_then(Value::as_str);
+            let (Some(call), Some(mutation), Some(rev), Some(row)) = (
+                kept.get("call"),
+                text("mutationId"),
+                text("revId"),
+                text("rowId"),
+            ) else {
+                continue;
+            };
+            let pushed = decided
+                .iter()
+                .find(|record| record["mutation"].as_str() == Some(mutation));
+            for field in ["text", "title"] {
+                let typed = call
+                    .get("args")
+                    .and_then(|args| args.get(field))
+                    .and_then(Value::as_str);
+                let sent = pushed.and_then(|record| record["args"][field].as_str());
+                if sent.is_some() && typed != sent {
+                    self.failed.push((
+                        "called",
+                        format!(
+                            "device {at} keeps call {mutation} with the {field} {typed:?} where it pushed {sent:?}"
+                        ),
+                    ));
+                }
+            }
+            let row = Value::String(row.to_owned());
+            let (query, args) = match (text("table"), text("scope")) {
+                (Some("pages"), _) => ("rev:list", vec![("id", row)]),
+                (Some("blocks"), Some(page)) => (
+                    "rev:block",
+                    vec![("id", Value::String(page.to_owned())), ("block", row)],
+                ),
+                _ => continue,
+            };
+            let mut found = false;
+            let read = self.history(at, (query, &args), &mut |revision| {
+                found |= revision.get("revId").and_then(Value::as_str) == Some(rev)
+                    && revision.get("call") == Some(call);
+                found
+            });
+            if read == Ok(true) && !found {
+                self.failed.push((
+                    "called",
+                    format!(
+                        "device {at} keeps call {mutation} on revision {rev}, and {query} lists no such call"
+                    ),
+                ));
             }
         }
         Ok(())
@@ -9149,12 +9218,13 @@ impl Rooms {
             }
             .is_some_and(|listed| match listed.get("page") {
                 Some(Value::Array(revisions)) => revisions.iter().any(|revision| {
-                    revision.get("path") == Some(&Value::String("blocks:type".to_owned()))
-                        && revision
-                            .get("data")
-                            .and_then(|data| data.get("args"))
-                            .and_then(|args| args.get("block"))
-                            == Some(&Value::String(made.key.clone()))
+                    call_of(revision).is_some_and(|(path, args)| {
+                        path == "blocks:type"
+                            && args
+                                .and_then(|args| args.get("block"))
+                                .and_then(Value::as_str)
+                                == Some(&made.key)
+                    })
                 }),
                 _ => false,
             });
@@ -9428,7 +9498,7 @@ impl Rooms {
                 .map_or(&[][..], |list| list.calls.as_slice());
             for revision in calls.iter().filter(|revision| {
                 rejected(revision).is_some()
-                    && revision.get("path").and_then(Value::as_str) == Some("pages:create")
+                    && call_of(revision).is_some_and(|(path, _)| path == "pages:create")
             }) {
                 let Some(mutation) = revision.get("mutationId").and_then(Value::as_str) else {
                     continue;
@@ -10292,33 +10362,40 @@ impl Rooms {
         row: &Value,
         visit: &mut dyn FnMut(&Value) -> bool,
     ) -> Result<(), String> {
+        let args = [("id", id.clone()), ("block", row.clone())];
+        self.history(at, ("rev:block", &args), visit).map(drop)
+    }
+
+    /// The revisions `query` pages to device `at` for `args`, newest first, each handed to `visit`
+    /// until it answers true or the list is done: false where a page did not load.
+    fn history(
+        &mut self,
+        at: usize,
+        (query, args): (&str, &[(&str, Value)]),
+        visit: &mut dyn FnMut(&Value) -> bool,
+    ) -> Result<bool, String> {
         let mut cursor = Value::Null;
         loop {
             // One revision a page, so every row holding more than one is read across pages.
             let opts = object(&[("numItems", Value::Float64(1.0)), ("cursor", cursor)]);
-            let Some(listed) = self.world.loaded(
-                at,
-                CallKind::Query,
-                "rev:block",
-                &object(&[
-                    ("id", id.clone()),
-                    ("block", row.clone()),
-                    ("paginationOpts", opts),
-                ]),
-            )?
+            let mut asked = args.to_vec();
+            asked.push(("paginationOpts", opts));
+            let Some(listed) = self
+                .world
+                .loaded(at, CallKind::Query, query, &object(&asked))?
             else {
-                return Ok(());
+                return Ok(false);
             };
             if let Some(Value::Array(revisions)) = listed.get("page")
                 && revisions.iter().any(&mut *visit)
             {
-                return Ok(());
+                return Ok(true);
             }
             match (listed.get("isDone"), listed.get("continueCursor")) {
                 (Some(Value::Boolean(false)), Some(next @ Value::String(_))) => {
                     cursor = next.clone();
                 }
-                _ => return Ok(()),
+                _ => return Ok(true),
             }
         }
     }

@@ -1,5 +1,5 @@
 {
-  "side": "oracle",
+  "side": "planted",
   "class": "called | device # keeps no revision of call # (\"blocks:type\"), which its emptied store's outbox replayed and the deployment refused",
   "steps": [
     {
@@ -36,5 +36,5 @@
   ],
   "entropy": 0,
   "owner": "oracle (T-01a29263-1ba9)",
-  "cause": "two keystrokes typed offline on one block, replayed after an emptying and both refused, show one card: each call stands at its row's place, so the page's one notice names the newer. The older call is kept with its text and no read lists it, and the row revisions the block's history lists hold no text, so the app cannot reach what was typed first (docs/spec/mutations/revisions.yaml, Refused; docs/spec/storage/outbox.md, Rejected; docs/spec/principles.yaml, NoLoss). On 57c4d94d too, whose check credited the store's own list of refusals"
+  "cause": "two keystrokes typed offline on one block, replayed after an emptying and both refused: each call was kept as a revision of its own at its row's place, so the page's one notice named the newer, no read listed the older, and the row revisions the block's history lists hold no text, so the app could not reach what was typed first (docs/spec/mutations/revisions.yaml, Called, Refused; docs/spec/storage/outbox.md, Rejected; docs/spec/principles.yaml, NoLoss). Each refusal's row revision now holds its call, its path and arguments"
 }
