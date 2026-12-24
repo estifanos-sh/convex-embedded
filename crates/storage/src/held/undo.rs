@@ -200,47 +200,50 @@ fn items<'a>(
         .collect();
     let kept: FxHashSet<ItemId> = then.iter().map(|(_, item)| item.id).collect();
     let mut ops = Vec::new();
-    let mut dropped: Vec<(usize, Span, &Item)> = Vec::new();
-    for (key, item) in &then {
-        let Some((_, now_item)) = standing.get(&item.id) else {
-            let depth = if tree { depth(&item.id, &parent) } else { 0 };
-            dropped.push((depth, key.clone(), item));
-            continue;
+    let mut seated: Vec<(usize, Span, &Item)> = Vec::with_capacity(then.len());
+    let mut depths = FxHashMap::default();
+    for (key, item) in then {
+        let depth = if tree {
+            depth(item.id, &parent, &mut depths)
+        } else {
+            0
         };
-        if tree {
-            ops.push(Op::Hang {
-                id: item.id,
-                parent: parent(&item.id),
-                span: key.clone(),
-            });
-        } else {
-            ops.push(Op::Move {
-                id: item.id,
-                span: key.clone(),
-            });
-        }
-        sets(item, &now_item.value, &mut ops);
-        ops.extend(
-            restored(item, now_item.keyed.as_deref(), declared).map_err(crate::fields::engine)?,
-        );
+        seated.push((depth, key, item));
     }
-    dropped.sort_by_key(|(depth, _, _)| *depth);
-    for (_, key, item) in dropped {
-        let items = vec![Item::new(item.id, item.value.clone())];
-        let entries = restored(item, None, declared).map_err(crate::fields::engine)?;
-        if tree {
-            ops.push(Op::Nest {
-                parent: parent(&item.id),
-                spans: vec![key],
-                items,
+    seated.sort_by_key(|(depth, _, _)| *depth);
+    for (_, key, item) in seated {
+        let now_item = standing.get(&item.id).map(|(_, now_item)| *now_item);
+        if let Some(now_item) = now_item {
+            ops.push(if tree {
+                Op::Hang {
+                    id: item.id,
+                    parent: parent(&item.id),
+                    span: key,
+                }
+            } else {
+                Op::Move {
+                    id: item.id,
+                    span: key,
+                }
             });
+            sets(item, &now_item.value, &mut ops);
         } else {
-            ops.push(Op::Put {
-                spans: vec![key],
-                items,
+            let items = vec![Item::new(item.id, item.value.clone())];
+            ops.push(if tree {
+                Op::Nest {
+                    parent: parent(&item.id),
+                    spans: vec![key],
+                    items,
+                }
+            } else {
+                Op::Put {
+                    spans: vec![key],
+                    items,
+                }
             });
         }
-        ops.extend(entries);
+        let keyed = now_item.and_then(|now_item| now_item.keyed.as_deref());
+        ops.extend(restored(item, keyed, declared).map_err(crate::fields::engine)?);
     }
     let mut added: Vec<ItemId> = standing
         .keys()
@@ -307,12 +310,27 @@ fn backward<'a>(chunks: &[&'a Chunk]) -> impl Iterator<Item = Keyed<'a>> {
     })
 }
 
-fn depth(id: &ItemId, parent: &dyn Fn(&ItemId) -> Option<ItemId>) -> usize {
-    let mut depth = 0;
-    let mut at = *id;
-    while let Some(up) = parent(&at) {
+/// docs/spec/principles.yaml, Cost
+fn depth(
+    id: ItemId,
+    parent: &dyn Fn(&ItemId) -> Option<ItemId>,
+    depths: &mut FxHashMap<ItemId, usize>,
+) -> usize {
+    let mut path = Vec::new();
+    let mut at = Some(id);
+    let mut depth = loop {
+        let Some(node) = at else {
+            break 0;
+        };
+        if let Some(depth) = depths.get(&node) {
+            break *depth;
+        }
+        path.push(node);
+        at = parent(&node);
+    };
+    for node in path.into_iter().rev() {
         depth += 1;
-        at = up;
+        depths.insert(node, depth);
     }
     depth
 }

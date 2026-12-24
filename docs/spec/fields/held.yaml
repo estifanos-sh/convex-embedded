@@ -237,8 +237,8 @@ Stale:
 Undone:
   rule: >-
     The ops that take a container's head after a landing back to what the landing replaced put each
-    item the landing moved or changed back at its key with its value, a tree's under its parent, put
-    back each item it dropped, parents before their children, and drop each item it added. A
+    item the landing moved, changed or dropped back at its key with its value, a tree's under its
+    parent and after it, and then drop each item it added. A
     landing that replaced a container's router is taken back through the maps that stood with that
     router, so a retired incarnation never stands again. A whole landing, whose documents share
     incarnations with the ones it replaced but none of their content, keeps the replaced documents
