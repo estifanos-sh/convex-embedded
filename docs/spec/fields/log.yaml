@@ -525,11 +525,15 @@ Hold:
   rule: >-
     A push appends or settles its record of a logged field, and folds its record of a field held as
     chunks, pure or mixed, into the chunks and the row's value in its own transaction, logging no
-    row of it (Slice). It runs the record's handler as one nested mutation of its own transaction
-    (sync/push.yaml, Refused): the handler's reads are the deployment's committed state and join the
+    row of it (Slice). It runs the record's handler in a pass, one nested mutation of
+    its own transaction that runs the handlers of the records it takes one after another
+    (sync/push.yaml, Refused), each reading the rows as the one before it left them, a held field at
+    the value it left: the handler's reads are the deployment's committed state and join the
     push's read set, so a mutation checks access again (principles.Authorization) and conflicts as
-    Convex's run of it would. It crosses into the component once, after the handler and inside its
-    nested call, as plain Convex's mutation makes no crossing the application did not write: that
+    Convex's run of it would. It crosses into the component once, after the pass's last handler and inside its
+    nested call, with every record the pass ran, each judged as below in counter order and folded on
+    what the last one left, and files none past the first whose fold is not the value its handler
+    left, for the next handler read that value, as plain Convex's mutation makes no crossing the application did not write: that
     crossing checks the record is its writer's next counter in its transaction (sync/push.yaml,
     Behind), prepares the record's declared arguments and checks them against the ones its run was
     handed (Prepared), judges what the handler left of each field it holds (Prepared), checks the

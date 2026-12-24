@@ -139,12 +139,12 @@ Addressed:
 
 Runs:
   rule: >-
-    No two records share a run: each record's handler runs once, in its own nested call (Run), on what
-    the records before it wrote, for each is filed before the next runs (sync/push.yaml, Batch,
-    Serial). A record naming a row an earlier record
-    inserted, in its arguments, its fields or its held fields, names it by the id its device
-    minted, which its push binds through its `mints` block to the row the earlier record's
-    run inserted for it, or to none where that run made no such insert (sync/push.yaml, Chained;
+    No two records share a run: each record's handler runs on what the records before it left, in
+    one nested call with the others of its pass (Run; sync/push.yaml, Batch, Refused). A record
+    naming a row an earlier record inserted, in its arguments, its fields or its held fields, names
+    it by the id its device minted, which its push binds to the row the earlier record's run
+    inserted for it, from the pass where that ran it and through its `mints` block where an earlier
+    pass or call filed it, or to none where that run made no such insert (sync/push.yaml, Chained;
     storage/ids.md, Behind). A pure record's log rows wake their row's settle, and a mixed record's
     push settles its row inline as a hosted run does (fields/log.yaml, Settled, Hold, Hosted).
   from: [Calls, Run, Admitted, sync/push.Batch, sync/push.Chained, principles.Cost]

@@ -27,9 +27,17 @@ Batch:
   rule: >-
     One `embedded:push` call carries every record then waiting, in counter order, up to the next
     call that is no record, to its limit (Sized), to Convex's 8,192 array items and its argument
-    bytes, and to a record its answer keys again (fields/merge.yaml, Assigned). The deployment
-    runs each record as one nested call (Refused) and files it before it runs the next, so a refusal
-    undoes and refuses that record alone. It stops at a record that answers `stale` or that what the
+    bytes, and to a record its answer keys again (fields/merge.yaml, Assigned). The deployment runs
+    them in passes, each one nested call of the module they name: the pass runs their handlers one
+    after another, each on the rows as those before it left them, then crosses into the component
+    once, which judges and folds them in order (fields/log.yaml, Hold). A handler that calls a mutation (`ctx.runMutation`) is the last its pass runs, for that call may
+    reach a component and retire its own device, which the one crossing could not lay to one record
+    of several: it reads the writer's row once, as the last run left it. The crossing admits its records on that row as it first read it, and where its own transaction retired it closes it once, after its last record, in its one patch of the row, so the retiring record files
+    and no record after it does, in that push or a later one (`retired_last`, `closed_none`, `blind_told`). The push stops there with the record behind it left unanswered, never `stale`, and that record's next call hears `EMBEDDED_REPLAY_RECLAIMED`. So an application whose every mutation calls a component's gets a pass a record, which costs it what a nested call a record does; telling a call that retires from any other would take a crossing a call, which costs the same. Each record is filed exactly
+    as a nested call of its own would file it (`lean/Embedded/Passes.lean`, `push_serial`), and a
+    refused one leaves no trace (`refused_apart`; Refused). So what a call reads and writes once (the
+    session, the contract, the admission row, each field's head, the row) it reads and writes once
+    however many records it carries, and a record adds its handler's own. It stops at a record that answers `stale` or that what the
     records before it spent leaves no room for, and what it filed commits. The first record has the
     whole transaction, as its mutation has on plain Convex, so only there is a record filed
     `limitExceeded`, and every call that answers files a record or names one `stale`. A record costs
@@ -128,11 +136,21 @@ Answered:
 Refused:
   rule: >-
     Every record's outcome is filed by the deployment in counter order, so counters stay spent in
-    order on both sides (mutations/admission.yaml, Counter; Behind). The push runs the record's
-    handler as one nested `ctx.runMutation`, Convex's subtransaction, its return validator among the
-    nested call's work, since Convex commits a subtransaction before it checks `returns`. The push's
+    order on both sides (mutations/admission.yaml, Counter; Behind). The push runs its
+    records' handlers in passes, each one nested `ctx.runMutation`, Convex's subtransaction, each
+    handler's return validator among the nested call's work, since Convex commits a subtransaction before it checks `returns`. The push's
     crossings, what rolls the nested call back and where its judgment is filed are
-    fields/log.yaml, Hold. A handler's throw is filed refused only for its writer's next counter
+    fields/log.yaml, Hold. A handler that throws having written
+    nothing but patches, which wait for the crossing, is filed refused and the pass goes on. The
+    crossing goes on past a record only where the next handler ran on the state that record leaves:
+    it stops after one refused though its handler returned, or folded to another value than its handler left, and before a `stale` one. Another value is any a later handler could read as different, ids included: a fold that mints, remints or respells an id its handler did not write leaves another value, though the record's verdict accepts the unminted form its handler left, so the record files and the pass ends after it. A row's versions and its fields' entries are no part of that value, since no handler reads them (runtime/schema.yaml, Versioned). A query, a range read or a nested call that flushes patches held for the crossing has written, for the record whose patches it flushed, and a handler that throws having written nothing leaves none of its held patches for the next handler to read. What it dropped is undone with the nested call only
+    where a dropped handler wrote what no crossing holds back (an insert, a delete, a schedule, a
+    file, a nested call), and then the records it filed run once more; the next pass takes at most
+    twice as many as the last filed. So a push runs at most four handlers a record, whatever is
+    refused, one a record where nothing is, and a push of one runs its handler once
+    (`lean/Embedded/Passes.lean`, `runs_bound`, `ordinary_once`, `lone_once`). A pass takes another
+    record only while what it has spent fits the call twice. A record behind a call's first whose handler or start meets a limit is not filed: its pass ends before it and it goes first in the next call (Batch; runtime/limits/transactions.yaml, Started). The user timeout or memory ending a pass of several names no record at fault, so it fails the call whole, as does a second run that does not fit, and Resent halves the next down to a record alone, whose failure is its
+    own. A handler's throw is filed refused only for its writer's next counter
     run on the deployment's arguments (mutations/replay.yaml, Admitted), so no handler's throw on a
     stale view is filed. The nested call's limits keep back every crossing after the handler, the
     attempted settle's reads and answers and the refusal crossing's costs alike, for its rollback
