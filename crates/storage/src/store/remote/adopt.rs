@@ -1,7 +1,7 @@
 use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
-    DeleteIn, DocWrite, FxHashSet, IdMap, IdMappingContent, MapEntry, RemoteMember, StorageError,
-    Txn, WriteBatch,
+    DeleteIn, DocWrite, FxHashSet, IdMap, IdMappingContent, MapEntry, ProjectionRemoteIdMap,
+    RemoteMember, StorageError, Txn, WriteBatch,
 };
 use crate::push::Image;
 use crate::types::{BoundIds, KeptIds, RecordOrder, RowKey};
@@ -12,6 +12,12 @@ use super::{Found, Ids, Located, Resolved, Stood, adopt_batch};
 
 /// docs/spec/storage/ids.md, First
 pub(super) type Fresh<'a> = (Cow<'a, AuthoritativeRow>, Found);
+
+/// docs/spec/storage/ids.md, First
+pub(super) enum Match {
+    Found(Found),
+    Mapped(ProjectionRemoteIdMap),
+}
 
 #[derive(Clone, Copy)]
 pub(in super::super) enum Delivered<'a> {
@@ -232,10 +238,10 @@ impl Txn<'_> {
         self.remote_doc_located(
             &mut records.into_iter().map(|record| {
                 let found = self.id_hosted_headed(&record.table, &record.server_document_id)?;
-                Ok((record, found))
+                Ok((record, Match::Found(found)))
             }),
             from,
-            &mut Located::default(),
+            None,
             ids,
         )
     }
@@ -251,9 +257,9 @@ impl Txn<'_> {
     )]
     pub(super) fn remote_doc_located(
         &self,
-        records: &mut dyn Iterator<Item = Result<Fresh<'_>, StorageError>>,
+        records: &mut dyn Iterator<Item = Result<(Cow<'_, AuthoritativeRow>, Match), StorageError>>,
         from: Delivered<'_>,
-        located: &mut Located,
+        mut located: Option<&mut Located>,
         ids: &mut Ids,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut committed = Vec::new();
@@ -261,19 +267,24 @@ impl Txn<'_> {
         let mut disclosed = FxHashSet::default();
         let mut delivered = FxHashSet::default();
         for fresh in records {
-            let (mut record, found) = fresh?;
+            let (mut record, matched) = fresh?;
             if record.table == super::super::revision::REVISIONS {
                 self.rev_pulled(&mut record)?;
             }
-            let mapping = self.projection_map_held(
-                (&record.table, &record.server_document_id),
-                record.local_document_id.as_deref(),
-                (record.received_time, None),
-                found,
-            )?;
-            let lands = (mapping.hosted && record.row.is_some()).then(|| RemoteMember {
-                table: record.table.clone(),
-                server_document_id: record.server_document_id.clone(),
+            let mapping = match matched {
+                Match::Mapped(mapping) => mapping,
+                Match::Found(found) => self.projection_map_held(
+                    (&record.table, &record.server_document_id),
+                    record.local_document_id.as_deref(),
+                    (record.received_time, None),
+                    found,
+                )?,
+            };
+            let lands = (located.is_some() && mapping.hosted && record.row.is_some()).then(|| {
+                RemoteMember {
+                    table: record.table.clone(),
+                    server_document_id: record.server_document_id.clone(),
+                }
             });
             let existing = mapping.head;
             let (filed, mut unfiled) = match mapping.filing {
@@ -282,11 +293,14 @@ impl Txn<'_> {
                 MapEntry::Unfiled(mapping) => (true, Some(mapping)),
             };
             let local_id = mapping.local_id;
-            ids.file(
-                &record.table,
-                &record.server_document_id,
-                Resolved::Local(local_id.clone()),
-            );
+            let filing = ids.get(&record.table, &record.server_document_id);
+            if filing.and_then(Resolved::local) != Some(local_id.as_str()) {
+                ids.file(
+                    &record.table,
+                    &record.server_document_id,
+                    Resolved::Local(local_id.clone()),
+                );
+            }
             let stale_document_ids = mapping.stale_document_ids;
             let kept = self.localize(&mut record, unfiled.as_ref(), ids)?;
             for stale_id in &stale_document_ids {
@@ -310,7 +324,7 @@ impl Txn<'_> {
                         from,
                         ids,
                     )?;
-                    if let Some(member) = lands {
+                    if let (Some(member), Some(located)) = (lands, located.as_deref_mut()) {
                         located.insert(member, Stood::Edited(head));
                     }
                 }
@@ -363,7 +377,7 @@ impl Txn<'_> {
                             .is_some_and(|head| head.held && head.server_base.is_some());
                     // docs/spec/sync/pages.yaml, Release
                     head.born |= !deleted && from.is_born(&record.table, &local_id);
-                    let mut row = record.to_mut().row.take();
+                    let mut row = record.row.clone();
                     let bound = match row.as_mut() {
                         Some(row) => self.fields_overlay(&record.table, &local_id, row, kept)?,
                         None => BoundIds::default(),
@@ -400,7 +414,7 @@ impl Txn<'_> {
                     if existing.is_some() {
                         self.origin_base_forget(&record.table, &local_id)?;
                     }
-                    if let Some(member) = lands {
+                    if let (Some(member), Some(located)) = (lands, located.as_deref_mut()) {
                         located.insert(member, Stood::Landed(head));
                     }
                     continue;

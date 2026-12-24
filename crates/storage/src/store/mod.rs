@@ -101,6 +101,19 @@ struct ProjectionRemoteIdMap {
     head: Option<RowHead>,
 }
 
+impl ProjectionRemoteIdMap {
+    /// docs/spec/storage/ids.md, First
+    fn stands(&self, hosted: &str) -> bool {
+        self.stale_document_ids.is_empty()
+            && self
+                .head
+                .as_ref()
+                .is_none_or(|head| head.server_document_id == hosted)
+            && !matches!(self.filing, MapEntry::Unfiled(_))
+            && value::Minted::decode(&self.local_id).is_some()
+    }
+}
+
 /// docs/spec/storage/ids.md, First, Kept
 enum MapEntry {
     Owed,

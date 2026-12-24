@@ -3235,7 +3235,7 @@ fn drained(dir: &Path, n: usize) -> Result<bool, String> {
         "<= 2x",
         large <= 2 * small.max(1),
     );
-    let held_total = small <= 210 && large <= 210;
+    let held_total = small <= 162 && large <= 162;
     println!(
         "{}",
         super::gate(
@@ -3244,7 +3244,7 @@ fn drained(dir: &Path, n: usize) -> Result<bool, String> {
             "allocations",
             (n as u64, 10 * n as u64),
             (small, large),
-            "<= 210",
+            "<= 162",
             held_total,
         )
     );

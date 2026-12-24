@@ -1237,8 +1237,6 @@ impl Txn<'_> {
         &self,
         settled: &[super::refs::Settled<'_>],
     ) -> Result<Respelled, StorageError> {
-        let renamed: rustc_hash::FxHashMap<&str, &str> =
-            settled.iter().map(|row| (row.minted, row.hosted)).collect();
         let mut names = Vec::new();
         for row in settled {
             let runtime = match self.store().runtime(row.table) {
@@ -1247,7 +1245,7 @@ impl Txn<'_> {
                 Err(error) => return Err(error),
             };
             for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
-                if holds(kind) {
+                if holds(kind) && !matches!(kind, Kind::Text) {
                     names.push(super::reference(row.table, row.minted, &def.field));
                 }
             }
@@ -1255,6 +1253,8 @@ impl Txn<'_> {
         if names.is_empty() {
             return Ok((Written::default(), Vec::new(), Vec::new()));
         }
+        let renamed: rustc_hash::FxHashMap<&str, &str> =
+            settled.iter().map(|row| (row.minted, row.hosted)).collect();
         let rename = |text: &str| renamed.get(text).map(|hosted| (*hosted).to_owned());
         self.held_unkeying(&names, &mut |_, field| match field {
             Field::Kinds(containers) => containers.respelled(&rename),

@@ -8,6 +8,9 @@ use crate::types::RowKey;
 
 use super::{Applied, rejected_data};
 
+/// docs/spec/mutations/settlement.yaml, Written
+type Carried<'a> = rustc_hash::FxHashMap<(&'a str, &'a str), &'a str>;
+
 impl Txn<'_> {
     pub(in super::super) fn remote_settlement_write(
         &self,
@@ -196,7 +199,23 @@ impl Txn<'_> {
                     .collect(),
             })?;
         }
+        let carried: Carried<'_> = projections
+            .iter()
+            .filter_map(|projection| {
+                Some((
+                    (
+                        projection.table.as_str(),
+                        projection.local_document_id.as_deref()?,
+                    ),
+                    projection.server_document_id.as_str(),
+                ))
+            })
+            .collect();
         for mapping in ids {
+            let row = (mapping.table.as_str(), mapping.local_document_id.as_str());
+            if carried.get(&row) == Some(&mapping.server_document_id.as_str()) {
+                continue;
+            }
             self.projection_map_remote_id(
                 &mapping.table,
                 &mapping.server_document_id,
@@ -206,18 +225,6 @@ impl Txn<'_> {
             )?;
         }
         self.remote_settled_write(projections)?;
-        for projection in projections
-            .iter()
-            .filter(|projection| projection.row.is_none())
-        {
-            self.projection_map_remote_id(
-                &projection.table,
-                &projection.server_document_id,
-                projection.local_document_id.as_deref(),
-                settlement.now_ms,
-                projection.logical_clock,
-            )?;
-        }
         let born = ids
             .iter()
             .map(|mapping| (mapping.table.as_str(), mapping.local_document_id.as_str()))
@@ -227,12 +234,9 @@ impl Txn<'_> {
         self.fields_rows_deleted(projections)?;
         dropped_rows.append(&mut projection.committed);
         projection.committed = dropped_rows;
-        projection.committed.extend(self.remote_settle_uncarried(
-            settlement,
-            projections,
-            &born,
-            settling,
-        )?);
+        projection
+            .committed
+            .extend(self.remote_settle_uncarried(settlement, &carried, &born, settling)?);
         // docs/spec/mutations/revisions.yaml, Archive
         if settlement
             .rows
@@ -261,7 +265,7 @@ impl Txn<'_> {
     pub(super) fn remote_settle_uncarried(
         &self,
         settlement: &RemoteSettlementWrite,
-        projections: &[AuthoritativeRow],
+        carried: &Carried<'_>,
         born: &FxHashSet<(&str, &str)>,
         settling: &super::super::revision::Subject<'_>,
     ) -> Result<Vec<CommitResult>, StorageError> {
@@ -272,15 +276,6 @@ impl Txn<'_> {
             RemoteSettlementOutcome::Applied { committed_at, .. } => *committed_at,
             RemoteSettlementOutcome::Rejected { .. } => None,
         };
-        let carried: FxHashSet<(&str, &str)> = projections
-            .iter()
-            .filter_map(|projection| {
-                Some((
-                    projection.table.as_str(),
-                    projection.local_document_id.as_deref()?,
-                ))
-            })
-            .collect();
         let inserted: FxHashSet<(&str, &str)> = envelope
             .inserts
             .iter()
@@ -292,7 +287,8 @@ impl Txn<'_> {
         let mut committed = Vec::new();
         for viewed in &envelope.after_images {
             let (table, row_id) = viewed.row();
-            if table == super::super::revision::REVISIONS || carried.contains(&(table, row_id)) {
+            if table == super::super::revision::REVISIONS || carried.contains_key(&(table, row_id))
+            {
                 continue;
             }
             if let (
@@ -538,6 +534,11 @@ impl Txn<'_> {
         let envelope = settling.envelope.ok_or_else(|| {
             StorageError::Invariant("settled push envelope is missing".to_owned())
         })?;
+        if !envelope.after_images.iter().any(|image| {
+            matches!(image, crate::push::ImageView::Value { collaborative, .. } if !collaborative.is_empty())
+        }) {
+            return Ok(Vec::new());
+        }
         let named: FxHashSet<(&str, &str)> = envelope
             .fields
             .iter()

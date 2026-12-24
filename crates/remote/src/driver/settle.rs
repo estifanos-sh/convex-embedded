@@ -231,7 +231,7 @@ fn authoritative_projections(
     if answer.rows() == 0 {
         return Ok(projections);
     }
-    let rows = Rows::new(store, queued, answer)?;
+    let rows = Rows::new(queued, answer);
     let minted = Minted {
         store,
         own: &rows.minted,
@@ -278,7 +278,7 @@ fn authoritative_projections(
 fn addressed<'a>(
     store: &storage::Step<'_>,
     queued: &'a PushEnvelope,
-    rows: &Rows<'a>,
+    rows: &'a Rows<'_>,
     change: &'a AuthoritativeChange,
 ) -> RemoteResult<(&'a str, Cow<'a, str>)> {
     match change {
@@ -468,9 +468,12 @@ fn bound_value(value: &mut Value, minted: &Minted<'_>) -> RemoteResult<bool> {
 }
 
 /// docs/spec/storage/ids.md, Behind
+type Written<'a> = BTreeMap<String, (&'a str, Cow<'a, str>)>;
+
+/// docs/spec/storage/ids.md, Behind
 struct Rows<'a> {
     inserted: BTreeMap<(&'a str, &'a str), usize>,
-    written: BTreeMap<String, (&'a str, Cow<'a, str>)>,
+    written: std::cell::OnceCell<Written<'a>>,
     /// docs/spec/sync/remote.yaml, Settled
     minted: BTreeMap<&'a str, (&'a str, &'a str)>,
     /// docs/spec/sync/remote.yaml, Settled
@@ -478,18 +481,50 @@ struct Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
-    fn new(
-        store: &storage::Step<'_>,
-        queued: &'a PushEnvelope,
-        answer: &'a RecordAnswer,
-    ) -> RemoteResult<Self> {
+    fn new(queued: &'a PushEnvelope, answer: &'a RecordAnswer) -> Self {
         let inserted = answer
             .inserts
             .iter()
             .map(|insert| ((insert.table.as_str(), insert.id.as_str()), insert.ordinal))
             .collect();
+        let minted = answer
+            .inserts
+            .iter()
+            .filter_map(|insert| {
+                let local = queued.id_allocations.get(insert.ordinal)?;
+                Some((local.as_str(), (insert.table.as_str(), insert.id.as_str())))
+            })
+            .collect();
+        let mut images = BTreeMap::new();
+        if answer
+            .authoritative
+            .iter()
+            .any(|change| matches!(change, AuthoritativeChange::Whole { .. }))
+        {
+            for (at, wrote) in queued.rows.iter().enumerate() {
+                images
+                    .entry((wrote.table.as_str(), wrote.row_id.as_str()))
+                    .or_insert(at);
+            }
+        }
+        Self {
+            inserted,
+            written: std::cell::OnceCell::new(),
+            minted,
+            images,
+        }
+    }
+
+    /// docs/spec/mutations/settlement.yaml, Written
+    fn written(
+        &self,
+        store: &storage::Step<'_>,
+        queued: &'a PushEnvelope,
+    ) -> RemoteResult<&Written<'a>> {
+        if let Some(written) = self.written.get() {
+            return Ok(written);
+        }
         let mut written = BTreeMap::new();
-        // docs/spec/mutations/settlement.yaml, Written
         for (table, row_id) in &queued.local_images {
             let (local, hosted) = match filing(store, table, row_id)? {
                 Some(filing) => {
@@ -514,39 +549,14 @@ impl<'a> Rows<'a> {
                 written.entry(hosted).or_insert((table.as_str(), local));
             }
         }
-        let minted = answer
-            .inserts
-            .iter()
-            .filter_map(|insert| {
-                let local = queued.id_allocations.get(insert.ordinal)?;
-                Some((local.as_str(), (insert.table.as_str(), insert.id.as_str())))
-            })
-            .collect();
-        let mut images = BTreeMap::new();
-        if answer
-            .authoritative
-            .iter()
-            .any(|change| matches!(change, AuthoritativeChange::Whole { .. }))
-        {
-            for (at, wrote) in queued.rows.iter().enumerate() {
-                images
-                    .entry((wrote.table.as_str(), wrote.row_id.as_str()))
-                    .or_insert(at);
-            }
-        }
-        Ok(Self {
-            inserted,
-            written,
-            minted,
-            images,
-        })
+        Ok(self.written.get_or_init(|| written))
     }
 
     /// docs/spec/sync/remote.yaml, Settled
     fn local_id(
         &self,
         store: &storage::Step<'_>,
-        queued: &PushEnvelope,
+        queued: &'a PushEnvelope,
         table: &str,
         server_id: &str,
     ) -> RemoteResult<Option<String>> {
@@ -561,7 +571,7 @@ impl<'a> Rows<'a> {
                 });
         }
         if let Some((_, row_id)) = self
-            .written
+            .written(store, queued)?
             .get(server_id)
             .filter(|(written, _)| *written == table)
         {

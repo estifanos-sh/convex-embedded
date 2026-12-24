@@ -615,12 +615,14 @@ Assigned:
     (Born), so no record keyed on it meets another state (`lean/Embedded/RichBorn.lean`,
     `named_reads`, `named_lands`). A value naming a row its own push inserts names it by the id
     the device minted there and by the hosted id on the deployment (fields/lineage.yaml, Row): as
-    that push settles, a held field still the device's own seed is seeded again from its value
-    spelled as the deployment's row holds it, each minted id of those rows at any position, as the
-    deployment binds a handler's arguments (storage/ids.md, Behind), each unsent record keyed
+    that push settles, a held field but a text, still the device's own seed, is seeded again from
+    its value spelled as the deployment's row holds it, each minted id of those rows at any
+    position, as the deployment binds a handler's arguments (storage/ids.md, Behind), each unsent record keyed
     again onto it by item id, so every later push names the deployment's seed and none runs at
     head; a record the re-key refuses is kept as a `rejected` revision in that settlement and
-    leaves the order unsent (principles.NoLoss). A record already sent is not keyed again: the
+    leaves the order unsent (principles.NoLoss). A text whose whole value is such an id is not
+    seeded again, for it holds no item to key a record by: a record keyed on it runs at head
+    (fields/log.yaml, Outrun). A record already sent is not keyed again: the
     session carries one call at a time (sync/push.yaml, Serial), and a record naming the row goes
     behind its insert, so one sent went in the call this settlement answers, keyed by the
     deployment on its own seed, whose answer lands the head it applied on. A log-kind field's ids
@@ -644,6 +646,7 @@ Assigned:
       fields/log.Born,
       fields/log.Seeded,
       fields/log.Reseeded,
+      fields/log.Outrun,
       principles.Convex,
       fields/lineage.Row,
       sync/push.Serial,

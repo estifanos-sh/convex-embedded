@@ -6,7 +6,8 @@ use crate::keyspace::memberships::PageNames;
 use crate::types::{HeldRow, Membership, RecordOrder, RowKey};
 use std::borrow::Cow;
 
-use super::adopt::{Delivered, Fresh};
+use super::super::revision::REVISIONS;
+use super::adopt::{Delivered, Fresh, Match};
 use super::{Deletion, Ids, Located, Membered, PartsDisclosure, Resolved, ResultDisclosure, Stood};
 
 /// docs/spec/sync/pages.yaml, Unchanged
@@ -241,9 +242,11 @@ impl Txn<'_> {
         let paired = self.remote_page_lineages(&fresh)?;
         self.hosted_numbers_note(fresh.iter().map(|(record, _)| &**record))?;
         let mut projection = self.remote_doc_located(
-            &mut fresh.into_iter().map(Ok),
+            &mut fresh
+                .into_iter()
+                .map(|(record, found)| Ok((record, Match::Found(found)))),
             Delivered::Page,
-            &mut located,
+            Some(&mut located),
             &mut ids,
         )?;
         projection.unprinted = unprinted;
@@ -558,16 +561,20 @@ impl Txn<'_> {
         // docs/spec/sync/push.yaml, Answered
         let mut settled = Vec::new();
         let mut cleared = Vec::new();
+        // docs/spec/storage/ids.md, First
+        let mut mapped = Vec::with_capacity(projections.len());
         for projection in projections {
             self.store().def(&projection.table)?;
-            let mapping = self.projection_map_remote_id(
+            mapped.push(self.projection_map_remote_id(
                 &projection.table,
                 &projection.server_document_id,
                 projection.local_document_id.as_deref(),
                 projection.received_time,
                 projection.logical_clock,
-            )?;
-            let local_id = mapping.local_id;
+            )?);
+        }
+        for (projection, mapping) in projections.iter().zip(mapped) {
+            let local_id = mapping.local_id.clone();
             ids.file(
                 &projection.table,
                 &projection.server_document_id,
@@ -602,11 +609,23 @@ impl Txn<'_> {
                     ));
                 }
             }
-            applicable.push(projection);
+            applicable.push((projection, mapping));
         }
-        let mut result = self.remote_doc_page_write(
-            applicable.into_iter().map(Cow::Borrowed).collect(),
+        let mut result = self.remote_doc_located(
+            &mut applicable.into_iter().map(|(projection, mapping)| {
+                let matched = if mapping.stands(&projection.server_document_id)
+                    && projection.table != REVISIONS
+                {
+                    Match::Mapped(mapping)
+                } else {
+                    Match::Found(
+                        self.id_hosted_headed(&projection.table, &projection.server_document_id)?,
+                    )
+                };
+                Ok((Cow::Borrowed(projection), matched))
+            }),
             Delivered::Settled(born),
+            None,
             &mut ids,
         )?;
         for (table, local_id, now_ms, accepted) in settled {
