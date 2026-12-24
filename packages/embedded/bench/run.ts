@@ -857,6 +857,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
       "costs",
     ],
     ["core text naming a row", core, ["scale", "naming", pack, socket, dir("naming")], "costs"],
+    ["core unmade insert", core, ["scale", "unmade", pack, socket, dir("unmade")], "costs"],
     ["core founded", core, ["scale", "founded", notes, pack, socket, dir("founded")], "costs"],
     ["core receipt replays", core, ["scale", "rejoined", pack, socket, dir("rejoined")], "costs"],
     ["core unfiled insert", core, ["scale", "unfiled", pack, socket, dir("unfiled")], "costs"],

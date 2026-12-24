@@ -246,6 +246,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("closed") => paired::closed::run(&args[1..]),
         Some("mismatched") => paired::mismatched::run(&args[1..]),
         Some("naming") => paired::naming::run(&args[1..]),
+        Some("unmade") => paired::unmade::run(&args[1..]),
         Some("mistaken") => paired::mistaken::run(&args[1..]),
         Some("dormant") => paired::dormant::run(&args[1..]),
         Some("carried") => paired::carried::run(&args[1..]),
@@ -298,7 +299,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | repacked | keystrokes | bounded | inserts | exhausted | grown | spaced | downed | devices | reserved | known | created | followed | scrolled | oracle | answers | left | parked | keyed | lost | stored | laid | quoted | closed | mismatched | naming | mistaken | dormant | carried | crossed | reopened | audiences | borne | ordered | authored | tampered | reseated | stale | refenced | reached | looked | recovered | restored | pushed | queried | answered | searched | sized | foreseen | handed | watched | withheld | revised | walked | undone | unseated | belated | tick | host"
+                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | repacked | keystrokes | bounded | inserts | exhausted | grown | spaced | downed | devices | reserved | known | created | followed | scrolled | oracle | answers | left | parked | keyed | lost | stored | laid | quoted | closed | mismatched | naming | unmade | mistaken | dormant | carried | crossed | reopened | audiences | borne | ordered | authored | tampered | reseated | stale | refenced | reached | looked | recovered | restored | pushed | queried | answered | searched | sized | foreseen | handed | watched | withheld | revised | walked | undone | unseated | belated | tick | host"
             );
             ExitCode::FAILURE
         }

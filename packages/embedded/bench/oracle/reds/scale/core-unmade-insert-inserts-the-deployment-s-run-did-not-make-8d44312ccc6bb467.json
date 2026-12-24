@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core unmade insert",
+  "gate": "inserts the deployment's run did not make, of a claim of two rows, the first taken: the device drops each, holds the deployment's rows, and its next write lands",
+  "owner": "unmade insert (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
+  "cause": "his app opened again shows the row. The settlement drops the row from the store (crates/storage/src/store/remote/settle.rs, remote_push_apply), but marks the push's room frame heard (push_frames_settle), and that frame still inserts the row. The deployment holds no such row, so no mark ever decides the cell, and the next render of the frame writes the row back (crates/storage/src/store/overlay.rs, room_written). A rejected can list single units (docs/spec/sync/peers.yaml, Withdrawn), but no device signs one for an applied record"
+}

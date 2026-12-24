@@ -90,6 +90,21 @@ export const claim = replicated.mutation({
   },
 });
 
+/** Rows `from` to `from + count` of `run` holding `body`, each unless the run holds one already. */
+export const claims = replicated.mutation({
+  args: { run: v.string(), from: v.number(), count: v.number(), body: v.string() },
+  handler: async (ctx, { run, from, count, body }) => {
+    for (let n = from; n < from + count; n += 1) {
+      const held = await ctx.db
+        .query("reads")
+        .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+        .first();
+      if (held === null) await ctx.db.insert("reads", { run, n, body });
+    }
+    return null;
+  },
+});
+
 /** What `ctx.db[name]` answers `args`: the data model types no table its schema leaves out. */
 const untyped = async (db: object, name: string, args: unknown[]): Promise<unknown> => {
   const call: unknown = Reflect.get(db, name);
