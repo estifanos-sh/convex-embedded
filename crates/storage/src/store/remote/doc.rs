@@ -266,7 +266,8 @@ impl Txn<'_> {
         }
         let found = self.id_projected(table, id)?;
         let taken = matches!(lineage, Lineage::Stated(_))
-            && matches!(&found, Some((_, Some(head))) if head.server_document_id != hosted);
+            && (found.as_ref())
+                .is_some_and(|(held, _)| held.mapping.hosted().is_some_and(|held| held != hosted));
         Ok(if taken {
             (None, None)
         } else {
