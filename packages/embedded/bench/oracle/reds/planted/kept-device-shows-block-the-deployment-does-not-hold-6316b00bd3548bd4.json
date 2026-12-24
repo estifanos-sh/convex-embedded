@@ -1,0 +1,28 @@
+{
+  "side": "planted",
+  "class": "kept | device # shows block # the deployment does not hold",
+  "steps": [
+    {
+      "op": "split",
+      "at": 1,
+      "block": 1
+    },
+    {
+      "op": "gather"
+    },
+    {
+      "op": "remove",
+      "at": 0,
+      "block": 1
+    },
+    {
+      "op": "rotate"
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 0,
+  "owner": "struck (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
+  "cause": "device 1 splits block 1 and its frame reaches device 0, which removes that block; a reset empties device 1 before its push is answered. It sends the split again from its outbox under the same writer and counter, and the application refuses it, but its store holds no frame of the record, so it owes no `rejected` (docs/spec/sync/peers.yaml, Unsigned, Listed), and nothing else tells device 0 the record was refused (docs/spec/sync/peers.yaml, Status). The same split refused without the reset is taken back"
+}
