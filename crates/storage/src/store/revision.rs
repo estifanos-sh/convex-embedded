@@ -643,6 +643,9 @@ impl Txn<'_> {
             .driver
             .keys(&mut |keys| keys.dirty_revisions_at(&identity, commit_seq))?;
         let mut committed = Vec::new();
+        if rows.is_empty() {
+            return Ok(committed);
+        }
         let def = self.store().def(REVISIONS)?;
         for row in &rows {
             // docs/spec/mutations/revisions.yaml, Refused

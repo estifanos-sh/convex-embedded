@@ -110,6 +110,29 @@ fn counted(store: &EmbeddedStore, table: &str) -> Result<usize, String> {
     Ok(usize::try_from(count).unwrap_or(usize::MAX))
 }
 
+/// The refusals `store` keeps: its revisions but the notices beside them, one a refused place
+/// (docs/spec/mutations/revisions.yaml, Refused).
+fn refusals(store: &EmbeddedStore) -> Result<usize, String> {
+    let (rows, _) = store
+        .doc()
+        .page()
+        .read(&storage::ReadSpec {
+            table: REVISIONS.to_owned(),
+            index: None,
+            bounds: None,
+            order: storage::Order::Asc,
+            page_size: None,
+            resume_after_key: None,
+        })
+        .map_err(|error| error.to_string())?;
+    let mut kept = 0;
+    for row in rows.iter() {
+        let row = Value::decode(row.bytes).map_err(|error| error.to_string())?;
+        kept += usize::from(row.get("subject").and_then(Value::as_str) != Some("notice"));
+    }
+    Ok(kept)
+}
+
 fn relist(items: &str) -> Value {
     let mut tags = Object::new();
     tags.insert("tags", Value::Array(vec![Value::String(items.to_owned())]));
@@ -173,7 +196,7 @@ fn refused(dir: &Path, unread: Unread, resumes: Resumes) -> Result<Told, String>
     storage::REFUSE.store(false, relaxed);
     Ok(Told {
         heard: revisions(&events(&mut deployment)),
-        kept: counted(&store, REVISIONS)?,
+        kept: refusals(&store)?,
         ran,
     })
 }
@@ -826,7 +849,7 @@ fn denied(dir: &Path, unread: Unread) -> Result<Told, String> {
     });
     Ok(Told {
         heard: revisions(&events(&mut deployment)),
-        kept: counted(&store, REVISIONS)?,
+        kept: refusals(&store)?,
         ran,
     })
 }
