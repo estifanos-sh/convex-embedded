@@ -94,7 +94,7 @@ fn files(dir: &Path) -> Result<usize, String> {
 
 /// Alice's vault and its secret, whose pay is `pay`, by their deployment ids, once Bob is a member
 /// of the vault and holds the secret, so their devices share its room.
-fn shared(world: &mut World, pay: &Value) -> Result<(Value, Value), String> {
+pub(super) fn shared(world: &mut World, pay: &Value) -> Result<(Value, Value), String> {
     let vaults = super::audiences::vaults(world, pay, (1, 0), "quoted")?;
     let vault = vaults.first().ok_or("the deployment holds no vault")?;
     super::audiences::joined(world, 1, (vault, ROOM))?;
@@ -118,7 +118,7 @@ fn shared(world: &mut World, pay: &Value) -> Result<(Value, Value), String> {
 }
 
 /// The secret of a vault Alice keeps to herself, by its deployment id, which Bob's device never read.
-fn unheld(world: &mut World) -> Result<Value, String> {
+pub(super) fn unheld(world: &mut World) -> Result<Value, String> {
     let vaults = super::audiences::vaults(world, &pay(), (1, 0), "unheld")?;
     let vault = vaults.first().ok_or("the deployment holds no such vault")?;
     world
@@ -440,7 +440,7 @@ fn later(pack: &str, program: &str, dir: &Path, case: Later) -> Result<Left, Str
         let sealing = std::cell::RefCell::new(Vec::new());
         if case == Later::Forwarded {
             world.restart_between(1, true, &|path| {
-                *sealing.borrow_mut() = super::laid::updated(path, None)?;
+                *sealing.borrow_mut() = super::laid::updated(path, "vaults:repay", None)?;
                 Ok(())
             })?;
             world.network(1, false)?;

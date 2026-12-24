@@ -818,6 +818,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core unfiled insert", core, ["scale", "unfiled", pack, socket, dir("unfiled")], "costs"],
     ["core laid arguments", core, ["scale", "laid", pack, socket, dir("laid")], "costs"],
     ["core quoted argument", core, ["scale", "quoted", pack, socket, dir("quoted")], "costs"],
+    ["core resealed forward", core, ["scale", "resealed", pack, socket, dir("resealed")], "costs"],
     ["core plain answers", core, ["scale", "answers", pack, socket, dir("answers")], "costs"],
     ["core withheld rows", core, ["scale", "withheld", pack, socket, dir("withheld")], "crypto"],
     ["core revised growth", core, ["scale", "revised", pack, dir("revised")], "crypto"],

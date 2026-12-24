@@ -237,6 +237,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("removed") => paired::removed::run(&args[1..]),
         Some("laid") => paired::laid::run(&args[1..]),
         Some("quoted") => paired::quoted::run(&args[1..]),
+        Some("resealed") => paired::resealed::run(&args[1..]),
         Some("closed") => paired::closed::run(&args[1..]),
         Some("mismatched") => paired::mismatched::run(&args[1..]),
         Some("naming") => paired::naming::run(&args[1..]),

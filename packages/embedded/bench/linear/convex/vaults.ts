@@ -528,6 +528,35 @@ export const relabel = replicated.mutation({
 });
 
 /**
+ * `memo` labelled `label` once the secret `beside` stands, and its run counted, unless `memo` is
+ * labelled `unless`, which it refuses, or `over`, whose run spends past Convex's limit of index
+ * ranges. It writes `pay` nowhere: the `resealed` check seals it by an update of the application.
+ */
+export const shelve = replicated.mutation({
+  args: {
+    memo: v.id("memos"),
+    vault: v.id("vaults"),
+    beside: v.id("secrets"),
+    run: v.string(),
+    label: v.string(),
+    unless: v.string(),
+    over: v.string(),
+    pay: v.any(),
+  },
+  handler: async (ctx, { memo, vault, beside, run, label, unless, over }) => {
+    if ((await ctx.db.get("secrets", beside)) === null) throw new ConvexError({ code: "NO_ROW" });
+    const row = await ctx.db.get(memo);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    if (row.label === unless) throw new ConvexError({ code: "LABELLED", label: unless });
+    if ((row.label ?? "none") === over) await seated(ctx, vault, 0, 5_000, undefined);
+    await ctx.db.insert("reads", { run, n: 0, body: label });
+    await ctx.db.patch(memo, { label });
+    return null;
+  },
+});
+
+/**
  * Reads `vault`'s ledger rows, and once the read is refused, catches it and inserts a ledger row
  * of `vault`: the rows it read, or the error it caught and whether the insert after it ran.
  */

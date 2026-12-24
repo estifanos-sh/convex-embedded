@@ -68,6 +68,7 @@ pub(super) mod rejoined;
 pub(super) mod removed;
 pub(super) mod reopened;
 pub(super) mod repointed;
+pub(super) mod resealed;
 pub(super) mod reseated;
 pub(super) mod reserved;
 pub(super) mod resident;

@@ -152,9 +152,13 @@ fn items(section: &str, bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> 
 }
 
 /// Bob's placed pack, beside the store at `store`, as an update of the application places it:
-/// `vaults:repay` declaring `sealed` its sealed arguments, or none, under a manifest no key signed,
+/// `function` declaring `sealed` its sealed arguments, or none, under a manifest no key signed,
 /// which the bench's devices install as an application built without a key does.
-pub(super) fn updated(store: &Path, sealed: Option<Value>) -> Result<Vec<u8>, String> {
+pub(super) fn updated(
+    store: &Path,
+    function: &str,
+    sealed: Option<Value>,
+) -> Result<Vec<u8>, String> {
     let dir = store
         .parent()
         .ok_or("a store in no directory")?
@@ -175,16 +179,16 @@ pub(super) fn updated(store: &Path, sealed: Option<Value>) -> Result<Vec<u8>, St
     let Ok(Value::Array(mut described)) = Value::decode(&functions.1) else {
         return Err("a pack whose functions are no array".to_owned());
     };
-    let repay = described
+    let declared = described
         .iter_mut()
         .find_map(|item| match item {
-            Value::Object(item) if item.get("name").and_then(Value::as_str) == Some(ANY) => {
+            Value::Object(item) if item.get("name").and_then(Value::as_str) == Some(function) => {
                 Some(item)
             }
             _ => None,
         })
-        .ok_or("a pack with no vaults:repay")?;
-    repay.insert("sealed", sealed.unwrap_or(Value::Null));
+        .ok_or_else(|| format!("a pack with no {function}"))?;
+    declared.insert("sealed", sealed.unwrap_or(Value::Null));
     functions.1 = Value::Array(described).encode();
     let bytes = pack::encode("app", items).map_err(|error| error.to_string())?;
     let section = pack::Section::new("app", pack::Digest::of(&bytes), bytes.len() as u64)
@@ -216,7 +220,7 @@ fn relaunched(
 ) -> Result<(), String> {
     let update = move |sealed: Option<Value>| {
         move |path: &Path| {
-            let read = updated(path, sealed.clone())?;
+            let read = updated(path, ANY, sealed.clone())?;
             original.borrow_mut().clone_from(&read);
             Ok(())
         }
@@ -369,7 +373,7 @@ fn measured(pack: &str, program: &str, dir: &Path, run: Run) -> Result<Laid, Str
                     &*original.borrow(),
                 )
                 .map_err(|error| error.to_string()),
-                Run::Unsealed => updated(path, None).map(|_| ()),
+                Run::Unsealed => updated(path, ANY, None).map(|_| ()),
                 _ => Ok(()),
             }
         })?;
