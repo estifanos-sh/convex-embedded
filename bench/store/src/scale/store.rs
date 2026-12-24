@@ -31,9 +31,9 @@ pub use kept::{
     relocated, retyping, revived, rotted, unkept, unwritten,
 };
 use kept::{DRAFTS, keeper, keeping};
-pub(crate) use notes::{NOTES, mutate, note, open_with};
+use notes::upload;
+pub(crate) use notes::{NOTES, mutate, note, open_with, settle};
 pub use notes::{convex_id, files, held, notes};
-use notes::{settle, upload};
 pub use removed::{Removed, removed};
 
 const ITEMS: &str = "items";

@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "withdrawn units",
+  "gate": "withdrawn emptied: a refused frame falls at a member though its author's store emptied before it signed",
+  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+  "cause": "an emptied store holds neither the frame nor that it owes a verdict, so none is signed (crates/remote/src/link/room/messages.rs, refused; docs/spec/sync/peers.yaml, Listed)"
+}

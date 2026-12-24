@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "withdrawn units",
+  "gate": "withdrawn cleared: a refused frame falls at a member though its author's partition cleared with the room closed",
+  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+  "cause": "a clear keeps the own frames of the rooms the device holds seated alone, so a closed room's undecided frame goes while its push stays queued, and the refusal signs none (crates/storage/src/store/views/identity.rs, clear; docs/spec/sync/peers.yaml, Forked, Listed)"
+}
