@@ -71,7 +71,13 @@ import type {
   Unframed,
   Sourced,
 } from "../../../../docs/spec/sync/peers.yaml";
-import type { Audience, Image, Rooted, Stated } from "../../../../docs/spec/fields/sealed.yaml";
+import type {
+  Audience,
+  File,
+  Image,
+  Rooted,
+  Stated,
+} from "../../../../docs/spec/fields/sealed.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Located } from "../../../../docs/spec/runtime/dispatch.yaml";
@@ -594,14 +600,44 @@ export class Capture implements HostedReader {
       this.#moved.set(table, id, true);
   }
 
+  /** {@link Stated} */
+  protected static filed(this: void, validator: string): boolean {
+    const decoded: unknown = JSON.parse(validator);
+    return (
+      typeof decoded === "object" &&
+      decoded !== null &&
+      Reflect.get(decoded, "type") === "id" &&
+      Reflect.get(decoded, "tableName") === "_storage"
+    );
+  }
+
+  /** {@link Audience}, {@link File} */
+  async attached(): Promise<void> {
+    for (const { table, rowId, field, audience: from, digest } of this.priors) {
+      const declared = this.installation.sealed.get(table)?.find((each) => each.field === field);
+      if (declared === undefined || !Capture.filed(declared.validator)) continue;
+      const row = await this.known(table, rowId);
+      const to = row?.[declared.audience];
+      if (typeof to !== "string" || to === from) continue;
+      if (this.#hasher.digest(row?.[field]) !== digest) continue;
+      const id = this.normalized(declared.table, to);
+      if (id !== null && (await this.keyless(declared.table, id))) continue;
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `${table}.${field} of ${rowId} names a file sealed to the audience the row leaves: name one sealed to the audience it enters.`,
+      );
+    }
+  }
+
   /** {@link Audience} */
   #prior(table: string, id: string, current: GenericDocument, next: GenericDocument): void {
-    if (this.source !== undefined) return;
-    for (const { field, audience } of this.installation.sealed.get(table) ?? []) {
+    for (const { field, audience, validator } of this.installation.sealed.get(table) ?? []) {
       const from = current[audience];
       const held = current[field];
-      if (typeof from !== "string" || !(held instanceof ArrayBuffer)) continue;
+      if (typeof from !== "string" || held === undefined) continue;
       if (Object.is(from, next[audience]) && Value.equal(held, next[field])) continue;
+      if (!(typeof held === "string" ? Capture.filed(validator) : held instanceof ArrayBuffer))
+        continue;
       this.precede([
         { table, rowId: id, field, audience: from, digest: this.#hasher.digest(held) },
       ]);
@@ -632,6 +668,7 @@ export class Capture implements HostedReader {
       const declared = this.installation.sealed.get(table)?.find((each) => each.field === field);
       const to = declared === undefined ? undefined : row?.[declared.audience];
       if (declared === undefined || typeof to !== "string" || to === from) continue;
+      if (Capture.filed(declared.validator)) continue;
       if (this.#hasher.digest(row?.[field]) !== digest) continue;
       const id = this.normalized(declared.table, to);
       if (id !== null && (await this.keyless(declared.table, id)))

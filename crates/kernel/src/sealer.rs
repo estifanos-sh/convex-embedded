@@ -2347,7 +2347,6 @@ impl Sealer {
             .get(table)
             .into_iter()
             .flatten()
-            .filter(|field| !field.file)
             .filter_map(|field| {
                 let from = before.get(&field.audience).and_then(Value::as_str)?;
                 let to = after.get(&field.audience).and_then(Value::as_str)?;
@@ -2410,15 +2409,7 @@ impl Sealer {
                 ((false, false), Some(envelope)) => {
                     moved.push((field, audience, from, to, envelope));
                 }
-                _ => {
-                    return Err(refused(
-                        "EMBEDDED_INVALID_ARGUMENT",
-                        &format!(
-                            "a move of {table}.{field} between a keyed and a keyless audience of {audience}"
-                        ),
-                    )
-                    .into());
-                }
+                _ => return Err(immovable((table, &field), &audience, kinds.0 == kinds.1).into()),
             }
         }
         let mut swaps = Vec::with_capacity(moved.len());
@@ -3500,6 +3491,21 @@ fn draw<T>(
     let sealed = seal(keys);
     keys.drawn(store)?;
     Ok(sealed)
+}
+
+/// docs/spec/fields/sealed.yaml, Audience, Image
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn immovable((table, field): (&str, &str), audience: &str, keyed: bool) -> Failure {
+    let what = if keyed {
+        format!(
+            "{table}.{field} names a file sealed to the audience the row leaves: name one sealed to the audience it enters"
+        )
+    } else {
+        format!("a move of {table}.{field} between a keyed and a keyless audience of {audience}")
+    };
+    refused("EMBEDDED_INVALID_ARGUMENT", &what)
 }
 
 /// docs/spec/fields/sealed.yaml, Audience, Suited

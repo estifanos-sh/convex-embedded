@@ -247,9 +247,7 @@ export class Run {
     await this.capture.flush();
     this.#refuse();
     const { rows, fields } = this.capture.ledger.answer;
-    const { restores, admitted, deferrals, cancels } = this.capture;
-    /** docs/spec/fields/sealed.yaml, Audience */
-    const priors = this.#replay === undefined ? this.capture.priors : [];
+    const { restores, admitted, deferrals, cancels, priors } = this.capture;
     const loaded = (await Loaded.decode(this.ctx)?.delta()) ?? "";
     const refiled = this.capture.refiled();
     return {
@@ -288,6 +286,7 @@ export class Run {
   async settle(rooted = true): Promise<void> {
     await this.#settled();
     this.#refuse();
+    await this.capture.attached();
     if (rooted) await this.capture.rooted();
   }
 

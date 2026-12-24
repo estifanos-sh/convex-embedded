@@ -349,7 +349,7 @@ export class Recorder extends Capture implements HostedWriter {
       const row = moved ? value[sealed.audience] : current?.[sealed.audience];
       const id = typeof row === "string" ? this.real.normalizeId(sealed.table, row) : null;
       const enveloped =
-        Recorder.#filed(sealed.validator) && typeof held === "string"
+        Capture.filed(sealed.validator) && typeof held === "string"
           ? (
               await this.ask.runQuery(this.installation.component.protocol.sealed, {
                 storageIds: [held],
@@ -369,17 +369,6 @@ export class Recorder extends Capture implements HostedWriter {
       );
     }
     return checks;
-  }
-
-  /** {@link Stated} */
-  static #filed(this: void, validator: string): boolean {
-    const decoded: unknown = JSON.parse(validator);
-    return (
-      typeof decoded === "object" &&
-      decoded !== null &&
-      Reflect.get(decoded, "type") === "id" &&
-      Reflect.get(decoded, "tableName") === "_storage"
-    );
   }
 
   /** {@link Assigned} */

@@ -268,7 +268,11 @@ Audience:
     `rejected` revision (mutations/admission.yaml, Superseded), a forwarded call's only where no
     caller is left to hear it (mutations/revisions.yaml, Called), and a device whose account is no
     member of the destination refuses a move of a row with a sealed field
-    `EMBEDDED_INVALID_ARGUMENT`, writing nothing.
+    `EMBEDDED_INVALID_ARGUMENT`, writing nothing. A sealed file (File) is not sealed again, since
+    its bytes would be another file's: a run that leaves a row of a keyed audience naming a file
+    sealed to another is refused `EMBEDDED_INVALID_ARGUMENT`, writing nothing, on the device and on
+    the deployment, whoever called it. The application attaches the file again, naming in the moving
+    call one sealed to the destination, and a row naming no file moves.
   from: [principles.Authorization, principles.Typed, principles.Convex]
 
 Unindexed:
