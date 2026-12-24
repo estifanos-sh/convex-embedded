@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core parked action",
-  "gate": "a given-up account's sealed save is never kept plain by the store account's view",
-  "owner": "call binding (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-  "cause": "the core seals a save refused as its account was given up with the keys of whichever account the store holds by then, or lays it plain by that account's view of the audience (crates/kernel/src/carry.rs, keep_given; docs/spec/mutations/revisions.yaml, Called)"
-}

@@ -236,9 +236,10 @@ impl Core {
             crate::identity::Maker::Held(partition) => (partition.as_str(), false),
             crate::identity::Maker::Unread => (self.identity.signed_out(), true),
         };
+        let own = !unread && self.outbox.sealer.keys_of(partition);
         let partition = partition.to_owned();
         let mut kept = Vec::new();
-        let stored = self.seal_stored(&request.name, &mut args, &mut |step, args| {
+        let stored = self.seal_stored((&request.name, own), &mut args, &mut |step, args| {
             kept = step.outbox().refused(
                 (&partition, unread),
                 (&durable, &request.name, args),

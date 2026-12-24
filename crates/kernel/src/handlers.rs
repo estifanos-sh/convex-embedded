@@ -1094,14 +1094,14 @@ impl Handlers {
             &mut crate::sealer::Sealer,
             &mut seal::Entropy,
         ),
-        name: &str,
+        (name, own): (&str, bool),
         args: &mut Value,
     ) -> Result<(), Failure> {
         let Some(function) = self.registry.get(canonical(name)) else {
             return Ok(());
         };
         let declared = self.registry.declared(function)?;
-        sealer.seal_laid(step, entropy, &declared.sealed, args)
+        sealer.seal_laid(step, entropy, (&declared.sealed, own), args)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Harness

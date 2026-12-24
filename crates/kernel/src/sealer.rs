@@ -581,6 +581,13 @@ impl Sealer {
         self.held.unload();
     }
 
+    /// docs/spec/mutations/revisions.yaml, Called
+    pub(crate) fn keys_of(&self, partition: &str) -> bool {
+        self.held
+            .keys()
+            .is_some_and(|keys| keys.partition() == partition)
+    }
+
     /// docs/spec/sync/sealer.yaml, Stood
     pub(crate) fn stand(
         &mut self,
@@ -599,10 +606,7 @@ impl Sealer {
             self.queue = queue::Queue::default();
             self.stood = Some(partition.clone());
         }
-        if self
-            .held
-            .keys()
-            .is_some_and(|keys| keys.partition() == partition)
+        if self.keys_of(&partition)
             || matches!(self.held.phase(), Some(Unready::Unnamed { changes: unnamed }) if *unnamed == changes)
         {
             return false;
@@ -1894,7 +1898,7 @@ impl Sealer {
         &mut self,
         store: &storage::Step<'_>,
         entropy: &mut Entropy,
-        sealed: &[crate::handlers::SealedArg],
+        (sealed, own): (&[crate::handlers::SealedArg], bool),
         args: &mut Value,
     ) -> Result<(), Failure> {
         let Value::Object(object) = args else {
@@ -1909,8 +1913,8 @@ impl Sealer {
                 continue;
             }
             let hosted = match object.get(&arg.audience).and_then(Value::as_str) {
-                Some(row) => named(store, &table, row)?,
-                None => None,
+                Some(row) if own => named(store, &table, row)?,
+                _ => None,
             };
             let laid = match hosted {
                 Some(row) => self.seal_stored(store, entropy, &placed, (&table, &row), plain)?,
