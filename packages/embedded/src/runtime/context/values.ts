@@ -495,7 +495,8 @@ export function decodeValue(input: unknown): Value | undefined {
     typeof input === "number" ||
     typeof input === "boolean" ||
     typeof input === "string" ||
-    input instanceof ArrayBuffer
+    input instanceof ArrayBuffer ||
+    input instanceof CommitTsPlaceholder
   )
     return input;
   if (Array.isArray(input)) {
