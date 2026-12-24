@@ -203,6 +203,18 @@ impl Txn<'_> {
         })
     }
 
+    fn sourced<T>(
+        &self,
+        source: i64,
+        read: &mut dyn FnMut() -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let bound = self.driver.generation();
+        self.driver.generation_write(source);
+        let answer = read();
+        self.driver.generation_write(bound);
+        answer
+    }
+
     fn documents_source(&self) -> Result<i64, StorageError> {
         self.bootstrap_i64_read(crate::keyspace::bootstrap::CANDIDATE_SOURCE_KEY)?
             .ok_or_else(|| {
@@ -217,11 +229,8 @@ impl Txn<'_> {
         source: i64,
         cursor: Option<&DocumentCursor>,
     ) -> Result<Option<DevicePage>, StorageError> {
-        let bound = self.driver.generation();
-        self.driver.generation_write(source);
-        let schema = self.stored_schema_manifest();
-        self.driver.generation_write(bound);
-        let schema = schema?.ok_or_else(|| {
+        let schema = self.sourced(source, &mut || self.stored_schema_manifest())?;
+        let schema = schema.ok_or_else(|| {
             StorageError::IncompatibleStore(
                 "the source generation has no stored schema manifest".to_owned(),
             )
@@ -311,6 +320,7 @@ impl Txn<'_> {
             .iter()
             .map(|insert| insert.local_id.as_str())
             .collect::<FxHashSet<_>>();
+        let source = self.documents_source()?;
         for after_image in &push.after_images {
             let (Image::Value {
                 table: table_name,
@@ -327,6 +337,13 @@ impl Txn<'_> {
                 Err(error) => return Err(error),
             };
             if table.def.placement != TablePlacement::Replicated {
+                continue;
+            }
+            // docs/spec/storage/outbox.md, Hidden; docs/spec/sync/auth/partitions.yaml, Clear
+            let shown = self.sourced(source, &mut || {
+                self.read_dirty_head(table_name, document_id)
+            })?;
+            if shown.is_none() {
                 continue;
             }
             let op = match after_image {

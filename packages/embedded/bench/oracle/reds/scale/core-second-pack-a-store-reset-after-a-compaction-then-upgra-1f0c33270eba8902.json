@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core second pack",
-  "gate": "a store reset after a compaction, then upgraded: rows of a replicated table that return",
-  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-  "cause": "a clear deletes the rows its queued pushes wrote and keeps the pushes, and an upgrade renders each queued push's after-images in the candidate (crates/storage/src/store/migration/materialize.rs, materialize_push_envelope), so rows a reset emptied show again with no answer of the deployment's (docs/spec/sync/auth/partitions.yaml, Clear)"
-}
