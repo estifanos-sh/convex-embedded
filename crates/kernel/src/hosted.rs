@@ -1057,25 +1057,23 @@ impl Core {
             let sessions = std::mem::take(&mut self.hosted.sessions);
             self.hosted.waiting.extend(sessions);
         }
-        for asked in std::mem::take(&mut self.hosted.waiting).into_values() {
+        let mut waiting = std::mem::take(&mut self.hosted.waiting);
+        while let Some((call, asked)) = waiting.pop_first() {
             #[cfg(feature = "counters")]
             self.hosted.visit();
             if self.unsent(open, deployed, &asked) {
                 continue;
             }
-            let mapped = mapped(
-                &mut self.broken,
-                &mut self.budgets.hosted,
-                &self.store,
-                asked.args(),
-            );
-            let mapped = match mapped {
-                Ok(mapped) => mapped,
-                Err(error) => {
-                    let failure = Failure::from(error);
-                    self.settle(asked.call, CoreAnswer::Failed { failure });
-                    continue;
-                }
+            let held = (&*self.store, &mut self.broken);
+            let mapped = self.hosted.read(held, &mut self.budgets.hosted, |step| {
+                #[cfg(feature = "counters")]
+                storage::owed("asked")?;
+                map(step, asked.args())
+            });
+            let Some(mapped) = mapped else {
+                self.hosted.waiting.insert(call, asked);
+                self.hosted.waiting.append(&mut waiting);
+                return;
             };
             let Some(asked) = self.map_args(asked, mapped, Parked::Action) else {
                 continue;
@@ -1631,28 +1629,6 @@ pub(crate) fn threw(path: &str, message: String, data: Option<Value>) -> CoreAns
 }
 
 /// docs/spec/runtime/kernel.yaml, Mapped
-fn mapped(
-    broken: &mut crate::broken::Broken,
-    slot: &mut storage::Owed<()>,
-    store: &EmbeddedStore,
-    args: &Value,
-) -> Result<Mapped, StorageError> {
-    let mut result = Err(StorageError::Ended);
-    let took = crate::broken::Broken::held(broken.own(
-        store,
-        crate::broken::Asked::Somebody,
-        slot,
-        |step| {
-            result = map(step, args);
-            Ok(())
-        },
-    ));
-    match took {
-        Ok(()) => result,
-        Err(error) => Err(error.unwrap_or(StorageError::Ended)),
-    }
-}
-
 fn map(store: &storage::Step<'_>, args: &Value) -> Result<Mapped, StorageError> {
     loop {
         let mut swapped = args.clone();

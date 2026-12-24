@@ -424,8 +424,8 @@ Mapped:
     write may map it waits on that row, sent again only by the event that maps or drops it, or for a
     file's id by an upload's end; one naming a row that never will is refused
     `EMBEDDED_DEPENDENCY_FAILED`. Mappings only appear, so an id mapped between two reads is read
-    again at once (sync/hosted.yaml, Action). A watch whose ids the store fails to read is kept, and
-    they are read again (storage/end.md, Failed).
+    again at once (sync/hosted.yaml, Action). A watch or action whose ids the store fails to read is
+    kept, and they are read again (storage/end.md, Failed).
   from: [sync/hosted.Action, principles.Events]
 
 Barred:
