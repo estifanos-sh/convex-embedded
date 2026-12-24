@@ -148,7 +148,7 @@
     "packages/embedded/src/component/sequenced/log.ts:309-313|packages/embedded/src/component/sequenced/log.ts:331-335",
     "packages/embedded/src/sequence/fold/list.ts:893-897|packages/embedded/src/sequence/fold/list.ts:907-911",
     "packages/embedded/src/sequence/fold/row.ts:472-476|packages/embedded/src/sequence/fold/row.ts:495-499",
-    "packages/embedded/src/component/chunked/heads.ts:52-57|packages/embedded/src/server/settle.ts:102-107",
+    "packages/embedded/src/component/chunked/heads.ts:51-56|packages/embedded/src/server/settle.ts:102-107",
     "packages/embedded/src/component/keyring.ts:1142-1147|packages/embedded/src/component/keyring.ts:553-558",
     "demos/notes/convex/telemetry.ts:12-21|demos/notes/lib/telemetry.ts:3-12",
     "packages/embedded/src/runtime/globals/intl/datetime.ts:371-379|packages/embedded/src/runtime/globals/intl/duration.ts:157-165",

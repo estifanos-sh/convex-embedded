@@ -556,12 +556,12 @@ export class Cross {
         this.ctx,
         {
           ...held,
-          // docs/spec/fields/log.yaml, Issued
-          seeds: new Map(args.records.map(({ pushed }) => [pushed.counter + 1, pushed.randomSeed])),
           ...(args.identity === undefined ? {} : { identity: args.identity }),
         },
         places,
-        args.records.flatMap(({ pushed }) => pushed.held ?? []),
+        args.records.flatMap(({ pushed: { held: entries = [], randomSeed } }) =>
+          entries.map((entry) => ({ ...entry, seed: randomSeed })),
+        ),
         this.#inserted,
         this.#room,
       );

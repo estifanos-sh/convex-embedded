@@ -111,11 +111,10 @@ export class Deployment {
           writer: heads.writer,
           members: [],
           whole: heads.whole,
-          seeds: new Map(record === undefined ? [] : [[record.counter, record.seed]]),
           ...(heads.identity === undefined ? {} : { identity: heads.identity }),
         },
         Paged.decode(heads.places),
-        record?.held ?? [],
+        record?.held.map((entry) => ({ ...entry, seed: record.seed })) ?? [],
         born,
         new Room(ctx),
       );

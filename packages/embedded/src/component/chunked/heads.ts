@@ -9,14 +9,13 @@ import type { MutationCtx } from "../server";
 import type { Admissions, Viewed } from "../sequenced/admissions";
 import type { HeldAnswer } from "../sequenced/answers";
 import { ensureKind, kindValidator } from "./kind";
-import { type Prepared, type Preparation, Push } from "./push";
+import { type Prepared, type Preparation, Push, type SeededField } from "./push";
 import { framedValidator, Patched } from "./patched";
 import type { Entered } from "./source";
 import { Stale } from "./stale";
 import { digest, versionValidator } from "./version";
 import {
   type HeldCall,
-  type HeldField,
   cellFields,
   heldFieldValidator,
   landedValidator,
@@ -124,9 +123,9 @@ export class Heads {
 
   constructor(
     ctx: MutationCtx,
-    private readonly call: HeldCall & { seeds: ReadonlyMap<number, string>; identity?: string },
+    private readonly call: HeldCall & { identity?: string },
     places: readonly Place[],
-    held: readonly HeldField[],
+    held: readonly SeededField[],
     private readonly born: Rows<true>,
     room: Room,
   ) {
@@ -143,7 +142,6 @@ export class Heads {
         writer: call.writer,
         members: [],
         whole: call.whole,
-        seeds: call.seeds,
       },
       places.map(({ field, table, rowId, name }) => ({ field, table, rowId, name })),
       held,

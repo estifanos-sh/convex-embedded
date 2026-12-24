@@ -155,6 +155,9 @@ type Viewed = Checked["fields"][number] & { readonly current: boolean };
 
 const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 
+/** {@link Issued} */
+export type SeededField = HeldField & { readonly seed: string };
+
 export class Push {
   readonly #fields = new Map<string, Held>();
   readonly #edits = new Rows<Edited[]>();
@@ -174,19 +177,17 @@ export class Push {
 
   constructor(
     private readonly source: Source,
-    private readonly call: HeldCall & { readonly seeds: ReadonlyMap<number, string> },
+    private readonly call: HeldCall,
     private readonly places: readonly Place[],
-    held: readonly HeldField[],
+    held: readonly SeededField[],
     private readonly born: Rows<true> = new Rows(),
   ) {
     const own = writerTie(call.writer);
     for (const entry of held) {
-      const seed = call.seeds.get(entry.counter);
-      if (seed !== undefined)
-        this.#sent.set(entry.field, String(entry.counter), {
-          seed,
-          rows: new Imprint(seed).rows(entry.rows),
-        });
+      this.#sent.set(entry.field, String(entry.counter), {
+        seed: entry.seed,
+        rows: new Imprint(entry.seed).rows(entry.rows),
+      });
       const edits = entry.rows.map(({ address, row }) => ({
         address,
         ops: Row.decode(new Uint8Array(row), Row.OWN, own).ops,
