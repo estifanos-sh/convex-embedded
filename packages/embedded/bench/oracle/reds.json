@@ -6434,6 +6434,66 @@
     "cause": "Stage.bearer (packages/embedded/src/browser/stage.ts) decodes a token's claims with atob, which reads their UTF-8 bytes as Latin-1, so a staged call's stamp tells é apart from its JSON escape and reads it as Ã©, another subject (docs/spec/storage/stage.yaml, Stamped). Decoding them as Claims.decode does ends both, and lands with the stage's next format, since a stamp the old decoder saved would name another subject to the new one"
   },
   {
+    "side": "replay",
+    "check": "ended rewritten merged",
+    "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "two pushes beside each other on one snapshot each log a record whose handler takes the held text as an undeclared argument, and the settle folds both records' ops into text neither wrote where the later commit should stand alone as its handler's whole write (docs/spec/fields/merge.yaml, Turn)"
+  },
+  {
+    "side": "replay",
+    "check": "barred stale",
+    "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "a writer whose page no longer returns the note, and whom its mutation refuses, pushes a record over the last body he was shown. The crossing after his run compares the argument the run was handed with the one it prepares from the head, and answers `stale` before the run's own error (packages/embedded/src/component/crossing.ts, #judged): `stale` where another replica wrote the body since, NOT_A_MEMBER where nobody did, so he learns that a text he may no longer read was changed (principles.Authorization). A handler that threw is answered `stale` because it may have thrown on the old argument (docs/spec/fields/log.yaml, Prepared)"
+  },
+  {
+    "side": "replay",
+    "check": "barred outside",
+    "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "as `barred stale`, where a write outside Embedded seeded the body again: preparing the record throws `embeddedRekey` (packages/embedded/src/component/chunked/fold.ts) before the run's own error is read, where nobody's write leaves NOT_A_MEMBER"
+  },
+  {
+    "side": "replay",
+    "check": "barred forged",
+    "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "a record whose ops name the writer at the index past its own is refused as it is prepared, before the application's own refusal is read, and the refusal's reason tells whether that index is held: `unnamed` and 1 writers where nobody else wrote the body, and 2 writers and four bytes of the other writer's tie where another replica did (packages/embedded/src/component/chunked/head.ts, admit and reason). The application's NOT_A_MEMBER is never answered"
+  },
+  {
+    "side": "replay",
+    "check": "barred claimed",
+    "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "a push believes a record that says it was answered `stale` (`v`, docs/spec/sync/push.yaml, Resent) and hands its first run the text it prepares from the head (packages/embedded/src/server/call.ts, #stepped). A handler that checks the length of its argument before it checks its caller then answers a barred writer for the hidden text: TOO_LONG where another replica wrote the body since, NOT_A_MEMBER where nobody did. He chooses how much he adds, so record by record he reads its length, or whatever else the handler checks first"
+  },
+  {
+    "side": "replay",
+    "check": "barred quiet",
+    "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "as `barred stale`, where the application drops the write and returns: `stale` where another replica wrote the body since, and the record's ran answer where nobody did, though the run never wrote the body the push compares"
+  },
+  {
+    "side": "replay",
+    "check": "barred unread",
+    "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "as `barred stale`, for a writer no page ever handed the note, who knows only its id: his record keyed on the empty text the note began as is answered `stale` once anyone has typed in it, and NOT_A_MEMBER while nobody has, so the bit needs no capability and no earlier reading"
+  },
+  {
+    "side": "replay",
+    "check": "barred follow",
+    "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "a follow the writer keeps open under the capability his last page handed him, the page returning the note no more, answers `started` while nobody writes the body and `renew` once anyone does (packages/embedded/src/component/sequenced/capabilities.ts, bound), so he learns that a text he may no longer read was changed, as often as he asks and with no push. The capability rule names it a stop on later state and says nothing of the change itself (docs/spec/fields/disclosure.yaml, Capability; docs/spec/fields/feeds.yaml, Renewed); whether that one bit is allowed is Robel's to decide"
+  },
+  {
+    "side": "replay",
+    "check": "barred lent",
+    "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "as `barred stale`, for a writer the application lets write a note no query shows him: `stale` where another replica wrote the body since, and his record filed where nobody did. His run writes the body, so the run on the arguments as sent does not tell him from a reader, and the resend hands his handler the merged text (lean/Embedded/Told.lean, writer_told). Whether he may learn it is Robel's to decide, with `barred follow`"
+  },
+  {
+    "side": "replay",
+    "check": "barred follow back",
+    "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "as `barred follow`, for a body only written outside Embedded, whose field has no head to move past the page: the follow compares the value alone (packages/embedded/src/component/sequenced/capabilities.ts, bound), so it answers `renew` while the body differs from his page's and `unstarted` again once it is written back, and tells him of each such write, where a body with a log tells him once (lean/Embedded/Told.lean, follow_once, follow_again)"
+  },
+  {
     "side": "planted",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
