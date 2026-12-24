@@ -66,6 +66,7 @@ import Embedded.Tiled
 import Embedded.CounterOrder
 import Embedded.Law
 import Embedded.Chunks
+import Embedded.Indexes
 import Embedded.Crossed
 import Embedded.Granted
 import Embedded.Framed.Cases
