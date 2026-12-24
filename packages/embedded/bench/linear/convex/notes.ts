@@ -96,6 +96,34 @@ export const retitle = replicated.mutation({
 });
 
 /**
+ * `retitle` whose handler leaves the text unwritten once the note's `run` is `"locked"`: a device
+ * that has not heard the lock writes the text, and the deployment's run of the same call does not.
+ */
+export const retitleOpen = replicated.mutation({
+  args: { id: v.id("notes"), title: e.text() },
+  handler: async (ctx, { id, title }) => {
+    const note = await ctx.db.get(id);
+    if (note?.run !== "locked") await ctx.db.patch(id, { plain: title });
+    return null;
+  },
+});
+
+/**
+ * `retitle` whose handler writes the mark `[w0r1]` as `[W0R1]` once the note's `run` is `"loud"`:
+ * a device that has not heard it writes the text as typed, and the deployment's run of the same
+ * call writes other letters of the same length.
+ */
+export const retitleLoud = replicated.mutation({
+  args: { id: v.id("notes"), title: e.text() },
+  handler: async (ctx, { id, title }) => {
+    const note = await ctx.db.get(id);
+    const plain = note?.run === "loud" ? title.replace("[w0r1]", "[W0R1]") : title;
+    await ctx.db.patch(id, { plain });
+    return null;
+  },
+});
+
+/**
  * `retitle` from a handler that also reads the note `other`: a device that was not handed `other`
  * cannot run it, so it forwards the call (docs/spec/fields/disclosure.yaml, Withheld).
  */

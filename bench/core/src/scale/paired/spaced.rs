@@ -92,6 +92,13 @@ const UNANCHORED_RED: &str = "a member pages a list offline past its first page,
 const CONTINUED_RED: &str = "a member opens a list's second page offline from the end their first page shows, that page landed before they went and ending on rows its answer withholds, or opened offline itself and landed since at the row its end names, or landed under that row as its asked end, or landed so and answered again since, their core open throughout or relaunched: once back the second page shows its rows and the next write to one, never refused, save where the first page's answer carried no whole row and its end is still the device's own: there the second page is refused InvalidCursor, and the list started again from its first page shows both, nothing refused again (sync/remote.yaml, Later, Restarted; sync/pages.yaml, Stand; queries/pagination.yaml, Cursors)";
 /// The relaunched part's verdict text.
 const RELAUNCHED_RED: &str = "a member makes a note offline and types into it, relaunches online without opening it, types into it again offline and relaunches online the same way, no other member writing it: the deployment holds both marks and their device keeps no rejected revision (fields/log.yaml, Unshown; principles.yaml, NoLoss)";
+/// The corrected part's verdict text.
+const CORRECTED_RED: &str = "a member types into a text offline while the note is set loud outside, and back online the deployment's run of their call writes other letters of the same length, the page answer of its commit handed before the push's answer: their device shows the deployment's text (fields/log.yaml, Follow)";
+
+/// The unwritten part's verdict text.
+const UNWRITTEN_RED: &str = "a member types into a text offline while the note is locked outside, and back online the deployment's run of their call leaves the text unwritten, the page answer of its commit handed before the push's answer: their device shows the deployment's text, without the keystroke (fields/log.yaml, Follow)";
+/// The unwatched part's verdict text.
+const UNWATCHED_RED: &str = "a member types into a text they watch offline and drops the watch before they are back, so no page answer of their keystroke's fold is handed them: their device reads the fold once, no watch opened again (sync/link.yaml, Folded)";
 /// The obliged part's verdict text.
 const OBLIGED_RED: &str = "a member types into 10, 100 and 1,000 texts offline whose rows leave every query meanwhile, beside as many settled queries and as many closed: once back each text is refused in turn, a note they make last lands, and what their device counts of the answers it is owed grows at most twofold a text from each size to the next (sync/driver.yaml, Follow; principles.yaml, Cost)";
 /// The unnamed part's verdict text.
@@ -2697,6 +2704,186 @@ fn relaunched(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, Stri
     if refused != 0 {
         faults.push(format!(
             "bob's device keeps {refused} rejected revisions of a note he alone wrote"
+        ));
+    }
+    world.socket.close();
+    Ok(faults)
+}
+
+/// The version the deployment's row names of the note's plain text.
+fn versioned(world: &mut World, note: &Value) -> Result<serde_json::Value, String> {
+    let id = json(note).ok_or("the note's id is no JSON")?;
+    world
+        .socket
+        .rows("notes")?
+        .into_iter()
+        .find(|row| row["_id"] == id)
+        .map(|row| row["embedded"]["versions"]["plain"].clone())
+        .ok_or_else(|| "the deployment holds no such note".to_owned())
+}
+
+/// The faults of [`UNWRITTEN_RED`]: Alice's keystroke, written by her device's run of
+/// `notes:retitleOpen` and left out by the deployment's, whose fold's page answer reaches her before
+/// her push's answer does.
+fn unwritten(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut world, note) = noted(program, pack, dir, ("shown", true))?;
+    world.network(0, false)?;
+    world.socket.write(
+        "notes:rerun",
+        &serde_json::json!({ "id": json(&note), "run": "locked" }),
+    )?;
+    let typed = marked(&shown_text(&world, 0)?, 0, 1).ok_or("the text has no paragraph to mark")?;
+    let offline = called(
+        &mut world,
+        0,
+        "notes:retitleOpen",
+        &titled(&note, typed),
+        None,
+    )?
+    .1;
+    if offline != "returned" {
+        return Err(format!(
+            "alice's offline write answered {offline} within its turn"
+        ));
+    }
+    let pushed = world.socket.pushes()?.len();
+    let before = versioned(&mut world, &note)?;
+    let followed = world.socket.pulls("follow")?;
+    world.late = Some((0, "push", Vec::new()));
+    world.network(0, true)?;
+    world.settle_within(ROUNDS)?;
+    let kept = world.late.take().map_or_else(Vec::new, |(_, _, kept)| kept);
+    if kept.is_empty() {
+        return Err("no answer of alice's push was held behind its page answer".to_owned());
+    }
+    if versioned(&mut world, &note)? == before {
+        return Err(
+            "the deployment's run of alice's call issued no version of the text".to_owned(),
+        );
+    }
+    let ahead = shown_text(&world, 0)?.contains("[w0r1]");
+    world
+        .peers
+        .get_mut(0)
+        .ok_or("no alice")?
+        .withheld
+        .extend(kept);
+    world.settle_within(ROUNDS)?;
+    eprintln!(
+        "{}",
+        serde_json::json!({ "shown before the push's answer": ahead, "pushes": sent(&mut world, pushed)? })
+    );
+    let deployment = deployed(&mut world, &note)?;
+    if deployment.contains("[w0r1]") {
+        return Err(format!(
+            "the deployment's run wrote the text it was to leave: {deployment:?}"
+        ));
+    }
+    let mut faults = parted(&world, &deployment, &["alice"]);
+    if world.socket.pulls("follow")?["runs"] == followed["runs"] {
+        faults.push(
+            "alice's device read nothing of the fold that left her keystroke out: it took the \
+             page answer's version for her record's landing"
+                .to_owned(),
+        );
+    }
+    world.socket.close();
+    Ok(faults)
+}
+
+/// The faults of [`CORRECTED_RED`]: Alice's keystroke, written as typed by her device's run of
+/// `notes:retitleLoud` and in other letters of the same length by the deployment's, whose fold's
+/// page answer reaches her before her push's answer does.
+fn corrected(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut world, note) = noted(program, pack, dir, ("shown", true))?;
+    world.network(0, false)?;
+    world.socket.write(
+        "notes:rerun",
+        &serde_json::json!({ "id": json(&note), "run": "loud" }),
+    )?;
+    let typed = marked(&shown_text(&world, 0)?, 0, 1).ok_or("the text has no paragraph to mark")?;
+    let offline = called(
+        &mut world,
+        0,
+        "notes:retitleLoud",
+        &titled(&note, typed),
+        None,
+    )?
+    .1;
+    if offline != "returned" {
+        return Err(format!(
+            "alice's offline write answered {offline} within its turn"
+        ));
+    }
+    let followed = world.socket.pulls("follow")?;
+    world.late = Some((0, "push", Vec::new()));
+    world.network(0, true)?;
+    world.settle_within(ROUNDS)?;
+    let kept = world.late.take().map_or_else(Vec::new, |(_, _, kept)| kept);
+    if kept.is_empty() {
+        return Err("no answer of alice's push was held behind its page answer".to_owned());
+    }
+    world
+        .peers
+        .get_mut(0)
+        .ok_or("no alice")?
+        .withheld
+        .extend(kept);
+    world.settle_within(ROUNDS)?;
+    let deployment = deployed(&mut world, &note)?;
+    if !deployment.contains("[W0R1]") {
+        return Err(format!(
+            "the deployment's run wrote the text as typed: {deployment:?}"
+        ));
+    }
+    let mut faults = parted(&world, &deployment, &["alice"]);
+    if world.socket.pulls("follow")?["runs"] == followed["runs"] {
+        faults.push(
+            "alice's device read nothing of the fold that wrote other letters than hers: it took \
+             the page answer's version for her record's landing"
+                .to_owned(),
+        );
+    }
+    world.socket.close();
+    Ok(faults)
+}
+
+/// The faults of [`UNWATCHED_RED`]: Alice's keystroke, typed offline into a text she watches, whose
+/// watch she drops before she is back, so no page answer of its fold is ever handed her.
+fn unwatched(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut world, note) = noted(program, pack, dir, ("shown", true))?;
+    world.network(0, false)?;
+    let typed = marked(&shown_text(&world, 0)?, 0, 1).ok_or("the text has no paragraph to mark")?;
+    let offline = retitled(&mut world, 0, &titled(&note, typed), None)?;
+    if offline != "returned" {
+        return Err(format!(
+            "alice's offline write answered {offline} within its turn"
+        ));
+    }
+    let alice = world.peers.get_mut(0).ok_or("no alice")?;
+    alice
+        .driven
+        .drive(vec![CoreInput::Unwatch { watch: TYPED }])?;
+    let pushed = world.socket.pushes()?.len();
+    let followed = world.socket.pulls("follow")?["runs"].as_u64();
+    world.network(0, true)?;
+    world.settle_within(ROUNDS)?;
+    if !deployed(&mut world, &note)?.contains("[w0r1]") {
+        return Err("the deployment never ran alice's push".to_owned());
+    }
+    let read = world.socket.pulls("follow")?["runs"]
+        .as_u64()
+        .zip(followed)
+        .map(|(now, before)| now - before);
+    let follows = world.peers.first().ok_or("no alice")?.driven.core.follows();
+    eprintln!(
+        "{}",
+        serde_json::json!({ "reads of the fold": read, "follows kept": follows, "pushes": sent(&mut world, pushed)? })
+    );
+    let mut faults = Vec::new();
+    if read != Some(1) {
+        faults.push(format!(
+            "alice's device read the fold of her keystroke {read:?} times once no page listed its row, where it reads it once"
         ));
     }
     world.socket.close();
@@ -6748,6 +6935,9 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("unanchored") => Some((unanchored as Part, UNANCHORED_RED)),
         Some("continued") => Some((continued as Part, CONTINUED_RED)),
         Some("relaunched") => Some((relaunched as Part, RELAUNCHED_RED)),
+        Some("unwritten") => Some((unwritten as Part, UNWRITTEN_RED)),
+        Some("corrected") => Some((corrected as Part, CORRECTED_RED)),
+        Some("unwatched") => Some((unwatched as Part, UNWATCHED_RED)),
         Some("unnamed") => Some((unnamed as Part, UNNAMED_RED)),
         Some("obliged") => Some((obliged as Part, OBLIGED_RED)),
         Some("backlog") => Some((backlog as Part, BACKLOG_RED)),
@@ -6765,7 +6955,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|raced|respanned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|raced|respanned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };

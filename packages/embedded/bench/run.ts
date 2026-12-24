@@ -694,6 +694,24 @@ const rowsOf = (venue: Venue): readonly Row[] => {
       "costs",
     ],
     [
+      "core unwritten keystroke",
+      core,
+      ["scale", "spaced", "unwritten", pack, socket, dir("unwritten")],
+      "costs",
+    ],
+    [
+      "core corrected keystroke",
+      core,
+      ["scale", "spaced", "corrected", pack, socket, dir("corrected")],
+      "costs",
+    ],
+    [
+      "core unwatched keystroke",
+      core,
+      ["scale", "spaced", "unwatched", pack, socket, dir("unwatched")],
+      "costs",
+    ],
+    [
       "core unnamed follows",
       core,
       ["scale", "spaced", "unnamed", pack, socket, dir("unnamed")],
