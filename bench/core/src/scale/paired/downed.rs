@@ -531,6 +531,7 @@ fn withdrawn(dir: &Path, moves: u64) -> Result<u64, String> {
         row: row.clone(),
         id: row.clone(),
         whose: storage::room::Whose::Foreign,
+        standing: false,
         cells: vec![("icon".to_owned(), shown)],
     };
     let mut missed = 0;

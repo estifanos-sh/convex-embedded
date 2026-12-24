@@ -3208,6 +3208,7 @@ fn roomed(store: &EmbeddedStore, id: &str, writer: sequence::Writer) -> Result<(
     let author = |account| sequence::room::Author { account, device: 1 };
     let render = storage::room::Render {
         whose: storage::room::Whose::Own,
+        standing: true,
         table: "notes".to_owned(),
         row: id.to_owned(),
         id: id.to_owned(),

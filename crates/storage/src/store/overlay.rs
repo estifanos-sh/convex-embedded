@@ -137,7 +137,7 @@ impl Txn<'_> {
                 rowed: rowed(projection.as_ref()),
             }
         };
-        self.room_linked((room, table, id), cells, &landing, projection.as_ref())?;
+        self.room_linked((room, render), &landing, projection.as_ref())?;
         let Lodged::Rowed {
             present,
             inserted,
@@ -227,23 +227,19 @@ impl Txn<'_> {
     /// docs/spec/sync/peers.yaml, Overlaid; docs/spec/storage/layout.md, `RoomKeys`
     fn room_linked(
         &self,
-        (room, table, id): (&str, &str, &str),
-        cells: &[(String, Shown)],
+        (room, render): (&str, &crate::room::Render),
         landing: &Lodged,
         projection: Option<&Projection>,
     ) -> Result<(), StorageError> {
+        let (table, id) = (&*render.table, &*render.id);
         let layered = matches!(landing, Lodged::Rowed { rowed: true, .. });
         let stands = layered
-            || cells
+            || (render.cells)
                 .iter()
                 .any(|(_, shown)| !matches!(shown, Shown::Landed))
             || projection.is_some_and(|projection| !projection.units.is_empty());
         // docs/spec/queries/watches.yaml, Rebuilt; docs/spec/sync/peers.yaml, Released
-        let shown = layered
-            || matches!(landing, Lodged::Unlanded)
-            || cells
-                .iter()
-                .any(|(_, shown)| matches!(shown, Shown::Logged { .. } | Shown::Held { .. }));
+        let shown = layered || matches!(landing, Lodged::Unlanded) || render.standing;
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             keys.room_rowed(&identity, room, (table, id), stands)?;

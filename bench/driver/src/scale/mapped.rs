@@ -336,6 +336,7 @@ fn frames(store: &storage::EmbeddedStore, n: usize) -> Result<(), String> {
     let renders = (0..n)
         .map(|at| storage::room::Render {
             whose: storage::room::Whose::Foreign,
+            standing: false,
             table: TABLE.to_owned(),
             row: minted(TABLE, at),
             id: minted(TABLE, at),

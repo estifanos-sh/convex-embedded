@@ -106,6 +106,8 @@ pub struct Render {
     pub id: String,
     /// docs/spec/sync/peers.yaml, Waited
     pub whose: Whose,
+    /// docs/spec/sync/peers.yaml, Released
+    pub standing: bool,
     pub cells: Vec<(String, Shown)>,
 }
 
@@ -463,11 +465,13 @@ impl Order<'_, '_> {
                 self.unshowing(&table, &row);
                 continue;
             }
+            let standing = !shown && self.stands(&table, &row);
             let render = Render {
                 table,
                 row,
                 id: state.id,
                 whose,
+                standing,
                 cells,
             };
             seen(&render);
@@ -709,6 +713,17 @@ impl Order<'_, '_> {
                 Some((field, cell.clone(), cell.unit.field.is_some()))
             })
             .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    fn stands(&self, table: &str, row: &str) -> bool {
+        self.facts
+            .unit(table, row, None, false)
+            .is_some_and(|unit| {
+                self.room
+                    .row_cells(unit.table, &unit.row)
+                    .any(|cell| cell.unit.field.is_some())
+            })
     }
 
     /// docs/spec/sync/peers.yaml, Switched

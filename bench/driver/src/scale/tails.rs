@@ -1314,6 +1314,7 @@ fn roomed(
     let store = Arc::clone(&deployment.store);
     let render = storage::room::Render {
         whose: storage::room::Whose::Own,
+        standing: true,
         table: TABLE.to_owned(),
         row: row.to_owned(),
         id: row.to_owned(),
