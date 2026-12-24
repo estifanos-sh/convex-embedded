@@ -1791,6 +1791,66 @@ export class Replay {
     });
   }
 
+  /** docs/spec/principles.yaml, NoLoss: {@link under} of a `body` held as chunks, the device's push
+   * landing before the deletion of the text it typed into, or after that settled and the device that
+   * deleted typed a "c" more. Answers the text the row holds. */
+  async overtyped(pushed: "early" | "after"): Promise<{ failure?: Failure; text: string }> {
+    return await this.#quiet(async () => {
+      const out = { text: "" };
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          const { key, id } = await this.#inserted();
+          const settled = async (): Promise<void> => {
+            const { failed } = await this.#registry.drain(JOBS);
+            if (failed.length > 0) this.#fail("threw", `a settle failed: ${failed.join("; ")}`);
+          };
+          const write = async (viewed: Viewed, body: string, counter: number): Promise<Sent> =>
+            this.#sent(
+              "jot",
+              { id, body },
+              counter,
+              key,
+              false,
+              [{ ...(await this.#held(viewed, "body", body, counter)), argument: "body" }],
+              undefined,
+              () => undefined,
+            );
+          const mine = async (body: string, from?: Viewed): Promise<void> => {
+            this.#counter += 1;
+            const viewed = from ?? (await this.#view(key, "body", new Map(), new Map()));
+            const sent = await write(viewed, body, this.#counter);
+            await this.#push([from === undefined ? sent : { ...sent, prepared: true }]);
+            await settled();
+          };
+          await mine("a".repeat(BURIED));
+          const copy = await this.#view(key, "body", new Map(), new Map());
+          const other = "e".repeat(32);
+          const half = "a".repeat(BURIED / 2);
+          const viewed = await this.#view(key, "body", new Map(), new Map(), other);
+          const late = await write(viewed, `${half}b${half}`, 0);
+          const type = async (): Promise<void> => {
+            await this.#push([{ ...late, prepared: true }], other);
+            await settled();
+          };
+          if (pushed === "early") await type();
+          await mine("", copy);
+          if (pushed === "after") {
+            await mine("c");
+            await type();
+          }
+          out.text = valueText(this.#rowValue(key, "body"));
+        });
+        return out;
+      } catch (error) {
+        if (error instanceof Stop) return { ...out, failure: error.failure };
+        throw error;
+      }
+    });
+  }
+
   /** docs/spec/fields/log.yaml, Settled, Wedged: a row's logged {@link FOLIO} whose root holds all but
    * `room` of a document's bytes, as its writers' counters fill it, takes a first record of another
    * device, then one more of the device that placed its text: what the row's link is, the text it holds

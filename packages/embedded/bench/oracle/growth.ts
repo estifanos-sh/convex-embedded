@@ -2317,6 +2317,14 @@ export class Growth {
         `growth: deployment a first record typed into a text a pass buries, pushed ${pushed}: the row ${link}, its text ${text.length} long, ${text.includes("b") ? "with" : "without"} what it typed${after ? ` and ${text.includes("c") ? "with" : "without"} what was typed since` : ""}${failure === undefined ? "" : `, ${failure.message}`}`,
       );
     }
+    for (const pushed of ["early", "after"] as const) {
+      const { failure, text } = await new Replay(SEED).overtyped(pushed);
+      const right = pushed === "early" ? text === "b" : text === "cb" || text === "bc";
+      if (failure !== undefined || !right) failed += 1;
+      print(
+        `growth: ${failure === undefined && right ? "" : "RED "}deployment a first record typed into a deleted chunked text, pushed ${pushed}: its text ${text.length} long, ${JSON.stringify(text.slice(0, 8))}${failure === undefined ? "" : `, ${failure.message}`}`,
+      );
+    }
     const listed = Replay.listed(OVERWRITES) !== undefined;
     if (overwrote !== listed) failed += 1;
     if (overwrote) print(`growth: ${listed ? "listed" : "RED"} deployment ${OVERWRITES}`);
