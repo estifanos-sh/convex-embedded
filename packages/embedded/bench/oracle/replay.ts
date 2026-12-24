@@ -303,17 +303,17 @@ const NARROWED = "nested merge past a receipt";
 const STREWED = "nested merge past its fields' reads";
 /** {@link Replay.strewed}: the held texts one record writes, one command each, the most a record holds
  * (docs/spec/fields/kinds.yaml, Commands), and the index ranges its handler may read beside them:
- * `merges` what slice 2 of the push rebuild leaves it, `main` what main did. */
+ * `merges` what the push rebuild leaves it, `main` what main did before it. */
 const STREWN = [
-  { started: true, merges: 2191, main: 3217 },
-  { started: false, merges: 2935, main: 3704 },
+  { started: true, merges: 3216, main: 3217 },
+  { started: false, merges: 3450, main: 3704 },
 ] as const;
 /** {@link Replay.strewed}'s row in `reds/`: a call that retires its own device, thrown for good. */
 const RETIRES = "nested retirement of its own device";
 const UNADMITTED = "a record its replica's admission row answers is not run";
 /** {@link Replay.strewed}: the index ranges a handler that retires its own device reads, from what
  * leaves its crossing whole to what ends it before and after it reads its writer's admission row. */
-const RETIRING = Array.from({ length: 9 }, (_, at) => 2900 + at * 8);
+const RETIRING = Array.from({ length: 9 }, (_, at) => 3415 + at * 8);
 /** {@link Replay.beside}: what two pushes of one device share whatever fields they write, and the
  * application's row, which each patches with what it rendered. */
 const SHARED: ReadonlySet<string> = new Set([
