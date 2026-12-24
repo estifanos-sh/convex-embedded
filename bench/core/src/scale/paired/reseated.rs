@@ -6,7 +6,9 @@
 //! twice and the newest Key is wrapped to Alice alone; removed by Alice offline while his laptop
 //! writes his member row again, he is removed once and the row seats him in no Key; his
 //! membership moved by Alice offline to a vault he was removed from and deleted there, he sits in
-//! neither; and removed while two of Alice's devices hold the vault, he is removed once.
+//! neither; his membership moved by Alice between two vaults she holds, he sits in the one his row
+//! names, the deployment taking the move or refusing it; and removed while two of Alice's devices
+//! hold the vault, he is removed once.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -15,12 +17,17 @@ use bench_trace::gate;
 use binding::CallKind;
 use value::Value;
 
-use super::ordered::{Vault, apart, booted, member, opened};
+use super::ordered::{Vault, apart, booted, member, opened, watch};
 use super::{Driven, Peer, URL, World, object};
 use crate::scale::scratch;
 
 const ITEM: &str = "core reseated removal";
 const RUN: &str = "reseated";
+/// What a row counted, its bound, and whether it held.
+type Judged = (u64, String, bool);
+/// Alice's watches of the members of the vault Bob's row leaves and of the one it is moved to.
+const FROM: u32 = 71;
+const TO: u32 = 72;
 
 /// The vault's keyring as the deployment holds it.
 struct Ring {
@@ -207,13 +214,27 @@ fn offline(pack: &str, program: &str, dir: &Path) -> Result<Ring, String> {
     ring(&mut world, &vault)
 }
 
+/// Alice holds the members of the vault Bob's row leaves and of the one it is moved to.
+fn listed(world: &mut World, from: &Vault, to: &Vault) -> Result<(), String> {
+    for (at, of) in [(FROM, from), (TO, to)] {
+        let of = object(&[("vault", of.local.clone())]);
+        watch(world, 0, at, "vaults:members", &of)?;
+    }
+    world.settle()
+}
+
 /// Bob sits in vault A and was removed from vault B; Alice, offline, moves his membership row
 /// from A to B and deletes it there before the `Add` the move owes in B is appended: the rings of A
 /// and of B, neither of which may seat him (docs/spec/sync/keys.yaml, Moved).
 fn moved(pack: &str, program: &str, dir: &Path) -> Result<(Ring, Ring), String> {
     let (mut world, vault, bob) = seated(pack, program, dir)?;
     let other = opened(&mut world, 1, RUN)?;
+    listed(&mut world, &vault, &other)?;
     removed(&mut world, 0, &other.local, &bob)?;
+    let left = ring(&mut world, &other)?;
+    if left.removals != 1 || left.members != 1 {
+        return Err("Bob was not removed from the vault his row moves to".to_owned());
+    }
     world.network(0, false)?;
     world.call(
         0,
@@ -236,12 +257,103 @@ fn moved(pack: &str, program: &str, dir: &Path) -> Result<(Ring, Ring), String> 
     Ok((ring(&mut world, &vault)?, ring(&mut world, &other)?))
 }
 
+/// Alice moves Bob's membership row from vault A to B, where he never sat, holding the members of
+/// both, the deployment refusing the write of his row where `refused`: whether his row names B, and
+/// the rings of A and of B (docs/spec/sync/keys.yaml, Moved, Owed).
+fn rehomed(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    refused: bool,
+) -> Result<(bool, Ring, Ring), String> {
+    let (mut world, vault, bob) = seated(pack, program, dir)?;
+    let other = opened(&mut world, 0, RUN)?;
+    listed(&mut world, &vault, &other)?;
+    let row = |world: &mut World| -> Result<serde_json::Value, String> {
+        world
+            .socket
+            .rows("vaultMembers")?
+            .into_iter()
+            .find(|row| row["user"].as_str() == Some(bob.as_str()))
+            .ok_or_else(|| "the deployment holds no membership of Bob's".to_owned())
+    };
+    if refused {
+        let held = row(&mut world)?;
+        let id = held["_id"].as_str().ok_or("a row with no id")?;
+        world.socket.refuse("vaultMembers", id)?;
+    }
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:rehome",
+        &object(&[
+            ("from", vault.local.clone()),
+            ("to", other.local.clone()),
+            ("user", Value::String(bob.clone())),
+        ]),
+    )?;
+    world.settle()?;
+    let moved = row(&mut world)?["vault"].as_str() == other.hosted.as_str();
+    Ok((moved, ring(&mut world, &vault)?, ring(&mut world, &other)?))
+}
+
 /// Alice's laptop, device 3, holds the vault too when her phone removes Bob.
 fn devices(pack: &str, program: &str, dir: &Path) -> Result<Ring, String> {
     let (mut world, vault, bob) = seated(pack, program, dir)?;
     approved(&mut world, pack, dir, "alice", 4, 0)?;
     removed(&mut world, 0, &vault.local, &bob)?;
     ring(&mut world, &vault)
+}
+
+/// The rows of a membership moved between two vaults ([`moved`], [`rehomed`]).
+fn moves(pack: &str, program: &str, dir: &Path, line: &mut dyn FnMut(&str, Judged)) {
+    line(
+        "a membership moved to a vault its member was removed from and deleted there seats him in neither",
+        apart(dir, "moved", |dir| moved(pack, program, dir)).map_or_else(
+            |error| (0, error, false),
+            |(from, to)| {
+                (
+                    from.removals,
+                    format!(
+                        "from: removals {}, members {} of 1; to: removals {}, members {} of 1",
+                        from.removals, from.members, to.removals, to.members
+                    ),
+                    from.members == 1 && to.members == 1,
+                )
+            },
+        ),
+    );
+    for (name, refused) in [
+        (
+            "a membership a member's device moves to another vault it holds is the deployment's: his row names the new vault, whose keyring seats him, and the old one's removes him",
+            false,
+        ),
+        (
+            "a move of a membership the deployment refuses leaves him in the keyring of the vault his row still names, and in no other's, no Key of which is wrapped to him",
+            true,
+        ),
+    ] {
+        let at = if refused { "unmoved" } else { "rehomed" };
+        line(
+            name,
+            apart(dir, at, |dir| rehomed(pack, program, dir, refused)).map_or_else(
+                |error| (0, error, false),
+                |(moved, from, to)| {
+                    let (stays, sits) = if refused { (2, 1) } else { (1, 2) };
+                    (
+                        from.removals,
+                        format!(
+                            "row moved {moved}; from: members {} of {stays}, newest Key wrapped {} of {stays}; to: members {} of {sits}, wrapped {} of {sits}",
+                            from.members, from.wrapped, to.members, to.wrapped
+                        ),
+                        moved != refused
+                            && (from.members, from.wrapped) == (stays, stays)
+                            && (to.members, to.wrapped) == (sits, sits),
+                    )
+                },
+            ),
+        );
+    }
 }
 
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
@@ -251,7 +363,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     };
     let dir = scratch(args.get(2), "reseated");
     let mut held = true;
-    let mut line = |name: &str, (at, bound, pass): (u64, String, bool)| {
+    let mut line = |name: &str, (at, bound, pass): Judged| {
         held &= pass;
         println!(
             "{}",
@@ -306,22 +418,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             },
         ),
     );
-    line(
-        "a membership moved to a vault its member was removed from and deleted there seats him in neither",
-        apart(&dir, "moved", |dir| moved(pack, program, dir)).map_or_else(
-            |error| (0, error, false),
-            |(from, to)| {
-                (
-                    from.removals,
-                    format!(
-                        "from: removals {}, members {} of 1; to: removals {}, members {} of 1",
-                        from.removals, from.members, to.removals, to.members
-                    ),
-                    from.members == 1 && to.members == 1,
-                )
-            },
-        ),
-    );
+    moves(pack, program, &dir, &mut line);
     line(
         "a member removed while two devices of the remover hold the vault is removed once",
         apart(&dir, "devices", |dir| devices(pack, program, dir)).map_or_else(

@@ -235,6 +235,12 @@ impl Socket {
         Ok(answer["chains"].as_array().cloned().unwrap_or_default())
     }
 
+    /// Every later write of `table`'s row `id` refused as the application's validator refuses a value.
+    pub(super) fn refuse(&mut self, table: &str, id: &str) -> Result<(), String> {
+        self.line(&serde_json::json!({ "refuse": { "table": table, "ids": [id] } }).to_string())
+            .map(drop)
+    }
+
     /// The point read of each of `ids` refused in every later lookup run.
     pub(super) fn unlook(&mut self, ids: &[&str]) -> Result<(), String> {
         self.line(&serde_json::json!({ "unlook": ids }).to_string())
