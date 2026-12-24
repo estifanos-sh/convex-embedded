@@ -149,8 +149,8 @@ Resets:
     The identity read answering `reset` sends a `reset` on its first such answer, a stalled one,
     or any while a refused `reset` is owed; answering otherwise sends the owed one at once. A
     refusal of a `reset` while no identity read is outstanding reads the identity again, since the
-    stamp may have moved. The round trips the deployment refused while its state is reset are
-    held and sent again in request order, each under a new request number, once a read answers
+    stamp may have moved. The round trips the deployment refused while its state is reset, a forward
+    it answered `moved` among them (sync/reset.md, Pushed), are held and sent again in request order, each under a new request number, once a read answers
     that no reset runs. A read that says no reset runs and names another epoch than the store
     replicated ends the instance, the writes it denied kept `rejected` first; only an answer of a
     contract this build speaks names an epoch, and a store that never read one takes it.

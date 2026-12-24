@@ -298,9 +298,10 @@ one (Folded), with the version and room units a settle always writes beside it, 
 lineage or its pairs, each row in one write. So a row a plain page returns is whole as it stood on
 one side of that write. No answer names an epoch: the standing identity read alone does, in the
 transition that answers the pages (Identity), and a store it finds of another epoch empties with
-every page it took, plain or not (Epoch; `lean/Embedded/Plain.lean`, `stood`). No hosted call and no
-forwarded one is refused (Hosted), so an answer of a query or mutation the application called,
-whatever its error's data spells, is the application's (errors/codes.yaml, Forged).
+every page it took, plain or not (Epoch; `lean/Embedded/Plain.lean`, `stood`). No hosted call is
+refused (Hosted), and a forwarded one is told to go again by an answer of its own, never by an error
+(Pushed), so an error of a query or mutation the application called, whatever its data spells, is
+the application's (errors/codes.yaml, Forged).
 
 ## Unanswered
 
@@ -375,7 +376,7 @@ emptying: what it replicated before the stamp is what the stamped state holds, s
 fresh deployment do not empty when their first write stamps it. The identity answer says
 whether its epoch is that first one (`first`); one a reset began is met as another epoch, so a
 store that read none before a stamp and a reset after it empties. A push naming no epoch is such a
-store's, which the first epoch takes and a reset's refuses (Pushed). Its identity read, subscribed
+store's, a forward among them, which the first epoch takes and a reset's refuses (Pushed). Its identity read, subscribed
 as every store's is (Identity), answers the stamp its own write makes as its next answer, and a
 store opened against another deployment after it meets another epoch.
 
@@ -437,6 +438,28 @@ none. A push the session sends
 again on a new connection after a reset, as Convex resends every unanswered mutation, is held
 (Held), and its record replays from the reopened store's outbox. A store that has read no epoch
 sends none of them: the session's first identity read, whose answer names the epoch, ends the wait.
+
+A forward's arguments name items by the `_id`s its device read, which a reset replaces (Ids), so it
+names the epoch its store replicated too, though the deployment runs it. The one component call that
+files or finds its receipt (storage/outbox.md, Twice) judges it, and runs whatever its handler came
+to, so the epoch costs a forward no call more. The receipt answers first: a call the deployment ran
+is answered as it ran. Any other forward that meets state not current, a reset running among it, or
+state of another epoch than it names is answered `moved`, its run unwound and nothing filed. No
+epoch and the first stamp's are one here, as for a push (Adopted). `moved` is a value of the answer
+beside `unbound` and `reclaimed`, never an error, since a handler may throw an error of any data
+(errors/codes.yaml, Forged). A forward whose run crosses one of Convex's limits never reaches that
+call and is answered the limit, whatever its epoch (sync/push.yaml, Forward).
+
+`moved` is no answer of the call and empties nothing: an identity answer alone empties a store
+(Epoch), having named the denials to file first (Denied). The device holds the forward, as it holds
+a refused round trip (Held, Restamped), and sends it again under its mutation id, naming the epoch
+its store then holds. Where the store already left the epoch that send named, no event is awaited
+and it goes again at once. An emptying crossed the call meanwhile (storage/outbox.md, Crossed), so
+none made before a reset is taken after it as though its `_id`s were current (`took_current`), none
+made in the epoch its store holds is refused as crossed (`crossed_left`), and none is decided twice
+(`decided_once`), all proved of `lean/Embedded/Moved.lean`. Emptying on `moved` instead would lose a
+write the reset denied (`vanishes`), cross a current call (`late_moved`) and empty a fresh
+deployment's device (`fresh`).
 
 ## Late
 
