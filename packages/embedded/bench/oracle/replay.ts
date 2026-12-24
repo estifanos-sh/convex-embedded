@@ -337,6 +337,7 @@ const SHARED: ReadonlySet<string> = new Set([
 const STARTING = 100;
 /** {@link Replay.buried}'s row in `reds/`. */
 export const BURIES = "a settle that buries a deleted text reads each device that typed in it";
+export const NAMES = "a settle that buries a text whose devices each read the last";
 /** {@link Replay.unowned}'s rows in `reds/`, by when the write comes that a plain write's ids stop. */
 export const UNOWNED = {
   hosted: "a replicated write after a plain write's ids",
@@ -1602,10 +1603,12 @@ export class Replay {
 
   /** docs/spec/fields/log.yaml, Dead: `devices` devices each type once in the text of a row's logged
    * {@link FOLIO}, all from the state its insert left, and the device that placed the text deletes it, so
-   * the settle that folds the deletion buries what it deleted. Then that device types again. Answers
+   * the settle that folds the deletion buries what it deleted. Then that device types again. Where
+   * `knowing`, each types having read every device before it, and so does the one that deletes. Answers
    * the most index ranges a settle read, what the row's link is and the text it holds. */
   async buried(
     devices: number,
+    knowing = false,
   ): Promise<{ failure?: Failure; ranges: number; link: string; text: string }> {
     return await this.#quiet(async () => {
       const out = { ranges: 0, link: "", text: "" };
@@ -1616,7 +1619,7 @@ export class Replay {
             const { failed } = await this.#registry.drain(JOBS);
             if (failed.length > 0) this.#fail("threw", `a settle failed: ${failed.join("; ")}`);
           };
-          const fold = new Fold(kind, Fold.TOP);
+          let fold = new Fold(kind, Fold.TOP);
           const text = (value: Value | undefined): string =>
             valueText(valueField(value ?? null, "text"));
           const lay = (
@@ -1635,15 +1638,20 @@ export class Replay {
           await this.#push([placed]);
           await settled();
           fold.settle(Writer.replica(REPLICA), placed.counter + 1, 1);
-          const base = fold.encode();
+          let base = fold.encode();
           for (let at = 0; at < devices; at += 1) {
             const replica = `e${at.toString(16).padStart(31, "0")}`;
             const theirs = Fold.decode(kind, Fold.TOP, base);
             const [sent] = lay(theirs, `${text(theirs.value(undefined))}b`, 0, replica);
             await this.#push([sent], replica);
+            if (knowing) {
+              theirs.settle(Writer.replica(replica), 1, at + 2);
+              base = theirs.encode();
+            }
             if (at % 100 === 99) await settled();
           }
           await settled();
+          if (knowing) fold = Fold.decode(kind, Fold.TOP, base);
           const [emptied, next] = lay(fold, "", placing);
           await this.#push([emptied]);
           this.#registry.jobRanges = 0;

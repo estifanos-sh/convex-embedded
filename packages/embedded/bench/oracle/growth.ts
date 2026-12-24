@@ -37,6 +37,7 @@ import { Waited } from "./waited";
 import {
   BURIES,
   JUMBLED,
+  NAMES,
   type Jotted,
   LENGTHY,
   Replay,
@@ -133,6 +134,9 @@ export const AXES: readonly (readonly [Axis, number])[] = [
 /** {@link Growth.answered}'s records, one a call, and its order's `s` in blocks: two chunks'
  * worth of ids at `s`. */
 const ANSWERED = 8;
+/** {@link Growth.buried}: the fewest devices, each having read the last, whose rows one settle cannot
+ * read. */
+const NAMED = 790;
 const ORDER = 200;
 /** {@link Growth.chunked}: the rows of the smaller page, past every format bound at `10x`. */
 const CHUNKED = 100;
@@ -2202,7 +2206,8 @@ export class Growth {
   /** docs/spec/fields/log.yaml, Dead; docs/spec/principles.yaml, Cost: the settle that buries a
    * deleted text reads no more for every device that ever typed in it ({@link Replay.buried}), and
    * the row takes the next write. `BURIED` names other counts of devices: at 4,100 the settle
-   * passes Convex's reads and wedges the row. */
+   * passes Convex's reads and wedges the row. Where each device typed having read the last, their
+   * rows name one another, and {@link NAMED} of them pass the bytes one call reads. */
   static async buried(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const listed = Replay.listed(BURIES) !== undefined;
     let failed = 0;
@@ -2226,6 +2231,13 @@ export class Growth {
           : `growth: RED deployment ${BURIES} no longer: delete its row in bench/oracle/reds/`,
       );
     } else if (grew) print(`growth: listed deployment ${BURIES}`);
+    const known = await new Replay(SEED).buried(Number(process.env.NAMED ?? NAMED), true);
+    const wedged = known.failure !== undefined || known.link !== "linked" || known.text !== "c";
+    const wedges = Replay.listed(NAMES) !== undefined;
+    if (wedged !== wedges) failed += 1;
+    print(
+      `growth: ${wedged ? (wedges ? "listed" : "RED") : wedges ? "RED no longer: delete its row in bench/oracle/reds/, " : ""} deployment ${NAMES}, ${NAMED} devices: the row ${known.link}${known.failure === undefined ? "" : `, ${known.failure.message}`}`,
+    );
     return { failed };
   }
 
