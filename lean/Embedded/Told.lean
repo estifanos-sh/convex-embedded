@@ -1345,6 +1345,32 @@ theorem keep_whole (folds : List (List Op)) : whole (keep folds).flatten = true 
   | nil => rfl
   | cons fold later ih => simp only [keep]; split <;> assumption
 
+/-- **A fold that met all it names keeps the ops as sent**, so a version keyed over a record's sent rows
+still names what its fold applied. -/
+theorem took_same {cells : Cells} {ops : List Op} (fits : Took cells ops) : took cells ops = some ops := by
+  induction ops generalizing cells with
+  | nil => rfl
+  | cons op later ih =>
+    obtain ⟨met, rest⟩ := fits
+    have now : op.took cells = some [op] := by
+      cases op with
+      | insert id char => simp only at met; simp [Op.took, met]
+      | delete id =>
+        simp only at met
+        cases at_ : cells id <;> simp [Cell.stands, at_] at met
+        simp [Op.took, at_]
+      | mark key value ids =>
+        obtain ⟨some_, all⟩ := met
+        have same : ids.filter (fun id => (cells id).stands) = ids := List.filter_eq_self.mpr all
+        cases ids with
+        | nil => exact absurd rfl some_
+        | cons id ids => simp only [Op.took, same]
+    simp [took, now, ih rest]
+
+/-- And one that met less keeps other ops, so what it applied shows that it narrowed. -/
+theorem took_shows {cells : Cells} {ops : List Op} (same : took cells ops = some ops) : Took cells ops :=
+  (took_whole same).2
+
 /-- The kept folds are the last ones, as they were applied. -/
 theorem keep_last (folds : List (List Op)) : ended folds ++ keep folds = folds := by
   induction folds with
