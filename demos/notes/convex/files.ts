@@ -7,6 +7,8 @@ import { fileRow } from "./lib/rows";
 import { sealedFile } from "./schema";
 import { attach as attachFile, attachmentByToken, attachmentUrl } from "./lib/attachments";
 
+export const experimental_reuseContext = true;
+
 export const generateUploadUrl = replicated.mutation({
   args: {},
   returns: v.string(),

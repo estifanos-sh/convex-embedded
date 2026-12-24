@@ -22,6 +22,8 @@ import { sealedText, sealedTitle } from "./schema";
 import { read as readTime } from "./time";
 import { rebase } from "../lib/title";
 
+export const experimental_reuseContext = true;
+
 type Page = DocumentByName<DataModel, "pages">;
 type PageId = GenericId<"pages">;
 

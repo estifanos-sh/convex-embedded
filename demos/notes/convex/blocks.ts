@@ -16,6 +16,8 @@ import { blockRow } from "./lib/rows";
 import { sealedFile, sealedProps, sealedRich, sealedText, sealedValue } from "./schema";
 import type { Value } from "convex/values";
 
+export const experimental_reuseContext = true;
+
 type Block = DocumentByName<DataModel, "blocks">;
 type Edited = ReturnType<typeof edited>;
 /** A block the caller may write, and the stamp its write carries. */

@@ -1,7 +1,12 @@
 import path from "node:path";
 
 import { parseSync, type ExportExportName, type ParseResult } from "oxc-parser";
-import type { Evaluated, Reached, Spelled } from "../../../../docs/spec/runtime/bundler.yaml";
+import type {
+  Evaluated,
+  Reached,
+  Spelled,
+  Stateless,
+} from "../../../../docs/spec/runtime/bundler.yaml";
 import type { Bundled } from "../../../../docs/spec/errors/unsupported.yaml";
 
 /** {@link Reached} {@link Spelled} */
@@ -24,6 +29,8 @@ export class Lexical {
   readonly references: ReadonlyArray<readonly string[]>;
   /** {@link Bundled} */
   readonly calls: CallGraph;
+  /** {@link Stateless} */
+  readonly writes: ReadonlyArray<{ name: string; line: number }>;
 
   private constructor(
     readonly source: string,
@@ -85,6 +92,7 @@ export class Lexical {
     this.stars = stars;
     this.references = references(module, program);
     this.calls = calls(module, program);
+    this.writes = writes(module, program, source);
   }
 
   /** {@link Reached} */
@@ -112,6 +120,45 @@ export interface CallGraph {
   /** {@link Bundled} */
   imported: ReadonlyMap<string, { specifier: string; name: string }>;
 }
+/** {@link Stateless} */
+const MUTATORS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["Map", new Set(["set", "delete", "clear", "getOrInsert", "getOrInsertComputed"])],
+  ["WeakMap", new Set(["set", "delete", "getOrInsert", "getOrInsertComputed"])],
+  ["Set", new Set(["add", "delete", "clear"])],
+  ["WeakSet", new Set(["add", "delete"])],
+  [
+    "Array",
+    new Set(["push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin"]),
+  ],
+]);
+/** {@link Stateless} */
+const ITERATORS: ReadonlySet<string> = new Set([
+  "every",
+  "filter",
+  "find",
+  "findIndex",
+  "flatMap",
+  "forEach",
+  "from",
+  "map",
+  "reduce",
+  "reduceRight",
+  "some",
+  "sort",
+]);
+/** {@link Stateless} */
+const FUNCTIONS: ReadonlySet<unknown> = new Set([
+  "ArrowFunctionExpression",
+  "FunctionDeclaration",
+  "FunctionExpression",
+]);
+/** {@link Stateless} */
+const WRAPPERS: ReadonlySet<unknown> = new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSNonNullExpression",
+  "TSSatisfiesExpression",
+]);
 /** {@link Spelled} */
 const TYPE_KEYS = new Set([
   "returnType",
@@ -324,6 +371,164 @@ function calls(
   for (const [bindings, root] of declared) walk(bindings, root);
   walk([EVALUATION], evaluated);
   return { exported, imported, names, uses };
+}
+
+/** {@link Stateless} */
+function writes(
+  { staticImports }: ParseResult["module"],
+  program: ParseResult["program"],
+  source: string,
+): { name: string; line: number }[] {
+  const outer = new Map<string, ReadonlySet<string> | undefined>([["globalThis", undefined]]);
+  for (const { entries } of staticImports)
+    for (const { isType, localName } of entries) if (!isType) outer.set(localName.value, undefined);
+  for (const statement of program.body) {
+    const declaration: unknown = Reflect.get(statement, "declaration") ?? statement;
+    const id = identifier(Reflect.get(Object(declaration), "id"));
+    if (id !== undefined) outer.set(id, undefined);
+    const declarators: unknown = Reflect.get(Object(declaration), "declarations");
+    for (const declarator of nodes(declarators)) {
+      const held = bare(Reflect.get(declarator, "init"));
+      const type: unknown = Reflect.get(Object(held), "type");
+      const made =
+        type === "ArrayExpression"
+          ? "Array"
+          : type === "NewExpression"
+            ? identifier(Reflect.get(Object(held), "callee"))
+            : undefined;
+      for (const name of bound(Reflect.get(declarator, "id")))
+        outer.set(name, MUTATORS.get(made ?? ""));
+    }
+  }
+  const found: { name: string; line: number }[] = [];
+  const visit = (value: unknown, own: ReadonlySet<string>, called: boolean): void => {
+    for (const node of nodes(value)) enter(node, own, called);
+  };
+  const enter = (node: object, outside: ReadonlySet<string>, called: boolean): void => {
+    const type: unknown = Reflect.get(node, "type");
+    const names = scoped(node);
+    const own = names.length === 0 ? outside : new Set([...outside, ...names]);
+    const field = type === "PropertyDefinition" && Reflect.get(node, "static") !== true;
+    if (FUNCTIONS.has(type) || (field && !called)) return visit(children(node), own, true);
+    if (type === "CallExpression" && !called) {
+      const callee = bare(Reflect.get(node, "callee"));
+      const property = identifier(Reflect.get(Object(callee), "property"));
+      // docs/spec/runtime/bundler.yaml, Stateless
+      const now = [
+        callee,
+        ...(ITERATORS.has(property ?? "") ? nodes(Reflect.get(node, "arguments")) : []),
+      ].filter((each) => FUNCTIONS.has(Reflect.get(Object(each), "type")));
+      for (const child of nodes(children(node))) {
+        const held = bare(child);
+        if (now.includes(held)) visit(children(held), new Set([...own, ...scoped(held)]), false);
+        else enter(child, own, false);
+      }
+      return;
+    }
+    if (called)
+      for (const name of written(node, outer))
+        if (outer.has(name) && !own.has(name))
+          found.push({
+            name,
+            line: source.slice(0, Number(Reflect.get(node, "start"))).split("\n").length,
+          });
+    visit(children(node), own, called);
+  };
+  visit(program, new Set(), false);
+  return found;
+}
+
+/** {@link Stateless} */
+function written(
+  node: object,
+  outer: ReadonlyMap<string, ReadonlySet<string> | undefined>,
+): string[] {
+  const type: unknown = Reflect.get(node, "type");
+  if (type === "AssignmentExpression") return targets(Reflect.get(node, "left"));
+  if (type === "UpdateExpression") return targets(Reflect.get(node, "argument"));
+  if (type === "ForOfStatement" || type === "ForInStatement")
+    return targets(Reflect.get(node, "left"));
+  if (type === "UnaryExpression" && Reflect.get(node, "operator") === "delete")
+    return targets(Reflect.get(node, "argument"));
+  if (type !== "CallExpression") return [];
+  const callee = Object(bare(Reflect.get(node, "callee")));
+  const name = identifier(bare(Reflect.get(callee, "object")));
+  const method = identifier(Reflect.get(callee, "property"));
+  if (name === "Object" && method === "assign")
+    return nodes(Reflect.get(node, "arguments")).slice(0, 1).flatMap(rooted);
+  return name !== undefined && outer.get(name)?.has(method ?? "") === true ? [name] : [];
+}
+
+/** {@link Stateless} */
+function targets(pattern: unknown): string[] {
+  const target = bare(pattern);
+  const type: unknown = Reflect.get(target, "type");
+  if (type === "Identifier" || type === "MemberExpression") return rooted(target);
+  if (type === "AssignmentPattern") return targets(Reflect.get(target, "left"));
+  if (type === "RestElement") return targets(Reflect.get(target, "argument"));
+  if (type === "ArrayPattern") return nodes(Reflect.get(target, "elements")).flatMap(targets);
+  if (type !== "ObjectPattern") return [];
+  return nodes(Reflect.get(target, "properties")).flatMap((property) =>
+    targets(Reflect.get(property, "value") ?? property),
+  );
+}
+
+/** {@link Stateless} */
+function rooted(expression: unknown): string[] {
+  let at = bare(expression);
+  while (Reflect.get(at, "type") === "MemberExpression") at = bare(Reflect.get(at, "object"));
+  const name = Reflect.get(at, "type") === "Identifier" ? identifier(at) : undefined;
+  return name === undefined ? [] : [name];
+}
+
+/** {@link Stateless} */
+function bare(expression: unknown): object {
+  let at: object = Object(expression);
+  while (WRAPPERS.has(Reflect.get(at, "type"))) at = Object(Reflect.get(at, "expression"));
+  return at;
+}
+
+/** {@link Stateless} */
+function scoped(node: object): string[] {
+  const type: unknown = Reflect.get(node, "type");
+  if (FUNCTIONS.has(type))
+    return [
+      ...nodes(Reflect.get(node, "params")).flatMap(bound),
+      ...bound(Reflect.get(node, "id")),
+      ...hoisted(Reflect.get(node, "body")),
+    ];
+  if (type === "ClassExpression") return bound(Reflect.get(node, "id"));
+  if (type === "CatchClause") return bound(Reflect.get(node, "param"));
+  if (type === "ForStatement") return declared(Reflect.get(node, "init"));
+  if (type === "ForInStatement" || type === "ForOfStatement")
+    return declared(Reflect.get(node, "left"));
+  if (type === "SwitchStatement")
+    return nodes(Reflect.get(node, "cases")).flatMap((each) =>
+      declared(Reflect.get(each, "consequent")),
+    );
+  return type === "BlockStatement" || type === "StaticBlock"
+    ? declared(Reflect.get(node, "body"))
+    : [];
+}
+
+/** {@link Stateless} */
+function declared(statements: unknown): string[] {
+  return nodes(statements).flatMap((statement) =>
+    Reflect.get(statement, "type") === "VariableDeclaration"
+      ? nodes(Reflect.get(statement, "declarations")).flatMap((each) =>
+          bound(Reflect.get(each, "id")),
+        )
+      : bound(Reflect.get(statement, "id")),
+  );
+}
+
+/** {@link Stateless} */
+function hoisted(body: unknown): string[] {
+  return nodes(body).flatMap((node) => {
+    if (FUNCTIONS.has(Reflect.get(node, "type"))) return [];
+    const inner = hoisted(children(node));
+    return Reflect.get(node, "kind") === "var" ? [...declared(node), ...inner] : inner;
+  });
 }
 
 /** {@link Bundled} */

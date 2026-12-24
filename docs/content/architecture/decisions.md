@@ -283,13 +283,14 @@ release where the date is recorded.
 Adoption followed release closely: `transactionLimits` two weeks after it shipped, `commitTs` five
 days after, `getSnapshotTs` the next day.
 
-Every registered module exports `experimental_reuseContext` (docs/engineering/shape.yaml, State),
-so a push evaluates none of the runtime: on the pinned local backend on 2026-12-23, an empty
-mutation that imports the server runtime and a transport took 1.13 ms p50 against 1.15 for a bare
-one while its context was reused, and 6.76 ms against 3.34 when it was not. A deployment quiet
-long enough for Convex to drop its contexts pays that evaluation again on its next push, in each
-of the four contexts an insert's push starts: about 3.4 ms for the 1,482 KiB the server entries
-load, and unmeasured for the 1,807 KiB the component's `fields` module loads.
+Every module Embedded registers functions from, and each replicated module of the notes demo,
+exports `experimental_reuseContext` (docs/engineering/shape.yaml, State), so a push evaluates none
+of the runtime: on the pinned local backend on 2026-12-23, an empty mutation that imports the server
+runtime and a transport took 1.13 ms p50 against 1.15 for a bare one while its context was reused,
+and 6.76 ms against 3.34 when it was not. A deployment quiet long enough for Convex to drop its
+contexts pays that evaluation again on its next push, in each of the four contexts an insert's push
+starts: about 3.4 ms for the 1,482 KiB the server entries load, and unmeasured for the 1,807 KiB the
+component's `fields` module loads.
 
 ## Why the store is its own log-structured engine
 

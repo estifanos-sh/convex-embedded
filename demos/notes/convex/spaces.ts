@@ -8,6 +8,8 @@ import { room } from "./lib/room";
 import { memberRow, nameRow, spaceRow } from "./lib/rows";
 import { sealedName } from "./schema";
 
+export const experimental_reuseContext = true;
+
 /** One of the caller's spaces as `list` and `get` answer it. */
 const entry = v.object({ member: memberRow, space: spaceRow, name: v.union(nameRow, v.null()) });
 

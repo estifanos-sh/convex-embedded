@@ -7,6 +7,8 @@ import { caller, member } from "./lib/access";
 import { memberRow, readerRow } from "./lib/rows";
 import { roleValidator } from "./schema";
 
+export const experimental_reuseContext = true;
+
 /**
  * A space's members, a page at a time, for any member to read, each with its `readers` row, the
  * keyring membership `remove` deletes, so the device that shows a member holds the row its removal

@@ -218,6 +218,21 @@ export const tag = replicated.mutation({
 });
 ```
 
+Each replicated module of the demo also asks Convex to keep its evaluated code between calls:
+
+<!-- sample: demos/notes/convex/pages.ts -->
+
+```ts
+export const experimental_reuseContext = true;
+```
+
+Called directly on a local deployment, the demo's `pages:children` then took 6.0 ms instead of 17.7,
+and `pages:editTitle` 23.1 instead of 39.3. Convex calls this setting experimental, and a value
+stored outside a function can carry over into the next request, including another person's, so keep
+what a request works out inside its function. The build refuses the common mistakes.
+[Keep a module's context](../guide/functions.md#keep-a-modules-context) shows the safe pattern and
+what the build cannot see.
+
 A plain Convex function (`query`, `mutation` or `action` from `./_generated/server`) stays
 hosted: the client runs it on the deployment, as Convex's client does. In `convex/remote.ts`:
 

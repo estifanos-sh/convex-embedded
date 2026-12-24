@@ -12,6 +12,8 @@ import { read as readTime } from "./time";
 import { defaults } from "../lib/kinds";
 import type { Rich } from "../lib/rich";
 
+export const experimental_reuseContext = true;
+
 // The workspace a person would have made, which the harnesses that drive the apps and take their
 // screenshots start from: two shared spaces with members, a tree three deep, a page with every
 // block kind, comments, a savepoint and a trashed page. It is written from the command line,

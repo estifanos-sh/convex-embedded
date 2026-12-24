@@ -4,6 +4,8 @@ import { replicated } from "./_embedded/people";
 import { caller } from "./lib/access";
 import { personRow } from "./lib/rows";
 
+export const experimental_reuseContext = true;
+
 /** The `people` row of `user`, named `name`, the username they signed up with (`auth.ts`). */
 export const name = replicated.internalMutation({
   args: { user: v.id("users"), name: v.string() },

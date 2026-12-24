@@ -7,6 +7,8 @@ import { plainText } from "./lib/blocks";
 import { inviteRow } from "./lib/rows";
 import { inviteRoleValidator } from "./schema";
 
+export const experimental_reuseContext = true;
+
 const TOKEN = /^[0-9a-f]{32}$/;
 
 /**

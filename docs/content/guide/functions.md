@@ -73,6 +73,86 @@ keys.
 | `local.internalMutation`, `local.internalAction` | on the device only, as internal functions                                                                    |
 | Convex's `query`, `mutation`, `action`           | on the deployment only                                                                                       |
 
+## Keep a module's context
+
+Convex normally builds a new JavaScript context for each call of a function, and evaluates the
+function's module and all it imports in it. A replicated module imports the Embedded runtime, so
+calling one of its functions directly on the deployment, from a plain Convex client, an HTTP action
+or the scheduler, pays for that evaluation each time. Export this constant from each replicated
+module and Convex keeps the context for the module's next call:
+
+<!-- sample: demos/notes/convex/pages.ts -->
+
+```ts
+export const experimental_reuseContext = true;
+```
+
+Mean time inside the function, in milliseconds, on a local backend on 2026-12-24, 400 calls each:
+
+| Call                                       | Without it | With it |
+| ------------------------------------------ | ---------- | ------- |
+| Demo's `pages:children`, a page of a list  | 17.7       | 6.0     |
+| Demo's `pages:editTitle`                   | 39.3       | 23.1    |
+| Read one row, replicated                   | 9.9        | 2.0     |
+| Read one row, plain Convex                 | 3.4        | 1.6     |
+| Read 100 rows, replicated                  | 14.0       | 4.1     |
+| Read 100 rows, plain Convex                | 5.2        | 3.1     |
+| Change one plain column, replicated        | 12.3       | 2.5     |
+| Change one plain column, plain Convex      | 3.7        | 1.7     |
+| Rewrite one collaborative text, replicated | 21.3       | 10.3    |
+
+An Embedded device's own pushes and page reads take the same time with or without it: they reach the
+module through its generated transport, which always keeps its context. So a value stored outside a
+function carries over between pushes in every replicated module, and the rule below holds for each
+one, with the export or without it.
+
+**Convex calls this setting experimental, and in any replicated module a value stored outside a
+function can carry over into the next request, including another person's.** This module would hand
+one person's name to the next:
+
+```ts
+export const experimental_reuseContext = true;
+
+let reader = "";
+
+export const greet = replicated.query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await ctx.auth.getUserIdentity();
+    if (user !== null) reader = user.name ?? "";
+    return `Hello ${reader}`;
+  },
+});
+```
+
+Declare what a request works out inside the function, and leave only constants outside it:
+
+```ts
+export const experimental_reuseContext = true;
+
+const GREETING = "Hello";
+
+export const greet = replicated.query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await ctx.auth.getUserIdentity();
+    const reader = user?.name ?? "";
+    return `${GREETING} ${reader}`;
+  },
+});
+```
+
+The build refuses the first with `EMBEDDED_DEFINITION`, naming the file, the line and the variable.
+It refuses a function, in the module or in a file of yours it imports, that assigns to a variable
+declared outside every function, sets or deletes a property of one, or changes an array, `Map` or
+`Set` declared there. It cannot tell a harmless cache from a leak, so it refuses both: fill the cache
+outside the functions, or work the value out in each call.
+
+The build misses a value that is handed to another function, held under a second name, kept by one
+function for another it returns, changed by a method of a class of your own, or kept by an installed
+package. It also misses an array, `Map` or `Set` changed by its own method where it is imported or
+sits inside another object, as in `state.items.push(row)`. Read those yourself.
+
 ## Replicated mutations
 
 A replicated mutation runs on the device against what it holds and commits its rows, and the

@@ -8,6 +8,8 @@ import { member, membership } from "./lib/access";
 import { discard, restore as restored, save } from "./lib/saved";
 import { savedProps, savedRich, tableRows } from "./schema";
 
+export const experimental_reuseContext = true;
+
 const history = revisions("pages");
 const blocked = revisions("blocks");
 

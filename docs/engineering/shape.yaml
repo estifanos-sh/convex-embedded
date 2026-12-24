@@ -70,7 +70,8 @@ State:
   rule: >-
     No module-level state or side table: what belongs to a value is its field. Every module Convex
     registers functions from (the endpoints' `convex/embedded.ts`, a replicated transport,
-    `_settle`, `_embedded/keyrings.ts`, each component function module) exports exactly
+    `_settle`, `_embedded/keyrings.ts`, each component function module, the notes demo's
+    replicated modules) exports exactly
     `export const experimental_reuseContext = true;`, so Convex keeps its evaluated context
     across calls. Reuse makes a module-level value outlive its request, so a module holds
     constants and nothing that varies by request.

@@ -74,6 +74,18 @@ Spelled:
     every one its reach names, so a function added to another module leaves its bundle unchanged.
   from: [Reached, principles.Cost]
 
+Stateless:
+  rule: >-
+    A replicated module, whose generated transport Convex evaluates once for many requests, is
+    refused `EMBEDDED_DEFINITION`, naming the file, line and name, when its own text or that of a
+    project file it reaches (Reached, never a linked package's) writes, from inside a function, what
+    is declared outside every function: an assignment to a module's binding, one to or a `delete` of
+    a member of it or of an import or `globalThis`, `Object.assign` onto it, or a mutating method of
+    a binding declared as an array literal, `Map`, `Set`, `WeakMap` or `WeakSet`. An instance
+    field's initializer is inside a function. What evaluation itself runs, a function called where
+    it is written or handed to an array's iterator outside every function, is no such write.
+  from: [Reached, principles.Explicit, principles.Typed]
+
 Hashed:
   rule: >-
     The module graph hash is the hash of the manifest and the content of every device source by its

@@ -5,7 +5,12 @@ import { readFile } from "node:fs/promises";
 import { EVALUATION, Lexical } from "./lexical";
 import { Project } from "./project";
 import type { Resolver } from "./resolver";
-import type { Evaluated, Reached, Spelled } from "../../../../docs/spec/runtime/bundler.yaml";
+import type {
+  Evaluated,
+  Reached,
+  Spelled,
+  Stateless,
+} from "../../../../docs/spec/runtime/bundler.yaml";
 import type { Bundled } from "../../../../docs/spec/errors/unsupported.yaml";
 
 /** {@link Evaluated} */
@@ -60,6 +65,7 @@ export class ModuleGraph {
     const closure = new Map<string, boolean>();
     await this.walk(entry, entry, closure, true);
     this.refuse(entry, runs, closure);
+    this.stateless(entry, closure);
     this.reach.set(
       entry,
       [...closure].flatMap(([file, own]) =>
@@ -111,6 +117,18 @@ export class ModuleGraph {
         const target = this.imported(file, from.specifier, closure);
         if (target !== undefined) exported(target, from.name, run, new Set());
       }
+    }
+  }
+
+  /** {@link Stateless} */
+  private stateless(entry: string, closure: ReadonlyMap<string, boolean>): void {
+    if (this.placement(entry) !== "replicated") return;
+    for (const [file, own] of closure) {
+      const [write] = own && !Project.codegen(file) ? this.source(file).writes : [];
+      if (write !== undefined)
+        throw new EmbeddedDefinitionError(
+          `${this.project.relative(file)}:${write.line} changes \`${write.name}\` from inside a function, and \`${write.name}\` is declared outside every function, where what one person's request leaves can reach another person's: declare \`${write.name}\` inside the function that uses it, or keep what must last in a table`,
+        );
     }
   }
 
