@@ -5674,6 +5674,20 @@ export class Replay {
           "l".repeat(LADEN.label),
         );
 
+      // docs/spec/fields/log.yaml, Inserted: a patch of a row the handler inserted past its
+      // record's inserts lands, pushed or called.
+      const born = await row();
+      const args = { id: born.id, job, steps: ["born"] };
+      await push(replica(), [wired("stride", args, 0)]);
+      await this.#registry.mutation("notes:stride", args);
+      const patched = JSON.stringify(
+        this.#store
+          .docs(this.#store.scoped(App.PARENTS))
+          .flatMap(({ key, n }) => (key === born.key ? [n] : [])),
+      );
+      if (patched !== "[101,101]")
+        failed.push(`a row its run inserted and patched holds ${patched}, pushed then called`);
+
       const draws = new Random(this.seed);
       const pick = <T>(from: readonly T[]): T | undefined =>
         from[Math.floor(draws.next() * from.length)];

@@ -3414,6 +3414,12 @@ const notes = {
           case "insert":
             await ctx.db.insert("parents", { key: row.key, n: row.n });
             break;
+          case "born": {
+            const made = await ctx.db.insert("parents", { key: row.key, n: 100 });
+            const parent = await ctx.db.get("parents", made);
+            await ctx.db.patch("parents", made, { n: (parent?.n ?? 0) + 1 });
+            break;
+          }
           case "call":
             await ctx.runMutation(labelled, { id, label: `${label}c` });
             break;

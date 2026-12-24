@@ -965,7 +965,8 @@ export class Call {
       const id = db.normalizeId(table, rowId);
       if (id === null) continue;
       const read = this.#snapped.get(table, rowId);
-      const row = read === undefined || read === null ? (born.get(table, rowId) ?? null) : read;
+      // docs/spec/fields/log.yaml, Inserted: one past the record's inserts is in no snapshot.
+      const row = read ?? born.get(table, rowId) ?? (await db.get(table, id));
       if (row === null) continue;
       // {@link Versioned}
       const written = units.get(table, rowId) ?? [];
