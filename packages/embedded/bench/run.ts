@@ -817,6 +817,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core copied replay", core, ["scale", "copied", pack, socket, dir("copied")], "costs"],
     ["core session shape", core, ["scale", "sessioned", pack, socket, dir("sessioned")], "costs"],
     ["core dormant reads", core, ["scale", "dormant", pack, socket, dir("dormant")], "costs"],
+    ["core carried calls", core, ["scale", "carried", pack, socket, dir("carried")], "costs"],
     ["core crossed calls", core, ["scale", "crossed", pack, socket, dir("crossed")], "costs"],
     [
       "core recovered answers",

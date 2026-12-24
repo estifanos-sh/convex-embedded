@@ -1,6 +1,8 @@
 import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { type GenericId, type Value, v } from "convex/values";
 
+import { e } from "@estifanos-sh/convex-embedded/values";
+
 import { Apps } from "../../walker/apps";
 import { replicated } from "./_embedded/kinds";
 import type { Rollback } from "../../../../../docs/spec/mutations/nested.yaml";
@@ -52,6 +54,49 @@ export const write = replicated.internalMutation({
   handler: async (ctx, { id, field, value }) => {
     await ctx.db.patch(id, { [field]: value } as never);
     scribble(value);
+  },
+});
+
+/**
+ * Fields of the row written whole, each its argument declares, from a handler that also reads the
+ * note `by`: a device that was not handed the note cannot run it, so the deployment decides the call.
+ */
+export const put = replicated.mutation({
+  args: {
+    id: v.id("kinds"),
+    by: v.id("notes"),
+    text: v.optional(e.text()),
+    set: v.optional(e.set(v.number())),
+    order: v.optional(e.list(v.id("notes"))),
+    map: v.optional(
+      e.object(
+        v.object({
+          a: v.optional(v.number()),
+          b: v.optional(v.number()),
+          c: v.optional(v.number()),
+        }),
+      ),
+    ),
+  },
+  handler: async (ctx, { id, by, ...fields }) => {
+    if ((await ctx.db.get(by)) === null) throw new Error(`note ${by} not found`);
+    await ctx.db.patch(id, fields);
+    return null;
+  },
+});
+
+/**
+ * Appends `mark` to the row's plain text from a handler that reads the note `by`, as {@link put}
+ * does: the row tells how often, and in what order, the deployment ran it.
+ */
+export const mark = replicated.mutation({
+  args: { id: v.id("kinds"), by: v.id("notes"), mark: v.string() },
+  handler: async (ctx, { id, by, mark }) => {
+    if ((await ctx.db.get(by)) === null) throw new Error(`note ${by} not found`);
+    const row = await ctx.db.get(id);
+    if (row === null) throw new Error(`kinds ${id} not found`);
+    await ctx.db.patch(id, { derived: `${row.derived ?? ""}${mark}` });
+    return null;
   },
 });
 

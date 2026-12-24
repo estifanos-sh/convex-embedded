@@ -26,6 +26,7 @@ pub(super) mod belated;
 pub(super) mod borne;
 pub(super) mod bound;
 pub(super) mod built;
+pub(super) mod carried;
 pub(super) mod closed;
 pub(super) mod copied;
 pub(super) mod created;
@@ -481,9 +482,9 @@ impl Peer {
         }
     }
 
-    /// The host's own opening of a fresh core: its network, its reports observed, the client and
-    /// its provider signed in.
-    fn boot(&mut self) -> Result<(), String> {
+    /// The host's opening of a fresh core whose app hands it no auth: its network, its reports
+    /// observed and its client.
+    fn arrive(&mut self) -> Result<(), String> {
         self.driven.heard.get_or_insert_with(Vec::new);
         self.driven.peered.get_or_insert_with(Vec::new);
         self.driven.others.get_or_insert_with(Vec::new);
@@ -510,10 +511,16 @@ impl Peer {
             return Err(format!("{}: arrive numbered no provider", self.user));
         };
         self.provider = provider;
+        Ok(())
+    }
+
+    /// The host's own opening of a fresh core: [`Self::arrive`], and its provider signed in.
+    fn boot(&mut self) -> Result<(), String> {
+        self.arrive()?;
         let call = self.driven.next_call();
         self.driven.drive(vec![CoreInput::Auth {
             call,
-            provider,
+            provider: self.provider,
             source: true,
             fresh: true,
         }])

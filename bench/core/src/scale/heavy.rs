@@ -701,6 +701,13 @@ impl Socket {
         self.withheld.len()
     }
 
+    /// Stops [`Self::withhold`] and loses the frames withheld, as a socket that closed before the
+    /// deployment read them does: how many.
+    pub(super) fn unread(&mut self) -> usize {
+        self.holding = None;
+        std::mem::take(&mut self.withheld).len()
+    }
+
     /// Stops [`Self::withhold`] and answers the frames withheld, in the order sent, then every
     /// round they start.
     pub(super) fn unwithhold(&mut self, driven: &mut Driven) -> Result<(), String> {

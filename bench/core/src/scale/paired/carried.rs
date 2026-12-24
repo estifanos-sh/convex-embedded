@@ -1,0 +1,574 @@
+//! `carried <pack> <socket> [dir]`: a call the deployment decides, carried across an emptying of
+//! its device's store, over the bench application's deployment in process as `paired.rs` plays it
+//! (docs/spec/storage/outbox.md, Crossed; docs/spec/fields/base.yaml, Restart). Bob's device shows
+//! one collaborative field; he writes it whole with his addition through `kinds:put`, which names
+//! a note his device was never handed, so the deployment decides the call, and another member adds
+//! to the same field while it waits. The field is a text, a set, a list or a map; the set's call
+//! also waits through each of the other ways an emptying and a send can meet ([`Way`]).
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use binding::{CallKind, CoreAnswer, CoreInput};
+use serde_json::{Value as Json, json};
+use value::Value;
+
+use super::parked::{booted, drive};
+use super::{Cut, Dies, Driven, Peer, Severs, World, request, token};
+
+const ITEM: &str = "core carried calls";
+const RUN: &str = "carried";
+const PUT: &str = "kinds:put";
+const MARK: &str = "kinds:mark";
+const REFUSED: &str = "EMBEDDED_REJECTED";
+const SHOWN: u32 = 1;
+
+/// What happens to Bob's call between his making it and the deployment deciding it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    /// Made offline, his store emptied as his app opens it again.
+    Opened,
+    /// The same, his app closed and opened once more before he is back.
+    Relaunched,
+    /// The same, his store emptied a second time.
+    Twice,
+    /// Made offline, his store emptied in place with his caller still waiting.
+    Corrupt,
+    /// Made offline behind a write of his own, his store emptied in place by the reset that write's
+    /// push meets once he is back.
+    Reset,
+    /// Sent, its socket dead before the deployment had it, his store then emptied in place.
+    Sent,
+    /// Sent and run, its answer lost, his store then emptied in place: the other member adds after,
+    /// to the field as his call left it.
+    Ran,
+    /// Sent and unanswered when the reset lands that empties his store in place.
+    Flying,
+    /// Made offline, his app closed and opened with its store whole.
+    Whole,
+}
+
+impl Way {
+    /// Whether his store empties under his running app, whose callers still wait.
+    const fn in_place(self) -> bool {
+        matches!(
+            self,
+            Self::Corrupt | Self::Reset | Self::Sent | Self::Ran | Self::Flying
+        )
+    }
+}
+
+/// The field a run writes, with its value before, as Bob writes it, as the other member does, over
+/// that value and over his, and what each added.
+struct Field {
+    name: &'static str,
+    base: Json,
+    his: Json,
+    hers: Json,
+    both: Json,
+    added: (Json, Json),
+}
+
+/// What a run found.
+struct Found {
+    his: bool,
+    hers: bool,
+    refused: Vec<String>,
+    /// The code Bob's caller heard, empty where his call returned, none where none was left.
+    heard: Option<String>,
+}
+
+fn fields(notes: &[Json; 3]) -> [Field; 4] {
+    let [first, second, third] = notes;
+    [
+        Field {
+            name: "text",
+            base: json!("base"),
+            his: json!("base his"),
+            hers: json!("hers base"),
+            both: json!("hers base his"),
+            added: (json!("his"), json!("hers")),
+        },
+        Field {
+            name: "set",
+            base: json!([1]),
+            his: json!([1, 2]),
+            hers: json!([1, 3]),
+            both: json!([1, 2, 3]),
+            added: (json!(2), json!(3)),
+        },
+        Field {
+            name: "order",
+            base: json!([first]),
+            his: json!([first, second]),
+            hers: json!([first, third]),
+            both: json!([first, second, third]),
+            added: (second.clone(), third.clone()),
+        },
+        Field {
+            name: "map",
+            base: json!({ "a": 1 }),
+            his: json!({ "a": 1, "b": 2 }),
+            hers: json!({ "a": 1, "c": 3 }),
+            both: json!({ "a": 1, "b": 2, "c": 3 }),
+            added: (json!("b"), json!("c")),
+        },
+    ]
+}
+
+/// Whether `value` holds what `added` names: an item, a key or a word.
+fn holds(value: &Json, added: &Json) -> bool {
+    match value {
+        Json::Array(items) => items
+            .iter()
+            .any(|item| item == added || item.as_f64().is_some_and(|n| Some(n) == added.as_f64())),
+        Json::Object(entries) => added.as_str().is_some_and(|key| entries.contains_key(key)),
+        Json::String(text) => added.as_str().is_some_and(|word| text.contains(word)),
+        _ => false,
+    }
+}
+
+fn put(id: &Json, by: &Json, field: &str, value: &Json) -> Json {
+    json!({ "id": id, "by": by, field: value })
+}
+
+/// Bob's store emptied in place, as bytes a checksum refuses end it.
+fn corrupted(world: &mut World) -> Result<(), String> {
+    let peer = world.peer_mut(1)?;
+    peer.driven.corrupted();
+    peer.driven.drive(Vec::new())?;
+    world.settle()?;
+    if world.peer(1)?.driven.ended {
+        return Err("bob's store ended and did not open again".to_owned());
+    }
+    Ok(())
+}
+
+/// Bob's store made unreadable and opened again, which empties it, still offline.
+fn emptied(world: &mut World) -> Result<(), String> {
+    world.peer(1)?.driven.unlaid()?;
+    world.restart_between(1, false, &|_| Ok(()))
+}
+
+/// Bob's call sent over a socket that dies at it as `dies` says, then his network gone.
+fn severed(world: &mut World, (name, args): (&str, &Value), dies: Dies) -> Result<u32, String> {
+    world.socket.cut = Cut::Armed {
+        severs: Severs::Forward,
+        dies,
+    };
+    let call = drive(world, CallKind::Mutation, name, args)?;
+    world.settle()?;
+    if world.socket.cut != Cut::Died {
+        return Err("bob's device never sent his call as a forward".to_owned());
+    }
+    world.socket.cut = Cut::Whole;
+    world.network(1, false)?;
+    Ok(call)
+}
+
+/// Bob's call sent and kept from the deployment, which has yet to answer it.
+fn flying(world: &mut World, (name, args): (&str, &Value)) -> Result<u32, String> {
+    world.socket.withhold("embedded:push");
+    let call = drive(world, CallKind::Mutation, name, args)?;
+    world.settle()?;
+    match world.socket.unread() {
+        1 => Ok(call),
+        sent => Err(format!("bob's device sent {sent} pushes, not his one call")),
+    }
+}
+
+/// Bob's calls of `name` made in order and carried as `way` says, the first sent where the way
+/// sends one, while the other member writes `theirs`.
+fn carried(
+    world: &mut World,
+    way: Way,
+    (name, args): (&str, &[Value]),
+    theirs: Option<&Json>,
+) -> Result<Vec<u32>, String> {
+    let mut calls = Vec::with_capacity(args.len());
+    let mut left = args.iter();
+    let mut sent = || left.next().map(|args| (name, args)).ok_or("no call");
+    match way {
+        Way::Sent => calls.push(severed(world, sent()?, Dies::Unsent)?),
+        Way::Ran => calls.push(severed(world, sent()?, Dies::Ran { first: None })?),
+        Way::Flying => calls.push(flying(world, sent()?)?),
+        _ => {
+            world.network(1, false)?;
+            if way == Way::Reset {
+                let first = Value::parse(&json!({ "run": RUN, "n": 1 }).to_string())?;
+                drive(world, CallKind::Mutation, "spreads:seed", &first)?;
+                world.settle()?;
+            }
+        }
+    }
+    for args in left {
+        calls.push(drive(world, CallKind::Mutation, name, args)?);
+        world.settle()?;
+    }
+    for call in &calls {
+        if let Some(answer) = world.peer_mut(1)?.driven.settled(*call) {
+            return Err(format!(
+                "bob's call was decided before he was back: {answer:?}"
+            ));
+        }
+    }
+    if way == Way::Flying
+        && let Some(theirs) = theirs
+    {
+        world.socket.write(PUT, theirs)?;
+    }
+    match way {
+        Way::Opened => emptied(world)?,
+        Way::Relaunched => {
+            emptied(world)?;
+            world.restart_between(1, false, &|_| Ok(()))?;
+        }
+        Way::Twice => {
+            emptied(world)?;
+            emptied(world)?;
+        }
+        Way::Corrupt | Way::Sent | Way::Ran => corrupted(world)?,
+        Way::Reset | Way::Flying => world.socket.rotate()?,
+        Way::Whole => world.restart_between(1, false, &|_| Ok(()))?,
+    }
+    if way != Way::Flying
+        && let Some(theirs) = theirs
+    {
+        world.socket.write(PUT, theirs)?;
+    }
+    // The reset reaches a device still online, its call unanswered on the socket that brings it.
+    if way != Way::Flying {
+        world.network(1, true)?;
+    }
+    world.settle()?;
+    let empties = world.peer(1)?.driven.core.empties();
+    if way.in_place() != (empties > 0) {
+        return Err(format!("bob's store emptied {empties} times in place"));
+    }
+    Ok(calls)
+}
+
+/// What Bob's caller of `call` heard: a code, empty where the call returned, none where nothing.
+fn heard(world: &mut World, call: u32) -> Result<Option<String>, String> {
+    let answer = world.peer_mut(1)?.driven.settled(call);
+    Ok(answer.map(|answer| match answer {
+        CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => {
+            let data = failure.data.as_ref().and_then(|data| data.get("code"));
+            data.and_then(Value::as_str)
+                .map_or(failure.message, str::to_owned)
+        }
+        _ => String::new(),
+    }))
+}
+
+/// Bob's device shows the run's one row, and the notes the calls name.
+fn shown(world: &mut World) -> Result<(Json, [Json; 3]), String> {
+    let made = world.socket.write("kinds:own", &json!({ "run": RUN }))?;
+    let other = world
+        .socket
+        .write("kinds:own", &json!({ "run": "other" }))?;
+    let notes = [&made["first"], &made["second"], &other["first"]].map(Clone::clone);
+    let shown = Value::parse(&json!({ "run": RUN }).to_string())?;
+    let provider = world.peer(1)?.provider;
+    world.peer_mut(1)?.driven.drive(vec![CoreInput::Watch {
+        watch: SHOWN,
+        provider,
+        request: request(CallKind::Query, "kinds:get", &shown),
+        hosted: true,
+    }])?;
+    Ok((json!({ "row": made["row"], "by": other["second"] }), notes))
+}
+
+/// The run's row at the deployment.
+fn stored(world: &mut World, id: &Json) -> Result<Json, String> {
+    let rows = world.socket.rows("kinds")?;
+    let row = rows.into_iter().find(|row| row["_id"] == *id);
+    row.ok_or_else(|| "the row is gone".to_owned())
+}
+
+/// The faults of `marks` appended by Bob's calls in order, carried as `way` says, his app signed in
+/// once at its start or never given a provider: the row as anything but each mark once in order,
+/// and each caller that did not hear his call return.
+fn marked(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (way, signed, marks): (Way, bool, &[&str]),
+) -> Result<u64, String> {
+    let mut world = if signed {
+        booted(pack, program, dir)?
+    } else {
+        unprovided(pack, program, dir)?
+    };
+    let ran = (|| -> Result<u64, String> {
+        let (named, _) = shown(&mut world)?;
+        world.settle()?;
+        let args = marks
+            .iter()
+            .map(|mark| {
+                let args = json!({ "id": named["row"], "by": named["by"], "mark": mark });
+                Value::parse(&args.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let calls = carried(&mut world, way, (MARK, &args), None)?;
+        let row = stored(&mut world, &named["row"])?;
+        let answers = calls
+            .into_iter()
+            .map(|call| heard(&mut world, call))
+            .collect::<Result<Vec<_>, _>>()?;
+        eprintln!(
+            "{}",
+            json!({ "marked": format!("{way:?}"), "signed": signed, "row": row["derived"], "heard": answers })
+        );
+        let unheard = answers.iter().filter(|heard| heard.as_deref() != Some(""));
+        Ok(u64::from(row["derived"] != marks.concat()) + unheard.count() as u64)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// [`booted`] with Bob's app never handing its core a token provider's source, as one with no auth
+/// does not.
+fn unprovided(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
+    let mut world = World::open(program)?;
+    for (user, name) in [(1, "alice"), (2, "bob")] {
+        let mut peer = Peer::new(name, user, Driven::apart(pack, &dir.join(name))?);
+        if name == "bob" {
+            peer.arrive()?;
+        } else {
+            peer.token = token(name);
+            peer.boot()?;
+        }
+        world.peers.push(peer);
+    }
+    world.settle()?;
+    Ok(world)
+}
+
+fn measured(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (at, way): (usize, Way),
+) -> Result<Found, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Found, String> {
+        let (named, notes) = shown(&mut world)?;
+        let (id, by) = (&named["row"], &named["by"]);
+        let field = fields(&notes).into_iter().nth(at).ok_or("no such field")?;
+        let args = |value: &Json| put(id, by, field.name, value);
+        world.socket.write(PUT, &args(&field.base))?;
+        world.settle()?;
+        let his = Value::parse(&args(&field.his).to_string())?;
+        let theirs = if way == Way::Ran {
+            &field.both
+        } else {
+            &field.hers
+        };
+        let calls = carried(&mut world, way, (PUT, &[his]), Some(&args(theirs)))?;
+        let row = stored(&mut world, id)?;
+        let value = &row[field.name];
+        let heard = match calls.first() {
+            Some(call) => heard(&mut world, *call)?,
+            None => None,
+        };
+        let refused = world
+            .peer(1)?
+            .driven
+            .core
+            .refused_all()
+            .map_err(|error| error.to_string())?
+            .iter()
+            .filter(|revision| revision.get("path").and_then(Value::as_str) == Some(PUT))
+            .filter_map(super::oracle::rejected)
+            .collect();
+        eprintln!(
+            "{}",
+            json!({ "carried": format!("{way:?}"), "field": field.name, "value": value, "heard": heard, "refused": refused, "failed": world.socket.refused()? })
+        );
+        Ok(Found {
+            his: holds(value, &field.added.0),
+            hers: holds(value, &field.added.1),
+            refused,
+            heard,
+        })
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The faults of a run: the other member's addition stands, and Bob's stands where the deployment
+/// had it before the emptying or none came, and is otherwise refused once, to him or to a revision
+/// his device keeps. The caller of a call a store emptied in place still waits, so he hears it.
+fn faults(way: Way, found: &Found) -> u64 {
+    let waits = way.in_place();
+    let unheard = u64::from(waits && found.heard.is_none());
+    let told: Vec<&str> = found
+        .refused
+        .iter()
+        .chain(found.heard.iter().filter(|code| !code.is_empty()))
+        .map(String::as_str)
+        .collect();
+    match way {
+        // docs/spec/fields/base.yaml, Restart: a forward no emptying crossed is diffed at head.
+        Way::Whole => u64::from(!found.his) + told.len() as u64,
+        Way::Ran => u64::from(!found.his) + u64::from(!found.hers) + told.len() as u64 + unheard,
+        _ => u64::from(!found.hers) + u64::from(told != [REFUSED]) + unheard,
+    }
+}
+
+/// The rows of a field written whole while another member adds to it.
+fn fielded(pack: &str, program: &str, dir: &Path) -> bool {
+    let mut pass = true;
+    for (field, way, name) in [
+        (
+            0,
+            Way::Opened,
+            "text: a waiting call his emptied store carried leaves another member's words and is refused once",
+        ),
+        (
+            1,
+            Way::Opened,
+            "set: a waiting call his emptied store carried leaves another member's item and is refused once",
+        ),
+        (
+            2,
+            Way::Opened,
+            "list: a waiting call his emptied store carried leaves another member's item and is refused once",
+        ),
+        (
+            3,
+            Way::Opened,
+            "map: a waiting call his emptied store carried leaves another member's entry and is refused once",
+        ),
+        (
+            1,
+            Way::Relaunched,
+            "relaunched: the same once his app opened again after the emptying",
+        ),
+        (
+            1,
+            Way::Twice,
+            "twice: the same once his store emptied a second time",
+        ),
+        (
+            1,
+            Way::Corrupt,
+            "corrupt: the same of a store emptied in place, his caller hearing the refusal",
+        ),
+        (
+            1,
+            Way::Reset,
+            "reset: the same of a store a deployment's reset emptied in place, his caller hearing the refusal",
+        ),
+        (
+            1,
+            Way::Sent,
+            "sent: the same of a call sent before the emptying that never reached the deployment",
+        ),
+        (
+            1,
+            Way::Ran,
+            "ran: a call the deployment ran before the emptying answers from its receipt, both additions kept and nothing refused",
+        ),
+        (
+            1,
+            Way::Flying,
+            "flying: the same of a call sent and unanswered when a deployment's reset emptied its store",
+        ),
+        (
+            1,
+            Way::Whole,
+            "whole: a call no emptying crossed lands, refused nothing",
+        ),
+    ] {
+        let at = dir.join(format!("{field}-{way:?}"));
+        let measured = measured(pack, program, &at, (field, way));
+        std::fs::remove_dir_all(&at).ok();
+        let count = measured.map_or_else(
+            |error| {
+                eprintln!("carried: {name}: {error}");
+                u64::MAX
+            },
+            |found| faults(way, &found),
+        );
+        pass &= bench_trace::exact(ITEM, name, "faults", count, 0);
+    }
+    pass
+}
+
+/// The rows of calls that append to a plain text, each to run once.
+fn plain(pack: &str, program: &str, dir: &Path) -> bool {
+    let mut pass = true;
+    for (way, signed, marks, name) in [
+        (
+            Way::Corrupt,
+            false,
+            &["a"][..],
+            "no provider: a waiting call of an app that hands its core no auth is sent and runs once",
+        ),
+        (
+            Way::Corrupt,
+            true,
+            &["a"],
+            "auth set once: a waiting call of a signed-in app that never sets its auth again is sent and runs once",
+        ),
+        (
+            Way::Sent,
+            true,
+            &["a"],
+            "sent, plain: a call sent before the emptying that never reached the deployment runs once",
+        ),
+        (
+            Way::Ran,
+            true,
+            &["a"],
+            "ran, plain: a call the deployment ran before the emptying runs once",
+        ),
+        (
+            Way::Flying,
+            true,
+            &["a"],
+            "flying, plain: a call unanswered when a reset emptied its store runs once",
+        ),
+        (
+            Way::Sent,
+            true,
+            &["a", "b", "c"],
+            "several: a sent call and two waiting ones run once each, in the order he made them",
+        ),
+        (
+            Way::Reset,
+            false,
+            &["a", "b"],
+            "no provider, reset: two waiting calls run once each, in the order he made them",
+        ),
+    ] {
+        let at = dir.join(format!("{way:?}-{signed}-{}", marks.len()));
+        let count = marked(pack, program, &at, (way, signed, marks)).unwrap_or_else(|error| {
+            eprintln!("carried: {name}: {error}");
+            u64::MAX
+        });
+        std::fs::remove_dir_all(&at).ok();
+        pass &= bench_trace::exact(ITEM, name, "faults", count, 0);
+    }
+    pass
+}
+
+pub(in super::super) fn run(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: bench-core scale carried <pack> <socket> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(2).map_or_else(
+        || std::env::temp_dir().join("device-harness").join("carried"),
+        PathBuf::from,
+    );
+    let fielded = fielded(pack, program, &dir);
+    let plain = plain(pack, program, &dir);
+    if fielded && plain {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
