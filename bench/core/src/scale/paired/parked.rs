@@ -1170,6 +1170,95 @@ fn given(
     ran
 }
 
+/// Bob's save, under a key his page staged, reaches the core as the link gives him up, before his
+/// host hears of it. It is refused `signedOut` and kept once; the page dies unheard, he signs in
+/// again, and the next page hands the key over: it hears that refusal and nothing runs. Where the
+/// save had `ended` in a run before, each hand hears that run's answer and no refusal is kept
+/// (docs/spec/sync/auth/switch.yaml, Refused; docs/spec/runtime/tabs.yaml, Receipt).
+fn regiven(pack: &str, program: &str, dir: &Path, ended: bool) -> Result<Vec<String>, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let key = "m00000000".to_owned();
+        let keys = std::slice::from_ref(&key);
+        let provider = world.peers.get(1).ok_or("no bob")?.provider;
+        super::rejoined::attached(&mut world, "first", 1, &[])?;
+        if ended {
+            handed(&mut world, provider, &key)?;
+            super::rejoined::attached(&mut world, "again", 2, keys)?;
+        }
+        let mut seen = world.socket.applied()?.len();
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let crossed = peer.driven.next_call();
+        peer.hears = Hears::Crossed(Box::new(CoreInput::Call {
+            call: crossed,
+            request: super::rejoined::seed(0, &key, provider),
+        }));
+        sourced(&mut world, super::lapsed("bob", 0))?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        if matches!(peer.hears, Hears::Crossed(_)) {
+            return Err("the host never heard of the give-up".to_owned());
+        }
+        let first = format!("{:?}", peer.driven.settled(crossed));
+        peer.driven.drive(vec![CoreInput::Gone {
+            worker: if ended { "again" } else { "first" }.to_owned(),
+        }])?;
+        sourced(&mut world, token("bob"))?;
+        super::rejoined::attached(&mut world, "second", 3, keys)?;
+        let second = handed(&mut world, provider, &key)?;
+        let runs = ran(&mut world, &mut seen)?;
+        let core = &world.peers.get(1).ok_or("no bob")?.driven.core;
+        let path = super::rejoined::seed(0, &key, provider).name;
+        let kept = core
+            .refused_all()
+            .map_err(|error| error.to_string())?
+            .iter()
+            .filter(|revision| revision.get("path").and_then(Value::as_str) == Some(&path))
+            .count();
+        let told = if ended { "Returned" } else { "signedOut" };
+        let sound = runs.is_empty()
+            && kept == usize::from(!ended)
+            && first.contains(told)
+            && second.contains(told);
+        Ok(if sound {
+            Vec::new()
+        } else {
+            vec![format!(
+                "the save heard {first} then {second}, ran {runs:?} and is kept refused {kept} times"
+            )]
+        })
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The gates of [`regiven`].
+fn regives(pack: &str, program: &str, dir: &Path) -> [bool; 2] {
+    [
+        (
+            "regiven",
+            "a save refused as its maker was given up is kept once and never runs again",
+            false,
+        ),
+        (
+            "regiven-ended",
+            "a save that ran hears its run's answer though its maker was given up since",
+            true,
+        ),
+    ]
+    .map(|(name, gate, ended)| row(dir, name, gate, &|at| regiven(pack, program, at, ended)))
+}
+
+/// Bob's save under `key`, handed to his core as `provider` and settled: what its caller heard.
+fn handed(world: &mut World, provider: u32, key: &str) -> Result<String, String> {
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    let call = peer.driven.next_call();
+    let request = super::rejoined::seed(0, key, provider);
+    peer.driven.drive(vec![CoreInput::Call { call, request }])?;
+    world.settle()?;
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    Ok(format!("{:?}", peer.driven.settled(call)))
+}
+
 /// What Bob's device kept of a sealed save its store's own account did not make.
 struct Withheld {
     /// The faults of a save sealed with that account's keys, kept plain, run, or a sender signed.
@@ -2608,6 +2697,7 @@ fn signouts(pack: &str, program: &str, dir: &Path) -> bool {
             "a save refused twice while it waits is kept refused once",
             &|at| twice(pack, program, at),
         )])
+        .chain(regives(pack, program, dir))
         .chain([row(
             dir,
             "unheard",
