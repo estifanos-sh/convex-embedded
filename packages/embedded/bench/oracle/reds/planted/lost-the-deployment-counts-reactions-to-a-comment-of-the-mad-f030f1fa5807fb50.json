@@ -1,0 +1,34 @@
+{
+  "side": "planted",
+  "class": "lost | the deployment counts # reactions to a comment of the # made",
+  "steps": [
+    {
+      "op": "reauth",
+      "at": 0,
+      "other": true
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "react",
+      "at": 0,
+      "room": false
+    },
+    {
+      "op": "reauth",
+      "at": 0
+    },
+    {
+      "op": "crash",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 0,
+  "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "a reaction made while the device's sign-in to the other account was pending is bound to that account; the device signing back in to its own and crashing keeps it laid in the outbox, gated and bound to the other account, waiting for a provider naming it, which the oracle counted lost; it now counts such a call standing only while that exact laid call is gated in the outbox and no live provider names its account, else only the deployment's refusal of its forward (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked)"
+}

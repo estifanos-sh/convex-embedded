@@ -1,0 +1,24 @@
+{
+  "side": "planted",
+  "class": "lost | the deployment counts # visits to a page of the # made",
+  "steps": [
+    {
+      "op": "empty",
+      "at": 1
+    },
+    {
+      "op": "visit",
+      "at": 1
+    },
+    {
+      "op": "relaunch",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 27,
+  "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "a visit made while the emptied store's provider awaits its admission waits at the gate (docs/spec/runtime/kernel.yaml, Gated); laid in the outbox, marked gated, before it waits, the relaunch keeps it and the relaunched app's first token provider runs it on its admission (docs/spec/storage/outbox.md, Parked)"
+}

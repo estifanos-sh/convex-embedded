@@ -1,0 +1,29 @@
+{
+  "side": "planted",
+  "class": "local | device # does not show a block device # made by blocks:split amid reconnect, refused out of the deployment's reach",
+  "steps": [
+    {
+      "op": "draft",
+      "at": 0
+    },
+    {
+      "op": "reconnect",
+      "at": 1
+    },
+    {
+      "op": "unmark",
+      "at": 0
+    },
+    {
+      "op": "split",
+      "at": 1,
+      "block": 0
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "entropy": 206,
+  "owner": "localreds (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
+  "cause": "a reopen after a refused marker write began with no session and read the deployment reachable, as a client that never attached does; watches waited on a copy no session would answer and the co-member's offline split never showed. The reopened instance's attachment is Reopened, then Reasked, reading offline until its session attaches (docs/spec/sync/status.yaml, States; docs/spec/runtime/dispatch.yaml, Reach)"
+}

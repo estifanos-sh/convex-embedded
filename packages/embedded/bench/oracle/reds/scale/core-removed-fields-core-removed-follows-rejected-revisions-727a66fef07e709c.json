@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core removed fields",
+  "gate": "core removed follows rejected revisions the application's run decided, removed by another device while its own refused write is pending",
+  "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "the write whose run would throw REMOVED is refused EMBEDDED_REJECTED unsent by the device (docs/spec/fields/log.yaml, Unshown) and never runs, so the revision holds no application code where plain Convex's run refuses it with its own; its device hears the refusal at once, and the authored-state rule decides it by its run's read of the field (docs/spec/sync/driver.yaml, Follow)"
+}

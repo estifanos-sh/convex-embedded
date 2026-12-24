@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "enterprise scale",
+  "gate": "shapes device: one writer typing into one text every 200 ms, 40 ms each way from the deployment, keystrokes the deployment keeps",
+  "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+  "cause": "each keystroke is written from the text the writer's own watch shows, and that watch answers nothing while the field's chunk read is asked (docs/spec/queries/watches.yaml, Late); in his first second the row's read is queued behind his own unanswered push (docs/spec/sync/driver.yaml, Follow, queued: 6 and 9 times in the two runs traced), so a keystroke typed then replaces the marks before it and the deployment keeps 50, 48, 46, 50 and 47 of 50 in five runs, the second and third beside a gate row holding a core; it kept 4 or 5 before a read standing asked under an older capability was asked again at the page (docs/spec/fields/feeds.yaml, Reasked); the gate flips, two runs of five keeping all 50, so one green run of it shows nothing and it is green only when it is green run after run"
+}

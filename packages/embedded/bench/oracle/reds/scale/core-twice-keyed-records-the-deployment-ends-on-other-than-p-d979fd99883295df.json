@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core twice keyed",
+  "gate": "records the deployment ends on other than plain Convex's one entry of every count",
+  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+  "cause": "a record holding a row under both its ids has them become one key as the push binds it (crates/remote/src/driver/dispatch.rs, bind), so one entry is dropped with no refusal: three counts end on 1, where plain Convex ends on 3"
+}

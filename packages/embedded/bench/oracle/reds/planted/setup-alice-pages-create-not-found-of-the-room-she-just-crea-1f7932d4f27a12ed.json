@@ -1,0 +1,11 @@
+{
+  "side": "planted",
+  "class": "setup | alice pages:create NOT_FOUND of the room she just created",
+  "steps": [
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "oracle (T-01a29263-1ba9)",
+  "cause": "b35ff616: a row born on this device stays held while no held query lists it (crates/storage/src/store/remote/settled.rs); with it undone the world's setup fails, so every history does"
+}

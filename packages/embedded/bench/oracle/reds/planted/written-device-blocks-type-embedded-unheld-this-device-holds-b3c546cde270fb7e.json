@@ -1,0 +1,30 @@
+{
+  "side": "planted",
+  "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no keyring a member this device trusts admitted it to of audience spaces.#",
+  "steps": [
+    {
+      "op": "expire",
+      "at": 1
+    },
+    {
+      "op": "break",
+      "at": 0,
+      "block": 1
+    },
+    {
+      "op": "empty",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "clear",
+      "at": 1,
+      "block": 2
+    }
+  ],
+  "entropy": 137,
+  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "a store emptied, expired or corrupted and opened again trusts the account that admitted it to the room once its link pin, counted in its room alone, is owed sealed from its filing again (docs/spec/sync/keys.yaml, Trusted, Linked), so a sealed write into the room waits for its keyring and lands, never refused \"no keyring a member this device trusts admitted\" (b395 seed 137)"
+}

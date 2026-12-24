@@ -1,0 +1,19 @@
+{
+  "side": "planted",
+  "class": "settled | device # pages:create never settled once the world is quiet",
+  "steps": [
+    {
+      "op": "unslot",
+      "at": 0
+    },
+    {
+      "op": "page",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+  "cause": "a slot read the host refused is the slot's answer, so a mutation waiting on the device slot settles refused rather than waiting for a read the core asks again only at its next open (docs/spec/runtime/kernel.yaml, Slotted, Loaded)"
+}

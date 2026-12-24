@@ -1,0 +1,30 @@
+{
+  "side": "planted",
+  "class": "excluded | device #'s account, removed from private space \"#\", holds a wrap of its newest generation",
+  "steps": [
+    {
+      "op": "invite",
+      "at": 0,
+      "sealed": true
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "join",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "expel",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "fixed: the owner's member list returns each member's `readers` row, so the expelling device's own run deletes it and owes the Remove and a fresh generation, and a deployment's replay that inserts, deletes or moves a membership row its device's record did not is refused EMBEDDED_UNHELD (docs/spec/sync/keys.yaml, Added). Before: an expel by a device that never held the removed member's membership row owes no Remove: members:remove reads the removed user's `readers` row by index, the owner's device holds only its own (spaces:get reads the caller's alone), so its run deletes `members` alone and its sealer is told of no removal; the deployment's replay of that record then deletes the `readers` row itself, which only a forwarded call is refused (server/replays.ts), so the deployment decided a membership (docs/spec/sync/keys.yaml, Added). The log keeps the removed account and its wrap of the newest generation, and the owner's room keeps crossing it"
+}

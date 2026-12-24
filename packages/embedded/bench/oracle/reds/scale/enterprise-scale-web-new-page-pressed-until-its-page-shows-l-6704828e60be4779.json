@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "enterprise scale",
+  "gate": "web New page pressed until its page shows listRerunsMostPerOp",
+  "owner": "held-reads (T-01a29bd5-e7d9-759a-905c-4bb10e3855cd)",
+  "cause": "after one create's push the space list's held pages:list and pages:edits pages run at most 6 times at 1,000 pages and 75 to 102 at 10,000, the median push 4 at both (four runs on main 77f760b0): the most is one burst right after the first push past the list's fill, consistent with that push writing an Unreturned ask a held pages:edits page and each held page's read (component rows.page) reading its own slot's asks row, so every slot's ask written reruns its page once (docs/spec/sync/pages.yaml, Unreturned); inferred from the deployment's function log, which names no slot"
+}

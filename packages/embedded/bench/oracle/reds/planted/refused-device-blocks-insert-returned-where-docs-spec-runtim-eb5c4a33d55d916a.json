@@ -1,0 +1,22 @@
+{
+  "side": "planted",
+  "class": "refused | device # blocks:insert returned where docs/spec/runtime/kernel.yaml, Gated refuses it",
+  "steps": [
+    {
+      "op": "tab",
+      "at": 1,
+      "page": 0,
+      "other": false
+    },
+    {
+      "op": "resign",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 56,
+  "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+  "cause": "a tab's call made while its source's token was unread ran on the admission of the source installed again over it; it now ends signedOut (docs/spec/runtime/kernel.yaml, Gated)"
+}

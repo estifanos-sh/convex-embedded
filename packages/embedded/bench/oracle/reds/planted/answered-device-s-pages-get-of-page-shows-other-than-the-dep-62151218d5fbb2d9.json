@@ -1,0 +1,54 @@
+{
+  "side": "planted",
+  "class": "answered | device #'s pages:get of page # shows other than the deployment answers",
+  "steps": [
+    {
+      "op": "trashes",
+      "at": 0,
+      "open": true
+    },
+    {
+      "op": "trashes",
+      "at": 1,
+      "open": true
+    },
+    {
+      "op": "page",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "close",
+      "at": 0,
+      "page": 1
+    },
+    {
+      "op": "trash",
+      "at": 0,
+      "page": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "restore",
+      "at": 1,
+      "page": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "open",
+      "at": 0,
+      "page": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "oracle (T-01a29263-1ba9)",
+  "cause": "a5c4640f: a rewritten row drops its fingerprint from the other pages naming it (crates/storage/src/keyspace/remote.rs, held_prints_drop; docs/spec/sync/pages.yaml, Rewritten). Reverted, Alice's trash of a page whose view she closed lands while her Trash screen holds it, Bob restores it to the content her dormant page's print names, and her reopened view still shows it trashed"
+}

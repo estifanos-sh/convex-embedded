@@ -1,0 +1,31 @@
+{
+  "side": "planted",
+  "class": "granted | device # served # calls under a grant its store no longer stood in",
+  "steps": [
+    {
+      "op": "page",
+      "at": 0
+    },
+    {
+      "op": "tab",
+      "at": 0,
+      "page": 1
+    },
+    {
+      "op": "react",
+      "at": 0,
+      "room": false
+    },
+    {
+      "op": "signout",
+      "at": 0,
+      "answered": true
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 86,
+  "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+  "cause": "seed 86: a signout whose turn answers the tab's token read first admits the tab's gated insert ready under its account, then the clear moves the store signed out in the same turn; the ready call kept the grant the clear ended; red until a move or a change of the stood identity re-judges the ready calls (docs/spec/runtime/kernel.yaml, Admitted, Gated)"
+}

@@ -1,0 +1,37 @@
+{
+  "side": "planted",
+  "class": "local | device # shows a block device # removed by blocks:remove amid offline, refused out of the deployment's reach",
+  "steps": [
+    {
+      "op": "sample",
+      "at": 0
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "gather"
+    },
+    {
+      "op": "network",
+      "at": 1,
+      "online": false
+    },
+    {
+      "op": "remove",
+      "at": 1,
+      "block": 1
+    },
+    {
+      "op": "relaunch",
+      "at": 0
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "entropy": 7,
+  "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+  "cause": "a row a room's writes stand over is a local edit to the readback, so the run over the room's delete stands and the removed block stays hidden after a relaunch (docs/spec/runtime/dispatch.yaml, Readback)"
+}

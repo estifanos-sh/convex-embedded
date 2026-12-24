@@ -1,0 +1,28 @@
+{
+  "side": "planted",
+  "class": "left | device # invites:create answered Left",
+  "steps": [
+    {
+      "op": "invite",
+      "at": 1,
+      "sealed": true
+    },
+    {
+      "op": "corrupt",
+      "at": 1
+    },
+    {
+      "op": "signout",
+      "at": 1
+    },
+    {
+      "op": "rotate"
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 143,
+  "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+  "cause": "a sign-out during the reopen is the reopened store's first stand though it keeps the emptied store's key, so it judges the carried call as a leave does, answering it left and keeping it in the outbox (docs/spec/sync/auth/switch.yaml, PartitionedLane)"
+}

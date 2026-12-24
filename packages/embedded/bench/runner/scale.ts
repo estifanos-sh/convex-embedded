@@ -4,9 +4,8 @@
  * it counts, the two sizes it ran at, its count at each, its bound and whether it holds; a verdict
  * gate's names the gate and whether it holds, beside the facts its harness reports.
  */
-import { readFileSync } from "node:fs";
 
-import { records } from "./json.ts";
+import { Reds } from "../oracle/reds.ts";
 import { Table } from "./table.ts";
 
 type Count = number | boolean | string;
@@ -27,14 +26,14 @@ interface Gate {
   readonly name: string;
   readonly pass: boolean;
   readonly measure: Measure | undefined;
-  /** The listed row a red stands within (`bench/oracle/reds.json`): its owner and listed growth. */
+  /** The listed row a red stands within (`bench/oracle/reds/`): its owner and listed growth. */
   readonly listed: string | undefined;
   /** A verdict gate's line, the facts its red is read from. */
   readonly detail: string;
 }
 
 /**
- * A red the integrator listed in `bench/oracle/reds.json` (side `scale`): a harness's red gate,
+ * A red the integrator listed in `bench/oracle/reds/` (side `scale`): a harness's red gate,
  * or with no `gate` the harness's own failure, with its owner and counted cause. A listed red is
  * reported, not failed; one measured green fails, so its owner's fix deletes it, and one its
  * harness ran without measuring fails as unmeasured.
@@ -96,9 +95,7 @@ export class Scale {
     }
     this.gates = gates;
     this.broken = broken;
-    this.known = records(
-      JSON.parse(readFileSync(new URL("../oracle/reds.json", import.meta.url), "utf8")),
-    ).flatMap((row) => Scale.known(row) ?? []);
+    this.known = Reds.load().flatMap((row) => Scale.known(row) ?? []);
     this.#ran = new Map(
       runs.map(({ harness, output }) => {
         const axes = /^scale axes (.+)$/m.exec(output)?.[1];
@@ -160,7 +157,7 @@ export class Scale {
       : undefined;
   }
 
-  /** A `reds.json` row of side `scale` naming a harness, or `undefined` for any other row. */
+  /** A listed row of side `scale` naming a harness, or `undefined` for any other row. */
   static known(row: object): Known | undefined {
     const field = (name: string): unknown => Reflect.get(row, name);
     const [side, harness, gate, owner, cause] = ["side", "harness", "gate", "owner", "cause"].map(
@@ -210,7 +207,7 @@ export class Scale {
         const found = this.#found(row);
         if (found === "green")
           return [
-            `${Scale.line(row)} is no longer red: delete its row (owner ${row.owner}) in bench/oracle/reds.json`,
+            `${Scale.line(row)} is no longer red: delete its row (owner ${row.owner}) in bench/oracle/reds/`,
           ];
         return found === "unmeasured"
           ? [`${Scale.line(row)} was not measured: its harness printed no such gate`]

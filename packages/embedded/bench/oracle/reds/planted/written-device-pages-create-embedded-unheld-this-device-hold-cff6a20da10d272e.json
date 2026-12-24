@@ -1,0 +1,19 @@
+{
+  "side": "planted",
+  "class": "written | device # pages:create: EMBEDDED_UNHELD this device holds no keyring a member this device trusts admitted it to of audience spaces.#",
+  "steps": [
+    {
+      "op": "corrupt",
+      "at": 1
+    },
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "the open that empties Bob's corrupt store restores his link pin of the room he joined from his account's sealed Joined entry (docs/spec/sync/keys.yaml, Trusted), so his next page in it is sealed and lands; without it the device trusts no keyring of the room again and refuses every write to it EMBEDDED_UNHELD"
+}

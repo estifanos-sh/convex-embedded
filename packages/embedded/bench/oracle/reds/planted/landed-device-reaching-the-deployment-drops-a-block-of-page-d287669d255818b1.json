@@ -1,0 +1,25 @@
+{
+  "side": "planted",
+  "class": "landed | device # reaching the deployment drops a block of page # between two releases that show neither its removal nor its move",
+  "steps": [
+    {
+      "op": "paste",
+      "at": 1,
+      "page": 0
+    },
+    {
+      "op": "stop",
+      "at": 1
+    },
+    {
+      "op": "corrupt",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 154,
+  "owner": "oracle (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+  "cause": "device 0's view listed device 1's pasted blocks from their room alone while device 1's host was stopped; device 0's corrupt end emptied its store, keeping only its outbox, so its watch published the deployment's page without them, and the oracle read that as a dropped block (docs/spec/storage/end.md, Corrupt)"
+}

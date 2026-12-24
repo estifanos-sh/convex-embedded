@@ -1,0 +1,21 @@
+{
+  "side": "planted",
+  "class": "written | device # pages:create: EMBEDDED_UNHELD this device holds no keyring a member this device trusts admitted it to of audience spaces.#",
+  "steps": [
+    {
+      "op": "empty",
+      "at": 1
+    },
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "signout",
+      "at": 2
+    }
+  ],
+  "entropy": 54,
+  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "b409 seed 54: a page made on a store emptied since it joined is refused for the trust the emptied store lost, until this change keeps it (docs/spec/sync/keys.yaml, Trusted)"
+}

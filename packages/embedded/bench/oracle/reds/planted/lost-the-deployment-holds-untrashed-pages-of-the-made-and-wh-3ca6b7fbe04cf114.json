@@ -1,0 +1,27 @@
+{
+  "side": "planted",
+  "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+  "owner": "oracle (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+  "cause": "plant: the lost check reads the signed-out partition through the counters probe called_signed_out, crediting a page call laid naming no account by its durable id only where that partition keeps its revision with its arguments; before, a page laid while its device stood signed out, its token naming no one, ends signedOut and keeps its rejected revision in the signed-out partition, where it was made, as the rule says (docs/spec/mutations/revisions.yaml, Called; docs/spec/runtime/kernel.yaml, Gated); the oracle cannot see the signed-out partition: its lost check counts the page among those that may land, and quiet signs the device back in, so no listing it reads holds the revision. The row waits on the one-store-per-account decision, which removes partitions; if that is declined, the oracle tracks each orphan's binding and end",
+  "steps": [
+    {
+      "op": "signout",
+      "at": 1
+    },
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "unsync",
+      "at": 1
+    },
+    {
+      "op": "reauth",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "side": "planted",
+  "class": "local | device # does not show a block device # made by blocks:insert amid offline, refused out of the deployment's reach",
+  "steps": [
+    {
+      "op": "approve",
+      "at": 2
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "idle",
+      "at": 2
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "network",
+      "at": 0,
+      "online": false
+    },
+    {
+      "op": "block",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "owner": "oracle (T-01a29263-1ba9)",
+  "cause": "a9c369368: the link Alice's second device dialed ends idle there alone while her first still counts it, and the dialer's new link stands (docs/spec/sync/peers.yaml, Members, Dialed); before it the acceptor closed every new dial as spare and the world never quieted. The rewritten link table (crates/kernel/src/rooms/links.rs) holds no twin rule to revert, so this tape guards the outcome only"
+}

@@ -1,0 +1,21 @@
+{
+  "side": "planted",
+  "class": "written | device # pages:create: EMBEDDED_UNHELD mutation argument references a hosted spaces id that is not disclosed locally is not held on this device; its state has not been loaded",
+  "steps": [
+    {
+      "op": "signout",
+      "at": 0
+    },
+    {
+      "op": "page",
+      "at": 0
+    },
+    {
+      "op": "signout",
+      "at": 0
+    }
+  ],
+  "entropy": 185,
+  "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "a page made while its device's account was signed out waits for an account its provider names (docs/spec/runtime/kernel.yaml, Gated); the device's next signout refuses it EMBEDDED_REJECTED signedOut, kept as a rejected revision, never UNHELD"
+}

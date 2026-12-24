@@ -1,0 +1,48 @@
+{
+  "side": "planted",
+  "class": "written | device # blocks:split:  {\"code\":\"MOVED\",\"id\":\"#\"}",
+  "steps": [
+    {
+      "op": "sample",
+      "at": 0
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "network",
+      "at": 0,
+      "online": false
+    },
+    {
+      "op": "type",
+      "at": 0,
+      "block": 2
+    },
+    {
+      "op": "relaunch",
+      "at": 0
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "type",
+      "at": 0,
+      "block": 2
+    },
+    {
+      "op": "break",
+      "at": 0,
+      "block": 2
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "entropy": 23,
+  "owner": "final-ids (T-01a27736-0040-77ec-bfd2-bd8bf33ecf31)",
+  "cause": "a relaunched device commits a keystroke into a shared block before its key slot's read answers, so the record is alone, with no room frame, and ranks after every framed record: the next keystroke, framed, folds before it, the held field seen.stamp keeps the first keystroke's stamp while the plain stamp holds the second's, and the device refuses its own valid split MOVED, offline and online (docs/spec/fields/merge.yaml, Last; docs/spec/sync/peers.yaml, Ranked)"
+}

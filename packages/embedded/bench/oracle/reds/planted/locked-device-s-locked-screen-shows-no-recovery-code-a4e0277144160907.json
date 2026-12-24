@@ -1,0 +1,24 @@
+{
+  "side": "planted",
+  "class": "locked | device #'s locked screen shows no recovery code",
+  "steps": [
+    {
+      "op": "backup",
+      "at": 0
+    },
+    {
+      "op": "page",
+      "at": 0
+    },
+    {
+      "op": "rewind",
+      "at": 0,
+      "late": false
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "oracle (T-01a29263-1ba9)",
+  "cause": "b8d5e24d: a locked device reads its synced recovery slot and shows the code it holds (docs/spec/sync/keys.yaml, Recovery, Unlocked)"
+}

@@ -1,0 +1,37 @@
+{
+  "side": "planted",
+  "class": "tabled | block #'s cell # of row # holds Some(\"Milestone\"), not the \"#\" its edit returned",
+  "steps": [
+    {
+      "op": "sample",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "sample",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "sample",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "cell",
+      "at": 0,
+      "block": 25
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+  "cause": "planted in demos/notes/convex/blocks.ts: blocks:cell writing the column after the one asked, so the cell its edit returned never holds its text (docs/spec/fields/kinds.yaml, Composed; Principle 5)"
+}

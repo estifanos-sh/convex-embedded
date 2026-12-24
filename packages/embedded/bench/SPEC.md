@@ -18,7 +18,7 @@ commands"); the code is `run.ts` and `runner/*`, each report lands under `target
   field grown tenfold alone, from at least 100, over one seeded history run through the
   deployment's real chunked field over a versioned in-memory store (`oracle/system.ts`, held to a
   plain-Convex model, `oracle/model.ts`); red where an operation's counted work a unit grows more
-  than twofold and by at least two counts, unless `oracle/reds.json` lists it at no worse growth;
+  than twofold and by at least two counts, unless `oracle/reds/` lists it at no worse growth;
 - the device's real held state over the same histories, its store crashed and reopened, held to the
   Lean token model (`bench-store twin`), with its growth sweep and its tail gate (an operation's
   most expensive round of counted work over four times its p50);
@@ -27,8 +27,11 @@ commands"); the code is `run.ts` and `runner/*`, each report lands under `target
   one seed in four, after its history, resets its store (`docs/spec/sync/reset.md`), takes a few
   steps more and ends quiet, its history unchanged as their prefix.
 
-`--side deployment` or `--side device` runs one half. A class `oracle/reds.json` lists is reported
+`--side deployment` or `--side device` runs one half. A class `oracle/reds/` lists is reported
 and not failed; a listed row no longer red fails, so its owner's fix deletes it.
+Each listed row is one file, `oracle/reds/<side>/<name>.json`, named for what identifies it, so a
+new owner or cause keeps its name; a misnamed file fails to load, naming the name it should have
+(`oracle/reds.ts`).
 
 ## `--race gates`
 

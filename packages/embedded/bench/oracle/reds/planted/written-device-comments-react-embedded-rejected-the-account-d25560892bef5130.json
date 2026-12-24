@@ -1,0 +1,30 @@
+{
+  "side": "planted",
+  "class": "written | device # comments:react: EMBEDDED_REJECTED The account this call was made as signed out on this device before the call ran.",
+  "steps": [
+    {
+      "op": "comment",
+      "at": 1,
+      "page": 0
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "empty",
+      "at": 0
+    },
+    {
+      "op": "react",
+      "at": 0,
+      "room": true
+    },
+    {
+      "op": "expire",
+      "at": 0
+    }
+  ],
+  "entropy": 39,
+  "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "a token that expires and is read again is no signout (docs/spec/runtime/kernel.yaml, Gated): the call laid while it was unread waits for the account the provider's next token names"
+}

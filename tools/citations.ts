@@ -21,6 +21,7 @@ import { type Declared, Declarations } from "./spec/bound.ts";
 import { Machine } from "./spec/machine.ts";
 import { Source } from "./spec/comments.ts";
 import { Citations, Library, Sources } from "./spec/spec.ts";
+import { Reds } from "../packages/embedded/bench/oracle/reds.ts";
 
 const SITE = "docs/content/";
 const SPEC = "docs/spec/";
@@ -109,6 +110,8 @@ const anchors = (page: string): Set<string> => {
   return seen;
 };
 
+// Every listed red reads as a row under its own name.
+Reds.load();
 const found: string[] = [];
 for (const page of pages) {
   const text = readFileSync(page, "utf8");

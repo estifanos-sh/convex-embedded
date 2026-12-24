@@ -1,0 +1,37 @@
+{
+  "side": "planted",
+  "class": "quiet | the world never quieted in # rounds",
+  "steps": [
+    {
+      "op": "network",
+      "at": 0,
+      "online": false
+    },
+    {
+      "op": "drag",
+      "at": 0,
+      "block": 0
+    },
+    {
+      "op": "drag",
+      "at": 0,
+      "block": 1
+    },
+    {
+      "op": "rot",
+      "at": 0,
+      "block": 0
+    },
+    {
+      "op": "network",
+      "at": 0,
+      "online": true
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 7,
+  "owner": "oracle (T-01a29208-74ac)",
+  "cause": "two offline drags claim counters n and n+1; a rot takes n's base, so the reopened store settles n locally and replays n+1 under its retired writer while the deployment's admission stands at n-1; the deployment answered it out of order, met as Forgotten, which emptied the store and restored the same claim each round; a replay whose writer's earlier counters its store holds settled is admitted at its own counter (docs/spec/mutations/admission.yaml, Gap; docs/spec/sync/reset.md, Forgotten)"
+}

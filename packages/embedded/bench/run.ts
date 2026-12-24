@@ -905,7 +905,7 @@ const verdicts = (scale: Scale): string => {
 
 /**
  * The gates: every row's `gate` lines in one table, and any red gate, harness that broke or
- * listed red no longer red (bench/oracle/reds.json) fails the bench.
+ * listed red no longer red (bench/oracle/reds/) fails the bench.
  */
 const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<void> => {
   const failures: string[] = [];
@@ -926,7 +926,7 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
     renameSync(whole, at(prefix, "gates.txt"));
     console.log(scale.table.text);
     if (scale.listed.length > 0)
-      console.log(`listed reds (bench/oracle/reds.json):\n${scale.listed.join("\n")}`);
+      console.log(`listed reds (bench/oracle/reds/):\n${scale.listed.join("\n")}`);
     failures.push(...scale.failures);
   }
   fail("the gates are red", failures);

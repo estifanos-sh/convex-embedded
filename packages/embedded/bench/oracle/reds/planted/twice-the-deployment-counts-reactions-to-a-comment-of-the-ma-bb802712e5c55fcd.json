@@ -1,0 +1,33 @@
+{
+  "side": "planted",
+  "class": "twice | the deployment counts # reactions to a comment of the # made",
+  "steps": [
+    {
+      "op": "react",
+      "at": 0,
+      "room": false
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "relaunch",
+      "at": 0
+    },
+    {
+      "op": "react",
+      "at": 0,
+      "room": false
+    },
+    {
+      "op": "reauth",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 93,
+  "owner": "storage (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
+  "cause": "control: a reaction that landed, then one made unread after a relaunch and ended by a live sign-in, whose refusal its caller hears: only that answer takes it off the reactions made, where a check that also takes it off as the sign-in ends it counts 1 of 0 (docs/spec/runtime/kernel.yaml, Gated)"
+}

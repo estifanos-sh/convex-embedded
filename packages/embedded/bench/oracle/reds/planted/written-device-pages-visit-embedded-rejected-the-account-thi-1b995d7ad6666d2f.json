@@ -1,0 +1,22 @@
+{
+  "side": "planted",
+  "class": "written | device # pages:visit: EMBEDDED_REJECTED The account this call was made as signed out on this device before the call ran.",
+  "steps": [
+    {
+      "op": "unslot",
+      "at": 2
+    },
+    {
+      "op": "visit",
+      "at": 2,
+      "page": 0
+    },
+    {
+      "op": "signout",
+      "at": 2
+    }
+  ],
+  "entropy": 39,
+  "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "a visit made after a relaunch, before its token was read, is laid naming no account; the signout's clear ends it before its token named anyone, EMBEDDED_REJECTED signedOut (docs/spec/runtime/kernel.yaml, Gated)"
+}

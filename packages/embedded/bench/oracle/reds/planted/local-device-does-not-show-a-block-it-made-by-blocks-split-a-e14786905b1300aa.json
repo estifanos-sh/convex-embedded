@@ -1,0 +1,31 @@
+{
+  "side": "planted",
+  "class": "local | device # does not show a block it made by blocks:split amid refused, unsynced out of the deployment's reach",
+  "steps": [
+    {
+      "op": "clear",
+      "at": 0,
+      "block": 0
+    },
+    {
+      "op": "title",
+      "at": 1,
+      "page": 0
+    },
+    {
+      "op": "unmark",
+      "at": 0
+    },
+    {
+      "op": "split",
+      "at": 0,
+      "block": 1
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "entropy": 280,
+  "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+  "cause": "a reopen carries each watch's last answer over a store it keeps, so the blocks list holds what it showed while its first run on the reopened store loads, and lists the split once that run answers (docs/spec/runtime/kernel.yaml, Reopened; docs/spec/queries/watches.yaml, Holds)"
+}

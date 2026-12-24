@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core built keys",
+  "gate": "strings a client builds around a row's id that the deployment holds apart from its own",
+  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+  "cause": "plain Convex holds the string its client built, which names the row to every function. A device names a row by its lineage and the deployment by its hosted id, and only a whole string is translated (docs/spec/storage/ids.md, First, Bound), so the deployment holds the lineage inside the string and a function there building `dm:${row._id}` never matches it. Untranslated by decision, as a handler's string is"
+}

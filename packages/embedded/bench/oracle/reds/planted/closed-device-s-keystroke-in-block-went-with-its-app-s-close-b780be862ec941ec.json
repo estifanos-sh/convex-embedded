@@ -1,0 +1,30 @@
+{
+  "side": "planted",
+  "class": "closed | device #'s keystroke in block # went with its app's close: the deployment holds Some(\"\") and its view's rev:newest shows Some(Null)",
+  "steps": [
+    {
+      "op": "split",
+      "at": 1,
+      "block": 0
+    },
+    {
+      "op": "type",
+      "at": 0,
+      "block": 0
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "relaunch",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 220,
+  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "the keystroke landed: another device's split of the block, settled after it, cut at the offset its editor showed, which the app's merge maps to before the typed text, so the text went to the split's new block; the closed arm reads that block too (demos/notes/convex/blocks.ts, split; demos/notes/lib/rich.ts, mapped)"
+}

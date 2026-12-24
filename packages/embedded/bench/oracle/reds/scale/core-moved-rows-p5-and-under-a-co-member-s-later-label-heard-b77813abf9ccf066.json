@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core moved rows",
+  "gate": "P5 and under a co-member's later label heard by their link before that list answers",
+  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+  "cause": "a person who labelled a memo just before it left their vault keeps seeing their own label, not the later one another member wrote, until the vault's list answers and the memo leaves the list; no label is lost. 1 wrong label: a row its list dropped while a write of it waited is left as it is until a list answers, so a co-member's frame heard meanwhile is not drawn (crates/storage/src/store/overlay.rs, room_draws; docs/spec/sync/pages.yaml, Dropped)"
+}

@@ -1,0 +1,17 @@
+{
+  "side": "planted",
+  "class": "local | device # does not show a block it made by blocks:insert amid refused out of the deployment's reach",
+  "steps": [
+    {
+      "op": "block",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "entropy": 154,
+  "owner": "disclosure (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
+  "cause": "12ecb4cf, fixed by withheld-final: an answer naming no row its run read marked every kept watch withheld, so offline the blocks list kept the deployment's last answer and a device's own insert never showed (docs/spec/queries/watches.yaml, Holds, Unreturned)"
+}

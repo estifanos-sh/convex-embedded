@@ -1,0 +1,26 @@
+{
+  "side": "planted",
+  "class": "local | device # does not show a block device # made by blocks:split amid offline, refused out of the deployment's reach",
+  "steps": [
+    {
+      "op": "network",
+      "at": 1,
+      "online": false
+    },
+    {
+      "op": "break",
+      "at": 1,
+      "block": 1
+    },
+    {
+      "op": "background",
+      "at": 0
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "entropy": 236,
+  "owner": "oracle (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+  "cause": "the oracle's gather met the devices with a backgrounded app still suspended: the world settles no suspended device and the system hands its app nothing, so device 0 kept the view it had before device 1's offline split; a gather now returns every app to the foreground first, as a quiet does (bench/core/src/scale/paired.rs, foreground)"
+}

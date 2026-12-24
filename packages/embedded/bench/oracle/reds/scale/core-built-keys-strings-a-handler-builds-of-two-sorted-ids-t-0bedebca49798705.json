@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core built keys",
+  "gate": "strings a handler builds of two sorted ids that a device reads apart from its own",
+  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+  "cause": "plain Convex reads `[a, b].sort().join(\":\")` equal to the same string built again, 8 of 8. A device names a row by its lineage and the deployment by its hosted id, and only a whole string is translated (docs/spec/storage/ids.md, First, Bound), so 32 of 32 reads differ, and no translation mends it: Convex's ids carry no order (9,916 of 19,900 pairs sort as inserted on the pinned local backend), so the device and the deployment sort about half of all pairs differently. An application holds the pair in two v.id fields under one index and asks both ways round, which this row's passing gates hold"
+}

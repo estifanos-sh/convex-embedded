@@ -1,0 +1,26 @@
+{
+  "side": "planted",
+  "class": "landed | device # out of the deployment's reach shows an outline of page # listing other blocks than its blocks page",
+  "steps": [
+    {
+      "op": "network",
+      "at": 0,
+      "online": false
+    },
+    {
+      "op": "block",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "remove",
+      "at": 0,
+      "block": 2
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+  "cause": "a delete frames in the room of the row as its author's own write set it, the row the commit read before it deleted (docs/spec/sync/peers.yaml, Projected): a block inserted offline has no answered row, so before this its offline remove framed nowhere and the room kept the block (crates/storage/src/store/order.rs, Stood)"
+}

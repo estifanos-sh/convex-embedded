@@ -1,0 +1,6 @@
+{
+  "side": "replay",
+  "check": "barred follow back",
+  "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+  "cause": "as `barred follow`, for a body only written outside Embedded, whose field has no head to move past the page: the follow compares the value alone (packages/embedded/src/component/sequenced/capabilities.ts, bound), so it answers `renew` while the body differs from his page's and `unstarted` again once it is written back, and tells him of each such write, where a body with a log tells him once (lean/Embedded/Told.lean, follow_once, follow_again)"
+}

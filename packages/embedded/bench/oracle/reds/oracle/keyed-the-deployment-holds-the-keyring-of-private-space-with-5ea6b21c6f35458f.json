@@ -1,0 +1,28 @@
+{
+  "side": "oracle",
+  "class": "keyed | the deployment holds the keyring of private space \"#\" with no Key once the world is quiet",
+  "steps": [
+    {
+      "op": "invite",
+      "at": 0,
+      "sealed": true
+    },
+    {
+      "op": "stall",
+      "at": 0
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "empty",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "the root commits and settles without its first Key, so a write reported saved is stranded: a private space's root rides its carrier's replay and settles, the stall holds the log read that releases the trailing first Key, and the emptied store loses the staging, so no Key for that root ever lands and its sealed name opens for no one (docs/spec/sync/keys.yaml, Borne); rift/rode-model is the design that removes it"
+}

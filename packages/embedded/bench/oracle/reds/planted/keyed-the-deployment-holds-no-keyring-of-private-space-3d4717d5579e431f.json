@@ -1,0 +1,20 @@
+{
+  "side": "planted",
+  "class": "keyed | the deployment holds no keyring of private space #",
+  "steps": [
+    {
+      "op": "space",
+      "at": 1
+    },
+    {
+      "op": "empty",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 8,
+  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "a private space an emptying replays goes under its claim, keeping the id its keyring is rooted over, so the root it is owed and the calls that seal into it land as they would have before the emptying, and the deployment never holds the space without its keyring (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Claim, Replay)"
+}

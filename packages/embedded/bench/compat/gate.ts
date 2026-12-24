@@ -4,9 +4,9 @@
 // (the bundler's device output over `src/runtime`, compiled by `pack`) against the bench gate's stub
 // core (`bench/gate/src/gate.rs`, `bench-gate gate`). A row is its function's answer, logged lines
 // included; it passes when both runtimes give the same one. Convex is the specification: a row
-// that differs fails the gate, unless `oracle/reds.json` lists it (side `compat`).
+// that differs fails the gate, unless `oracle/reds/` lists it (side `compat`).
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,7 +14,7 @@ import { pathToFileURL } from "node:url";
 import { runnerImport } from "vite-plus";
 
 import { Backend } from "../../../../tools/backend.ts";
-import { records } from "../runner/json.ts";
+import { Reds } from "../oracle/reds.ts";
 import type { Unbound } from "../../../../docs/spec/runtime/limits/local.yaml";
 import type { Rethrown } from "../../../../docs/spec/errors/codes.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
@@ -423,10 +423,10 @@ const engineAnswer = (settled: Record<string, unknown>): Answer => {
 const comparable = (answer: string): string =>
   answer.replaceAll(/(?<![\w$.])[A-Za-z_$][\w$]?(\.[\w$]+ is not a function)/g, "_$1");
 
-/** The rows `oracle/reds.json` lists (side `compat`), by name: each one's owner and cause. */
+/** The rows `oracle/reds/` lists (side `compat`), by name: each one's owner and cause. */
 const known = (): Map<unknown, string> =>
   new Map(
-    records(JSON.parse(readFileSync(new URL("../oracle/reds.json", import.meta.url), "utf8")))
+    Reds.load()
       .filter(({ side }) => side === "compat")
       .map(({ gate, owner, cause }) => [gate, `(owner ${String(owner)}): ${String(cause)}`]),
   );
@@ -458,7 +458,7 @@ export const verdicts = (
     if (listed !== undefined) {
       console.log(
         passed
-          ? `FAIL  ${row.name} is no longer red: delete its row in bench/oracle/reds.json`
+          ? `FAIL  ${row.name} is no longer red: delete its row from bench/oracle/reds/`
           : `red   ${row.name} ${listed}`,
       );
       if (passed) differ.push(row);

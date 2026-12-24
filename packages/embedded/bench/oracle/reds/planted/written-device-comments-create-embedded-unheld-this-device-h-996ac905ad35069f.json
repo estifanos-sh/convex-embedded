@@ -1,0 +1,26 @@
+{
+  "side": "planted",
+  "class": "written | device # comments:create: EMBEDDED_UNHELD this device holds no account key of this device of audience spaces.#",
+  "steps": [
+    {
+      "op": "reauth",
+      "at": 1
+    },
+    {
+      "op": "comment",
+      "at": 1,
+      "page": 0
+    },
+    {
+      "op": "reauth",
+      "at": 1,
+      "other": true
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 179,
+  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "b409 seed 179: a call made while its device awaited a sign-in's admission (Excuse::Unadmitted) was not re-excused when a reauth moved the store to the co-member's account, which holds none of the first account's keys (docs/spec/runtime/kernel.yaml, Admitted)"
+}

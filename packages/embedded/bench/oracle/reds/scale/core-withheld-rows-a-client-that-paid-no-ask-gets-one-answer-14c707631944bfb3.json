@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core withheld rows",
+  "gate": "a client that paid no ask gets one answer whatever digest of the withheld set it names (docs/spec/sync/pages.yaml, Unreturned; principles.Authorization)",
+  "owner": "withheld rows (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+  "cause": "an open names its own withheld digest and the deployment compares it with no paid ask (packages/embedded/src/server/bounds.ts, withheld, falls back to the argued digest; answer.ts, unreturned): a client opening reads:exists's page read with the digest of the row the run withholds is answered asked, with another digest withheld, so each guess at the withheld set is free (principles.Authorization)"
+}

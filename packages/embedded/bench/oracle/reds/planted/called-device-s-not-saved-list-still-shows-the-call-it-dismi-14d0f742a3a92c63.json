@@ -1,0 +1,59 @@
+{
+  "side": "planted",
+  "class": "called | device #'s Not saved list still shows the call it dismissed",
+  "steps": [
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "network",
+      "at": 0,
+      "online": false
+    },
+    {
+      "op": "visit",
+      "at": 0,
+      "page": 1
+    },
+    {
+      "op": "relaunch",
+      "at": 0
+    },
+    {
+      "op": "trash",
+      "at": 1,
+      "page": 1
+    },
+    {
+      "op": "trashes",
+      "at": 1,
+      "open": true
+    },
+    {
+      "op": "purge",
+      "at": 1,
+      "page": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "network",
+      "at": 0,
+      "online": false
+    },
+    {
+      "op": "dismiss",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+  "cause": "device 0, offline, dismisses the call revision its Not saved list shows; rev:dismiss removes it through revisions.refused.remove in the device's own run, so the list drops it in the turn that ran it (docs/spec/mutations/revisions.yaml, Called; docs/spec/queries/watches.yaml, OwnWrites); planted as a dismiss handler that removes nothing"
+}

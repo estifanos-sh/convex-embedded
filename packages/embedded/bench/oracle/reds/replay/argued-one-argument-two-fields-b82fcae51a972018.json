@@ -1,0 +1,6 @@
+{
+  "side": "replay",
+  "check": "argued one argument two fields",
+  "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+  "cause": "the user's edit is refused and nothing is written: a handler that writes one declared argument to two held texts, one of which another write grew since its device's view, never files, because a run is handed one value an argument, the last field's (packages/embedded/src/server/replays.ts, handed), the crossing after it holds every field's own render to that value (packages/embedded/src/component/crossing.ts, #stale), so the record is answered stale, and sent again prepared first it fails the same check and is filed rejected EMBEDDED_REJECTED carrying EMBEDDED_INVARIANT \"a record prepared first went stale\", nothing written (docs/spec/fields/log.yaml, Prepared; principles.NoLoss). The fix judges by the argument: the common value its fields render, else the argument as sent, each field's ops applied at its own head."
+}

@@ -1,0 +1,26 @@
+{
+  "side": "planted",
+  "class": "marked | device #'s host found two writes of one slot's marker asked at once",
+  "steps": [
+    {
+      "op": "network",
+      "at": 0,
+      "online": false
+    },
+    {
+      "op": "block",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "block",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "oracle (T-01a29263-1ba9)",
+  "cause": "paired's overlapped (6dda8f51e): a mark the core asks while the last is unanswered waits behind it (crates/kernel/src/outbox.rs, Hold::Behind; docs/spec/storage/durability.md, Marker)"
+}

@@ -1,0 +1,62 @@
+{
+  "side": "planted",
+  "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+  "owner": "oracle (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+  "cause": "plant: the lost check reads the signed-out partition through the counters probe called_signed_out, crediting a page call laid naming no account by its durable id only where that partition keeps its revision with its arguments; before, control: a refusal of a page made in a joined space never covers a lost room page. The room page laid signed out keeps its rejected revision in the signed-out partition, which the oracle cannot see, and the joined page's refusal is the one rejected pages:create rev:unsaved lists, so the lost check must report the room page; a credit by count rather than by device and mutation shows every check held. It waits, with the signed-out rows, on the one-store-per-account decision (docs/spec/mutations/revisions.yaml, Called)",
+  "steps": [
+    {
+      "op": "invite",
+      "at": 0,
+      "sealed": false
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "join",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "reauth",
+      "at": 1
+    },
+    {
+      "op": "page",
+      "at": 1,
+      "into": "joined"
+    },
+    {
+      "op": "unsync",
+      "at": 1
+    },
+    {
+      "op": "signout",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "signout",
+      "at": 1
+    },
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "unsync",
+      "at": 1
+    },
+    {
+      "op": "reauth",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ]
+}

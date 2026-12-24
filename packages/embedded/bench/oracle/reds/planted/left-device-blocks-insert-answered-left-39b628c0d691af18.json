@@ -1,0 +1,25 @@
+{
+  "side": "planted",
+  "class": "left | device # blocks:insert answered Left",
+  "steps": [
+    {
+      "op": "tab",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "retire",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 0,
+  "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "a tab retired while its call, laid naming its account, waited for its function to load: the retire rebound only the calls its gate held, so the call loaded into a gate gone and answered Left, where a retire is no end and the call runs on a provider naming its account (docs/spec/runtime/kernel.yaml, Gated)"
+}

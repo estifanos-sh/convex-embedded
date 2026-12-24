@@ -1,0 +1,26 @@
+{
+  "class": "local | device # does not show a block device # made by blocks:split amid offline, refused out of the deployment's reach",
+  "steps": [
+    {
+      "op": "unmark",
+      "at": 1
+    },
+    {
+      "op": "network",
+      "at": 1,
+      "online": false
+    },
+    {
+      "op": "split",
+      "at": 1,
+      "block": 0
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "entropy": 41,
+  "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+  "side": "planted",
+  "cause": "a refused marker write ends the instance as a failed durable sync does; the reopen carries its unsent writes under a fresh writer and its room frame reaches the co-member (docs/spec/storage/durability.md, Marker; docs/spec/storage/end.md, Sync)"
+}

@@ -65,7 +65,7 @@ first").
    gate is the oracle's growth sweep (`--race oracle`, `packages/embedded/bench/oracle/growth.ts` and
    `bench/store/src/twin/growth.rs`), which grows each size axis tenfold alone under every
    operation the oracle drives; a known red is a row of
-   `packages/embedded/bench/oracle/reds.json`, debt its owner's fix deletes and only the integrator
+   `packages/embedded/bench/oracle/reds/`, debt its owner's fix deletes and only the integrator
    adds. `--race gates` keeps the hand-made rows.
 3. **Wall time only where it is the product's number**, through the bench, which runs each subject
    in a fresh process, repeats trials in a seeded order, and marks a run invalid when heavy work

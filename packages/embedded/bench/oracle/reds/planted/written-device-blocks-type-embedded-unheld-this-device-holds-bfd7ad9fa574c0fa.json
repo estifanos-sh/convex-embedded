@@ -1,0 +1,27 @@
+{
+  "side": "planted",
+  "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+  "steps": [
+    {
+      "op": "crash",
+      "at": 0
+    },
+    {
+      "op": "network",
+      "at": 0,
+      "online": false
+    },
+    {
+      "op": "type",
+      "at": 0,
+      "block": 1
+    },
+    {
+      "op": "serve",
+      "at": 0
+    }
+  ],
+  "entropy": 262,
+  "owner": "oracle (T-01a29208-74ac)",
+  "cause": "the sealer took a running client for online (docs/spec/sync/sealer.yaml, Needed): a core reopened offline, its keys loaded with no audience read in the session, waited on an entries read no offline device gets, so the keystroke was refused EMBEDDED_UNHELD; online is now the host network state the core was told"
+}

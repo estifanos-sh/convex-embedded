@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core spelled reads",
+  "gate": "online reads of a record by a row's `_id`, keyed by both the row's ids, apart from the deployment's",
+  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+  "cause": "4 of 4 reads count 2, where the deployment and plain Convex count 1: the row's `_id` on a device is the lineage, which is only a text to the deployment, so the device reads the other entry. The query returns its rows whole, so the device answers its own run (docs/spec/queries/watches.yaml, Unreturned) and never compares its value with the deployment's"
+}

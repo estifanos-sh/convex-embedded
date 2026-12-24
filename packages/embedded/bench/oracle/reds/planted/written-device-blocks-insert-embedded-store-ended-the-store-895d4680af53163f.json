@@ -1,0 +1,30 @@
+{
+  "side": "planted",
+  "class": "written | device # blocks:insert: EMBEDDED_STORE_ENDED the store instance ended after a durable sync failed or a store job panicked; reopen it",
+  "steps": [
+    {
+      "op": "clear",
+      "at": 0,
+      "block": 0
+    },
+    {
+      "op": "tab",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "unmark",
+      "at": 0
+    },
+    {
+      "op": "corrupt",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 169,
+  "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+  "cause": "the oracle grants the calls an instance a refused marker write ended held the ended answers a failed sync's end grants them (docs/spec/storage/end.md, Sync)"
+}

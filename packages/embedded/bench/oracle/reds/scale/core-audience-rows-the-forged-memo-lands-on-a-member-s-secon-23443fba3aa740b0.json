@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core audience rows",
+  "gate": "the forged memo lands on a member's second device, which lists the vault's memos holding no row of the vault, as the honest memos do: its list of the vault loads with every memo, the planted memo's vault named as the honest memo's and its text opened, and no frame names the forged id",
+  "owner": "server ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+  "cause": "the planted memo's pair is spelled by its own id, so Pairs reads its lineage as that id (packages/embedded/src/schema/pairs.ts) and Installation.refs drops it as naming nothing (packages/embedded/src/server/installation.ts): the memo's answer carries no lineage for its vault, and a device that lands it before the vault files the vault by its hosted id, where the honest memos name it by its lineage, so its list shows two names for one vault. A wrong answer, not a disclosure: a device without the named row can still miss references (docs/spec/fields/lineage.yaml, Inline)"
+}

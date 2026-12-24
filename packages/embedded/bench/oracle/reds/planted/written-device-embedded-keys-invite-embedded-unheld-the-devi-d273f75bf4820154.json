@@ -1,0 +1,21 @@
+{
+  "side": "planted",
+  "class": "written | device # _embedded/keys:invite: EMBEDDED_UNHELD the device's keys is not held on this device; its state has not been loaded",
+  "steps": [
+    {
+      "op": "invite",
+      "at": 1,
+      "sealed": false
+    },
+    {
+      "op": "late",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 263,
+  "owner": "trust (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
+  "cause": "the oracle held the frames `late` kept back from device 1 while device 0's quiet turn settled the world, which answered device 1's next query set before them; its core met a start version it never reached, closed the socket and refused its waiting invite offline; red on main 6d52a5e1, holds here (docs/spec/sync/keys.yaml, Invited)"
+}

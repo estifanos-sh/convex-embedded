@@ -1,0 +1,35 @@
+{
+  "side": "planted",
+  "class": "written | device # blocks:type:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+  "steps": [
+    {
+      "op": "save",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "break",
+      "at": 1,
+      "block": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "revert",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "type",
+      "at": 0,
+      "block": 2
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 181,
+  "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
+  "cause": "seed 181: a keystroke into a block made after the savepoint its page was just put back to, typed before the page showed the restore, is refused NOT_FOUND by the application, as plain Convex refuses it behind that restore; the oracle excused a call only where its block was removed or its page trashed (docs/spec/mutations/revisions.yaml, Restore; Principle 1)"
+}

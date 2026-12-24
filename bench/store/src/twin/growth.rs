@@ -794,7 +794,7 @@ fn run(
 }
 
 /// `growth.ts`, `Listed`: a red the integrator listed in
-/// `packages/embedded/bench/oracle/reds.json`.
+/// `packages/embedded/bench/oracle/reds/`.
 struct Listed {
     kind: String,
     axis: String,
@@ -814,9 +814,6 @@ enum Bound {
     Most(f64),
     Within(f64),
 }
-
-/// The listed reds: growth rows, and the twin's failure classes (rows naming a `class`).
-pub(super) const REDS: &str = include_str!("../../../../packages/embedded/bench/oracle/reds.json");
 
 /// `growth.ts`, `Baseline`: the known reds; a listed red no worse than listed is reported, and an
 /// unlisted red, a listed one grown worse and a listed row no longer red fail the sweep.
@@ -889,7 +886,7 @@ impl Baseline {
             }
             stale += 1;
             println!(
-                "growth: RED {} is no longer red: delete its row in bench/oracle/reds.json",
+                "growth: RED {} is no longer red: delete its row from bench/oracle/reds/",
                 Self::line(row)
             );
         }
@@ -961,8 +958,8 @@ fn report(
 /// The sweep over `kind` and `axis` (every one where none is named): every red printed, one line
 /// an axis; whether none was.
 pub(super) fn sweep(model: &mut Model, kind: Option<&str>, axis: Option<&str>) -> bool {
-    let Some(mut baseline) = Baseline::decode(REDS) else {
-        println!("growth: RED device: bench/oracle/reds.json does not decode");
+    let Some(mut baseline) = Baseline::decode(bench_trace::REDS) else {
+        println!("growth: RED device: bench/oracle/reds/ does not decode");
         return false;
     };
     let (mut reds, mut known) = (usize::from(!controls::held()), 0);
@@ -1160,7 +1157,7 @@ fn refetched(kind: &str, op: &str, at: &[Sample]) -> bool {
     over > 0
 }
 
-/// The axis a listed tail's row names in bench/oracle/reds.json.
+/// The axis a listed tail's row names in bench/oracle/reds/.
 const TAILS: &str = "tails";
 
 /// The rounds whose [`SEGMENT`] reads exceed the [`SPANNED`] units their keys reached.
@@ -1251,8 +1248,8 @@ fn bounded(baseline: &mut Baseline, kind: &str, op: &str, at: &[Sample]) -> bool
 /// Answers whether none was.
 #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
 pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> bool {
-    let Some(mut baseline) = Baseline::decode(REDS) else {
-        println!("tails: RED device: bench/oracle/reds.json does not decode");
+    let Some(mut baseline) = Baseline::decode(bench_trace::REDS) else {
+        println!("tails: RED device: bench/oracle/reds/ does not decode");
         return false;
     };
     let (mut swept, mut failed) = (Vec::new(), Vec::new());

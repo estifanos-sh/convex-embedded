@@ -1,0 +1,28 @@
+{
+  "side": "planted",
+  "class": "local | device # does not show a block device # made by blocks:split amid cut, offline, refused out of the deployment's reach",
+  "steps": [
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "network",
+      "at": 0,
+      "online": false
+    },
+    {
+      "op": "break",
+      "at": 0,
+      "block": 0
+    },
+    {
+      "op": "cut",
+      "at": 1
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "owner": "oracle (T-01a29263-1ba9)",
+  "cause": "plant: hello crosses none of the frames the far end lacks (crates/remote/src/link/room/messages.rs)"
+}

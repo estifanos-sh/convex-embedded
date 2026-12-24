@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core guessed ids",
+  "gate": "rows no query showed a member whose hosted id the deployment stores for the id one past an id he was shown",
+  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+  "cause": "1 of 1: the deployment binds the counted id a mutation's argument names to the row's hosted id, which the handler then stores and any reader of his row is answered. An id of no row is stored as an id naming none"
+}

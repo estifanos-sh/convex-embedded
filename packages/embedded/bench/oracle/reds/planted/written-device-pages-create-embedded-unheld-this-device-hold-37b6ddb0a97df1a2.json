@@ -1,0 +1,24 @@
+{
+  "side": "planted",
+  "class": "written | device # pages:create: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
+  "steps": [
+    {
+      "op": "unmark",
+      "at": 0
+    },
+    {
+      "op": "empty",
+      "at": 0
+    },
+    {
+      "op": "space",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 39,
+  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "plant: a run's commit lands after the keys hand the session the root calls its run signed (docs/spec/sync/keys.yaml, Borne): after a refused marker write's reopen, supervise stepped the driver before the turn's keys handoff and spaces:create's push went with no carried root, so the space was filed rootless and its page refused"
+}

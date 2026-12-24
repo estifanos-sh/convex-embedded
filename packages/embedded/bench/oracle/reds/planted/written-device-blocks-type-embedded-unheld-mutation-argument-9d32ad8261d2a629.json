@@ -1,0 +1,23 @@
+{
+  "side": "planted",
+  "class": "written | device # blocks:type: EMBEDDED_UNHELD mutation argument references a hosted spaces id that is not disclosed locally is not held on this device; its state has not been loaded",
+  "steps": [
+    {
+      "op": "reauth",
+      "at": 1,
+      "other": true
+    },
+    {
+      "op": "clear",
+      "at": 1,
+      "block": 1
+    },
+    {
+      "op": "signout",
+      "at": 1
+    }
+  ],
+  "entropy": 280,
+  "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "a call made after a reauth to another account binds to the subject that account's provider named (docs/spec/runtime/kernel.yaml, Gated); its signout refuses the call EMBEDDED_REJECTED signedOut, kept as a rejected revision, never UNHELD"
+}

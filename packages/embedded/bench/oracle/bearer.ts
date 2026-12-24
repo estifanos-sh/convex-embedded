@@ -10,7 +10,7 @@ const token = (json: string): string => `h.${Buffer.from(json).toString("base64u
 
 export class Bearer {
   /** Each pair of subjects a stamp tells apart otherwise than Convex does, both `listed` in
-   * `reds.json` or neither. */
+   * `reds/` or neither. */
   run(listed: boolean): string[] {
     const literal = Stage.bearer(token('{"iss":"i","sub":"é"}'));
     const escaped = Stage.bearer(token('{"iss":"i","sub":"\\u00e9"}'));
@@ -24,6 +24,9 @@ export class Bearer {
       failures.push("a stamp reads é as Ã©, another subject, and names both one account");
     if (!listed) return failures;
     if (failures.length === 2) return [];
-    return [...failures, "a listed pair reads as Convex reads it: delete its row in reds.json"];
+    return [
+      ...failures,
+      "a listed pair reads as Convex reads it: delete its row from bench/oracle/reds/",
+    ];
   }
 }

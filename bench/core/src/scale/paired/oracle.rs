@@ -1,6 +1,6 @@
 //! `oracle <notes pack> <socket> <dir> [<n> <first seed> | replay <steps>]`: the whole-system
 //! oracle's room world, `n` histories drawn in process from seeds `first seed..`, each failure
-//! class shrunk and printed with its replay, and the classes `reds.json` lists replayed from their
+//! class shrunk and printed with its replay, and the classes `reds/` lists replayed from their
 //! steps (`tape.rs`).
 //!
 //! The world is the notes demo where it ships: three real kernel cores over the demo's pack, on

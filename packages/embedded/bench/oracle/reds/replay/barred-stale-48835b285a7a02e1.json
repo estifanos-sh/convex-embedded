@@ -1,0 +1,6 @@
+{
+  "side": "replay",
+  "check": "barred stale",
+  "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+  "cause": "a writer whose page no longer returns the note, and whom its mutation refuses, pushes a record over the last body he was shown. The crossing after his run compares the argument the run was handed with the one it prepares from the head, and answers `stale` before the run's own error (packages/embedded/src/component/crossing.ts, #judged): `stale` where another replica wrote the body since, NOT_A_MEMBER where nobody did, so he learns that a text he may no longer read was changed (principles.Authorization). A handler that threw is answered `stale` because it may have thrown on the old argument (docs/spec/fields/log.yaml, Prepared)"
+}

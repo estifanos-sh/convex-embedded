@@ -1,0 +1,25 @@
+{
+  "side": "planted",
+  "class": "lost | the deployment counts # visits to a page of the # made",
+  "steps": [
+    {
+      "op": "visit",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "unslot",
+      "at": 0
+    },
+    {
+      "op": "unsync",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 16,
+  "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "d01646fd seed 16: a forwarded visit a relaunch places again as the store's own call is answered EMBEDDED_STORE_ENDED when a failed sync ends the instance, and that answer settled its record in the reopened instance, so the visit never reached the deployment; an end answers a durable call's caller and keeps the call, which the reopen places again (docs/spec/mutations/online.yaml, Offline; docs/spec/storage/end.md, Sync)"
+}

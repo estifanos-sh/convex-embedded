@@ -1,0 +1,34 @@
+{
+  "side": "planted",
+  "class": "written | device # blocks:insert: EMBEDDED_UNHELD this device holds no account key of this device of audience spaces.#",
+  "steps": [
+    {
+      "op": "tab",
+      "at": 1,
+      "page": 0,
+      "other": true
+    },
+    {
+      "op": "empty",
+      "at": 1
+    },
+    {
+      "op": "hold",
+      "at": 0,
+      "held": true
+    },
+    {
+      "op": "tab",
+      "at": 1,
+      "page": 0,
+      "other": false
+    },
+    {
+      "op": "signout",
+      "at": 0
+    }
+  ],
+  "entropy": 82,
+  "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+  "cause": "the oracle's: its host kept a closed tab's token across a relaunch, so the new process's tab, numbered as the old one was, was answered the other account's token and its call ran as that account; a relaunched host holds no tab"
+}

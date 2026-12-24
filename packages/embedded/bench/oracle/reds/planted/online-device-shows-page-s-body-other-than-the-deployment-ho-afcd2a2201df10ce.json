@@ -1,0 +1,30 @@
+{
+  "side": "planted",
+  "class": "online | device # shows page #'s body other than the deployment holds it",
+  "steps": [
+    {
+      "op": "hold",
+      "at": 0,
+      "held": true
+    },
+    {
+      "op": "attach",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "relaunch",
+      "at": 0
+    },
+    {
+      "op": "hold",
+      "at": 0,
+      "held": false
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+  "cause": "device 0's slow link holds its attachment's POST in flight when its app relaunches; the POST died with the old core, whose lease names an owner no longer open, so the relaunched store claims the upload again and posts it once the link lets it, and the image block's push parked on it lands (docs/spec/sync/remote.yaml, Uploaded; docs/spec/files/upload.yaml, Order); planted as a claim that honours any held lease, whatever its owner"
+}

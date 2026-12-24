@@ -1,0 +1,40 @@
+{
+  "side": "planted",
+  "class": "written | device # comments:react:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+  "steps": [
+    {
+      "op": "reauth",
+      "at": 0,
+      "other": true
+    },
+    {
+      "op": "react",
+      "at": 0
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "reauth",
+      "at": 0
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "a forwarded call named no partition, so a sign-in to another account in place sent the call a store waited on under the new token before the identity read answered, and the deployment ran it as that account (docs/spec/sync/auth/switch.yaml, PartitionedLane; docs/spec/sync/auth/partitions.yaml, Unpushed)"
+}

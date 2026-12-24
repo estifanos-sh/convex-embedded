@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "enterprise scale",
+  "gate": "shapes device: one writer typing into one text every 200 ms, 40 ms each way from the deployment, keystrokes its own watch shows within 20 ms",
+  "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+  "cause": "the writer's own push answer puts its field behind (docs/spec/fields/merge.yaml, Behind), and until the chunk read it asks lands his watch of the row answers nothing (docs/spec/queries/watches.yaml, Late), so a keystroke made then shows only when the read answers, a page answer and a read's round trip later: at a median 52 to 69 ms in five runs, 2 or 3 of 50 within 20 ms of their call, every one committed on the device at once and none forwarded (traced in crates/kernel/src/watches.rs, stalled)"
+}

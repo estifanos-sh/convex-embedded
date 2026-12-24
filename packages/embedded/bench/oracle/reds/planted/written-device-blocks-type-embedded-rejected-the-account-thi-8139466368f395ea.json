@@ -1,0 +1,23 @@
+{
+  "side": "planted",
+  "class": "written | device # blocks:type: EMBEDDED_REJECTED The account this call was made as signed out on this device before the call ran.",
+  "steps": [
+    {
+      "op": "reauth",
+      "at": 1
+    },
+    {
+      "op": "clear",
+      "at": 1,
+      "block": 1
+    },
+    {
+      "op": "reauth",
+      "at": 1,
+      "other": true
+    }
+  ],
+  "entropy": 8,
+  "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "a token naming another account is no signout (docs/spec/runtime/kernel.yaml, Gated): a call laid while its provider's token was unread is left to the account that provider's next token names, and is never refused signedOut"
+}

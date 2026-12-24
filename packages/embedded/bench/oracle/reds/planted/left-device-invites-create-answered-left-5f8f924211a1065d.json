@@ -1,0 +1,33 @@
+{
+  "side": "planted",
+  "class": "left | device # invites:create answered Left",
+  "steps": [
+    {
+      "op": "invite",
+      "at": 1,
+      "sealed": true
+    },
+    {
+      "op": "corrupt",
+      "at": 1
+    },
+    {
+      "op": "signout",
+      "at": 0
+    },
+    {
+      "op": "rotate"
+    },
+    {
+      "op": "refuse",
+      "at": 1,
+      "refused": true
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 143,
+  "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+  "cause": "a deployment mutation carried across a second emptying stays carried while the reopened store reads the unauthenticated partition before its account is admitted again; a reopen is no leave (docs/spec/sync/auth/switch.yaml, PartitionedLane; docs/spec/sync/reset.md, Carried)"
+}

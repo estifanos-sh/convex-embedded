@@ -29,13 +29,14 @@ import { Carry, type Stand } from "./carry";
 import { Named } from "./named";
 import { Passed } from "./passed";
 import { Bearer } from "./bearer";
+import type { Json } from "../runner/json";
+import { Reds } from "./reds";
 import { Waited } from "./waited";
 import { type Jotted, Replay, type Trailed } from "./replay";
 import { MASK } from "./app";
 import { Builders } from "./builders";
 import { Transport } from "../../src/server/transport";
 import { FIELDED } from "./fielded";
-import reds from "./reds.json";
 import { type History, Random, type Step } from "./history";
 import type { Kind } from "./model";
 import type { Kind as Shape } from "../../src/sequence/schema";
@@ -183,7 +184,7 @@ const IDS: readonly (readonly [short: number, fits: boolean])[] = [
 /** The settled pure records of a row's held texts {@link Growth.jotted} grows tenfold from. */
 const JOTTED = 100;
 /** The transports the records of {@link Growth.answered} run through. */
-/** {@link Bearer}'s row in `reds.json`: a stamp reading its token's claims as Latin-1. */
+/** {@link Bearer}'s row in `reds/`: a stamp reading its token's claims as Latin-1. */
 const BEARER = "nested bearer";
 const ANSWER = ["_embedded/transport/notes:split", `_embedded/transport/notes:${Transport.RUN}`];
 /** A text's `s` on the items axis, in characters. */
@@ -310,7 +311,7 @@ export interface Red {
   readonly seed: number;
 }
 
-/** A red the integrator listed in `reds.json`: the row its owner's lane deletes when it fixes it,
+/** A red the integrator listed in `reds/`: the row its owner's lane deletes when it fixes it,
  * and what it stands within: the growth it stood at, or, for a red from none, the count a op at
  * the larger size (`most`), since a growth from none is no number, or, for a device red judged by
  * its bound (`bench/store`'s twin), the most it stands past it (`within`). */
@@ -323,52 +324,6 @@ type Listed = {
   readonly owner: string;
 } & ({ readonly growth: number } | { readonly most: number } | { readonly within: number });
 
-/** A failure class listed in `reds.json`: not a growth row. */
-interface Classed {
-  readonly side: string;
-  readonly class: string;
-  readonly seed: number;
-  readonly owner: string;
-  readonly cause: string;
-}
-
-/** A room world class listed in `reds.json` (`bench-core scale oracle` reads it, replaying its
- * steps): not a growth row. */
-interface Replayed {
-  readonly side: string;
-  readonly class: string;
-  readonly steps: readonly object[];
-  readonly owner: string;
-  readonly cause: string;
-}
-
-/** A scale gate listed in `reds.json` (`bench-core scale` reads it): not a growth row. */
-interface Scaled {
-  readonly side: string;
-  readonly item: string;
-  readonly gate: string;
-  readonly growth: number;
-  readonly owner: string;
-}
-
-/** A deployment check's red listed in `reds.json` (`Replay`'s bounded checks read it): a call
- * plain Convex answers that Embedded refuses typed. Not a growth row. */
-interface Bounded {
-  readonly side: string;
-  readonly check: string;
-  readonly owner: string;
-  readonly cause: string;
-}
-
-/** A scale race red listed in `reds.json` (`runner/scale.ts` reads it): not a growth row. */
-interface Harnessed {
-  readonly side: string;
-  readonly harness: string;
-  readonly gate?: string;
-  readonly owner: string;
-  readonly cause: string;
-}
-
 /** The known reds, a baseline of debt as the shape rules' are: a red it lists at no worse growth
  * than listed is reported, not failed; an unlisted red, a listed one grown worse, and a listed row
  * no longer red fail the sweep. Only the integrator adds a row; a fix deletes its row. */
@@ -377,17 +332,27 @@ class Baseline {
   readonly #seen = new Set<Listed>();
 
   constructor(side: string) {
-    const rows: readonly (Listed | Classed | Replayed | Scaled | Harnessed | Bounded)[] = reds;
-    this.#listed = rows.flatMap((row) =>
-      "class" in row ||
-      "step" in row ||
-      "item" in row ||
-      "harness" in row ||
-      "check" in row ||
-      row.side !== side
-        ? []
-        : [row],
+    this.#listed = Reds.load().flatMap((row) =>
+      row.side === side ? (Baseline.#decode(row) ?? []) : [],
     );
+  }
+
+  /** A growth row, or `undefined` for a row of another shape. */
+  static #decode(row: Json): Listed | undefined {
+    const { side, kind, axis, op, counter, owner, growth, most, within } = row;
+    if (
+      typeof side !== "string" ||
+      typeof kind !== "string" ||
+      typeof axis !== "string" ||
+      typeof op !== "string" ||
+      typeof counter !== "string" ||
+      typeof owner !== "string"
+    )
+      return undefined;
+    const at = { side, kind, axis, op, counter, owner };
+    if (typeof most === "number") return { ...at, most };
+    if (typeof within === "number") return { ...at, within };
+    return typeof growth === "number" ? { ...at, growth } : undefined;
   }
 
   /** The row `red` stands within, or `undefined` where it fails: unlisted, or worse than listed. */
@@ -5400,7 +5365,7 @@ export class Growth {
     for (const row of baseline.stale(judged, axes, failures)) {
       reds += 1;
       print(
-        `growth: RED ${Baseline.line(row)} is no longer red: delete its row in bench/oracle/reds.json`,
+        `growth: RED ${Baseline.line(row)} is no longer red: delete its row from bench/oracle/reds/`,
       );
     }
     print(`growth: deployment ${reds === 0 ? "no red" : `${reds} red`}, ${known} listed`);

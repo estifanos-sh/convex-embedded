@@ -1,0 +1,26 @@
+{
+  "side": "planted",
+  "class": "lost | the deployment holds no space device # made by spaces:create",
+  "steps": [
+    {
+      "op": "tab",
+      "at": 1,
+      "page": 0,
+      "other": true
+    },
+    {
+      "op": "space",
+      "at": 1
+    },
+    {
+      "op": "retire",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 96,
+  "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+  "cause": "control of the held space: once the tab retires and the store stands in its maker's partition again, the deployment holds the space (docs/spec/sync/auth/switch.yaml, PartitionedLane)"
+}

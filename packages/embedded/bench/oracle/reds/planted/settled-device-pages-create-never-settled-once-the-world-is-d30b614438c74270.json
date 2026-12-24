@@ -1,0 +1,38 @@
+{
+  "side": "planted",
+  "class": "settled | device # pages:create never settled once the world is quiet",
+  "steps": [
+    {
+      "op": "retype",
+      "at": 1,
+      "block": 0
+    },
+    {
+      "op": "backup",
+      "at": 1
+    },
+    {
+      "op": "late",
+      "at": 1
+    },
+    {
+      "op": "retype",
+      "at": 0,
+      "block": 0
+    },
+    {
+      "op": "relaunch",
+      "at": 0
+    },
+    {
+      "op": "page",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 127,
+  "owner": "oracle-triage (T-01a29b36-3a0e-703c-aece-c0f6db6feab8)",
+  "cause": "a held field's read goes under the capability the newest page handed, kept beside a pending write that stands on the row's older bound (crates/storage/src/store/fields.rs, fields_read_grant; docs/spec/fields/feeds.yaml, Renewed, Reasked; docs/spec/sync/pages.yaml, Paired): read under the older bound, Alice's keystroke into a block Bob retyped since waited on a follow the deployment renewed for good, its page view's answer stalled behind it, and her next page never settled"
+}

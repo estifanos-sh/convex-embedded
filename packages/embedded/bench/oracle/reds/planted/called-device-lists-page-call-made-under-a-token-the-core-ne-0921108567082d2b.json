@@ -1,0 +1,37 @@
+{
+  "side": "planted",
+  "class": "called | device # lists page call # made under a token the core never read in an account's Not saved list",
+  "steps": [
+    {
+      "op": "empty",
+      "at": 1
+    },
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "unsync",
+      "at": 1
+    },
+    {
+      "op": "refuse",
+      "at": 1,
+      "refused": true
+    },
+    {
+      "op": "signout",
+      "at": 2
+    },
+    {
+      "op": "empty",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 143,
+  "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+  "cause": "a page call made unread left with its store's failed sync, and the relaunch read its token, which bound the call still laid to that account, so its UNHELD refusal is filed there (docs/spec/runtime/kernel.yaml, Gated); the oracle bound only pending calls on a delivered token and kept the left call's orphan and credit unread"
+}

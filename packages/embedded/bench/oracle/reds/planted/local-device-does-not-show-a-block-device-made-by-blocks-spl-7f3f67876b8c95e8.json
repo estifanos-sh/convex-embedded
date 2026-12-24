@@ -1,0 +1,26 @@
+{
+  "side": "planted",
+  "class": "local | device # does not show a block device # made by blocks:split amid offline, refused out of the deployment's reach",
+  "steps": [
+    {
+      "op": "crash",
+      "at": 0
+    },
+    {
+      "op": "network",
+      "at": 1,
+      "online": false
+    },
+    {
+      "op": "break",
+      "at": 1,
+      "block": 1
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "entropy": 236,
+  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "a relaunched device seated its rooms at the load, while the shared space's audience was kept, and seated them again only when a keep wrote a log, wrap or sender record: the audience its answers came to need stayed unseated, so it refused the offline member's link as unseated (identity) and never showed its split (docs/spec/sync/sealer.yaml, Needed; docs/spec/sync/peers.yaml, Room)"
+}

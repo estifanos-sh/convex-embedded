@@ -1,0 +1,32 @@
+{
+  "side": "planted",
+  "class": "refused | device #'s blocks:insert returned where docs/spec/runtime/kernel.yaml, Gated refuses it",
+  "steps": [
+    {
+      "op": "tab",
+      "at": 1,
+      "page": 0,
+      "other": false
+    },
+    {
+      "op": "again",
+      "at": 1,
+      "page": 0
+    },
+    {
+      "op": "signout",
+      "at": 1,
+      "answered": true
+    },
+    {
+      "op": "retire",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 56,
+  "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+  "cause": "a sign-out that answers the token reads its core waits on delivered a token the oracle never recorded, so a later retire ended the unread call its read had already bound and expected signedOut where the call ran as the token's account. Every token the host answers is recorded as delivered, through one answer path (docs/spec/runtime/kernel.yaml, Gated)"
+}

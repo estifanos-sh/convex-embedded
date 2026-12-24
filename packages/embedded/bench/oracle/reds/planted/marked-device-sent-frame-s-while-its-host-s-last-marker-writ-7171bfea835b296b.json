@@ -1,0 +1,30 @@
+{
+  "side": "planted",
+  "class": "marked | device # sent # frame(s) while its host's last marker write was refused",
+  "steps": [
+    {
+      "op": "type",
+      "at": 1,
+      "block": 1
+    },
+    {
+      "op": "unmark",
+      "at": 1
+    },
+    {
+      "op": "serve",
+      "at": 1
+    },
+    {
+      "op": "relaunch",
+      "at": 1
+    },
+    {
+      "op": "stop",
+      "at": 2
+    }
+  ],
+  "entropy": 20,
+  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "an open marked every own room frame it loaded as fenced, so a device relaunched after its host refused the marker write that counted its typed frame sent that frame with no fence and no marker write; an open now leaves its own frames unfenced, and the first burst carrying one asks its fence and marker write (crates/storage/src/store/room/check.rs, admit; docs/spec/storage/durability.md, Marker)"
+}

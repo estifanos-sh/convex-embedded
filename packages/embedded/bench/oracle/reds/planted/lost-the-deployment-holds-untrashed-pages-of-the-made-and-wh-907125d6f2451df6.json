@@ -1,0 +1,28 @@
+{
+  "side": "planted",
+  "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+  "steps": [
+    {
+      "op": "empty",
+      "at": 1
+    },
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "unsync",
+      "at": 1
+    },
+    {
+      "op": "unsync",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 143,
+  "owner": "reopen-unread (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+  "cause": "a second reopen in place keeps what the first kept for a call laid naming no account, merged by its durable id until a reload takes it or its settle confirms it gone (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen)"
+}

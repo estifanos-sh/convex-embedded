@@ -1,0 +1,37 @@
+{
+  "side": "planted",
+  "class": "closed | device #'s keystroke in block block-# went with its app's close: the deployment holds Some(\"\") and its view's rev:newest shows None",
+  "steps": [
+    {
+      "op": "reauth",
+      "at": 1,
+      "other": true
+    },
+    {
+      "op": "type",
+      "at": 1,
+      "block": 1
+    },
+    {
+      "op": "crash",
+      "at": 1
+    },
+    {
+      "op": "corrupt",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "reauth",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 7,
+  "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "the keystroke row [121] leaves waiting runs once its device signs back in to its own account, where the corrupt end left it locked, and is refused EMBEDDED_UNHELD with no caller, so its device keeps it as a revision of its call in its Not saved list (docs/spec/mutations/revisions.yaml, Called; docs/spec/fields/sealed.yaml, Unkeyed)"
+}

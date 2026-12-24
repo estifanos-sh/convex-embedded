@@ -1,0 +1,20 @@
+{
+  "side": "planted",
+  "class": "marked | device # sent # frame(s) while its host's last marker write was refused",
+  "steps": [
+    {
+      "op": "unmark",
+      "at": 0
+    },
+    {
+      "op": "block",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "oracle (T-01a29263-1ba9)",
+  "cause": "paired's unmarked (6dda8f51e): a refused marker write keeps the frames it held until a write of it is answered (crates/kernel/src/outbox.rs, Hold::Failed; docs/spec/storage/durability.md, Marker)"
+}

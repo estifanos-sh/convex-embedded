@@ -1,0 +1,19 @@
+{
+  "side": "planted",
+  "class": "written | device # blocks:insert: EMBEDDED_REJECTED The account this call was made as signed out on this device before the call ran.",
+  "steps": [
+    {
+      "op": "tab",
+      "at": 0,
+      "page": 0,
+      "other": false
+    },
+    {
+      "op": "signout",
+      "at": 0
+    }
+  ],
+  "entropy": 129,
+  "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+  "cause": "the oracle judged a tab's call unnamed by the device's provider, though the call was laid while the tab's own token was unread, which the signout's emptied read admits signed out and so ends signedOut (docs/spec/runtime/kernel.yaml, Gated)"
+}

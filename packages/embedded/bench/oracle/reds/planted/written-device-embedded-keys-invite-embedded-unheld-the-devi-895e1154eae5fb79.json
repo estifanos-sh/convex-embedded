@@ -1,0 +1,22 @@
+{
+  "side": "planted",
+  "class": "written | device # _embedded/keys:invite: EMBEDDED_UNHELD the device's keys is not held on this device; its state has not been loaded",
+  "steps": [
+    {
+      "op": "invite",
+      "at": 1,
+      "sealed": false
+    },
+    {
+      "op": "late",
+      "at": 1
+    },
+    {
+      "op": "signout",
+      "at": 0
+    }
+  ],
+  "entropy": 43,
+  "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+  "cause": "the oracle hands a device the frames late withheld before it serves it newer ones, as one socket's frames never pass one another; served first, the newer ones closed the socket StartVersionMismatch (bench/core/src/scale/paired/oracle.rs, Rooms::settle)"
+}

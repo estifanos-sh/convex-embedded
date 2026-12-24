@@ -2,7 +2,7 @@
 //! to the fewest steps that still fail it, and a history replayed from its printed steps.
 //!
 //! `<n> <first seed>` draws `n` histories from seeds `first seed..`, shrinks the first history of
-//! each failure class `reds.json` does not list, replays each listed class's steps, which must
+//! each failure class `reds/` does not list, replays each listed class's steps, which must
 //! still fail it, and replays each planted tape, which must hold; `replay <steps>` takes a printed
 //! history's steps (JSON) again, its deployment drawing from `entropy` (0 when absent).
 //!
@@ -216,7 +216,7 @@ fn shrunk(notes: &Notes, mut steps: Vec<Act>, key: &str, entropy: u64) -> Result
     Ok(steps)
 }
 
-/// A row of `reds.json`'s `oracle` side.
+/// A row of `reds/`'s `oracle` side.
 enum Row {
     /// A class this tree fails, its `steps` reaching it: reported, not failed, and failed once its
     /// steps no longer reach it, its row stale. Only the integrator adds one; its owner's fix
@@ -263,12 +263,9 @@ impl Row {
     }
 }
 
-/// The oracle's rows of `reds.json`; `None` where one does not decode.
+/// The oracle's rows of `reds/`; `None` where one does not decode.
 fn rows() -> Option<Vec<Row>> {
-    let rows = serde_json::from_str::<serde_json::Value>(include_str!(
-        "../../../../../../packages/embedded/bench/oracle/reds.json"
-    ))
-    .ok()?;
+    let rows = serde_json::from_str::<serde_json::Value>(bench_trace::REDS).ok()?;
     rows.as_array()?
         .iter()
         .filter(|row| {
@@ -324,7 +321,7 @@ pub(super) fn run(notes: &Notes, args: &[String]) -> ExitCode {
 /// The listed reds and the planted tapes, then `n` histories from seeds `from..`: whether every
 /// listed red still fails, every tape holds and every class was listed.
 fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
-    let rows = rows().ok_or("packages/embedded/bench/oracle/reds.json does not decode")?;
+    let rows = rows().ok_or("packages/embedded/bench/oracle/reds/ does not decode")?;
     let listed: Vec<(&String, &Vec<Act>, u64, &String)> = rows
         .iter()
         .filter_map(|row| match row {
@@ -349,7 +346,7 @@ fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
             None => {
                 held = false;
                 println!(
-                    "class RED {key} (owner {owner}) is no longer red: delete its row in bench/oracle/reds.json"
+                    "class RED {key} (owner {owner}) is no longer red: delete its row from bench/oracle/reds/"
                 );
             }
         }

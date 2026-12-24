@@ -1,0 +1,17 @@
+{
+  "side": "planted",
+  "class": "local | device # does not show a block it made by blocks:split amid refused out of the deployment's reach",
+  "steps": [
+    {
+      "op": "break",
+      "at": 1,
+      "block": 1
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "entropy": 0,
+  "owner": "withheld-2 (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
+  "cause": "every notes query reads membership rows it does not return, so after 12ecb4cf every kept answer was withheld and the device never ran over its own offline write; the answer now carries the digest of the rows its run read and did not return, and the device runs locally exactly when the digest of its own run matches (docs/spec/sync/pages.yaml, Unreturned; docs/spec/queries/watches.yaml, Unreturned)"
+}

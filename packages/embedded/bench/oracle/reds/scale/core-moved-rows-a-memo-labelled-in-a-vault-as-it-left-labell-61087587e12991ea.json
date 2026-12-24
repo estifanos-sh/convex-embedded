@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core moved rows",
+  "gate": "a memo labelled in a vault as it left, labelled again elsewhere and returned, shows the later label to a member offline",
+  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+  "cause": "a member who is offline sees a memo's old label, not the newer one, once the memo has left a vault and come back. 2 wrong labels, moved by a device and by the deployment: a push marks its frame decided only in the room its row stands in as it commits (packages/embedded/src/component/placing.ts, UnitPlacement), so a label framed in a vault its memo left first is marked nowhere, and once the memo returns it stands there undecided over the landed one (docs/spec/sync/peers.yaml, Ranked)"
+}

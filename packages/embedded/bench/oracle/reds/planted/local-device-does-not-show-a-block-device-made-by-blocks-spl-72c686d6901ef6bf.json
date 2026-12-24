@@ -1,0 +1,26 @@
+{
+  "class": "local | device # does not show a block device # made by blocks:split amid offline, refused out of the deployment's reach",
+  "steps": [
+    {
+      "op": "network",
+      "at": 1,
+      "online": false
+    },
+    {
+      "op": "split",
+      "at": 1,
+      "block": 0
+    },
+    {
+      "op": "relaunch",
+      "at": 0
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "entropy": 41,
+  "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+  "side": "planted",
+  "cause": "a co-member relaunched after a device's offline split seats the space's room in the step its session comes to need the audience, so the split shows (docs/spec/sync/sealer.yaml, Needed)"
+}

@@ -1,0 +1,29 @@
+{
+  "side": "planted",
+  "class": "called | device # keeps call # (blocks:insert), which its account's signout ended, in the signed-out partition",
+  "steps": [
+    {
+      "op": "tab",
+      "at": 0,
+      "page": 0,
+      "other": false
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "retire",
+      "at": 0
+    },
+    {
+      "op": "signout",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "bound-swap (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+  "cause": "plant: a retired tab's call, laid in its account's partition, waits for a provider naming that account, and the signout of the device's provider, its token's re-read still unanswered, ends it signedOut while the store stands signed out; forward_refused files its rejected revision in the partition the call was laid in, so the signed-out partition never lists it and its account's does (docs/spec/mutations/revisions.yaml, Called; docs/spec/runtime/kernel.yaml, Gated). The oracle credits that end though the re-read is unanswered, since the provider still names the account its last token named, and fails a signed-out partition that keeps such a call"
+}

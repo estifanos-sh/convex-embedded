@@ -1,0 +1,29 @@
+{
+  "side": "planted",
+  "class": "written | device # comments:react: EMBEDDED_UNHELD mutation argument references a hosted comments id that is not disclosed locally is not held on this device; its state has not been loaded",
+  "steps": [
+    {
+      "op": "react",
+      "at": 0
+    },
+    {
+      "op": "split",
+      "at": 0,
+      "block": 0
+    },
+    {
+      "op": "crash",
+      "at": 0
+    },
+    {
+      "op": "react",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 132,
+  "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "a retired writer is sealed only once none of its records is queued, one a push barrier holds back included (docs/spec/sync/reclaim.yaml, Sealed): read past the barrier, a power cut's retired writer is sealed under a split waiting behind a forwarded call, whose held records then stand under another writer than the batch's, and replication ends"
+}

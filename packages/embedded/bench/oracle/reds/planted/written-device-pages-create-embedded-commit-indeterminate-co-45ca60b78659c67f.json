@@ -1,0 +1,16 @@
+{
+  "side": "planted",
+  "class": "written | device # pages:create: EMBEDDED_COMMIT_INDETERMINATE commit outcome is indeterminate; reopen before resolving its outcome: engine: a durable sync failed; what it covered is indeterminate",
+  "steps": [
+    {
+      "op": "uncut",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 0,
+  "owner": "torn-answer (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
+  "cause": "a page whose commit's outbox write and cut failed answered EMBEDDED_COMMIT_INDETERMINATE though its frame stood whole; its answer waits for the reopened store's scan and is its own value (docs/spec/storage/outbox.md, Withdrawn; docs/spec/storage/end.md, Sync)"
+}

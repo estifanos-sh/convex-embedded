@@ -1,0 +1,29 @@
+{
+  "side": "planted",
+  "class": "landed | device #'s keystroke a failed cut held across its reopen answered while its view showed the text before it (docs/spec/storage/end.md, Watches)",
+  "steps": [
+    {
+      "op": "page",
+      "at": 0
+    },
+    {
+      "op": "block",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "uncut",
+      "at": 0,
+      "block": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 0,
+  "owner": "torn-answer (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
+  "cause": "a keystroke whose cut failed with its frame whole was settled straight after the reopen restored the device's watches, before the restored view of its block published the reopened store, so the call returned while its view still showed the text before the keystroke; it settles behind the restored runs as a landing does (docs/spec/storage/end.md, Watches; docs/spec/queries/watches.yaml, Landed)"
+}

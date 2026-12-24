@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "enterprise scale",
+  "gate": "shapes runs: each write's runs, lost attempts and crossings a call beside its plain twin",
+  "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+  "cause": "a collaborative text edit's push loses an OCC race to `_embedded/transport/_settle:run` on `embedded/rowControls` 29 times in 30 calls while the edit before it settles, and 80 times in 60 calls with two writers on one field where plain loses 30, and its pushes cross into Embedded twice at most; with no job pending it loses none but still runs 150 functions in 30 calls (its push, the settles it schedules and the pulls they wake) where plain runs 30 (docs/spec/fields/log.yaml, Settled, Hold)"
+}

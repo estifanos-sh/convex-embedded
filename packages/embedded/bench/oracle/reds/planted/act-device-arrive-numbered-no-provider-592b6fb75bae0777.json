@@ -1,0 +1,24 @@
+{
+  "side": "planted",
+  "class": "act | device #: arrive numbered no provider",
+  "steps": [
+    {
+      "op": "title",
+      "at": 1,
+      "page": 0
+    },
+    {
+      "op": "expire",
+      "at": 1
+    },
+    {
+      "op": "tab",
+      "at": 1,
+      "page": 0,
+      "other": true
+    }
+  ],
+  "entropy": 148,
+  "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+  "cause": "seed 148: a title's commit asks a marker write its host has not performed when the expire's sign-in drives, so the tab's arrival answer waits behind it (docs/spec/storage/durability.md, Marker); the oracle read the arrival's answer from one drive and called it unnumbered, where the tab now waits for its device's host to perform what its core asked"
+}

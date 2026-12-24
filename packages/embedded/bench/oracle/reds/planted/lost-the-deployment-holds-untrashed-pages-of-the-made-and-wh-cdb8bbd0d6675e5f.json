@@ -1,0 +1,31 @@
+{
+  "side": "planted",
+  "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+  "steps": [
+    {
+      "op": "space",
+      "at": 0
+    },
+    {
+      "op": "page",
+      "at": 0
+    },
+    {
+      "op": "reconnect",
+      "at": 0
+    },
+    {
+      "op": "page",
+      "at": 0
+    },
+    {
+      "op": "relaunch",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "lost-rejected (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "a page created while the room's keys load after a reconnect lands once its app relaunched (docs/spec/storage/outbox.md, Parked): a creation whose app went before it settled lands once or its device keeps it as a rejected revision with its code (Principle 5), never counted lost and excused"
+}

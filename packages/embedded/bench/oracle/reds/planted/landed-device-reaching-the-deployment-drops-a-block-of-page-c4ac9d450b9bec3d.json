@@ -1,0 +1,23 @@
+{
+  "side": "planted",
+  "class": "landed | device # reaching the deployment drops a block of page # between two releases that show neither its removal nor its move",
+  "steps": [
+    {
+      "op": "split",
+      "at": 1,
+      "block": 1
+    },
+    {
+      "op": "gather"
+    },
+    {
+      "op": "rotate"
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 189,
+  "owner": "journal-kept (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+  "cause": "a reset empties the store and keeps only the outbox, so a block a co-member's frame alone brought leaves with it until its author's push lands; the check let only a corrupt end drop one (docs/spec/storage/outbox.md, Kept; docs/spec/sync/reset.md, Epoch)"
+}

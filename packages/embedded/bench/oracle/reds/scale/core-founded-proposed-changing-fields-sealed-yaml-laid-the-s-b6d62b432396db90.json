@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core founded",
+  "gate": "proposed, changing fields/sealed.yaml, Laid: the same call with its app killed and opened offline still waits as it waited with the app alive, for a relaunch moves no fact it waits on, its outbox holding it once with its run and its sealed pay as an envelope its rerun can open, never a stand-in, which would lose the pay the user gave (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; principles.NoLoss)",
+  "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "proposed rule change: fields/sealed.yaml, Laid lays the sealed pay of a call parked while its keys load as a stand-in, since its audience is the row the call inserts (crates/kernel/src/sealer.rs, seal_laid), so the rerun after a relaunch refuses it EMBEDDED_UNHELD (unlay) and keeps a rejected revision whose pay is null: the pay the user gave is lost"
+}

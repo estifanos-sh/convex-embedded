@@ -1,0 +1,21 @@
+{
+  "side": "planted",
+  "class": "act | the world never quieted in # rounds",
+  "steps": [
+    {
+      "op": "invite",
+      "at": 1,
+      "sealed": true
+    },
+    {
+      "op": "unslot",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 47,
+  "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+  "cause": "a device whose keys are not loaded sent a sender record its append's error answered again at its next turn, so each refusal re-armed the next send (crates/kernel/src/sealer/unsent.rs, answered); and rift/borne-sender (crates/kernel/src/sealer/unsent.rs, appends): a kept sender record whose root's carrier is unfiled waits for the carrier's record and is sent alone once the root is filed, where it rode the invite space's carrier and the space was filed EMBEDDED_REJECTED"
+}

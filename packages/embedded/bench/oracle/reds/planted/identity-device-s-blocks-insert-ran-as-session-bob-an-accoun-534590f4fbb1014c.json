@@ -1,0 +1,31 @@
+{
+  "side": "planted",
+  "class": "identity | device #'s blocks:insert ran as session-bob, an account none of its calls was bound to",
+  "steps": [
+    {
+      "op": "tab",
+      "at": 1,
+      "page": 0,
+      "other": true
+    },
+    {
+      "op": "again",
+      "at": 1,
+      "page": 0
+    },
+    {
+      "op": "serve",
+      "at": 1
+    },
+    {
+      "op": "crash",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 56,
+  "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+  "cause": "a reopen dropped the markers of calls whose read was answered without binding their credit to the account that read named, so a run as any account passed identity; a reopen binds them first and ends only those whose read went unanswered (docs/spec/runtime/kernel.yaml, Gated)"
+}

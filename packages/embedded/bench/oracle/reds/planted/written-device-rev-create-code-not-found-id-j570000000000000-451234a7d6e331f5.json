@@ -1,0 +1,27 @@
+{
+  "side": "planted",
+  "class": "written | device # rev:create: {\"code\":\"NOT_FOUND\",\"id\":\"j5700000000000000000000000090vzg\"}",
+  "steps": [
+    {
+      "op": "tab",
+      "at": 1,
+      "page": 0,
+      "other": false
+    },
+    {
+      "op": "save",
+      "at": 1,
+      "page": 0
+    },
+    {
+      "op": "signout",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 56,
+  "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+  "cause": "a loading call made as its provider's admitted account named none, and a clear with no sign-in between bound it to no account, so the clear passed it by and it ran after the sign-in again where its account's signout ends it signedOut (docs/spec/runtime/kernel.yaml, Gated)"
+}

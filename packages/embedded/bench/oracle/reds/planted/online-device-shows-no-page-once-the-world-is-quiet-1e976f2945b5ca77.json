@@ -1,0 +1,56 @@
+{
+  "side": "planted",
+  "class": "online | device # shows no page # once the world is quiet",
+  "steps": [
+    {
+      "op": "trashes",
+      "at": 0,
+      "open": true
+    },
+    {
+      "op": "trashes",
+      "at": 1,
+      "open": true
+    },
+    {
+      "op": "page",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "trash",
+      "at": 0,
+      "page": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "network",
+      "at": 1,
+      "online": false
+    },
+    {
+      "op": "purge",
+      "at": 1,
+      "page": 1
+    },
+    {
+      "op": "restore",
+      "at": 0,
+      "page": 1
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 0,
+  "owner": "seed-replay (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+  "cause": "990d7c00: a refused delete of a row only room frames placed keeps its hosted id"
+}

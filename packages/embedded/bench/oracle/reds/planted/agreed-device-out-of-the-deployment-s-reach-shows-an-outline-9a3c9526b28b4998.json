@@ -1,0 +1,17 @@
+{
+  "side": "planted",
+  "class": "agreed | device # out of the deployment's reach shows an outline of page # listing other blocks than its blocks page",
+  "steps": [
+    {
+      "op": "remove",
+      "at": 0,
+      "block": 1
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "entropy": 11,
+  "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+  "cause": "a record's delete frames in the room of the row as it stood, its kept accepted row judged by the room's rule (docs/spec/sync/peers.yaml, Projected): a delete carries no image, so the rule alone never claimed it, and the remove's frame carried the outline's write without the block's delete (crates/storage/src/store/order.rs, deleted)"
+}

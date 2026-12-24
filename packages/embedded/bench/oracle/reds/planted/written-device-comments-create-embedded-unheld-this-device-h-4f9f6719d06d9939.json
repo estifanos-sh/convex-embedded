@@ -1,0 +1,31 @@
+{
+  "side": "planted",
+  "class": "written | device # comments:create: EMBEDDED_UNHELD this device holds no account key of this device of audience spaces.#",
+  "steps": [
+    {
+      "op": "type",
+      "at": 0,
+      "block": 1
+    },
+    {
+      "op": "unsync",
+      "at": 0
+    },
+    {
+      "op": "reauth",
+      "at": 1,
+      "other": true
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "comment",
+      "at": 1,
+      "page": 0
+    }
+  ],
+  "entropy": 191,
+  "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+  "cause": "a device a reauth signed in to an account it never rooted is locked as a new device of it, its slot of that account empty, and returns to its own account's lock (docs/spec/sync/keys.yaml, Slot, Trusted)"
+}

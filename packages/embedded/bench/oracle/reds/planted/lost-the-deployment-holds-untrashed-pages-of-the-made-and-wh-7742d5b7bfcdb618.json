@@ -1,0 +1,37 @@
+{
+  "side": "planted",
+  "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+  "steps": [
+    {
+      "op": "role",
+      "at": 0,
+      "viewer": true
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "reconnect",
+      "at": 1
+    },
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "relaunch",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 0,
+  "owner": "oracle (T-01a29263-1ba9)",
+  "cause": "a member demoted to viewer makes two room pages, both forwarded, and its app goes before either answer: the deployment refuses both FORBIDDEN with no caller left, and each is kept as its own rejected revision of a call with its own card in rev:unsaved, the one list an app reads refused calls from; red before it, both shared the card of their function path and the older could be neither listed nor removed (docs/spec/mutations/revisions.yaml, Refused, Called)"
+}

@@ -1,0 +1,40 @@
+{
+  "side": "planted",
+  "class": "written | device # pages:create: EMBEDDED_UNHELD this device holds no keyring a member this device trusts admitted it to of audience spaces.#",
+  "steps": [
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "network",
+      "at": 1,
+      "online": false
+    },
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "empty",
+      "at": 1
+    },
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "network",
+      "at": 1,
+      "online": true
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "final-ids: a page made offline on a store emptied while offline, signed in, waits Unkeyed until its keyring returns online and lands, never refused EMBEDDED_UNHELD (docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/sync/keys.yaml, Trusted); red on main c6cc2846, holds here"
+}

@@ -236,7 +236,7 @@ const gates = (measured: readonly Row[]): object[] => {
     pass: unsampled.length === 0,
     above: unsampled.map((row) => `${row.axis} ${row.operation} at ${row.size}: ${row.unsampled}`),
   });
-  // Each operation's rows are one verdict gate, so `bench/oracle/reds.json` can list one alone.
+  // Each operation's rows are one verdict gate, so `bench/oracle/reds/` can list one alone.
   const operations = new Map<string, Row[]>();
   for (const row of measured) {
     const gate = `${row.axis} ${row.operation}`;

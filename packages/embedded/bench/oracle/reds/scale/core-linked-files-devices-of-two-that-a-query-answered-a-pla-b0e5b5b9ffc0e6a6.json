@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core linked files",
+  "gate": "devices of two that a query answered a plain image's URL alone, their own copy's not among what it shows",
+  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+  "cause": "1 of 2: Bob's device, which did not store the file, shows null online where plain Convex shows the URL. The deployment sends a file only with a returned row that names it (docs/spec/files/hosted.yaml, Rows), this query returns no row, and a run answers null of a file no held row names (docs/spec/files/reads.yaml, Uninstalled). The fix sends a file where a query returned its URL, and refuses the read of one no answer said is gone"
+}

@@ -1,0 +1,6 @@
+{
+  "side": "replay",
+  "check": "ended rewritten merged",
+  "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+  "cause": "two pushes beside each other on one snapshot each log a record whose handler takes the held text as an undeclared argument, and the settle folds both records' ops into text neither wrote where the later commit should stand alone as its handler's whole write (docs/spec/fields/merge.yaml, Turn)"
+}

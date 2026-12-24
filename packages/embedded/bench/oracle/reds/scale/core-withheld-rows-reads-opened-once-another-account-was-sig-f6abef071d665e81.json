@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core withheld rows",
+  "gate": "reads:opened: once another account was signed in between and this one is admitted again online, its unsent write turning the query to a range its copy never covered, the watch keeps the deployment's answer until the write's push is answered (docs/spec/queries/watches.yaml, Rebuilt, Stood, Unseen)",
+  "owner": "withheld rows (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+  "cause": "the account's first run comes before its copy lands in the new session, so unreturned skips the range check (crates/kernel/src/watches/hosted/serve.rs: online, a copy counts only once its scope landed) and serve answers with the device's own run: reads:opened shows `on` and no child, where the deployment holds one. That run also writes the watch's record, so when the copy lands and the check rejects the run, stood finds the record and keeps the wrong answer until the push is answered. Main showed the same wrong count before Rebuilt"
+}

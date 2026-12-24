@@ -1,0 +1,32 @@
+{
+  "side": "planted",
+  "class": "written | device # blocks:split:  {\"code\":\"MOVED\",\"id\":\"#\"}",
+  "steps": [
+    {
+      "op": "clear",
+      "at": 0,
+      "block": 0
+    },
+    {
+      "op": "type",
+      "at": 1,
+      "block": 0
+    },
+    {
+      "op": "unmark",
+      "at": 0
+    },
+    {
+      "op": "stop",
+      "at": 1
+    },
+    {
+      "op": "break",
+      "at": 0,
+      "block": 0
+    }
+  ],
+  "entropy": 115,
+  "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+  "cause": "a row that shows another principal's room cell switches at the answer, its foreign cells leaving with it, a held field's as its plain ones, for a record the answer does not carry is no landed one (docs/spec/sync/peers.yaml, Released; crates/storage/src/store/room/render.rs, held_switched): with the switch landing the foreign records still standing, device 1's unpushed keystroke, placed again at device 0's in-process reopen after a refused marker, stays in device 0's collaborative `seen` while its plain `stamp` returns to the answer, and device 0's split is refused MOVED by blocks.ts seen()"
+}

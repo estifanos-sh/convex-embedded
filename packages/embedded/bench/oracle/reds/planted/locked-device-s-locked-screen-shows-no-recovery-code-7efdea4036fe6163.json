@@ -1,0 +1,26 @@
+{
+  "side": "planted",
+  "class": "locked | device #'s locked screen shows no recovery code",
+  "steps": [
+    {
+      "op": "reauth",
+      "at": 0,
+      "other": true
+    },
+    {
+      "op": "backup",
+      "at": 0
+    },
+    {
+      "op": "rewind",
+      "at": 0,
+      "late": true
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 142,
+  "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+  "cause": "a device rewound while standing in an account it never rooted locks as a new device, its slot of that account empty (docs/spec/sync/keys.yaml, Slot, Unlocked)"
+}

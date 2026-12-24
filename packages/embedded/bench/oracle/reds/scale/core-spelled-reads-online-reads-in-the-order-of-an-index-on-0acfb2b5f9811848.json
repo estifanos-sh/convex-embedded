@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core spelled reads",
+  "gate": "online reads in the order of an index on a v.id field apart from the deployment's",
+  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+  "cause": "the store orders the index by lineage and the deployment by hosted id, and two devices' rows sort differently by each: the same rows come back in another order, which the device's test of its run against the deployment's copy (crates/kernel/src/watches/retained.rs, stands) does not compare. Plain Convex answers in its ids' order"
+}

@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core outboxed writes",
+  "gate": "outboxed shared: reconnect deployment documents its index ranges examined a write",
+  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+  "cause": "a device back from a long offline session in a shared space makes the deployment look at more documents for each write the more it queued: 288.6 a write at 1,000 writes and 2,544.6 at 10,000, 8.82x, measured on 8ad7b85b; a private space's stay at 19.1 and 23.8. The gate passed at 1.19x on 1ea692b9. Which read grows is not found yet (docs/spec/principles.yaml, Cost)"
+}

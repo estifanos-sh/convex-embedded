@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core parked action",
+  "gate": "admitted waiting writes pushed once their account signed in again",
+  "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+  "cause": "a gated call is bound to its token's issuer and subject (crates/kernel/src/identity/token.rs, Subject), and Convex Auth's subject is the session, so the same user's later sign-in names another subject and never frees it, though the store's partition is keyed by the user (docs/spec/sync/auth/partitions.yaml, Principal); a fix keeps the verified owner apart from the partition a call sits in, which carry.rs moves (Call binding design)"
+}

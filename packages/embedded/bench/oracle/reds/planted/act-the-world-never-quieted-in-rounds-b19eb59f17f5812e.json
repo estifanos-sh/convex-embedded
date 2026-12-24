@@ -1,0 +1,21 @@
+{
+  "side": "planted",
+  "class": "act | the world never quieted in # rounds",
+  "steps": [
+    {
+      "op": "space",
+      "at": 0
+    },
+    {
+      "op": "unslot",
+      "at": 0
+    },
+    {
+      "op": "signout",
+      "at": 1
+    }
+  ],
+  "entropy": 3,
+  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "durable's tab draw, seed 3: the same resend loop as seed 47 from a space's root: device 0, its keys unloaded once the keychain refused its slot, re-sent the sender record its append's error answered, so each refusal re-armed the next send (crates/kernel/src/sealer/unsent.rs, answered); red on main 4ef2da2b, holds with rift/seed-47"
+}

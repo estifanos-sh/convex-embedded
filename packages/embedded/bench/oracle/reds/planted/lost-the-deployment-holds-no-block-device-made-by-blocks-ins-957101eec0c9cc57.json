@@ -1,0 +1,29 @@
+{
+  "side": "planted",
+  "class": "lost | the deployment holds no block # device # made by blocks:insert amid reauth, stall",
+  "steps": [
+    {
+      "op": "stall",
+      "at": 1
+    },
+    {
+      "op": "reauth",
+      "at": 1
+    },
+    {
+      "op": "block",
+      "at": 1,
+      "page": 0
+    },
+    {
+      "op": "block",
+      "at": 1,
+      "page": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "oracle (T-01a29263-1ba9)",
+  "cause": "8607b4dd (7fe5e681): a push's answer held while an in-place sign-in is paused"
+}

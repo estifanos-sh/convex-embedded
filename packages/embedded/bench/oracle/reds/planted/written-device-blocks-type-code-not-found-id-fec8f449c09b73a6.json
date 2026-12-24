@@ -1,0 +1,32 @@
+{
+  "side": "planted",
+  "class": "written | device # blocks:type:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+  "steps": [
+    {
+      "op": "invite",
+      "at": 0,
+      "sealed": false
+    },
+    {
+      "op": "remove",
+      "at": 0,
+      "block": 0
+    },
+    {
+      "op": "clear",
+      "at": 0,
+      "block": 0
+    },
+    {
+      "op": "unmark",
+      "at": 0
+    },
+    {
+      "op": "signout",
+      "at": 2
+    }
+  ],
+  "entropy": 3,
+  "owner": "trust (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
+  "cause": "b459 seed 3: the marker write an unmark armed failed in the next turn, whose reopen carried the pending blocks:type of a removed block, and the deployment refused it NOT_FOUND, the application's answer; the oracle held it to the Sync codes alone (docs/spec/storage/end.md, Sync; docs/spec/runtime/kernel.yaml, Reopened; Principle 1)"
+}

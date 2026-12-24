@@ -1,0 +1,31 @@
+{
+  "side": "planted",
+  "class": "local | device # does not show a block it made by blocks:insert amid offline, refused out of the deployment's reach",
+  "steps": [
+    {
+      "op": "network",
+      "at": 0,
+      "online": false
+    },
+    {
+      "op": "paste",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "close",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "open",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+  "cause": "a pin a run's unpinned read moved runs the watch again offline (crates/kernel/src/watches/hosted/pin.rs, pin; docs/spec/runtime/dispatch.yaml, Pinned): reverted, a page reopened offline over a retained copy shows the copy's rows, done, without the device's pending inserts"
+}

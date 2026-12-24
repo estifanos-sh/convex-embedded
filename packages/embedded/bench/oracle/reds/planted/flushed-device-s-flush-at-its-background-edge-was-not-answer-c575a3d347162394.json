@@ -1,0 +1,16 @@
+{
+  "side": "planted",
+  "class": "flushed | device #'s flush at its background edge was not answered done",
+  "steps": [
+    {
+      "op": "page",
+      "at": 0
+    },
+    {
+      "op": "background",
+      "at": 0
+    }
+  ],
+  "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+  "cause": "a flush is answered once the edge's commit synced (docs/spec/runtime/kernel.yaml, Stored; crates/kernel/src/member.rs, CoreInput::Flush)"
+}

@@ -1,0 +1,29 @@
+{
+  "side": "planted",
+  "class": "written | device # rev:create:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+  "steps": [
+    {
+      "op": "tab",
+      "at": 0,
+      "page": 0,
+      "other": false
+    },
+    {
+      "op": "save",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "save",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "signout",
+      "at": 0
+    }
+  ],
+  "entropy": 143,
+  "owner": "oracle-reds (T-01a29b7a-90d2)",
+  "cause": "a second savepoint readied behind one still loading was laid again naming no account, since only a run that parked bound its call's account, so its account's signout did not end it and it ran signed out; every ready call now carries the account it was admitted as (docs/spec/runtime/kernel.yaml, Gated; Principle 10)"
+}

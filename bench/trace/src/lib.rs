@@ -14,6 +14,10 @@
 pub mod fixture;
 pub mod nested;
 
+/// The listed reds (`packages/embedded/bench/oracle/reds.ts`) as one array: growth rows, the
+/// twin's failure classes (rows naming a `class`), scale gates and the oracle's tapes.
+pub const REDS: &str = include_str!(concat!(env!("OUT_DIR"), "/listed.json"));
+
 /// The store key every store the bench opens is sealed under (docs/spec/storage/cipher.md, Key),
 /// but the slot race's, which opens copies under keys of their own.
 pub const KEY: [u8; 32] = [5; 32];

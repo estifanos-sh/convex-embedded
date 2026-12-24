@@ -1,0 +1,38 @@
+{
+  "side": "planted",
+  "class": "settled | device # pages:create never settled once the world is quiet",
+  "steps": [
+    {
+      "op": "tab",
+      "at": 0,
+      "page": 0,
+      "other": true
+    },
+    {
+      "op": "crash",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "tab",
+      "at": 0,
+      "page": 0,
+      "other": false
+    },
+    {
+      "op": "space",
+      "at": 0
+    },
+    {
+      "op": "rotate"
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 246,
+  "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+  "cause": "the oracle's, as entropy 82's: the host kept the crashed process's tab token, so the relaunched tab's call ran as the other account and its space's page waited on that account"
+}

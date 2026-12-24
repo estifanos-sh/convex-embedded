@@ -1,0 +1,32 @@
+{
+  "side": "planted",
+  "class": "lost | the deployment holds no space device # made by spaces:create",
+  "steps": [
+    {
+      "op": "space",
+      "at": 0
+    },
+    {
+      "op": "unslot",
+      "at": 0
+    },
+    {
+      "op": "close",
+      "at": 0,
+      "page": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "relaunch",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 70,
+  "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+  "cause": "rift/borne-sender (crates/kernel/src/sealer/unsent.rs, appends): a kept sender record whose root's carrier is unfiled waits for the carrier's record and is sent alone once the root is filed; red before it: the unslotted launch sent the sender record riding the space's carrier, the deployment refused the carried call DENIED and filed spaces:create EMBEDDED_REJECTED, so the space and its page vanished from device 0 with nothing in its Not saved list"
+}

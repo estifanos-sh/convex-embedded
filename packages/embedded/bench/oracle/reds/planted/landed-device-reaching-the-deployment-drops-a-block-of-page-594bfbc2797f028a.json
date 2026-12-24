@@ -1,0 +1,16 @@
+{
+  "side": "planted",
+  "class": "landed | device # reaching the deployment drops a block of page # between two releases that show neither its removal nor its move",
+  "steps": [
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "block",
+      "at": 1,
+      "page": 0
+    }
+  ],
+  "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+  "cause": "a published page answer that loses a row the view listed, with no removal or move of it shown, is a stand-in that swaps (Principle 4; docs/spec/queries/watches.yaml, Landed): planted as the outbox's publish dropping a page's last row once it lists three"
+}

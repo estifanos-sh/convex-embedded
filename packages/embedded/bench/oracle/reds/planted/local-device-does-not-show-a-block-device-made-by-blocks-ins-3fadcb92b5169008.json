@@ -1,0 +1,31 @@
+{
+  "side": "planted",
+  "class": "local | device # does not show a block device # made by blocks:insert amid offline, refused out of the deployment's reach",
+  "steps": [
+    {
+      "op": "network",
+      "at": 0,
+      "online": false
+    },
+    {
+      "op": "split",
+      "at": 1,
+      "block": 0
+    },
+    {
+      "op": "block",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "serve",
+      "at": 1
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "entropy": 283,
+  "owner": "oracle (T-01a29208-74ac)",
+  "cause": "a room cell of a collaborative field set the record floor (docs/spec/sync/peers.yaml, Ranked): a peer's offline frame inserting a block and placing it in its page's order ranked below the order's landed source, a concurrent split the deployment had answered, so the whole record was absorbed and its insert hidden, while the held fold still listed it; the deployment refuses no record writing an order-free op (Superseded), so such a cell now sets no floor"
+}

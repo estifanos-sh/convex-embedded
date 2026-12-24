@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core removed fields",
+  "gate": "core removed follows rejected revisions no run decided, removed by another device while its own refused write is pending",
+  "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "now heard without a relaunch, the write is refused EMBEDDED_REJECTED unsent by the device (docs/spec/fields/log.yaml, Unshown), where the authored-state rule decides it by its run's read of the field: a run that read it absent is a blind set run at head, as plain Convex runs it; one that read a value is refused and kept, and this gate's expectation follows that rule once it lands (docs/spec/sync/driver.yaml, Follow)"
+}

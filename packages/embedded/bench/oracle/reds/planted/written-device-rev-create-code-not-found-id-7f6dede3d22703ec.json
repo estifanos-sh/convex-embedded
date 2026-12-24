@@ -1,0 +1,24 @@
+{
+  "side": "planted",
+  "class": "written | device # rev:create:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+  "steps": [
+    {
+      "op": "tab",
+      "at": 0,
+      "page": 0,
+      "other": false
+    },
+    {
+      "op": "save",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "signout",
+      "at": 0
+    }
+  ],
+  "entropy": 143,
+  "owner": "oracle-reds (T-01a29b7a-90d2)",
+  "cause": "seed 143: a savepoint whose run waited for rows to load was laid naming no account, so its account's signout did not end it and it ran signed out after the move, which the deployment answered NOT_FOUND; a parked run now keeps the account its call was admitted as (docs/spec/runtime/kernel.yaml, Gated)"
+}

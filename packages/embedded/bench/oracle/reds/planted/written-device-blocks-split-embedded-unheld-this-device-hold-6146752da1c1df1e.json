@@ -1,0 +1,22 @@
+{
+  "side": "planted",
+  "class": "written | device # blocks:split: EMBEDDED_UNHELD this device holds no keyring a member this device trusts admitted it to of audience spaces.#",
+  "steps": [
+    {
+      "op": "corrupt",
+      "at": 1
+    },
+    {
+      "op": "signout",
+      "at": 2
+    },
+    {
+      "op": "split",
+      "at": 1,
+      "block": 1
+    }
+  ],
+  "entropy": 72,
+  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "b426 seed 72: a split on a store corrupted since it joined, its co-member's second device signed out, is refused for the trust the corrupted store lost; red on main 14fbd39e, holds here (docs/spec/sync/keys.yaml, Trusted)"
+}

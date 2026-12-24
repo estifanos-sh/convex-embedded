@@ -1,0 +1,25 @@
+{
+  "side": "planted",
+  "class": "settled | device # comments:react never settled once the world is quiet",
+  "steps": [
+    {
+      "op": "remove",
+      "at": 0,
+      "block": 0
+    },
+    {
+      "op": "react",
+      "at": 0,
+      "room": false
+    },
+    {
+      "op": "rotate"
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 261,
+  "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+  "cause": "seed 261: a deployment mutation waiting at its barrier behind the device's earlier push, its fence asked on the store a contract rotation empties: the ending instance anchors its barriers, so the call is placing, not deferred, when the reopen carries it, and the carry clears the fence only of deferred calls, so the reopened store's fences, counted from none, never reach the number the call holds and it is never sent (docs/spec/storage/durability.md, Sent)"
+}

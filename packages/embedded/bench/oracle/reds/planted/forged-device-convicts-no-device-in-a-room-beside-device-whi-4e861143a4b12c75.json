@@ -1,0 +1,17 @@
+{
+  "side": "planted",
+  "class": "forged | device # convicts no device in a room beside device #, which framed a header its writer does not derive under its key",
+  "steps": [
+    {
+      "op": "block",
+      "at": 1,
+      "page": 0,
+      "miswritten": true
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "keyed-writer (T-01a27736-0040-77ec-bfd2-bd8bf33ecf31)",
+  "cause": "a member convicts the author of a frame whose header names a writer its commitment does not derive under the author's key (docs/spec/fields/ids.yaml, Owner; docs/spec/sync/peers.yaml, Checked): unchecked, Bob's frame claiming a writer not his stands on Alice's device and she convicts no one"
+}

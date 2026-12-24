@@ -1,0 +1,38 @@
+{
+  "side": "planted",
+  "class": "lost | the deployment holds # untrashed pages of the # made",
+  "steps": [
+    {
+      "op": "backup",
+      "at": 1
+    },
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "rewind",
+      "at": 1,
+      "late": false
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "recover",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "oracle (T-01a29263-1ba9)",
+  "cause": "f910ace8 and de5e8d5f, which paired's restored, returns and unframed guarded: the marker counts every send the store fenced, a slot found behind its marker is emptied, and an empty slot takes the store a fresh writer (docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml, Fresh, Copies). Undone, Bob's page made after his restore mints at a counter his earlier copy spent and is lost"
+}

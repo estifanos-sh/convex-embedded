@@ -1,0 +1,26 @@
+{
+  "side": "planted",
+  "class": "written | device # blocks:insert: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
+  "steps": [
+    {
+      "op": "empty",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "refuse",
+      "at": 1,
+      "refused": true
+    },
+    {
+      "op": "paste",
+      "at": 1,
+      "page": 0
+    }
+  ],
+  "entropy": 51,
+  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "seed 51: an emptied store's view answers land before its keys load, so the walk that names the space's audience finds no keys to mark it needed, and nothing walks them again once the keys load; the audience is never read, and a write into it once the deployment is out of reach is refused EMBEDDED_UNHELD (docs/spec/sync/sealer.yaml, Needed, Walked; docs/spec/fields/sealed.yaml, Unkeyed)"
+}

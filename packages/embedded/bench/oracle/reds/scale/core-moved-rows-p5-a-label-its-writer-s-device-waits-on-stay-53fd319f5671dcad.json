@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core moved rows",
+  "gate": "P5 a label its writer's device waits on stays on it as a co-member's write of the moved memo arrives over their link, and once reopened",
+  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+  "cause": "the label a person just wrote on a memo they moved leaves their screen when another member's write of the memo arrives, and comes back once the deployment answers it; it is sent and kept, none is lost. 2 wrong labels, as the co-member's frame lands and once reopened: a label written on a moved memo while the move waits is told to no room, so when a co-member's write of the memo lands, the vault's render lays the row without it (crates/storage/src/store/overlay.rs, room_row; docs/spec/sync/peers.yaml, Departed)"
+}

@@ -118,8 +118,9 @@ import type { RoomClaim } from "../../src/component/room";
 import { authSession } from "./auth";
 import { Called } from "./called";
 import { Registry } from "./registry";
+import { Reds } from "./reds";
+import type { Json } from "../runner/json";
 import { Allocations } from "./allocations";
-import reds from "./reds.json";
 import type { Applies } from "./applies";
 import { type Ctx, type Doc, Versions } from "./store";
 import { Costs } from "./costs";
@@ -279,19 +280,21 @@ const STRAYED: readonly (readonly [
   [[["insert"], ["get", "held"]], 0, "extra refused"],
   [[["insert"], ["get", "held"]], 1, "extra done"],
 ];
-/** {@link Replay.spent}'s row in `reds.json`, naming each spend whose transaction a first call's
+const LISTED = Reds.load();
+
+/** {@link Replay.spent}'s row in `reds/`, naming each spend whose transaction a first call's
  * module loads lose, leaving its context too little room. */
 const SPENT_LOST = "ended spend lost";
-/** {@link Replay.asked}'s row in `reds.json`: a push at no room that still pays asks. */
+/** {@link Replay.asked}'s row in `reds/`: a push at no room that still pays asks. */
 const ASKED_ROOM = "ended asked no room";
-/** {@link Replay.rewritten}'s row in `reds.json`: two undeclared whole writes of one held text
+/** {@link Replay.rewritten}'s row in `reds/`: two undeclared whole writes of one held text
  * merged where the later stands alone. */
 const REWRITTEN = "ended rewritten merged";
 /** {@link Replay.doubled}'s listed red: the record refused once prepared first. */
 const DOUBLED = "argued one argument two fields";
-/** {@link Replay.crossed}'s row in `reds.json`: a refusal's crossing past its transaction's reads. */
+/** {@link Replay.crossed}'s row in `reds/`: a refusal's crossing past its transaction's reads. */
 const CROSSED = "nested refusal past a receipt";
-/** {@link Replay.argued}'s row in `reds.json`: a mutation handed arguments that are no object. */
+/** {@link Replay.argued}'s row in `reds/`: a mutation handed arguments that are no object. */
 const ARGUED = "argued mutation no object";
 /** Arguments a query declaring none never named. */
 const ECHOED = { extra: "x", n: 1 };
@@ -4328,7 +4331,7 @@ export class Replay {
       if (keys.size > 0 && !lost)
         this.#red(
           "refused",
-          `spend lost no transaction at any room: delete its row ${SPENT_LOST} in bench/oracle/reds.json`,
+          `spend lost no transaction at any room: delete its row ${SPENT_LOST} in bench/oracle/reds/`,
         );
     });
   }
@@ -4389,7 +4392,7 @@ export class Replay {
       if (listed)
         this.#red(
           "lost",
-          `two undeclared writes of one held text left the later alone: delete its row ${REWRITTEN} in bench/oracle/reds.json`,
+          `two undeclared writes of one held text left the later alone: delete its row ${REWRITTEN} in bench/oracle/reds/`,
         );
     });
   }
@@ -4485,7 +4488,7 @@ export class Replay {
         if (room === 0 && written === 0 && listed)
           this.#red(
             "lost",
-            `the push of ${key} paid no ask at no room: delete its row ${ASKED_ROOM} in bench/oracle/reds.json`,
+            `the push of ${key} paid no ask at no room: delete its row ${ASKED_ROOM} in bench/oracle/reds/`,
           );
         if (room === widest && written !== backlog)
           this.#red("lost", `the push of ${key} paid ${String(written)} asks at the widest room`);
@@ -5656,7 +5659,7 @@ export class Replay {
    * the deployment's validator refuses, answers nothing and keeps none of them, however many reads
    * its handler catches; with none refused, every one is kept. One whose handler leaves `room` bytes
    * of its reads is answered too, refused `limitExceeded` and none kept where the push's crossing
-   * reads past them (docs/spec/runtime/limits/transactions.yaml, Replay), but where `reds.json` lists
+   * reads past them (docs/spec/runtime/limits/transactions.yaml, Replay), but where `reds/` lists
    * the whole push failing so instead (`thrown`). Answers the deferred patches its run walked, too. */
   async deferred(
     patches: number,
@@ -5766,7 +5769,7 @@ export class Replay {
       failures.push({
         step: 0,
         check: "refused",
-        message: `every refusal of deferring's rooms was answered: delete its row ${CROSSED} in bench/oracle/reds.json`,
+        message: `every refusal of deferring's rooms was answered: delete its row ${CROSSED} in bench/oracle/reds/`,
       });
     return failures;
   }
@@ -6138,14 +6141,14 @@ export class Replay {
   }
 
   /** docs/spec/sync/pages.yaml, Nested: `check`'s call answered as plain Convex's does, or refused
-   * typed at a bound `reds.json` lists for it (side `replay`). */
+   * typed at a bound `reds/` lists for it (side `replay`). */
   #bounded(check: string, answered: unknown, said: string): void {
     const listed = Replay.listed(check) !== undefined;
     if (answered === "answered") {
       if (listed)
         this.#red(
           "refused",
-          `${said} answered as plain Convex's: delete its row ${check} in bench/oracle/reds.json`,
+          `${said} answered as plain Convex's: delete its row ${check} in bench/oracle/reds/`,
         );
       return;
     }
@@ -6157,24 +6160,21 @@ export class Replay {
   }
 
   /** docs/spec/fields/sealed.yaml, Looked: a call naming a row its caller was shown nothing of
-   * answers as one naming no row, unless `reds.json` lists `check` (side `replay`). */
+   * answers as one naming no row, unless `reds/` lists `check` (side `replay`). */
   #alike(check: string, said: string, [row, none]: readonly [string, string]): void {
     const listed = Replay.listed(check) !== undefined;
     if (row === none) {
       if (listed)
         this.#fail(
           "refused",
-          `${said} answered alike: delete its row ${check} in bench/oracle/reds.json`,
+          `${said} answered alike: delete its row ${check} in bench/oracle/reds/`,
         );
     } else if (!listed) this.#fail("refused", `${said} answered ${row}, its twin ${none}`);
   }
 
-  /** The row `reds.json` lists for `check` (side `replay`). */
-  static listed(this: void, check: string): object | undefined {
-    const rows: readonly object[] = reds;
-    return rows.find(
-      (row) => Reflect.get(row, "side") === "replay" && Reflect.get(row, "check") === check,
-    );
+  /** The listed row of `check` (side `replay`). */
+  static listed(this: void, check: string): Json | undefined {
+    return LISTED.find((row) => row.side === "replay" && row.check === check);
   }
 
   /** The read cells a push of `kind` claiming `cell` of tally `id` hands the component in its one
@@ -7579,7 +7579,7 @@ export class Replay {
           if (whole && listed)
             this.#red(
               "refused",
-              `${said}, as its handler's writes merge: delete its row ${DOUBLED} in bench/oracle/reds.json`,
+              `${said}, as its handler's writes merge: delete its row ${DOUBLED} in bench/oracle/reds/`,
             );
           if (!whole && !(listed && refused))
             this.#fail(
@@ -9129,7 +9129,7 @@ export class Replay {
     if (wrong.length === 0 && listed)
       this.#red(
         "refused",
-        `a mutation handed no object answered as Convex does: delete its row ${ARGUED} in bench/oracle/reds.json`,
+        `a mutation handed no object answered as Convex does: delete its row ${ARGUED} in bench/oracle/reds/`,
       );
   }
 

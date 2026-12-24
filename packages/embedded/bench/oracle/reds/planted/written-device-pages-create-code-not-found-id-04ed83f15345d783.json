@@ -1,0 +1,26 @@
+{
+  "side": "planted",
+  "class": "written | device # pages:create:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+  "steps": [
+    {
+      "op": "rotate"
+    },
+    {
+      "op": "signout",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "draft",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 82,
+  "cause": "control of entropy 82's red: the same draft made once the reset's reads landed runs and lands (docs/spec/queries/watches.yaml, Holds)",
+  "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)"
+}

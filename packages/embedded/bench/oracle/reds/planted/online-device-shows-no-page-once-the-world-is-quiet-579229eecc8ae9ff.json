@@ -1,0 +1,22 @@
+{
+  "side": "planted",
+  "class": "online | device # shows no page # once the world is quiet",
+  "steps": [
+    {
+      "op": "tab",
+      "at": 0,
+      "page": 0,
+      "other": true
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "stop",
+      "at": 0
+    }
+  ],
+  "entropy": 1,
+  "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+  "cause": "plant: two accounts open at once on one device take turns, a known limit (docs/spec/runtime/kernel.yaml, Admitted): while a tab signed in to the co-member's account holds the store, the device's own client reports paused account (docs/spec/sync/status.yaml, Paused) and its calls wait in the outbox for their account's turn; the oracle failed the waiting view as lost once its ousted excuse went, and credits the paused wait since rift/ousted-limit"
+}

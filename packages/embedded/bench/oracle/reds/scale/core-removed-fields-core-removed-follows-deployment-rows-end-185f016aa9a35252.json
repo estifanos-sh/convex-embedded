@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core removed fields",
+  "gate": "core removed follows deployment rows ending as the case says, removed and set again by another device",
+  "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "the write to a text another device removed is refused EMBEDDED_REJECTED unsent and kept as a rejected revision (docs/spec/fields/log.yaml, Unshown), where plain Convex runs a patch after a removal and applies it (docs/spec/principles.yaml, Convex); its device hears the refusal at once, and the authored-state rule decides it by its run's read of the field (docs/spec/sync/driver.yaml, Follow)"
+}

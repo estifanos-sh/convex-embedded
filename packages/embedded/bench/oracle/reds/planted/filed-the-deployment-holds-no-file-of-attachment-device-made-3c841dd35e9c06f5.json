@@ -1,0 +1,21 @@
+{
+  "side": "planted",
+  "class": "filed | the deployment holds no file of attachment # device # made",
+  "steps": [
+    {
+      "op": "network",
+      "at": 0,
+      "online": false
+    },
+    {
+      "op": "attach",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+  "cause": "device 0 attaches a file to the room's page offline; once online its upload POSTs the bytes the store holds, the deployment binds the stored file to the reservation of equal sha256 and size, and the block's replay names it, so the deployment's files row under the token names a _storage file of the bytes' size and sha256 (docs/spec/files/upload.yaml, Order, Bind; files/storage.yaml, Digest)"
+}

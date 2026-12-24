@@ -558,7 +558,7 @@ fn grown(
         None => held,
         Some(row) if held => {
             println!(
-                "followed: {gate} {growth:.4}x is no longer red: delete its row (owner {}, listed at {}x) in bench/oracle/reds.json",
+                "followed: {gate} {growth:.4}x is no longer red: delete its row (owner {}, listed at {}x) in bench/oracle/reds/",
                 row.owner, row.growth
             );
             false

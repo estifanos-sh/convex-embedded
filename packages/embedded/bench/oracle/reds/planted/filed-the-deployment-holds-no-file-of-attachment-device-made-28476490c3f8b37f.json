@@ -1,0 +1,25 @@
+{
+  "side": "planted",
+  "class": "filed | the deployment holds no file of attachment # device # made, and the device keeps no rejected revision of its block",
+  "steps": [
+    {
+      "op": "attach",
+      "at": 0,
+      "page": 0
+    },
+    {
+      "op": "corrupt",
+      "at": 0
+    },
+    {
+      "op": "unslot",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 276,
+  "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+  "cause": "device 0 attaches a file and its store reads as corrupt before the upload: the emptying loses the file, so the outbox's blocks:image replay settles refused, which changes what the page withholds; the slot's ask rides the next push, from a writer of the same root that has admitted no record and carries none, whose crossing read no admission row and filed no root, so the ask went unpaid, no later push came, and the page kept answering withheld over the rejected revision. That writer files under the root whose last writer the caller filed (docs/spec/sync/pages.yaml, Unreturned; docs/spec/mutations/admission.yaml, Bound)"
+}

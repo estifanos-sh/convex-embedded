@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core spaced keystroke",
+  "gate": "C1: a member's reaction to a comment, a write through the comments package, makes exactly one component call a push and a settle, as the same write inline does, and the deployment counts every member's; a draft kept offline through the package's device half survives a relaunch, pushes nothing, and its send pushes once with one component call and leaves none (storage/component/tables.md, Crossed; runtime/local.yaml, Device)",
+  "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+  "cause": "two members' offline reactions return as 2 pushes of 1 component call each and 4 settles, two of which make 3 (fields:driving, fields:fold, and fields:hand when the fold reports more and reschedules: packages/embedded/src/server/settle.ts, fold and run's again); and the draft's send pushes once with 2 component calls, its fields:push and the page ask's asks:write that push.ts's #asked makes as a crossing of its own (storage/component/tables.md, Crossed)"
+}

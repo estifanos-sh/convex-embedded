@@ -1,0 +1,6 @@
+{
+  "side": "replay",
+  "check": "barred follow",
+  "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+  "cause": "a follow the writer keeps open under the capability his last page handed him, the page returning the note no more, answers `started` while nobody writes the body and `renew` once anyone does (packages/embedded/src/component/sequenced/capabilities.ts, bound), so he learns that a text he may no longer read was changed, as often as he asks and with no push. The capability rule names it a stop on later state and says nothing of the change itself (docs/spec/fields/disclosure.yaml, Capability; docs/spec/fields/feeds.yaml, Renewed); whether that one bit is allowed is Robel's to decide"
+}

@@ -1,0 +1,23 @@
+{
+  "side": "planted",
+  "class": "refused | device # blocks:type returned where docs/spec/runtime/kernel.yaml, Gated refuses it",
+  "steps": [
+    {
+      "op": "type",
+      "at": 1,
+      "block": 0
+    },
+    {
+      "op": "paste",
+      "at": 1,
+      "page": 0
+    },
+    {
+      "op": "signout",
+      "at": 1
+    }
+  ],
+  "entropy": 129,
+  "owner": "oracle-reds (T-01a29b7a-90d2)",
+  "cause": "seed 129: a keystroke and a paste whose runs ended before the signout's move, their successes held until their commits landed, which the oracle ended with the account though they answer their runs' verdicts (docs/spec/runtime/kernel.yaml, Gated, Released)"
+}

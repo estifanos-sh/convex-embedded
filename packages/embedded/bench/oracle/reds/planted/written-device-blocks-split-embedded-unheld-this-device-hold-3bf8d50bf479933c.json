@@ -1,0 +1,28 @@
+{
+  "side": "planted",
+  "class": "written | device # blocks:split: EMBEDDED_UNHELD this device holds no keyring a member this device trusts admitted it to of audience spaces.#",
+  "steps": [
+    {
+      "op": "split",
+      "at": 0,
+      "block": 0
+    },
+    {
+      "op": "corrupt",
+      "at": 1
+    },
+    {
+      "op": "hold",
+      "at": 1,
+      "held": true
+    },
+    {
+      "op": "break",
+      "at": 1,
+      "block": 2
+    }
+  ],
+  "entropy": 130,
+  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "E1 seed 130: a split on a store corrupted since it joined, its own uploads held, is refused for the trust the corrupted store lost; red on main 9a2c52c6, holds since b454 landed the joined-sealed-3 trust stack (docs/spec/sync/keys.yaml, Trusted)"
+}

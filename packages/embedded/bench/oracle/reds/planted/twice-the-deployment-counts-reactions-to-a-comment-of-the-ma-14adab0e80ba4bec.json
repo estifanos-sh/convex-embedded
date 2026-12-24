@@ -1,0 +1,30 @@
+{
+  "side": "planted",
+  "class": "twice | the deployment counts # reactions to a comment of the # made",
+  "steps": [
+    {
+      "op": "clear",
+      "at": 0,
+      "block": 0
+    },
+    {
+      "op": "react",
+      "at": 0,
+      "room": false
+    },
+    {
+      "op": "corrupt",
+      "at": 0
+    },
+    {
+      "op": "reissue",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 169,
+  "owner": "oracle-reds (T-01a29b7a-90d2)",
+  "cause": "a corrupt end answered a reaction it kept EMBEDDED_STORE_ENDED, which tells the app to call again, and its reopen sent it too (docs/spec/storage/end.md, Corrupt; docs/spec/errors/codes.yaml, Store)"
+}

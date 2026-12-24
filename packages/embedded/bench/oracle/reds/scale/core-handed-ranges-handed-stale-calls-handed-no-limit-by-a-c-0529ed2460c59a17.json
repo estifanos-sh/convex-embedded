@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core handed ranges",
+  "gate": "handed: stale calls handed no limit by a call handed 20 index ranges that make on the deployment other than plain Convex's",
+  "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
+  "cause": "the stale call makes 40 of the 40 ranges it asks for where plain Convex refuses it past 22. An application reaches it when a nested call handed transactionLimits.databaseQueries makes a runQuery with useStaleSnapshot that names no databaseQueries of its own and asks for more ranges than plain Convex leaves it: the transaction's count when its caller started and what that caller was handed, less the stale call's load. A stale call that names its own limit, or whose caller was handed none, does not reach it. Cause: both hosts drop the caller's limit of index ranges for a stale call (Meter::stale in crates/kernel/src/handlers/meter.rs, Tally.within in packages/embedded/src/server/tally.ts), because the deployment does not know the application's own count when the caller started: an unlimited caller keeps no Tally, and Convex's count there holds Embedded's reads too. Convex's own limit still holds the call (docs/spec/runtime/meta.yaml, Uncharged)"
+}

@@ -1,0 +1,36 @@
+{
+  "side": "planted",
+  "class": "local | device # shows a block device # removed by blocks:remove amid expired, offline, refused out of the deployment's reach",
+  "steps": [
+    {
+      "op": "reauth",
+      "at": 0,
+      "other": true
+    },
+    {
+      "op": "expire",
+      "at": 1
+    },
+    {
+      "op": "network",
+      "at": 1,
+      "online": false
+    },
+    {
+      "op": "hold",
+      "at": 0,
+      "held": true
+    },
+    {
+      "op": "remove",
+      "at": 1,
+      "block": 1
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "entropy": 290,
+  "owner": "localreds (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
+  "cause": "the oracle held a device signed in to an account whose log does not name it to a co-member's offline delete, though no room holds such a device and no link brings it the frame (docs/spec/sync/peers.yaml, Room); local now judges only devices whose keys load in the account they stand in"
+}

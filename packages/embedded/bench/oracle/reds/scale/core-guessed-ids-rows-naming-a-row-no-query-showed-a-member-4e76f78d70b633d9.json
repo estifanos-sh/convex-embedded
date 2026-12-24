@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core guessed ids",
+  "gate": "rows naming a row no query showed a member that an index range on the id one past an id he was shown answers him",
+  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+  "cause": "1 of 1: the deployment binds the counted id to the row's hosted id before the handler runs, as for a get by it, so a range equal to it answers the rows naming that row. An id of no row answers none"
+}

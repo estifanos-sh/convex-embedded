@@ -1,0 +1,31 @@
+{
+  "side": "planted",
+  "class": "twice | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+  "steps": [
+    {
+      "op": "invite",
+      "at": 1,
+      "sealed": true
+    },
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "unsync",
+      "at": 1
+    },
+    {
+      "op": "backup",
+      "at": 0
+    },
+    {
+      "op": "rewind",
+      "at": 0,
+      "late": true
+    }
+  ],
+  "entropy": 143,
+  "owner": "seed-143 (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
+  "cause": "seed 143: a page waiting to run behind an invite when its store's durable sync failed was answered EMBEDDED_STORE_ENDED and kept laid, and the reopen placed it again and it landed, which the oracle counted as made twice; a page an ending store answered, laid, is one that lands (docs/spec/mutations/online.yaml, Offline; docs/spec/storage/end.md, Sync)"
+}

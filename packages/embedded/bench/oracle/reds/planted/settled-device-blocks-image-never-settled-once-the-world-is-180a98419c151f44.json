@@ -1,0 +1,36 @@
+{
+  "side": "planted",
+  "class": "settled | device # blocks:image never settled once the world is quiet",
+  "steps": [
+    {
+      "op": "reconnect",
+      "at": 1
+    },
+    {
+      "op": "split",
+      "at": 1,
+      "block": 1
+    },
+    {
+      "op": "attach",
+      "at": 1,
+      "page": 0
+    },
+    {
+      "op": "retype",
+      "at": 1,
+      "block": 0
+    },
+    {
+      "op": "remove",
+      "at": 1,
+      "block": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 212,
+  "owner": "oracle-triage (T-01a29b36-3a0e-703c-aece-c0f6db6feab8)",
+  "cause": "a row the deployment deleted took its fields with it only once no own record of them stood unanswered (crates/storage/src/store/fields.rs, fields_row_gone; docs/spec/fields/log.yaml, Collected; docs/spec/fields/feeds.yaml, Reasked): Bob's retype and remove pushed together, the remove landed before any feed showed the retype, the removed row's fields stayed held on its unanswered record, its follow answered renew under a capability no page would hand again, and Bob's block lists stalled behind it so blocks:image never settled"
+}

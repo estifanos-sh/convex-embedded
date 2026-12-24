@@ -1,0 +1,29 @@
+{
+  "side": "planted",
+  "class": "answered | device #'s pages:get of page # shows other than the deployment answers",
+  "steps": [
+    {
+      "op": "page",
+      "at": 0
+    },
+    {
+      "op": "relaunch",
+      "at": 0
+    },
+    {
+      "op": "invite",
+      "at": 0,
+      "sealed": false
+    },
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 218,
+  "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+  "cause": "b408 seed 218: after a relaunch the keys load again and the space's audience is no longer needed, so the invite's re-seat unseats the space's room while device 0's page push is queued; that push's landing reaches no room, and the room seated later places the device's own frame unlanded, rendering its order over the deployment's. A queued push's write keeps its audience needed at each load (docs/spec/sync/sealer.yaml, Needed)"
+}

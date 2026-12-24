@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core twice keyed",
+  "gate": "reads of an id kept in a v.any() apart from its row's `_id`",
+  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+  "cause": "a push writes each row's id as its hosted id at every value and key (crates/remote/src/driver/dispatch.rs, bind), and the landing writes the lineage back only where the validator declares v.id: the field reads the hosted id in 5 of 5 reads, on the device that made the row and on another, online and offline"
+}

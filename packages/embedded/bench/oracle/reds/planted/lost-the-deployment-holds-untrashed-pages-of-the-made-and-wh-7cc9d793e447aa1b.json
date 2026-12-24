@@ -1,0 +1,27 @@
+{
+  "side": "planted",
+  "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+  "steps": [
+    {
+      "op": "signout",
+      "at": 0
+    },
+    {
+      "op": "page",
+      "at": 0
+    },
+    {
+      "op": "page",
+      "at": 0
+    },
+    {
+      "op": "crash",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+  "cause": "each call a relaunch replays takes its own id, never one another replayed call holds (docs/spec/runtime/kernel.yaml, Loaded: numbered apart from the host's calls and never twice): planted as the relaunch counter not stepping, so two writes gated on a sign-out and carried across a crash bind one id and one never lands"
+}

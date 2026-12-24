@@ -1,0 +1,56 @@
+{
+  "side": "planted",
+  "class": "excluded | device #, removed from private space #, opens block # device # made there after its removal",
+  "steps": [
+    {
+      "op": "invite",
+      "at": 0,
+      "sealed": true
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "join",
+      "at": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "page",
+      "at": 1,
+      "into": "joined"
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "open",
+      "at": 0,
+      "page": 1
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "expel",
+      "at": 0
+    },
+    {
+      "op": "block",
+      "at": 0,
+      "page": 1
+    },
+    {
+      "op": "type",
+      "at": 0,
+      "block": 2
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "fixed: a removal the device owes, lodged or in its in-flight or ordered proposal, reseats its room in the turn that keeps it and withholds the removed account until the deployment orders the Remove (docs/spec/sync/peers.yaml, Room). Before: the owe left the ledger for its proposal, so own_deletes saw none, and keeping it moved nothing, so the room never reseated: the expelling device's sends do not withhold before the deployment orders its Remove: its own run deleted the readers row (rift/expel-held), yet its peers report still seats the removed member in the sealed space's room and the keystroke it writes next crosses to him, whose core opens it; docs/spec/sync/peers.yaml, Room and docs/spec/sync/keys.yaml, Added say every frame of a device holding the delete withholds; not yet traced"
+}

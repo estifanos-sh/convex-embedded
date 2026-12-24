@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core guessed ids",
+  "gate": "rows no query showed a member that he gets by the id one past an id he was shown",
+  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+  "cause": "1 of 1: a device mints each id as its writer's prefix and the next number of one counter (crates/kernel/src/handlers/ids.rs, fresh), and the deployment binds a minted id an argument names to the row filed under that number (packages/embedded/src/component/sequenced/lineage.ts, hosted), so a member shown one row of a device spells the ids of its others by counting, and a handler that gets a row by its id returns him one whole. Plain Convex's ids carry 14 random bytes, so there he can name no row he was not shown (docs/spec/principles.yaml, Convex). The fix makes a minted id one its number does not spell"
+}

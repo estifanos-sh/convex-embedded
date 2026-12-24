@@ -1,0 +1,43 @@
+{
+  "side": "planted",
+  "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
+  "steps": [
+    {
+      "op": "sample",
+      "at": 0
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "network",
+      "at": 0,
+      "online": false
+    },
+    {
+      "op": "type",
+      "at": 0,
+      "block": 2
+    },
+    {
+      "op": "relaunch",
+      "at": 0
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "type",
+      "at": 0,
+      "block": 2
+    },
+    {
+      "op": "gather"
+    }
+  ],
+  "entropy": 23,
+  "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+  "cause": "a keyless root this device signed for a space the deployment made is restored after a relaunch only when its row id is minted, so a write to that space offline waits on a log no answer can bring and refuses EMBEDDED_UNHELD (crates/kernel/src/sealer/keys/owed.rs, rerooted)"
+}

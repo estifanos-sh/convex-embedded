@@ -1,0 +1,23 @@
+{
+  "side": "planted",
+  "class": "called | device # lists in an account's Not saved list call # (Some(\"pages:create\")) made under a token the core never read",
+  "steps": [
+    {
+      "op": "reauth",
+      "at": 0
+    },
+    {
+      "op": "page",
+      "at": 0
+    },
+    {
+      "op": "relaunch",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+  "cause": "plant: forward_refused files the revision of a call still gated naming no account in the signed-out partition, its arguments kept and its list showing data.args null (docs/spec/mutations/revisions.yaml, Called); before, a call made under a provider whose token the core never read is laid in the partition the store stands in and re-laid in each it enters (crates/kernel/src/carry.rs, regate), and its signedOut end files its rejected revision there (crates/storage/src/store/remote/queued.rs, forward_refused), so an account's Not saved list shows it, arguments whole, where Called files a call no read named in the signed-out partition (docs/spec/mutations/revisions.yaml, Called; Principle 6); planted before as \"lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled\" (lost-rejected (T-01a29381-9a89-7236-a7cd-1d2092d50a42))"
+}
