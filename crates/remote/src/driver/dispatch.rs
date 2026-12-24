@@ -1232,6 +1232,7 @@ impl PushLane {
         {
             session.base.forget(call.request);
             session.ops.answered(call.request);
+            session.ops.unhold_push();
             call.reply = Reply::Rolled(Answer::Kept);
         }
         Ok(())
@@ -1270,6 +1271,7 @@ impl PushLane {
             return Ok(());
         };
         session.ops.answered(call.request);
+        session.ops.unhold_push();
         if session.base.handed(call.request) {
             self.dropped.push(call.request);
         } else {

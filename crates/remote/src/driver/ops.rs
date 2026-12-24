@@ -561,6 +561,12 @@ impl Operations {
     }
 
     /// docs/spec/sync/remote.yaml, Resets
+    /// docs/spec/sync/push.yaml, Lost
+    pub(crate) fn unhold_push(&mut self) {
+        self.held
+            .retain(|(waiter, _, _)| !matches!(waiter, Waiter::Push));
+    }
+
     pub(crate) fn held(&mut self) -> Vec<(Waiter, UdfPath, SerializedArgs)> {
         std::mem::take(&mut self.held)
     }
