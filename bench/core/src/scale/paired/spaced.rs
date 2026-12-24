@@ -125,7 +125,7 @@ const BACKLOG_RED: &str = "a member types a backlog of 1, 5, 20, 100 and 1,000 k
 /// The blamed part's verdict text.
 const BLAMED_RED: &str = "a member types three keystrokes offline into one text while another member's keystroke lands in it, and once back their socket closes 1011 naming a limit, as a query's error closes one, before the deployment runs a record they send prepared: each keystroke still lands, none refused for a close it did not cause (sync/push.yaml, Resent; principles.yaml, NoLoss)";
 /// The split part's verdict text.
-const SPLIT_RED: &str = "a member offline makes a sheet whose list starts empty, or a row whose list names a row made with it, then 100 rows each added to that list, or 20 of 900,000 characters, and returns: a push that files the listing row and stops before a later write of it, for the transaction's room or for the bytes a call holds, leaves the rest to the next, no push fails whole, none of the member's writes is kept refused, and the deployment and the device list each row once in the order it was made (fields/merge.yaml, Assigned; sync/push.yaml, Batch; principles.yaml, NoLoss)";
+const SPLIT_RED: &str = "a member offline makes a sheet whose list starts empty, or a row whose list names a row made with it, then 1,000 rows each added to that list, or 20 of 900,000 characters, and returns: a push that files the listing row and stops before a later write of it, for the transaction's room or for the bytes a call holds, leaves the rest to the next, no push fails whole, none of the member's writes is kept refused, and the deployment and the device list each row once in the order it was made (fields/merge.yaml, Assigned; sync/push.yaml, Batch; principles.yaml, NoLoss)";
 /// The undeleted part's verdict text.
 const UNDELETED_RED: &str = "a member types into their own block offline, a co-member offline beside them removes it, and the deployment refuses the removal once the co-member returns: the member's device, still offline, shows the block again with the text they typed (sync/peers.yaml, Released; principles.yaml, NoLoss)";
 /// The unnamed part's first watch, one a note.
@@ -5254,7 +5254,7 @@ impl Listed {
     const fn writes(self) -> u32 {
         match self {
             Self::Heavy => 20,
-            Self::Empty | Self::Named => 100,
+            Self::Empty | Self::Named => 1_000,
         }
     }
 

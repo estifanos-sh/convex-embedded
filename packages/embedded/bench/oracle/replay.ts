@@ -5380,7 +5380,7 @@ export class Replay {
               round === 0 ? { name: "jot", args: { id: at.id, body } } : record(at.id, body);
             sent.push(wired(name, args, counter, held));
           }
-          for (let next = 0; next < records; ) {
+          for (let next = 0; next < records;) {
             const said = await push(replicaId, sent.slice(next)).catch((error: unknown) => {
               failed.push(
                 `a push of ${records - next} rows' edits threw ${message(error).slice(0, 200)}`,
@@ -5496,7 +5496,9 @@ export class Replay {
             answered.push(...filed);
             next += filed.length;
             if (whole && !stale && next < records.length)
-              failed.push(`${said}: one push stopped at record ${next} of ${records.length}, none stale`);
+              failed.push(
+                `${said}: one push stopped at record ${next} of ${records.length}, none stale`,
+              );
             again = stale;
           }
           const canceled = this.#store

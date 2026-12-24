@@ -3,7 +3,7 @@ import type { GenericId } from "convex/values";
 
 import { Rows } from "../lib/rows";
 import { Settles } from "./settles";
-import type { Standing } from "./standing";
+import type { Overlay } from "./overlay";
 import type { Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 
@@ -19,7 +19,7 @@ export class Snapped {
   constructor(
     private readonly ctx: Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery">,
     private readonly named: readonly Named[],
-    private readonly standing: Standing,
+    private readonly standing: Overlay,
     behind = false,
   ) {
     this.#stale = !behind;
@@ -35,8 +35,8 @@ export class Snapped {
   }
 
   /** {@link Snapshot} */
-  async stand(): Promise<void> {
-    await this.read(this.named);
+  async stand(own: readonly Named[] = this.named): Promise<void> {
+    await this.read(this.began ? this.named : own);
   }
 
   /** {@link Snapshot} */

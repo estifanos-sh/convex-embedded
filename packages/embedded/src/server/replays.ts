@@ -62,7 +62,7 @@ import { Respelled as Names } from "./respelled";
 import { HeldKind } from "./held";
 import { Inserts } from "./inserts";
 import { Taken } from "../component/sequenced/taken";
-import { type Passing, Run } from "./run";
+import { type InPass, Run } from "./run";
 import { Swaps } from "./swaps";
 import type { Mutation } from "./mutation";
 import { Settles } from "./settles";
@@ -472,13 +472,7 @@ export class Replays {
 
   /** {@link Admitted}, {@link Hold}, {@link Rendered}, {@link Born},
    * {@link Unnamed} */
-  async replay(
-    ctx: Ctx,
-    sent: unknown,
-    step: Step,
-    opened: Opened,
-    passing: Passing,
-  ): Promise<Ran> {
+  async replay(ctx: Ctx, sent: unknown, step: Step, opened: Opened, passing: InPass): Promise<Ran> {
     const { installation } = this.mutation;
     const authored = this.mutation.declaration.argued(sent);
     const { pushed, identity } = step;
@@ -814,6 +808,7 @@ export class Replays {
         args.adopted.length > 0 ||
         starts.length > 0 ||
         (held?.hosted ?? []).length > 0,
+      wrote: run.wrote,
       argued: [...argued].map(([argument, digest]) => ({ argument, digest })),
       files: run.files.claims,
       audiences: capture.cross().map(({ table, row, refuse, message }) => ({

@@ -58,7 +58,7 @@ import { type Looked, Tally } from "./tally";
 import { GET_SESSION } from "./session";
 import type { Collected, Hold, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Snapped } from "./snapped";
-import type { Standing } from "./standing";
+import type { Overlay } from "./overlay";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Deployment, Owned, Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Framed, Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
@@ -73,9 +73,9 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
 type MutationHandler = (ctx: MutationCtx, args: unknown) => unknown;
 
 /** docs/spec/sync/push.yaml, Refused */
-export interface Passing {
+export interface InPass {
   readonly snapped: Snapped;
-  readonly standing: Standing;
+  readonly standing: Overlay;
   readonly behind?: Behind | undefined;
 }
 
@@ -89,7 +89,7 @@ export interface Replayed {
   readonly replay: Step;
   readonly files: readonly Filed[];
   readonly source: (capture: () => Recorder) => Bases;
-  readonly passing: Passing;
+  readonly passing: InPass;
 }
 
 /** {@link RunLaw} */

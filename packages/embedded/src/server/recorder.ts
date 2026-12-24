@@ -57,7 +57,7 @@ import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Nested } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Standing } from "./standing";
+import type { Overlay } from "./overlay";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 
 /** {@link Removed} */
@@ -143,7 +143,7 @@ export class Recorder extends Capture implements HostedWriter {
     views?: Views,
     private readonly placing?: UnitPlacement,
     readonly accounted: boolean = placing?.accounted === true,
-    private readonly standing?: Standing,
+    private readonly standing?: Overlay,
   ) {
     super(ctx, installation, source, false, undefined, views);
   }

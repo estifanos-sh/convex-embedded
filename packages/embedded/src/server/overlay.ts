@@ -9,7 +9,7 @@ import type { Refused } from "../../../../docs/spec/sync/push.yaml";
 type Patch = Record<string, Value | undefined>;
 
 /** {@link Refused} */
-export class Standing {
+export class Overlay {
   readonly #patches = new Rows<Patch>();
   #written = 0;
   #torn = false;
@@ -32,7 +32,7 @@ export class Standing {
 
   over(table: string, id: string, row: GenericDocument): GenericDocument {
     const patch = this.#patches.get(table, id);
-    return patch === undefined ? row : Standing.patched(row, patch);
+    return patch === undefined ? row : Overlay.patched(row, patch);
   }
 
   static patched(this: void, row: GenericDocument, patch: Patch): GenericDocument {

@@ -333,7 +333,7 @@ Started:
     that whole prediction but its handler's own spend, with the loads of its session's read and of
     its own call, and once its handler returns or throws the push crosses only while what its call
     was handed still holds the crossing's load. Behind another in its pass (sync/push.yaml, Refused) it starts, and crosses, only while the call also holds
-    what the runs before it spent once more and two crossings, and `getTransactionMetrics` shows its handler that much less, so a handler that spends what it is shown leaves room to file those runs; one that spends more unasked may fail the call whole (sync/push.yaml, Sized). One that finds too little room is left with nothing
+    what the runs before it spent once more and two crossings, each with a head, a body and a row read and written for every field and row its records hold, and `getTransactionMetrics` shows its handler that much less, so a handler that spends what it is shown leaves room to file those runs; one that spends more unasked may fail the call whole (sync/push.yaml, Sized). One that finds too little room is left with nothing
     of it filed, never refused, the records before it commit, and it goes first in the next call
     (sync/push.yaml, Batch), so no record's start or crossing loses what a push filed before it. A
     limit Embedded's own work meets after a handler returned is refused `limitExceeded`, as one the

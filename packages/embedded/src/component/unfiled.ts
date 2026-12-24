@@ -120,14 +120,10 @@ export class Unfiled {
     const thrown = record(input);
     const error = Unfiled.#refused(thrown?.error);
     const audiences = Unfiled.#audiences(thrown?.audiences);
+    if (error === undefined || audiences === undefined) return undefined;
     const argued = Unfiled.#argued(thrown?.argued);
     const files = Unfiled.#files(thrown?.files);
-    return error === undefined ||
-      audiences === undefined ||
-      argued === undefined ||
-      files === undefined
-      ? undefined
-      : { error, audiences, argued, files };
+    return argued && files && { error, audiences, argued, files };
   }
 
   static #ended(this: void, ended: Ended): Value {

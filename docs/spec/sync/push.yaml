@@ -170,8 +170,11 @@ Refused:
     records it filed run once more; the next pass takes at most twice as many as the last filed. So
     a push runs at most four handlers a record, whatever is refused, one a record where nothing is,
     and a push of one runs its handler once (`lean/Embedded/Passes.lean`, `runs_bound`,
-    `ordinary_once`, `lone_once`). A pass takes another record only while what it has spent fits the
-    call twice. A record behind a call's first whose handler or start meets a limit is not filed:
+    `ordinary_once`, `lone_once`). A pass takes another record only while what it has spent, and what
+    its crossing reads and writes for the fields its records hold, fits the call twice, so what a
+    pass takes its second run can file (runtime/limits/transactions.yaml, Started). A pass behind
+    one that filed reads its writer's row again where it files a verdict, for the row then holds
+    Convex's unresolved commit stamp, which no error can carry. A record behind a call's first whose handler or start meets a limit is not filed:
     its pass ends before it and it goes first in the next call (Batch;
     runtime/limits/transactions.yaml, Started). The user timeout or memory ending a pass of several
     names no record at fault, so it fails the call whole, as does a second run that does not fit,

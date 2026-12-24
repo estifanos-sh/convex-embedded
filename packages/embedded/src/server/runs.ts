@@ -9,7 +9,7 @@ import { builtData, hostedError, redacted, vouched } from "../lib/error";
 import { record as recordOf } from "../lib/record";
 import type { CrossingArgs, Push, Pushed, Step, Stepped, Thrown } from "./batch";
 import { Replays } from "./replays";
-import type { Passing } from "./run";
+import type { InPass } from "./run";
 import { GET_SESSION } from "./session";
 import { Transport } from "./transport";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
@@ -71,7 +71,7 @@ export class Runs {
   }
 
   /** {@link Hold} */
-  async run(step: Step, passing: Passing): Promise<Ran> {
+  async run(step: Step, passing: InPass): Promise<Ran> {
     const { ctx } = this;
     const target = this.replaying.get(step.functionName);
     if (target === undefined)
@@ -101,12 +101,11 @@ export class Runs {
     // docs/spec/mutations/replay.yaml, Budget
     try {
       const ran = await target.replay(guarded, step.args, step, opened, passing);
-      const { beyond } = ran.push;
       await Runs.#held(ctx, standing, reserve, crossing);
       return {
         kind: "ran",
         ran,
-        wrote: (beyond?.files ?? 0) + (beyond?.removed ?? 0) > 0 || (await wrote()),
+        wrote: ran.wrote || (await wrote()),
       };
     } catch (error) {
       const unfiled = Unfiled.decode(error);

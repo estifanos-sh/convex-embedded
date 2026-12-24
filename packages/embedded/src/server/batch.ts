@@ -774,6 +774,8 @@ export type Stepped = Submission & {
   readonly seated: readonly Pick<Owed, "table" | "id" | "set">[];
   /** docs/spec/sync/push.yaml, Batch */
   readonly ends: boolean;
+  /** docs/spec/sync/push.yaml, Refused */
+  readonly wrote: boolean;
 };
 /** {@link Hold} */
 export const steppedCrossing = new Crossed(steppedValidator);
@@ -830,12 +832,11 @@ export const runValidator = () =>
       admission: v.optional(v.any()),
     }),
   );
-export type CrossedRun = Infer<ReturnType<typeof runValidator>>;
 
 /** {@link Hold} */
 export const crossedRunValidator = () =>
   v.object({ ...crossedValidator().fields, run: v.optional(runValidator()) });
-export type Crossing = Infer<ReturnType<typeof crossedRunValidator>>;
+export type Crossable = Infer<ReturnType<typeof crossedRunValidator>>;
 
 /** {@link Hold} */
 export const crossingValidator = () =>

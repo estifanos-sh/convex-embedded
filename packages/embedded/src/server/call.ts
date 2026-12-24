@@ -21,7 +21,7 @@ import { Reader } from "../lib/reader";
 import { readEntry } from "../lib/sealed";
 import { Seal } from "../lib/seal";
 import { hostedError, inadmissible, limited } from "../lib/error";
-import { Limit } from "../lib/limit";
+import { Limit, type Usage } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { EMBEDDED, Embedded, type Placement } from "../schema/embedded";
@@ -33,7 +33,7 @@ import { equalValues } from "../sequence/values";
 import { Roots } from "./roots";
 import {
   type CrossAnswer,
-  type Crossing,
+  type Crossable,
   type CrossingArgs,
   encodeAnswer,
   type Final,
@@ -68,14 +68,14 @@ import { ensureReplicated, unplaced } from "./query";
 import { Cells } from "../lib/cells";
 import { Rows } from "../lib/rows";
 import type { Replays } from "./replays";
-import type { Behind, Passing } from "./run";
+import type { Behind, InPass } from "./run";
 import { type Ran as Handled, Runs } from "./runs";
 import { Same } from "./same";
 import { Session } from "./session";
 import { Snapped } from "./snapped";
 import { Settle } from "./settle";
 import { disclosedOf, entryOf, valueOf } from "./settles";
-import { Standing } from "./standing";
+import { Overlay } from "./overlay";
 import { Transport } from "./transport";
 import type {
   Born,
@@ -102,7 +102,7 @@ import type { Borne } from "../../../../docs/spec/sync/keys.yaml";
 
 const PUSH = "embedded:push";
 type Ctx = GenericMutationCtx<GenericDataModel>;
-type Run = NonNullable<Crossing["run"]>;
+type Run = NonNullable<Crossable["run"]>;
 /** {@link Hold} */
 type Ran =
   | { readonly kind: "answered"; readonly filed: Passed }
@@ -121,7 +121,7 @@ interface Held {
 export class Call {
   readonly #snapped: Snapped;
   /** {@link RefusedLaw} */
-  readonly #laid = new Standing();
+  readonly #laid = new Overlay();
   /** {@link Guarded} */
   readonly #guarded: Ctx;
   /** {@link Born} */
@@ -247,7 +247,7 @@ export class Call {
     { behind, most } = { behind: false, most: request.records.length },
   ): Promise<{
     readonly call: Call;
-    readonly records: readonly Crossing[];
+    readonly records: readonly Crossable[];
     readonly ran?: Ran;
   }> {
     const opened = await Session.open(ctx);
@@ -256,7 +256,7 @@ export class Call {
     const taken = sent.slice(0, Call.#takes(sent, most));
     const call = new Call(opened.served(ctx), { ...push, records: taken }, installation, behind);
     const principal = taken.length === 0 ? undefined : await call.#principal();
-    const records: Crossing[] = [];
+    const records: Crossable[] = [];
     for (const pushed of taken) {
       const record = await call.#record(pushed, principal);
       const unplaceable =
@@ -268,7 +268,7 @@ export class Call {
     }
     const [first] = records;
     if (first === undefined) return { call, records };
-    const nested = async (running: readonly Crossing[], ended?: Crossing) =>
+    const nested = async (running: readonly Crossable[], ended?: Crossable) =>
       await Call.#nest(
         ctx,
         installation,
@@ -404,7 +404,7 @@ export class Call {
   }
 
   /** {@link Hold}, {@link ResentLaw} */
-  async #file(records: readonly Crossing[], run?: Run): Promise<Passed> {
+  async #file(records: readonly Crossable[], run?: Run): Promise<Passed> {
     // docs/spec/fields/log.yaml, Prepared
     const pushes = run?.kind === "thrown" ? this.request.records.slice(0, 1) : [];
     const crossing = await this.#imaged(await this.#crossing(), pushes);
@@ -437,8 +437,8 @@ export class Call {
 
   /** {@link Hold}, {@link RefusedLaw} */
   async #pass(
-    records: readonly Crossing[],
-    ended: Crossing | undefined,
+    records: readonly Crossable[],
+    ended: Crossable | undefined,
     runs: Runs,
   ): Promise<Passed> {
     const { ctx, installation } = this;
@@ -455,18 +455,21 @@ export class Call {
     const standing = await ctx.meta.getTransactionMetrics();
     const earlier = new Map<string, Named>();
     const fielded = this.#framings(pushes.flatMap((pushed) => this.#fields(pushed)));
-    const ran: Crossing[] = [];
+    const ran: Crossable[] = [];
     const held: Held[] = [];
     const laid = this.#laid;
+    const named = new Rows<Set<string>>();
+    let entering: Partial<Usage> = {};
     if (!this.#snapped.began) await image();
     for (const [at, record] of records.entries()) {
       const { pushed } = record;
       let behind: Behind | undefined;
       if (at > 0) {
+        entering = Meter.plus(entering, this.#entering(pushed, named));
         // docs/spec/runtime/limits/transactions.yaml, Started
         const kept = Meter.plus(
           Meter.since(standing, await ctx.meta.getTransactionMetrics()),
-          Meter.times(Runs.crossing(installation), 2),
+          Meter.times(Meter.plus(Runs.crossing(installation), entering), 2),
         );
         if (
           !(await meter.reserve(
@@ -491,6 +494,7 @@ export class Call {
       if (at === 0) {
         crossing = await image();
         sized = DocumentSize.value([{ request: crossing }]);
+        entering = this.#entering(pushed, named);
       }
       if (laid.written > written) Call.#lay(held, ran);
       const limited =
@@ -545,11 +549,34 @@ export class Call {
     return { answer: await this.#answers(crossed), filed };
   }
 
+  /** {@link Started} */
+  #entering(pushed: Pushed, named: Rows<Set<string>>): Partial<Usage> {
+    let [fields, rows, bytes] = [0, 0, 0];
+    for (const { table, rowId, name } of this.#fields(pushed)) {
+      const names = named.get(table, rowId);
+      if (names?.has(name) === true) continue;
+      fields += 1;
+      if (names === undefined) {
+        rows += 1;
+        bytes += DocumentSize.value(this.#snapped.get(table, rowId) ?? null);
+        named.set(table, rowId, new Set([name]));
+      } else names.add(name);
+    }
+    const started = { fields, rows };
+    return Meter.plus(Meter.chunks({ ...started, bytes, started }, { fields: 0, rows: 0 }, false), {
+      databaseQueries: rows,
+      documentsRead: rows,
+      documentsWritten: rows,
+      bytesRead: bytes,
+      bytesWritten: bytes,
+    });
+  }
+
   /** {@link RefusedLaw} */
   async #cut(
     crossing: CrossingArgs,
-    ran: readonly Crossing[],
-    record: Crossing,
+    ran: readonly Crossable[],
+    record: Crossable,
     run?: Ended,
   ): Promise<never> {
     const stood = ran.length;
@@ -572,9 +599,9 @@ export class Call {
   async #step(
     crossing: CrossingArgs,
     image: () => Promise<CrossingArgs>,
-    record: Crossing,
+    record: Crossable,
     runs: Runs,
-    passing: Passing,
+    passing: InPass,
   ): Promise<Exclude<Handled, { kind: "prepare" }>> {
     const { pushed } = record;
     const step = (prepared: Step["prepared"]) =>
@@ -605,7 +632,14 @@ export class Call {
     stepped: Stepped,
     wrote: boolean,
   ): Promise<Run> {
-    const { owed, seated: _seated, ends: _ends, refiled: _refiled, ...filed } = stepped;
+    const {
+      owed,
+      seated: _seated,
+      ends: _ends,
+      wrote: _wrote,
+      refiled: _refiled,
+      ...filed
+    } = stepped;
     const owing = await this.#owing(fielded, owed);
     return {
       kind: "ran",
@@ -615,7 +649,7 @@ export class Call {
   }
 
   /** {@link RefusedLaw} */
-  #stand({ ran, wrote }: Held, laid: Standing): void {
+  #stand({ ran, wrote }: Held, laid: Overlay): void {
     const patches = new Rows<Record<string, Value | undefined>>();
     for (const { table, id, set, unset } of ran.owed)
       patches.set(table, id, {
@@ -629,7 +663,7 @@ export class Call {
   }
 
   /** {@link RefusedLaw} */
-  static #lay(this: void, held: readonly Held[], ran: Crossing[]): void {
+  static #lay(this: void, held: readonly Held[], ran: Crossable[]): void {
     for (let last = held.length - 1; last >= 0; last -= 1) {
       const each = held[last];
       if (each === undefined || each.laid) break;
@@ -669,7 +703,7 @@ export class Call {
   }
 
   /** {@link RefusedLaw}, {@link Untyped} */
-  async #record(pushed: Pushed, principal: Principal | undefined): Promise<Crossing> {
+  async #record(pushed: Pushed, principal: Principal | undefined): Promise<Crossable> {
     const { ctx, installation } = this;
     let error = Call.#unrun(pushed, this.#lineages.stray(pushed.fields));
     if (error === undefined)
@@ -691,7 +725,7 @@ export class Call {
   async #borne(
     pushed: Pushed,
     principal: Principal | undefined,
-  ): Promise<Pick<Crossing, "resent" | "stood">> {
+  ): Promise<Pick<Crossable, "resent" | "stood">> {
     const { ctx, installation, request } = this;
     if (pushed.roots === undefined || request.partition !== undefined || principal === undefined)
       return {};
@@ -895,8 +929,9 @@ export class Call {
       const kind = HeldKind.decode(this.installation.kinds.get(table)?.get(name));
       if (kind === undefined) throw hostedError("EMBEDDED_INVARIANT", `${table}.${name} is held`);
       // docs/spec/fields/log.yaml, Removed
-      const rendered = folded.get(table, rowId, name) ?? this.#snapped.get(table, rowId)?.[name];
-      if (rendered !== undefined && equalValues(rendered, emptyValue(kind) ?? null))
+      const rendered =
+        folded.get(table, rowId, name) ?? (await this.#snapped.row(table, rowId))?.[name];
+      if (rendered === undefined || equalValues(rendered, emptyValue(kind) ?? null))
         held(table, rowId).patch[name] = undefined;
     }
     const units = new Rows<Placement[]>();

@@ -518,9 +518,12 @@ export class Cross {
       return { kind: "short", stood: Math.max(1, this.#at) };
     if (this.#at > 0)
       return { kind: "short", stood: this.#at, ended: { kind: "judged", judgment } };
-    // docs/spec/sync/retention.yaml, Retired
     const read = this.#viewed?.admission;
-    const admission = read?.ended === undefined ? decodeValue(read) : undefined;
+    // docs/spec/sync/push.yaml, Refused
+    const stamp = this.ctx.db.vars.commitTs;
+    const filed = read?.slot?.some(({ at }) => at === stamp) === true;
+    // docs/spec/sync/retention.yaml, Retired
+    const admission = read?.ended === undefined && !filed ? decodeValue(read) : undefined;
     return { kind: "judged", judgment, ...(admission === undefined ? {} : { admission }) };
   }
 
@@ -553,7 +556,8 @@ export class Cross {
         this.ctx,
         {
           ...held,
-          seeds: new Map(args.records.map(({ pushed }) => [pushed.counter, pushed.randomSeed])),
+          // docs/spec/fields/log.yaml, Issued
+          seeds: new Map(args.records.map(({ pushed }) => [pushed.counter + 1, pushed.randomSeed])),
           ...(args.identity === undefined ? {} : { identity: args.identity }),
         },
         places,
