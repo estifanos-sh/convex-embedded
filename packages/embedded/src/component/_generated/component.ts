@@ -587,7 +587,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               >;
               digest: string;
               field: string;
-              log: string;
+              log?: string;
             }>;
             named: Array<{ id: string; lineage: string; table: string }>;
             woken: Array<string>;
@@ -1295,7 +1295,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           ended?: string;
           fields: Array<{
-            adopted?: { digest: string; row?: ArrayBuffer };
+            adopted?: { digest: string | { seed: string }; row?: ArrayBuffer };
             below: boolean;
             chained?: true;
             cuts: Array<
