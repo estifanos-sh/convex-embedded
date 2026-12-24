@@ -118,4 +118,6 @@ export const pushedValidator = () =>
     senders: sendersValidator(),
     /** docs/spec/sync/keys.yaml, Resealed */
     principal: v.optional(v.string()),
+    /** docs/spec/sync/keys.yaml, Resealed */
+    resealed: v.optional(v.array(v.string())),
   });

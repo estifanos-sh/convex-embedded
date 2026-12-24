@@ -199,12 +199,14 @@ def adv : Resent.State → Resent.Input → Resent.State
   | .Prepared, .Untyped => .Isolated
   | .Isolated, .Untyped => .Stubbed
   | .Unloaded m g, .Untyped => .Unloaded m g
-  | .Piped, .Stale | .Alone, .Stale => .Prepared
+  | .Named _, .Untyped => .Alone
+  | .Piped, .Stale | .Alone, .Stale | .Named _, .Stale => .Prepared
   | m, .Stale => m
   | m, .Again => m
-  | .Piped, .Reseal g | .Alone, .Reseal g | .Prepared, .Reseal g | .Isolated, .Reseal g => .Unloaded 0 g
+  | .Piped, .Reseal g | .Alone, .Reseal g | .Prepared, .Reseal g | .Isolated, .Reseal g
+  | .Named _, .Reseal g => .Unloaded 0 g
   | m, .Reseal _ => m
-  | .Unloaded m g, .Resealed k => if m = k then .Piped else .Unloaded m g
+  | .Unloaded m g, .Resealed k => if m = k then .Named m else .Unloaded m g
   | m, .Resealed _ => m
 
 /-- A 1011 blames a record only when one was on the session. -/

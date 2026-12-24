@@ -627,7 +627,13 @@ enum Resent {
     },
     /// docs/spec/sync/keys.yaml, Resealed
     Unloaded {
+        counter: u64,
         mutation: String,
+        named: Vec<crate::push::Reseal>,
+    },
+    /// docs/spec/sync/keys.yaml, Resealed
+    Named {
+        counter: u64,
         named: Vec<crate::push::Reseal>,
     },
     Ended,
@@ -641,7 +647,7 @@ impl Resent {
             Self::Ended => State::Ended,
             Self::Prepared { .. } | Self::Isolated { .. } => State::Prepared,
             Self::Unloaded { .. } => State::Unloaded,
-            Self::Piped | Self::Alone { .. } => State::Queued,
+            Self::Piped | Self::Alone { .. } | Self::Named { .. } => State::Queued,
         }
     }
 
@@ -680,6 +686,7 @@ impl Resent {
             | Self::Prepared { .. }
             | Self::Isolated { .. }
             | Self::Unloaded { .. }
+            | Self::Named { .. }
             | Self::Ended => State::Queued,
         })
     }
@@ -690,6 +697,9 @@ impl Resent {
             (_, Entry::Asked) => envelope.asked(),
             (Self::Stubbed { failed, .. }, Entry::Stub(_)) => envelope.failed(Json::Value(failed)),
             (_, Entry::Prepared) => envelope.prepared(),
+            (Self::Named { counter, named }, Entry::Pushed) if *counter == envelope.counter => {
+                envelope.resealed(named)
+            }
             (_, Entry::Pushed | Entry::Stub(_) | Entry::Oversize) => envelope.pushed(),
         }
     }
@@ -721,7 +731,8 @@ impl Resent {
             Self::Alone { counter, .. }
             | Self::Stubbed { counter, .. }
             | Self::Prepared { counter }
-            | Self::Isolated { counter } => Some(*counter),
+            | Self::Isolated { counter }
+            | Self::Named { counter, .. } => Some(*counter),
             Self::Piped | Self::Unloaded { .. } | Self::Ended => None,
         };
         if through.is_some_and(|through| counter >= through) {
@@ -735,7 +746,11 @@ impl Resent {
             Self::Alone { counter, .. }
             | Self::Stubbed { counter, .. }
             | Self::Isolated { counter } => Some(*counter),
-            Self::Piped | Self::Prepared { .. } | Self::Unloaded { .. } | Self::Ended => None,
+            Self::Piped
+            | Self::Prepared { .. }
+            | Self::Unloaded { .. }
+            | Self::Named { .. }
+            | Self::Ended => None,
         }
     }
 }
@@ -979,25 +994,36 @@ impl PushLane {
     /// docs/spec/sync/keys.yaml, Resealed
     pub(crate) fn resealing(&self) -> Option<(&str, &[crate::push::Reseal])> {
         match &self.resent {
-            Resent::Unloaded { mutation, named } => Some((mutation, named)),
+            Resent::Unloaded {
+                mutation, named, ..
+            } => Some((mutation, named)),
             Resent::Piped
             | Resent::Alone { .. }
             | Resent::Stubbed { .. }
             | Resent::Prepared { .. }
             | Resent::Isolated { .. }
+            | Resent::Named { .. }
             | Resent::Ended => None,
         }
     }
 
     /// docs/spec/sync/keys.yaml, Resealed
     pub(crate) fn resealed(&mut self, mutation_id: &str) {
-        if !matches!(&self.resent, Resent::Unloaded { mutation: waiting, .. } if waiting == mutation_id)
-        {
+        let Resent::Unloaded {
+            counter,
+            mutation,
+            named,
+        } = &mut self.resent
+        else {
+            return;
+        };
+        if mutation != mutation_id {
             return;
         }
+        let (counter, named) = (*counter, std::mem::take(named));
         let (_, effects) = self.resent.outcome().step(Event::Resealed);
         if effects.iter().any(|effect| effect == Effect::Resend) {
-            self.resent = Resent::Piped;
+            self.resent = Resent::Named { counter, named };
         }
     }
 
@@ -1706,6 +1732,7 @@ impl PushLane {
                     // docs/spec/sync/keys.yaml, Resealed
                     Effect::Reseal => {
                         self.resent = Resent::Unloaded {
+                            counter: wire,
                             mutation: sent.mutation_id.clone(),
                             named: std::mem::take(&mut answer.reseal),
                         };

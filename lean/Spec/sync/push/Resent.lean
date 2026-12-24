@@ -10,6 +10,7 @@ inductive State where
   | Prepared
   | Isolated
   | Unloaded (mutation : Nat) (generation : Nat)
+  | Named (mutation : Nat)
   deriving DecidableEq, Repr
 
 inductive Input where
@@ -68,8 +69,18 @@ inductive Step : State → Input → State → Prop where
       Step (.Unloaded s_mutation s_generation) .Untyped (.Unloaded t_mutation t_generation)
   | Unloaded_Again_Unloaded {s_mutation : Nat} {s_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
       Step (.Unloaded s_mutation s_generation) .Again (.Unloaded t_mutation t_generation)
-  | Unloaded_Resealed_Piped {s_mutation : Nat} {s_generation : Nat} {i_mutation : Nat} (h : s_mutation = i_mutation) :
-      Step (.Unloaded s_mutation s_generation) (.Resealed i_mutation) .Piped
+  | Unloaded_Resealed_Named {s_mutation : Nat} {s_generation : Nat} {i_mutation : Nat} {t_mutation : Nat} (h : s_mutation = i_mutation) :
+      Step (.Unloaded s_mutation s_generation) (.Resealed i_mutation) (.Named t_mutation)
+  | Named_Answered_Piped {s_mutation : Nat} :
+      Step (.Named s_mutation) .Answered .Piped
+  | Named_Untyped_Alone {s_mutation : Nat} :
+      Step (.Named s_mutation) .Untyped .Alone
+  | Named_Again_Named {s_mutation : Nat} {t_mutation : Nat} :
+      Step (.Named s_mutation) .Again (.Named t_mutation)
+  | Named_Stale_Prepared {s_mutation : Nat} :
+      Step (.Named s_mutation) .Stale .Prepared
+  | Named_Reseal_Unloaded {s_mutation : Nat} {i_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
+      Step (.Named s_mutation) (.Reseal i_generation) (.Unloaded t_mutation t_generation)
   | Unloaded_Resealed_stale {s_mutation : Nat} {s_generation : Nat} {i_mutation : Nat} (h : s_mutation ≠ i_mutation) :
       Step (.Unloaded s_mutation s_generation) (.Resealed i_mutation) (.Unloaded s_mutation s_generation)
 

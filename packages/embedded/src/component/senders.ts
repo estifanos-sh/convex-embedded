@@ -83,7 +83,9 @@ export class Senders {
   async decide(
     handles: readonly AudienceHandle[],
     principal: string | undefined,
+    resealed: readonly string[],
   ): Promise<Decided> {
+    const named = new Set(resealed);
     const keyrings = new Keyrings(this.ctx);
     const heads = new Rows<Doc<"keyrings"> | null>();
     const older = new Rows<string[]>();
@@ -103,6 +105,7 @@ export class Senders {
       const id = head._id;
       if ((await this.#records(handle)).some((filed) => filed.keyring === id && filed.key === key))
         continue;
+      if (named.has(handle)) return Senders.#moved();
       const stale = older.get(table, row) ?? [];
       stale.push(handle);
       older.set(table, row, stale);
@@ -125,7 +128,7 @@ export class Senders {
 
   /** {@link Resealed} */
   async moved(handles: readonly AudienceHandle[]): Promise<ConvexError<Moved> | undefined> {
-    const decided = await this.decide(handles, undefined);
+    const decided = await this.decide(handles, undefined, []);
     return decided === undefined ? undefined : Senders.#moved().error;
   }
 

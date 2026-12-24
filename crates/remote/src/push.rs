@@ -465,14 +465,32 @@ impl PushEnvelope {
 
     /// docs/spec/fields/log.yaml, Hold; docs/spec/sync/push.yaml, Resent
     pub(crate) fn prepared(&self) -> Json<'_> {
+        self.marked(("v", Json::Owned(Value::Boolean(true))))
+    }
+
+    /// docs/spec/sync/keys.yaml, Resealed
+    pub(crate) fn resealed(&self, named: &[Reseal]) -> Json<'_> {
+        self.marked((
+            "l",
+            Json::List(
+                named
+                    .iter()
+                    .map(|reseal| Json::Owned(Value::Bytes(reseal.handle.to_vec())))
+                    .collect(),
+            ),
+        ))
+    }
+
+    /// docs/spec/sync/push.yaml, Sent
+    fn marked<'a>(&'a self, (key, mark): (&'static str, Json<'a>)) -> Json<'a> {
         let Json::Object(mut entry) = self.pushed() else {
             return self.pushed();
         };
         let at = entry
             .iter()
-            .position(|(key, _)| *key > "v")
+            .position(|(named, _)| *named > key)
             .unwrap_or(entry.len());
-        entry.insert(at, ("v", Json::Owned(Value::Boolean(true))));
+        entry.insert(at, (key, mark));
         Json::Object(entry)
     }
 

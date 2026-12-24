@@ -37,8 +37,12 @@ What is proved, under the invariant every reachable state keeps (`inv_run`):
   `reseal` named (`resealed_newest`, `forged_older`, `forged_unseated`). An honest `reseal` names a
   generation newer than the push's that seats the account (`reseal_newer`), a push sealed under the
   newest by a seated account is never answered `reseal` (`newest_accepted`), and sealing again only
-  moves to a newer generation (`resealed_newer`): each retry follows a re-key, so the loop ends
-  once the keyring stops re-keying.
+  moves to a newer generation (`resealed_newer`). The resend names the generation the `reseal` it
+  answers named, and the deployment files `moved` for a resend still carrying a value under an
+  older one, which its device could not open to seal again (`unsealed_refused`, `lacked_moved`), so
+  a `reseal` answering a resend names a newer generation than the one before (`reseal_rises`):
+  each `reseal` after the first follows a re-key (`raced`), and the loop ends once the keyring
+  stops re-keying.
 - The counter's outcome is filed once and never changes (`filed_stays`); a resend of the record
   filed answers its receipt (`replayed`), and `reclaimed` is never answered (`never_reclaimed`), so
   a resealed record is the same record under its mutation id.
@@ -109,9 +113,19 @@ structure State where
   /-- The deployment's filing of the counter: the claim it ran under and its outcome. -/
   filed : Option (Nat × Outcome)
   locked : Bool
+  /-- Whether the device can open the push's values: false for an envelope that opens `Lacked` or
+  `Forged`, which it leaves as it was. -/
+  opens : Bool
+  /-- The generation the last `reseal` the device took named, which its resend carries; a relaunch
+  forgets it. -/
+  named : Option Nat
 deriving DecidableEq, Repr
 
 def member (s : State) (i : Nat) : Bool := (s.log.getD i []).contains s.me
+
+/-- The resend still carries a value under a generation older than the one the `reseal` it answers
+named: the device could not seal it again. -/
+def unsealed (s : State) (g : Nat) : Bool := s.named.any (g < ·)
 
 def replyOf : Outcome → Reply
   | .applied => .receipt
@@ -123,7 +137,8 @@ seals again under the newest generation it holds when its verified log seats its
 and otherwise sends the record as it was, for the deployment to decide. -/
 def settle (s : State) (g n : Nat) : Item :=
   if s.locked then .locked g n
-  else if n < s.known then (if member s (s.known - 1) then .sealed (s.known - 1) else .sealed g)
+  else if n < s.known then
+    (if s.opens && member s (s.known - 1) then .sealed (s.known - 1) else .sealed g)
   else .waits g n
 
 inductive Event where
@@ -169,19 +184,20 @@ def step (s : State) : Event → State
       | none =>
         if g + 1 = s.log.length && member s g then
           { s with item := .answered g .receipt, filed := some (g, .applied) }
+        else if unsealed s g then { s with item := .answered g .refused, filed := some (g, .refused) }
         else if member s (s.log.length - 1) then
           { s with item := .answered g (.reseal (s.log.length - 1)) }
         else { s with item := .answered g .refused, filed := some (g, .refused) }
     | _ => s
   | .drop =>
     match s.item with
-    | .asked g => { s with item := .sealed g }
-    | .answered g _ => { s with item := .sealed g }
-    | _ => s
+    | .asked g => { s with item := .sealed g, named := none }
+    | .answered g _ => { s with item := .sealed g, named := none }
+    | _ => { s with named := none }
   | .deliver =>
     match s.item with
     | .answered _ .receipt => { s with item := .applied }
-    | .answered g (.reseal n) => { s with item := settle s g n }
+    | .answered g (.reseal n) => { s with item := settle s g n, named := some n }
     | .answered _ .refused => { s with item := .rejected }
     | .answered _ .reclaimed => { s with item := .rejected }
     | _ => s
@@ -216,7 +232,7 @@ structure Inv (s : State) : Prop where
 
 /-- A device seated in the keyring's one generation, its edit sealed under it. -/
 def start (me : Nat) (seats : List Nat) : State :=
-  ⟨me, [me :: seats], 1, .sealed 0, none, false⟩
+  ⟨me, [me :: seats], 1, .sealed 0, none, false, true, none⟩
 
 theorem inv_start (me : Nat) (seats : List Nat) : Inv (start me seats) :=
   ⟨by simp [start], by simp [start], by simp [start, ItemOk, member]⟩
@@ -231,7 +247,7 @@ theorem settle_cases (s : State) (g n : Nat) :
     (settle s g n = .sealed (s.known - 1) ∧ s.locked = false ∧ n < s.known ∧
       member s (s.known - 1) = true) ∨
     (settle s g n = .sealed g ∧ s.locked = false ∧ n < s.known ∧
-      member s (s.known - 1) = false) ∨
+      (s.opens && member s (s.known - 1)) = false) ∨
     (settle s g n = .waits g n ∧ s.locked = false ∧ s.known ≤ n) := by
   unfold settle
   split
@@ -370,8 +386,10 @@ theorem inv_step (s : State) (e : Event) (i : Inv s) : Inv (step s e) := by
         split
         · exact ⟨kp, kl, by simp [ItemOk, member, a, b']⟩
         · split
-          · exact ⟨kp, kl, a, by simpa [member] using b, by simp; omega, by simp [hf]⟩
           · exact ⟨kp, kl, by simp [ItemOk, member, a, b']⟩
+          · split
+            · exact ⟨kp, kl, a, by simpa [member] using b, by simp; omega, by simp [hf]⟩
+            · exact ⟨kp, kl, by simp [ItemOk, member, a, b']⟩
     · exact ⟨kp, kl, it⟩
   | drop =>
     simp only [step]
@@ -391,7 +409,8 @@ theorem inv_step (s : State) (e : Event) (i : Inv s) : Inv (step s e) := by
     · rename_i g hs; rw [hs] at it; obtain ⟨_, _, x⟩ := it; exact ⟨kp, kl, ⟨g, x⟩⟩
     · rename_i g n hs
       rw [hs] at it; obtain ⟨a, b, d, x⟩ := it
-      exact inv_settle s g n kp kl d a b x
+      have v := inv_settle s g n kp kl d a b x
+      exact ⟨v.1, v.2, (itemOk_frame _ _ _ rfl rfl rfl rfl (.inl rfl)).2 v.3⟩
     · rename_i g hs; rw [hs] at it; obtain ⟨_, _, x⟩ := it; exact ⟨kp, kl, ⟨g, x⟩⟩
     · rename_i g hs; rw [hs] at it; exact it.elim
     · exact ⟨kp, kl, it⟩
@@ -433,8 +452,12 @@ theorem resealed_newest (t : State) (g n g' : Nat) (h : settle t g n = .sealed g
   have := settle_sealed t g n g' (by simp [h, sealedAt])
   exact this.resolve_left ne
 
+/-- A filed refusal is true: the newest generation does not seat the account, or the resend still
+carries a value under a generation older than the one its `reseal` named, which its device could not
+open to seal again. -/
 theorem refused_true (s : State) (c : Nat) (f : s.filed = none)
-    (h : (step s .serve).filed = some (c, .refused)) : member s (s.log.length - 1) = false := by
+    (h : (step s .serve).filed = some (c, .refused)) :
+    member s (s.log.length - 1) = false ∨ unsealed s c = true := by
   simp only [step] at h
   split at h
   · rw [f] at h
@@ -442,8 +465,10 @@ theorem refused_true (s : State) (c : Nat) (f : s.filed = none)
     split at h
     · simp at h
     · split at h
-      · simp at h
-      · rename_i m; simpa using m
+      · rename_i u; simp at h; subst h; exact .inr u
+      · split at h
+        · simp at h
+        · rename_i m; exact .inl (by simpa using m)
   · rw [f] at h; simp at h
 
 /-- An honest `reseal` names a generation newer than the push's that seats the account. -/
@@ -456,13 +481,99 @@ theorem reseal_newer (s : State) (i : Inv s) (g n : Nat) (h : s.item = .asked g)
   split at r
   · simp at r
   · split at r
-    · rename_i nn m
-      simp at r; subst r
-      refine ⟨?_, m⟩
-      have : g + 1 ≠ s.log.length := by intro e; apply nn; simp [e, it.2.1]
-      have := it.1
-      omega
     · simp at r
+    · split at r
+      · rename_i nn _ m
+        simp at r; subst r
+        refine ⟨?_, m⟩
+        have : g + 1 ≠ s.log.length := by intro e; apply nn; simp [e, it.2.1]
+        have := it.1
+        omega
+      · simp at r
+
+/-- What ends a reseal: a `reseal` answering a resend names a generation newer than the one the
+`reseal` before it named, so with no re-key the second answer is the last. -/
+theorem reseal_rises (s : State) (i : Inv s) (g n m : Nat) (h : s.item = .asked g)
+    (f : s.filed = none) (nm : s.named = some n)
+    (r : (step s .serve).item = .answered g (.reseal m)) : n < m := by
+  have it := i.item; rw [h] at it
+  have kl := i.known_le
+  simp only [step, h, f] at r
+  split at r
+  · simp at r
+  · split at r
+    · simp at r
+    · rename_i nn u
+      split at r
+      · simp at r; subst r
+        have : g + 1 ≠ s.log.length := by intro e; apply nn; simp [e, it.2.1]
+        have := it.1
+        simp [unsealed, nm] at u
+        omega
+      · simp at r
+
+/-- The generation a resend names is one of the keyring's. -/
+def NamedOk (s : State) : Prop := ∀ n, s.named = some n → n < s.log.length
+
+/-- Only a re-key, a drop and a delivery change the log or the generation a resend names. -/
+theorem kept (s : State) (e : Event) (r : ∀ ms, e ≠ .rekey ms) (d : e ≠ .drop) (v : e ≠ .deliver) :
+    (step s e).log = s.log ∧ (step s e).named = s.named := by
+  cases e with
+  | rekey ms => exact absurd rfl (r ms)
+  | drop => exact absurd rfl d
+  | deliver => exact absurd rfl v
+  | _ => simp only [step] <;> (repeat' split) <;> simp
+
+theorem named_step (s : State) (e : Event) (i : Inv s) (o : NamedOk s) : NamedOk (step s e) := by
+  have it := i.item
+  intro n hn
+  cases e with
+  | rekey ms => simp [step] at hn ⊢; have := o n hn; omega
+  | deliver =>
+    simp only [step] at hn ⊢
+    split at hn
+    · exact o n hn
+    · rename_i g m hs
+      rw [hs] at it
+      simp at hn; subst hn; exact it.2.2.1
+    · exact o n hn
+    · exact o n hn
+    · exact o n hn
+  | drop => simp only [step] at hn; split at hn <;> simp at hn
+  | load | lock | unlock | send | serve | forge _ =>
+    first
+    | (obtain ⟨l, m⟩ := kept s .load (by simp) (by simp) (by simp)
+       rw [l]; rw [m] at hn; exact o n hn)
+    | (obtain ⟨l, m⟩ := kept s .lock (by simp) (by simp) (by simp)
+       rw [l]; rw [m] at hn; exact o n hn)
+    | (obtain ⟨l, m⟩ := kept s .unlock (by simp) (by simp) (by simp)
+       rw [l]; rw [m] at hn; exact o n hn)
+    | (obtain ⟨l, m⟩ := kept s .send (by simp) (by simp) (by simp)
+       rw [l]; rw [m] at hn; exact o n hn)
+    | (obtain ⟨l, m⟩ := kept s .serve (by simp) (by simp) (by simp)
+       rw [l]; rw [m] at hn; exact o n hn)
+    | (rename_i k
+       obtain ⟨l, m⟩ := kept s (.forge k) (by simp) (by simp) (by simp)
+       rw [l]; rw [m] at hn; exact o n hn)
+
+theorem named_run (s : State) (es : List Event) (i : Inv s) (o : NamedOk s) :
+    NamedOk (run s es) := by
+  induction es generalizing s with
+  | nil => exact o
+  | cons e es ih => exact ih (step s e) (inv_step s e i) (named_step s e i o)
+
+/-- A resend still carrying a value its device could not seal again is refused `moved` at its
+serve, the filing final: one push is answered `reseal` once for each generation it names. -/
+theorem unsealed_refused (s : State) (g : Nat) (h : s.item = .asked g) (f : s.filed = none)
+    (o : NamedOk s) (u : unsealed s g = true) :
+    step s .serve = { s with item := .answered g .refused, filed := some (g, .refused) } := by
+  obtain ⟨n, hn, gn⟩ : ∃ n, s.named = some n ∧ g < n := by
+    cases hn : s.named with
+    | none => simp [unsealed, hn] at u
+    | some n => exact ⟨n, rfl, by simpa [unsealed, hn] using u⟩
+  have := o n hn
+  have nn : g + 1 ≠ s.log.length := by omega
+  simp [step, h, f, u, nn]
 
 theorem newest_accepted (s : State) (i : Inv s) (g : Nat) (h : s.item = .asked g)
     (f : s.filed = none) (newest : g + 1 = s.log.length) :
@@ -523,7 +634,9 @@ theorem resealed_newer (s : State) (i : Inv s) (e : Event) (g g' : Nat)
       · simp_all [sealedAt]
       · split at h'
         · simp_all [sealedAt]
-        · split at h' <;> simp_all [sealedAt]
+        · split at h'
+          · simp_all [sealedAt]
+          · split at h' <;> simp_all [sealedAt]
     · simp_all
   | drop => simp only [step] at h'; split at h' <;> simp_all [sealedAt]
   | forge n =>
@@ -608,14 +721,14 @@ theorem sealed_member (s : State) (es : List Event) (i : Inv s) (g : Nat)
 the serve, and the re-add after it does not reopen it. -/
 theorem readded_after :
     run (start 0 [1]) [.rekey [1], .send, .serve, .load, .deliver, .rekey [0, 1], .send, .serve,
-        .deliver] = ⟨0, [[0, 1], [1], [0, 1]], 2, .rejected, some (0, .refused), false⟩ := by
+        .deliver] = ⟨0, [[0, 1], [1], [0, 1]], 2, .rejected, some (0, .refused), false, true, none⟩ := by
   decide
 
 /-- Removed at 1 and seated again at 2 before the serve: the deployment answers `reseal` naming 2,
 the device seals under 2, and the push is applied once. -/
 theorem readded_before :
     run (start 0 [1]) [.rekey [1], .rekey [0, 1], .send, .serve, .load, .load, .deliver, .send,
-        .serve, .deliver] = ⟨0, [[0, 1], [1], [0, 1]], 3, .applied, some (2, .applied), false⟩ := by
+        .serve, .deliver] = ⟨0, [[0, 1], [1], [0, 1]], 3, .applied, some (2, .applied), false, true, some 2⟩ := by
   decide
 
 /-- A re-key lands while the push seals again: answered `reseal` at 0 naming 1, sealed again under
@@ -626,33 +739,33 @@ theorem raced :
       [.rekey [0], .send, .serve, .load, .deliver, .send, .rekey [0, 2], .serve, .deliver]
     s.item = .waits 1 2 ∧
       run s [.load, .send, .serve, .deliver] =
-        ⟨0, [[0, 1], [0], [0, 2]], 3, .applied, some (2, .applied), false⟩ := by
+        ⟨0, [[0, 1], [0], [0, 2]], 3, .applied, some (2, .applied), false, true, some 2⟩ := by
   decide
 
 /-- The push ran and its answer was lost; a re-key lands before it is sent again, and the same
 mutation id answers its receipt, filed once. -/
 theorem lost_answer :
     run (start 0 []) [.send, .serve, .drop, .rekey [0], .load, .send, .serve, .deliver] =
-      ⟨0, [[0], [0]], 2, .applied, some (0, .applied), false⟩ := by
+      ⟨0, [[0], [0]], 2, .applied, some (0, .applied), false, true, none⟩ := by
   decide
 
 /-- Removed before the serve: the refusal is filed at once and kept rejected from its receipt. -/
 theorem removed_served :
     run (start 0 [1]) [.rekey [1], .send, .serve, .deliver] =
-      ⟨0, [[0, 1], [1]], 1, .rejected, some (0, .refused), false⟩ := by
+      ⟨0, [[0, 1], [1]], 1, .rejected, some (0, .refused), false, true, none⟩ := by
   decide
 
 /-- Removed between a `reseal` and the resealed send: that send is refused, filed at its serve. -/
 theorem removed_resealing :
     run (start 0 [1]) [.rekey [0], .send, .serve, .rekey [1], .load, .deliver, .send, .serve,
-        .deliver] = ⟨0, [[0, 1], [0], [1]], 2, .rejected, some (1, .refused), false⟩ := by
+        .deliver] = ⟨0, [[0, 1], [0], [1]], 2, .rejected, some (1, .refused), false, true, some 1⟩ := by
   decide
 
 /-- The refusal's answer is lost: the push goes again, the same bytes, and the deployment answers
 the refusal it filed. -/
 theorem refused_lost :
     run (start 0 [1]) [.rekey [1], .send, .serve, .drop, .send, .serve, .deliver] =
-      ⟨0, [[0, 1], [1]], 1, .rejected, some (0, .refused), false⟩ := by
+      ⟨0, [[0, 1], [1]], 1, .rejected, some (0, .refused), false, true, none⟩ := by
   decide
 
 /-- The `reseal` lands while the keys are locked: the push waits for the unlock, a load waits too,
@@ -661,7 +774,7 @@ theorem locked_waiting :
     let s := run (start 0 [1]) [.rekey [0], .send, .serve, .lock, .deliver, .load]
     s.item = .locked 0 1 ∧
       run s [.unlock, .load, .send, .serve, .deliver] =
-        ⟨0, [[0, 1], [0]], 2, .applied, some (1, .applied), false⟩ := by
+        ⟨0, [[0, 1], [0]], 2, .applied, some (1, .applied), false, true, some 1⟩ := by
   decide
 
 /-- The device relaunches between the commit that seals again and the send, its keys locked: it
@@ -670,7 +783,7 @@ theorem relaunched :
     let s := run (start 0 [1]) [.rekey [0], .send, .serve, .load, .deliver]
     s.item = .sealed 1 ∧
       run s [.drop, .lock, .send, .serve, .deliver] =
-        ⟨0, [[0, 1], [0]], 2, .applied, some (1, .applied), true⟩ := by
+        ⟨0, [[0, 1], [0]], 2, .applied, some (1, .applied), true, true, none⟩ := by
   decide
 
 /-- A deployment names generation 1, which still seats account 1 removed at 2: the device seals
@@ -686,7 +799,16 @@ theorem forged_unseated :
     let s := run (start 0 [1]) [.rekey [1], .load, .send, .forge 0, .deliver]
     s.item = .sealed 0 ∧
       run s [.send, .serve, .deliver] =
-        ⟨0, [[0, 1], [1]], 2, .rejected, some (0, .refused), false⟩ := by
+        ⟨0, [[0, 1], [1]], 2, .rejected, some (0, .refused), false, true, some 0⟩ := by
+  decide
+
+/-- Seated, its envelope opening `Lacked` or `Forged`: answered `reseal` naming 1, the device
+leaves the value under 0 and resends it naming 1, and the deployment files `moved` at that serve,
+so the push ends rejected after one resend. -/
+theorem lacked_moved :
+    run ⟨0, [[0]], 1, .sealed 0, none, false, false, none⟩
+        [.rekey [0], .send, .serve, .load, .deliver, .send, .serve, .deliver] =
+      ⟨0, [[0], [0]], 2, .rejected, some (0, .refused), false, false, some 1⟩ := by
   decide
 
 /-! ## A push across several keyrings

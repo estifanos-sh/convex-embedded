@@ -885,10 +885,13 @@ export class Cross {
 
   /** {@link Audience}; docs/spec/sync/keys.yaml, Ordered, Resealed */
   async #sealed(
-    senders: readonly AudienceHandle[],
-    principal: string | undefined,
+    {
+      senders = [],
+      principal,
+      resealed = [],
+    }: { senders?: readonly AudienceHandle[]; principal?: string; resealed?: readonly string[] },
   ): Promise<Extract<Judgment, { kind: "refused" | "reseal" }> | undefined> {
-    const decided = await this.#senders.decide(senders, principal);
+    const decided = await this.#senders.decide(senders, principal, resealed);
     switch (decided?.kind) {
       case undefined:
         return undefined;
@@ -960,7 +963,7 @@ export class Cross {
           ),
         }),
       );
-    const sealed = await this.#sealed(record.senders ?? [], record.principal);
+    const sealed = await this.#sealed(record);
     if (sealed !== undefined) throw Unfiled.encode(this.#cut(sealed));
     const handed = new Map<string, Handed>();
     for (const { field, tail } of sent)

@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core sealed handle",
-  "gate": "core sealed handle a resend whose value its device cannot seal again is refused moved, never answered reseal again",
-  "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-  "cause": "Bob, seated through a rotation, writes a sealed value under his record of the previous Key that his device opens Forged: the deployment answers reseal, his device cannot open it to seal again and resends it as it was, and the deployment, which keeps nothing of the reseal it answered, answers reseal again, for ever, so the push is retried forever and the world never quiets (docs/spec/sync/keys.yaml, Resealed; docs/spec/sync/push.yaml, Resent; Principle 5)"
-}

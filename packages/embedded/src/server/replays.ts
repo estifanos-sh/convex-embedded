@@ -1,6 +1,7 @@
 import { Rows } from "../lib/rows";
 import { Loaded } from "../component/loaded";
 import { Cells } from "../lib/cells";
+import { Hex } from "../lib/hex";
 import { Watched } from "./watched";
 import { Tagged } from "./tagged";
 import type { Infer, Value, ValidatorJSON } from "convex/values";
@@ -634,6 +635,7 @@ export class Replays {
         ? {}
         : await this.#roots(ctx, capture, pushed.roots, inserts.taken)),
       ...(senders.length === 0 ? {} : await Replays.#senders(ctx, senders)),
+      ...(pushed.resealed === undefined ? {} : { resealed: pushed.resealed.map(Hex.encode) }),
       ...Replays.#room(capture, pushed, verdicts, {
         plain:
           inserts.taken.length === 0 &&

@@ -1794,12 +1794,18 @@ Resealed:
     log holds, where that
     generation seats its account, the call's kept secret of that audience replaced by the new
     generation's (storage/outbox.md, Seals), and otherwise leaves the push as it was; then it sends
-    the push once. So no deployment chooses whom a device's values reach, each `reseal` names a
+    the push again naming the handles the `reseal` named. A resend whose value under a named handle
+    is still under a generation older than the one named, which its device could not open to seal
+    again, is filed `moved` at once; so a `reseal` answering a resend names a generation newer than
+    the one before, and only a re-key between them answers it again, which ends once the keyring
+    stops re-keying. A relaunch forgets the named handles, so the deployment decides its next send
+    afresh. So no deployment chooses whom a device's values reach, each `reseal` names a
     newer generation than the seal it answers, and a relaunch between the commit and the send sends
     the resealed push (`lean/Embedded/Resealed.lean`, `refused_true`, `resealed_newest`,
     `reseal_newer`, `resealed_newer`, `filed_stays`, `replayed`, `never_reclaimed`,
     `readded_after`, `readded_before`, `forged_older`, `forged_unseated`, `relaunched`,
-    `fold_settles`, `fold_refused`, `fold_reseal`, `mixed_refused`, `mixed_settles`).
+    `fold_settles`, `fold_refused`, `fold_reseal`, `mixed_refused`, `mixed_settles`,
+    `unsealed_refused`, `reseal_rises`, `lacked_moved`, `raced`).
   from: [Withheld, Sender, Generation, principles.Deterministic, principles.NoLoss]
 
 Held:

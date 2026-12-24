@@ -220,6 +220,8 @@ export const pushedValidator = () =>
     oversize: v.optional(v.number()),
     /** docs/spec/sync/push.yaml, Resent */
     prepared: v.optional(v.literal(true)),
+    /** docs/spec/sync/keys.yaml, Resealed */
+    resealed: v.optional(v.array(v.bytes())),
     /** The eight-byte digest of each row it wrote as its device holds it. */
     rows: v.optional(v.bytes()),
     /** {@link Reads}: the rows of tables holding held fields its device's run read. */
@@ -247,8 +249,8 @@ export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
  * held fields of those rows that hold a record of its device no fold folded, {@link Paged}, `r` its
  * revision checkpoints, `o` and `x` a stub's size and failure, `y` its room frames, `z` its claims of foreign room records, `j` the
  * sealed values its device sealed at the run's commit ({@link Image}) and `g` the roots of the
- * audience rows it inserted ({@link Borne}), and `v` that it goes prepared first (docs/spec/sync/push.yaml,
- * Resent). A list it holds nothing in is absent.
+ * audience rows it inserted ({@link Borne}), `v` that it goes prepared first (docs/spec/sync/push.yaml,
+ * Resent), `l` the handles a `reseal` named (docs/spec/sync/keys.yaml, Resealed). A list it holds nothing in is absent.
  */
 export const sentValidator = () => {
   const pushed = pushedValidator().fields;
@@ -285,6 +287,7 @@ export const sentValidator = () => {
     j: pushed.sealed,
     g: pushed.roots,
     v: pushed.prepared,
+    l: pushed.resealed,
   });
 };
 export type SentRecord = Infer<ReturnType<typeof sentValidator>>;
@@ -327,6 +330,7 @@ export function decodeSent(sent: SentRecord): Pushed {
     ...(sent.j === undefined ? {} : { sealed: sent.j }),
     ...(sent.g === undefined ? {} : { roots: sent.g }),
     ...(sent.v === undefined ? {} : { prepared: sent.v }),
+    ...(sent.l === undefined ? {} : { resealed: sent.l }),
   };
 }
 
