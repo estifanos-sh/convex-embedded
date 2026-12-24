@@ -15,8 +15,7 @@ Verdict:
 Superseded:
   rule: >-
     A room record is admitted as any record: its run on the deployment decides it, and the fold is
-    unchanged. Admission adds one check, by one indexed read of the component's claims for the
-    record's digest, which it ends whether they stand or passed on: where a later record of another principal, already admitted, claimed
+    unchanged. Admission adds one check, by one indexed read of the component's claims for the record's digest, made only where its writer's mark reaches it (Marked), which it ends whether they stand or passed on: where a later record of another principal, already admitted, claimed
     cells of this one it overwrote blindly (sync/peers.yaml, Superseded) and those claims stand, and
     every write this record's run makes is a claimed cell of an existing row, with no insert,
     delete, schedule, file or order-free op, and its digest is the one its claim's signed header
@@ -240,7 +239,7 @@ Slot:
     A writer's admission row, which names its next counter and which every call of it reads and
     patches, holds the newest two receipts of its settled records that its `acked` has not covered,
     or as many of them as fit the row whole, as it will be written, its retirement bounds
-    (`retireAt`, `retiredAmends`, `retiredForwards`), each of fixed width, measured at their widest so a later call that moves one alone
+    (`retireAt`, `retiredAmends`, `retiredForwards`) and marks (Marked), each of bounded width, measured at their widest so a later call that moves one alone
     still fits, newest last, so a call rewrites
     at most two receipts on the row whatever the writer's backlog. A call settling a record drops
     the receipts `acked` covers and moves into the writer's pages, oldest first, every other one,
@@ -255,6 +254,27 @@ Slot:
     receipt of an ended writer, in its slot or its pages, answers a resend.
   from: [Resend, Retired, sync/push.Durable, sync/push.Batch, principles.Cost, principles.OnePath]
 
+Marked:
+  rule: >-
+    A writer's admission row holds three marks, each `none` or `through` a counter, and a push
+    reads an index for its writer only where a mark says a row may stand there. `claimed` is the
+    greatest of the writer's counters a claim was filed of, so a record past it whose frame's header
+    names that writer reads no claim (Superseded). `minted` is the greatest counter filed under the
+    prefix the row holds (fields/ids.yaml, Prefix), whichever writer's record filed it, so a run of
+    the writer's own ids starting past it reads no `mints` block (fields/lineage.yaml, Filed).
+    `amendable` is the greatest counter of the writer's records that logged a collaborative field's
+    row, the only records a fold amends, so a settle whose `retiredAmends` reached it reads no amend
+    (Amended). The transaction that files such a row raises its mark: a claimant's push on the
+    claimed writer's row, a record moved off a writer on the row that holds its ids' prefix however
+    many moves it made, and a writer's own push on its own. A writer's first push files before its
+    row is made, so it makes every read and its row is made with the marks of what it filed; a row
+    made on any path starts `claimed` at the greatest counter already claimed of its writer. A mark
+    never falls: a reset, a retention and a deletion leave it, so at worst it costs a read that finds
+    nothing. It skips a read and refuses nothing, and its reader reads the row that holds it, so a
+    push and the transaction that raises its mark conflict, and one of them runs after the other
+    (`lean/Embedded/Skipped.lean`, `skip_claims`, `skip_mints`, `skip_amends`).
+  from: [Slot, Superseded, Amended, fields/ids.Prefix, fields/lineage.Filed, principles.Cost]
+
 Amended:
   rule: >-
     A fold never writes a receipt or its writer's admission row, which only that writer's calls
@@ -266,8 +286,7 @@ Amended:
     pages go (Retired), each retire and each collection step taking the amends by counter strictly
     past the exact key its writer's admission row holds (`retiredAmends`: the last amend deleted,
     or a counter through which none is left) and raising it past what it deleted, a step resuming
-    from the later of its own place and that key (the counter-only key winning a tie), so none walks
-    an amend one before it deleted. A fold files no amend at or below that bound, which it seeks among
+    from the later of its own place and that key (the counter-only key winning a tie), so none walks an amend one before it deleted, and a retire reads none once that key reached the writer's `amendable` mark (Marked). A fold files no amend at or below that bound, which it seeks among
     the rows whose bound reaches the counter, so no amend lands behind it. A fold amending a record
     of a writer sealed (sync/reclaim.yaml, Sealed) or retired (Retired) writes nothing, as a sealed writer's push writes nothing, for no resend of it
     is answered from a receipt again, so no amend outlives its writer's collection. A fold asks

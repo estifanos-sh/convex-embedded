@@ -1,3 +1,4 @@
+import { skipValidator } from "./sequenced/skips";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
@@ -231,6 +232,12 @@ export default defineSchema({
       prefix: v.optional(v.string()),
       /** docs/spec/mutations/admission.yaml, Retired */
       collection: v.union(v.literal("idle"), v.literal("started")),
+      /** docs/spec/mutations/admission.yaml, Marked */
+      claimed: skipValidator(),
+      /** docs/spec/mutations/admission.yaml, Marked */
+      minted: skipValidator(),
+      /** docs/spec/mutations/admission.yaml, Marked */
+      amendable: skipValidator(),
       /** docs/spec/fields/ids.yaml, Deployed */
       deployed: v.optional(v.number()),
       /** docs/spec/mutations/admission.yaml, Slot */
@@ -257,7 +264,7 @@ export default defineSchema({
     /** docs/spec/mutations/admission.yaml, Amended */
     .index("by_writer_and_amended", ["writer", "retiredAmends.counter"])
     /** docs/spec/fields/ids.yaml, Prefix */
-    .index("by_root_and_prefix", ["root", "prefix"]),
+    .index("by_prefix_and_root", ["prefix", "root"]),
   /** {@link Resend}, docs/spec/mutations/admission.yaml, Retired */
   receipts: defineTable(
     v.union(

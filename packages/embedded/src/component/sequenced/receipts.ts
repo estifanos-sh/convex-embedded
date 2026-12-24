@@ -1,5 +1,6 @@
 import { ConvexError, convexToJson, jsonToConvex, type Infer, type Value, v } from "convex/values";
 
+import { type Skip, Skips } from "./skips";
 import { hostedError, inadmissible } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
@@ -51,7 +52,8 @@ const CHARACTER_BYTES = 4;
 type Batched = Extract<Doc<"receipts">, { entries: unknown }>;
 
 /** {@link Slot} */
-const WIDEST: RetireBounds = {
+const WIDEST: RetireBounds & typeof Skips.WIDEST = {
+  ...Skips.WIDEST,
   retireAt: { kind: "at", counter: Number.MAX_SAFE_INTEGER },
   retiredAmends: { kind: "past", counter: Number.MAX_SAFE_INTEGER, at: Number.MAX_SAFE_INTEGER },
   retiredForwards: {
@@ -675,15 +677,18 @@ export class Receipts {
     retired: number,
     acked: number,
     row: RetireBounds,
+    amendable: Skip,
   ): Promise<{ through: number; owed: boolean; bounds: RetireBounds }> {
-    // {@link Amended}
-    const [amend, amended] = await Walk.take(
-      this.db,
-      "amends",
-      "by_writer_and_counter",
-      Receipts.#amends(this.writer, row.retiredAmends, acked),
-      2,
-    );
+    // {@link Amended}, {@link Marked}
+    const [amend, amended] = Receipts.#amendless(row.retiredAmends, amendable)
+      ? []
+      : await Walk.take(
+          this.db,
+          "amends",
+          "by_writer_and_counter",
+          Receipts.#amends(this.writer, row.retiredAmends, acked),
+          2,
+        );
     if (amend !== undefined) await this.db.delete("amends", amend._id);
     const retiredAmends: RetiredAmends =
       amend === undefined || amended === undefined
@@ -725,6 +730,14 @@ export class Receipts {
         retireAt: lowest === undefined ? { kind: "none" } : { kind: "at", counter: lowest },
       },
     };
+  }
+
+  /** {@link Marked} */
+  static #amendless(this: void, retired: RetiredAmends | undefined, amendable: Skip): boolean {
+    return (
+      amendable.kind === "none" ||
+      (retired?.kind === "above" && retired.counter >= amendable.counter)
+    );
   }
 
   /** {@link Amended} */

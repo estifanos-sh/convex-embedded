@@ -2383,8 +2383,7 @@ Superseded:
     of its cells, reading it again at an open from the claims its queued pushes carry, so a reopen
     adds no second claim of a cell and what it holds of claims is bounded by the undecided foreign
     records' cells; one signature check a claim; the key its
-    author's logs give, one entry of each log and the room's roots; one indexed
-    lookup a room record at admission; and the reads counted in claim runs alone.
+    author's logs give, one entry of each log and the room's roots; one indexed lookup at admission a room record its writer's mark reaches (mutations/admission.yaml, Marked); and the reads counted in claim runs alone.
     A device's first push over a plain row another device of its account wrote sends and voids
     a claim on that already admitted record, its admission read losing the push once to that
     author's concurrent push (1 lost of 2 writers, 7 of 8, 10 of 32, then none), and this is

@@ -26,22 +26,14 @@ back empty.
   (`tabled_grows`) and no later push reads one, so none is kept: a push of `f` frames reads and
   writes `f` documents less (`frame_cost`). A fold that ranked an earlier record would need them
   (`earlier_needs_row`).
-- **Claims** (`docs/spec/sync/peers.yaml, Superseded`). A `superseded` or `passed` row naming the
-  writer's counter is written by another writer's push, which raises a mark on the claimed
-  writer's own admission row past the counter. Every path that creates the row primes the mark
-  from both tables' greatest counters, one `by_claimed` read each (`Mark.step_inv`); primed from
-  one table it skips a claim the other filed first (`one_table_misses`). A record's two
-  `by_digest` reads run only at a counter below the mark (`mark_skip`). A moved record's frame
-  signs its predecessor's writer and counter while it files under the successor's, so its reads
-  always run (`moved_unbounded`).
-- **Receipt pages** (`docs/spec/mutations/admission.yaml, Retired`). The writer's own transactions
-  write its pages, raising a mark on its row; the `Retired` read of pages past `retiredThrough`
-  runs only below the mark (`Mark`, `mark_skip`).
+- **Claims, mints and amends** a push skips reading behind its writer's marks are modelled in
+  `Embedded.Skipped` (`docs/spec/mutations/admission.yaml, Marked`).
 - **The writer's own `passed` rows** (`#taken`). Only its own pushes file them, so a flag on its row
   that only they raise, and only a read finding none lowers, skips the read when it is down
   (`Gate.skip_exact`).
-- **Forwarded receipts and amends** (admission.yaml, Twice and Amended) keep their reads: they are
-  filed outside the writer's push, and the edit slice deletes what files them.
+- **Forwarded receipts** (admission.yaml, Twice) keep their read: they are filed outside the
+  writer's push. `Cost` counts the amends' and the mints' reads too, which a push past its marks
+  skips.
 - **Mints** (`docs/spec/sync/push.yaml, Chained`; `docs/spec/fields/lineage.yaml, Filed`;
   `docs/spec/sync/retention.yaml, Lineage`). A maximal run of consecutive counters a record claims
   under one table and prefix is filed as documents of at most `block` (32) ids, each keyed by its
@@ -58,7 +50,7 @@ back empty.
   (the examples), and a lookup of a counter no run holds reads none (`lookup_last_none`). Keyed by
   the first counter instead (`last`, `check_exact`, `lookup_exact`), the claim's read returns the
   writer's previous run, a document every push would read. `Embedded.Mints` shows a high-water
-  counter cannot replace the read; this keeps the read.
+  counter cannot refuse in the read's place; `Embedded.Skipped` shows one that only skips it can.
 - **Cost** (`Cost`). With every skip taken, a pure push of `n` inserts in `r` mints documents
   (one a run of at most 32) makes `4 + r`
   ranges, reads `3 + r` documents and writes `1 + n + r` (`gated_cost`), against `9 + r`,
@@ -364,137 +356,6 @@ theorem earlier_needs_row :
     let s := (tabled (tabled ⟨0, []⟩ ⟨0, ["a"], 1⟩).1 ⟨1, ["b"], 1⟩).1
     framesAt s.table 0 = ["a"] ∧ (carried 1 ⟨1, ["b"], 1⟩).2 = [["b"]] := by
   decide
-
-/-! ## Marks: a maximum on the writer's own row -/
-
-/-- One past the greatest of `l`. -/
-def top : List Nat → Nat
-  | [] => 0
-  | c :: cs => max (c + 1) (top cs)
-
-theorem lt_top (l : List Nat) (c : Nat) (h : c ∈ l) : c < top l := by
-  induction l with
-  | nil => simp at h
-  | cons x xs ih =>
-    simp only [List.mem_cons] at h
-    simp only [top]
-    rcases h with rfl | h
-    · omega
-    · have := ih h
-      omega
-
-/-- Counters in the writer's rows of two tables, whether its admission row exists, and the row's
-mark: one past the greatest counter it has seen filed in either. For claims, the tables are
-`superseded` and `passed` read by `by_claimed`; for receipt pages, `receipts` by `through` alone. -/
-structure Mark where
-  row : Bool
-  one : List Nat
-  two : List Nat
-  mark : Nat
-
-inductive Table
-  | one
-  | two
-deriving DecidableEq
-
-inductive MarkOp
-  /-- Anyone files counter `c` in a table; once the row exists, the filing raises the mark. -/
-  | add (t : Table) (c : Nat)
-  /-- A row deleted; the mark stays. -/
-  | drop (t : Table) (c : Nat)
-  /-- The row is created, on any path: the mark is primed from both tables' greatest counters,
-  one `by_claimed` read each, descending, first. -/
-  | create
-
-def Mark.step (s : Mark) : MarkOp → Mark
-  | .add t c =>
-    let m := if s.row then max s.mark (c + 1) else s.mark
-    match t with
-    | .one => { s with one := c :: s.one, mark := m }
-    | .two => { s with two := c :: s.two, mark := m }
-  | .drop .one c => { s with one := s.one.erase c }
-  | .drop .two c => { s with two := s.two.erase c }
-  | .create => if s.row then s else { s with row := true, mark := max (top s.one) (top s.two) }
-
-def Mark.Inv (s : Mark) : Prop := s.row = true → ∀ c, c ∈ s.one ∨ c ∈ s.two → c < s.mark
-
-theorem Mark.step_inv (s : Mark) (o : MarkOp) (h : s.Inv) : (s.step o).Inv := by
-  cases o with
-  | add t c =>
-    intro hr x hx
-    have r : s.row = true := by cases t <;> simpa [Mark.step] using hr
-    cases t with
-    | one =>
-      simp only [Mark.step, r, ite_true] at hx ⊢
-      rcases hx with hx | hx
-      · rcases List.mem_cons.mp hx with rfl | hx
-        · omega
-        · have := h r x (Or.inl hx)
-          omega
-      · have := h r x (Or.inr hx)
-        omega
-    | two =>
-      simp only [Mark.step, r, ite_true] at hx ⊢
-      rcases hx with hx | hx
-      · have := h r x (Or.inl hx)
-        omega
-      · rcases List.mem_cons.mp hx with rfl | hx
-        · omega
-        · have := h r x (Or.inr hx)
-          omega
-  | drop t c =>
-    intro hr x hx
-    cases t with
-    | one =>
-      simp only [Mark.step] at hr hx ⊢
-      rcases hx with hx | hx
-      · exact h hr x (Or.inl (List.mem_of_mem_erase hx))
-      · exact h hr x (Or.inr hx)
-    | two =>
-      simp only [Mark.step] at hr hx ⊢
-      rcases hx with hx | hx
-      · exact h hr x (Or.inl hx)
-      · exact h hr x (Or.inr (List.mem_of_mem_erase hx))
-  | create =>
-    simp only [Mark.step]
-    by_cases r : s.row = true
-    · simp only [r, ite_true]
-      exact h
-    · simp only [r, ite_false, Bool.false_eq_true]
-      intro _ x hx
-      show x < max (top s.one) (top s.two)
-      change x ∈ s.one ∨ x ∈ s.two at hx
-      rcases hx with hx | hx
-      · have := lt_top _ x hx
-        omega
-      · have := lt_top _ x hx
-        omega
-
-/-- At or past the mark, neither table holds the counter: the reads are empty. -/
-theorem mark_skip (s : Mark) (h : s.Inv) (hr : s.row = true) (c : Nat) (hc : s.mark ≤ c) :
-    c ∉ s.one ∧ c ∉ s.two := by
-  refine ⟨fun m => ?_, fun m => ?_⟩
-  · have := h hr c (Or.inl m)
-    omega
-  · have := h hr c (Or.inr m)
-    omega
-
-/-- Primed from one table alone, the mark skips a claim the other filed before the row existed. -/
-theorem one_table_misses :
-    let s : Mark := Mark.step ⟨false, [], [], 0⟩ (.add .two 5)
-    let primed : Mark := { s with row := true, mark := top s.one }
-    5 ∈ primed.two ∧ primed.mark ≤ 5 := by
-  decide
-
-/-- A moved record's frame signs its predecessor's writer and counter and files under its
-successor's: the predecessor's claims are not the successor's, so the successor's mark says
-nothing of them and the digest reads stay. -/
-theorem moved_unbounded :
-    let successor : Mark := ⟨true, [], [], 0⟩
-    let predecessor : Mark := Mark.step ⟨true, [], [], 0⟩ (.add .one 3)
-    successor.mark ≤ 3 ∧ 3 ∈ predecessor.one := by
-  decide
-
 /-! ## The writer's own passed rows: a flag -/
 
 /-- The `passed` rows a writer's own pushes filed (`Rooms.claim`, `Rooms.pass`), which `#taken`
@@ -1061,8 +922,9 @@ structure Up where
   passed : Bool
   pages : Bool
 
-/-- The ranges the gated crossing makes for a record of `r` runs. Forwarded receipts and amends
-keep their reads: the edit slice deletes what files them. -/
+/-- The ranges the gated crossing makes for a record of `r` runs. Forwarded receipts, amends
+and mints keep their reads here, though a push past its marks skips the last two
+(`Embedded.Skipped`). -/
 def ranges (u : Up) (r : Nat) : List Range :=
   [.admission, .contracts, .forwards, .amends] ++ (if u.claims then [.claims, .claims] else [])
     ++ (if u.passed then [.passed] else []) ++ (if u.pages then [.pages] else [])

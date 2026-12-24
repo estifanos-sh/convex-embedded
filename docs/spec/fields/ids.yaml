@@ -71,12 +71,14 @@ Root:
 Prefix:
   rule: >-
     A replica mints its row ids under its writer's prefix, the first eight bytes of
-    `H(id-prefix, lp(writer))`, so whose an id is reads off the id and the writer alone: the
-    deployment refuses `EMBEDDED_INVALID_ARGUMENT` a replay claiming an id under a prefix no writer
+    `H(id-prefix, lp(writer))`, so whose an id is reads off the id and the writer alone: the deployment files refused, `EMBEDDED_REJECTED` with `data` naming `EMBEDDED_INVALID_ARGUMENT`, in the call that ran it (fields/log.yaml, Hold), a record claiming an id under a prefix no writer
     of its root and identity was admitted under, a writer only sealed owning none, or another row's lineage, a copy's counter another copy
     filed in another table still its own (`lean/Embedded/Mints.lean`, `copies_cross_table`), and a member convicts the author of a frame
-    inserting under one (sync/peers.yaml, Checked), offline as online, with no first-insert binding
-    to race. A replica's ids count from its writer's committed row counter, which each commit
+    inserting under one (sync/peers.yaml, Checked), offline as online, with no first-insert binding to race. The admission row of the first writer admitted under
+    a prefix holds it for the deployment's life. A later writer whose hash meets it is admitted
+    holding none: its records that insert are refused so, unless the holder is of its own root and
+    identity, and kept on its device, and its other records run
+    (`lean/Embedded/Skipped.lean`, `owner_kept`, `shared_files_nothing`). A replica's ids count from its writer's committed row counter, which each commit
     writing a row it minted advances past that row's counter, so no restart mints one twice. A reclaim's
     fresh writer mints under its own prefix and its moved records keep the ids they were minted
     under, as their frames keep the writer that signed them (sync/reclaim.yaml, Rotate;

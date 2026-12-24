@@ -1,6 +1,7 @@
 import { ConvexError, type Infer, v } from "convex/values";
 
 import { Cells } from "../lib/cells";
+import { type Skip, Skips } from "./sequenced/skips";
 import { Rows } from "../lib/rows";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
@@ -278,7 +279,10 @@ export class Room {
     )
       return undefined;
     const admission = await Replicas.row(this.ctx.db, writer);
-    if (admission !== null && counter <= (admission.readyThrough ?? -1)) return undefined;
+    if (admission !== null) {
+      if (counter <= (admission.readyThrough ?? -1)) return undefined;
+      await new Skips(this.ctx.db).raise(admission, "claimed", counter);
+    }
     return verified.digest;
   }
 
@@ -337,17 +341,24 @@ export class Room {
     frames: readonly Verified[],
     cells: readonly Cell[],
     plain: boolean,
+    own: { readonly writer: string; readonly claimed: Skip | undefined },
   ): Promise<void> {
     const claimed = new Cells();
     const rows = [];
-    for (const { digest } of frames)
-      for (const row of await this.ctx.db
-        .query("claims")
-        .withIndex("by_digest_and_cell_and_state", (q) => q.eq("digest", digest))
-        .collect()) {
-        if (row.state === "superseded") claimed.add(row.table, row.rowId, row.cell);
-        rows.push(row._id);
-      }
+    for (const { digest, header } of frames)
+      // docs/spec/mutations/admission.yaml, Marked
+      if (
+        own.claimed === undefined ||
+        Hex.encode(header.writer) !== own.writer ||
+        Skips.covers(own.claimed, Number(header.counter))
+      )
+        for (const row of await this.ctx.db
+          .query("claims")
+          .withIndex("by_digest_and_cell_and_state", (q) => q.eq("digest", digest))
+          .collect()) {
+          if (row.state === "superseded") claimed.add(row.table, row.rowId, row.cell);
+          rows.push(row._id);
+        }
     if (
       plain &&
       frames.every(({ header }) => !header.whole) &&

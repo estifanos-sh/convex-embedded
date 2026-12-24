@@ -162,8 +162,7 @@ Filed:
     names finds its hosted row by one index read, the first block whose last counter lies from its
     counter to 31 past it. 32 is the layout's block, never a limit on a record: a longer run is
     filed as the next block, so a lookup reads one block of about 1.2 KB and `n` inserts at
-    consecutive counters write ⌈n/32⌉ documents beside their rows. A record's run claims its
-    counters with one read, the first block whose last counter lies from the run's first counter to
+    consecutive counters write ⌈n/32⌉ documents beside their rows. A record's run past its writer's `minted` mark (mutations/admission.yaml, Marked) claims its counters with no read, for no block stands there, and any other with one, the first block whose last counter lies from the run's first counter to
     31 past its last, and refuses the record only where that block starts at or before the run's
     last counter; a block starting past it, another writer's under a shared prefix, is read and
     charged but no overlap. So a run reads at most one block, and none for a writer minting upward

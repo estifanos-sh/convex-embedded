@@ -53,7 +53,8 @@ import { Revisions } from "../../src/component/revision";
 import type { MutationCtx } from "../../src/component/server";
 import { write as asksWrite } from "../../src/component/asks";
 import { Room } from "../../src/component/room";
-import type { Signer } from "../../src/component/sequenced/admissions";
+import { Skips } from "../../src/component/sequenced/skips";
+import { Admissions, type Signer } from "../../src/component/sequenced/admissions";
 import { Header } from "../../src/sequence/room/header";
 import { Writer as Owner } from "../../src/sequence/writer";
 import { Cells } from "../../src/lib/cells";
@@ -171,10 +172,10 @@ const TRAILINGS: readonly (readonly [run: Trailed, rooms: number])[] = [
 ];
 /** {@link Growth.widened}: the characters its first run's refusal holds, and the bytes its second
  * leaves the admission row under a document's: past what the slot's fit keeps for the row's widest
- * retirement bounds, by less than a logged counter adds, so the call that logs one pages the
+ * retirement bounds and marks, by less than a logged counter adds, so the call that logs one pages the
  * receipt. */
 const DENIED = 1000;
-const SHORT = 50;
+const SHORT = 90;
 /** {@link Growth.forwarded}: the bytes each forwarded id leaves of a document, and whether its call
  * runs: 163 leaves its receipt one character of the widest, and 162 none. */
 const IDS: readonly (readonly [short: number, fits: boolean])[] = [
@@ -1683,7 +1684,7 @@ export class Growth {
     await store.write(async (ctx) => {
       const rooms: Room = Reflect.construct(Room, [ctx]);
       const verified = await rooms.admit({ writer, counter: 1 }, [frame], signer);
-      await rooms.supersede(verified, [], false);
+      await rooms.supersede(verified, [], false, { writer, claimed: undefined });
     });
     const superseding = ranged();
     const superseded = await left();
@@ -1698,7 +1699,57 @@ export class Growth {
     print(
       `growth: ${red ? "RED deployment" : "deployment"} a claim's superseded and passed cells of one room record: filed ${filed} of 2, left once it is admitted ${superseded} and once its claims are released ${gone}, claim ranges admitting it read ${superseding} and releasing ${releasing}, one each`,
     );
-    return { failed: red ? 1 : 0 };
+    /** docs/spec/mutations/admission.yaml, Marked: whichever of a claim and its writer's admission
+     * row was filed first, the claimed record's admission ends it; and one never claimed reads none. */
+    const ordered = async (steps: readonly ("claim" | "row")[]) => {
+      const filing = new Versions();
+      for (const step of steps)
+        await filing.write(async (ctx) => {
+          if (step === "row") {
+            const admissions: Admissions = Reflect.construct(Admissions, [ctx, undefined]);
+            await admissions.owe(writer, null, { readyThrough: 0 });
+            await admissions.close();
+            return;
+          }
+          const rooms: Room = Reflect.construct(Room, [ctx]);
+          await rooms.admit({ writer: claimer, counter: 1 }, [], signer);
+          const wrote = new Cells();
+          wrote.add("notes", "r", "title");
+          const cells = ["title", "body"].map((cell) => ({ table: "notes", rowId: "r", cell }));
+          await rooms.claim(
+            { writer: claimer, counter: 1 },
+            [{ writer, counter: 1, frame, cells }],
+            wrote,
+            new Cells(),
+            new Set(),
+          );
+        });
+      const count = async (): Promise<number> =>
+        await filing.write(async (ctx) => (await ctx.db.query("claims").collect()).length);
+      const claimed = await count();
+      await filing.write(async (ctx) => {
+        const admissions: Admissions = Reflect.construct(Admissions, [ctx, undefined]);
+        const rooms: Room = Reflect.construct(Room, [ctx]);
+        const verified = await rooms.admit({ writer, counter: 1 }, [frame], signer);
+        await rooms.supersede(verified, [], false, {
+          writer,
+          claimed: (await admissions.marks(writer))?.claimed,
+        });
+      });
+      const read = filing.tabled.ranged["claims"] ?? 0;
+      return { claimed, read, left: await count() };
+    };
+    const [before, after, none] = [
+      await ordered(["claim", "row"]),
+      await ordered(["row", "claim"]),
+      await ordered(["row"]),
+    ];
+    const missed =
+      before.claimed !== 2 || after.claimed !== 2 || before.left + after.left > 0 || none.read > 0;
+    print(
+      `growth: ${missed ? "RED deployment" : "deployment"} a record claimed ${before.claimed} times before its writer's admission row was made and ${after.claimed} after: claims left once it is admitted ${before.left} and ${after.left}, claim ranges one never claimed read ${none.read}`,
+    );
+    return { failed: (red ? 1 : 0) + (missed ? 1 : 0) };
   }
 
   /**
@@ -2013,7 +2064,13 @@ export class Growth {
       const store = new Versions();
       store.unlimited = true;
       await store.write(async (ctx) => {
-        await ctx.db.insert("admissions", { writer, clock: 0, acked: -1, collection: "idle" });
+        await ctx.db.insert("admissions", {
+          writer,
+          clock: 0,
+          acked: -1,
+          collection: "idle",
+          ...Skips.WIDEST,
+        });
         for (let counter = 0; counter < amends; counter += 1)
           await ctx.db.insert("amends", {
             writer,
@@ -2038,7 +2095,7 @@ export class Growth {
             undefined,
             [ctx.db, writer],
           );
-          const { bounds } = await receipts.retire(-1, acked, row);
+          const { bounds } = await receipts.retire(-1, acked, row, row.amendable);
           await ctx.db.patch("admissions", row._id, { acked, ...bounds });
         });
         most = Math.max(most, store.counted.dead - before);
@@ -2062,6 +2119,7 @@ export class Growth {
     store.tombs = new Map();
     const paused = await store.write(async (ctx) => {
       await ctx.db.insert("admissions", {
+        ...Skips.WIDEST,
         writer,
         clock: 0,
         acked: 2,
@@ -2100,7 +2158,7 @@ export class Growth {
           undefined,
           [ctx.db, writer],
         );
-        const { bounds } = await receipts.retire(-1, acked, row);
+        const { bounds } = await receipts.retire(-1, acked, row, row.amendable);
         await ctx.db.patch("admissions", row._id, { acked, ...bounds });
       });
     let dead = 0;
@@ -2164,7 +2222,7 @@ export class Growth {
           [ctx.db, writer],
         );
         const retired = row.retiredThrough ?? -1;
-        const { through, bounds } = await receipts.retire(retired, acked, row);
+        const { through, bounds } = await receipts.retire(retired, acked, row, row.amendable);
         await ctx.db.patch("admissions", row._id, {
           acked,
           ...(through > retired ? { retiredThrough: through } : {}),
@@ -2199,6 +2257,7 @@ export class Growth {
       store.tombs = new Map();
       const paused = await store.write(async (ctx) => {
         await ctx.db.insert("admissions", {
+          ...Skips.WIDEST,
           writer,
           clock: 0,
           acked: 2,
@@ -2241,6 +2300,7 @@ export class Growth {
       store.tombs = new Map();
       const paused = await store.write(async (ctx) => {
         await ctx.db.insert("admissions", {
+          ...Skips.WIDEST,
           writer,
           clock: 0,
           acked: 2,
@@ -2280,7 +2340,13 @@ export class Growth {
     {
       const store = new Versions();
       await store.write(async (ctx) => {
-        await ctx.db.insert("admissions", { writer, clock: 0, acked: 9, collection: "started" });
+        await ctx.db.insert("admissions", {
+          writer,
+          clock: 0,
+          acked: 9,
+          collection: "started",
+          ...Skips.WIDEST,
+        });
         for (let through = 0; through <= 11; through += 1)
           await ctx.db.insert("receipts", {
             writer,
@@ -2324,6 +2390,7 @@ export class Growth {
     };
     await store.write(async (ctx) => {
       await ctx.db.insert("admissions", {
+        ...Skips.WIDEST,
         writer,
         clock: 0,
         acked: 0,
@@ -2352,7 +2419,12 @@ export class Growth {
           [ctx.db, writer],
         );
         const before = store.counted.ranges;
-        const { through, bounds } = await receipts.retire(row.retiredThrough ?? -1, acked, row);
+        const { through, bounds } = await receipts.retire(
+          row.retiredThrough ?? -1,
+          acked,
+          row,
+          row.amendable,
+        );
         const ranges = store.counted.ranges - before;
         await ctx.db.patch("admissions", row._id, { acked, retiredThrough: through, ...bounds });
         return ranges;
@@ -2414,6 +2486,7 @@ export class Growth {
       });
       return await tight.write(async (ctx) => {
         await ctx.db.insert("admissions", {
+          ...Skips.WIDEST,
           writer,
           clock: 0,
           acked: 4,
@@ -2477,6 +2550,7 @@ export class Growth {
         return read;
       };
       await ctx.db.insert("admissions", {
+        ...Skips.WIDEST,
         writer,
         clock: 0,
         acked: 4,
@@ -2530,6 +2604,7 @@ export class Growth {
     // owed at its `ready`, so the admission row bookmarks it.
     const nearNamed = await new Versions().write(async (ctx) => {
       await ctx.db.insert("admissions", {
+        ...Skips.WIDEST,
         writer,
         clock: 0,
         acked: -1,
@@ -2549,7 +2624,7 @@ export class Growth {
           [ctx.db, writer],
         );
         if (row === null) return -1;
-        const { through, bounds } = await receipts.retire(-1, 0, row);
+        const { through, bounds } = await receipts.retire(-1, 0, row, row.amendable);
         await receipts.kept(row, { acked: 0, retiredThrough: through, ...bounds });
       } catch {
         return -1;
@@ -2692,6 +2767,7 @@ export class Growth {
     };
     const admitted = (db: Ctx["db"]): Promise<unknown> =>
       db.insert("admissions", {
+        ...Skips.WIDEST,
         writer,
         root,
         readyThrough: 0,
@@ -2744,6 +2820,7 @@ export class Growth {
         effects: { inserts: "i".repeat(GROWN), schedules: [], uploads: [], revisions: [] },
       });
       await ctx.db.insert("admissions", {
+        ...Skips.WIDEST,
         writer,
         root,
         readyThrough: 1,
@@ -2782,7 +2859,13 @@ export class Growth {
     const unacked = async (n: number): Promise<number> => {
       const store = new Versions();
       await store.write(async (ctx) => {
-        await ctx.db.insert("admissions", { writer, root, clock: 0, collection: "idle" });
+        await ctx.db.insert("admissions", {
+          writer,
+          root,
+          clock: 0,
+          collection: "idle",
+          ...Skips.WIDEST,
+        });
       });
       let written = 0;
       for (let counter = 0; counter < n; counter += 1)
@@ -2833,6 +2916,7 @@ export class Growth {
     };
     const paged = await new Versions().write(async (ctx) => {
       await ctx.db.insert("admissions", {
+        ...Skips.WIDEST,
         writer,
         root,
         readyThrough: 0,
@@ -2872,6 +2956,7 @@ export class Growth {
     );
     const fitted = await new Versions().write(async (ctx) => {
       const exact = (pad: number) => ({
+        ...Skips.WIDEST,
         writer,
         root,
         readyThrough: 0,
@@ -2902,7 +2987,13 @@ export class Growth {
       await Reflect.apply(Receipts.open, undefined, [db, writer]);
     const retiring = new Versions();
     await retiring.write(async (ctx) => {
-      await ctx.db.insert("admissions", { writer, root, clock: 0, collection: "idle" });
+      await ctx.db.insert("admissions", {
+        writer,
+        root,
+        clock: 0,
+        collection: "idle",
+        ...Skips.WIDEST,
+      });
     });
     for (let counter = 0; counter < 10; counter += 1)
       await retiring.write(async (ctx) => {
@@ -2929,6 +3020,7 @@ export class Growth {
     const collecting = new Versions();
     await collecting.write(async (ctx) => {
       await ctx.db.insert("admissions", {
+        ...Skips.WIDEST,
         writer,
         root,
         readyThrough: 0,
@@ -2977,6 +3069,7 @@ export class Growth {
       const store = new Versions();
       return await store.write(async (ctx) => {
         await ctx.db.insert("admissions", {
+          ...Skips.WIDEST,
           writer,
           root,
           readyThrough: n,
@@ -3093,6 +3186,7 @@ export class Growth {
       store.unlimited = true;
       await store.write(async (ctx) => {
         await ctx.db.insert("admissions", {
+          ...Skips.WIDEST,
           writer,
           root,
           readyThrough: 1,
@@ -3161,7 +3255,12 @@ export class Growth {
               undefined,
               [ctx.db, writer],
             );
-            const { through, bounds } = await receipts.retire(row.retiredThrough ?? -1, 0, row);
+            const { through, bounds } = await receipts.retire(
+              row.retiredThrough ?? -1,
+              0,
+              row,
+              row.amendable,
+            );
             await ctx.db.patch("admissions", row._id, {
               ...bounds,
               retiredThrough: through,

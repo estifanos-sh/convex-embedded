@@ -147,8 +147,7 @@ Replay:
     (`settleIndexRanges`, the component's context, the settle's own range, and the admission row's
     reread and its range, since the first crossing's rollback took its read's result with it:
     mutations/replay.yaml, Held), the stamp and the bind standing in the same transaction: of the
-    replica's rows it reads its admission row and a new replica's root's last ancestry row, which it
-    files the replica beside, and a field's capability check reads the secret. The
+    replica's rows it reads its admission row and, for a new replica, its root's last ancestry row, which it files the replica beside, the row holding its prefix (fields/ids.yaml, Prefix) and the newest claim of its writer (mutations/admission.yaml, Marked), both within the settles a new replica's prediction adds, and a field's capability check reads the secret. The
     record's handler runs as one nested call whose `transactionLimits` leave what filing that
     call's judgment outside it costs, a crossing of its own (fields/log.yaml, Hold): the `fields`
     module's load, the admit and a settle, past the one read the call's transaction counts past its
@@ -185,8 +184,7 @@ Replay:
     counts once, or twice into a table a collaborative value names, a block each 32 consecutive
     counters of a run, the receipt and the admission row; its settle reads no row the record's own run
     inserted and wrote no more (sync/push.yaml, Answered), and again only one a nested call
-    inserted, and each run of inserts reads one index range and, counted on the device, one `mints`
-    block (32 hosted ids): its claim's read finds none for a writer minting upward, but may find
+    inserted, and each run of inserts reads one index range at most (mutations/admission.yaml, Marked) and, counted on the device, one `mints` block (32 hosted ids): its claim's read finds none for a writer minting upward, but may find
     another writer's block under a shared prefix that it does not overlap (fields/lineage.yaml,
     Filed). A record
     reads the rows it names and the rows its run writes, and the settled state of fields held as chunks (fields/merge.yaml, Holds), in its transaction, so they

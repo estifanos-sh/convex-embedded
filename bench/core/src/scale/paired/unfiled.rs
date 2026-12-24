@@ -1,8 +1,11 @@
 //! `unfiled <pack> <socket> [dir]`: a write whose insert names an id the deployment refuses to
 //! file (docs/spec/fields/ids.yaml, Prefix), over the bench application's deployment in process as
 //! `paired.rs` plays it. Alice's device, offline, creates a note, which names the id it minted;
-//! before it is back, the deployment comes to hold that very id, filed to another row
-//! (**duplicate**).
+//! before it is back, the deployment comes to hold one of:
+//!
+//! - **duplicate**: that very id, filed to another row;
+//! - **shared**: another root's writer whose admission row holds the prefix her writer mints under,
+//!   as two writers' hashes that meet leave it (docs/spec/mutations/admission.yaml, Marked).
 //!
 //! Back online, her insert is refused and kept as a `rejected` revision, the deployment files no
 //! row of it, and the edit of another note she makes next lands.
@@ -18,12 +21,14 @@ use super::{World, object};
 #[derive(Clone, Copy)]
 enum Run {
     Duplicate,
+    Shared,
 }
 
 impl Run {
     const fn name(self) -> &'static str {
         match self {
             Self::Duplicate => "duplicate",
+            Self::Shared => "shared",
         }
     }
 }
@@ -85,7 +90,7 @@ fn measured(pack: &str, program: &str, dir: &Path, run: Run) -> Result<Unfiled, 
         return Err("notes:create returned no id".to_owned());
     };
     let (prefix, counter) = parts(&minted)?;
-    let (table, _) = prefix.rsplit_once('|').ok_or("a prefix of no table")?;
+    let (table, random) = prefix.rsplit_once('|').ok_or("a prefix of no table")?;
     match run {
         Run::Duplicate => world.socket.insert(
             "mints",
@@ -94,6 +99,20 @@ fn measured(pack: &str, program: &str, dir: &Path, run: Run) -> Result<Unfiled, 
                 "prefix": prefix,
                 "last": f64::from(counter),
                 "ids": [held.get("id").and_then(Value::as_str)],
+            })],
+        )?,
+        Run::Shared => world.socket.insert(
+            "admissions",
+            &[serde_json::json!({
+                "writer": "ff".repeat(16),
+                "root": "ff".repeat(16),
+                "prefix": random,
+                "clock": 0.0,
+                "readyThrough": 0.0,
+                "collection": "idle",
+                "claimed": { "kind": "none" },
+                "minted": { "kind": "none" },
+                "amendable": { "kind": "none" },
             })],
         )?,
     }
@@ -153,7 +172,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         PathBuf::from,
     );
     let mut green = true;
-    for run in [Run::Duplicate] {
+    for run in [Run::Duplicate, Run::Shared] {
         let dir = dir.join(run.name());
         let measured = measured(pack, program, &dir, run);
         std::fs::remove_dir_all(&dir).ok();

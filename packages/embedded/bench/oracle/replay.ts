@@ -3969,9 +3969,10 @@ export class Replay {
 
   /** docs/spec/fields/lineage.yaml, Filed: a record's claimed inserts read one `mints` range a
    * run of consecutive counters under one table and prefix (`lean/Embedded/Mints.lean`,
-   * `runs_exact`; `lean/Embedded/Insert.lean`, `one_candidate`), so a record of 20 inserts at consecutive counters reads
-   * one, one of 20 a counter apart reads 20, and one claiming a filed id at the end of its run is
-   * refused. */
+   * `runs_exact`; `lean/Embedded/Insert.lean`, `one_candidate`), and none past its writer's mark
+   * (docs/spec/mutations/admission.yaml, Marked), so a writer's first record of 20 inserts at
+   * consecutive counters reads one, its next of 20 a counter apart reads none, and one claiming a
+   * filed id at the end of its run is refused. */
   /** docs/spec/fields/lineage.yaml, Filed: a record of 33 inserts at consecutive counters files two
    * blocks, of 32 ids and of one, and a later record naming the id at either edge of the split, or
    * the first block's first, writes the row its insert took (`lean/Embedded/Insert.lean`, `blocks_file`). */
@@ -4040,9 +4041,9 @@ export class Replay {
     return await this.#quiet(async () => {
       try {
         await this.#guard(async () => {
-          for (const [apart, expected] of [
-            [1, 1],
-            [2, MINTING],
+          for (const [apart, read, expected] of [
+            [1, 1, 1],
+            [2, 0, MINTING],
           ] as const) {
             const key = this.#key();
             this.#counter += 1;
@@ -4068,10 +4069,10 @@ export class Replay {
             ]);
             const ranges = this.#store.tabled.ranged["mints"] ?? 0;
             const blocks = this.#store.tabled.written["mints"] ?? 0;
-            if (ranges !== expected || blocks !== expected)
+            if (ranges !== read || blocks !== expected)
               this.#fail(
                 "touched",
-                `a record of ${MINTING} inserts ${apart} counter(s) apart read ${ranges} mints ranges and wrote ${blocks} blocks, not ${expected}`,
+                `a record of ${MINTING} inserts ${apart} counter(s) apart read ${ranges} mints ranges and wrote ${blocks} blocks, not ${read} and ${expected}`,
               );
           }
           await this.#edges();

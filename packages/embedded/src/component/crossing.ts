@@ -1,3 +1,4 @@
+import type { Skip } from "./sequenced/skips";
 import { ConvexError, type Infer, v, type Value } from "convex/values";
 import { decodeValue } from "../runtime/context/values";
 
@@ -142,6 +143,7 @@ const framing = async (
   room: Rooms,
   record: Pushed,
   signer: Signer | undefined,
+  claimed: Skip | undefined,
 ): Promise<Framed> => {
   const pushed = record.room;
   const writer = new Writer(new Uint8Array(record.writer)).hex;
@@ -167,6 +169,7 @@ const framing = async (
         unit === "" ? cells.map((cell) => ({ table, rowId, cell })) : [],
       ),
       pushed?.plain === true && record.fields.length === 0,
+      { writer, claimed },
     );
   return {
     frames,
@@ -266,19 +269,30 @@ const logged = async (
   if (replicas.answer() !== undefined) throw Replicas.unadmitted(counter);
   const dot = counter + 1;
   if (!args.rendering) ensureDeferred(args);
-  await insertions.insert(
+  const writer = new Writer(new Uint8Array(args.writer));
+  const inserted = await insertions.insert(
     args.envelope.inserts,
     args.effects?.inserts ?? "",
     new Set(args.filed),
     counter,
     args.root,
-    new Writer(new Uint8Array(args.writer)),
     args.identity,
+    {
+      prefix: await admissions.prefix(writer),
+      minted: (await admissions.marks(writer.hex))?.minted,
+    },
   );
+  // docs/spec/fields/ids.yaml, Prefix
+  if (inserted.kind === "refused")
+    throw Unfiled.encode({
+      kind: "judged",
+      judgment: { kind: "refused", error: await Runs.refusal(ctx, inserted.error, undefined) },
+    });
+  if (inserted.through !== undefined) admissions.raise(writer.hex, "minted", inserted.through);
+  if (args.fields.length > 0) admissions.raise(writer.hex, "amendable", counter);
   const snapshot = ctx.meta.getSnapshotTs();
   const now = stamp(snapshot);
   const writing = new Author(ctx.db, snapshot);
-  const writer = new Writer(new Uint8Array(args.writer));
   const committed: Committed[] = [];
   const rendered: {
     field: string;
@@ -882,7 +896,12 @@ export class Cross {
         [...handed].map(([field, tail]) => ({ field, tail: tail.wire })),
       );
       const replicas = await admissions.next({ ...record, ...this.#gap });
-      const framed = await framing(this.#room, record, admissions.signer);
+      const framed = await framing(
+        this.#room,
+        record,
+        admissions.signer,
+        (await admissions.marks(new Writer(new Uint8Array(record.writer)).hex))?.claimed,
+      );
       answered = await logged(
         ctx,
         record,
@@ -1088,7 +1107,7 @@ export class Cross {
     ]);
     const writer = new Writer(new Uint8Array(this.#writer)).hex;
     if (
-      row?.prefix === undefined ||
+      row?.readyThrough === undefined ||
       row.root !== this.args.replicaRoot ||
       row.identity !== this.args.identity ||
       (next !== undefined && next.writer.hex !== writer)

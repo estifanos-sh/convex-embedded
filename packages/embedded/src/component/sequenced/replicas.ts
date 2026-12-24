@@ -25,6 +25,7 @@ import { Paged } from "../../server/paged";
 import { Hex } from "../../lib/digest";
 import { Ancestry, type Move } from "./ancestry";
 import type { Envelope } from "./claim";
+import { Skips } from "./skips";
 import { Receipts } from "./receipts";
 import { Secret } from "./secret";
 import type { Admissions, Settled as SettledRow, Viewed } from "./admissions";
@@ -263,6 +264,7 @@ export class Replicas {
           acked: 0,
           ended: "sealed",
           collection: "started",
+          ...(await new Skips(db).open(writer)),
         });
         // docs/spec/storage/outbox.md, Twice
         await scheduler.runAfter(0, RETIRE, { writer, at: { kind: "forwards", after: -1 } });
@@ -285,7 +287,13 @@ export class Replicas {
   static async retire(this: void, db: MutationCtx["db"], writer: string): Promise<void> {
     const row = await Replicas.row(db, writer);
     if (row === null)
-      await db.insert("admissions", { writer, clock: 0, ended: "retired", collection: "idle" });
+      await db.insert("admissions", {
+        writer,
+        clock: 0,
+        ended: "retired",
+        collection: "idle",
+        ...(await new Skips(db).open(writer)),
+      });
     else await db.patch("admissions", row._id, Replicas.#ended(row, "retired"));
   }
 
@@ -354,6 +362,9 @@ export class Replicas {
       collection: _collection,
       deployed: _deployed,
       signer: _signer,
+      claimed: _claimed,
+      minted: _minted,
+      amendable: _amendable,
       ...held
     } = row;
     return held;
@@ -608,17 +619,18 @@ export class Replicas {
       ...(through > retired ? { retiredThrough: through } : {}),
     };
     if (this.row === null) {
+      const prefix = await this.owner.prefix(this.writer);
       const inserted = {
         writer: hex,
         ...(identity === undefined ? {} : { identity }),
         root,
-        prefix: this.writer.prefix,
+        ...(prefix === undefined ? {} : { prefix }),
         readyThrough: held.readyThrough,
         clock: held.clock,
         collection: "idle" as const,
         ...(retires ? { acked } : {}),
       };
-      this.owner.insert(inserted);
+      this.owner.insert({ ...inserted, ...Skips.NONE });
       this.#settled = inserted;
       await new Ancestry(this.db).file(root, this.writer, identity, this.claimed);
     } else {

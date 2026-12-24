@@ -1,11 +1,13 @@
 import type { Doc, Id, MutationCtx } from "../server";
 import { internal } from "../_generated/api";
 import { hostedError } from "../../lib/error";
+import type { Writer } from "../../sequence/writer";
 import { Contract } from "../contract";
 import type { Admitted, Logged } from "../chunked/log";
 import type { Fields, Patch } from "../chunked/store";
 import type { Admission } from "./answers";
 import { Capabilities } from "./capabilities";
+import { type Skip, type Skipped, Skips } from "./skips";
 import { Receipts } from "./receipts";
 import { type Claimed, Replicas } from "./replicas";
 import { Secret } from "./secret";
@@ -53,6 +55,7 @@ export class Admissions implements Admitted<Logged> {
   #row: Row | undefined;
   #capabilities: Promise<Capabilities> | undefined;
   readonly #receipts = new Map<string, Receipts>();
+  readonly #raised = new Map<string, Partial<Record<Skipped, number>>>();
 
   constructor(
     private readonly ctx: MutationCtx,
@@ -89,6 +92,41 @@ export class Admissions implements Admitted<Logged> {
     return {
       admission: carried ?? (await Replicas.row(ctx.db, writer)),
       stood: (await Contract.open(ctx.db)).row,
+    };
+  }
+
+  /** docs/spec/fields/ids.yaml, Prefix */
+  async prefix(writer: Writer): Promise<string | undefined> {
+    const row = await this.#merged(writer.hex);
+    if (row !== null) return row.prefix;
+    const holder = await this.ctx.db
+      .query("admissions")
+      .withIndex("by_prefix_and_root", (q) => q.eq("prefix", writer.prefix))
+      .first();
+    return holder === null ? writer.prefix : undefined;
+  }
+
+  /** docs/spec/mutations/admission.yaml, Marked */
+  raise(writer: string, name: Skipped, counter: number): void {
+    const raised = this.#raised.get(writer) ?? {};
+    this.#raised.set(writer, { ...raised, [name]: Math.max(raised[name] ?? counter, counter) });
+  }
+
+  /** docs/spec/mutations/admission.yaml, Marked */
+  async marks(writer: string): Promise<Record<Skipped, Skip> | undefined> {
+    const row = await this.#merged(writer);
+    return row === null ? undefined : { ...row, ...this.#risen(row, writer) };
+  }
+
+  #risen(row: Record<Skipped, Skip>, writer: string): Partial<Record<Skipped, Skip>> {
+    const { minted, amendable } = this.#raised.get(writer) ?? {};
+    return {
+      ...(minted === undefined || Skips.covers(row.minted, minted)
+        ? {}
+        : { minted: { kind: "through", counter: minted } }),
+      ...(amendable === undefined || Skips.covers(row.amendable, amendable)
+        ? {}
+        : { amendable: { kind: "through", counter: amendable } }),
     };
   }
 
@@ -132,6 +170,7 @@ export class Admissions implements Admitted<Logged> {
       retired,
       acked,
       (await this.#merged(writer)) ?? {},
+      ((await this.marks(writer)) ?? Skips.NONE).amendable,
     );
     this.settle(bounds);
     if (owed && (await this.#merged(writer))?.collection === "idle") {
@@ -194,7 +233,14 @@ export class Admissions implements Admitted<Logged> {
   /** {@link Hold} */
   async owe(writer: string, _row: Logged | null, held: Patch<"admissions">): Promise<void> {
     if ((await this.#held(writer)) === undefined)
-      this.insert({ writer, clock: 0, readyThrough: 0, collection: "idle", ...held });
+      this.insert({
+        writer,
+        clock: 0,
+        readyThrough: 0,
+        collection: "idle",
+        ...Skips.NONE,
+        ...held,
+      });
     else this.settle(held);
   }
 
@@ -244,10 +290,18 @@ export class Admissions implements Admitted<Logged> {
 
   /** {@link Hold} */
   async close(): Promise<void> {
+    const writer = this.#writer;
+    if (writer !== undefined && this.#raised.has(writer)) {
+      const held = await this.#merged(writer);
+      if (held !== null) this.settle(this.#risen(held, writer));
+      this.#raised.delete(writer);
+    }
     const row = this.#row;
     if (row?.kind === "new") {
-      const id = await this.ctx.db.insert("admissions", row.row);
-      this.#row = { kind: "whole", id, row: row.row, owed: {} };
+      const { claimed } = await new Skips(this.ctx.db).open(row.row.writer);
+      const opened = { ...row.row, claimed };
+      const id = await this.ctx.db.insert("admissions", opened);
+      this.#row = { kind: "whole", id, row: opened, owed: {} };
     } else if (row !== undefined && Object.keys(row.owed).length > 0) {
       await this.ctx.db.patch("admissions", row.id, row.owed);
       this.#row =

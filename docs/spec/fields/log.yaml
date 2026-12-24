@@ -542,7 +542,8 @@ Hold:
     nested call commits a run only with its record filed as ran, so the crossing after the run
     judges every other record and throws that judgment, one of `stale` (an argument it prepares is
     not the one the run was handed, carrying no value it prepared), refused (its audit's error and
-    its held fields' verdicts, or a limit the crossing met) or again (the record already filed or
+    its held fields' verdicts, an id it may not file (fields/ids.yaml, Prefix), or a limit the
+    crossing met) or again (the record already filed or
     reclaimed, or its view unread, which the filing crossing answers as it finds it), a run that
     threw crossing once to be judged; the nested call rolls back, and the push runs the same body
     outside it on the session and facts it resolved, reading no row and no field state, and crosses
