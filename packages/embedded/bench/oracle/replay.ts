@@ -581,6 +581,7 @@ interface Sent {
     | "twin"
     | "jot"
     | "mend"
+    | "capped"
     | "strict"
     | "doubled"
     | "barred"
@@ -8778,46 +8779,125 @@ export class Replay {
     return field ?? null;
   }
 
-  /** The note `key`'s `name` written `value` by the writer of `byte`, its own push and its settle. */
-  async #wrote(key: string, name: "body" | "rich", value: Value, byte: string): Promise<void> {
+  /** The note `key`'s `name` written `value` by the writer of `byte`, its own push and its settle:
+   * `made` before others' writes landed, or its device having typed `past` characters more than its
+   * handler keeps. */
+  async #wrote(
+    key: string,
+    name: "body" | "rich",
+    value: Value,
+    byte: string,
+    { made, past }: { readonly made?: HeldSent; readonly past?: string } = {},
+  ): Promise<void> {
     const writer = byte.repeat(16);
-    const view = await this.#view(key, name, new Map(), new Map(), writer);
-    const held = [{ ...(await this.#held(view, name, value, 0)), argument: "value" }];
-    const args = { key, field: name, value };
-    const sent = this.#sent("edit", args, 0, key, false, held, undefined, () => undefined);
+    const typed = past === undefined ? value : `${valueText(value)}${past}`;
+    const rows = made ?? (await this.#made(key, name, typed, writer));
+    const sent =
+      past === undefined
+        ? this.#sent(
+            "edit",
+            { key, field: name, value },
+            rows.counter,
+            key,
+            false,
+            [{ ...rows, argument: "value" }],
+            undefined,
+            () => undefined,
+          )
+        : this.#sent(
+            "capped",
+            { id: rows.rowId, body: typed, most: valueText(value).length },
+            rows.counter,
+            key,
+            false,
+            [{ ...rows, argument: "body" }],
+            undefined,
+            () => undefined,
+          );
     await this.#push([{ ...sent, asked: true }], writer);
-    if (this.#answers.get(0) === "stale")
+    if (this.#answers.get(rows.counter) === "stale")
       await this.#push([{ ...sent, asked: true, prepared: true }], writer);
     await this.#registry.drain(JOBS);
-    if (this.#answers.get(0) !== "merge")
-      this.#fail("threw", `a write of ${name} answered ${this.#answers.get(0)}`);
+    if (this.#answers.get(rows.counter) !== "merge")
+      this.#fail("threw", `a write of ${name} answered ${this.#answers.get(rows.counter)}`);
+  }
+
+  /** The record of `writer`'s device typing `value` over the note `key`'s `name` as it stands. */
+  async #made(
+    key: string,
+    name: "body" | "rich",
+    value: Value,
+    writer: string,
+    counter = 0,
+  ): Promise<HeldSent> {
+    return await this.#held(
+      await this.#view(key, name, new Map(), new Map(), writer),
+      name,
+      value,
+      counter,
+    );
   }
 
   /** What stands of a body past its saved text once a device restores that text, written on the body
-   * as it stood before another writer typed a word, took a character of it back and typed on
-   * (docs/spec/mutations/revisions.yaml, Patch). */
-  async #restoredBeside(saved: string): Promise<{ answered: string; past: string }> {
+   * as it stood before others typed `hello` on it `by` way of a character taken back, of one the
+   * handler cut from the record that typed it, of one two of them deleted, or of one deleted
+   * before the record that typed it landed (docs/spec/sync/peers.yaml, Ahead), and the restored
+   * field's verdict, none where it applied (docs/spec/mutations/revisions.yaml, Patch). */
+  async #restoredBeside(
+    saved: string,
+    by: "retyped" | "corrected" | "twice" | "ahead",
+  ): Promise<{ readonly verdict: string; readonly past: string }> {
     const { key, id } = await this.#inserted();
     await this.#wrote(key, "body", saved, "e1");
     const revId = valueText(Registry.value(await this.#registry.mutation("notes:save", { id })));
-    await this.#wrote(key, "body", `${saved}undone`, "e2");
+    const base = `${saved}undone`;
+    await this.#wrote(key, "body", base, "e5");
     const writer = "e4".repeat(16);
-    const view = await this.#view(key, "body", new Map(), new Map(), writer);
-    const held = await this.#held(view, "body", saved, 0, true);
-    for (const [byte, typed] of [
-      ["e5", "helo"],
-      ["e6", "hel"],
-      ["e7", "hello"],
-    ] as const)
-      await this.#wrote(key, "body", `${saved}undone${typed}`, byte);
+    const made = async (past: string, byte: string, counter = 0): Promise<HeldSent> =>
+      await this.#made(key, "body", `${base}${past}`, byte.repeat(16), counter);
+    const { argument: _, ...held } = await this.#made(key, "body", saved, writer);
+    if (by === "corrected") await this.#wrote(key, "body", `${base}hello`, "e6", { past: "!" });
+    else if (by === "retyped")
+      for (const [byte, typed] of [
+        ["e6", "helo"],
+        ["e7", "hel"],
+        ["e8", "hello"],
+      ] as const)
+        await this.#wrote(key, "body", `${base}${typed}`, byte);
+    else if (by === "twice") {
+      await this.#wrote(key, "body", `${base}hello!`, "e6");
+      const deleted = [await made("hello", "e7"), await made("hello", "e8")] as const;
+      await this.#wrote(key, "body", `${base}hello`, "e7", { made: deleted[0] });
+      await this.#wrote(key, "body", `${base}hello`, "e8", { made: deleted[1] });
+    } else {
+      const typed = await made("hello!", "e5", 1);
+      const seen = await made("", "e7");
+      const over = await this.#view(key, "body", new Map(), new Map(), "e7".repeat(16));
+      // The base's writer folded the head last, so the head names its index.
+      const { last } = over.field.control;
+      const [row] = typed.rows;
+      if (last === undefined || row === undefined) this.#fail("threw", "no typed row to name");
+      const { ops } = Chunk.decode(new Uint8Array(row.row), Chunk.OWN, writerTie(last.writer));
+      const [span] = ops.flatMap((op) => (op.kind === "insert" ? op.spans : []));
+      if (span === undefined) this.#fail("threw", "a typed text of no span");
+      const author = Author.device(last.index);
+      const run = span.run.map((each) => (each.kind === "at" ? { ...each, author } : each));
+      const spans = [{ run, off: span.off + 5, len: 1 }];
+      const early = new Chunk([{ kind: "ahead", op: { kind: "delete", spans }, spans }]);
+      const deleted = buffer(early.encode(Chunk.OWN, writerTie(over.writer)));
+      await this.#wrote(key, "body", base, "e7", {
+        made: { ...seen, rows: [{ address: row.address, row: deleted }] },
+      });
+      await this.#wrote(key, "body", `${base}hello!`, "e5", { made: typed });
+    }
     const args = { id, revId };
     const sent = this.#sent("restore", args, 0, key, false, [held], undefined, () => undefined);
-    await this.#push([{ ...sent, asked: true }], writer);
+    await this.#push([sent], writer);
     await this.#registry.drain(JOBS);
     const body = valueText(this.#rowValue(key, "body"));
     return {
-      answered: this.#answers.get(0) ?? "nothing",
-      past: body.startsWith(saved) ? body.slice(saved.length) : `not on ${saved.length} saved`,
+      verdict: this.#verdicts.get(0)?.join() ?? "none",
+      past: body.startsWith(saved) ? body.slice(saved.length) : `not the ${saved.length} saved`,
     };
   }
 
@@ -9494,12 +9574,21 @@ export class Replay {
             marks: [{ from: 0, to: 6, key: "link", value }],
           });
           // docs/spec/mutations/revisions.yaml, Patch; lean/Embedded/Told.lean, restore_keeps
-          const restored = await new Replay(this.seed).#restoredBeside(page);
-          this.#say(`restored beside another's typing: ${JSON.stringify(restored)}`);
-          if (restored.past !== "hello")
+          for (const by of ["retyped", "corrected", "twice", "ahead"] as const) {
+            const { verdict, past } = await new Replay(this.seed).#restoredBeside(page, by);
+            this.#say(`restored beside, ${by}: ${verdict} ${JSON.stringify(past)}`);
+            if (verdict !== "" || past !== "hello")
+              this.#fail(
+                "lost",
+                `a restore of a body, written before others typed "hello" on it (${by}), was judged ${JSON.stringify(verdict)} and left ${JSON.stringify(past)} past the saved text`,
+              );
+          }
+          const unreached = await new Replay(this.seed).#restoredBeside("shown", "retyped");
+          this.#say(`restored beside, unreached: ${JSON.stringify(unreached)}`);
+          if (unreached.verdict !== "replaced")
             this.#fail(
-              "lost",
-              `a restore of a body, written before another typed "hello" on it by way of a character taken back, was answered ${restored.answered} and left ${JSON.stringify(restored.past)} past the saved text`,
+              "read",
+              `a restore written on a version no kept fold reaches was judged ${JSON.stringify(unreached.verdict)}`,
             );
           const takes: [string, "body" | "rich", Value, Value, boolean][] = [
             ["text, its reader barred between,", "body", page, `${page}${secret}`, true],

@@ -433,6 +433,7 @@ const NAMES = [
   "twin",
   "jot",
   "mend",
+  "capped",
   "strict",
   "doubled",
   "barred",
@@ -3058,6 +3059,15 @@ const notes = {
     args: { id: v.id("notes"), body: v.string() },
     handler: async (ctx, { id, body }) => {
       if ((await ctx.db.get("notes", id)) !== null) await ctx.db.patch("notes", id, { body });
+      return null;
+    },
+  }),
+  /** docs/spec/fields/log.yaml, Prepared: a write of a held body its handler cuts to `most`
+   * characters. */
+  capped: replicated.mutation({
+    args: { id: v.id("notes"), body: v.string(), most: v.number() },
+    handler: async (ctx, { id, body, most }) => {
+      await ctx.db.patch("notes", id, { body: body.slice(0, most) });
       return null;
     },
   }),
