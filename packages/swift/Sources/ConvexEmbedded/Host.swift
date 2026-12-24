@@ -476,7 +476,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     open(auth) { _ in }
   }
 
-  private final class Installed {
+  private final class Installed: @unchecked Sendable {
     let token: TokenSource
     init(_ token: @escaping TokenSource) { self.token = token }
   }
