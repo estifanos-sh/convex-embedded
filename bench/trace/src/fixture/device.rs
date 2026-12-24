@@ -17,17 +17,33 @@ pub fn revisions() -> std::sync::Arc<TableDef> {
     std::sync::Arc::new(TableDef {
         name: REVISIONS.to_owned(),
         placement: TablePlacement::Replicated,
-        columns: vec![ColumnDef {
-            name: "revId".to_owned(),
-            field: Some("revId".to_owned()),
-        }],
+        columns: ["revId", "origin", "place", "createdAt"]
+            .into_iter()
+            .map(|name| ColumnDef {
+                name: name.to_owned(),
+                field: Some(name.to_owned()),
+            })
+            .collect(),
         merge_fields: Vec::new(),
         document: None,
-        indexes: vec![IndexDef {
-            name: "by_revid".to_owned(),
-            fields: vec!["revId".to_owned()],
+        indexes: [
+            ("by_revid", vec!["revId"]),
+            (
+                "by_origin_and_createdat_and_revid",
+                vec!["origin", "createdAt", "revId"],
+            ),
+            (
+                "by_origin_and_place_and_createdat_and_revid",
+                vec!["origin", "place", "createdAt", "revId"],
+            ),
+        ]
+        .into_iter()
+        .map(|(name, fields)| IndexDef {
+            name: name.to_owned(),
+            fields: fields.into_iter().map(str::to_owned).collect(),
             columns: None,
-        }],
+        })
+        .collect(),
         search_indexes: Vec::new(),
         vector_indexes: Vec::new(),
         staged_vectors: Vec::new(),
