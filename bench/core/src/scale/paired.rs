@@ -72,6 +72,7 @@ pub(super) mod recovered;
 pub(super) mod refenced;
 pub(super) mod rejoined;
 pub(super) mod removed;
+pub(super) mod renamed;
 pub(super) mod reopened;
 pub(super) mod repointed;
 pub(super) mod resealed;

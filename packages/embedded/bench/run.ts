@@ -889,6 +889,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core created page", core, ["scale", "created", notes, socket, dir("created")], "costs"],
     ["core own writes", core, ["scale", "owned", notes, socket, dir("owned")], "costs"],
     ["core followed rows", core, ["scale", "followed", notes, socket, dir("followed")], "costs"],
+    ["core renamed session", core, ["scale", "renamed", notes, socket, dir("renamed")], "costs"],
     ["core scrolled list", core, ["scale", "scrolled", notes, socket, dir("scrolled")], "costs"],
     ["core resident rows", core, ["scale", "resident", notes, socket, dir("resident")], "costs"],
     ["core grown list", core, ["scale", "grown", notes, pack, socket, dir("grown")], "costs"],

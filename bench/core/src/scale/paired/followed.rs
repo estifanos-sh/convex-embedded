@@ -1021,7 +1021,7 @@ fn answered(heard: &[String]) -> [usize; 3] {
 }
 
 /// `blocks:type`'s arguments typing `typed` after `base`.
-fn typing(space: &Value, block: &Value, base: &str, typed: &str) -> Value {
+pub(super) fn typing(space: &Value, block: &Value, base: &str, typed: &str) -> Value {
     object(&[
         ("space", space.clone()),
         ("block", block.clone()),

@@ -557,8 +557,19 @@ pub(super) fn id(socket: &mut Socket, table: &str, at: usize) -> Result<Value, S
         .ok_or_else(|| format!("the deployment holds no {table} row {at}"))
 }
 
-/// The demo's page view on device `at`: the space, the page and its blocks.
+/// [`showing`], the world settled after it.
 pub(super) fn watch(
+    world: &mut World,
+    at: usize,
+    space: &Value,
+    page: &Value,
+) -> Result<(), String> {
+    showing(world, at, space, page)?;
+    world.settle()
+}
+
+/// The demo's page view on device `at`: the space, the page and its blocks.
+pub(super) fn showing(
     world: &mut World,
     at: usize,
     space: &Value,
@@ -590,8 +601,7 @@ pub(super) fn watch(
                 hosted: true,
             })
             .collect(),
-    )?;
-    world.settle()
+    )
 }
 
 /// Alice's shared space with Bob joined by link, each holding its page and a block of their own:
