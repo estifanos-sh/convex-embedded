@@ -2085,6 +2085,206 @@ theorem dropped_above :
     | root stands => exact absurd stands (by decide)
     | under stands _ => simp [moved, Move.act] at stands
 
+/-! ### The ops as sent, and when each took effect whole
+
+What joins the slots to the fold. An item's slots lie under its id: its seat at `[id, 0]`, the key it stands at
+with its parent, and its values, entries and texts past that. `Sent.Ran` is the fold's step only where an op took
+effect whole. Every other way the fold runs one is no step here, and the record that holds it is kept as not
+whole: an op of an item that does not stand or shows on no page, a put of an id that stands, a drop or a move
+come ahead of its item (docs/spec/sync/peers.yaml, Ahead) in its own fold, the put that meets it in a later one,
+whether it is dropped there, moved or left at home, a key already taken, a move that would close a cycle, a write
+its floor refuses, and one that changes nothing.
+
+An op names two things no slot of it holds. The heads of an entry's path are prefixes of the slot it puts, so
+they say no more than it, and a clear above takes both. A room record's rank is kept with a record only where an
+op of it left it as a floor, a slot beside the value it wrote, which the documents hold and answer; where none
+did it changed nothing, and the record is kept without it. -/
+
+inductive Sent where
+  | nest (id seat : Nat) (values : List (Slot × Nat))
+  | hang (id seat : Nat)
+  | edit (id : Nat) (touch : Touch)
+  | typed (id : Nat) (at_ : Slot) (op : Op)
+  | drop (id : Nat)
+
+def Sent.id : Sent → Nat
+  | .nest id .. | .hang id _ | .edit id _ | .typed id .. | .drop id => id
+
+def Sent.edits : Sent → List Edit
+  | .nest id seat values => .touch (.put [id, 0] seat) :: values.map fun (at_, v) => .touch (.put (id :: at_) v)
+  | .hang id seat => [.touch (.put [id, 0] seat)]
+  | .edit _ touch => [.touch touch]
+  | .typed id at_ op => [.text (id :: at_) op]
+  | .drop id => [.touch (.clear [id])]
+
+/-- The nodes the slots hold, `above` reading a seat's parent; a list's items have none. -/
+def nodesOf (above : Int → Option Nat) (slots : Slots) : Nodes := fun id => (slots [id, 0]).map above
+
+def Sent.move (above : Int → Option Nat) : Sent → Move
+  | .nest id seat _ | .hang id seat => .hang id (above seat)
+  | .edit id _ | .typed id .. => .edit id
+  | .drop id => .drop id
+
+/-- A touch of an item's own slots, its seat aside. -/
+def Touch.inside (id : Nat) (touch : Touch) : Prop := ∀ other, touch.covers [other, 0] = false ∧
+  ∀ at_, touch.covers at_ = true → ∃ rest, at_ = id :: rest
+
+/-- What the fold holds: the slots, the texts, and the items a drop or a move that came ahead waits on. -/
+structure Fielded where
+  at_ : Listed
+  waits : Nat → Prop
+
+inductive Sent.Ran (above : Int → Option Nat) (st : Fielded) : Sent → Prop where
+  | nest {id seat : Nat} {values : List (Slot × Nat)}
+      (fresh : ∀ rest, st.at_.slots (id :: rest) = none) (unmet : ¬st.waits id)
+      (under : (Move.hang id (above seat)).met (nodesOf above st.at_.slots))
+      (once : (values.map (·.1)).Nodup) (apart : ∀ v ∈ values, v.1 ≠ [0]) :
+      Sent.Ran above st (.nest id seat values)
+  | hang {id seat : Nat} (shown : Shown (nodesOf above st.at_.slots) id)
+      (under : (Move.hang id (above seat)).met (nodesOf above st.at_.slots))
+      (moved : st.at_.slots [id, 0] ≠ some (seat : Int)) : Sent.Ran above st (.hang id seat)
+  | edit {id : Nat} {touch : Touch} (shown : Shown (nodesOf above st.at_.slots) id)
+      (own : touch.inside id) (met : touch.met st.at_.slots) : Sent.Ran above st (.edit id touch)
+  | typed {id : Nat} {at_ : Slot} {op : Op} (shown : Shown (nodesOf above st.at_.slots) id)
+      (met : Took (st.at_.texts (id :: at_)) [op]) : Sent.Ran above st (.typed id at_ op)
+  | drop {id : Nat} (shown : Shown (nodesOf above st.at_.slots) id) : Sent.Ran above st (.drop id)
+
+def Runs (above : Int → Option Nat) (st : Fielded) : List Sent → Prop
+  | [] => True
+  | op :: later => op.Ran above st ∧ Runs above ⟨edited op.edits st.at_, st.waits⟩ later
+
+theorem edited_append (a b : List Edit) (st : Listed) : edited (a ++ b) st = edited b (edited a st) := by
+  simp [edited]
+
+theorem meets_append {a b : List Edit} {st : Listed} (first : Meets st a) (later : Meets (edited a st) b) :
+    Meets st (a ++ b) := by
+  induction a generalizing st with
+  | nil => exact later
+  | cons edit a ih => exact ⟨first.1, ih first.2 later⟩
+
+theorem shown_stands {nodes : Nodes} {id : Nat} (shown : Shown nodes id) : (nodes id).isSome = true := by
+  cases shown with
+  | root stands => simp [stands]
+  | under stands _ => simp [stands]
+
+/-- Values put in slots that hold nothing, no slot twice, each change what they meet. -/
+theorem puts_meet {id : Nat} (values : List (Slot × Nat)) {st : Listed} (once : (values.map (·.1)).Nodup)
+    (fresh : ∀ v ∈ values, st.slots (id :: v.1) = none) :
+    Meets st (values.map fun (at_, v) => .touch (.put (id :: at_) v)) := by
+  induction values generalizing st with
+  | nil => trivial
+  | cons v values ih =>
+    simp only [List.map_cons, List.nodup_cons, List.mem_map, not_exists, not_and] at once
+    refine ⟨by simp [Edit.met, Touch.met, fresh v (List.mem_cons_self ..)], ih once.2 fun other mem => ?_⟩
+    have off : ¬v.1 = other.1 := fun eq => once.1 other mem eq.symm
+    simp [Edit.act, Touch.act, Touch.covers, off, fresh other (List.mem_cons_of_mem _ mem)]
+
+theorem ran_meets {above : Int → Option Nat} {st : Fielded} {op : Sent} (ran : op.Ran above st) :
+    Meets st.at_ op.edits := by
+  cases ran with
+  | nest fresh unmet under once apart =>
+    refine ⟨by simp [Edit.met, Touch.met, fresh], puts_meet _ once fun v mem => ?_⟩
+    have off : ¬[0] = v.1 := fun eq => apart v mem eq.symm
+    simp [Edit.act, Touch.act, Touch.covers, off, fresh]
+  | hang shown under moved => exact ⟨moved, trivial⟩
+  | edit shown own met => exact ⟨met, trivial⟩
+  | typed shown met => exact ⟨met, trivial⟩
+  | @drop id shown =>
+    have stood := shown_stands shown
+    exact ⟨⟨[id, 0], by simp [List.isPrefixOf], by simpa [nodesOf] using stood⟩, trivial⟩
+
+theorem runs_meet {above : Int → Option Nat} {ops : List Sent} {st : Fielded} (runs : Runs above st ops) :
+    Meets st.at_ (ops.flatMap Sent.edits) := by
+  induction ops generalizing st with
+  | nil => trivial
+  | cons op later ih =>
+    rw [List.flatMap_cons]
+    exact meets_append (ran_meets runs.1) (ih runs.2)
+
+/-- The slots an op leaves are the nodes its move leaves. -/
+theorem ran_moves {above : Int → Option Nat} {st : Fielded} {op : Sent} (ran : op.Ran above st) :
+    nodesOf above (edited op.edits st.at_).slots = (op.move above).act (nodesOf above st.at_.slots) ∧
+      (op.move above).met (nodesOf above st.at_.slots) := by
+  cases ran with
+  | @nest id seat values fresh unmet under once apart =>
+    refine ⟨funext fun other => ?_, under⟩
+    have rest : (edited (values.map fun (at_, v) => .touch (.put (id :: at_) v))
+        (Edit.act st.at_ (.touch (.put [id, 0] seat)))).slots [other, 0] =
+        (Edit.act st.at_ (.touch (.put [id, 0] seat))).slots [other, 0] := by
+      refine untouched_slot _ fun t mem => ?_
+      simp only [List.mem_map, Edit.touch.injEq] at mem
+      obtain ⟨v, at_, rfl⟩ := mem
+      have off : ¬v.1 = [0] := apart v at_
+      simp [Touch.covers, off]
+    show Option.map above ((edited _ (Edit.act _ _)).slots [other, 0]) = _
+    rw [rest]
+    by_cases here : other = id
+    · subst here; simp [Edit.act, Touch.act, Touch.covers, Sent.move, Move.act]
+    · have off : ¬id = other := fun eq => here eq.symm
+      simp [Edit.act, Touch.act, Touch.covers, Sent.move, Move.act, here, off, nodesOf]
+  | @hang id seat shown under moved =>
+    refine ⟨funext fun other => ?_, under⟩
+    by_cases here : other = id
+    · subst here; simp [Sent.edits, edited, nodesOf, Edit.act, Touch.act, Touch.covers, Sent.move, Move.act]
+    · have off : ¬id = other := fun eq => here eq.symm
+      simp [Sent.edits, edited, nodesOf, Edit.act, Touch.act, Touch.covers, Sent.move, Move.act, here, off]
+  | edit shown own met =>
+    exact ⟨funext fun other => by
+      simp [Sent.edits, edited, nodesOf, Edit.act, Touch.act, (own other).1, Sent.move, Move.act], shown⟩
+  | typed shown met => exact ⟨rfl, shown⟩
+  | @drop id shown =>
+    refine ⟨funext fun other => ?_, shown⟩
+    by_cases here : other = id
+    · subst here
+      simp [Sent.edits, edited, nodesOf, Edit.act, Touch.act, Touch.covers, Sent.move, Move.act]
+    · have off : ¬id = other := fun eq => here eq.symm
+      simp [Sent.edits, edited, nodesOf, Edit.act, Touch.act, Touch.covers, Sent.move, Move.act, here, off]
+
+theorem runs_move {above : Int → Option Nat} {ops : List Sent} {st : Fielded} (runs : Runs above st ops) :
+    Moves (nodesOf above st.at_.slots) (ops.map (Sent.move above)) ∧
+      nodesOf above (edited (ops.flatMap Sent.edits) st.at_).slots =
+        moved (ops.map (Sent.move above)) (nodesOf above st.at_.slots) := by
+  induction ops generalizing st with
+  | nil => exact ⟨trivial, rfl⟩
+  | cons op later ih =>
+    obtain ⟨eq, met⟩ := ran_moves runs.1
+    obtain ⟨moves, last⟩ := ih runs.2
+    rw [List.flatMap_cons, edited_append, last]
+    rw [show nodesOf above (Fielded.at_ ⟨edited op.edits st.at_, st.waits⟩).slots = _ from eq] at moves ⊢
+    exact ⟨⟨met, moves⟩, rfl⟩
+
+/-- **A follow of a list, a tree or a keyed field tells nothing the pages do not.** Every op of the folds handed
+tells one change of each slot it names, between what the device holds and what the documents show, or a character
+or a mark that stands, and every item it puts, moves, edits or types in is one the pages show. -/
+theorem sent_untold {above : Int → Option Nat} {st : Fielded} {ops : List Sent} (runs : Runs above st ops)
+    (all : alone (ops.flatMap Sent.edits) = true) (rule : steady (ops.map (Sent.move above)) = true) :
+    let now := edited (ops.flatMap Sent.edits) st.at_
+    ∀ op ∈ ops, (∀ edit ∈ op.edits, match edit with
+        | .touch t => t.tells st.at_.slots now.slots
+        | .text at_ op => op.tells (st.at_.texts at_) (now.texts at_)) ∧
+      ((op.move above).drops = true ∨ Shown (nodesOf above now.slots) op.id) := by
+  intro now op mem
+  refine ⟨fun edit held => listed_untold (runs_meet runs) all edit (List.mem_flatMap.mpr ⟨op, mem, held⟩), ?_⟩
+  obtain ⟨moves, last⟩ := runs_move runs
+  have shown := touched_shown moves rule _ (List.mem_map.mpr ⟨op, mem, rfl⟩)
+  show _ ∨ Shown (nodesOf above (edited _ _).slots) _
+  rw [last]
+  cases op with
+  | drop id => exact .inl rfl
+  | nest id seat values => exact .inr shown
+  | hang id seat => exact .inr shown
+  | edit id touch => exact .inr shown
+  | typed id at_ op => exact .inr shown
+
+/-- The fold as it stands, an op come ahead handed as a drop and the put that meets it as a put: the item's
+value 83 is told and the item never stood. -/
+theorem met_tells : let put : List Edit := [.touch (.put [7, 0] 1), .touch (.put [7, 1] 83)]
+    alone put = true ∧ ∀ slots : Slots, slots [7, 1] = none →
+      ¬(Touch.put [7, 1] 83).tells slots slots := by
+  refine ⟨by decide, fun slots none_ told => ?_⟩
+  have := told.2
+  rw [none_] at this; cases this
+
 /-! ### A follow that stops at its page's version
 
 A follow may be answered up to `p`, the version its page named, while the head goes on. A former reader then
