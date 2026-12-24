@@ -625,7 +625,7 @@ export class Registry {
             validate(called);
             answered = await this.#globals.run(async () =>
               stale
-                ? await this.store.read(ctx.version, async (read) => {
+                ? await this.store.read(ctx.version - this.older, async (read) => {
                     const body = async (): Promise<{ held: unknown; json: JSONValue }> => {
                       this.#start(read, called);
                       return crossing(await run(this.ctx(read, called, false, job), given));
@@ -753,6 +753,9 @@ export class Registry {
   /** Where set, the function whose every nested call loses its caller's transaction, as one
    * crossing a limit as its module loads does ({@link Ctx.load}). */
   losing: string | undefined;
+
+  /** How many versions behind its caller's a stale read runs (docs/spec/runtime/meta.yaml, Stale). */
+  older = 0;
 
   /** A nested call of `name` starting in `ctx`'s transaction: its module's context, at every call,
    * inside the limits it was handed, which Convex sets before the call's context runs

@@ -5135,7 +5135,7 @@ export class Growth {
    * ({@link Replay.strayed}), the rows it has read ({@link Replay.reread}), the
    * meter a stale one runs on
    * ({@link Replay.staled}), the writes it must seat
-   * ({@link Replay.seated}) and defer ({@link Replay.deferred}), the room rows it writes alone
+   * ({@link Replay.seated}), a write its nested call alone makes ({@link Replay.relayed}), and defer ({@link Replay.deferred}), the room rows it writes alone
    * ({@link Replay.lodged}), the identity read it hands back
    * ({@link Replay.knowing}), what it may return ({@link Replay.bounded}), and what a client
    * tells its application while its provider waits on another account ({@link Waited}), when a
@@ -5157,6 +5157,7 @@ export class Growth {
       ...(await new Replay(SEED).reread()),
       ...(await new Replay(SEED).staled()),
       ...(await new Replay(SEED).seated()),
+      ...(await new Replay(SEED).relayed()),
       ...(await new Replay(SEED).lodged()),
       ...(await new Replay(SEED).knowing()),
       ...(await new Replay(SEED).bounded()),

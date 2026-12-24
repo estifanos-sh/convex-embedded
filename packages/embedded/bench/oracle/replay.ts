@@ -593,6 +593,7 @@ interface Sent {
     | "staled"
     | "deferring"
     | "strewing"
+    | "relayed"
     | "oversending";
   readonly args: Record<string, Value>;
   readonly counter: number;
@@ -6259,6 +6260,29 @@ export class Replay {
     return { failures, walked, limited, thrown };
   }
 
+  /** docs/spec/fields/log.yaml, Snapshot; docs/spec/runtime/meta.yaml, Stale: a held text a nested
+   * call alone writes, its push's stale reads on the transaction's own snapshot and on an older one,
+   * folds into the row as the transaction began. */
+  async relayed(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      for (const older of [0, 1]) {
+        const { key, viewed } = await this.#grown();
+        const sent = await this.#jot(key, ["body"], "y", undefined, "relayed");
+        this.#registry.older = older;
+        await this.#push([sent]);
+        this.#registry.older = 0;
+        const answered = this.#answers.get(sent.counter) ?? "nothing";
+        const body = valueText(Registry.value(this.#row(key).body ?? null));
+        if (answered !== "merge" || body !== `${viewed}y`)
+          this.#red(
+            "refused",
+            `a held text a nested call alone wrote, its push reading a snapshot ${older} version(s) behind, was answered ${answered} and left ${body.length} characters of ${viewed.length + 1}`,
+          );
+        await this.#settle();
+      }
+    });
+  }
+
   /** docs/spec/fields/log.yaml, Snapshot: a push of the first and the last of one started row's held
    * texts, as their refs sort, beside a push of the one between: the indexes either reads what the
    * other writes through, over which Convex would run the later again. */
@@ -9434,6 +9458,7 @@ export class Replay {
     written: readonly string[],
     typing: string,
     label?: string,
+    name: "jot" | "relayed" = "jot",
   ): Promise<Sent> {
     const id = this.#ids.get(key);
     if (id === undefined) this.#fail("threw", `the device holds no id for ${key}`);
@@ -9442,15 +9467,15 @@ export class Replay {
     const values: Record<string, string> = {};
     const held: HeldSent[] = [];
     for (const field of written) {
-      const name = [...this.#app.kinds.keys()].find((each) => each === field);
-      if (name === undefined) this.#fail("threw", `jot names no held text ${field}`);
-      const viewed = await this.#view(key, name, new Map(), new Map());
+      const kind = [...this.#app.kinds.keys()].find((each) => each === field);
+      if (kind === undefined) this.#fail("threw", `jot names no held text ${field}`);
+      const viewed = await this.#view(key, kind, new Map(), new Map());
       const value = `${valueText(await viewed.field.render())}${typing}`;
       values[field] = value;
-      held.push({ ...(await this.#held(viewed, name, value, counter)), argument: field });
+      held.push({ ...(await this.#held(viewed, kind, value, counter)), argument: field });
     }
     const args = { id, ...values, ...(label === undefined ? {} : { label }) };
-    return this.#sent("jot", args, counter, key, false, held, undefined, (model) => {
+    return this.#sent(name, args, counter, key, false, held, undefined, (model) => {
       const row = model.get(key);
       if (row !== undefined) model.set(key, { ...row, ...values });
     });

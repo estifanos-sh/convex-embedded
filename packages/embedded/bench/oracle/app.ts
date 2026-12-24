@@ -352,6 +352,7 @@ const NAMES = [
   "reread",
   "deferring",
   "strewing",
+  "relayed",
   "known",
   "knownOver",
   "knowing",
@@ -1140,6 +1141,9 @@ const labelled = makeFunctionReference<"mutation", { id: string; label: string }
   "notes:label",
 );
 const jotted = makeFunctionReference<"mutation", { id: string; note: string }, null>("notes:jot");
+const jottedBody = makeFunctionReference<"mutation", { id: string; body: string }, null>(
+  "notes:jot",
+);
 const labelledEcho = makeFunctionReference<"mutation", { id: string; label: string }, unknown>(
   "notes:echo",
 );
@@ -2997,6 +3001,14 @@ const notes = {
     },
     handler: async (ctx, { id, ...values }) => {
       await ctx.db.patch("notes", id, values);
+      return null;
+    },
+  }),
+  /** docs/spec/fields/log.yaml, Snapshot: `jot`, by a nested call alone. */
+  relayed: replicated.mutation({
+    args: { id: v.id("notes"), body: v.string() },
+    handler: async (ctx, args) => {
+      await ctx.runMutation(jottedBody, args);
       return null;
     },
   }),
