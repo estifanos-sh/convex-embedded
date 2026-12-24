@@ -1,6 +1,5 @@
 /-!
-# A field row's argument is handed a head only to a cap-holder, and leaks nothing to one the
-# application refuses
+# A field row's argument hand-off gated by the caller's capability
 
 The model of the capability that gates the hand-off of a collaborative field's head value into a
 run's declared argument (fields/log.yaml, Needed, Reads). A record's field row names a field and
@@ -12,43 +11,48 @@ read has that field's head handed into an argument its handler can store or thro
 disclosure (principles.yaml, Authorization).
 
 A design that hands only a value the caller's cap is minted over closes the disclosure but does not
-converge: a current member saving a field another writer typed has a stale digest, so it would
-renew forever as the head keeps moving, and one unanswered push blocks every later write
-(principles.yaml, NoLoss). So the head must be handed to a member whose edit is live, and the gate
-is two layers:
+converge: a current member saving a field another writer typed has a stale digest, so it renews
+forever as the head keeps moving, and one unanswered push blocks every later write (principles.yaml,
+NoLoss). So the head is handed to a cap-holder, and the application refuses one no longer entitled
+(principles.yaml, Authorization: a mutation checks access again). The gate (coordinator and E1,
+2026-12-24):
 
-- **The deployment refuses a caller with no verifying cap of the named field** before the read
-  (`capabilityMissing`/`capabilityForeign`): a cross-field attacker, naming a field it was never
-  disclosed, is refused and reads nothing. This is the one check that closes the disclosure, since
-  such a caller holds no grant of the field (`fields_grant` gives none).
-- **A verifying cap is handed the head, and the application refuses a removed member** (principles.
-  yaml, Authorization: a mutation checks access again). A caller that once held the field but may
-  not now (a removed member, or a stale digest or bound) is still handed the head so a member still
-  writing rebases; the application's handler is what refuses one no longer entitled. The hand-off
-  guards the error channel so that refusal leaks nothing: every error after the hand-off —
-  `validateJson` (which runs outside the run's try), a settle schema error, a crossing refusal — is
-  a plain `EMBEDDED_REJECTED` carrying no handler data and no `argued` digests. The commit rests on
-  the application refusing a removed member's write, stated as the assumption `appAllows`.
+- **No verifying cap of the named field, and not the caller's own insert**: refuse
+  `EMBEDDED_REJECTED` before the read; the device keeps the call as a rejected revision. A caller
+  never disclosed the field (a cross-field attacker, or a member adding an optional field another
+  writer started while it held the field absent, disclosure.yaml, Absent) never reaches the head.
+  The deployment cannot tell the two apart, so the honest second filler of an empty optional field
+  is refused and kept, as an upsert is (coordinator, 2026-12-24); the rule says so.
+- **Verifying cap within the bound** (`disclosed === digest(head without the record's own ops)` and
+  `headAt ≤ upTo`): the caller holds this value. Hand the head; the handler's own errors stand
+  (principles.yaml, Convex).
+- **A verifying cap past the bound, or the caller's own insert another writer has since written**
+  (a split push): hand the head so a member still writing rebases, guarded — the run commits only
+  where it wrote the named field from that argument, else the record is refused `EMBEDDED_REJECTED`
+  committing nothing, and every error after the hand-off (in a record with any guarded row) is a
+  plain `EMBEDDED_REJECTED` carrying no handler data and no `argued` digests. The commit rests on
+  the application refusing a removed member's write (`appAllows`), stated in the spec and app docs.
+- **No head**, or an own insert nobody wrote since (its own value): no cap needed.
 
-So the head reaches a caller only as a value it holds (its own insert, or a cap minted over the
-head within the bound), or as one the application authorizes it to write (`appAllows`); a caller the
-deployment or the application refuses observes nothing. A field with no head needs no cap, and a row
-the caller inserted holds its own value only while nobody wrote since the insert, checked against
-the born value's digest, as a cap is (feeds.yaml, Reasked).
+So the head reaches a caller only as a value it holds (within the bound) or as one it wrote into
+the named field as a member the application allows; a caller the application refuses, or one the
+deployment refuses for no cap, never observes it.
 
-Two measurements the code must honour, not visible in this abstract model:
+Two measurements the code must honour (E1):
 
-1. The digest is compared with the exact value that would be handed, which for a field-log row is
-   the row value with its unfolded log entries folded in (bases.ts, `#moved`, `through`), not the
-   stored row; otherwise another writer's unsettled ops pass under a matching digest.
-2. `Capabilities.bound` serves held fields today (chunks.ts); a field-log row needs its own head
-   and position supplied to it.
+1. The digest compares against the head **without the record's own ops** — for a field-log row the
+   row value with other writers' unfolded log entries folded in (bases.ts, `#moved`, `through`) but
+   not this record's edit, which is `render(S)`; comparing against the handed value `render(S + ops)`
+   never matches a real edit, so every edit would take the guarded path.
+2. The commit of a guarded row is only the named write-back (condition 1): a handler that returns
+   quietly for a non-member (`return null`) but copied the argument into another field commits
+   nothing, since it did not write the named field from that argument.
 -/
 
 namespace Embedded.Argued
 
 /-- A capability as a disclosure mints it: the caller and field it was minted for, the digest of the
-value it was shown, and the bound past which it reads nothing. -/
+head it was shown (the head without the caller's own ops), and the bound past which it reads nothing. -/
 structure Cap where
   identity : Nat
   field : Nat
@@ -56,10 +60,11 @@ structure Cap where
   upTo : Nat
 deriving DecidableEq, Repr
 
-/-- A record's field row at the hand-off. `head` is the value that would be handed (for a field-log
-row, the row with its unfolded entries; absent when the field has none) at position `headAt`. `born`
-is the value the caller's insert of the row seeded, where `own`. `appAllows` is whether the
-application's handler authorizes this caller's write of the field (principles.yaml, Authorization). -/
+/-- A record's field row at the hand-off. `head` is the field's head without the record's own ops
+(`render(S)`, absent when the field has none) at position `headAt`. `born` is the value the caller's
+insert seeded, where `ownInsert`. `wroteNamed` is whether the run wrote the named field from that
+argument. `appAllows` is whether the application's handler authorizes the write (principles.yaml,
+Authorization). -/
 structure Row where
   caller : Nat
   field : Nat
@@ -67,20 +72,20 @@ structure Row where
   headAt : Nat
   born : Option Nat
   cap : Option Cap
-  own : Bool
+  ownInsert : Bool
+  wroteNamed : Bool
   appAllows : Bool
 deriving DecidableEq, Repr
 
-/-- The cap verifies for this row's caller and field: a disclosure minted it for them. This is the
-deployment's check, and the one that refuses a cross-field caller before the read. -/
+/-- The cap verifies for this row's caller and field: a disclosure minted it for them. -/
 def Row.verifyingCap (r : Row) : Bool :=
   match r.cap with
   | some c => c.identity = r.caller && c.field = r.field
   | none => false
 
-/-- The caller holds the exact head value within the cap's bound: the cap verifies, its `disclosed`
-digest is the head's (the value digest, not only the position), and the head stands within `upTo`.
-Such a caller provably holds the value handed, so it needs no reliance on the application's check. -/
+/-- The caller holds the exact head within the bound: the cap verifies, its `disclosed` is the head
+(without the record's own ops), and the head stands within `upTo` — the value digest beside the
+position. -/
 def Row.withinBound (r : Row) : Bool :=
   match r.cap, r.head with
   | some c, some v => c.identity = r.caller && c.field = r.field && c.disclosed = v && r.headAt ≤ c.upTo
@@ -88,144 +93,161 @@ def Row.withinBound (r : Row) : Bool :=
 
 /-- The caller inserted the row and nothing has been written since: its head is the value it
 seeded, checked by digest as a cap is. -/
-def Row.ownFresh (r : Row) : Bool := r.own && (r.head = r.born)
+def Row.ownFresh (r : Row) : Bool := r.ownInsert && (r.head = r.born)
+
+/-- The hand-off and run takes the guarded path: a verifying cap past the bound, or the caller's own
+insert another writer has since written (not fresh). -/
+def Row.guarded (r : Row) : Bool := !r.ownFresh && !r.withinBound && (r.verifyingCap || r.ownInsert)
 
 /-- What became of the record at the hand-off and run. -/
 inductive Ran where
-  /-- The field had no head: the run proceeds, nothing of a head handed. -/
+  /-- The field had no head: the run proceeds, nothing handed. -/
   | noHead
-  /-- The deployment refused before the read: the handler never ran. -/
+  /-- No cap and not own: refused before the read and kept as a rejected revision; the head was
+  not read. -/
   | refusedBeforeRead
-  /-- The head was handed, the handler erred, and a plain `EMBEDDED_REJECTED` carrying no handler
-  data answered: nothing of the head reaches the caller. -/
+  /-- Own-fresh: the caller's own value stood. -/
+  | handedOwn
+  /-- Within the bound: the head, which the caller holds, was handed and committed. -/
+  | handedHeld
+  /-- Guarded, the run wrote the named field and the application allowed it: the head committed. -/
+  | committedHead
+  /-- Guarded, the run did not write the named field, or the application refused: a plain
+  `EMBEDDED_REJECTED` carrying no handler data, committing nothing. -/
   | plainRefused
-  /-- The head was handed and the handler committed: the head may reach a field the caller reads. -/
-  | committed
 deriving DecidableEq, Repr
 
-/-- Whether the head could reach the caller. -/
-def Ran.observes : Ran → Bool
-  | .committed => true
+/-- Whether the field's head could reach the caller. -/
+def Ran.observesHead : Ran → Bool
+  | .handedHeld => true
+  | .committedHead => true
   | _ => false
 
 /-- The deployment today: the head is always handed, so a handler may commit it anywhere. -/
-def today (r : Row) : Ran := if r.head = none then .noHead else .committed
+def today (r : Row) : Ran := if r.head = none then .noHead else .committedHead
 
 /-- A post-run check: the head is handed and the run refused where the caller may not read it, but
-the throw returned the head — modelled as committed, since the error carried handler data. -/
+the throw returned the head. -/
 def after (r : Row) : Ran := today r
 
-/-- The design: refuse a caller with no verifying cap of the named field before the read; a caller
-within the bound, or an own-fresh insert, holds the value and commits; a verifying cap past the
-bound (a stale digest or position) is handed the head, and the handler commits where the
-application allows while any error after the hand-off is a plain refusal (no handler data). -/
+/-- The design. -/
 def before (r : Row) : Ran :=
   match r.head with
   | none => .noHead
   | some _ =>
-    if r.ownFresh || r.withinBound then .committed
-    else if r.verifyingCap then
-      if r.appAllows then .committed else .plainRefused
+    if r.ownFresh then .handedOwn
+    else if r.withinBound then .handedHeld
+    else if r.verifyingCap || r.ownInsert then
+      if r.wroteNamed && r.appAllows then .committedHead else .plainRefused
     else .refusedBeforeRead
 
-/-- A cross-field attacker: it names a field it was never disclosed, so it holds no verifying cap,
-whatever mutation of its own it calls (`appAllows` true for that mutation). -/
+/-- A cross-field attacker, or a member adding an optional field another writer started: no cap, not
+its own insert. It is refused before the read and kept, never reaching the head. -/
 def foreign : Row where
-  caller := 1; field := 7; head := some 42; headAt := 5; born := none
-  cap := none; own := false; appAllows := true
+  caller := 1; field := 7; head := some 42; headAt := 5; born := none; cap := none
+  ownInsert := false; wroteNamed := true; appAllows := true
 
 /-- A member removed since its last page: its cap verifies, but the application refuses its write. -/
 def removed : Row where
   caller := 1; field := 7; head := some 99; headAt := 5; born := none
-  cap := some { identity := 1, field := 7, disclosed := 42, upTo := 9 }; own := false
-  appAllows := false
+  cap := some { identity := 1, field := 7, disclosed := 42, upTo := 9 }
+  ownInsert := false; wroteNamed := true; appAllows := false
 
 /-- A current member saving a field another writer typed: its cap verifies though its digest is
-stale (a plain write moved the value within the position bound, feeds.yaml, Renewed), and the
-application allows its write. -/
+stale (a plain write moved the value within the position bound, feeds.yaml, Renewed), it wrote the
+named field, and the application allows it. -/
 def member : Row where
   caller := 1; field := 7; head := some 99; headAt := 5; born := none
-  cap := some { identity := 1, field := 7, disclosed := 42, upTo := 9 }; own := false
-  appAllows := true
+  cap := some { identity := 1, field := 7, disclosed := 42, upTo := 9 }
+  ownInsert := false; wroteNamed := true; appAllows := true
+
+/-- A guarded caller whose handler returned without writing the named field from the argument
+(condition 1): it commits nothing, even though the application allowed the call. -/
+def quiet : Row where
+  caller := 1; field := 7; head := some 99; headAt := 5; born := none
+  cap := some { identity := 1, field := 7, disclosed := 42, upTo := 9 }
+  ownInsert := false; wroteNamed := false; appAllows := true
 
 /-- An honest member whose cap is minted over the head within the bound: it holds the exact value. -/
 def honest : Row where
   caller := 1; field := 7; head := some 42; headAt := 5; born := none
-  cap := some { identity := 1, field := 7, disclosed := 42, upTo := 9 }; own := false
-  appAllows := true
+  cap := some { identity := 1, field := 7, disclosed := 42, upTo := 9 }
+  ownInsert := false; wroteNamed := true; appAllows := true
 
-/-- A caller that inserted the row and edits its field before any page: its own value. -/
-def owned : Row where
-  caller := 1; field := 7; head := some 42; headAt := 0; born := some 42
-  cap := none; own := true; appAllows := true
+/-- A row this run inserted that another writer has since written (a split push): own, but not fresh
+(the head is not the born value). It takes the guarded path, not a refusal (condition 4b). -/
+def split : Row where
+  caller := 1; field := 7; head := some 99; headAt := 5; born := some 42; cap := none
+  ownInsert := true; wroteNamed := true; appAllows := true
 
-/-- A field with no head: no cap needed. -/
+/-- A field with no head. -/
 def absent : Row where
-  caller := 1; field := 7; head := none; headAt := 0; born := none
-  cap := none; own := false; appAllows := false
+  caller := 1; field := 7; head := none; headAt := 0; born := none; cap := none
+  ownInsert := false; wroteNamed := false; appAllows := false
 
-/-- Today hands the head of a field its caller never held: a disclosure. -/
-theorem today_discloses : ¬ foreign.verifyingCap ∧ ¬ foreign.ownFresh ∧ (today foreign).observes :=
-  ⟨by decide, by decide, by decide⟩
-
-/-- A post-run refusal still returns the head through the error. -/
-theorem after_discloses : ¬ foreign.verifyingCap ∧ (after foreign).observes := ⟨by decide, by decide⟩
-
-/-- The cross-field attacker is refused before the read and observes nothing: the one check that
-closes the disclosure. -/
-theorem foreign_refused : before foreign = .refusedBeforeRead ∧ ¬ (before foreign).observes :=
+/-- Today commits the head of a field its caller never held: a disclosure. -/
+theorem today_discloses : ¬ foreign.verifyingCap ∧ (today foreign).observesHead :=
   ⟨by decide, by decide⟩
 
-/-- A removed member, whose cap verifies, is handed the head, but the application refuses its write,
-so a plain refusal answers and it observes nothing — no handler data in the error, no commit. -/
-theorem removed_silent : before removed = .plainRefused ∧ ¬ (before removed).observes :=
+/-- A post-run refusal still returns the head through the error. -/
+theorem after_discloses : ¬ foreign.verifyingCap ∧ (after foreign).observesHead := ⟨by decide, by decide⟩
+
+/-- A caller with no cap of a field it did not insert is refused before the read and observes
+nothing of the head: the cross-field attack is closed. The honest second filler of an empty optional
+field is refused and kept, as an upsert is (condition 4a, coordinator's ruling). -/
+theorem foreign_refused : before foreign = .refusedBeforeRead ∧ ¬ (before foreign).observesHead :=
+  ⟨by decide, by decide⟩
+
+/-- A removed member, its cap verifying, is handed the head but the application refuses its write, so
+a plain refusal answers and it observes nothing — no handler data, no commit. -/
+theorem removed_silent : before removed = .plainRefused ∧ ¬ (before removed).observesHead :=
+  ⟨by decide, by decide⟩
+
+/-- A guarded caller whose handler did not write the named field from the argument commits nothing,
+even if the application allowed it: a quiet `return null` with a copy elsewhere leaks nothing
+(condition 1). -/
+theorem quiet_commits_nothing : before quiet = .plainRefused ∧ ¬ (before quiet).observesHead :=
   ⟨by decide, by decide⟩
 
 /-- A current member saving over another writer, its digest stale though its position is within the
-bound, is not within bound (the digest, not only the position, decides it), is handed the head, and
-its save commits: the convergence the digest-only design lacked (principles.yaml, NoLoss). -/
+bound, takes the guarded path (the digest, not the position, decides it), and its save commits: the
+convergence the digest-only design lacked (principles.yaml, NoLoss). -/
 theorem member_converges :
-    member.verifyingCap ∧ member.withinBound = false ∧ before member = .committed :=
+    member.verifyingCap ∧ member.withinBound = false ∧ before member = .committedHead :=
   ⟨by decide, by decide, by decide⟩
 
 /-- An honest member within the bound holds the exact value and commits, relying on no application
 check. -/
-theorem honest_within : honest.withinBound ∧ before honest = .committed := ⟨by decide, by decide⟩
+theorem honest_within : honest.withinBound ∧ before honest = .handedHeld := ⟨by decide, by decide⟩
+
+/-- A row the run inserted that another writer has since written takes the guarded path, not a
+refusal or a sent-argument hand-off (condition 4b). -/
+theorem split_guarded : split.guarded ∧ before split = .committedHead := ⟨by decide, by decide⟩
 
 /-- A field with no head is handed nothing, needing no cap. -/
 theorem absent_ok : before absent = .noHead := by decide
 
-/-- The disclosure is closed: the head is committed, so could reach the caller, only where the
-caller holds its own fresh value, or holds a verifying cap of the field and the application allows
-its write. A caller the deployment refuses (no cap) or the application refuses (`appAllows` false)
-never has the head committed. -/
-theorem before_discloses_only_entitled {r : Row} (h : (before r).observes) :
-    r.ownFresh ∨ r.withinBound ∨ (r.verifyingCap ∧ r.appAllows) := by
-  have hc : before r = .committed := by
+/-- The disclosure is closed: the head could reach the caller only within the bound (a value it
+holds) or as a guarded member who wrote the named field and whom the application allowed. A caller
+with no cap, or one the application refuses, never observes the head. -/
+theorem before_discloses_only_entitled {r : Row} (h : (before r).observesHead) :
+    r.withinBound ∨ (r.wroteNamed ∧ r.appAllows) := by
+  have hc : before r = .handedHeld ∨ before r = .committedHead := by
     cases hb : before r with
-    | committed => rfl
-    | _ => rw [hb] at h; exact absurd h (by simp [Ran.observes])
+    | handedHeld => exact Or.inl rfl
+    | committedHead => exact Or.inr rfl
+    | _ => rw [hb] at h; exact absurd h (by simp [Ran.observesHead])
   unfold before at hc
   split at hc
-  · exact absurd hc (by simp)
+  · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
   · split at hc
-    · next ho =>
-      rcases (Bool.or_eq_true _ _).mp ho with hf | hw
-      · exact Or.inl hf
-      · exact Or.inr (Or.inl hw)
+    · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
     · split at hc
+      · next hw => exact Or.inl hw
       · split at hc
-        · exact Or.inr (Or.inr ⟨by assumption, by assumption⟩)
-        · exact absurd hc (by simp)
-      · exact absurd hc (by simp)
-
-/-- A caller with no verifying cap of a field it did not insert fresh, the field having a head, is
-refused before the read: the handler never runs, so no forged foreign field reaches it. -/
-theorem before_refuses_foreign {r : Row} {v : Nat} (hv : r.head = some v)
-    (hc : r.verifyingCap = false) (ho : r.ownFresh = false) (hw : r.withinBound = false) :
-    before r = .refusedBeforeRead := by
-  unfold before
-  rw [hv]
-  simp [ho, hw, hc]
+        · split at hc
+          · next ha => exact Or.inr ((Bool.and_eq_true _ _).mp ha)
+          · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
+        · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
 
 end Embedded.Argued
