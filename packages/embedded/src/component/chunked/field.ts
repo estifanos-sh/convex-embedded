@@ -1266,10 +1266,11 @@ export class Field {
     if (old === undefined) throw new EmbeddedInvariantError("chunked: a container unspliced");
     const router = part.fold.router;
     const maps = part.maps;
+    const base = { router, maps };
     if (container.content === "keyed") {
       const slots = new Keyeds(kind).held(old);
       const view = { router, maps, chunks: [], ids: [], slots, values: [] };
-      return { address, written: now, takes: [{ kind: "whole", view }] };
+      return { address, written: now, base, takes: [{ kind: "whole", view }] };
     }
     if (container.content === "tree") {
       const subtrees = new Subtrees(old, now);
@@ -1277,10 +1278,10 @@ export class Field {
       const wanted = new Map<Inc, Payload>();
       for (const node of nodes) wanted.set(incOf(node.key.run), "chunk");
       await this.#read(part, wanted);
-      return { address, written: subtrees.written, takes: [{ kind: "stood", router, nodes }] };
+      return { address, written: subtrees.written, base, takes: [{ kind: "stood", nodes }] };
     }
     const listed = container.content === "list";
-    if (equalValues(old, now)) return { address, written: listed ? [] : null, takes: [] };
+    if (equalValues(old, now)) return { address, written: listed ? [] : null, base, takes: [] };
     const units = Field.#units(container.content, old, now);
     const runs = new Runs(units.old, units.now, units.same);
     const hunks =
@@ -1325,7 +1326,7 @@ export class Field {
       if (first === undefined || final === undefined) continue;
       const view = {
         router,
-        maps: part.fold.maps,
+        maps,
         chunks,
         ids: [],
         slots: [],
@@ -1350,7 +1351,7 @@ export class Field {
               : undefined,
         });
     }
-    return { address, written: listed ? now : null, takes };
+    return { address, written: listed ? now : null, base, takes };
   }
 
   /** {@link Intervals} */

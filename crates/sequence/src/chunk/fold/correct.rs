@@ -25,9 +25,23 @@ const ITEMS: u8 = 1;
 const WRITTEN: u8 = 2;
 const STOOD: u8 = 3;
 
-struct Documents {
+struct Base {
     router: Router,
     maps: Maps,
+}
+
+impl Base {
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        let router = Reader::whole(reader.slice()?, Router::read)?;
+        let mut maps = Maps::default();
+        for _ in 0..reader.count()? {
+            maps.insert(Reader::whole(reader.slice()?, Map::read)?);
+        }
+        Ok(Self { router, maps })
+    }
+}
+
+struct Documents {
     chunks: Vec<Chunk>,
     ids: Vec<Ids>,
     slots: Vec<Slots>,
@@ -36,11 +50,6 @@ struct Documents {
 
 impl Documents {
     fn read(reader: &mut Reader<'_>, listed: bool) -> Result<Self, Error> {
-        let router = Reader::whole(reader.slice()?, Router::read)?;
-        let mut maps = Maps::default();
-        for _ in 0..reader.count()? {
-            maps.insert(Reader::whole(reader.slice()?, Map::read)?);
-        }
         let mut chunk: fn(&[u8], u32) -> Result<Chunk, Refusal> = if listed {
             Chunk::decode_list
         } else {
@@ -48,8 +57,6 @@ impl Documents {
         };
         let chunks = numbered(reader, &mut chunk)?;
         Ok(Self {
-            router,
-            maps,
             chunks,
             ids: numbered(reader, &mut Ids::decode)?,
             slots: numbered(reader, &mut Slots::decode)?,
@@ -59,7 +66,7 @@ impl Documents {
 }
 
 struct Lent<'a> {
-    documents: &'a Documents,
+    base: &'a Base,
     chunks: Vec<&'a Chunk>,
     ids: Vec<&'a Ids>,
     slots: Vec<&'a Slots>,
@@ -67,9 +74,9 @@ struct Lent<'a> {
 }
 
 impl<'a> Lent<'a> {
-    fn new(documents: &'a Documents) -> Self {
+    fn new(base: &'a Base, documents: &'a Documents) -> Self {
         Self {
-            documents,
+            base,
             chunks: documents.chunks.iter().collect(),
             ids: documents.ids.iter().collect(),
             slots: documents.slots.iter().collect(),
@@ -79,8 +86,8 @@ impl<'a> Lent<'a> {
 
     fn view(&self) -> View<'_> {
         View {
-            router: &self.documents.router,
-            maps: &self.documents.maps,
+            router: &self.base.router,
+            maps: &self.base.maps,
             chunks: &self.chunks,
             ids: &self.ids,
             slots: &self.slots,
@@ -183,12 +190,13 @@ enum Take {
     Whole(Documents),
     Items(Documents, usize, usize),
     Written(Documents, Value, Option<Vec<Window>>),
-    Stood(Router, Vec<Node>),
+    Stood(Vec<Node>),
 }
 
 struct Part {
     address: Vec<String>,
     written: Value,
+    base: Option<Base>,
     takes: Vec<Take>,
 }
 
@@ -217,7 +225,6 @@ fn place(reader: &mut Reader<'_>) -> Result<usize, Error> {
 }
 
 fn stood(reader: &mut Reader<'_>) -> Result<Take, Error> {
-    let router = Reader::whole(reader.slice()?, Router::read)?;
     let keys = read_spans(reader, &mut Names::indexed())?;
     let mut nodes = Vec::with_capacity(keys.len());
     for key in keys {
@@ -234,7 +241,7 @@ fn stood(reader: &mut Reader<'_>) -> Result<Take, Error> {
             parent,
         });
     }
-    Ok(Take::Stood(router, nodes))
+    Ok(Take::Stood(nodes))
 }
 
 fn take(reader: &mut Reader<'_>, listed: bool) -> Result<Take, Error> {
@@ -299,12 +306,15 @@ pub(crate) fn correct(kind: &Kind, reader: &mut Reader<'_>, out: &mut Bytes) -> 
         let address = address(reader)?;
         let written = Value::read(reader)?;
         let listed = listed(kind, &address)?;
-        let takes = (0..reader.count()?)
+        let count = reader.count()?;
+        let base = (count > 0).then(|| Base::read(reader)).transpose()?;
+        let takes = (0..count)
             .map(|_| take(reader, listed))
             .collect::<Result<_, _>>()?;
         parts.push(Part {
             address,
             written,
+            base,
             takes,
         });
     }
@@ -312,16 +322,21 @@ pub(crate) fn correct(kind: &Kind, reader: &mut Reader<'_>, out: &mut Bytes) -> 
     let mut views = Vec::with_capacity(count.min(1024));
     for _ in 0..count {
         let address = address(reader)?;
-        views.push((address, Documents::read(reader, false)?));
+        views.push((
+            address,
+            Base::read(reader)?,
+            Documents::read(reader, false)?,
+        ));
     }
-    let views: Vec<_> = views
+    let lent: Vec<_> = views
         .iter()
-        .map(|(address, documents)| (address, Lent::new(documents)))
+        .map(|(address, base, documents)| (address, Lent::new(base, documents)))
         .collect();
-    let views: Vec<_> = views
-        .iter()
-        .map(|(address, lent)| ((*address).clone(), lent.view()))
-        .collect();
+    let views = Addressed(
+        lent.iter()
+            .map(|(address, lent)| (address.as_slice(), lent.view()))
+            .collect(),
+    );
     let mut edited = Vec::new();
     for part in &parts {
         part.edit(
@@ -344,6 +359,18 @@ pub(crate) fn correct(kind: &Kind, reader: &mut Reader<'_>, out: &mut Bytes) -> 
     Ok(())
 }
 
+/// docs/spec/principles.yaml, Cost
+struct Addressed<'a>(Chosen<&'a [String], View<'a>>);
+
+impl Views for Addressed<'_> {
+    fn view(&self, address: &[String]) -> Result<View<'_>, Error> {
+        self.0
+            .get(address)
+            .copied()
+            .ok_or_else(|| Error::mismatch("a container its views do not hold"))
+    }
+}
+
 impl Part {
     fn edit(
         &self,
@@ -356,11 +383,15 @@ impl Part {
         let inner = kind_at(kind, &self.address)?;
         let mut news = Vec::new();
         let mut ops = Vec::new();
-        for take in &self.takes {
+        for (base, take) in self
+            .base
+            .iter()
+            .flat_map(|base| self.takes.iter().map(move |take| (base, take)))
+        {
             match take {
                 Take::Whole(documents) => ops.extend(ops_of(
                     inner,
-                    &Lent::new(documents).view(),
+                    &Lent::new(base, documents).view(),
                     &self.written,
                     (author, &mut *counter, born),
                     &mut news,
@@ -372,19 +403,19 @@ impl Part {
                     let items = array(&self.written)?
                         .get(*from..*to)
                         .ok_or_else(|| Error::mismatch("a window past its list"))?;
-                    let lent = Lent::new(documents);
+                    let lent = Lent::new(base, documents);
                     ops.extend(list::diff(
                         &lent.chunks,
                         items,
                         (identity(item)?, item),
                         author,
                         &mut *counter,
-                        &documents.router,
+                        &base.router,
                         (born, &mut news),
                     )?);
                 }
                 Take::Written(documents, written, cut) => {
-                    let lent = Lent::new(documents);
+                    let lent = Lent::new(base, documents);
                     let view = lent.view();
                     match (cut, written) {
                         (Some(cut), Value::String(text)) => ops.extend(
@@ -406,13 +437,13 @@ impl Part {
                         )?),
                     }
                 }
-                Take::Stood(router, nodes) => {
+                Take::Stood(nodes) => {
                     let Kind::Tree(item) = inner else {
                         return Err(Error::mismatch("standing nodes outside a tree"));
                     };
                     ops.extend(tree::diff_over(
                         Reduced::new(nodes),
-                        router,
+                        &base.router,
                         (array(&self.written)?, item),
                         (author, born),
                         (&mut *counter, &mut news),

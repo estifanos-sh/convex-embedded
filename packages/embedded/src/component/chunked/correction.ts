@@ -8,7 +8,6 @@ import { type Address, type Edited, Fold, type View, type Views } from "../../se
 import { ItemId } from "../../sequence/chunk/items";
 import { indexed } from "../../sequence/chunk/names";
 import { Row } from "../../sequence/chunk/op";
-import type { Router } from "../../sequence/chunk/router";
 import type { Tie } from "../../sequence/chunk/tie";
 import type { Vertex } from "../../sequence/chunk/tree";
 import { type Kind, emptyValue } from "../../sequence/schema";
@@ -28,11 +27,12 @@ export type Take =
       readonly written: Value;
       readonly cut?: readonly Window[] | undefined;
     }
-  | { readonly kind: "stood"; readonly router: Router; readonly nodes: readonly Vertex[] };
+  | { readonly kind: "stood"; readonly nodes: readonly Vertex[] };
 
 export interface Sought {
   readonly address: Address;
   readonly written: Value;
+  readonly base: Pick<View, "router" | "maps">;
   readonly takes: readonly Take[];
 }
 
@@ -63,11 +63,14 @@ const writeNumbered = <T extends { encode(): Uint8Array }>(
   }
 };
 
-const writeView = (out: Bytes, view: View): void => {
+const writeBase = (out: Bytes, view: Pick<View, "router" | "maps">): void => {
   out.bytes(Bytes.encode((inner) => view.router.write(inner)));
   const maps = view.maps.all;
   out.count(maps.length);
   for (const map of maps) out.bytes(Bytes.encode((inner) => map.write(inner)));
+};
+
+const writeDocuments = (out: Bytes, view: View): void => {
   writeNumbered(out, view.chunks, (chunk) => chunk.inc);
   writeNumbered(out, view.ids, (ids) => ids.number);
   writeNumbered(out, view.slots, (slots) => slots.number);
@@ -77,7 +80,6 @@ const writeView = (out: Bytes, view: View): void => {
 const writeTake = (out: Bytes, take: Take): void => {
   out.byte(TAGS[take.kind]);
   if (take.kind === "stood") {
-    out.bytes(Bytes.encode((inner) => take.router.write(inner)));
     writeSpans(
       out,
       take.nodes.map((node) => node.key),
@@ -91,7 +93,7 @@ const writeTake = (out: Bytes, take: Take): void => {
     }
     return;
   }
-  writeView(out, take.view);
+  writeDocuments(out, take.view);
   if (take.kind === "items") {
     out.u32(take.from);
     out.u32(take.to);
@@ -126,7 +128,8 @@ export class Correction {
         address.length === 0
           ? written
           : (Fold.reached(written, address) ?? emptyValue(kind) ?? null);
-      sought.push({ address, written: now, takes: [{ kind: "whole", view: views.view(address) }] });
+      const view = views.view(address);
+      sought.push({ address, written: now, base: view, takes: [{ kind: "whole", view }] });
       lent.push(...this.lent(views, kind, address, now));
     }
     return this.edits(sought, lent, counter, true);
@@ -170,12 +173,14 @@ export class Correction {
         writeAddress(out, each.address);
         out.value(each.written);
         out.count(each.takes.length);
+        if (each.takes.length > 0) writeBase(out, each.base);
         for (const take of each.takes) writeTake(out, take);
       }
       out.count(lent.length);
       for (const each of lent) {
         writeAddress(out, each.address);
-        writeView(out, each.view);
+        writeBase(out, each.view);
+        writeDocuments(out, each.view);
       }
     });
     counter.next = Number(reader.u64());
