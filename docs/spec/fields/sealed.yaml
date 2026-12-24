@@ -298,8 +298,9 @@ Audience:
     handle name no keyring and are taken, for they open nowhere: an overwrite of the sealed value
     the application's own authorization admitted (principles.Authorization), since the sender check
     keeps an envelope from reaching members it was not sealed to and gates no write. An envelope
-    whose handle names no record is never taken, but under a root its own push carries
-    (sync/keys.yaml, Borne): it is sealed again or refused (sync/keys.yaml, Resealed). The
+    whose handle names no record is sealed again or refused (sync/keys.yaml, Resealed), but under a
+    root its own push carries, or one a device's own write sends while the audience still has no
+    `Key` (sync/keys.yaml, Borne). The
     deployment does not check a sealed file's envelope, since the row holds only its
     storage id, which names no handle (File). A device whose account is no member of the
     destination refuses a move of a row with a sealed field `EMBEDDED_INVALID_ARGUMENT`, writing

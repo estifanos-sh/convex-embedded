@@ -105,13 +105,15 @@ export class Senders {
       }
       const records = await this.#records(handle);
       if (head?.status.kind !== "keyed") {
-        const standing = await roots.rooted(table, row);
-        if (standing === "keyless") return Senders.#keyless(table);
+        if (head !== null && (await roots.rooted(table, row)) === "keyless")
+          return Senders.#keyless(table);
         if (records.length > 0 && !(await this.#names(records, table, row)))
           return Senders.#moved();
-        // docs/spec/sync/keys.yaml, Borne
+        // docs/spec/sync/keys.yaml, Borne, Resealed
         lost ||=
-          records.length === 0 && standing === "unrooted" && rooted?.has(table, row) !== true;
+          records.length === 0 &&
+          rooted?.has(table, row) !== true &&
+          (named.has(handle) || (await roots.status(table, row, "staged")) === null);
         continue;
       }
       const key = head.status.key;
