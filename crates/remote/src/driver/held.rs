@@ -769,7 +769,7 @@ impl Watch {
                     follow: Follow::Refused { waits, .. } | Follow::Renewed { waits, .. },
                     ..
                 }) = self.follows.get_mut(&row)
-                    && let Waits::Spent = waits
+                    && let Waits::Owed(_) | Waits::Spent = waits
                 {
                     *waits = Waits::Unwaited;
                 }
