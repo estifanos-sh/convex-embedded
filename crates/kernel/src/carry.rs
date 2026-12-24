@@ -219,6 +219,11 @@ impl Core {
         request: &binding::CallRequest,
         maker: &crate::identity::Maker,
     ) -> binding::CoreAnswer {
+        match self.receipted(request) {
+            Ok(Some(answer)) => return answer,
+            Ok(None) => {}
+            Err(error) => return failed(&error.into()),
+        }
         let answer = crate::calls::signed_out();
         let told = crate::quoted::Told::of(answer.clone(), self.quotes(request));
         let Some(handlers) = self.handlers.as_mut().filter(|_| request.job.is_none()) else {
@@ -232,6 +237,7 @@ impl Core {
             return answer;
         };
         let (code, failure) = recorded.kept();
+        let receipt = crate::handlers::record(&recorded.clone().failure());
         let (partition, unread) = match maker {
             crate::identity::Maker::Held(partition) => (partition.as_str(), false),
             crate::identity::Maker::Unread => (self.identity.signed_out(), true),
@@ -245,7 +251,12 @@ impl Core {
                 (&durable, &request.name, args),
                 (code, &failure),
             )?;
-            Ok(())
+            // docs/spec/runtime/tabs.yaml, Receipt
+            request.replay.as_ref().map_or(Ok(()), |replay| {
+                step.mutation()
+                    .receipt()
+                    .answer(&replay.owner, &replay.mutation_id, Err(&receipt))
+            })
         });
         self.rows_kept(kept);
         stored.map_or_else(|failure| failed(&failure), |()| answer)

@@ -562,21 +562,10 @@ impl Core {
         let Some(args) = self.objected(call, &request) else {
             return;
         };
-        let held = match request.replay.as_ref().filter(|replay| replay.carried) {
-            Some(replay) => self.stored(&mut |store| {
-                store
-                    .mutation()
-                    .receipt()
-                    .read(&replay.owner, &replay.mutation_id)
-            }),
-            None => Ok(None),
-        };
-        match held {
-            Ok(Some(record)) => self.outbox.settle(
-                (&self.store, &mut self.broken),
-                call,
-                answer_of(crate::handlers::answered(record)),
-            ),
+        match self.receipted(&request) {
+            Ok(Some(answer)) => self
+                .outbox
+                .settle((&self.store, &mut self.broken), call, answer),
             Ok(None) => {
                 let barrier = match self.stored(&mut |step| step.remote().envelope().span()) {
                     Ok((_, high)) => high,
@@ -590,6 +579,23 @@ impl Core {
             }
             Err(error) => self.unstored(call, error),
         }
+    }
+
+    /// docs/spec/runtime/tabs.yaml, Receipt
+    pub(super) fn receipted(
+        &mut self,
+        request: &CallRequest,
+    ) -> Result<Option<CoreAnswer>, storage::StorageError> {
+        let Some(replay) = request.replay.as_ref().filter(|replay| replay.carried) else {
+            return Ok(None);
+        };
+        let held = self.stored(&mut |store| {
+            store
+                .mutation()
+                .receipt()
+                .read(&replay.owner, &replay.mutation_id)
+        })?;
+        Ok(held.map(|record| answer_of(crate::handlers::answered(record))))
     }
 
     /// docs/spec/errors/codes.yaml, Storage
