@@ -3,6 +3,7 @@ import type { Value } from "convex/values";
 
 import { EmbeddedError, hostedError, hostedFailure } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
+import { checkFits } from "../../sequence/fits";
 import type { Path } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { Fold } from "../../sequence/fold/field";
@@ -415,9 +416,11 @@ export async function storeList(
 }
 
 /** {@link Settled} */
-export function listValue(fold: Fold, frontier: Frontier | undefined): Value {
+export function listValue(fold: Fold, frontier: Frontier | undefined, settling?: Kind): Value {
   try {
-    return fold.value(frontier);
+    const value = fold.value(frontier);
+    if (settling !== undefined) checkFits(settling, value);
+    return value;
   } catch (error) {
     if (error instanceof EmbeddedError) throw hostedFailure(error);
     throw error;

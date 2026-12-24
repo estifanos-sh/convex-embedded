@@ -33,7 +33,7 @@ import type { Json } from "../runner/json";
 import { Reds } from "./reds";
 import { Told } from "./told";
 import { Waited } from "./waited";
-import { BURIES, type Jotted, Replay, type Trailed, UNOWNED } from "./replay";
+import { BURIES, type Jotted, LENGTHY, Replay, type Trailed, UNCODED, UNOWNED } from "./replay";
 import { MASK } from "./app";
 import { SAME } from "./walked";
 import { Builders } from "./builders";
@@ -2037,7 +2037,8 @@ export class Growth {
 
   /** docs/spec/fields/log.yaml, Slice, Wedged: a backlog past what one fold takes folds in links
    * that grow with its logarithm, and the one record no fold passes is the one refused
-   * ({@link Replay.narrowed}). */
+   * ({@link Replay.narrowed}), as is one that merges a list past what Convex puts in an array
+   * ({@link Replay.overlong}). */
   static async narrowed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     let failed = 0;
     for (const [n, most, poison] of [
@@ -2055,6 +2056,29 @@ export class Growth {
         `growth: ${wrong ? "RED " : ""}deployment ${n} logged records, ${most} a fold, ${poison === undefined ? "none refused" : `#${poison} refused by every fold`}: ${settles} settles, refused ${JSON.stringify(refused)}${failure === undefined ? "" : `, ${failure.message}`}`,
       );
     }
+    let coded = true;
+    for (const nested of [false, true])
+      for (const added of [40, 60]) {
+        const told = await new Replay(SEED).overlong(added, nested);
+        coded &&= told.coded;
+        const fits = LENGTHY + 2 * added <= LIMITS.arrayItems;
+        const wants = fits ? "" : "2";
+        const shows = LENGTHY + (fits ? 2 : 1) * added - 1;
+        const wrong =
+          told.failure !== undefined ||
+          told.refused !== wants ||
+          told.items !== shows ||
+          told.link !== "linked";
+        if (wrong) failed += 1;
+        print(
+          `growth: ${wrong ? "RED " : ""}deployment two devices each add ${added} items to ${nested ? "an item's list" : "a list"} of ${LENGTHY}, at most ${LIMITS.arrayItems}, and a third then drops one: refused device ${told.refused || "none"} (want ${wants || "none"}), the row shows ${told.items} (want ${shows}), ${told.link}${told.failure === undefined ? "" : `, ${told.failure.message}`}`,
+        );
+      }
+    const listed = Replay.listed(UNCODED) !== undefined;
+    if (coded === listed) failed += 1;
+    if (!coded) print(`growth: ${listed ? "listed" : "RED"} deployment ${UNCODED}`);
+    else if (listed)
+      print(`growth: RED deployment ${UNCODED} no longer: delete its row in bench/oracle/reds/`);
     return { failed };
   }
 

@@ -11,8 +11,9 @@ Fits:
     `Object has too many fields`, `Value is too large` with the whole value's size) and lands
     nothing, on the device and in the deployment's compile. Every write is measured whole, a
     device's record's as any other, as Convex measures a document whatever part of it a write
-    changed. Only writes are measured, so a merge past a bound renders. A minted item's or node's
-    `_id` is `ItemId` text (`d|p[n]<index>.<counter>`), which counts at most 30 characters: a u32 index or
+    changed. On a device only writes are measured, so a merge past a bound renders there; the
+    settle that would show one refuses the record that brings it (fields/log.yaml, Settled). A
+    minted item's or node's `_id` is `ItemId` text (`d|p[n]<index>.<counter>`), which counts at most 30 characters: a u32 index or
     place, a signed counter within 2^53 − 1; and a node naming its parent by index
     counts that parent's `_id` the same: the writer's index in the field's dictionary and the
     counter are fixed at commit, after the write is measured and before it can be known, so the

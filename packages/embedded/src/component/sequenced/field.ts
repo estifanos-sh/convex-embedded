@@ -1210,7 +1210,11 @@ export class Field {
         case "list": {
           const settled = await settleList(db, this.ref, route.path, route.at, rows, slice, seeds);
           if (renders)
-            cuts.push({ kind: "value", path, value: listValue(settled.fold, after.frontier) });
+            cuts.push({
+              kind: "value",
+              path,
+              value: listValue(settled.fold, after.frontier, route.at),
+            });
           if (settled.floor !== undefined) seeded = seeded.union(settled.floor);
           break;
         }

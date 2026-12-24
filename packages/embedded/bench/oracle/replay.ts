@@ -460,6 +460,12 @@ const LEFT: readonly {
       : []),
   ];
 });
+/** {@link Replay.overlong}'s row in `reds/`. */
+export const UNCODED = "a write a settle refused names no code";
+/** {@link Replay.overlong}: the items its list starts at. */
+export const LENGTHY = LIMITS.arrayItems - 92;
+/** The items one record places there, a command each (docs/spec/fields/log.yaml, Bounded). */
+const LAID = 250;
 /** {@link Replay.argued}'s row in `reds/`: a mutation handed arguments that are no object. */
 const ARGUED = "argued mutation no object";
 /** Arguments a query declaring none never named. */
@@ -1269,6 +1275,73 @@ export class Replay {
       );
     await this.#settle();
     return { key, id, kind, granted: { cap, upTo } };
+  }
+
+  /** docs/spec/fields/log.yaml, Settled, Flipped: a logged list of {@link LENGTHY} items, the row's
+   * or one its item holds, which two devices each add `added` to, neither seeing the other's, and a
+   * third then drops the first item of: the devices whose record the settles refused, whether each
+   * refusal names its code, the items the row shows, and its link. */
+  async overlong(
+    added: number,
+    nested: boolean,
+  ): Promise<{ failure?: Failure; refused: string; coded: boolean; items: number; link: string }> {
+    return await this.#quiet(async () => {
+      const out = { refused: "", coded: true, items: 0, link: "" };
+      try {
+        await this.#guard(async () => {
+          const { key, id, kind, granted } = await this.#disclosed();
+          const fold = new Fold(kind, Fold.TOP);
+          const listed = (value: Value | undefined): readonly Value[] => {
+            const items = valueItems(value ?? []);
+            return nested ? valueItems(valueField(items[0], "tags") ?? []) : items;
+          };
+          const extended = (from: Fold, count: number, dropped = 0): Value => {
+            const [first] = valueItems(from.value(undefined) ?? []);
+            const items = [
+              ...listed(from.value(undefined)),
+              ...Array.from({ length: count }, () => (nested ? "" : { t: "" })),
+            ].slice(dropped);
+            return nested ? [{ t: "", ...valueObject(first), tags: items }] : items;
+          };
+          let clock = 0;
+          for (let at = 0; at < LENGTHY; at += LAID) {
+            const items = extended(fold, Math.min(LAID, LENGTHY - at));
+            const [sent, next] = this.#lay(key, id, fold, items, clock, granted);
+            clock = next;
+            await this.#push([sent]);
+            fold.settle(Writer.replica(REPLICA), sent.counter + 1, 1 + at);
+          }
+          await this.#registry.drain(JOBS);
+          const base = fold.encode();
+          const devices = ["e1", "e2", "e3"].map((each) => each.repeat(16));
+          for (const [at, replica] of devices.entries()) {
+            const from = Fold.decode(kind, Fold.TOP, base);
+            const written = at < 2 ? extended(from, added) : extended(from, 0, 1);
+            const [sent] = this.#lay(key, id, from, written, 0, granted, replica);
+            await this.#push([sent], replica);
+            if (at === 0) continue;
+            const { failed } = await this.#registry.drain(JOBS);
+            if (failed.length > 0) this.#fail("threw", `a settle failed: ${failed.join("; ")}`);
+          }
+          const row = this.#store
+            .docs(this.#store.scoped(App.TABLE))
+            .find((doc) => doc.key === key);
+          out.items = listed(Registry.value(row?.refs)).length;
+          const control = this.#store.docs("rowControls").find((doc) => doc.rowId === id);
+          const link = Registry.value(control?.link);
+          out.link =
+            `${valueText(valueField(link, "kind"))} ${valueText(valueField(link, "message"))}`.trim();
+          const writers = devices.map((each) => Writer.replica(each).hex);
+          const refusals = this.#store.docs("amends");
+          out.refused = refusals.map(({ writer }) => writers.indexOf(String(writer)) + 1).join();
+          out.coded = refusals.every(({ code }) => code === "EMBEDDED_INADMISSIBLE");
+        });
+        return out;
+      } catch (error) {
+        if (error instanceof Stop) return { ...out, failure: error.failure };
+        throw error;
+      }
+    });
   }
 
   /** docs/spec/fields/log.yaml, Slice, Settled, Wedged: `n` records of a row's logged `refs` pushed
