@@ -601,6 +601,26 @@ impl Txn<'_> {
         )
     }
 
+    /// docs/spec/sync/peers.yaml, Effects
+    pub(super) fn origin_base_inserted(
+        &self,
+        table: &str,
+        local_id: &str,
+        image: &[u8],
+        created: (f64, bool),
+    ) -> Result<Option<Value>, StorageError> {
+        match Value::decode(image) {
+            Ok(Value::Object(set)) => {
+                self.origin_base_advance(table, local_id, (&set, &[]), created)
+            }
+            Ok(_) => Err(StorageError::corrupt(
+                "a push's image",
+                "an inserted row is no object".to_owned(),
+            )),
+            Err(refusal) => Err(StorageError::corrupt("a push's image", refusal.to_string())),
+        }
+    }
+
     /// docs/spec/sync/pages.yaml, Rejected, Applied; docs/spec/sync/peers.yaml, Effects
     pub(super) fn origin_base_advance(
         &self,

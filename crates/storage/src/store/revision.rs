@@ -138,33 +138,22 @@ pub(super) enum Wrote {
 pub(super) struct Written(FxHashMap<(String, String), Wrote>);
 
 impl Written {
-    pub(super) fn new(written: Option<crate::types::Writes>) -> Self {
+    pub(super) fn new(push: Option<&Push>, written: &crate::types::Writes) -> Self {
         let mut rows = FxHashMap::default();
-        let Some(written) = written else {
-            return Self(rows);
-        };
-        let mut unset = written.unset.into_iter().peekable();
-        for (at, image) in written.images.into_iter().enumerate() {
-            let fields = unset
-                .next_if(|unset| usize::try_from(unset.image) == Ok(at))
-                .map_or_else(Vec::new, |unset| unset.fields);
-            match image {
-                Image::Deleted { table, row_id } => {
-                    rows.insert((table, row_id), Wrote::Deleted);
-                }
-                Image::Value {
-                    table,
-                    row_id,
-                    value: value::Value::Object(set),
-                    ..
-                } => {
-                    let row = (table, row_id);
-                    if !matches!(rows.get(&row), Some(Wrote::Deleted)) {
-                        rows.insert(row, Wrote::Set { set, unset: fields });
-                    }
-                }
-                Image::Value { .. } => {}
-            }
+        for (image, wrote) in push.into_iter().flat_map(|push| push.wrote(written)) {
+            let (table, row) = image.row();
+            let wrote = match wrote {
+                crate::room::Wrote::Deleted => Wrote::Deleted,
+                crate::room::Wrote::Inserted => Wrote::Set {
+                    set: image.plain(),
+                    unset: Vec::new(),
+                },
+                crate::room::Wrote::Patched { set, unset } => Wrote::Set {
+                    set: set.clone(),
+                    unset: unset.to_vec(),
+                },
+            };
+            rows.insert((table.to_owned(), row.to_owned()), wrote);
         }
         Self(rows)
     }
@@ -231,14 +220,12 @@ impl<'a> Subject<'a> {
         if let Some(written) = self.written.get() {
             return Ok(written);
         }
-        let mut written = txn.queued_written(self.mutation_id)?;
+        let mut written = txn.queued_written(self.mutation_id)?.unwrap_or_default();
         // docs/spec/storage/outbox.md, Rejected
-        if let Some(written) = &mut written
-            && txn.queued_replayed(self.mutation_id)?.is_some()
-        {
-            written.images = txn.replayed_images(std::mem::take(&mut written.images))?;
+        if !written.0.is_empty() && txn.queued_replayed(self.mutation_id)?.is_some() {
+            written = txn.replayed_written(written)?;
         }
-        let written = Written::new(written);
+        let written = Written::new(self.push(txn)?, &written);
         Ok(self.written.get_or_init(|| written))
     }
 

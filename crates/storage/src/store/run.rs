@@ -183,7 +183,7 @@ struct Built {
     images: Vec<crate::push::Image>,
     inserts: Vec<crate::push::Insert>,
     changed: Vec<RunChange>,
-    written: Option<crate::types::Writes>,
+    written: crate::types::Writes,
     pending: bool,
     images_pending: bool,
     stood: super::order::Stood,
@@ -1551,12 +1551,10 @@ impl Txn<'_> {
             push.reads = self.run_reads(&effects.read, &push.record.inserted())?;
             push.shown = shown;
             // docs/spec/sync/peers.yaml, Effects
-            if let Some(written) = written {
-                if project.is_some() {
-                    queued = Some((push.mutation_id.clone(), written.clone()));
-                }
-                push.written = written;
+            if project.is_some() {
+                queued = Some((push.mutation_id.clone(), written.clone()));
             }
+            push.written = written;
         }
         batch.schedules = effects.schedules;
         batch.cancels = effects.cancels;
@@ -1619,10 +1617,7 @@ impl Txn<'_> {
         audience: Option<&crate::room::Audience<'_>>,
     ) -> Result<Built, StorageError> {
         let pushed = run.push.is_some();
-        let mut built = Built {
-            written: pushed.then(crate::types::Writes::default),
-            ..Built::default()
-        };
+        let mut built = Built::default();
         built.batch.doc_writes = std::mem::take(&mut run.doc_writes);
         let mut edited: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut deleted = Vec::new();
@@ -1701,9 +1696,6 @@ impl Txn<'_> {
                 insert: row.fresh,
             });
         }
-        if let Some(written) = &mut built.written {
-            written.images.extend(deleted.iter().cloned());
-        }
         built.images.append(&mut deleted);
         Ok(built)
     }
@@ -1749,24 +1741,15 @@ impl Txn<'_> {
             .cloned()
             .collect();
         if imaged
-            && let Some(written) = &mut built.written
-            && let Some((value, unset)) = mask.and_then(|mask| mask.image(&write.data, &merged))
+            && !row.fresh
+            && let Some((set, unset)) = mask.and_then(|mask| mask.image(&write.data, &merged))
         {
-            let image = |value| crate::push::Image::Value {
+            built.written.0.push(crate::types::Patched {
                 table: row.table.to_owned(),
                 row_id: row.id.to_owned(),
-                value: Value::Object(value),
-                collaborative: Vec::new(),
-                creation_time: write.creation_time,
-            };
-            let unsets = |images: &[crate::push::Image]| crate::push::Unset {
-                image: u32::try_from(images.len()).unwrap_or(u32::MAX),
-                fields: unset.clone(),
-            };
-            if !unset.is_empty() {
-                written.unset.push(unsets(&written.images));
-            }
-            written.images.push(image(value));
+                set: Value::Object(set),
+                unset,
+            });
         }
         let Staged {
             data: mut plain,

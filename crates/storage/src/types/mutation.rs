@@ -41,28 +41,50 @@ pub struct Forwarded {
 
 /// docs/spec/sync/peers.yaml, Effects
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Writes {
-    pub images: Vec<super::push::Image>,
-    pub unset: Vec<super::push::Unset>,
+pub struct Writes(pub Vec<Patched>);
+
+/// docs/spec/sync/peers.yaml, Effects
+#[derive(Debug, Clone, PartialEq)]
+pub struct Patched {
+    pub table: String,
+    pub row_id: String,
+    pub set: value::Value,
+    pub unset: Vec<String>,
 }
 
 impl Writes {
     #[must_use]
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = value::Writer::new();
-        out.list(&self.images, &mut |out, image| image.encode(out));
-        out.list(&self.unset, &mut |out, unset| unset.encode(out));
+        out.list(&self.0, &mut |out, row| {
+            out.str(&row.table);
+            out.id(&row.row_id);
+            row.set.write(out);
+            out.list(&row.unset, &mut |out, field| out.str(field));
+        });
         out.finish()
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, value::Refusal> {
         let mut input = value::Reader::new(bytes);
-        let written = Self {
-            images: input.list(&mut |input| super::push::Image::decode(input))?,
-            unset: input.list(&mut |input| super::push::Unset::decode(input))?,
-        };
+        let written = Self(input.list(&mut |input| {
+            Ok(Patched {
+                table: input.str()?,
+                row_id: input.id()?,
+                set: value::Value::read(input)?,
+                unset: input.list(&mut |input| input.str())?,
+            })
+        })?);
         input.finish()?;
         Ok(written)
+    }
+
+    #[must_use]
+    pub(crate) fn rows(&self) -> rustc_hash::FxHashMap<(&str, &str), &Patched> {
+        self.0
+            .iter()
+            .map(|row| ((row.table.as_str(), row.row_id.as_str()), row))
+            .collect()
     }
 }
 

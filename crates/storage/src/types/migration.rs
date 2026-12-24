@@ -281,7 +281,7 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
         OriginKind::PushReads => "push-reads-record",
         OriginKind::PushShown => "push-shown-record",
         OriginKind::PushFrames => "push-frames-record",
-        OriginKind::PushWritten => "push-written-whole-record",
+        OriginKind::PushWritten => "push-patched-record",
         OriginKind::PushSealed => "push-sealed-record",
         OriginKind::PushForwarded => "push-forwarded-barrier-record",
         OriginKind::PushAllocated => "push-allocated-record",

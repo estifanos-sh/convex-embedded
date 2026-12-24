@@ -3766,11 +3766,15 @@ impl Txn<'_> {
             .archive_row_image(&deferred.mutation_id, images.first(), table, id, now)?
             .into_iter()
             .collect();
+        let written = self
+            .queued_written(&deferred.mutation_id)?
+            .unwrap_or_default();
+        let push = self.queued_push_held(&deferred.mutation_id)?;
         let archive = super::revision::Archive {
             mutation_id: &deferred.mutation_id,
             time: deferred.time,
             left: &super::revision::Left::default(),
-            written: &super::revision::Written::new(self.queued_written(&deferred.mutation_id)?),
+            written: &super::revision::Written::new(push.as_ref(), &written),
             whole,
             refused: match archived {
                 super::held::Archived::Refused(rejection, data) => {

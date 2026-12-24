@@ -7,9 +7,10 @@ Effects:
     wrote and the plain values of only the fields it wrote: every field of a row it inserted or
     replaced, with the fields a replaced row held before unset, and a patch's fields and unsets, never
     the rest of the row its after-image holds); no other member runs a handler, and every
-    subscription stays a local run over the member's own store. The commit keeps that write set
-    beside its push until the push settles, so a replay of the call yields it again from the
-    handler and the outbox holds none of it.
+    subscription stays a local run over the member's own store. The push holds that write
+    set until it settles: an inserted or deleted row's is the row's image, and a patched or replaced
+    row's stands beside the images, so a replay of the call yields it again from the handler and the
+    outbox holds none of it.
   from: [principles.OnePath, principles.Authorization, mutations/replay.Admitted]
   source:
     - name: Conflict-free replicated data types

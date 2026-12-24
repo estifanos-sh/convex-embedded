@@ -1,6 +1,6 @@
 //! docs/spec/sync/peers.yaml, Projected
 
-use storage::room::{Copied, Event, Order, Record};
+use storage::room::{Copied, Event, Order, Record, Wrote};
 
 use super::reading::{Delta, Draft, Effect as Change};
 use super::types::{Message, Motion, Named, Principal};
@@ -37,7 +37,7 @@ pub fn frames(
     let homes = if streams.is_empty() {
         Homes::new()
     } else {
-        homes(event, (push, written), stood)?
+        homes(event, push, stood)?
     };
     let mut streams: Vec<_> = streams.iter().map(|stream| stream.reading()).collect();
     for (at, stream) in streams.iter_mut().enumerate() {
@@ -92,12 +92,12 @@ type Homes<'p> = BTreeMap<(&'p str, &'p str), Home>;
 /// docs/spec/sync/peers.yaml, Projected
 fn homes<'p>(
     event: &Event<'_, '_>,
-    (push, written): (&'p Push, &'p storage::Writes),
+    push: &'p Push,
     stood: &Stood<'_>,
 ) -> Result<Homes<'p>, storage::StorageError> {
     let inserted = push.inserted();
     let mut homes = BTreeMap::new();
-    let imaged = written.images.iter().map(|image| match image {
+    let imaged = push.after_images.iter().map(|image| match image {
         Image::Value { table, row_id, .. } | Image::Deleted { table, row_id } => (table, row_id),
     });
     let fields = push
@@ -146,25 +146,15 @@ pub fn concerned<K: Ord>(
     merges: &dyn Fn(&K, &str) -> bool,
     stood: &Stood<'_>,
 ) -> Result<BTreeSet<K>, storage::StorageError> {
-    let inserted = push.inserted();
     let mut rooms = BTreeSet::new();
-    for image in &written.images {
-        let (table, row) = match image {
-            Image::Value { table, row_id, .. } | Image::Deleted { table, row_id } => {
-                (table.as_str(), row_id.as_str())
-            }
+    for (image, wrote) in push.wrote(written) {
+        let (table, row) = image.row();
+        let whole = match image {
+            Image::Value { value, .. } => Some(value),
+            Image::Deleted { .. } => None,
         };
-        let Image::Value {
-            value: Value::Object(set),
-            ..
-        } = image
-        else {
-            rooms.extend(claiming(table, row, None)?);
-            continue;
-        };
-        let whole = whole(push, (table, row));
         let homes = claiming(table, row, whole)?;
-        if !inserted.contains(&(table, row)) {
+        if let Wrote::Patched { set, .. } = wrote {
             let whole = match whole {
                 Some(Value::Object(whole)) => Some(whole),
                 _ => None,

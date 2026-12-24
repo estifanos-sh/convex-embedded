@@ -491,10 +491,6 @@ impl Outbox<'_> {
                 let local_schedules = call.allocated.ids();
                 let mut batch = replayed_batch(&inserts, now_ms);
                 batch.schedules = txn.replayed_jobs(call.allocated.schedules, &replayed.id)?;
-                let written = crate::types::Writes {
-                    images: after_images.clone(),
-                    unset: Vec::new(),
-                };
                 let record = crate::push::Push {
                     mutation_id: replayed.id.clone(),
                     logical_fingerprint: String::new(),
@@ -529,6 +525,7 @@ impl Outbox<'_> {
                     unset: Vec::new(),
                     revision_checkpoints: Vec::new(),
                 };
+                let written = replayed_writes(&record);
                 let options = CommitOptions {
                     source: CommitSource::Local,
                     mutation,
@@ -593,6 +590,24 @@ fn replayed_batch(inserts: &[(String, String)], now_ms: i64) -> WriteBatch<'stat
     }
 }
 
+/// docs/spec/sync/peers.yaml, Effects; docs/spec/storage/outbox.md, Base
+fn replayed_writes(push: &crate::push::Push) -> crate::types::Writes {
+    let inserted = push.inserted();
+    let patched = push.after_images.iter().filter_map(|image| match image {
+        Image::Value { value, .. } if !inserted.contains(&image.row()) => {
+            let (table, row_id) = image.row();
+            Some(crate::types::Patched {
+                table: table.to_owned(),
+                row_id: row_id.to_owned(),
+                set: value.clone(),
+                unset: Vec::new(),
+            })
+        }
+        Image::Value { .. } | Image::Deleted { .. } => None,
+    });
+    crate::types::Writes(patched.collect())
+}
+
 /// docs/spec/storage/outbox.md, Reconcile
 fn replayed_receipt(outcome: Outcome) -> CommitMutation {
     let Outcome::Answered(receipt, _) = outcome else {
@@ -627,27 +642,54 @@ impl Txn<'_> {
     pub(crate) fn replayed_images(&self, images: Vec<Image>) -> Result<Vec<Image>, StorageError> {
         let mut out = Vec::with_capacity(images.len());
         for mut image in images {
-            let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) =
-                &mut image;
-            if self.store().replicated_def(table).is_err() {
-                continue;
+            let row = match &mut image {
+                Image::Value {
+                    table,
+                    row_id,
+                    value,
+                    ..
+                } => (table, row_id, Some(value)),
+                Image::Deleted { table, row_id } => (table, row_id, None),
+            };
+            if self.replayed_row(row)? {
+                out.push(image);
             }
-            let runtime = self.store().runtime(table)?;
-            if let Some(local) =
-                self.local_for(std::slice::from_ref(table), row_id, Alias::Derive)?
-            {
-                *row_id = local;
-            }
-            if let Image::Value { value, .. } = &mut image
-                && let Some(walk) = runtime.walk.as_ref()
-            {
-                walk.rewrite(value, &mut |tables, id| {
-                    self.local_for(tables, id, Alias::Derive)
-                })?;
-            }
-            out.push(image);
         }
         Ok(out)
+    }
+
+    pub(crate) fn replayed_written(
+        &self,
+        written: crate::types::Writes,
+    ) -> Result<crate::types::Writes, StorageError> {
+        let mut out = Vec::with_capacity(written.0.len());
+        for mut row in written.0 {
+            if self.replayed_row((&mut row.table, &mut row.row_id, Some(&mut row.set)))? {
+                out.push(row);
+            }
+        }
+        Ok(crate::types::Writes(out))
+    }
+
+    fn replayed_row(
+        &self,
+        (table, row_id, value): (&mut String, &mut String, Option<&mut Value>),
+    ) -> Result<bool, StorageError> {
+        if self.store().replicated_def(table).is_err() {
+            return Ok(false);
+        }
+        let runtime = self.store().runtime(table)?;
+        if let Some(local) = self.local_for(std::slice::from_ref(table), row_id, Alias::Derive)? {
+            *row_id = local;
+        }
+        if let Some(value) = value
+            && let Some(walk) = runtime.walk.as_ref()
+        {
+            walk.rewrite(value, &mut |tables, id| {
+                self.local_for(tables, id, Alias::Derive)
+            })?;
+        }
+        Ok(true)
     }
 }
 

@@ -122,7 +122,7 @@ impl Txn<'_> {
             author.map(crate::types::Origin::PushAuthor),
             (!reads.is_empty()).then_some(crate::types::Origin::PushReads(reads)),
             (!shown.is_empty()).then_some(crate::types::Origin::PushShown(shown)),
-            (!written.images.is_empty()).then_some(crate::types::Origin::PushWritten(written)),
+            (!written.0.is_empty()).then_some(crate::types::Origin::PushWritten(written)),
             (!sealed.is_empty()).then_some(crate::types::Origin::PushSealed(sealed)),
             // docs/spec/storage/outbox.md, Seals
             (!seals.is_empty()).then_some(crate::types::Origin::PushSeals(seals)),
@@ -839,7 +839,7 @@ impl Txn<'_> {
             Some(crate::types::Origin::PushWritten(written)) => {
                 #[cfg(feature = "counters")]
                 crate::DECODED.fetch_add(
-                    u64::try_from(written.images.len()).unwrap_or(u64::MAX),
+                    u64::try_from(written.0.len()).unwrap_or(u64::MAX),
                     std::sync::atomic::Ordering::Relaxed,
                 );
                 Ok(Some(written))

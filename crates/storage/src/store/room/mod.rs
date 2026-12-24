@@ -24,7 +24,7 @@ pub use self::order::{
     RowKey, Sign, Snapshots, UnitKey, Write,
 };
 pub use self::own::{Claimed, Pushed};
-pub use self::own::{Ours, Record};
+pub use self::own::{Ours, Record, Wrote};
 pub use self::records::{
     Answer, DELETED, Fact, Keep, Kept, PROVED, Place, Restored, Stored, Unswitched, Verdict, digest,
 };

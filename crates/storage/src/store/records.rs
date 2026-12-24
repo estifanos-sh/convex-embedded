@@ -571,25 +571,12 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
         OriginKind::PushFrames => pushed_frames(),
         OriginKind::PushWritten => vec![
             Origin::PushWritten(crate::types::Writes::default()),
-            Origin::PushWritten(crate::types::Writes {
-                images: vec![
-                    crate::push::Image::Value {
-                        table: "notes".to_owned(),
-                        row_id: "notes:1".to_owned(),
-                        value: value(),
-                        collaborative: vec!["body".to_owned()],
-                        creation_time: 1.0,
-                    },
-                    crate::push::Image::Deleted {
-                        table: "notes".to_owned(),
-                        row_id: "notes:2".to_owned(),
-                    },
-                ],
-                unset: vec![crate::push::Unset {
-                    image: 0,
-                    fields: vec!["tag".to_owned()],
-                }],
-            }),
+            Origin::PushWritten(crate::types::Writes(vec![crate::types::Patched {
+                table: "notes".to_owned(),
+                row_id: "notes:1".to_owned(),
+                set: value(),
+                unset: vec!["tag".to_owned()],
+            }])),
         ],
         OriginKind::PushForwarded => vec![
             Origin::PushForwarded(crate::types::Forwarded { barrier: 7 }),

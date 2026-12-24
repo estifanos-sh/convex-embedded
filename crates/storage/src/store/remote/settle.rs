@@ -1,4 +1,3 @@
-use super::super::revision::{Written, Wrote};
 use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, CommitResult, FxHashSet, Ident, OriginKind,
     RemoteMember, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
@@ -282,7 +281,13 @@ impl Txn<'_> {
                 ))
             })
             .collect();
+        let inserted: FxHashSet<(&str, &str)> = envelope
+            .inserts
+            .iter()
+            .map(|insert| (insert.table, insert.local_id.as_str()))
+            .collect();
         let written = std::cell::OnceCell::new();
+        let patched = std::cell::OnceCell::new();
         let unwritten = value::Object::new();
         let mut committed = Vec::new();
         for viewed in &envelope.after_images {
@@ -290,21 +295,16 @@ impl Txn<'_> {
             if table == super::super::revision::REVISIONS || carried.contains(&(table, row_id)) {
                 continue;
             }
-            if let (crate::push::ImageView::Value { creation_time, .. }, Some(at)) =
-                (viewed, committed_at)
+            if let (
+                crate::push::ImageView::Value {
+                    value,
+                    creation_time,
+                    ..
+                },
+                Some(at),
+            ) = (viewed, committed_at)
             {
                 let inserts = born.contains(&(table, row_id));
-                // docs/spec/sync/peers.yaml, Effects; docs/spec/storage/outbox.md, Rejected
-                let wrote = if let Some(wrote) = written.get() {
-                    wrote
-                } else {
-                    let read = Written::new(self.queued_written(settlement.mutation_id)?);
-                    written.get_or_init(|| read)
-                };
-                let (set, unset) = match wrote.get(table, row_id) {
-                    Some(Wrote::Set { set, unset }) => (set, unset.as_slice()),
-                    Some(Wrote::Deleted) | None => (&unwritten, &[][..]),
-                };
                 if inserts {
                     self.remote_settle_headed(
                         table,
@@ -313,12 +313,27 @@ impl Txn<'_> {
                         (at, settlement.now_ms),
                     )?;
                 }
-                let accepted = self.origin_base_advance(
-                    table,
-                    row_id,
-                    (set, unset),
-                    (*creation_time, inserts),
-                )?;
+                let created = (*creation_time, inserts);
+                // docs/spec/sync/peers.yaml, Effects
+                let accepted = if inserted.contains(&(table, row_id)) {
+                    self.origin_base_inserted(table, row_id, value, created)?
+                } else {
+                    let written: &crate::types::Writes = if let Some(written) = written.get() {
+                        written
+                    } else {
+                        let read = self.queued_written(settlement.mutation_id)?;
+                        written.get_or_init(|| read.unwrap_or_default())
+                    };
+                    let wrote = match patched.get_or_init(|| written.rows()).get(&(table, row_id)) {
+                        Some(crate::types::Patched {
+                            set: value::Value::Object(set),
+                            unset,
+                            ..
+                        }) => (set, unset.as_slice()),
+                        _ => (&unwritten, &[][..]),
+                    };
+                    self.origin_base_advance(table, row_id, wrote, created)?
+                };
                 if self.remote_settle_unanswered(
                     table,
                     row_id,
