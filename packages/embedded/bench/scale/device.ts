@@ -619,8 +619,6 @@ const handle = async (request: Record<string, unknown>): Promise<unknown> => {
       return plug.replug();
     case "journals":
       return plug.journals;
-    case "markers":
-      return plug.markers;
     case "stall":
       return device.stall(request.stalled === true);
     case "signOut":

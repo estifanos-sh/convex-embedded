@@ -168,27 +168,20 @@ Called:
 
 Folded:
   rule: >-
-    A held record leaves pending only by its field's status and its writer's markers at a transition
-    at or past its push's commit, markers refusing first, then the statuses showing what is folded,
-    then the chunk answers landing, and its overlay drops once a chunk answer read at or past that
-    transition has landed, for a page pair an outside write restored can read current while the
-    chunks are not. A chunk answer read before one already landed lands nothing. A field's chunk read stays
-    open until its first answer, then while its page's pair is not its answer's, a record of its
-    writer is pending and no page its device watches lists its row, a folded record waits on an
-    answer past its fold or a refusal asked: where a watched page lists the row, the pair its next
+    A held record leaves pending only by its field's status at a transition at or past its
+    push's commit, the statuses showing what is folded, then the chunk answers landing, and its
+    overlay drops once a chunk answer read at or past that transition has landed, for a page
+    pair an outside write restored can read current while the chunks are not. A chunk answer
+    read before one already landed lands nothing. A field's chunk read stays open until its
+    first answer, then while its page's pair is not its answer's, a record of its writer is
+    pending and no page its device watches lists its row, a folded record waits on an answer
+    past its fold or a refusal asked: where a watched page lists the row, the pair its next
     answer brings lands the writer's record or differs and asks (fields/log.yaml, Issued); a
-    retired writer's status is read while records of it are pending, and the markers of every
-    writer a held record may name. Verdicts are taken in the commit that settles their push, so a
-    store that reopens holds each verdict exactly when it no longer queues the push.
-  from:
-    [
-      Called,
-      fields/log.Control,
-      fields/log.Flipped,
-      fields/log.Unlanded,
-      sync/reclaim.Wait,
-      principles.Events,
-    ]
+    retired writer's status is read while records of it are pending, and the markers read of
+    every other writer a held record may name. Verdicts are taken in the commit that settles
+    their push, so a store that reopens holds each verdict exactly when it no longer queues the
+    push.
+  from: [Called, fields/log.Control, fields/log.Unlanded, sync/reclaim.Wait, principles.Events]
 
 Framed:
   rule: >-

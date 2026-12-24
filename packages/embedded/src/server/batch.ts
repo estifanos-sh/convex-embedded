@@ -149,13 +149,12 @@ export const wroteValidator = () =>
   });
 export type Wrote = Infer<ReturnType<typeof wroteValidator>>;
 
-/** A call's writer of its held rows, the markers its fence made durable, the writers of the
- * placed records the device holds under no dictionary index (its chunks name them,
- * {@link Indexed}), and whether its check reads every chunk. */
+/** A call's writer of its held rows, the writers of the placed records the device holds under no
+ * dictionary index (its chunks name them, {@link Indexed}), and whether its check reads every
+ * chunk. */
 export const heldCallValidator = () =>
   v.object({
     writer: v.string(),
-    forget: v.array(v.string()),
     members: v.array(v.string()),
     whole: v.boolean(),
     /** The commit timestamp of the writer's last answered call (`MutationResponse.ts`). */
@@ -164,8 +163,7 @@ export const heldCallValidator = () =>
 export type HeldCall = Infer<ReturnType<typeof heldCallValidator>>;
 
 /** {@link HeldCall} as a call's run carries it to `fields.push`. */
-export const carriedCallValidator = () =>
-  v.object({ writer: v.string(), forget: v.array(v.string()), whole: v.boolean() });
+export const carriedCallValidator = () => v.object({ writer: v.string(), whole: v.boolean() });
 
 export type { HeldAnswer } from "../component/sequenced/answers";
 

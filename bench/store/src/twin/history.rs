@@ -19,9 +19,7 @@
 //! Born), that device writing on before the bare answer lands. A sixth stream draws a power cut
 //! after a device's push or call on the wire, which takes the device back to what its last fence
 //! synced, the deployment having admitted what it sent since, then a write of that device under
-//! the fresh writer its store takes, and its push (docs/spec/sync/reclaim.yaml, Fresh). An eighth
-//! turns a write now and then into a `flip`: its record is answered applied while the fold
-//! refuses it, which a marker tells the device (docs/spec/fields/log.yaml, Flipped). A ninth
+//! the fresh writer its store takes, and its push (docs/spec/sync/reclaim.yaml, Fresh). A ninth
 //! draws a restore after a device's push: its store goes back to its last clean copy, then it
 //! writes and pushes (docs/spec/sync/reclaim.yaml, Copies, Taken).
 

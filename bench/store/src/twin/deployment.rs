@@ -15,9 +15,7 @@
 //! as its record's ops and then the correction to what it wrote, authored by the deployment under
 //! the pusher's index (`chunked/head.ts`, `correct`), and answered replaced; one that kept what it
 //! read logs its ops retracted, folding nothing, and is answered retracted
-//! (docs/spec/fields/log.yaml, Prepared). A record drawn to flip is logged and answered applied
-//! while its fold refuses it, so it stands in no chunk and the deployment marks it refused, as a
-//! fold that commits before its push's answer lands does (docs/spec/fields/log.yaml, Flipped). A
+//! (docs/spec/fields/log.yaml, Prepared). A
 //! top-level text starts as its seed under the bound
 //! (`chunked/field.ts`, `Field.first`), every other kind adopts the row's value. A plain write
 //! that moves a started field's row re-seeds it: the row's value laid as a first state past the
@@ -143,9 +141,6 @@ pub(super) struct Deployment {
     pub reminted: u64,
     /// docs/spec/fields/log.yaml, Follow: each version's fold as a follower takes it.
     kept: Vec<(u32, Folded)>,
-    /// docs/spec/fields/log.yaml, Flipped: the counters the last call logged that its fold
-    /// refused, each answered applied.
-    pub flipped: Vec<i64>,
     /// docs/spec/fields/log.yaml, Reseeded
     seeded: Option<u32>,
 }
@@ -167,15 +162,13 @@ impl Called {
     }
 }
 
-/// How the deployment judges a record (docs/spec/fields/log.yaml, Flipped).
+/// How the deployment judges a record (docs/spec/fields/log.yaml, Refused).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Judge {
     /// Run as its handler says.
     Runs,
     /// Its handler threw: refused in its push's answer.
     Refused,
-    /// Logged and answered applied, its fold refusing it.
-    Flipped,
 }
 
 /// A version's fold as a follower takes it: kept, or not, for it numbered a document, the version
@@ -228,7 +221,6 @@ impl Deployment {
             moved: 0,
             unkeyed: BTreeSet::new(),
             kept: Vec::new(),
-            flipped: Vec::new(),
             seeded: None,
         }
     }
@@ -901,7 +893,6 @@ impl Deployment {
         more: &mut dyn FnMut(i64, &Value) -> Value,
     ) -> Out<Called> {
         self.taken = None;
-        self.flipped.clear();
         let seeded = self.seeded.map(|seeded| Version {
             counter: u64::from(seeded),
             nonce: u64::from(seeded) + 1,
@@ -1001,11 +992,6 @@ impl Deployment {
                 }
                 continue;
             }
-            if judge(*counter) == Judge::Flipped {
-                self.flipped.push(*counter);
-                verdicts.push(Verdict::Applied);
-                continue;
-            }
             match handler(*counter) {
                 Ran::As => {
                     folding.push((index, *counter, edits.clone(), rank));
@@ -1044,14 +1030,9 @@ impl Deployment {
         }
         for ((_, counter, edits), verdict) in records.iter().zip(&verdicts) {
             if *verdict != Verdict::NotRun {
-                let judged = if self.flipped.contains(counter) {
-                    Verdict::Refused(Code::Rejected)
-                } else {
-                    verdict.clone()
-                };
                 self.receipts
                     .entry((tie, push(*counter)))
-                    .or_insert_with(|| (judged, seed(*counter), edits.clone()));
+                    .or_insert_with(|| (verdict.clone(), seed(*counter), edits.clone()));
             }
         }
         Ok(Called::Ran(verdicts))

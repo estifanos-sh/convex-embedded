@@ -483,7 +483,6 @@ impl Member {
         session: &Session,
         batch: Writer,
         held: &mut Held,
-        watch: &super::held::Watch,
         after: Option<Timestamp>,
     ) -> RemoteResult<HeldCall> {
         let mut call = match self {
@@ -500,10 +499,7 @@ impl Member {
                 if plan.call.writer != batch {
                     return Err(foreign_writer());
                 }
-                let sent = held.sent(plan);
-                let mut call = carried(&sent);
-                call.forget = watch.marked(&sent.forget);
-                call
+                carried(&held.sent(plan))
             }
         };
         call.after = after.map(Timestamp::nanos);
@@ -1098,12 +1094,7 @@ impl PushLane {
             Self::took(watch, session)?;
         }
         let held = Self::resumed((slot, gone), session, writer, tick)?;
-        let bound = HeldCall::new(
-            value::Hex::encode(&writer.0),
-            watch.marked(&held.revised()),
-            true,
-            Vec::new(),
-        );
+        let bound = HeldCall::new(value::Hex::encode(&writer.0), true, Vec::new());
         Ok((held, bound))
     }
 
@@ -1829,7 +1820,6 @@ impl PushLane {
         })?;
         let Some(storage::Rotated {
             replica: fresh,
-            released,
             unkeyed,
             written,
         }) = rotated
@@ -1839,7 +1829,7 @@ impl PushLane {
         told(tick, (Vec::new(), written));
         self.taken = None;
         if let Some(held) = self.held.as_mut() {
-            held.rotate(fresh.writer(), released);
+            held.rotate(fresh.writer());
             held.respelled(unkeyed);
         }
         self.resent.moved(Event::Rotate);
@@ -2124,7 +2114,7 @@ impl PushLane {
             Self::arm(session)?;
         }
         let member = member
-            .map(|plan| plan.send(session, batch, held, &self.watch, self.committed_at))
+            .map(|plan| plan.send(session, batch, held, self.committed_at))
             .transpose()?;
         tick.push_attempted += asked.len() + usize::from(record.is_some());
         let args = PushCall {
@@ -2441,7 +2431,6 @@ impl PushLane {
                 .then(|| {
                     Member::Empty(HeldCall::new(
                         value::Hex::encode(&batch.0),
-                        Vec::new(),
                         false,
                         Vec::new(),
                     ))
@@ -2852,12 +2841,7 @@ fn held_verdicts(
 
 /// docs/spec/sync/peers.yaml, Indexed
 fn carried(call: &crate::held::Call) -> HeldCall {
-    HeldCall::new(
-        value::Hex::encode(&call.writer.0),
-        Vec::new(),
-        call.whole,
-        Vec::new(),
-    )
+    HeldCall::new(value::Hex::encode(&call.writer.0), call.whole, Vec::new())
 }
 
 /// docs/spec/sync/push.yaml, Untyped

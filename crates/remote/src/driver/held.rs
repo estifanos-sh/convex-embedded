@@ -16,8 +16,8 @@ use crate::{
     codec::Object,
     fields::{Items, Spans},
     held::{
-        Admission, Admitted, Chunks, Code, Delivery, Held, Kept, Marker, Named, Next, Page,
-        Settled, Shape, Transition, Version, Wants,
+        Admission, Admitted, Chunks, Delivery, Held, Kept, Named, Next, Page, Settled, Shape,
+        Transition, Version, Wants,
     },
     pull,
     sync::{FunctionResult, QueryId, SubscriberId, Value},
@@ -371,14 +371,7 @@ fn digest(value: &[u8]) -> u128 {
 enum Want {
     Chunks(Name, Option<(u64, u64)>, [u8; sequence::WRITER]),
     Status([u8; sequence::WRITER], Name, Option<u64>),
-    Markers([u8; sequence::WRITER], Of),
-}
-
-/// docs/spec/sync/reclaim.yaml, Ahead
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Of {
-    Current,
-    Member,
+    Member([u8; sequence::WRITER]),
 }
 
 /// docs/spec/sync/remote.yaml, Transited
@@ -530,12 +523,8 @@ pub(crate) struct Watch {
     /// docs/spec/fields/merge.yaml, Holds
     back: BTreeSet<QueryId>,
     wired: Wired,
-    /// docs/spec/sync/remote.yaml, Transited
-    marks: BTreeMap<String, u64>,
-    named: BTreeMap<u64, String>,
     /// docs/spec/sync/reclaim.yaml, Wait
     admitted: BTreeMap<[u8; sequence::WRITER], Option<Admitted>>,
-    listed: BTreeMap<[u8; sequence::WRITER], Vec<u8>>,
     /// docs/spec/sync/reclaim.yaml, Sealed
     sealed: BTreeSet<[u8; sequence::WRITER]>,
     /// docs/spec/sync/remote.yaml, Transited
@@ -555,8 +544,6 @@ struct Changes {
     back: BTreeSet<QueryId>,
     withheld: BTreeSet<Name>,
     admissions: BTreeMap<Writer, (Option<Admitted>, bool)>,
-    listed: BTreeMap<[u8; sequence::WRITER], Vec<u8>>,
-    marks: BTreeMap<String, u64>,
     follows: BTreeMap<Row, Response>,
     costs: BTreeMap<QueryId, Cost>,
     lifted: BTreeSet<SubscriberId>,
@@ -610,13 +597,6 @@ impl Watch {
     #[cfg(feature = "counters")]
     pub(crate) fn count(&self) -> usize {
         self.open.len()
-    }
-
-    /// docs/spec/sync/remote.yaml, Transited
-    pub(crate) fn marked(&self, ids: &[u64]) -> Vec<String> {
-        ids.iter()
-            .filter_map(|id| self.named.get(id).cloned())
-            .collect()
     }
 
     fn follow(&self, name: Name) -> &Follow {
@@ -744,7 +724,6 @@ impl Watch {
         self.seen = changes.seen;
         self.unread = changes.unread;
         self.back = changes.back;
-        self.listed.extend(changes.listed);
         for (writer, (admission, sealed)) in changes.admissions {
             self.admitted.insert(writer.0, admission);
             if sealed {
@@ -752,10 +731,6 @@ impl Watch {
             } else {
                 self.sealed.remove(&writer.0);
             }
-        }
-        for (wire, id) in changes.marks {
-            self.named.insert(id, wire.clone());
-            self.marks.insert(wire, id);
         }
         for subscriber in changes.lifted {
             drop(session.base.lift(subscriber));
@@ -828,9 +803,9 @@ impl Watch {
                 Want::Status(writer, _, Some(_)) => {
                     !self.admitted.contains_key(writer)
                         && !changes.admissions.contains_key(&Writer(*writer))
-                        && self.open.contains_key(&Want::Markers(*writer, Of::Member))
+                        && self.open.contains_key(&Want::Member(*writer))
                 }
-                Want::Chunks(..) | Want::Status(_, _, None) | Want::Markers(..) => false,
+                Want::Chunks(..) | Want::Status(_, _, None) | Want::Member(..) => false,
             })
             .map(|(_, subscriber)| *subscriber)
             .collect()
@@ -844,7 +819,7 @@ impl Watch {
     ) -> BTreeMap<SubscriberId, &'a FunctionResult> {
         let mut lifted = BTreeMap::new();
         for (want, subscriber) in answered {
-            if !matches!(want, Want::Markers(..))
+            if !matches!(want, Want::Member(..))
                 && !blocked.contains(subscriber)
                 && !lifted.contains_key(subscriber)
                 && let Some(result) = session.base.latest_results().get(subscriber)
@@ -1063,13 +1038,11 @@ impl Watch {
         &self,
         session: &Session,
         answered: &mut BTreeMap<Want, SubscriberId>,
-        transition: &mut Transition,
         changes: &mut Changes,
-    ) -> RemoteResult<bool> {
-        let mut moved = false;
+    ) -> RemoteResult<()> {
         let mut members = Vec::new();
         for (want, subscriber) in answered.iter() {
-            let Want::Markers(writer, of) = want else {
+            let Want::Member(writer) = want else {
                 continue;
             };
             changes.lifted.insert(*subscriber);
@@ -1077,11 +1050,9 @@ impl Watch {
             else {
                 continue;
             };
-            let value = value.bytes();
-            let (list, admission, sealed) = listed(value)?;
-            if *of == Of::Member
-                && (self.admitted.get(writer) != Some(&admission)
-                    || self.sealed.contains(writer) != sealed)
+            let (admission, sealed) = member(value.bytes())?;
+            if self.admitted.get(writer) != Some(&admission)
+                || self.sealed.contains(writer) != sealed
             {
                 changes
                     .admissions
@@ -1095,19 +1066,11 @@ impl Watch {
                         .map(|(other, open)| (*other, open.subscriber)),
                 );
             }
-            if self.listed.get(writer).map(Vec::as_slice) != Some(list) {
-                changes.listed.insert(*writer, list.to_vec());
-                moved = true;
-                let ids = (&self.marks, &mut changes.marks);
-                transition
-                    .markers
-                    .extend(markers(value, Writer(*writer), &self.wired, ids)?);
-            }
         }
         for (want, subscriber) in members {
             answered.entry(want).or_insert(subscriber);
         }
-        Ok(moved)
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Transited
@@ -1126,7 +1089,7 @@ impl Watch {
             .keys()
             .filter_map(|want| match want {
                 Want::Chunks(name, ..) => Some(name.owned()),
-                Want::Status(..) | Want::Markers(..) => None,
+                Want::Status(..) | Want::Member(..) => None,
             })
             .collect();
         if names.is_empty() {
@@ -1156,7 +1119,7 @@ impl Watch {
                 withheld.insert(*name);
                 false
             }
-            Want::Chunks(..) | Want::Status(..) | Want::Markers(..) => true,
+            Want::Chunks(..) | Want::Status(..) | Want::Member(..) => true,
         });
         Ok(())
     }
@@ -1252,8 +1215,8 @@ impl Watch {
             .collect();
         changes.seen = latest;
         Self::withhold(&mut changes, session, &mut answered, ts)?;
-        let markers_moved = self.admit(session, &mut answered, &mut transition, &mut changes)?;
-        let mut moved = !transition.pages.is_empty() || markers_moved;
+        self.admit(session, &mut answered, &mut changes)?;
+        let mut moved = !transition.pages.is_empty();
         let blocked = self.blocked(&answered, &changes);
         let lifted = Self::answers(session, &answered, &blocked);
         changes.lifted.extend(lifted.keys().copied());
@@ -1274,7 +1237,7 @@ impl Watch {
                         |entry| entry.0,
                     )
                 }
-                Want::Chunks(..) | Want::Status(_, _, None) | Want::Markers(..) => None,
+                Want::Chunks(..) | Want::Status(_, _, None) | Want::Member(..) => None,
             };
             let value = match (lifted.get(subscriber), want) {
                 (Some(FunctionResult::Value(value)), _) => value,
@@ -1313,7 +1276,7 @@ impl Watch {
                         .status
                         .push((Writer(*writer), name.owned(), answer));
                 }
-                Want::Markers(..) => {}
+                Want::Member(..) => {}
             }
         }
         if !moved {
@@ -1449,7 +1412,7 @@ impl Watch {
             names.extend(self.asked.keys());
             writers.extend(self.reading.keys().copied());
             writers.extend(self.open.keys().filter_map(|want| match want {
-                Want::Markers(writer, _) => Some(Writer(*writer)),
+                Want::Member(writer) => Some(Writer(*writer)),
                 _ => None,
             }));
             for name in held.names() {
@@ -1610,7 +1573,7 @@ impl Watch {
                         continue;
                     }
                     Want::Status(writer, _, record) => self.status_args(name, writer, *record),
-                    Want::Markers(..) => None,
+                    Want::Member(..) => None,
                 };
                 match args {
                     Some(args) => {
@@ -1629,30 +1592,13 @@ impl Watch {
         }
         for writer in writers {
             // docs/spec/sync/reclaim.yaml, Ahead
-            let of = if writer == held.writer {
-                Of::Current
-            } else {
-                Of::Member
-            };
-            let other = match of {
-                Of::Current => Of::Member,
-                Of::Member => Of::Current,
-            };
-            if self.open.contains_key(&Want::Markers(writer.0, other)) {
-                self.close(session, &Want::Markers(writer.0, other));
-            }
-            let want = Want::Markers(writer.0, of);
-            let wanted =
-                self.reading.contains_key(&writer) || (writer == held.writer && held.occupied());
+            let want = Want::Member(writer.0);
+            let wanted = writer != held.writer && self.reading.contains_key(&writer);
             match (wanted, self.open.contains_key(&want)) {
                 (true, false) => {
-                    let args = Object::default().text("kind", "markers").text(
-                        match of {
-                            Of::Current => "current",
-                            Of::Member => "member",
-                        },
-                        &Hex::encode(&writer.0),
-                    );
+                    let args = Object::default()
+                        .text("kind", "markers")
+                        .text("member", &Hex::encode(&writer.0));
                     self.subscribe(session, want, args, None)?;
                 }
                 (false, true) => self.close(session, &want),
@@ -1752,16 +1698,15 @@ impl Watch {
                     Want::Status(writer, _, record) => {
                         (next.status.get(&Writer(writer)) != Some(&record)).then_some(want)
                     }
-                    Want::Markers(..) => Some(want),
+                    Want::Member(..) => Some(want),
                 }
             })
             .collect()
     }
 
     fn close(&mut self, session: &mut Session, want: &Want) {
-        if let Want::Markers(writer, _) = want {
+        if let Want::Member(writer) = want {
             self.admitted.remove(writer);
-            self.listed.remove(writer);
             self.sealed.remove(writer);
         }
         if let Some(open) = self.open.remove(want) {
@@ -2613,12 +2558,8 @@ fn admitted(wire: &Spans<'_>) -> RemoteResult<(Option<u64>, Option<u32>)> {
 }
 
 /// docs/spec/sync/reclaim.yaml, Sealed
-fn listed(value: &[u8]) -> RemoteResult<(&[u8], Option<Admitted>, bool)> {
-    let wire = Spans::exact(
-        value,
-        "markers answer",
-        &["markers", "ready", "clock", "sealed"],
-    )?;
+fn member(value: &[u8]) -> RemoteResult<(Option<Admitted>, bool)> {
+    let wire = Spans::exact(value, "member answer", &["ready", "clock", "sealed"])?;
     let admitted = wire
         .optional_count("ready")?
         .map(|ready| {
@@ -2628,52 +2569,7 @@ fn listed(value: &[u8]) -> RemoteResult<(&[u8], Option<Admitted>, bool)> {
             })
         })
         .transpose()?;
-    Ok((
-        wire.required("markers")?,
-        admitted,
-        wire.optional_boolean("sealed")? == Some(true),
-    ))
-}
-
-fn markers(
-    value: &[u8],
-    writer: Writer,
-    wired: &Wired,
-    (marks, new): (&BTreeMap<String, u64>, &mut BTreeMap<String, u64>),
-) -> RemoteResult<Vec<Marker>> {
-    let wire = Spans::exact(
-        value,
-        "markers answer",
-        &["markers", "ready", "clock", "sealed"],
-    )?;
-    let mut out = Vec::new();
-    for marker in wire.array("markers")? {
-        let marker = Spans::exact(marker, "marker", &["id", "field", "flipped"])?;
-        let wire = marker.string("id")?;
-        let next = u64::try_from(marks.len() + new.len()).unwrap_or(u64::MAX);
-        let id = marks
-            .get(&wire)
-            .copied()
-            .unwrap_or_else(|| *new.entry(wire).or_insert(next));
-        let field = marker.string("field")?;
-        let Some(name) = wired.name(&field) else {
-            continue;
-        };
-        let mut flipped = Vec::new();
-        for flip in marker.array("flipped")? {
-            let flip = Spans::exact(flip, "flipped record", &["counter", "code"])?;
-            let counter = flip.integer("counter")?;
-            let code = Code::decode(&flip.string("code")?).unwrap_or(Code::Rejected);
-            flipped.push((counter, code));
-        }
-        out.push(Marker {
-            id,
-            writer,
-            field: name.owned(),
-            flipped,
-        });
-    }
-    Ok(out)
+    Ok((admitted, wire.optional_boolean("sealed")? == Some(true)))
 }
 
 #[cold]

@@ -331,7 +331,6 @@ impl Txn<'_> {
         *self.store().replica_id.lock() = Some(replica);
         Ok(super::views::replica::Rotated {
             replica,
-            released: released.released,
             unkeyed: released.unkeyed,
             written: released.written,
         })

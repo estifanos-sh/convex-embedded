@@ -201,7 +201,7 @@ export class Carry {
     const run: Run = Reflect.construct(Run, [
       deployment.ctx(ctx, ctx.version),
       deployment.installation,
-      { writer, forget: [], whole: false },
+      { writer, whole: false },
       undefined,
       [...this.#unborn].map((rowId) => ({ table: TABLE, rowId })),
     ]);

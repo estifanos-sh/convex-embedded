@@ -10669,7 +10669,7 @@ export class Replay {
       partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
       ...(this.#acked >= 0 && replica === REPLICA ? { acked: this.#acked } : {}),
       ...(this.#epoch === undefined ? {} : { epoch: this.#epoch }),
-      ...(held ? { held: { writer, forget: [], members: [], whole } } : {}),
+      ...(held ? { held: { writer, members: [], whole } } : {}),
       record: {
         n: `notes:${record.name}`,
         a: record.args,

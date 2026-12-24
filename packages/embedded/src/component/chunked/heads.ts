@@ -141,7 +141,6 @@ export class Heads {
       new Stale(ctx, this.#rows, this.#kinds, room, places),
       {
         writer: call.writer,
-        forget: call.forget,
         members: [],
         whole: call.whole,
         seed: call.seed,

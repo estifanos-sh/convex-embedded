@@ -626,7 +626,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 from?: number;
                 held?: {
                   after?: bigint;
-                  forget: Array<string>;
                   members: Array<string>;
                   whole: boolean;
                   writer: string;

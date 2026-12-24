@@ -860,7 +860,7 @@ impl Deployment {
             clocked: 0,
             body: Body::Text,
             held: BTreeMap::new(),
-            markers: Some(r#"{"markers":[]}"#),
+            markers: Some("{}"),
             requests: Vec::new(),
             downloads: Vec::new(),
             cut: None,

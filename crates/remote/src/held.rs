@@ -149,15 +149,6 @@ pub struct Shape {
     pub maps: Vec<Map>,
 }
 
-/// docs/spec/fields/log.yaml, Flipped
-#[derive(Clone, Debug)]
-pub struct Marker {
-    pub id: u64,
-    pub writer: Writer,
-    pub field: String,
-    pub flipped: Vec<(i64, Code)>,
-}
-
 /// docs/spec/fields/log.yaml, Settled
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Code {
@@ -251,7 +242,6 @@ pub struct Transition {
     pub chunks: Vec<(String, Chunks)>,
     /// docs/spec/sync/link.yaml, Folded
     pub status: Vec<(Writer, String, Admission)>,
-    pub markers: Vec<Marker>,
     /// docs/spec/sync/link.yaml, Folded
     pub current: Vec<String>,
     /// docs/spec/sync/link.yaml, Folded
@@ -264,7 +254,6 @@ pub struct Call {
     pub writer: Writer,
     pub records: Vec<(String, i64, Vec<Edited>)>,
     pub pairs: Vec<(String, Pair)>,
-    pub forget: Vec<u64>,
     pub fence: bool,
     /// docs/spec/sync/link.yaml, Called
     pub whole: bool,
@@ -356,11 +345,6 @@ impl Tracked {
             folded,
             retracted: false,
         }
-    }
-
-    /// docs/spec/sync/link.yaml, Folded
-    const fn judged(&self, ts: u64) -> bool {
-        self.ts <= ts
     }
 }
 
@@ -866,8 +850,6 @@ struct Hold {
     seeded: Seeded,
     /// docs/spec/sync/peers.yaml, Status
     statused: Vec<(Writer, Admission)>,
-    /// docs/spec/fields/log.yaml, Flipped
-    flips: Layer<i64, (Code, u64)>,
     /// docs/spec/sync/reclaim.yaml, Owners
     naming: Layer<Writer, ()>,
     /// docs/spec/sync/reclaim.yaml, Owners
@@ -1172,9 +1154,6 @@ pub struct Held {
     /// docs/spec/sync/link.yaml, Called
     flown: Writer,
     whole: bool,
-    /// docs/spec/sync/link.yaml, Folded
-    revised: BTreeSet<u64>,
-    durable: BTreeSet<u64>,
     seen: u64,
     /// docs/spec/sync/link.yaml, Folded
     dirty: Option<BTreeSet<String>>,
@@ -1195,8 +1174,6 @@ pub struct Held {
     retracting: BTreeSet<(u64, String, i64)>,
     /// docs/spec/sync/reclaim.yaml, Wait
     deferred: Layer<String, Deferred>,
-    /// docs/spec/fields/log.yaml, Flipped
-    flipping: Layer<u64, usize>,
     pub counts: Counts,
 }
 
@@ -1235,8 +1212,6 @@ impl Held {
             flight: None,
             flown: writer,
             whole: false,
-            revised: BTreeSet::new(),
-            durable: BTreeSet::new(),
             seen: 0,
             passed: Passed::default(),
             drained: BTreeSet::new(),
@@ -1248,7 +1223,6 @@ impl Held {
             admitted: BTreeMap::new(),
             retracting: BTreeSet::new(),
             deferred: Layer::default(),
-            flipping: Layer::default(),
             counts: Counts::default(),
         }
     }
@@ -1312,7 +1286,6 @@ impl Held {
                 row: None,
                 seeded: Seeded::Landed,
                 statused: Vec::new(),
-                flips: Layer::default(),
                 naming: Layer::default(),
                 unnamed_from: 0,
                 rooms: Roomed::default(),
@@ -1514,7 +1487,6 @@ impl Held {
     pub fn touched(transition: &Transition) -> Vec<String> {
         let mut names: BTreeSet<&String> = BTreeSet::new();
         names.extend(transition.chunks.iter().map(|(name, _)| name));
-        names.extend(transition.markers.iter().map(|marker| &marker.field));
         names.extend(transition.status.iter().map(|(_, name, _)| name));
         names.extend(transition.pages.iter().map(|(name, _)| name));
         names.extend(transition.current.iter());
@@ -1570,12 +1542,6 @@ impl Held {
     #[must_use]
     pub fn names(&self) -> Vec<String> {
         self.fields.keys().cloned().collect()
-    }
-
-    /// docs/spec/sync/link.yaml, Folded
-    #[must_use]
-    pub fn revised(&self) -> Vec<u64> {
-        self.revised.iter().copied().collect()
     }
 
     #[must_use]
@@ -1871,17 +1837,12 @@ impl Held {
                 .ok_or_else(|| broken("a chosen record not minted"))?;
             records.push((name.clone(), *counter, row));
         }
-        let forget = if fence { &self.revised } else { &self.durable }
-            .iter()
-            .copied()
-            .collect();
         let whole = self.whole;
         Ok(Prepared {
             call: Call {
                 writer,
                 records,
                 pairs,
-                forget,
                 fence,
                 whole,
             },
@@ -1894,9 +1855,6 @@ impl Held {
 
     pub(crate) fn sent(&mut self, prepared: Prepared) -> Call {
         let Prepared { call, flight } = prepared;
-        if call.fence {
-            self.durable.clone_from(&self.revised);
-        }
         self.counts.calls += 1;
         self.counts.fenced += u64::from(call.fence);
         self.counts.records += call.records.len() as u64;
@@ -1954,7 +1912,6 @@ impl Held {
             becomes,
         } in moves
         {
-            self.flip(&name, counter);
             if let Some(holding) = self.fields.get_mut(&name) {
                 holding.issued.remove(&counter);
             }
@@ -2014,21 +1971,16 @@ impl Held {
                     field(fields, name)?.reminted(*counter, edits)?;
                 }
                 let holding = held()?;
-                if let Some((code, _)) = holding.flips.get(counter) {
-                    Self::refuse(fields, verdicted, leaving, (name, *counter), *code)?;
-                    Becomes::Refused { ask: false }
-                } else {
-                    if verdict == Verdict::Replaced {
-                        verdicted.settled.extend(replaced(fields, name, *counter)?);
-                    }
-                    field(fields, name)?.answered(*counter);
-                    let landed = holding.issued.contains_key(counter)
-                        || holding
-                            .landed
-                            .is_some_and(|(asked, landed)| asked == writer && ts <= landed);
-                    let folded = landed.then_some(holding.chunked);
-                    Becomes::Kept(Tracked::own(writer, ts, folded))
+                if verdict == Verdict::Replaced {
+                    verdicted.settled.extend(replaced(fields, name, *counter)?);
                 }
+                field(fields, name)?.answered(*counter);
+                let landed = holding.issued.contains_key(counter)
+                    || holding
+                        .landed
+                        .is_some_and(|(asked, landed)| asked == writer && ts <= landed);
+                let folded = landed.then_some(holding.chunked);
+                Becomes::Kept(Tracked::own(writer, ts, folded))
             }
             Verdict::Retracted => {
                 field(fields, name)?.retracted(*counter);
@@ -2324,7 +2276,7 @@ impl Held {
         statused(holding, field(fields, name)?, prior, (at, ts))?;
         let chunks = Rc::unwrap_or_clone(chunks);
         let unkeyed = landing(holding, field(fields, name)?, chunks, current, (ts, at))?;
-        Ok(self.unkeyed(name, unkeyed))
+        Ok(Self::unkeyed(name, unkeyed))
     }
 
     /// docs/spec/sync/peers.yaml, Status
@@ -2396,7 +2348,7 @@ impl Held {
                     (page.digest, *own),
                 )?;
                 settled.extend(folded);
-                settled.extend(self.unkeyed(&name, unkeyed));
+                settled.extend(Self::unkeyed(&name, unkeyed));
             }
             let prior = self.prior(&name, source);
             if let Some(holding) = self.fields.get_mut(&name) {
@@ -2416,7 +2368,7 @@ impl Held {
                     self.deferred.remove(&name);
                     self.passed.unfile(&name);
                 }
-                settled.extend(self.unkeyed(&name, unkeyed));
+                settled.extend(Self::unkeyed(&name, unkeyed));
             }
             if self.fields.contains_key(&name) {
                 done.insert(name);
@@ -2426,12 +2378,10 @@ impl Held {
     }
 
     /// docs/spec/fields/log.yaml, Refused
-    fn unkeyed(&mut self, name: &str, unkeyed: Vec<Unkeyed>) -> Vec<Settled> {
+    fn unkeyed(name: &str, unkeyed: Vec<Unkeyed>) -> Vec<Settled> {
         if unkeyed.is_empty() {
             return Vec::new();
         }
-        let counters: BTreeSet<i64> = unkeyed.iter().map(|record| record.counter).collect();
-        self.unsent(name, &counters);
         unkeyed
             .into_iter()
             .map(|record| Settled::Refused {
@@ -2444,97 +2394,11 @@ impl Held {
             .collect()
     }
 
-    /// docs/spec/sync/link.yaml, Folded
-    fn unsent(&mut self, name: &str, counters: &BTreeSet<i64>) {
-        for counter in counters {
-            self.flip(name, *counter);
-        }
-    }
-
     /// docs/spec/fields/merge.yaml, Assigned
     pub fn respelled(&mut self, refused: Vec<(String, i64)>) {
-        let mut by: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
-        for (name, counter) in refused {
-            by.entry(name).or_default().insert(counter);
-        }
-        for (name, counters) in by {
+        for (name, _) in refused {
             mark(&mut self.dirty, &name);
-            self.unsent(&name, &counters);
         }
-    }
-
-    /// docs/spec/fields/log.yaml, Flipped
-    fn marked(
-        &mut self,
-        fields: &mut Fields,
-        markers: &[Marker],
-        ts: u64,
-        retired: &[Writer],
-    ) -> Out<Vec<Settled>> {
-        let mut settled = Vec::new();
-        for marker in markers {
-            // docs/spec/fields/log.yaml, Flipped; docs/spec/sync/reclaim.yaml, Fresh
-            let ours = marker.writer == self.writer
-                || retired.contains(&marker.writer)
-                || fields.get(&marker.field).is_some_and(|held| {
-                    marker
-                        .flipped
-                        .iter()
-                        .any(|(counter, _)| held.writer_of(*counter) == Some(marker.writer))
-                });
-            if !ours {
-                continue;
-            }
-            mark(&mut self.dirty, &marker.field);
-            let Some(holding) = self.fields.get_mut(&marker.field) else {
-                continue;
-            };
-            for (counter, code) in &marker.flipped {
-                let dot = Dot::own(*counter);
-                let judged = holding
-                    .pending
-                    .get(&dot)
-                    .is_some_and(|pending| pending.writer == marker.writer && pending.judged(ts));
-                if judged {
-                    holding.pending.remove(&dot);
-                    settled.extend(refused(fields, &marker.field, *counter, *code)?);
-                } else if !holding.pending.contains(&dot)
-                    && field(fields, &marker.field)?.record(*counter).is_some()
-                    && (marker.writer == self.writer
-                        || field(fields, &marker.field)?.writer_of(*counter) == Some(marker.writer))
-                {
-                    if let Some((_, was)) = holding.flips.insert(*counter, (*code, marker.id)) {
-                        unflip(&mut self.flipping, was);
-                    }
-                    let count = self.flipping.get(&marker.id).copied().unwrap_or(0);
-                    self.flipping.insert(marker.id, count + 1);
-                }
-            }
-            if !self.flipping(marker.id) {
-                self.revised.insert(marker.id);
-            }
-        }
-        Ok(settled)
-    }
-
-    /// docs/spec/fields/log.yaml, Flipped
-    fn flip(&mut self, name: &str, counter: i64) -> Option<Code> {
-        let (code, id) = self.fields.get_mut(name)?.flips.remove(&counter)?;
-        self.unflip(id);
-        if !self.flipping(id) {
-            self.revised.insert(id);
-        }
-        Some(code)
-    }
-
-    /// docs/spec/sync/link.yaml, Folded
-    fn flipping(&self, id: u64) -> bool {
-        self.flipping.contains_key(&id)
-    }
-
-    /// docs/spec/fields/log.yaml, Flipped
-    fn unflip(&mut self, id: u64) {
-        unflip(&mut self.flipping, id);
     }
 
     fn holding(&mut self, name: &str) -> Out<&mut Hold> {
@@ -2558,7 +2422,6 @@ impl Held {
         edits.heard = heard;
         edits.dirty = Some(BTreeSet::new());
         edits.deferred = self.deferred.stage();
-        edits.flipping = self.flipping.stage();
         for name in names {
             let Some(old) = self.fields.get(&name) else {
                 continue;
@@ -2578,7 +2441,6 @@ impl Held {
                     row: old.row.clone(),
                     seeded: old.seeded,
                     statused: Vec::new(),
-                    flips: old.flips.stage(),
                     naming: old.naming.stage(),
                     unnamed_from: old.unnamed_from,
                     rooms: Roomed {
@@ -2642,14 +2504,10 @@ impl Held {
         drop(std::mem::take(&mut self.deferred));
         edits.deferred.absorb();
         self.deferred = edits.deferred;
-        self.revised.extend(edits.revised);
         for (writer, ready) in edits.admitted {
             let admitted = self.admitted.entry(writer).or_default();
             *admitted = (*admitted).max(ready);
         }
-        drop(std::mem::take(&mut self.flipping));
-        edits.flipping.absorb();
-        self.flipping = edits.flipping;
         if let (Some(dirty), Some(moved)) = (&mut self.dirty, edits.dirty) {
             dirty.extend(moved);
         }
@@ -2662,12 +2520,10 @@ impl Held {
                     change.statused.extend(appended);
                 }
                 drop(std::mem::take(&mut old.rooms.unnamed));
-                drop(std::mem::take(&mut old.flips));
                 drop(std::mem::take(&mut old.naming));
                 drop(std::mem::take(&mut old.issued));
                 change.rooms.unnamed.absorb();
                 change.issued.absorb();
-                change.flips.absorb();
                 change.naming.absorb();
                 std::mem::swap(&mut old.rooms.unnamed, &mut change.rooms.unnamed);
                 change.rooms = std::mem::take(&mut old.rooms);
@@ -2739,7 +2595,7 @@ impl Held {
         let at = self.seen;
         let ts = transition.ts;
         let touched = Self::touched(&transition);
-        let mut settled = self.marked(fields, &transition.markers, ts, &source.retired)?;
+        let mut settled = Vec::new();
         self.statuses(fields, &transition, source, (at, ts))?;
         for (name, page) in &transition.pages {
             mark(&mut self.dirty, name);
@@ -2980,12 +2836,6 @@ impl Held {
     }
 
     /// docs/spec/sync/link.yaml, Folded
-    #[must_use]
-    pub fn occupied(&self) -> bool {
-        !self.fields.is_empty()
-    }
-
-    /// docs/spec/sync/link.yaml, Folded
     pub(crate) fn changed(&mut self) {
         let dirty = self.dirty.replace(BTreeSet::new());
         match (&mut self.moved, &dirty) {
@@ -2995,23 +2845,10 @@ impl Held {
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners
-    pub fn rotate(&mut self, fresh: Writer, released: Vec<(String, i64)>) {
-        for (name, counter) in released {
-            self.flip(&name, counter);
-        }
+    pub fn rotate(&mut self, fresh: Writer) {
         self.retired.push(self.writer);
         self.writer = fresh;
         self.dirty = None;
-    }
-}
-
-/// docs/spec/fields/log.yaml, Flipped
-fn unflip(flipping: &mut Layer<u64, usize>, id: u64) {
-    if let Some(count) = flipping.get_mut(&id) {
-        *count -= 1;
-        if *count == 0 {
-            flipping.remove(&id);
-        }
     }
 }
 

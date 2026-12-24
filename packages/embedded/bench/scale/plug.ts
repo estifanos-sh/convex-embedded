@@ -8,8 +8,6 @@ import { record, text } from "../../src/lib/record.ts";
 interface Relayed {
   readonly client: WebSocket;
   readonly deployment: WebSocket;
-  /** The query ids this socket subscribed as a writer's markers read, each once it answered. */
-  readonly markers: Map<number, boolean>;
 }
 
 /** The moment a frame holding `mark` reached the client, and `turns` turns of its event loop more. */
@@ -23,9 +21,7 @@ export interface Reached {
  * `unplug` ends every socket and refuses every later socket and request until `replug`, as a dropped
  * network does, so the client is offline meanwhile and a write the bench makes then lands before
  * it subscribes again; and it
- * records whether each page read the client subscribed since carried Convex's query journal, and
- * counts the transitions that moved a markers read past its first answer, each a rerun
- * (docs/spec/sync/reclaim.yaml, Ahead). The
+ * records whether each page read the client subscribed since carried Convex's query journal. The
  * client's own socket lives in its worker, out of the device's reach, so the relay is the seam.
  */
 export class Plug {
@@ -33,7 +29,6 @@ export class Plug {
   readonly #relayed = new Set<Relayed>();
   #unplugged = false;
   journals: boolean[] = [];
-  markers = 0;
 
   readonly #awaited = new Map<string, () => void>();
 
@@ -95,15 +90,14 @@ export class Plug {
   }
 
   private relay(client: WebSocket, deployment: WebSocket): void {
-    const relayed = { client, deployment, markers: new Map<number, boolean>() };
+    const relayed = { client, deployment };
     this.#relayed.add(relayed);
     const opened = new Promise<void>((open) => deployment.once("open", () => open()));
     client.on("message", (data, binary) => {
-      if (!binary) this.saw(Plug.text(data), relayed.markers);
+      if (!binary) this.saw(Plug.text(data));
       void opened.then(() => deployment.send(data, { binary }));
     });
     deployment.on("message", (data, binary) => {
-      if (!binary) this.moved(Plug.text(data), relayed.markers);
       client.send(data, { binary });
       for (const [mark, seen] of this.#awaited)
         if (Plug.text(data).includes(mark)) {
@@ -127,33 +121,13 @@ export class Plug {
     return Buffer.isBuffer(data) ? data.toString() : Buffer.from(new Uint8Array(data)).toString();
   }
 
-  private saw(frame: string, markers: Map<number, boolean>): void {
+  private saw(frame: string): void {
     if (!frame.includes("ModifyQuerySet")) return;
     const changes = record(JSON.parse(frame))?.modifications;
     for (const change of Array.isArray(changes) ? changes : []) {
       const added = record(change);
       if (added?.type === "Add" && text(added.udfPath)?.startsWith("_embedded/read/") === true)
         this.journals.push(typeof added.journal === "string");
-      const [args] = Array.isArray(added?.args) ? added.args : [];
-      if (
-        added?.type === "Add" &&
-        added.udfPath === "embedded:pull" &&
-        typeof added.queryId === "number" &&
-        record(record(args)?.request)?.kind === "markers"
-      )
-        markers.set(added.queryId, false);
-    }
-  }
-
-  private moved(frame: string, markers: Map<number, boolean>): void {
-    if (markers.size === 0 || !frame.includes('"Transition"')) return;
-    const changes = record(JSON.parse(frame))?.modifications;
-    for (const change of Array.isArray(changes) ? changes : []) {
-      const moved = record(change);
-      if (moved?.type !== "QueryUpdated" || typeof moved.queryId !== "number") continue;
-      const answered = markers.get(moved.queryId);
-      if (answered === true) this.markers += 1;
-      if (answered === false) markers.set(moved.queryId, true);
     }
   }
 

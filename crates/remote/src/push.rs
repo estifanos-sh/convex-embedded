@@ -666,22 +666,15 @@ pub(crate) fn version(version: crate::held::Version) -> Value {
 /// docs/spec/sync/peers.yaml, Indexed, Status; docs/spec/fields/log.yaml, Hold
 pub(crate) struct HeldCall {
     pub writer: String,
-    pub forget: Vec<String>,
     pub whole: bool,
     pub after: Option<i64>,
     pub members: Vec<String>,
 }
 
 impl HeldCall {
-    pub(crate) const fn new(
-        writer: String,
-        forget: Vec<String>,
-        whole: bool,
-        members: Vec<String>,
-    ) -> Self {
+    pub(crate) const fn new(writer: String, whole: bool, members: Vec<String>) -> Self {
         Self {
             writer,
-            forget,
             whole,
             after: None,
             members,
@@ -690,10 +683,6 @@ impl HeldCall {
 
     fn json(&self) -> Json<'_> {
         let mut members = vec![
-            (
-                "forget",
-                Json::List(self.forget.iter().map(|id| Json::Text(id)).collect()),
-            ),
             (
                 "members",
                 Json::List(self.members.iter().map(|id| Json::Text(id)).collect()),

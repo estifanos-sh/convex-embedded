@@ -966,7 +966,7 @@ export class System {
     const carry: Carry = Reflect.construct(Carry, [
       app,
       this.#deployment.installation,
-      { writer: device.writer, forget: [], whole },
+      { writer: device.writer, whole },
       undefined,
     ]);
     const restore = ctx.mark();

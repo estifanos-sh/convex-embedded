@@ -134,7 +134,6 @@ const pullRequestValidator = () =>
       record: v.optional(v.number()),
     }),
     /** {@link Ahead} */
-    v.object({ kind: v.literal("markers"), current: v.string() }),
     v.object({ kind: v.literal("markers"), member: v.string() }),
     /** {@link Members} */
     v.object({ kind: v.literal("directory"), after: v.optional(v.int64()) }),
@@ -214,7 +213,7 @@ export const pullReturnsValidator = () =>
       ),
     }),
     statusAnswerValidator(),
-    memberValidator().extend({ markers: v.array(v.null()) }),
+    memberValidator(),
   );
 
 export class Pull {
@@ -380,15 +379,11 @@ export class Pull {
         ...(args.record === undefined ? {} : { record: args.record }),
       });
     }
-    if ("current" in args) return { markers: [] };
     const identity = (await Principal.open(ctx))?.key;
-    return {
-      markers: [],
-      ...(await ctx.runQuery(component.chunks.member, {
-        ...(identity === undefined ? {} : { identity }),
-        writer: args.member,
-      })),
-    };
+    return await ctx.runQuery(component.chunks.member, {
+      ...(identity === undefined ? {} : { identity }),
+      writer: args.member,
+    });
   }
 
   /** {@link Tail}, {@link CapabilityRefused} */

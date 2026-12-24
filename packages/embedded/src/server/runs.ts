@@ -51,7 +51,7 @@ export class Runs {
       args,
       ...(crossing.held === undefined
         ? {}
-        : { held: { writer: crossing.held.writer, forget: [], whole: crossing.held.whole } }),
+        : { held: { writer: crossing.held.writer, whole: crossing.held.whole } }),
       ...(prepared === undefined ? {} : { prepared }),
     };
   }

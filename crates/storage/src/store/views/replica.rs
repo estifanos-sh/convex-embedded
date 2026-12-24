@@ -54,7 +54,6 @@ impl ReplicaName {
 /// docs/spec/sync/reclaim.yaml, Rotate; docs/spec/principles.yaml, `NoLoss`
 pub struct Rotated {
     pub replica: Replica,
-    pub released: Vec<(String, i64)>,
     /// docs/spec/fields/merge.yaml, Assigned
     pub unkeyed: Vec<(String, i64)>,
     pub written: crate::Written,

@@ -165,8 +165,8 @@ Ahead:
     as any writer's. The store's counter, clock and writer stay, for a field's record names no push.
     The store rotates only on a push's answer: the copy's pushes took the counters past the copy,
     so the device's first push meets one of them, answered `taken`, `acked` or `reclaimed` (Taken,
-    Reclaimed, Refused). The current writer's markers read answers its
-    markers alone, so its own push runs no read again; a member's or a retired writer's names the
+    Reclaimed, Refused). No markers read names the current writer, so
+    its own push runs no read again; a member's or a retired writer's names the
     push that writer's admission is decided through and the least clock its next record may mint
     from, both absent where the deployment admitted none of its pushes, and whether the deployment
     sealed it (Sealed).

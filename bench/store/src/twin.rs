@@ -25,8 +25,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use remote::held::{
-    Answer, Chunks, Code, Delivery, Fields, Held, Marker, Page, Resumed, Settled, Transition,
-    Verdict, Version,
+    Answer, Chunks, Code, Delivery, Fields, Held, Page, Resumed, Settled, Transition, Verdict,
+    Version,
 };
 use sequence::Writer;
 use sequence::chunk::op::Landed;
@@ -563,21 +563,6 @@ impl Device {
         (refused, unpaired)
     }
 
-    /// docs/spec/fields/log.yaml, Born: a bare call's hold folds and logs nothing, so no fold can
-    /// refuse its records after their answer: each drawn to flip runs as its handler says. The
-    /// judge is the deployment's.
-    fn unflipped(&mut self, records: &[(String, i64, Vec<sequence::chunk::fold::Edited>)]) {
-        for kept in &mut self.records {
-            if kept.judge == Judge::Flipped
-                && records
-                    .iter()
-                    .any(|(_, counter, _)| *counter == kept.counter)
-            {
-                kept.judge = Judge::Runs;
-            }
-        }
-    }
-
     /// docs/spec/storage/durability.md, Marker: the store arms before a send, whether it fenced.
     fn arm(&mut self) -> Out<bool> {
         let store = self.store.as_ref().ok_or("no store")?;
@@ -733,10 +718,6 @@ struct System<'a> {
     takens: u64,
     /// docs/spec/fields/log.yaml, Flipped: the calls answered rekeyed.
     rekeys: u64,
-    /// docs/spec/fields/log.yaml, Flipped: the markers the deployment holds, each until a call
-    /// forgets it, delivered with every landing and ahead of every answer; the next marker's id.
-    markers: Vec<Marker>,
-    marker: u64,
 }
 
 /// What the devices' seeded re-keys of a text did (`Folds`: `aligned`, `keyed`, `span`,
@@ -913,8 +894,6 @@ impl<'a> System<'a> {
             marks: 0,
             takens: 0,
             rekeys: 0,
-            markers: Vec::new(),
-            marker: 0,
         }
     }
 
@@ -1322,7 +1301,6 @@ impl<'a> System<'a> {
                 .into_iter()
                 .map(|(writer, admission)| (writer, NAME.to_owned(), admission))
                 .collect(),
-            markers: self.markers.clone(),
             ..Transition::default()
         };
         let landing = seeded(transition.chunks.iter().map(|(_, chunks)| chunks));
@@ -1712,9 +1690,6 @@ impl<'a> System<'a> {
             .flat_map(|(_, _, edits)| edits)
             .map(|edited| edited.ops.len())
             .sum();
-        if bare {
-            device.unflipped(&call.records);
-        }
         // push.ts `log`: the answer lands the folds past the version the device's head stands at,
         // never the field whole (docs/spec/fields/log.yaml, Follow).
         let since = device
@@ -1791,8 +1766,6 @@ impl<'a> System<'a> {
             (device.index_of(call.writer), tie)
         };
         let sent = (call.records.as_slice(), call.pairs.as_slice());
-        self.markers
-            .retain(|marker| !call.forget.contains(&marker.id));
         let Called::Ran(mut verdicts) = self.deployment.push(
             whom,
             sent,
@@ -1802,19 +1775,6 @@ impl<'a> System<'a> {
         else {
             return Ok(Flight::Rekeyed);
         };
-        let flipped = std::mem::take(&mut self.deployment.flipped);
-        if !flipped.is_empty() {
-            self.marker += 1;
-            self.markers.push(Marker {
-                id: self.marker,
-                writer: call.writer,
-                field: NAME.to_owned(),
-                flipped: flipped
-                    .iter()
-                    .map(|counter| (*counter, Code::Rejected))
-                    .collect(),
-            });
-        }
         if lost {
             verdicts = self
                 .deployment
@@ -1844,9 +1804,6 @@ impl<'a> System<'a> {
             if self.deployment.unkeyed.contains(&(whom.0, kept.counter)) {
                 kept.judge = Judge::Runs;
             }
-        }
-        if !flipped.is_empty() {
-            said.push(format!("its fold refused {flipped:?}, marked"));
         }
         let receipt = self
             .deployment
@@ -1989,20 +1946,6 @@ impl<'a> System<'a> {
         bench_trace::phases::clear();
         growth::wire(flight.ops as u64, answer);
         device.held.heard = Some(device.front());
-        // docs/spec/fields/log.yaml, Flipped: a fold's marker can land before its push's answer;
-        // the twin's answer carries the field's chunks, which the marker's commit refuses past, so
-        // every marker standing lands first.
-        let marked = device
-            .held
-            .land(
-                &mut device.fields,
-                Transition {
-                    ts: u64::from(flight.version),
-                    markers: self.markers.clone(),
-                    ..Transition::default()
-                },
-            )
-            .map_err(|error| format!("its markers: {error}"))?;
         let probe = growth::Probe::now(device.store.as_ref());
         let (usage, settled) = bench_trace::HEAP.measure(|| {
             let (settled, delta) = device.held.answer(
@@ -2047,12 +1990,7 @@ impl<'a> System<'a> {
                 device.queue.len()
             ));
         }
-        let (refused, unpaired) = device.take(
-            marked.into_iter().chain(settled).collect(),
-            kind,
-            &flight.row,
-            foreign,
-        );
+        let (refused, unpaired) = device.take(settled, kind, &flight.row, foreign);
         self.aligned.unpaired += unpaired;
         device.archives(&flight.replaced)?;
         let mut said = flight.said;
@@ -2113,13 +2051,7 @@ impl<'a> System<'a> {
                 "#{answered} answered taken stays under {under:?}: its rotation moved no record of it"
             ));
         }
-        device.held.rotate(
-            fresh,
-            released
-                .iter()
-                .map(|counter| (NAME.to_owned(), *counter))
-                .collect(),
-        );
+        device.held.rotate(fresh);
         device.writer = fresh;
         device.index = index;
         device.indexes.push((fresh, index));
@@ -2290,12 +2222,6 @@ impl<'a> System<'a> {
                     Fate::Unsent => {
                         return Err(self.fail("lost", format!("{name}: never sent")));
                     }
-                    fate if kept.judge == Judge::Flipped && !matches!(fate, Fate::Refused(_)) => {
-                        return Err(self.fail(
-                            "flipped",
-                            format!("a record its fold refused, marked: ended {fate:?} ({name})"),
-                        ));
-                    }
                     _ => {}
                 }
             }
@@ -2361,9 +2287,6 @@ fn judged(
         match verdict {
             Verdict::Applied | Verdict::Replaced | Verdict::Reminted(_) => {
                 fates.push((*counter, Fate::Sent, Some(version)));
-                if kept.judge == Judge::Flipped {
-                    continue;
-                }
                 // A record a cut took back and sent again was applied at its first answer.
                 if !applied.insert(kept.seed) {
                     continue;

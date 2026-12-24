@@ -2760,12 +2760,6 @@ const devicesAxis = async (size: number): Promise<void> => {
     ["edit", "pages:editTitle", edit(id, seeded.ids)],
   ] as const) {
     await Promise.all(devices.map((one) => one.ask("counters")));
-    const markers = async () =>
-      (await Promise.all([owner, ...devices].map((one) => one.ask("markers")))).reduce(
-        (sum: number, count) => sum + (typeof count === "number" ? count : 0),
-        0,
-      );
-    const before = await markers();
     peered[named] = await observed(
       `devices ${size} device ${named}`,
       async (at, title) => {
@@ -2775,16 +2769,6 @@ const devicesAxis = async (size: number): Promise<void> => {
       deviceShown,
       peer(named),
     );
-    // docs/spec/sync/reclaim.yaml, Ahead: the current writer's markers read reads no admission, so
-    // no write moves it.
-    const moved = ((await markers()) - before) / SAMPLES;
-    report({
-      axis: "devices",
-      size,
-      operation: `device ${named}: markers read reruns a write`,
-      counted: { reruns: moved },
-      ...(moved > 0 ? { red: `${moved} markers read reruns a write, past none` } : {}),
-    });
     const summed: Record<string, Record<string, number>> = (spans[named] = {});
     for (const each of await Promise.all(
       devices.map((one) => one.ask<Record<string, Record<string, number>>>("counters")),

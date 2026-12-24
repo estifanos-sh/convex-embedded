@@ -38,7 +38,6 @@ const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 export const headsValidator = () =>
   v.object({
     writer: v.string(),
-    forget: v.array(v.string()),
     whole: v.boolean(),
     identity: v.optional(v.string()),
     places: pagedValidator(placeValidator()),
@@ -86,18 +85,16 @@ export class Carried {
   readonly #spelled = new Map<string, string>();
   #record: Sent | undefined;
   readonly #left = new Map<string, { table: string; rowId: string; name: string; value: Value }>();
-  readonly #forget: string[];
   readonly #owed = new Map<string, Owed>();
 
   constructor(
     private readonly ctx: Ctx,
     private readonly installation: Deployment["installation"],
-    private readonly call: { writer: string; forget: readonly string[]; whole: boolean },
+    private readonly call: { writer: string; whole: boolean },
     private readonly identity: string | undefined,
     born: readonly Row[] = [],
   ) {
     for (const row of born) this.#born.set(Carried.#key(row), row);
-    this.#forget = [...call.forget];
   }
 
   /** docs/spec/fields/log.yaml, Snapshot, Born */
@@ -138,7 +135,6 @@ export class Carried {
     this.#record = undefined;
     return {
       writer: this.call.writer,
-      forget: this.#forget.splice(0),
       whole: this.call.whole,
       ...(this.identity === undefined ? {} : { identity: this.identity }),
       places: Paged.encode(

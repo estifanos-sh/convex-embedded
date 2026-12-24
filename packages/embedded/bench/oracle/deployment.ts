@@ -109,7 +109,6 @@ export class Deployment {
         ctx,
         {
           writer: heads.writer,
-          forget: heads.forget,
           members: [],
           whole: heads.whole,
           seed: record?.seed,

@@ -910,7 +910,6 @@ impl Pass {
 /// docs/spec/sync/reclaim.yaml, Rotate
 #[derive(Debug, Default)]
 pub struct Retaken {
-    pub released: Vec<(String, i64)>,
     /// docs/spec/fields/merge.yaml, Assigned
     pub unkeyed: Vec<(String, i64)>,
     pub written: Written,
@@ -1562,17 +1561,14 @@ impl Txn<'_> {
             return Ok(Retaken::default());
         }
         let queued = self.held_queued()?;
-        let mut released = Vec::new();
         let (written, _, unsent) = self.held_unkeying(&names, &mut |name, field| {
             let carried = queued.get(name);
-            let (moved, refused) = field.retaken(own, &sealed, &|counter| {
+            let (_, refused) = field.retaken(own, &sealed, &|counter| {
                 carried.is_some_and(|carried| carried.contains(&counter))
             })?;
-            released.extend(moved.into_iter().map(|counter| (name.clone(), counter)));
             Ok(refused)
         })?;
         Ok(Retaken {
-            released,
             unkeyed: unsent,
             written,
         })
