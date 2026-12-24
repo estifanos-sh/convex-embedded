@@ -131,9 +131,11 @@ export class Subtrees {
     }
   }
 
+  /** {@link Opaque} */
   static #now(nodes: readonly Value[]): Now[] {
     const roots: Now[] = [];
     const placed: Now[] = [];
+    const names = new Set<string>();
     for (const [node, at] of Flat.decode(nodes)) {
       const fields = valueObject(node);
       if (fields === undefined)
@@ -144,6 +146,9 @@ export class Subtrees {
         id = ItemId.decode(named);
         if (id === undefined)
           throw new EmbeddedInvalidArgumentError(`an _id the field does not hold: ${named}`);
+        if (names.has(id.text))
+          throw new EmbeddedInvalidArgumentError(`an _id written twice: ${named}`);
+        names.add(id.text);
       } else if (named !== undefined)
         throw new EmbeddedInvalidArgumentError("an _id is the string a read gave");
       const parent = at === undefined ? undefined : placed[at];
