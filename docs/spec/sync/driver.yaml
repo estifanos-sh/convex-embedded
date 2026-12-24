@@ -330,15 +330,11 @@ Follow:
     CapabilityRefused), its typed code that field's place in the answer, so one row's refusal
     leaves the query's other rows answered, until the query answers or a held query returns the row
     again; renewed under that query once it answered a field of the row `renew` (fields/feeds.yaml,
-    Renewed), until the query answers or a held query returns the row again; queued, under no
-    query, where the row would ask while the device holds a version of every field it follows and a
-    push of its own for one of them stands unanswered, holding the newest such push until its
-    answer lands (`Pushed`) or the row returns (`Returned`), then asking or queued again, so a row
-    renewed or returned behind a queue of its own pushes asks once after the last of them, never
-    once a push (principles.Cost); a row following a field the device holds no version of asks, for
-    that field's records, and every later push of the row's behind them, wait on the landing its
-    answer brings (fields/log.yaml, Unlanded); ungranted while a field of the row holds no capability, asked
-    under no query and waiting on its row until a page carrying the row hands one
+    Renewed), until the query answers or a held query returns the row again; a row asks whatever
+    pushes of its own stand unanswered, for a writer who types never has none and would be shown
+    nothing of another writer's fold meanwhile (principles.Events); ungranted while a field of the
+    row holds no capability, asked under no query and waiting on its row until a page carrying the
+    row hands one
     (fields/feeds.yaml, Reasked). A refused or renewed row's state holds a wait, which begins at
     that answer, or when a record of this device comes to wait on the row already renewed or
     refused (sync/remote.yaml, Keyless); an ungranted row's holds one where a record of this device
@@ -390,25 +386,23 @@ Follow:
       Renewed:
         { holds: { query: id, versions: opaque, wait: opaque }, ends: [Answered, Refusal, Renewal] }
       Ungranted: { holds: { row: id, wait: opaque }, ends: [Paged] }
-      Queued: { holds: { push: id }, ends: [Pushed] }
     inputs:
       Returned: {}
       Answered: { holds: { query: id } }
       Refusal: { holds: { query: id } }
       Renewal: { holds: { query: id } }
       Paged: { holds: { row: id } }
-      Pushed: { holds: { push: id } }
       Agreed: {}
       Left: {}
       Spent: {}
     transitions:
-      Unasked: { Returned: [Asked, Ungranted, Queued], Left: Unasked }
+      Unasked: { Returned: [Asked, Ungranted], Left: Unasked }
       Asked:
         {
           Answered: [Current, Asked],
           Refusal: Refused,
           Renewal: Renewed,
-          Returned: [Asked, Queued],
+          Returned: Asked,
           Left: Unasked,
         }
       Current:
@@ -425,7 +419,7 @@ Follow:
           Answered: [Current, Asked],
           Refusal: Refused,
           Renewal: Renewed,
-          Returned: [Asked, Queued],
+          Returned: Asked,
           Spent: Refused,
           Left: Unasked,
         }
@@ -434,19 +428,12 @@ Follow:
           Answered: [Current, Asked],
           Refusal: Refused,
           Renewal: Renewed,
-          Returned: [Asked, Queued],
+          Returned: Asked,
           Spent: Renewed,
           Left: Unasked,
         }
       Ungranted:
-        {
-          Paged: [Asked, Ungranted, Queued],
-          Spent: Ungranted,
-          Returned: [Asked, Ungranted, Queued],
-          Left: Unasked,
-        }
-      Queued:
-        { Pushed: [Asked, Ungranted, Queued], Returned: [Asked, Ungranted, Queued], Left: Unasked }
+        { Paged: [Asked, Ungranted], Spent: Ungranted, Returned: [Asked, Ungranted], Left: Unasked }
 
 Url:
   rule: >-

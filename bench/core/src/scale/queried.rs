@@ -2,10 +2,10 @@
 //! the bench application's deployment in process (`heavy.rs`), for each rich-text keystroke into a
 //! note it holds (`notes:whole`) online, and for one reconnect with [`QUEUED`] keystrokes queued.
 //! A keystroke's follow is asked, asked again under the page's next capability once its push folds
-//! (docs/spec/fields/feeds.yaml, Renewed), and let go when its answer agrees with its page; a
-//! follow whose row has a push queued waits for that push's answer before it asks
-//! (docs/spec/sync/driver.yaml, Follow), so a reconnect's frames do not grow with the queue
-//! (principles.Cost). Gated with them: the reconnect's queue drains, and so does a row's that
+//! (docs/spec/fields/feeds.yaml, Renewed), and let go when its answer agrees with its page; one
+//! push carries a reconnect's whole queue (docs/spec/sync/push.yaml, Sized), so a reconnect's
+//! frames do not grow with it (principles.Cost). Gated with them: the reconnect's queue drains, and
+//! so does a row's that
 //! follows its landed `body` and a `plain` the deployment wrote whole, whose queue holds a `plain`
 //! write naming a character the device has not landed before `body` keystrokes: that write, and
 //! every push behind it, waits on the follow the row then still asks (fields/log.yaml, Unlanded).
@@ -26,7 +26,7 @@ const QUEUED: u64 = 19;
 /// The query-set frames one keystroke may send: its row's follow asked, renewed and let go.
 const KEYSTROKE: u64 = 3;
 /// The query-set frames a reconnect may send: the session's query set, then its row's follow as one
-/// keystroke's once the last queued push is answered.
+/// keystroke's.
 const RECONNECT: u64 = 1 + KEYSTROKE;
 
 fn keystroke(id: &str) -> Value {
