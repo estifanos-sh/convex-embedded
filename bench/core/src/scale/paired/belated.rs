@@ -9,7 +9,8 @@
 //! receipt retires (docs/spec/storage/outbox.md, Twice), and a reset keeps what the deployment ran
 //! (docs/spec/sync/reset.md, Kept), so the row stands once. A call his device still holds as it is
 //! removed never runs and ends typed, heard by its caller or, with none, kept `rejected`
-//! (docs/spec/sync/retention.yaml, Retired). And a store that opens under a fresh writer names the
+//! (docs/spec/sync/retention.yaml, Retired). A call whose own handler removes his device runs, and its
+//! caller hears its answer, as on plain Convex. And a store that opens under a fresh writer names the
 //! one before it sealed only once no call waits under its name (docs/spec/sync/reclaim.yaml, Sealed).
 //! A forward goes only once every record before it is answered. Sent again after its app relaunched
 //! or its store emptied, it names the counter it first named, or none where the app relaunched with
@@ -47,6 +48,9 @@ const WAITING: [(&str, &str, &str); 2] = [
         "forwarded calls of a removed device, relaunched, kept without the reclaimed code",
     ),
 ];
+const RETIRE: &str = "reads:retire";
+const RETIRING: &str = "runs of a forwarded call whose handler removes the device that sent it";
+const UNANSWERED: &str = "forwarded calls whose handler removes the device that sent them that end without the answer their caller hears on plain Convex";
 const SEALS: &str =
     "calls that seal a writer sent before a forwarded call that waits under its name";
 const WAITED: &str = "runs of a forwarded call whose writer was sealed while it waited";
@@ -276,6 +280,51 @@ fn removed(world: &mut World, replica: &serde_json::Value) -> Result<(), String>
     world.settle()
 }
 
+/// Bob's write of [`LATER`], and the replica its push named.
+fn written(world: &mut World) -> Result<serde_json::Value, String> {
+    world.socket.heard = Some(Vec::new());
+    let later = object(&[
+        ("run", text(LATER)),
+        ("n", Value::Float64(0.0)),
+        ("body", text("later")),
+    ]);
+    world.call(1, CallKind::Mutation, "reads:insert", &later)?;
+    requests(world)
+        .iter()
+        .find(|request| request["record"]["a"]["run"] == LATER)
+        .map(|request| request["replicaId"].clone())
+        .ok_or_else(|| "no frame carried the write before the forward".to_owned())
+}
+
+/// Bob calls [`RETIRE`] of his own device: the rows the call stands as, and what its caller heard,
+/// none for its answer (docs/spec/sync/retention.yaml, Retired).
+fn retiring(pack: &str, program: &str, dir: &Path) -> Result<(u64, Option<String>), String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<(u64, Option<String>), String> {
+        let replica = written(&mut world)?;
+        let args = object(&[
+            ("run", text(RUN)),
+            ("n", Value::Float64(0.0)),
+            (
+                "replica",
+                text(replica.as_str().ok_or("a push named no replica")?),
+            ),
+        ]);
+        let call = drive(&mut world, CallKind::Mutation, RETIRE, &args)?;
+        world.settle()?;
+        let heard = match world.peer_mut(1)?.driven.settled(call) {
+            Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
+                Some(format!("{:?} {}", failure.code, failure.message))
+            }
+            Some(_) => None,
+            None => Some("nothing".to_owned()),
+        };
+        Ok((holding(&mut world, "reads", "run", RUN)?, heard))
+    })();
+    world.socket.close();
+    ran
+}
+
 /// Bob writes, leaves the deployment and calls [`STRAYED`], which waits. His device is removed and
 /// returns, its app relaunched meanwhile where `relaunched`, so no caller is left: the rows the call
 /// stands as, and the code it ended with, heard or kept on its `rejected` revision.
@@ -292,18 +341,7 @@ fn waiting(
         let strays = world.socket.rows("strays")?;
         let id = strays.first().and_then(|row| row["_id"].as_str());
         let id = id.ok_or("the deployment holds no stray row")?.to_owned();
-        world.socket.heard = Some(Vec::new());
-        let later = object(&[
-            ("run", text(LATER)),
-            ("n", Value::Float64(0.0)),
-            ("body", text("later")),
-        ]);
-        world.call(1, CallKind::Mutation, "reads:insert", &later)?;
-        let writer = requests(&mut world)
-            .iter()
-            .find(|request| request["record"]["a"]["run"] == LATER)
-            .map(|request| request["replicaId"].clone())
-            .ok_or("no frame carried the write before the forward")?;
+        let writer = written(&mut world)?;
         world.network(1, false)?;
         let args = object(&[
             ("run", text(RUN)),
@@ -916,6 +954,24 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
                 eprintln!("belated: {name}: {error}");
                 passed = false;
             }
+        }
+    }
+    let at = dir.join("retiring");
+    let measured = retiring(pack, program, &at);
+    std::fs::remove_dir_all(&at).ok();
+    match measured {
+        Ok((ran, heard)) => {
+            println!(
+                "belated retiring {}",
+                serde_json::json!({ "runs": ran, "heard": heard })
+            );
+            passed &= bench_trace::exact("", RETIRING, "runs", ran, 1);
+            let unanswered = u64::from(heard.is_some());
+            passed &= bench_trace::exact("", UNANSWERED, "calls", unanswered, 0);
+        }
+        Err(error) => {
+            eprintln!("belated: retiring: {error}");
+            passed = false;
         }
     }
     let at = dir.join("sealed");

@@ -1,9 +1,11 @@
-import { makeFunctionReference } from "convex/server";
+import { componentsGeneric, type FunctionReference, makeFunctionReference } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
 import { type QueryCtx, replicated, revisions } from "./_embedded/reads";
 
 const history = revisions("children");
+const retired: FunctionReference<"mutation", "internal"> =
+  componentsGeneric().embedded.replicas.retire;
 
 /** Row `n` of `run` holding `body`. */
 export const insert = replicated.mutation({
@@ -123,6 +125,16 @@ export const strayed = replicated.mutation({
     const named = await untyped(ctx.db, "normalizeId", ["strays", id]);
     if (data !== undefined) throw new ConvexError(data);
     return await ctx.db.insert("reads", { run, n, body: named === null ? "foreign" : "named" });
+  },
+});
+
+/** Row `n` of `run`, its body `replica`, the device it removes: an app's sign-out of a device, which
+ * only the deployment runs. */
+export const retire = replicated.mutation({
+  args: { run: v.string(), n: v.number(), replica: v.string() },
+  handler: async (ctx, { run, n, replica }) => {
+    await ctx.runMutation(retired, { replica });
+    return await ctx.db.insert("reads", { run, n, body: replica });
   },
 });
 

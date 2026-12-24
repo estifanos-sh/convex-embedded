@@ -452,6 +452,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       reach: "mutation",
       refusals: "query",
       remove: "mutation",
+      retire: "mutation",
       row: "query",
       save: "mutation",
       saved: "query",

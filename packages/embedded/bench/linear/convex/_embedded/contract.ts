@@ -482,6 +482,7 @@ const entries = {
     reach: { kind: "mutation", placement: "replicated", visibility: "public" },
     refusals: { kind: "query", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
+    retire: { kind: "mutation", placement: "replicated", visibility: "public" },
     row: { kind: "query", placement: "replicated", visibility: "public" },
     save: { kind: "mutation", placement: "replicated", visibility: "public" },
     saved: { kind: "query", placement: "replicated", visibility: "public" },
@@ -876,7 +877,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "f7168a0db41934ad39ff6fa6a9bb21588e8361461f0b51975ac6faaa94af4c5d";
+export const moduleGraphHash = "4d1a143fd52a3c99aa21230db318d90733f2a0ae7c71469f5c15e7e740f5c1c0";
 
 export const schemaHash = "bba2120ca716bdce34e3348ef85d8d7af2561ac945257a0583793da7cabf00be";
 
