@@ -52,6 +52,10 @@ Clear:
     its commit, which ends any restore the partition owes
     (storage/outbox.md, Kept, Restored). Its rooms' records go with it, but for each room's own last header, so the
     device's room chain continues when its logs seat it again (sync/peers.yaml, Room, Forked).
+    Its count of landings goes on: the clear takes the next, and lets every one before it go
+    (fields/base.yaml, Unwritten), so a declared write typed before the clear, whether made after it
+    or waiting since, is refused (runtime/kernel.yaml, Passed) (`lean/Embedded/Unwritten.lean`,
+    `cleared_unnamed`, `restarted_deletes`).
     With nothing queued it takes a new replica at once; else its replica is reclaimed
     through the queue's last counter, so the queued records go under it until answered, a push
     the clear met on the wire landing once, and it then takes a new replica (sync/reclaim.yaml,
@@ -59,7 +63,15 @@ Clear:
     emptied partition: each open one runs again and loads, and the running session ends so the
     next pulls the partition again, which the watch then answers. It is not the client's
     `reset()`, which erases the whole store and its outbox.
-  from: [Partition, Unpushed, sync/reclaim.Settled, sync/reclaim.Rotate, principles.NoLoss]
+  from:
+    [
+      Partition,
+      Unpushed,
+      runtime/kernel.Passed,
+      sync/reclaim.Settled,
+      sync/reclaim.Rotate,
+      principles.NoLoss,
+    ]
 
 Answered:
   rule: >-

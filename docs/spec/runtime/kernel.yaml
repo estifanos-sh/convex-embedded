@@ -845,7 +845,9 @@ Acked:
     worker, for a page that suspended still shows what it last applied: it stands until the page's
     next worker attaches or its client ends (runtime/tabs.yaml, Leave, Carried). A value the store
     keeps is saved with the pages that name it, so theirs outlast a worker that crashed and a leader
-    that ended, and an acknowledgement writes nothing unless it lets a value go. A call names the
+    that ended, and an acknowledgement writes nothing unless it lets a value go. A page that comes to
+    name such a value's landing only after the value was saved is not among its pages, so once its
+    worker and its leader crash it names nothing held (Passed). A call names the
     landing its client stands at (fields/base.yaml, Device; queries/watches.yaml, Taken) and holds
     it from the turn that takes it until it settles, whatever joins, gates, orders or parks it, past
     its client's next landing and its end, and across a reopen (storage/outbox.md, Parked), a

@@ -26,6 +26,12 @@ record, the second lacks the write's own, and the deployment, whose head holds b
 what either lacks. Only another client of the store names such a landing, for a page lands what it
 was handed together with its own call (queries/watches.yaml, Taken).
 
+A member who clears their data empties the store of the values it kept and of the field, and no page
+says what they were shown (sync/auth/partitions.yaml, Clear). The count goes on (`Step.clear`): the
+clear is a landing, and every one before it is let go, so none is named again (`cleared_unnamed`) and
+a call typed before the clear is refused. With the count begun again at 0 such a call named a
+landing taken since, and was diffed at a value its client was never shown (`restarted_deletes`).
+
 The rule before took no landing for the page, and diffed the call at the row as it stands
 (`old_deletes`).
 -/
@@ -119,6 +125,10 @@ def passedAt : List (Nat × Nat) → Nat → Option Nat
 
 def put (f : Nat → Nat) (n v : Nat) : Nat → Nat := fun m => if m = n then v else f m
 
+/-- The store a clear leaves: its count gone on, every landing before it let go. -/
+def State.cleared (s : State) (v : Nat) : State :=
+  ⟨s.token + 1, v, [], s.token + 1, [], none, put s.truth (s.token + 1) v⟩
+
 inductive Step : State → State → Prop
   /-- A page moves the row's value, the one it replaced kept where its span is named. -/
   | page (s : State) (v : Nat) (unheld : s.field = none) :
@@ -148,6 +158,8 @@ inductive Step : State → State → Prop
         kept := []
         field := some ⟨shownAt s.version s.kept n, openedAt s.kept n, passedAt s.kept n, s.token + 1⟩
         truth := put s.truth (s.token + 1) v }
+  /-- The member clears their data, and the row is held again at `v`. -/
+  | clear (s : State) (v : Nat) : Step s (s.cleared v)
 
 inductive Reached (v : Nat) : State → Prop
   | initial : Reached v (initial v)
@@ -451,6 +463,14 @@ theorem step_sound {s t : State} (sound : Sound s) (step : Step s t) : Sound t :
       rw [seed_answer _ _ _ _ _ falls w diffed]
       exact shown unheld m (by omega) h
 
+  | clear v =>
+    refine ⟨trivial, Nat.zero_le _, Nat.le_refl _, by simp [State.cleared], trivial, ?_,
+      fun f h => by simp [State.cleared] at h⟩
+    intro _ n le h
+    have le : n ≤ s.token + 1 := le
+    have ge : s.token + 1 ≤ n := by simpa [State.cleared] using h
+    simp [State.cleared, shownAt, put, Nat.le_antisymm le ge]
+
 theorem reached_sound {v : Nat} {s : State} (reached : Reached v s) : Sound s := by
   induction reached with
   | initial =>
@@ -514,6 +534,45 @@ theorem kept_below (names : List Nat) (kept : List (Nat × Nat)) (named : Named 
 theorem kept_named {v : Nat} {s : State} (reached : Reached v s) :
     s.kept.length ≤ s.names.length :=
   Nat.le_trans (kept_below _ _ (reached_sound reached).named) List.countP_le_length
+
+/-- `t` follows `s` in some steps. -/
+inductive After (s : State) : State → Prop
+  | here : After s s
+  | step {t u : State} : After s t → Step t u → After s u
+
+/-- No landing from before a clear is named again, so a call typed on one is refused. -/
+theorem cleared_unnamed (s t : State) (v n : Nat) (before : n ≤ s.token)
+    (after : After (s.cleared v) t) : t.answer n = .refused := by
+  have : n ∉ t.names ∧ n < t.gone ∧ n < t.token := by
+    induction after with
+    | here => simp [State.cleared]; omega
+    | step _ step ih =>
+      obtain ⟨unnamed, gone, token⟩ := ih
+      cases step with
+      | page v unheld => refine ⟨unnamed, ?_, by simp only; omega⟩; simp only; split <;> omega
+      | other => exact ⟨unnamed, gone, Nat.lt_succ_of_lt token⟩
+      | name m held to =>
+        refine ⟨?_, gone, token⟩
+        simp only [List.mem_cons, not_or]
+        refine ⟨fun new => ?_, unnamed⟩
+        subst new
+        exact held.elim unnamed (fun low => absurd low (by omega))
+      | drop names left =>
+        exact ⟨fun mem => unnamed (left n mem), Nat.lt_of_lt_of_le gone (gone_le _ _ _), token⟩
+      | write m v unheld named => exact ⟨unnamed, gone, Nat.lt_succ_of_lt token⟩
+      | clear v => exact ⟨by simp [State.cleared], by simp [State.cleared]; omega,
+          by simp [State.cleared]; omega⟩
+  simp [State.answer, this.1]
+
+/-- The store the clear left before this rule: its count begun again. -/
+def State.restarted (s : State) (v : Nat) : State := { s.cleared v with token := 0, gone := 0 }
+
+/-- With the count begun again, a page's landing after the clear takes the number of one before it,
+and a call typed on that is diffed at the page. -/
+theorem restarted_deletes : ∃ s, Reached 0 s ∧ s.truth 1 = 1 ∧ ∃ t, After (s.restarted 1) t ∧
+    t.answer 1 = .diffed 2 := by
+  refine ⟨_, .step .initial (.page _ 1 rfl), by decide, _,
+    .step (.step .here (.page _ 2 rfl)) (.name _ 1 (.inr (by decide)) (by decide)), by decide⟩
 
 /-- `k` pages, each moving the value. -/
 def typed : Nat → State → State

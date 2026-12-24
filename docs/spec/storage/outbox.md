@@ -140,7 +140,9 @@ settles it.
 ## Crossed
 
 An emptying (storage/layout.md, Emptied; sync/reset.md, Epoch) crosses every call the outbox
-carries, whatever it waits for, and only settling the call ends that; nothing else crosses one
+carries, whatever it waits for. A clear (sync/auth/partitions.yaml, Clear) crosses, from the next
+open, each call that waits to run on its device, and with nothing queued each forwarded one too, for
+it drops their records. Only settling the call ends that; nothing else crosses one
 (`lean/Embedded/Crossed.lean`, `emptied_crosses`, `unemptied_uncrossed`). A call the emptying's
 reopen carries in memory (sync/reset.md, Carried) is crossed the same, for its run, its lay and
 each send of its forward, one sent before the emptying among them (`carried_crosses`).
