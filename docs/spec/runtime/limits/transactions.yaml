@@ -329,8 +329,15 @@ Started:
     field's replicated table is refused `EMBEDDED_REJECTED` before any lookup. A device's run of a
     mutation it will push holds no gate of its own: its prediction of a record's fields (Predicted)
     passes this before the record's start could, so the device's ceiling on a record's fields is
-    the deployment's.
-  from: [Convex, Guarded, Predicted]
+    the deployment's. A record behind a push's first starts only while the transaction left holds
+    that whole prediction but its handler's own spend, with the loads of its session's read and of
+    its own call, and once its handler returns or throws the push crosses only while what its call
+    was handed still holds the crossing's load. One that finds too little room is left with nothing
+    of it filed, never refused, the records before it commit, and it goes first in the next call
+    (sync/push.yaml, Batch), so no record's start or crossing loses what a push filed before it. A
+    limit Embedded's own work meets after a handler returned is refused `limitExceeded`, as one the
+    handler meets is, never `EMBEDDED_REJECTED` as the handler's own throw.
+  from: [Convex, Guarded, Predicted, sync/push.Batch, principles.NoLoss]
   source:
     - name: convex-backend run_udf
       what: a nested call's error before its handler upgraded to a system error

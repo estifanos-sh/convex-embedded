@@ -92,6 +92,7 @@ import type {
 } from "../../../../docs/spec/sync/push.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/status.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Started } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Borne } from "../../../../docs/spec/sync/keys.yaml";
 
 const PUSH = "embedded:push";
@@ -158,12 +159,18 @@ export class Call {
     }
   }
 
-  /** {@link BatchLaw} */
+  /** {@link BatchLaw}, {@link Started} */
   static async behind(
     ctx: Ctx,
     request: Push,
     installation: Installation,
   ): Promise<PushAnswer | undefined> {
+    const { record: sent } = request;
+    if (
+      sent !== undefined &&
+      !(await new Meter(ctx).reserve(Runs.starting(request, sent, installation)))
+    )
+      return undefined;
     const { call, record, ran } = await Call.#route(ctx, request, installation, true);
     switch (ran?.kind) {
       case "answered":

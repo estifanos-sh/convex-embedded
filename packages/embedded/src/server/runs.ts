@@ -5,15 +5,20 @@ import { Meter, type Opened } from "../component/meter";
 import type { Refused } from "../component/sequenced/answers";
 import { Unfiled } from "../component/unfiled";
 import { WIRE_REASON_CHARS, WIRE_SURFACE } from "../contract/generated";
-import { builtData, hostedError, redacted } from "../lib/error";
+import { builtData, hostedError, redacted, vouched } from "../lib/error";
 import { record as recordOf } from "../lib/record";
-import type { CrossingArgs, Step, Stepped } from "./batch";
+import type { CrossingArgs, Push, Step, Stepped } from "./batch";
 import { Replays } from "./replays";
+import { GET_SESSION } from "./session";
 import type { Snapped } from "./snapped";
 import { Transport } from "./transport";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
-import type { Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type {
+  Guarded,
+  Replay,
+  Started,
+} from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import { Limit, type Usage } from "../lib/limit";
 import { Minted } from "../lib/minted";
 import type { Installation } from "./installation";
@@ -76,17 +81,21 @@ export class Runs {
       new Transport(step.functionName).spelled,
     );
     const standing = await ctx.meta.getTransactionMetrics();
-    const reserve = Runs.#reserve(step, target.installation);
+    const { pushed, functionName, args } = step;
+    const roots = pushed.roots?.length ?? 0;
+    const reserve = Runs.#reserve(step, functionName, args, roots, target.installation);
+    const crossing = Runs.#crossing(target.installation);
     // docs/spec/mutations/replay.yaml, Budget
     try {
       const ran = await target.replay(guarded, step.args, step, snapped, opened);
-      await Runs.#held(ctx, standing, reserve);
+      await Runs.#held(ctx, standing, reserve, crossing);
       return { kind: "ran", ran };
     } catch (error) {
       const unfiled = Unfiled.decode(error);
-      if (unfiled?.kind === "thrown") await Runs.#held(ctx, standing, reserve);
+      if (unfiled?.kind === "thrown") await Runs.#held(ctx, standing, reserve, crossing);
       if (unfiled !== undefined) throw error;
-      const limit = await Runs.limit(new Meter(ctx), error);
+      // docs/spec/runtime/limits/transactions.yaml, Started
+      const limit = await Runs.limit(new Meter(ctx), vouched(error));
       throw Unfiled.encode({
         kind: "judged",
         judgment: { kind: "refused", error: await Runs.refusal(ctx, error, limit) },
@@ -94,20 +103,46 @@ export class Runs {
     }
   }
 
+  /** {@link Started} */
+  static starting(
+    this: void,
+    push: Pick<Push, "epoch" | "acked">,
+    { functionName, args, fields, held, roots }: NonNullable<Push["record"]>,
+    installation: Installation,
+  ): Partial<Usage> {
+    const { loads } = installation;
+    return Meter.plus(
+      Runs.#reserve(push, functionName, [args, fields, held], roots?.length ?? 0, installation),
+      Meter.plus(loads.of(GET_SESSION), loads.of(new Transport(functionName).run)),
+    );
+  }
+
+  /** {@link Guarded}, {@link Started} */
+  static #crossing(this: void, { loads, component }: Installation): Partial<Usage> {
+    return Meter.plus(loads.of(component.fields.push), { databaseQueries: 1 });
+  }
+
   /** {@link Replay} */
-  static #reserve(this: void, step: Step, installation: Installation): Partial<Usage> {
+  static #reserve(
+    this: void,
+    push: Pick<Push, "epoch" | "acked">,
+    functionName: string,
+    naming: unknown,
+    roots: number,
+    installation: Installation,
+  ): Partial<Usage> {
     const { loads, component } = installation;
     const minted = new Map<string, string>();
-    Runs.#minted(step.args, minted);
+    Runs.#minted(naming, minted);
     return Meter.replays(
-      { epoch: step.epoch !== null, answered: step.acked >= 0 },
+      { epoch: push.epoch !== null, answered: push.acked >= 0 },
       {
-        context: loads.context(Meter.module(new Transport(step.functionName).run)),
+        context: loads.context(Meter.module(new Transport(functionName).run)),
         fields: loads.context(Meter.module(component.fields.push)),
         push: loads.context(WIRE_SURFACE.endpoints.push),
       },
       [...minted.values()],
-      step.pushed.roots?.length ?? 0,
+      roots,
     );
   }
 
@@ -127,17 +162,19 @@ export class Runs {
     }
   }
 
-  /** {@link Replay} */
+  /** {@link Replay}, {@link Started} */
   static async #held(
     this: void,
     ctx: Ctx,
     standing: TransactionMetrics,
     reserve: Partial<Usage>,
+    crossing: Partial<Usage>,
   ): Promise<void> {
     const metrics = await ctx.meta.getTransactionMetrics();
     const over = Limit.METRICS.find(
       (metric) =>
-        metrics[metric].used - standing[metric].used + (reserve[metric] ?? 0) > Limit.OF[metric],
+        metrics[metric].used - standing[metric].used + (reserve[metric] ?? 0) > Limit.OF[metric] ||
+        metrics[metric].remaining < (crossing[metric] ?? 0),
     );
     if (over !== undefined) throw Runs.past(Limit.text(over));
   }
