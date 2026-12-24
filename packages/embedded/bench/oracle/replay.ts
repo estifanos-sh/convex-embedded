@@ -602,11 +602,15 @@ const UNCHANGING: readonly (readonly (readonly (typeof STEPS)[number][])[])[] = 
   [["same"], ["find", "keep"]],
 ];
 /** What each record {@link Replay.passed} pushes as another account does, one for each kind of thing a
- * run leaves behind: its patches, inserts, jobs, files and revisions, and a call it catches. */
+ * run leaves behind: its patches, inserts, jobs, files and revisions, and a call it catches; and
+ * `wide` ones, three of which fill a push the pass of all three is too long for, so a second runs. A `gone`
+ * record types into a row deleted since. */
 const FOREIGN: readonly {
   readonly steps: readonly string[];
   readonly typing: boolean;
   readonly prepared: boolean;
+  readonly wide?: true;
+  readonly gone?: true;
 }[] = [
   { steps: ["mark"], typing: false, prepared: false },
   { steps: ["insert", "mark"], typing: false, prepared: false },
@@ -619,6 +623,8 @@ const FOREIGN: readonly {
   { steps: ["caught", "insert"], typing: false, prepared: false },
   { steps: ["insert"], typing: true, prepared: false },
   { steps: ["insert"], typing: true, prepared: true },
+  { steps: ["skip", "insert"], typing: false, prepared: false, wide: true },
+  { steps: ["mark"], typing: true, prepared: false, gone: true },
 ];
 /** The rows one `fill` call of {@link Replay.absorbed} inserts. */
 const ABSORBED = 500;
@@ -5563,36 +5569,40 @@ export class Replay {
         ...(prepared ? { v: true } : {}),
       });
       type Wired = ReturnType<typeof wired>;
+      const asking = (
+        replicaId: string,
+        records: readonly Wired[],
+        by: { readonly partition: string } | { readonly acked: number },
+        whole: boolean,
+      ) => ({
+        request: {
+          kind: "push",
+          contract: CURRENT_WIRE_CONTRACT_ID,
+          replicaId,
+          ...by,
+          held: {
+            writer: Hex.encode(Writer.replica(replicaId).bytes),
+            members: [],
+            whole,
+          },
+          records,
+        },
+      });
       const push = async (
         replicaId: string,
         records: readonly Wired[],
         partition: string = EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
         named = records[0]?.c === 0,
       ): Promise<Value[]> => {
-        const from = records[0]?.c ?? 0;
+        const by = named ? { partition } : { acked: (records[0]?.c ?? 0) - 1 };
         const send = async (whole: boolean): Promise<Value[]> =>
-          await this.#registry
-            .mutation(App.PUSH, {
-              request: {
-                kind: "push",
-                contract: CURRENT_WIRE_CONTRACT_ID,
-                replicaId,
-                ...(named ? { partition } : { acked: from - 1 }),
-                held: {
-                  writer: Hex.encode(Writer.replica(replicaId).bytes),
-                  members: [],
-                  whole,
-                },
-                records,
-              },
-            })
-            .then(
-              (value) => [...valueItems(valueField(Registry.value(value), "answers"))],
-              async (error: unknown) => {
-                if (!whole && Push.unread(error)) return await send(true);
-                throw error;
-              },
-            );
+          await this.#registry.mutation(App.PUSH, asking(replicaId, records, by, whole)).then(
+            (value) => [...valueItems(valueField(Registry.value(value), "answers"))],
+            async (error: unknown) => {
+              if (!whole && Push.unread(error)) return await send(true);
+              throw error;
+            },
+          );
         return await send(false);
       };
       const row = async (): Promise<{ key: string; id: string }> => {
@@ -5842,7 +5852,7 @@ export class Replay {
           ]),
         );
       const pushedAs = async (
-        { steps, typing, prepared }: (typeof FOREIGN)[number],
+        { steps, typing, prepared, wide, gone }: (typeof FOREIGN)[number],
         records: number,
         other?: { named: boolean },
       ): Promise<{ left: string[]; heard: string[]; landed: string }> => {
@@ -5880,6 +5890,18 @@ export class Replay {
               }
             : {}),
         }));
+        if (wide === true) {
+          const by = { partition: alice.partition };
+          const bare = sent.map((each) => ({ ...each, a: { ...each.a, body: "" } }));
+          const room = LIMITS.functionArgumentBytes;
+          const size = DocumentSize.value([asking(replicaId, bare, by, true)]);
+          const body = "w".repeat(Math.floor((room - size) / 3));
+          for (const each of sent) each.a = { ...each.a, body };
+        }
+        if (gone === true) {
+          await this.#registry.mutation("notes:spend", { key: at.key, room: LIMITS.indexRanges });
+          await this.#registry.drain(JOBS);
+        }
         const before = everything();
         const sizes = new Map([...before.keys()].map((table) => [table, this.#store.count(table)]));
         let heard: string[] = [];
@@ -5899,10 +5921,12 @@ export class Replay {
           if (answers.length === 0) throw new TypeError("a push answered no record");
           next += answers.length;
         }
-        const doc = this.#row(at.key);
+        const doc = this.#store
+          .docs(this.#store.scoped(App.TABLE))
+          .find(({ key }) => key === at.key);
         const landed = JSON.stringify([
-          doc.label ?? "",
-          doc.body,
+          doc?.label ?? "",
+          doc?.body,
           [...this.#store.newest.keys()].sort().flatMap((table) => {
             const grew = this.#store.count(table) - (sizes.get(table) ?? 0);
             return grew === 0 ? [] : [[table, grew]];
@@ -5916,7 +5940,7 @@ export class Replay {
         for (const records of [1, 3]) {
           const own = await pushedAs(foreign, records);
           for (const named of [true, false]) {
-            const said = `${records} records that ${foreign.typing ? "type and " : ""}${foreign.steps.join(" and ")}${foreign.prepared ? ", prepared first" : ""}, pushed as another account naming ${named ? "its partition" : "an answer"}`;
+            const said = `${records} records that ${foreign.typing ? "type and " : ""}${foreign.wide === true ? "fill a third of a push and " : ""}${foreign.gone === true ? "find their row gone and " : ""}${foreign.steps.join(" and ")}${foreign.prepared ? ", prepared first" : ""}, pushed as another account naming ${named ? "its partition" : "an answer"}`;
             try {
               const { left, heard, landed } = await pushedAs(foreign, records, { named });
               if (heard.length === 0 || heard.some((each) => each !== "unbound"))
@@ -5928,6 +5952,8 @@ export class Replay {
                 );
             } catch (error) {
               failed.push(`${said}, threw ${message(error).slice(0, 300)}`);
+            } finally {
+              this.#registry.identity = null;
             }
           }
         }
