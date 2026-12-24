@@ -717,13 +717,14 @@ theorem writer_told :
 
 /-! ## Follows
 
-A former reader keeps the capability his last page handed him. The capability seals whether the page's row
-bore its log's entry, which the page holds in the row, and a follow judges the log against the capability,
-never the row's value. Its replies are today's three. -/
+A former reader keeps the capability his last page handed him. The capability is sealed under the
+deployment's epoch and seals whether the page's row bore its log's entry, both of which the page holds. A
+follow judges the log against the capability, never the row's value. Its replies are today's. -/
 
-/-- What a page seals of a field: its snapshot, the digest of the value it returned and whether the row
-bore its log's entry (docs/spec/fields/merge.yaml, Versioned). -/
+/-- What a page seals of a field: the deployment's epoch, its snapshot, the digest of the value it returned
+and whether the row bore its log's entry (docs/spec/fields/merge.yaml, Versioned). -/
 structure Cap where
+  epoch : Nat
   upTo : Nat
   digest : Nat
   entry : Bool
@@ -737,15 +738,17 @@ structure Log where
   names : List Nat
 deriving DecidableEq
 
-/-- A field: whether its row is there, its log, and the row's value and entry. -/
+/-- A field: the deployment's epoch, whether its row is there, its log, and the row's value and entry. A
+value taken away is the empty value's digest. -/
 structure Stored where
+  epoch : Nat
   here : Bool
   log : Option Log
   row : Nat
   entry : Bool
 deriving DecidableEq
 
-def page (upTo : Nat) (now : Stored) : Cap := ⟨upTo, now.row, now.entry⟩
+def page (upTo : Nat) (now : Stored) : Cap := ⟨now.epoch, upTo, now.row, now.entry⟩
 
 inductive Reply where
   /-- The log's state, with the index of each writer the follow named. -/
@@ -754,9 +757,12 @@ inductive Reply where
   | unstarted
   /-- The page that says more is on its way. -/
   | renew
+  /-- Of another epoch: every capability the deployment handed is. -/
+  | refused
 deriving DecidableEq
 
-def follow (cap : Cap) (now : Stored) : Reply :=
+/-- The rule within one epoch. -/
+def judged (cap : Cap) (now : Stored) : Reply :=
   if cap.entry then
     if now.here then match now.log with
       | none => .unstarted
@@ -765,34 +771,64 @@ def follow (cap : Cap) (now : Stored) : Reply :=
     else .renew
   else .unstarted
 
-/-- Main's, which compares the row's value first. -/
+def follow (cap : Cap) (now : Stored) : Reply :=
+  if now.epoch = cap.epoch then judged cap now else .refused
+
+/-- Main's, which compares the row's value first and seals no epoch. -/
 def followToday (cap : Cap) (now : Stored) : Reply :=
   if now.row ≠ cap.digest then .renew else match now.log with
     | none => .unstarted
     | some log => if log.at_ ≤ cap.upTo then .state log else .renew
 
-/-- What may come after a page's snapshot: a write outside Embedded, of the value and the entry both; a
-fold, which commits past it; the row deleted; and then its log collected. A log goes no other way. -/
+/-- What may come after a page's snapshot: a write outside Embedded, of the value and the entry both, a
+removal among them; a fold, which commits past it, a removal through Embedded among them; the row deleted;
+its log then collected; and the deployment's reset, which clears every log and moves the epoch. A live
+row's log goes no other way: only a settle that finds no row folds a held field with no value
+(docs/spec/fields/log.yaml, Collected). -/
 inductive Next (cap : Cap) : Stored → Stored → Prop where
-  | outside {log row entry row' entry'} : Next cap ⟨true, log, row, entry⟩ ⟨true, log, row', entry'⟩
-  | fold {log log' row entry row' entry'} (past : cap.upTo < log'.at_) :
-      Next cap ⟨true, log, row, entry⟩ ⟨true, some log', row', entry'⟩
+  | outside {epoch log row entry row' entry'} :
+      Next cap ⟨epoch, true, log, row, entry⟩ ⟨epoch, true, log, row', entry'⟩
+  | fold {epoch log log' row entry row' entry'} (past : cap.upTo < log'.at_) :
+      Next cap ⟨epoch, true, log, row, entry⟩ ⟨epoch, true, some log', row', entry'⟩
   | deleted {now} : Next cap now { now with here := false }
-  | collected {log row entry} : Next cap ⟨false, log, row, entry⟩ ⟨false, none, row, entry⟩
+  | collected {epoch log row entry} :
+      Next cap ⟨epoch, false, log, row, entry⟩ ⟨epoch, false, none, row, entry⟩
+  | reset {epoch epoch' here log row entry} (later : epoch < epoch') :
+      Next cap ⟨epoch, here, log, row, entry⟩ ⟨epoch', here, none, row, entry⟩
 
 inductive After (cap : Cap) (from_ : Stored) : Stored → Prop where
   | here : After cap from_ from_
   | next {now then_} (after : After cap from_ now) (step : Next cap now then_) :
       After cap from_ then_
 
-/-- **A write outside Embedded tells a follow nothing**, of a text with a log or without. -/
-theorem outside_untold (cap : Cap) (log : Option Log) (row row' : Nat) (entry entry' : Bool) :
-    follow cap ⟨true, log, row', entry'⟩ = follow cap ⟨true, log, row, entry⟩ := rfl
+/-- **A write outside Embedded tells a follow nothing**, a removal among them, of a text with a log or
+without. -/
+theorem outside_untold (cap : Cap) (epoch : Nat) (log : Option Log) (row row' : Nat)
+    (entry entry' : Bool) :
+    follow cap ⟨epoch, true, log, row', entry'⟩ = follow cap ⟨epoch, true, log, row, entry⟩ := rfl
 
-/-- Each change after his page leaves a former reader's answer as it was or makes it `renew`. -/
-theorem follow_step {cap : Cap} {now then_ : Stored} (next : Next cap now then_) :
-    follow cap then_ = follow cap now ∨ follow cap then_ = .renew := by
-  rcases cap with ⟨upTo, digest, entry⟩
+theorem judged_told (cap : Cap) (now : Stored) : judged cap now ≠ .refused := by
+  simp only [judged]
+  repeat' split
+  all_goals simp
+
+/-- **A refusal tells of the epoch alone**, never of the text. -/
+theorem refused_epoch {cap : Cap} {now : Stored} :
+    follow cap now = .refused ↔ now.epoch ≠ cap.epoch := by
+  by_cases same : now.epoch = cap.epoch <;> simp [follow, same, judged_told]
+
+theorem epoch_grows {cap : Cap} {now then_ : Stored} (next : Next cap now then_) :
+    now.epoch ≤ then_.epoch := by
+  cases next with
+  | reset later => exact Nat.le_of_lt later
+  | _ => exact Nat.le_refl _
+
+/-- Within an epoch, each change after his page leaves a former reader's answer as it was or makes it
+`renew`. -/
+theorem judged_step {cap : Cap} {now then_ : Stored} (next : Next cap now then_)
+    (same : then_.epoch = now.epoch) :
+    judged cap then_ = judged cap now ∨ judged cap then_ = .renew := by
+  rcases cap with ⟨_, upTo, digest, entry⟩
   cases entry with
   | false => exact .inl rfl
   | true =>
@@ -800,7 +836,7 @@ theorem follow_step {cap : Cap} {now then_ : Stored} (next : Next cap now then_)
     | outside => exact .inl rfl
     | fold past =>
       right
-      simp only [follow]
+      simp only [judged]
       split
       · split
         · rename_i le; exact absurd le (Nat.not_le.mpr past)
@@ -808,44 +844,53 @@ theorem follow_step {cap : Cap} {now then_ : Stored} (next : Next cap now then_)
       · contradiction
     | deleted => exact .inr rfl
     | collected => exact .inl rfl
+    | reset later => exact absurd same (Nat.ne_of_gt later)
 
-theorem renew_stays {cap : Cap} {now then_ : Stored} (renew : follow cap now = .renew)
-    (next : Next cap now then_) : follow cap then_ = .renew :=
-  (follow_step next).elim (·.trans renew) id
-
-/-- **Once, and never of a text whose page had no log.** Whatever is written after his page, a former
-reader hears his page's own answer or `renew`, and once `renew`, that for good. -/
-theorem told_once {cap : Cap} {shown now : Stored} (after : After cap shown now) :
-    (follow cap now = follow cap shown ∨ follow cap now = .renew) ∧
-    (∀ later, After cap now later → follow cap now = .renew → follow cap later = .renew) ∧
-    (cap.entry = false → follow cap now = follow cap shown) := by
-  refine ⟨?_, fun later path renew => ?_, fun bare => by simp [follow, bare]⟩
-  · induction after with
-    | here => exact .inl rfl
-    | next _ step ih =>
-      rcases follow_step step with eq | renew
-      · rw [eq]; exact ih
+/-- **Once, and never of a text whose page bore no entry.** While the epoch stands, whatever is written
+after his page, a former reader hears his page's own answer or `renew`, and once `renew`, that for good. -/
+theorem told_once {cap : Cap} {shown now : Stored} (after : After cap shown now)
+    (stands : now.epoch = shown.epoch) :
+    (judged cap now = judged cap shown ∨ judged cap now = .renew) ∧
+    (∀ later, After cap now later → later.epoch = now.epoch → judged cap now = .renew →
+      judged cap later = .renew) ∧
+    (cap.entry = false → judged cap now = judged cap shown) := by
+  have grows : ∀ {a b}, After cap a b → a.epoch ≤ b.epoch := by
+    intro a b path
+    induction path with
+    | here => exact Nat.le_refl _
+    | next _ step ih => exact Nat.le_trans ih (epoch_grows step)
+  have moves : ∀ {a b}, After cap a b → b.epoch = a.epoch →
+      judged cap b = judged cap a ∨ judged cap b = .renew := by
+    intro a b path
+    induction path with
+    | here => intro _; exact .inl rfl
+    | next path step ih =>
+      intro same
+      have mid := Nat.le_antisymm (same ▸ epoch_grows step) (grows path)
+      rcases judged_step step (same.trans mid.symm) with eq | renew
+      · rw [eq]; exact ih mid
       · exact .inr renew
-  · induction path with
-    | here => exact renew
-    | next _ step ih => exact renew_stays ih step
+  exact ⟨moves after stands,
+    fun _ path same renew => (moves path same).elim (·.trans renew) id,
+    fun bare => by simp [judged, bare]⟩
 
 /-- **A reader is served.** Under the capability of a page run now, a follow answers the log's state where
-the page's value is the log's, and otherwise that the page's value is all there is. -/
+the page's value is the log's, and otherwise that the page's value is all there is: so for a row the reset
+left its entry, or one copied with another's, whose log was never there. -/
 theorem reader_served {now : Stored} {upTo : Nat} (here : now.here = true)
     (seen : ∀ log, now.log = some log → log.at_ ≤ upTo) :
     follow (page upTo now) now = match now.log with
       | some log => if now.entry ∧ log.digest = now.row then .state log else .unstarted
       | none => .unstarted := by
-  rcases now with ⟨h, log, row, entry⟩
+  rcases now with ⟨epoch, h, log, row, entry⟩
   cases here
   cases log with
-  | none => cases entry <;> rfl
+  | none => cases entry <;> simp [follow, judged, page]
   | some log =>
     have seen := seen log rfl
     cases entry with
-    | false => simp [follow, page]
-    | true => by_cases same : log.digest = row <;> simp [follow, page, seen, same]
+    | false => simp [follow, judged, page]
+    | true => by_cases same : log.digest = row <;> simp [follow, judged, page, seen, same]
 
 /-- **No reader waits on a page that never comes**: `renew` is answered only under a page the row has moved
 past, whose rerun hands the next capability. -/
@@ -859,11 +904,11 @@ theorem renew_ends {now : Stored} {upTo : Nat} (here : now.here = true)
 
 /-- Main's follow tells him of each write outside and back, with a log as without. -/
 theorem follow_tells :
-    [(⟨true, some ⟨5, 8, []⟩, 8, true⟩ : Stored), ⟨true, some ⟨5, 8, []⟩, 14, true⟩,
-        ⟨true, some ⟨5, 8, []⟩, 8, true⟩].map (followToday ⟨5, 8, true⟩) =
+    [(⟨0, true, some ⟨5, 8, []⟩, 8, true⟩ : Stored), ⟨0, true, some ⟨5, 8, []⟩, 14, true⟩,
+        ⟨0, true, some ⟨5, 8, []⟩, 8, true⟩].map (followToday ⟨0, 5, 8, true⟩) =
       [.state ⟨5, 8, []⟩, .renew, .state ⟨5, 8, []⟩] ∧
-    [(⟨true, none, 8, false⟩ : Stored), ⟨true, none, 14, false⟩, ⟨true, none, 8, false⟩].map
-        (followToday ⟨5, 8, false⟩) = [.unstarted, .renew, .unstarted] := by decide
+    [(⟨0, true, none, 8, false⟩ : Stored), ⟨0, true, none, 14, false⟩, ⟨0, true, none, 8, false⟩].map
+        (followToday ⟨0, 5, 8, false⟩) = [.unstarted, .renew, .unstarted] := by decide
 
 /-- The entry unsealed: a text with no log at his page tells him of its first record, and, once its row is
 gone with its log, of that too. -/
@@ -873,8 +918,17 @@ def followUnsealed (cap : Cap) (now : Stored) : Reply := match now.log with
     if log.at_ ≤ cap.upTo then if log.digest = cap.digest then .state log else .unstarted else .renew
 
 theorem unsealed_tells :
-    [(⟨true, none, 8, false⟩ : Stored), ⟨true, some ⟨6, 9, []⟩, 9, true⟩, ⟨false, none, 9, true⟩].map
-      (followUnsealed ⟨5, 8, false⟩) = [.unstarted, .renew, .unstarted] := by decide
+    [(⟨0, true, none, 8, false⟩ : Stored), ⟨0, true, some ⟨6, 9, []⟩, 9, true⟩,
+        ⟨0, false, none, 9, true⟩].map (followUnsealed ⟨0, 5, 8, false⟩) =
+      [.unstarted, .renew, .unstarted] := by decide
+
+/-- The epoch unsealed (E1's round 2 FIX): the reset clears a live row's log, and a fold before it is told
+apart from none, twice where it was told once; sealed, both are refused. -/
+theorem unbound_tells :
+    let cap : Cap := ⟨0, 5, 8, true⟩
+    let folded : List Stored := [⟨0, true, some ⟨6, 9, []⟩, 9, true⟩, ⟨1, true, none, 9, true⟩]
+    folded.map (judged cap) = [.renew, .unstarted] ∧ folded.map (follow cap) = [.renew, .refused] := by
+  decide
 
 /-! ## A writer's status
 
