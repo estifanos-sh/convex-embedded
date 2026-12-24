@@ -139,11 +139,15 @@ export class Runs {
       (metric) =>
         metrics[metric].used - standing[metric].used + (reserve[metric] ?? 0) > Limit.OF[metric],
     );
-    if (over !== undefined)
-      throw Unfiled.encode({
-        kind: "judged",
-        judgment: { kind: "refused", error: Runs.limited(Limit.text(over)) },
-      });
+    if (over !== undefined) throw Runs.past(Limit.text(over));
+  }
+
+  /** {@link Replay} */
+  static past(this: void, reason: string): ReturnType<typeof Unfiled.encode> {
+    return Unfiled.encode({
+      kind: "judged",
+      judgment: { kind: "refused", error: Runs.limited(reason) },
+    });
   }
 
   static async limit(this: void, meter: Meter, error: unknown): Promise<string | undefined> {

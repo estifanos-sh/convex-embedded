@@ -7,6 +7,7 @@ import {
 } from "convex/server";
 
 import { ReplicaWriter } from "../component/replicawriter";
+import { Loaded } from "../component/loaded";
 import { Meter } from "../component/meter";
 import { type Entry as OutcomeEntry, Outcome } from "../component/outcome";
 import type { Dropped } from "../component/sequenced/collect";
@@ -78,6 +79,7 @@ import type {
   Prepared,
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
+import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 import type { FieldRef, Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
@@ -110,6 +112,8 @@ export type Ran =
 /** {@link Run}, {@link Hold}, {@link BatchLaw}, {@link Prepared} */
 export class Call {
   readonly #snapped: Snapped;
+  /** {@link Guarded} */
+  readonly #guarded: Ctx;
   /** {@link Born} */
   readonly #inserted = new Rows<true>();
   /** {@link Prepared} */
@@ -129,6 +133,10 @@ export class Call {
     const { fields = [], held = [] } = request.record ?? {};
     this.#existing = this.#unborn([...fields, ...held]);
     this.#snapped = new Snapped(ctx, this.#existing);
+    this.#guarded = Meter.guard(
+      ctx,
+      new Loaded(ctx.meta, installation.loads, { kind: "handed", mask: "" }),
+    );
     this.#lineages = new Lineages(ctx, installation, {
       get: async (table, id) =>
         this.#inserted.has(table, id) ? null : await this.#snapped.row(table, id),
@@ -202,9 +210,11 @@ export class Call {
     const call = new Call(served, { ...push, record: record.pushed }, target.installation);
     return await call
       .run(record, { kind: "run", runs: new Runs(served, replaying) })
-      .catch((error: unknown) => {
-        const judged = Unfiled.decode(error)?.kind === "judged" && error instanceof ConvexError;
-        throw judged ? Nest.part(token, error.data) : error;
+      .catch(async (error: unknown) => {
+        if (Unfiled.decode(error)?.kind === "judged" && error instanceof ConvexError)
+          throw Nest.part(token, error.data);
+        const limit = await Runs.limit(new Meter(served), error);
+        throw limit === undefined ? error : Nest.part(token, Runs.past(limit).data);
       });
   }
 
@@ -243,7 +253,7 @@ export class Call {
   }
 
   async #cross(crossing: CrossingArgs): Promise<CrossAnswer> {
-    const crossed = await this.ctx.runMutation(this.installation.component.fields.push, {
+    const crossed = await this.#guarded.runMutation(this.installation.component.fields.push, {
       request: crossing,
     });
     if ("embeddedUnfiled" in crossed) {
