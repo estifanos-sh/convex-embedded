@@ -1241,18 +1241,25 @@ export class Field {
       const empty = emptyValue(kind) ?? null;
       const row = address.length === 0 ? value : (Fold.reached(value, address) ?? empty);
       const now = address.length === 0 ? written : (Fold.reached(written, address) ?? empty);
-      const each = await this.#sought(part, row, now, composed);
+      const [each, shown] = await this.#sought(part, row, now, composed);
       sought.push(each);
       if (composed)
         lent.push(
-          ...(await this.#loaded(() => correction.lent(this.#views, kind, address, each.written))),
+          ...(await this.#loaded(() =>
+            correction.lent(this.#views, kind, address, each.written, shown),
+          )),
         );
     }
     return correction.edits(sought, lent, counter, composed);
   }
 
   /** {@link Diff} */
-  async #sought(part: Part, row: Value, now: Value, composed: boolean): Promise<Sought> {
+  async #sought(
+    part: Part,
+    row: Value,
+    now: Value,
+    composed: boolean,
+  ): Promise<[Sought, shown: Value]> {
     const container = part.container;
     const kind = container.kind;
     const address = part.address;
@@ -1270,7 +1277,7 @@ export class Field {
     if (container.content === "keyed") {
       const slots = new Keyeds(kind).held(old);
       const view = { router, maps, chunks: [], ids: [], slots, values: [] };
-      return { address, written: now, base, takes: [{ kind: "whole", view }] };
+      return [{ address, written: now, base, takes: [{ kind: "whole", view }] }, old];
     }
     if (container.content === "tree") {
       const subtrees = new Subtrees(old, now);
@@ -1278,10 +1285,11 @@ export class Field {
       const wanted = new Map<Inc, Payload>();
       for (const node of nodes) wanted.set(incOf(node.key.run), "chunk");
       await this.#read(part, wanted);
-      return { address, written: subtrees.written, base, takes: [{ kind: "stood", nodes }] };
+      return [{ address, written: subtrees.written, base, takes: [{ kind: "stood", nodes }] }, old];
     }
     const listed = container.content === "list";
-    if (equalValues(old, now)) return { address, written: listed ? [] : null, base, takes: [] };
+    if (equalValues(old, now))
+      return [{ address, written: listed ? [] : null, base, takes: [] }, old];
     const units = Field.#units(container.content, old, now);
     const runs = new Runs(units.old, units.now, units.same);
     const hunks =
@@ -1351,7 +1359,29 @@ export class Field {
               : undefined,
         });
     }
-    return { address, written: listed ? now : null, base, takes };
+    return [
+      {
+        address,
+        written: listed ? Field.#sparse(old, now, takes, composed) : null,
+        base,
+        takes,
+      },
+      old,
+    ];
+  }
+
+  /** {@link Diff} {@link Composed} */
+  static #sparse(old: Value, now: Value, takes: readonly Take[], composed: boolean): Value {
+    if (!Array.isArray(old) || !Array.isArray(now)) return now;
+    const read = new Set<number>();
+    for (const take of takes)
+      if (take.kind === "items") for (let at = take.from; at < take.to; at++) read.add(at);
+    const held = new Map(composed ? old.map((each) => [valueField(each, "_id"), each]) : []);
+    return now.map((each, at) => {
+      if (read.has(at)) return each;
+      const was = held.get(valueField(each, "_id"));
+      return composed && (was === undefined || !equalValues(was, each)) ? each : null;
+    });
   }
 
   /** {@link Intervals} */

@@ -363,6 +363,10 @@ pub(crate) fn correct(kind: &Kind, reader: &mut Reader<'_>, out: &mut Bytes) -> 
 struct Addressed<'a>(Chosen<&'a [String], View<'a>>);
 
 impl Views for Addressed<'_> {
+    fn unmoved(&self, address: &[String]) -> bool {
+        !self.0.contains_key(address)
+    }
+
     fn view(&self, address: &[String]) -> Result<View<'_>, Error> {
         self.0
             .get(address)

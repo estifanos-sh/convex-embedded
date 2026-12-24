@@ -11,7 +11,7 @@ import { Row } from "../../sequence/chunk/op";
 import type { Tie } from "../../sequence/chunk/tie";
 import type { Vertex } from "../../sequence/chunk/tree";
 import { type Kind, emptyValue } from "../../sequence/schema";
-import { valueField } from "../../sequence/values";
+import { equalValues, valueField } from "../../sequence/values";
 import type { Window } from "../../sequence/windows";
 import { Engine, writeKind } from "../engine";
 import type { Born } from "../../../../../docs/spec/fields/merge.yaml";
@@ -136,12 +136,17 @@ export class Correction {
   }
 
   /** {@link Composed} */
-  lent(views: Views, kind: Kind, address: Address, written: Value): Lent[] {
+  lent(views: Views, kind: Kind, address: Address, written: Value, shown?: Value): Lent[] {
     if ((kind.kind !== "list" && kind.kind !== "tree") || !Array.isArray(written)) return [];
     const contained = Fold.contained(kind.item);
     if (contained.length === 0) return [];
+    const held = new Map(
+      Array.isArray(shown) ? shown.map((each) => [valueField(each, "_id"), each]) : [],
+    );
     return written.flatMap((each) => {
       const name = valueField(each, "_id");
+      const was = held.get(name);
+      if (was !== undefined && equalValues(was, each)) return [];
       const id = typeof name === "string" ? ItemId.decode(name) : undefined;
       if (id === undefined) return [];
       return contained.map((path) => {

@@ -234,6 +234,11 @@ pub struct View<'a> {
 /// docs/spec/fields/kinds.yaml, Composed
 pub trait Views {
     fn view(&self, address: &[String]) -> Result<View<'_>, Error>;
+
+    /// docs/spec/fields/kinds.yaml, Composed
+    fn unmoved(&self, _: &[String]) -> bool {
+        false
+    }
 }
 
 impl Views for View<'_> {
@@ -1308,7 +1313,7 @@ impl<'a> Inner<'a> {
         for (id, value) in news {
             placed.entry(std::ptr::from_ref(*value)).or_insert(*id);
         }
-        for each in written {
+        for each in written.iter().filter(|each| !matches!(each, Value::Null)) {
             match_step();
             let fresh = placed.get(&std::ptr::from_ref(each)).copied();
             let id = match fresh {
@@ -1316,6 +1321,14 @@ impl<'a> Inner<'a> {
                 None => listed(each, &|_| true)?
                     .ok_or_else(|| Error::mismatch("a held item written without its _id"))?,
             };
+            if fresh.is_none()
+                && self
+                    .contained
+                    .first()
+                    .is_some_and(|path| views.unmoved(&self.at(id, path)))
+            {
+                continue;
+            }
             for path in &self.contained {
                 let inner = kind_at(self.declared, path)?;
                 let blank;
