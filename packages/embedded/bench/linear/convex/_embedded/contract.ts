@@ -478,6 +478,7 @@ const entries = {
     lone: { kind: "mutation", placement: "replicated", visibility: "public" },
     looked: { kind: "query", placement: "replicated", visibility: "public" },
     matched: { kind: "query", placement: "replicated", visibility: "public" },
+    mend: { kind: "mutation", placement: "replicated", visibility: "public" },
     misused: { kind: "mutation", placement: "replicated", visibility: "public" },
     named: { kind: "query", placement: "replicated", visibility: "public" },
     nested: { kind: "query", placement: "replicated", visibility: "public" },
@@ -720,6 +721,7 @@ const entries = {
     },
     file: { kind: "mutation", placement: "replicated", visibility: "public" },
     fileRevisions: { kind: "query", placement: "replicated", visibility: "public" },
+    filed: { kind: "mutation", placement: "replicated", visibility: "public" },
     fileless: { kind: "mutation", placement: "replicated", visibility: "public" },
     files: { kind: "query", placement: "replicated", visibility: "public" },
     forgiven: { kind: "query", placement: "replicated", visibility: "public" },
@@ -850,6 +852,7 @@ const entries = {
     serial: { kind: "mutation", placement: "replicated", visibility: "public" },
     shelf: { kind: "query", placement: "replicated", visibility: "public" },
     shelve: { kind: "mutation", placement: "replicated", visibility: "public" },
+    sit: { kind: "mutation", placement: "replicated", visibility: "public" },
     spoilPages: { kind: "mutation", placement: "replicated", visibility: "internal" },
     spoilRun: { kind: "mutation", placement: "replicated", visibility: "internal" },
     spread: {
@@ -910,7 +913,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "40bde5a2656ffa1e2c7550404a0a3ad2a64aa606d838f921943f67409f3ff395";
+export const moduleGraphHash = "0049daba613c0ba869cb620e6a48cbe1ad7f2e4eb8ac8704b0e3142881069e5d";
 
 export const schemaHash = "dd96d2b8ebcbd95b8bb0c555eec8024d8141563570384994bbe194d66e5ef00c";
 
