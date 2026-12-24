@@ -287,7 +287,11 @@ fn head(full: bool) -> RowHead {
         current_rev_id: "rev".to_owned(),
         server_document_id: format!("hosted:{full}"),
         held: full,
-        born: full,
+        birth: if full {
+            crate::types::Birth::Released
+        } else {
+            crate::types::Birth::Elsewhere
+        },
         server_base: text(full, "base"),
         logical_clock: 3,
         updated_time: 2,

@@ -1,8 +1,9 @@
 use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitSource, DeleteIn,
-    RemoteMember, StorageError, Txn, WriteBatch,
+    RemoteMember, RowHead, StorageError, Txn, WriteBatch,
 };
 use crate::keyspace::memberships::PageNames;
+use crate::types::Birth;
 
 impl Txn<'_> {
     pub(in super::super) fn remote_doc_id_read(
@@ -59,6 +60,10 @@ impl Txn<'_> {
                 keys.settled_delete(&identity, *at, table, hosted)?;
                 keys.settled_at(&identity, table, hosted)
             })?;
+            // docs/spec/sync/pages.yaml, Rejected
+            if *at > 0 {
+                self.remote_insert_release(table, hosted)?;
+            }
             if newer.is_some() {
                 continue;
             }
@@ -107,7 +112,7 @@ impl Txn<'_> {
         if !self.membership_row_has_edge(member)? && !self.result_member_disclosed(member, &[])? {
             if self
                 .remote_projection_read(&member.table, &member.server_document_id)?
-                .is_some_and(|head| head.born)
+                .is_some_and(|head| head.birth.holds())
             {
                 return Ok(());
             }
@@ -138,7 +143,29 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/queries/watches.yaml, Rebuilt, Upgraded
+    /// docs/spec/queries/watches.yaml, Upgraded; docs/spec/sync/pages.yaml, Applied
+    fn remote_insert_release(&self, table: &str, hosted: &str) -> Result<(), StorageError> {
+        match self.remote_projection_read(table, hosted)? {
+            Some(head) if head.birth == Birth::Unreleased => self.remote_doc_write(&RowHead {
+                birth: Birth::Released,
+                ..head
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// docs/spec/queries/watches.yaml, Upgraded
+    pub(in super::super) fn remote_insert_waits(
+        &self,
+        table: &str,
+        id: &str,
+    ) -> Result<bool, StorageError> {
+        Ok(self
+            .remote_doc_read(table, id)?
+            .is_some_and(|head| head.birth == Birth::Unreleased))
+    }
+
+    /// docs/spec/queries/watches.yaml, Rebuilt
     pub(in super::super) fn remote_made(
         &self,
         table: &str,
@@ -148,7 +175,7 @@ impl Txn<'_> {
             return Ok(false);
         }
         match self.remote_doc_read(table, id)? {
-            Some(head) => Ok(head.born
+            Some(head) => Ok(head.birth.holds()
                 && self
                     .remote_settled_at(table, &head.server_document_id)?
                     .is_some()),

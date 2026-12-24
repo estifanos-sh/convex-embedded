@@ -2,7 +2,7 @@ use super::super::{
     AuthoritativeRow, FxHashSet, IdMap, IdMappingContent, Ident, MapEntry, ProjectionRemoteIdMap,
     RemoteMember, RowHead, StorageError, Txn,
 };
-use crate::types::HeldRow;
+use crate::types::{Birth, HeldRow};
 use std::borrow::Cow;
 
 use super::adopt::Delivered;
@@ -29,7 +29,6 @@ impl Txn<'_> {
         let mut record = Cow::Borrowed(record);
         self.localize(&mut record, None, ids)?;
         let logical_clock = record.clock(existing);
-        let is_born = record.row.is_some() && from.is_born(&record.table, local_id);
         let head = RowHead {
             table: record.table.clone(),
             local_document_id: local_id.to_owned(),
@@ -44,10 +43,9 @@ impl Txn<'_> {
                     state.held && state.server_base.as_deref() == Some(record.plain_hash.as_str())
                 }),
             },
-            born: if record.row.is_none() {
-                false
-            } else {
-                is_born || existing.is_some_and(|state| state.born)
+            birth: match existing {
+                Some(state) if record.row.is_some() => from.birth(&record, local_id, state.birth),
+                _ => from.birth(&record, local_id, Birth::Elsewhere),
             },
             server_base: Some(record.plain_hash.clone()),
             logical_clock,
@@ -94,16 +92,16 @@ impl Txn<'_> {
         located: &Located,
     ) -> Result<(), StorageError> {
         let head = match located.get(member) {
-            Some(standing) if !standing.head().born => None,
+            Some(standing) if !standing.head().birth.holds() => None,
             Some(standing) => {
                 self.remote_doc_read(&member.table, &standing.head().local_document_id)?
             }
             None => self.remote_projection_read(&member.table, &member.server_document_id)?,
         };
         if let Some(mut head) = head
-            && head.born
+            && head.birth.holds()
         {
-            head.born = false;
+            head.birth = Birth::Elsewhere;
             self.remote_doc_write(&head)?;
         }
         Ok(())

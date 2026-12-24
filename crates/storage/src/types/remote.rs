@@ -20,6 +20,44 @@ pub struct Queued {
     pub since: Option<i64>,
 }
 
+/// docs/spec/sync/pages.yaml, Release; docs/spec/queries/watches.yaml, Upgraded
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Birth {
+    Elsewhere,
+    Unreleased,
+    Released,
+}
+
+impl Birth {
+    pub(crate) const fn holds(self) -> bool {
+        !matches!(self, Self::Elsewhere)
+    }
+
+    pub(crate) const fn byte(self) -> i64 {
+        match self {
+            Self::Elsewhere => 0,
+            Self::Unreleased => 1,
+            Self::Released => 2,
+        }
+    }
+
+    pub(crate) fn decode(byte: i64) -> Result<Self, StorageError> {
+        match byte {
+            0 => Ok(Self::Elsewhere),
+            1 => Ok(Self::Unreleased),
+            2 => Ok(Self::Released),
+            _ => Err(unborn()),
+        }
+    }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unborn() -> StorageError {
+    StorageError::corrupt("a row's birth", "an unknown state".to_owned())
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RowHead {
     pub table: String,
@@ -29,7 +67,7 @@ pub struct RowHead {
     /// docs/spec/storage/layout.md, Accepted
     pub held: bool,
     /// docs/spec/sync/pages.yaml, Release
-    pub born: bool,
+    pub birth: Birth,
     /// docs/spec/storage/layout.md, Accepted
     pub server_base: Option<String>,
     pub logical_clock: i64,

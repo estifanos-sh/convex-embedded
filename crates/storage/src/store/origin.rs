@@ -239,7 +239,7 @@ impl Txn<'_> {
                 &Origin::projection_unheaded(Some(&row), standing, &units),
             );
         };
-        if !(head.held || head.born) {
+        if !(head.held || head.birth.holds()) {
             return Ok(());
         }
         self.origin_landed_keep(table, local_id, &head, (standing, &units))

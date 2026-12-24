@@ -191,7 +191,8 @@ Id mappings between local and hosted ids, each under the id it is found by,
 - a row's or file's mapping, under its local id: its state (an own insert's pair and a placed
   row's are apart, storage/ids.md, Settled), the hosted id it maps to and its
   times (its update time as the time since its creation), and the head of the row the store adopted from the deployment under it when it holds
-  one (its projection), every hosted id held packed (`hosted`). A row's head lives in its
+  one (its projection), which says whether this device's insert holds the row and is unreleased
+  still (sync/pages.yaml, Release, Applied), every hosted id held packed (`hosted`). A row's head lives in its
   mapping, as it is found by hosted id and names the hosted id the mapping holds; a mapping
   deleted takes its head with it. A row the store files under its hosted id is its own
   mapping, whose state says so and which holds no second copy of the id.

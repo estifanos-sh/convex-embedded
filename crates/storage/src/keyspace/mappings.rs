@@ -9,7 +9,7 @@ use super::key::Key;
 use super::record::{Record, Values, packed_corrupt};
 use super::table::Table;
 use crate::error::StorageError;
-use crate::types::{IdMap, IdMappingContent, RowHead};
+use crate::types::{Birth, IdMap, IdMappingContent, RowHead};
 
 const LOCAL: i64 = 0;
 const MAPPED: i64 = 1;
@@ -141,7 +141,7 @@ fn head_encode(head: &RowHead) -> Vec<u8> {
     Record::default()
         .text(&head.current_rev_id)
         .flag(head.held)
-        .flag(head.born)
+        .int(head.birth.byte())
         .opt_packed(head.server_base.as_deref())
         .int(head.updated_time)
         .int(head.logical_clock)
@@ -152,7 +152,7 @@ fn head_encode(head: &RowHead) -> Vec<u8> {
 struct Head<'a> {
     current_rev_id: &'a str,
     held: bool,
-    born: bool,
+    birth: Birth,
     server_base: Option<&'a [u8]>,
     updated_time: i64,
     logical_clock: i64,
@@ -164,7 +164,7 @@ impl<'a> Head<'a> {
         Ok(Self {
             current_rev_id: values.text_ref()?,
             held: values.flag()?,
-            born: values.flag()?,
+            birth: Birth::decode(values.int()?)?,
             server_base: values.opt_packed_ref()?,
             updated_time: values.int()?,
             logical_clock: values.int()?,
@@ -181,7 +181,7 @@ fn head_decode(mapping: IdMap, bytes: &[u8]) -> Result<RowHead, StorageError> {
         current_rev_id: head.current_rev_id.to_owned(),
         server_document_id,
         held: head.held,
-        born: head.born,
+        birth: head.birth,
         server_base: head
             .server_base
             .map(|base| Hosted::uncolumn(base).ok_or_else(packed_corrupt))

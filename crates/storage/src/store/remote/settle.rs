@@ -4,12 +4,27 @@ use super::super::{
     RowHead, StorageError, Txn,
 };
 use crate::push::Image;
-use crate::types::RowKey;
+use crate::types::{Birth, RowKey};
 
 use super::{Applied, rejected_data};
 
 /// docs/spec/mutations/settlement.yaml, Written
 type Carried<'a> = rustc_hash::FxHashMap<(&'a str, &'a str), &'a str>;
+
+/// docs/spec/sync/pages.yaml, Release
+fn inserted((table, local_id): (&str, &str), hosted: String, (at, now_ms): (i64, i64)) -> RowHead {
+    RowHead {
+        table: table.to_owned(),
+        local_document_id: local_id.to_owned(),
+        current_rev_id: "main".to_owned(),
+        server_document_id: hosted,
+        held: false,
+        birth: Birth::Unreleased,
+        server_base: None,
+        logical_clock: at,
+        updated_time: now_ms,
+    }
+}
 
 impl Txn<'_> {
     pub(in super::super) fn remote_settlement_write(
@@ -378,17 +393,7 @@ impl Txn<'_> {
         else {
             return Ok(());
         };
-        self.remote_doc_write(&RowHead {
-            table: table.to_owned(),
-            local_document_id: local_id.to_owned(),
-            current_rev_id: "main".to_owned(),
-            server_document_id: hosted,
-            held: false,
-            born: true,
-            server_base: None,
-            logical_clock: at,
-            updated_time: now_ms,
-        })?;
+        self.remote_doc_write(&inserted((table, local_id), hosted, (at, now_ms)))?;
         self.origin_base_dropped(table, local_id)
     }
 
@@ -429,17 +434,7 @@ impl Txn<'_> {
                 else {
                     return Ok(false);
                 };
-                RowHead {
-                    table: table.to_owned(),
-                    local_document_id: local_id.to_owned(),
-                    current_rev_id: "main".to_owned(),
-                    server_document_id: hosted,
-                    held: false,
-                    born,
-                    server_base: None,
-                    logical_clock: at,
-                    updated_time: now_ms,
-                }
+                inserted((table, local_id), hosted, (at, now_ms))
             }
             // docs/spec/sync/peers.yaml, Overlaid
             None if self.room_rowed(table, local_id)? => {
@@ -462,7 +457,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let head = RowHead {
             held: false,
-            born: head.born || born,
+            birth: if born { Birth::Unreleased } else { head.birth },
             logical_clock: head.logical_clock.max(at),
             ..head
         };

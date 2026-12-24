@@ -4,7 +4,7 @@ use super::super::{
     RemoteMember, StorageError, Txn, WriteBatch,
 };
 use crate::push::Image;
-use crate::types::{BoundIds, KeptIds, RecordOrder, RowKey};
+use crate::types::{Birth, BoundIds, KeptIds, RecordOrder, RowKey};
 use std::borrow::Cow;
 use value::Value;
 
@@ -29,10 +29,18 @@ pub(in super::super) enum Delivered<'a> {
 }
 
 impl Delivered<'_> {
-    pub(super) fn is_born(self, table: &str, local_id: &str) -> bool {
+    /// docs/spec/sync/pages.yaml, Release, Applied
+    pub(super) fn birth(self, record: &AuthoritativeRow, local_id: &str, held: Birth) -> Birth {
         match self {
-            Self::Settled(born) => born.contains(&(table, local_id)),
-            Self::Page | Self::Adopted => false,
+            Self::Settled(born)
+                if record.row.is_some() && born.contains(&(&*record.table, local_id)) =>
+            {
+                match record.logical_clock {
+                    Some(_) => Birth::Unreleased,
+                    None => Birth::Released,
+                }
+            }
+            Self::Settled(_) | Self::Page | Self::Adopted => held,
         }
     }
 }
@@ -364,7 +372,7 @@ impl Txn<'_> {
                             Some(existing),
                             existing.current_rev_id.clone(),
                         );
-                        head.born |= record.row.is_some() && from.is_born(&record.table, &local_id);
+                        head.birth = from.birth(&record, &local_id, head.birth);
                         head.updated_time = existing.updated_time;
                         if head != *existing {
                             self.remote_doc_write(&head)?;
@@ -384,7 +392,7 @@ impl Txn<'_> {
                             .as_ref()
                             .is_some_and(|head| head.held && head.server_base.is_some());
                     // docs/spec/sync/pages.yaml, Release
-                    head.born |= !deleted && from.is_born(&record.table, &local_id);
+                    head.birth = from.birth(&record, &local_id, head.birth);
                     let mut row = record.row.clone();
                     let bound = match row.as_mut() {
                         Some(row) => self.fields_overlay(&record.table, &local_id, row, kept)?,

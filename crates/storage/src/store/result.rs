@@ -259,7 +259,7 @@ impl Txn<'_> {
             return Ok(true);
         }
         for (table, local_id) in unlisted {
-            if !self.remote_made(table, local_id)? {
+            if !self.remote_insert_waits(table, local_id)? {
                 return Ok(true);
             }
         }

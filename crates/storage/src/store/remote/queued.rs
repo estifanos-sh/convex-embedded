@@ -30,7 +30,7 @@ impl Txn<'_> {
             server_base: Some(record.plain_hash.clone()),
             local_document_id: local_id.to_owned(),
             held: true,
-            born: existing.is_some_and(|head| head.born),
+            birth: existing.map_or(crate::types::Birth::Elsewhere, |head| head.birth),
             server_document_id: record.server_document_id.clone(),
             table: record.table.clone(),
             updated_time: record.received_time,
