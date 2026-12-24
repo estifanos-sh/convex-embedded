@@ -25,13 +25,15 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
-use value::Value;
+use value::{Hex, Value};
 
-use super::{Driven, Peer, World, again, object, request, token};
+use super::{Driven, Hears, Peer, World, again, object, request, token};
 
 const RUN: &str = "parked";
 const LATER: &str = "parked-later";
 const REPAID: &str = "vaults:repay";
+/// The sealed write the [`withheld`] rows make, naming its audience alone.
+const STOCKED: &str = "vaults:stock";
 /// The replicated write the guessed and refused rows make.
 const FLAG: &str = "notes:flag";
 
@@ -1133,8 +1135,8 @@ fn given(
         let held = peer.driven.core.standing();
         let (call, made) = flagged(peer);
         let mut made = Some(made);
-        if crossing {
-            peer.crossing = made.take();
+        if crossing && let Some(made) = made.take() {
+            peer.hears = Hears::Crossed(Box::new(made));
         }
         sourced(&mut world, super::lapsed(user, 0))?;
         let peer = world.peers.get_mut(1).ok_or("no bob")?;
@@ -1153,7 +1155,7 @@ fn given(
         } else {
             (&["notes as no one"], "Returned")
         };
-        if peer.crossing.is_some() {
+        if matches!(peer.hears, Hears::Crossed(_)) {
             faults.push("the host never heard of the give-up".to_owned());
         }
         if runs != expected || !heard.contains(answer) {
@@ -1163,6 +1165,189 @@ fn given(
             faults.push(format!("the store still holds Bob's {held}"));
         }
         Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// What Bob's device kept of a sealed save its store's own account did not make.
+struct Withheld {
+    /// The faults of a save sealed with that account's keys, kept plain, run, or a sender signed.
+    faults: Vec<String>,
+    /// Whether the revision holds no sealed argument but a stand-in, the typed value gone.
+    lost: bool,
+}
+
+/// Whom the link gave up before a [`withheld`] save, beside the Bob the store stands for by then.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Given {
+    /// Carol, for whom the store never stood.
+    Unheld,
+    /// Carol, whom the store stood for until it moved to him.
+    Left,
+    /// Bob himself, on another of his tabs.
+    Own,
+}
+
+/// A vault Bob makes on a second tab of his device he signs in, `keyed` or keyless.
+fn vaulted(world: &mut World, keyed: bool) -> Result<Value, String> {
+    let (name, args) = if keyed {
+        (
+            "vaults:rooted",
+            object(&[
+                ("seats", Value::Float64(1.0)),
+                ("count", Value::Float64(0.0)),
+            ]),
+        )
+    } else {
+        ("vaults:keyless", object(&[("run", text(RUN))]))
+    };
+    let made = gated(world, (1, Tab::Signed("bob")), name, &args)?;
+    world.settle()?;
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    let Some(CoreAnswer::Returned { value }) = peer.driven.settled(made) else {
+        return Err("Bob's vault never landed".to_owned());
+    };
+    Value::decode(&value).map_err(|error| format!("{error:?}"))
+}
+
+/// The faults of the `pay` kept of a save Bob did not make: plain, or sealed under one of the
+/// `senders` the deployment holds, all his device's, or a sender signed past the `before` it held.
+fn disclosed(
+    pay: &Value,
+    senders: &[serde_json::Value],
+    before: usize,
+) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    if holds_salary(pay) {
+        faults.push("the save is kept with its sealed argument plain".to_owned());
+    }
+    if let Value::Bytes(envelope) = pay {
+        let under = seal::sealed_under(envelope).map_err(|error| error.to_string())?;
+        let handle = Hex::encode(&under.handle);
+        if senders.iter().any(|sender| {
+            sender["sender"]
+                .as_str()
+                .is_some_and(|id| id.starts_with(&handle))
+        }) {
+            faults.push("the save is kept sealed under a sender of Bob's".to_owned());
+        }
+    }
+    if senders.len() != before {
+        faults.push(format!(
+            "Bob's device signed {} senders for the save",
+            senders.len() - before
+        ));
+    }
+    Ok(faults)
+}
+
+/// A sealed save on Bob's device made as `given`, once the link gave that account up and its tab
+/// hid, its host yet to hear, so the store stands for the Bob a second tab signs in, his keys
+/// loaded. Its audience is a vault of his, `keyed` or keyless. The save is kept: his own as his
+/// commit would seal it, and Carol's neither sealed under a sender of his nor plain, his device
+/// signing no sender for it (docs/spec/mutations/revisions.yaml, Called;
+/// docs/spec/fields/sealed.yaml, Laid).
+fn withheld(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (given, keyed): (Given, bool),
+) -> Result<Withheld, String> {
+    let maker = if given == Given::Own { "bob" } else { "carol" };
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Withheld, String> {
+        let vault = vaulted(&mut world, keyed)?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let held = peer.driven.core.standing();
+        if given != Given::Unheld {
+            sourced(&mut world, token(maker))?;
+        }
+        let mut seen = world.socket.applied()?.len();
+        let before = world.socket.rows("senders")?.len();
+        world.peers.get_mut(1).ok_or("no bob")?.hears = Hears::Late;
+        sourced(&mut world, super::lapsed(maker, 0))?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let provider = peer.provider;
+        peer.driven.drive(vec![CoreInput::Visibility {
+            provider,
+            visible: false,
+        }])?;
+        world.settle()?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        if !peer.driven.given_up(peer.provider) || peer.driven.core.standing() != held {
+            return Err(format!(
+                "the store stands in {}, not Bob's {held}, {maker} given up: {}",
+                peer.driven.core.standing(),
+                peer.driven.given_up(peer.provider)
+            ));
+        }
+        let call = peer.driven.next_call();
+        peer.driven.drive(vec![CoreInput::Call {
+            call,
+            request: CallRequest {
+                stand: Stand::Provider { provider },
+                ..request(
+                    CallKind::Mutation,
+                    STOCKED,
+                    &object(&[
+                        ("vault", vault),
+                        ("count", Value::Float64(1.0)),
+                        ("pay", pay()),
+                    ]),
+                )
+            },
+        }])?;
+        peer.hears = Hears::Promptly;
+        world.settle()?;
+        let runs = ran(&mut world, &mut seen)?;
+        let senders = world.socket.rows("senders")?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let heard = format!("{:?}", peer.driven.settled(call));
+        // The tab closes, so the store stands where the save is kept: signed out, or in the
+        // partition of the maker it held.
+        let (provider, _) = peer.tab.take().ok_or("no tab")?;
+        peer.driven.drive(vec![CoreInput::Retire { provider }])?;
+        world.settle()?;
+        if given != Given::Unheld {
+            sourced(&mut world, token(maker))?;
+        }
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let kept: Vec<Value> = peer
+            .driven
+            .core
+            .refused_all()
+            .map_err(|error| error.to_string())?
+            .iter()
+            .filter(|revision| revision.get("path").and_then(Value::as_str) == Some(STOCKED))
+            .filter_map(|revision| revision.get("data")?.get("args")?.get("pay").cloned())
+            .collect();
+        let [pay] = kept.as_slice() else {
+            return Err(format!(
+                "the device keeps {} revisions of the save, its caller heard {heard}",
+                kept.len()
+            ));
+        };
+        let mut faults = Vec::new();
+        if !runs.is_empty() || !heard.contains("signedOut") {
+            faults.push(format!("the save ran {runs:?}, its caller heard {heard}"));
+        }
+        if given == Given::Own {
+            if !matches!(pay, Value::Bytes(_)) {
+                faults.push(format!(
+                    "Bob's own save is kept with its sealed argument {pay:?}"
+                ));
+            }
+            return Ok(Withheld {
+                faults,
+                lost: false,
+            });
+        }
+        faults.extend(disclosed(pay, &senders, before)?);
+        Ok(Withheld {
+            faults,
+            lost: *pay == Value::Null,
+        })
     })();
     world.socket.close();
     ran
@@ -1653,7 +1838,8 @@ fn refusals(pack: &str, program: &str, dir: &Path) -> bool {
         .all(|pass| pass)
 }
 
-/// [`given`] for each save beside a give-up, and [`cleared`], each a row.
+/// [`given`] for each save beside a give-up, [`withheld`] for each audience, and [`cleared`], each a
+/// row, beside the sealed saves kept without what was typed.
 fn signouts(pack: &str, program: &str, dir: &Path) -> bool {
     let given = [
         (
@@ -1684,7 +1870,53 @@ fn signouts(pack: &str, program: &str, dir: &Path) -> bool {
         "a save made as its source clears runs signed out",
         &|at| cleared(pack, program, at),
     );
-    given.into_iter().chain([cleared]).all(|pass| pass)
+    let lost = std::cell::Cell::new(0);
+    let withheld = [
+        (
+            "withheld",
+            "a given-up account's sealed save is never kept under the keys of the store's account",
+            (Given::Unheld, true),
+        ),
+        (
+            "withheld-keyless",
+            "a given-up account's sealed save is never kept plain by the store account's view",
+            (Given::Unheld, false),
+        ),
+        (
+            "withheld-moved",
+            "a sealed save of an account the store left is never kept under its next account's keys",
+            (Given::Left, true),
+        ),
+        (
+            "withheld-moved-keyless",
+            "a sealed save of an account the store left is never kept plain by its next one's view",
+            (Given::Left, false),
+        ),
+        (
+            "withheld-own",
+            "a given-up account's sealed save is kept sealed where the store still holds its keys",
+            (Given::Own, true),
+        ),
+    ]
+    .map(|(name, gate, made)| {
+        row(dir, name, gate, &|at| {
+            let kept = withheld(pack, program, at, made)?;
+            lost.set(lost.get() + u64::from(kept.lost));
+            Ok(kept.faults)
+        })
+    });
+    let kept = bench_trace::exact(
+        "",
+        "given-up accounts' sealed saves kept without what was typed",
+        "saves",
+        lost.get(),
+        0,
+    );
+    given
+        .into_iter()
+        .chain(withheld)
+        .chain([cleared, kept])
+        .all(|pass| pass)
 }
 
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
