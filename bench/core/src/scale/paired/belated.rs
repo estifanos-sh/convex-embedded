@@ -51,11 +51,27 @@ const EARLY: &str = "forwards sent while the answer of a record before them is s
 const BEHIND: &str =
     "runs of a forwarded call the answer of the record before it was lost ahead of";
 const REFUSED: &str = "runs of a forwarded call the application refused whose frame arrives again";
+/// What a call its device first sends after a reset gates: its case, what its store went through,
+/// the writes about it the deployment never took, and its runs.
+const UNRUN: [(&str, Between, &str, &str); 2] = [
+    (
+        "unrun",
+        Between::Emptied,
+        "writes about a forwarded call never sent once a reset emptied their store",
+        "runs of a forwarded call first sent once a reset emptied its store",
+    ),
+    (
+        "unrun-away",
+        Between::Away,
+        "writes about a forwarded call never sent once their app relaunched on a reset",
+        "runs of a forwarded call first sent once its app relaunched on a reset",
+    ),
+];
 const COPIED: &str =
     "runs of a forwarded call a restored copy of its store sends once the first wrote on";
 /// What sending a forward again gates: its case, whether a write waits behind the call, what its
 /// store went through between, the counters its later frame names other than its first, and its runs.
-const NAMED: [(&str, bool, Between, &str, &str); 4] = [
+const NAMED: [(&str, bool, Between, &str, &str); 6] = [
     (
         "named",
         false,
@@ -84,6 +100,20 @@ const NAMED: [(&str, bool, Between, &str, &str); 4] = [
         "forwards naming another counter once a reset emptied their store, a write behind them",
         "runs of a forwarded call sent again from its emptied store, a write behind it",
     ),
+    (
+        "named-away",
+        false,
+        Between::Away,
+        "forwards naming another counter once their app relaunched on a reset, no write behind them",
+        "runs of a forwarded call sent again by an app relaunched on a reset, no write behind it",
+    ),
+    (
+        "named-away-behind",
+        true,
+        Between::Away,
+        "forwards naming another counter once their app relaunched on a reset, a write behind them",
+        "runs of a forwarded call sent again by an app relaunched on a reset, a write behind it",
+    ),
 ];
 
 /// What a store went through between two frames of one forward.
@@ -94,6 +124,9 @@ enum Between {
     /// The component reset, and the running app emptied it in place
     /// (docs/spec/sync/reset.md, Carried).
     Emptied,
+    /// The component reset as the app was closed, and the relaunched one emptied it signed out,
+    /// before its account was admitted (docs/spec/sync/auth/switch.yaml, `PartitionedLane`).
+    Away,
 }
 
 /// The rows a case's call stands as, over a world of its own.
@@ -500,9 +533,9 @@ fn named(
     program: &str,
     dir: &Path,
     (queued, between): (bool, Between),
-) -> Result<([Option<String>; 2], u64), String> {
+) -> Result<(Vec<Option<String>>, u64), String> {
     let mut world = booted(pack, program, dir)?;
-    let ran = (|| -> Result<([Option<String>; 2], u64), String> {
+    let ran = (|| -> Result<(Vec<Option<String>>, u64), String> {
         let (later, call) = strayed(&mut world)?;
         world.call(1, CallKind::Mutation, "reads:insert", &later)?;
         world.socket.heard = Some(Vec::new());
@@ -523,6 +556,16 @@ fn named(
             Between::Relaunched => {
                 world.restart(1, true, &mut |driven| driven.relaunch_crashed(true))?;
             }
+            Between::Away => {
+                let emptied = world.peer_mut(1)?.emptied.len();
+                world.network(1, false)?;
+                world.socket.rotate()?;
+                world.restart(1, true, &mut |driven| driven.relaunch_crashed(true))?;
+                world.network(1, true)?;
+                if world.peer_mut(1)?.emptied.len() == emptied {
+                    return Err("the store was never emptied".to_owned());
+                }
+            }
             Between::Emptied => {
                 let emptied = world.peer_mut(1)?.emptied.len();
                 world.network(1, false)?;
@@ -534,16 +577,21 @@ fn named(
             }
         }
         let again = forwards(&mut world, STRAYED);
-        let next = |sent: &[(String, String)]| -> Result<Option<String>, String> {
-            let [(frame, _)] = sent else {
-                return Err(format!("not one forward went: {sent:?}"));
-            };
-            let frame = serde_json::from_str::<serde_json::Value>(frame)
-                .map_err(|error| error.to_string())?;
-            let next = &frame["args"][0]["request"]["next"];
-            Ok((!next.is_null()).then(|| next.to_string()))
-        };
-        let next = [next(&first)?, next(&again)?];
+        if first.len() != 1 || again.is_empty() {
+            return Err(format!(
+                "not one forward went, then another: {first:?} {again:?}"
+            ));
+        }
+        let next = first
+            .iter()
+            .chain(&again)
+            .map(|(frame, _)| {
+                let frame = serde_json::from_str::<serde_json::Value>(frame)
+                    .map_err(|error| error.to_string())?;
+                let next = &frame["args"][0]["request"]["next"];
+                Ok((!next.is_null()).then(|| next.to_string()))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         Ok((next, holding(&mut world, "reads", "run", RUN)?))
     })();
     world.socket.close();
@@ -585,6 +633,35 @@ fn refused(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
         world.socket.read_as(Some(&token("bob")), frame)?;
         world.settle()?;
         holding(&mut world, "reads", "run", RUN)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// Bob calls [`STRAYED`] offline between two writes and the component resets, so his store, emptied
+/// signed out through `between`, sends the call for the first time: the writes the deployment never
+/// took, and the rows the call stands as (docs/spec/sync/auth/switch.yaml, `PartitionedLane`).
+fn unrun(pack: &str, program: &str, dir: &Path, between: Between) -> Result<(u64, u64), String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<(u64, u64), String> {
+        let (later, call) = strayed(&mut world)?;
+        world.network(1, false)?;
+        drive(&mut world, CallKind::Mutation, "reads:insert", &later)?;
+        drive(&mut world, CallKind::Mutation, STRAYED, &call)?;
+        drive(&mut world, CallKind::Mutation, "reads:insert", &later)?;
+        world.settle()?;
+        let emptied = world.peer_mut(1)?.emptied.len();
+        world.socket.rotate()?;
+        if between == Between::Away {
+            world.restart(1, true, &mut |driven| driven.relaunch_crashed(true))?;
+        }
+        world.network(1, true)?;
+        if world.peer_mut(1)?.emptied.len() == emptied {
+            return Err("the store was never emptied".to_owned());
+        }
+        let unsent = 2_u64.saturating_sub(holding(&mut world, "reads", "run", LATER)?);
+        let runs = holding(&mut world, "reads", "run", RUN)?;
+        Ok((unsent, runs))
     })();
     world.socket.close();
     ran
@@ -661,13 +738,28 @@ fn ordered(pack: &str, program: &str, dir: &Path) -> bool {
                     serde_json::json!({ "next": next, "runs": runs })
                 );
                 // A store with no record behind the call opens under a fresh writer and names none.
-                let moved = match &next {
-                    [Some(first), Some(again)] => first != again,
-                    [Some(_), None] => queued,
-                    [None, _] => true,
-                };
+                let moved = next.iter().any(|again| match again {
+                    Some(_) => again != &next[0],
+                    None => queued || next[0].is_none(),
+                });
                 let first = bench_trace::exact("", other, "forwards", u64::from(moved), 0);
                 bench_trace::exact("", twice, "runs", runs, 1) && first
+            }
+            Err(error) => failed(name, error),
+        };
+    }
+    for (name, between, unsent, runs) in UNRUN {
+        let at = dir.join(name);
+        let measured = unrun(pack, program, &at, between);
+        std::fs::remove_dir_all(&at).ok();
+        passed &= match measured {
+            Ok((left, ran)) => {
+                println!(
+                    "belated {name} {}",
+                    serde_json::json!({ "unsent": left, "runs": ran })
+                );
+                let first = bench_trace::exact("", unsent, "writes", left, 0);
+                bench_trace::exact("", runs, "runs", ran, 1) && first
             }
             Err(error) => failed(name, error),
         };
