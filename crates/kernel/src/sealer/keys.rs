@@ -45,7 +45,6 @@ pub use invites::Share;
 pub(crate) use owed::kept_calls;
 pub(crate) use roots::{Barred, unfiled_row};
 
-const APPEND: &str = "_embedded/keyrings:append";
 const ENTRIES: &str = "_embedded/keyrings:entries";
 const WRAP: &str = "_embedded/keyrings:wrap";
 const SENDERS: &str = "_embedded/keyrings:senders";

@@ -293,6 +293,16 @@ export class Contract {
   readonly rust: Record<string, string>;
 
   constructor(declaration: Declaration, surfaces: Surfaces) {
+    // docs/spec/sync/contracts.yaml, Wire
+    const { endpoints, validators } = declaration.data.surface;
+    const names = new Map(Object.entries(endpoints).map(([name, path]) => [path, name]));
+    for (const path of surfaces.called) {
+      const name = names.get(path) ?? path;
+      for (const part of ["Args", "Returns"]) {
+        if (validators[`${name}${part}`] === undefined)
+          throw new Error(`the device calls ${path}, whose ${part} validators.ts does not digest`);
+      }
+    }
     this.declaration = declaration;
     this.surfaces = surfaces;
     this.rust = format(declaration);

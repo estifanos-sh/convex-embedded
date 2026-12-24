@@ -5,8 +5,8 @@ use crate::handlers::Appended;
 use super::verify::awaited;
 
 use super::{
-    APPEND, BTreeMap, BTreeSet, Debt, Digest, Entry, Filed, Generation, Held, Hex, Holder, KEY_ID,
-    Key, KeyringOwed, KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed,
+    BTreeMap, BTreeSet, Debt, Digest, Entry, Filed, Generation, Held, Hex, Holder, KEY_ID, Key,
+    KeyringOwed, KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed,
     Resolve, Rooted, Rooter, Sent, Settled, Signed, Unopened, Value, Wraps, bytes_of, fixed, owing,
     settled, staging, text, wrap_of,
 };
@@ -394,14 +394,14 @@ impl Keys {
     }
 
     pub(super) fn sent(&mut self, args: Object) -> u64 {
-        self.sent_to(APPEND, args)
+        self.sent_to(remote::KeyringWrite::Append, args)
     }
 
-    pub(super) fn sent_to(&mut self, path: &'static str, args: Object) -> u64 {
+    pub(super) fn sent_to(&mut self, write: remote::KeyringWrite, args: Object) -> u64 {
         self.appended += 1;
         self.appends.push(remote::KeyringAppend {
             id: self.appended,
-            path,
+            write,
             args,
             carried: None,
         });

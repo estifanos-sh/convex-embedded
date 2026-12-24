@@ -13,7 +13,6 @@ use super::{
 };
 
 /// docs/spec/sync/keys.yaml, Invited
-pub(super) const JOIN: &str = "_embedded/keyrings:join";
 const ESCROW: &str = "_embedded/keyrings:escrow";
 
 /// docs/spec/sync/keys.yaml, Invited
@@ -785,7 +784,7 @@ impl Keys {
         call.insert("token", text(token));
         call.insert("account", text(&Hex::encode(&own)));
         call.insert("proof", Value::Bytes(proof.to_vec()));
-        let id = self.sent_to(JOIN, call);
+        let id = self.sent_to(remote::KeyringWrite::Join, call);
         self.filing.insert(id, token.to_owned());
         if let Some(entering) = self.entering.get_mut(token) {
             entering.stage = Stage::Sent { id };

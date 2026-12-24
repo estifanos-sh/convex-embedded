@@ -151,6 +151,8 @@ export interface Surfaces {
   bytecode: string;
   patches: [path: string, sha256: string][];
   linked: { groups: string; crates: [name: string, version: string, checksum: string][] };
+  /** Each function of the deployment the device calls by a name of its own, `derive called`. */
+  called: string[];
   /** The C header the host crate's build script wrote while the host was documented. */
   header: string;
   /** The built derivations binary (`tools/derive`). */
@@ -233,6 +235,7 @@ export const surfaces = async (root: string, target: string): Promise<Surfaces> 
     bytecode: createHash("sha256").update(run("bytecode")).digest("hex"),
     patches,
     linked: { groups: run("groups"), crates: linked(root) },
+    called: run("called").trim().split("\n"),
     derive,
   };
 };

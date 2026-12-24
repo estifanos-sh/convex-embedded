@@ -14,9 +14,13 @@
 //!   the deployment does from the row its run left, `packages/embedded/src/server/digests.ts`);
 //! - `groups`: the TLS code point of each key exchange group a peer link offers
 //!   (`endpoint::GROUPS`), one a line, which the wire identity digests;
+//! - `called`: each function of the deployment the device calls by a name of its own, one a line,
+//!   which generation fails on where the wire identity digests no validator of it
+//!   (`tools/contract/contract.ts`);
 //! - `bytecode`: the bytecode the vendored QuickJS-ng writes for a fixed program, and a fixed
 //!   signed manifest's bytes (`bytecode.rs`).
 
+#![feature(variant_count)]
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -29,6 +33,7 @@ mod frames;
 use std::io::Write as _;
 use std::process::ExitCode;
 
+use remote::KeyringWrite;
 use value::{Domain, Hasher, Hex, Keyed};
 
 const TEXT: &[u8] = b"convex-embedded";
@@ -142,6 +147,20 @@ fn groups() {
     }
 }
 
+/// docs/spec/sync/contracts.yaml, Wire
+fn called() {
+    let endpoints = [storage::WIRE_ENDPOINT_PULL, storage::WIRE_ENDPOINT_PUSH];
+    let writes: [KeyringWrite; std::mem::variant_count::<KeyringWrite>()] =
+        [KeyringWrite::Append, KeyringWrite::Join];
+    for path in endpoints
+        .into_iter()
+        .chain(writes.map(KeyringWrite::path))
+        .chain([remote::KEYRING_READS])
+    {
+        println!("{path}");
+    }
+}
+
 fn records() -> ExitCode {
     match storage::Samples::encode() {
         Ok(text) if std::io::stdout().lock().write_all(text.as_bytes()).is_ok() => {
@@ -167,6 +186,10 @@ fn main() -> ExitCode {
             groups();
             ExitCode::SUCCESS
         }
+        Some("called") => {
+            called();
+            ExitCode::SUCCESS
+        }
         Some("digests") => {
             digests();
             ExitCode::SUCCESS
@@ -176,7 +199,7 @@ fn main() -> ExitCode {
         Some("bytecode") => bytecode::run(),
         _ => {
             eprintln!(
-                "usage: derive frames | records | digests | rows | answered | groups | bytecode"
+                "usage: derive frames | records | digests | rows | answered | groups | called | bytecode"
             );
             ExitCode::FAILURE
         }

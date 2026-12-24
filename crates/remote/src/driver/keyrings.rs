@@ -41,11 +41,28 @@ impl Default for KeyringReads {
     }
 }
 
+/// docs/spec/sync/keys.yaml, Module
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyringWrite {
+    Append,
+    Join,
+}
+
+impl KeyringWrite {
+    #[must_use]
+    pub const fn path(self) -> &'static str {
+        match self {
+            Self::Append => "_embedded/keyrings:append",
+            Self::Join => "_embedded/keyrings:join",
+        }
+    }
+}
+
 /// docs/spec/sync/keys.yaml, Invited
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyringAppend {
     pub id: u64,
-    pub path: &'static str,
+    pub write: KeyringWrite,
     pub args: ::value::Object,
     /// docs/spec/sync/keys.yaml, Borne
     pub carried: Option<Ridden>,
@@ -275,7 +292,7 @@ fn result(result: &FunctionResult) -> Result<Value, KeyringRefusal> {
 }
 
 /// docs/spec/sync/remote.yaml, Keyrings
-const READS: &str = ":reads";
+pub const KEYRING_READS: &str = "_embedded/keyrings:reads";
 
 /// docs/spec/sync/remote.yaml, Keyrings
 const RING: &str = "root";
@@ -502,7 +519,7 @@ impl Keyrings {
         for append in self.appends.drain(..) {
             session.mutation(
                 Waiter::Keyring { id: append.id },
-                RemoteFunction::parse(append.path)?,
+                RemoteFunction::parse(append.write.path())?,
                 append.args,
             )?;
         }
@@ -519,7 +536,7 @@ impl Keyrings {
         at: u64,
         keys: &BTreeSet<String>,
     ) -> RemoteResult<SubscriberId> {
-        let mut module = None;
+        let module = KEYRING_READS.trim_end_matches("reads");
         let mut items = Vec::with_capacity(keys.len());
         for key in keys {
             let Some(held) = self.reads.get_mut(key) else {
@@ -529,12 +546,11 @@ impl Keyrings {
             let Some(asked) = held.read() else {
                 continue;
             };
-            let Some((named, kind)) = asked.path.rsplit_once(':') else {
+            let Some(kind) = asked.path.strip_prefix(module) else {
                 return Err(crate::RemoteError::protocol(
-                    "a keyring read names no function",
+                    "a keyring read names no function of the keyring module",
                 ));
             };
-            module.get_or_insert_with(|| named.to_owned());
             let mut read = ::value::Object::with_capacity(2);
             read.insert("kind", Value::String(kind.to_owned()));
             read.insert("args", Value::Object(asked.args.clone()));
@@ -543,12 +559,12 @@ impl Keyrings {
             item.insert("read", Value::Object(read));
             items.push(Value::Object(item));
         }
-        let Some(module) = module else {
+        if items.is_empty() {
             return Err(crate::RemoteError::protocol(
                 "a keyring batch names no read",
             ));
-        };
-        let path = RemoteFunction::parse(&[module.as_str(), READS].concat())?.into_udf_path();
+        }
+        let path = RemoteFunction::parse(KEYRING_READS)?.into_udf_path();
         let mut args = ::value::Object::with_capacity(1);
         args.insert("reads", Value::Array(items));
         Ok(session.base.subscribe(path, args))

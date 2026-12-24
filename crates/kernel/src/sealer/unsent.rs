@@ -13,8 +13,6 @@ use super::queue::Queue;
 /// docs/spec/sync/sealer.yaml, Turn
 const APART: u64 = 1 << 63;
 
-const APPEND: &str = "_embedded/keyrings:append";
-
 type Carrier = (String, String);
 
 /// docs/spec/sync/keys.yaml, Borne
@@ -192,7 +190,7 @@ impl Unsent {
         let id = APART | self.next;
         self.appends.push(KeyringAppend {
             id,
-            path: APPEND,
+            write: remote::KeyringWrite::Append,
             args,
             carried: carried.map(|((table, row), root)| remote::Ridden { table, row, root }),
         });

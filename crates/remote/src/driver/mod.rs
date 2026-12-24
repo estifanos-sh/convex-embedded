@@ -58,7 +58,8 @@ use downloads::Downloads;
 use held::Waits;
 use hosted::Hosted;
 pub use keyrings::{
-    KeyringAnswer, KeyringAppend, KeyringRead, KeyringReads, KeyringRefusal, KeyringSource, Ridden,
+    KEYRING_READS, KeyringAnswer, KeyringAppend, KeyringRead, KeyringReads, KeyringRefusal,
+    KeyringSource, KeyringWrite, Ridden,
 };
 use ops::{Completion, Host, OpId, Retry, Waiter};
 pub use ops::{Lent, Operations};

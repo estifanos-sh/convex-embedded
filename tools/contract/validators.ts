@@ -22,6 +22,10 @@ interface Schema {
   defineEmbeddedSchema: (tables: object) => unknown;
 }
 
+interface Keyring {
+  Keyrings: new (component: object) => object;
+}
+
 interface Read {
   readRequestValidator: () => { json: unknown };
   readAnsweredValidator: () => { json: unknown };
@@ -54,22 +58,31 @@ const answers: Record<string, () => object> = {
 // The endpoints' validators do not depend on the component or the application's tables.
 const embedded = defineEmbedded({ component: {}, modules: {}, schema: defineEmbeddedSchema({}) });
 
-const exported = (endpoint: string): string => {
-  const registered: unknown = Reflect.get(embedded, endpoint);
+const exported = (served: object, endpoint: string, name = "exportArgs"): string => {
+  const registered: unknown = Reflect.get(served, endpoint);
   const method: unknown =
-    typeof registered === "function" ? Reflect.get(registered, "exportArgs") : undefined;
-  if (typeof method !== "function") throw new Error(`${endpoint} exports no exportArgs`);
+    typeof registered === "function" ? Reflect.get(registered, name) : undefined;
+  if (typeof method !== "function") throw new Error(`${endpoint} exports no ${name}`);
   const text: unknown = Reflect.apply(method, registered, []);
-  if (typeof text !== "string") throw new Error(`${endpoint}.exportArgs is not JSON text`);
+  if (typeof text !== "string") throw new Error(`${endpoint}.${name} is not JSON text`);
   return text;
 };
 
 const validators: Record<string, string> = {};
 for (const endpoint of endpoints) {
-  validators[`${endpoint}Args`] = exported(endpoint);
+  validators[`${endpoint}Args`] = exported(embedded, endpoint);
   const answer = answers[endpoint];
   if (answer === undefined) throw new Error(`${endpoint} declares no answer validator`);
   validators[`${endpoint}Returns`] = JSON.stringify(Reflect.get(answer(), "json"));
+}
+// docs/spec/sync/keys.yaml, Module: a device calls these beside the endpoints. The component
+// reaches their handlers alone, so their validators are the same in every application.
+const { Keyrings } = await load<Keyring>("src/keyrings/keyrings.ts");
+const keyrings = new Keyrings({});
+for (const endpoint of ["append", "join", "reads"]) {
+  const path = `_embedded/keyrings:${endpoint}`;
+  validators[`${path}Args`] = exported(keyrings, endpoint);
+  validators[`${path}Returns`] = exported(keyrings, endpoint, "exportReturns");
 }
 // docs/spec/sync/pages.yaml, Transport: every query's read takes and answers these beside its own
 // arguments, so the wire digests them as an endpoint's.
