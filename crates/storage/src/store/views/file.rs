@@ -70,6 +70,26 @@ impl File<'_> {
         })
     }
 
+    /// docs/spec/sync/seal.yaml, Streamed
+    pub fn sealed_head(&self, storage_id: &str) -> Result<Option<Vec<u8>>, StorageError> {
+        let Some(metadata) = self.read(storage_id)?.filter(FileMetadata::sealed) else {
+            return Ok(None);
+        };
+        match self.body(&metadata.sha256)? {
+            Some(body) => self.head(body.content),
+            None => Ok(None),
+        }
+    }
+
+    /// docs/spec/sync/seal.yaml, Streamed
+    pub fn head(&self, content: u64) -> Result<Option<Vec<u8>>, StorageError> {
+        let mut bytes = vec![0; CHUNK_ROOM];
+        if !self.read_chunk(content, 0, &mut bytes, &mut |_, _| {})? {
+            return Ok(None);
+        }
+        Ok(Some(bytes.split_off(CHUNK_ROOM)))
+    }
+
     fn record(
         txn: &crate::store::Txn<'_>,
         content: u64,

@@ -53,6 +53,7 @@ use clock::{Cause, Close, Wake};
 use directory::Directory;
 pub use directory::{Card, Home};
 use dispatch::PushLane;
+pub use dispatch::{handles, stored};
 use downloads::Downloads;
 use held::Waits;
 use hosted::Hosted;

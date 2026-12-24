@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core own words",
-  "gate": "a member removed while his first sealed write waited, its sender record never filed, hears it refused and reads it on its refused revision, his store kept",
-  "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-  "cause": "its own fault, not format 26's: the deployment refuses a removed member's sender record at every append, and crates/remote/src/driver/dispatch.rs, unordered, holds each push sealing under a record until its append is answered well (sync/keys.yaml, Ordered), so the write is never sent, refused or told, across every reopen"
-}

@@ -182,7 +182,7 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Ordered
     pub(super) fn woken(&mut self) {
-        for (_, resend) in &mut self.resending {
+        for (.., resend) in &mut self.resending {
             if *resend == Resend::Append {
                 *resend = Resend::Answer;
             }
@@ -193,14 +193,11 @@ impl Keys {
     pub(super) fn resent(&mut self) -> bool {
         let (resending, dormant): (Vec<_>, Vec<_>) = std::mem::take(&mut self.resending)
             .into_iter()
-            .partition(|(_, resend)| *resend != Resend::Append);
+            .partition(|(.., resend)| *resend != Resend::Append);
         self.resending = dormant;
         let resending = resending
             .into_iter()
-            .map(|(unsent, _)| {
-                let bytes = self.held_record(&unsent);
-                (unsent, bytes)
-            })
+            .map(|(unsent, bytes, _)| (unsent, Some(bytes)))
             .collect();
         self.resend(resending)
     }
@@ -211,15 +208,15 @@ impl Keys {
         for (unsent, bytes) in unsent {
             match bytes {
                 // docs/spec/sync/keys.yaml, Borne
-                Some(_) if self.signing.contains_key(&unsent.root) => {
-                    self.resending.push((unsent, Resend::Root));
+                Some(bytes) if self.signing.contains_key(&unsent.root) => {
+                    self.resending.push((unsent, bytes, Resend::Root));
                 }
                 Some(bytes) => {
                     self.send(&unsent, bytes);
                     moved = true;
                 }
                 None => {
-                    self.unkept.sent.push(unsent);
+                    self.unfile(unsent);
                     moved = true;
                 }
             }

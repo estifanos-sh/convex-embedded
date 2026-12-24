@@ -1,10 +1,9 @@
 //! docs/spec/sync/sealer.yaml, Asked
 
 use super::{
-    Asker, Audience, BTreeMap, BTreeSet, Digest, ENTRIES, FIND, Found, HANDLE, Hex, KEY_ID,
-    KeyringUnsent, Keys, Log, Need, Object, PAGE, RECIPIENTS, RING, Ring, SENDERS, Signed,
-    StorageError, Tended, Value, WRAP, Wrapped, Wraps, args, fixed, float, number, ordinal, read,
-    refused, roots_of, text,
+    Asker, Audience, BTreeMap, BTreeSet, Digest, ENTRIES, FIND, Found, HANDLE, Hex, KEY_ID, Keys,
+    Log, Need, Object, PAGE, RECIPIENTS, RING, Ring, SENDERS, Signed, StorageError, Tended, Value,
+    WRAP, Wrapped, Wraps, args, fixed, float, number, ordinal, read, refused, roots_of, text,
 };
 use remote::KeyringSource as Source;
 
@@ -1023,18 +1022,6 @@ impl Keys {
                 self.unkept.wraps.push(wrap);
             }
         }
-    }
-
-    /// docs/spec/sync/keys.yaml, Ordered
-    pub(super) fn held_record(&mut self, unsent: &KeyringUnsent) -> Option<Vec<u8>> {
-        let audience = self.audience(&unsent.root)?;
-        let log = audience.ring.log.as_ref()?;
-        let at = ordinal(log, &unsent.key)?;
-        audience
-            .records
-            .get(&at)?
-            .get(&fixed::<KEY_ID>(&unsent.sender)?)
-            .cloned()
     }
 
     /// docs/spec/sync/keys.yaml, Held, Unlocked; docs/spec/sync/sealer.yaml, Asked

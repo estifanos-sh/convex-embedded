@@ -92,6 +92,30 @@ pub struct KeyringUnsent {
     pub sender: String,
 }
 
+/// docs/spec/sync/keys.yaml, Ordered
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SenderState {
+    Unanswered,
+    Refused,
+}
+
+impl SenderState {
+    const fn byte(self) -> u8 {
+        match self {
+            Self::Unanswered => 0,
+            Self::Refused => 1,
+        }
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        match bytes {
+            [0] => Ok(Self::Unanswered),
+            [1] => Ok(Self::Refused),
+            _ => Err(malformed()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringPin {
     pub user: String,
@@ -200,6 +224,8 @@ pub struct KeyringsHeld {
     pub owed: Vec<KeyringOwed>,
     pub cleared: Vec<KeyringOwed>,
     pub unsent: Vec<KeyringUnsent>,
+    /// docs/spec/sync/keys.yaml, Ordered
+    pub refused: Vec<KeyringUnsent>,
     pub sent: Vec<KeyringUnsent>,
     pub pins: Vec<KeyringPin>,
     pub deleted: Vec<KeyringDeleted>,
@@ -240,6 +266,7 @@ impl KeyringsHeld {
             owed,
             cleared,
             unsent,
+            refused,
             sent,
             pins,
             deleted,
@@ -274,6 +301,7 @@ impl KeyringsHeld {
             && owed.is_empty()
             && cleared.is_empty()
             && unsent.is_empty()
+            && refused.is_empty()
             && sent.is_empty()
             && pins.is_empty()
             && deleted.is_empty()
@@ -446,13 +474,12 @@ impl Keys<'_> {
         &mut self,
         principal: &str,
         unsent: &KeyringUnsent,
-        held: bool,
+        standing: Option<SenderState>,
     ) -> Result<(), StorageError> {
         let key = self.keyrings_unsent_key(principal, unsent)?.into_bytes();
-        if held {
-            self.write(key, Vec::new());
-        } else {
-            self.delete(key);
+        match standing {
+            Some(standing) => self.write(key, vec![standing.byte()]),
+            None => self.delete(key),
         }
         Ok(())
     }
@@ -767,7 +794,7 @@ impl Keys<'_> {
         &self,
         principal: &str,
         handle: &str,
-    ) -> Result<Vec<[u8; 32]>, StorageError> {
+    ) -> Result<Vec<([u8; 32], SenderState)>, StorageError> {
         let prefix = self.keyrings(UNSENT, principal).fixed(handle_of(handle)?);
         let mut roots = Vec::new();
         self.range(
@@ -775,8 +802,8 @@ impl Keys<'_> {
             None,
             lsm::Order::Asc,
             usize::MAX,
-            &mut |mut fields, _| {
-                roots.push(root_of(fields.fixed(32)?)?);
+            &mut |mut fields, bytes| {
+                roots.push((root_of(fields.fixed(32)?)?, SenderState::decode(bytes)?));
                 Ok(true)
             },
         )?;
@@ -859,15 +886,19 @@ impl Keys<'_> {
             });
             Ok(())
         })?;
-        self.keyrings_visit(UNSENT, principal, &mut |mut fields, _| {
+        self.keyrings_visit(UNSENT, principal, &mut |mut fields, bytes| {
             fields.fixed(HANDLE_DIGITS)?;
             let root = root_of(fields.fixed(32)?)?;
             let key = <[u8; 16]>::try_from(fields.fixed(16)?).map_err(|_| malformed())?;
-            held.unsent.push(KeyringUnsent {
+            let record = KeyringUnsent {
                 root,
                 key,
                 sender: fields.text()?,
-            });
+            };
+            match SenderState::decode(bytes)? {
+                SenderState::Unanswered => held.unsent.push(record),
+                SenderState::Refused => held.refused.push(record),
+            }
             Ok(())
         })?;
         self.keyrings_visit(PINS, principal, &mut |mut fields, bytes| {

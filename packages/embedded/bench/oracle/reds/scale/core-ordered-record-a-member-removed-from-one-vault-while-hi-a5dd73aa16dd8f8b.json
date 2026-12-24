@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core ordered record",
-  "gate": "a member removed from one vault while his first sealed write to it waited hears that write refused, and his write to another vault behind it lands",
-  "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-  "cause": "the deployment refuses a removed member's sender record at every append, and crates/remote/src/driver/dispatch.rs, unordered, holds the push sealing under it for good, and every push behind it"
-}

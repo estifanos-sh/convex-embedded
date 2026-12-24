@@ -30,7 +30,7 @@ impl Keys {
         let mut entry = Object::with_capacity(3);
         entry.insert("key", text(&Hex::encode(&unsent.key)));
         entry.insert("sender", text(&unsent.sender));
-        entry.insert("bytes", Value::Bytes(bytes));
+        entry.insert("bytes", Value::Bytes(bytes.clone()));
         let appended = self.append(
             Some(&unsent.root),
             None,
@@ -38,7 +38,7 @@ impl Keys {
             Vec::new(),
             vec![Value::Object(entry)],
         );
-        self.unsent.insert(appended, unsent.clone());
+        self.unsent.insert(appended, (unsent.clone(), bytes));
     }
 
     /// docs/spec/sync/keys.yaml, Borne

@@ -450,6 +450,9 @@ struct Limit {
 /// docs/spec/fields/log.yaml, Refused, Unshown
 const UNKEYED: &str = "a collaborative field's write was refused before it was keyed";
 
+/// docs/spec/sync/keys.yaml, Ordered
+const UNFILED: &str = "the deployment refused the sender record this write is sealed under";
+
 /// docs/spec/sync/remote.yaml, Batched
 enum Next {
     /// docs/spec/sync/remote.yaml, Batched
@@ -2317,7 +2320,10 @@ impl PushLane {
             envelope.runtime.clone_from(runtime);
             #[cfg(feature = "counters")]
             let resolving = crate::Resolutions::open();
-            let files = stored(&envelope);
+            let files = stored(
+                std::iter::once(&envelope.args)
+                    .chain(envelope.rows.iter().filter_map(|row| row.value.as_ref())),
+            );
             let mut ids = Resolved::new(store);
             if !bind(&mut ids, &mut envelope)? {
                 break;
@@ -2332,7 +2338,8 @@ impl PushLane {
                 break;
             }
             // docs/spec/sync/keys.yaml, Ordered
-            if unordered(store, borne, &envelope, &files)? {
+            let order = Order::read(store, borne, &envelope, &files)?;
+            if order == Order::Held {
                 break;
             }
             let asks = limit.asked.is_some_and(|asked| envelope.counter < asked);
@@ -2368,7 +2375,12 @@ impl PushLane {
             }
             #[cfg(feature = "counters")]
             drop(resolving);
-            let (went, entry) = if unkeyed {
+            let (went, entry) = if order == Order::Refused && went != Entry::Asked {
+                (
+                    Entry::Stub(Refusal::Rejected),
+                    envelope.failed(Json::Owned(rejected(UNFILED))),
+                )
+            } else if unkeyed {
                 (
                     Entry::Stub(Refusal::Rejected),
                     envelope.failed(Json::Owned(rejected(UNKEYED))),
@@ -2883,99 +2895,98 @@ pub(super) fn told(tick: &mut RemoteTick, (settled, written): Taken) {
 }
 
 /// docs/spec/fields/sealed.yaml, File
-fn stored(envelope: &PushEnvelope) -> std::collections::BTreeSet<String> {
+pub fn stored<'v>(
+    values: impl Iterator<Item = &'v ::value::Value>,
+) -> std::collections::BTreeSet<String> {
     let mut files = std::collections::BTreeSet::new();
     let mut found = |id: &str| {
         if id.starts_with("_storage|") {
             files.insert(id.to_owned());
         }
     };
-    envelope.args.held_minted(&mut found);
-    for value in envelope.rows.iter().filter_map(|row| row.value.as_ref()) {
+    for value in values {
         value.held_minted(&mut found);
     }
     files
 }
 
-/// docs/spec/fields/sealed.yaml, File; docs/spec/sync/seal.yaml, Streamed
-fn header(store: &storage::Step<'_>, file: &str) -> RemoteResult<Option<Vec<u8>>> {
-    let hosted = named(store, file)?.and_then(Locus::hosted);
-    let file = hosted.as_deref().unwrap_or(file);
-    let Some(metadata) = store
-        .file()
-        .read(file)?
-        .filter(storage::FileMetadata::sealed)
-    else {
-        return Ok(None);
+/// docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/seal.yaml, Enveloped
+pub fn handles(
+    args: &::value::Value,
+    sealed: &[storage::SealedImage],
+    heads: &[Vec<u8>],
+) -> std::collections::BTreeSet<[u8; seal::HANDLE]> {
+    let arguments = match args {
+        ::value::Value::Object(args) => Some(args.values()),
+        _ => None,
     };
-    let Some(body) = store.file().body(&metadata.sha256)? else {
-        return Ok(None);
-    };
-    leading(store, body.content)
-}
-
-/// docs/spec/sync/seal.yaml, Streamed
-pub(super) fn leading(store: &storage::Step<'_>, content: u64) -> RemoteResult<Option<Vec<u8>>> {
-    let mut bytes = vec![0; storage::CHUNK_ROOM];
-    if !store
-        .file()
-        .read_chunk(content, 0, &mut bytes, &mut |_, _| {})?
-    {
-        return Ok(None);
-    }
-    Ok(Some(bytes.split_off(storage::CHUNK_ROOM)))
-}
-
-/// docs/spec/sync/keys.yaml, Ordered, Borne
-fn unordered(
-    store: &storage::Step<'_>,
-    borne: &super::keyrings::Borne,
-    envelope: &PushEnvelope,
-    files: &std::collections::BTreeSet<String>,
-) -> RemoteResult<bool> {
-    let arguments = match &envelope.args {
-        ::value::Value::Object(args) => args.values().collect(),
-        _ => Vec::new(),
-    };
-    let mut headers = Vec::new();
-    let principal = store.standing().key();
-    let owing = !files.is_empty() && {
-        #[cfg(feature = "counters")]
-        let _read = storage::Phase::enter("dispatch: ordered read");
-        store.keyrings().unsent_any(&principal)?
-    };
-    for file in files.iter().filter(|_| owing) {
-        #[cfg(feature = "counters")]
-        let _read = storage::Phase::enter("dispatch: ordered read");
-        headers.extend(header(store, file)?);
-    }
-    let handles: std::collections::BTreeSet<String> = arguments
+    arguments
         .into_iter()
+        .flatten()
         .filter_map(|value| match value {
             ::value::Value::Bytes(bytes) => Some(bytes.as_slice()),
             _ => None,
         })
-        .chain(
-            envelope
-                .sealed
-                .iter()
-                .map(|image| image.envelope.as_slice()),
-        )
-        .chain(headers.iter().map(Vec::as_slice))
+        .chain(sealed.iter().map(|image| image.envelope.as_slice()))
+        .chain(heads.iter().map(Vec::as_slice))
         .filter_map(|bytes| seal::sealed_under(bytes).ok())
-        .map(|under| ::value::Hex::encode(&under.handle))
-        .collect();
-    if handles.is_empty() {
-        return Ok(false);
-    }
-    let carried = borne.roots(&envelope.inserts);
-    for handle in handles {
-        #[cfg(feature = "counters")]
-        let _read = storage::Phase::enter("dispatch: ordered read");
-        let unsent = store.keyrings().unsent_roots(&principal, &handle)?;
-        if unsent.iter().any(|root| !carried.contains(root)) {
-            return Ok(true);
+        .map(|under| under.handle)
+        .collect()
+}
+
+/// docs/spec/sync/keys.yaml, Ordered
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Order {
+    Free,
+    Held,
+    Refused,
+}
+
+impl Order {
+    /// docs/spec/sync/keys.yaml, Ordered, Borne
+    fn read(
+        store: &storage::Step<'_>,
+        borne: &super::keyrings::Borne,
+        envelope: &PushEnvelope,
+        files: &std::collections::BTreeSet<String>,
+    ) -> RemoteResult<Self> {
+        let mut heads = Vec::new();
+        let principal = store.standing().key();
+        let owing = !files.is_empty() && {
+            #[cfg(feature = "counters")]
+            let _read = storage::Phase::enter("dispatch: ordered read");
+            store.keyrings().unsent_any(&principal)?
+        };
+        for file in files.iter().filter(|_| owing) {
+            #[cfg(feature = "counters")]
+            let _read = storage::Phase::enter("dispatch: ordered read");
+            let hosted = named(store, file)?.and_then(Locus::hosted);
+            heads.extend(
+                store
+                    .file()
+                    .sealed_head(hosted.as_deref().unwrap_or(file))?,
+            );
         }
+        let handles = handles(&envelope.args, &envelope.sealed, &heads);
+        if handles.is_empty() {
+            return Ok(Self::Free);
+        }
+        let carried = borne.roots(&envelope.inserts);
+        let mut order = Self::Free;
+        for handle in handles {
+            #[cfg(feature = "counters")]
+            let _read = storage::Phase::enter("dispatch: ordered read");
+            let handle = ::value::Hex::encode(&handle);
+            for (root, standing) in store.keyrings().unsent_roots(&principal, &handle)? {
+                match standing {
+                    storage::SenderState::Refused => return Ok(Self::Refused),
+                    storage::SenderState::Unanswered if !carried.contains(&root) => {
+                        order = Self::Held;
+                    }
+                    storage::SenderState::Unanswered => {}
+                }
+            }
+        }
+        Ok(order)
     }
-    Ok(false)
 }

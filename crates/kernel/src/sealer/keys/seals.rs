@@ -223,7 +223,8 @@ impl Keys {
             .1
             .checked_add(newest)
             .ok_or(Unopened::Unheld("generation within an ordinal"))?;
-        let key = Key::fresh(entropy).map_err(|_| Unopened::Unheld("sender key"))?;
+        let key =
+            Self::apart(&self.handles, entropy).map_err(|_| Unopened::Unheld("sender key"))?;
         let writer: [u8; 16] = entropy.bytes();
         let record = Sender::signed(&self.device, entropy, &root, (&id, &public), &writer, &key)
             .map_err(|_| Unopened::Unheld("sender record"))?;
@@ -271,7 +272,7 @@ impl Keys {
         });
         // docs/spec/sync/keys.yaml, Borne
         if self.signing.contains_key(&root) {
-            self.resending.push((unsent.clone(), Resend::Root));
+            self.resending.push((unsent.clone(), bytes, Resend::Root));
         } else {
             self.send(&unsent, bytes);
         }

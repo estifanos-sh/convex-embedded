@@ -2,10 +2,10 @@
 
 use super::{
     Audience, BTreeSet, Digest, Entropy, Found, Generation, HANDLE, KEY_ID, KeyringEntry,
-    KeyringRecipient, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Resend, Ring, Rooted,
-    Rooter, Sent, Signed, StorageError, Successor, Tended, Value, Wrapped, Wraps, agrees, apart,
-    bytes_of, diverged, fixed, kind_byte, kind_named, number, placed, refused, sender_of,
-    unordered, unrootable, unrun, walk,
+    KeyringRecipient, KeyringUnsent, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Resend,
+    Ring, Rooted, Rooter, Sent, Signed, StorageError, Successor, Tended, Value, Wrapped, Wraps,
+    agrees, apart, bytes_of, diverged, fixed, kind_byte, kind_named, number, placed, refused,
+    sender_of, unordered, unrootable, unrun, walk,
 };
 
 impl Keys {
@@ -16,7 +16,8 @@ impl Keys {
             return true;
         }
         if let Some(sent) = self.unsent.remove(&id) {
-            self.resending.push((sent, Resend::Answer));
+            let (sent, bytes) = sent;
+            self.resending.push((sent, bytes, Resend::Answer));
             return true;
         }
         if let Some(root) = self.pages.remove(&id) {
@@ -121,13 +122,29 @@ impl Keys {
             self.unkept.wraps.retain(|wrap| wrap.root != rooting.root);
             let (gone, resending): (Vec<_>, Vec<_>) = std::mem::take(&mut self.resending)
                 .into_iter()
-                .partition(|(unsent, _)| unsent.root == rooting.root);
+                .partition(|(unsent, ..)| unsent.root == rooting.root);
             self.resending = resending;
-            self.unkept
-                .sent
-                .extend(gone.into_iter().map(|(unsent, _)| unsent));
+            for (unsent, ..) in gone {
+                self.unfile(unsent);
+            }
         }
         self.reowe(rooting.owed);
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    pub(super) fn unfile(&mut self, unsent: KeyringUnsent) {
+        if let Some(id) = fixed::<KEY_ID>(&unsent.sender) {
+            if let Some(audience) = self.audience(&unsent.root)
+                && audience
+                    .own
+                    .as_ref()
+                    .is_some_and(|(_, own)| *own.id() == id)
+            {
+                audience.own = None;
+            }
+            self.unsealing.insert(id);
+        }
+        self.unkept.refused.push(unsent);
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
@@ -146,10 +163,14 @@ impl Keys {
             return moved;
         }
         if let Some(sent) = self.unsent.remove(&id) {
-            if result.is_ok() || self.held_record(&sent).is_none() {
-                self.unkept.sent.push(sent);
-            } else {
-                self.resending.push((sent, Resend::Append));
+            let (sent, bytes) = sent;
+            match result {
+                Ok(_) => self.unkept.sent.push(sent),
+                Err(refusal) if refusal.sender_refused => {
+                    self.unfile(sent);
+                    return true;
+                }
+                Err(_) => self.resending.push((sent, bytes, Resend::Append)),
             }
         }
         if let Some(rooting) = self.answered_root(id) {

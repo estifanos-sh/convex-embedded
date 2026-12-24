@@ -41,6 +41,7 @@ struct Held {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sent {
     Taken,
+    Undecided,
     Refused,
     Unanswered,
 }
@@ -55,7 +56,7 @@ pub(crate) struct Unsent {
     /// docs/spec/sync/keys.yaml, Borne
     trailing: Vec<KeyringUnsent>,
     /// docs/spec/sync/keys.yaml, Ordered
-    refused: Vec<(KeyringUnsent, Vec<u8>)>,
+    undecided: Vec<(KeyringUnsent, Vec<u8>)>,
     appends: Vec<KeyringAppend>,
     next: u64,
     /// docs/spec/sync/keys.yaml, Borne
@@ -65,7 +66,7 @@ pub(crate) struct Unsent {
     /// docs/spec/sync/keys.yaml, Borne
     owed: BTreeSet<Digest>,
     /// docs/spec/sync/keys.yaml, Ordered; docs/spec/storage/end.md, Failed
-    unkept: Vec<KeyringUnsent>,
+    unkept: Box<KeyringsHeld>,
     /// docs/spec/sync/sealer.yaml, Turn; docs/spec/storage/end.md, Failed
     untold: bool,
 }
@@ -92,7 +93,7 @@ impl Unsent {
             again: VecDeque::new(),
             parked: BTreeMap::new(),
             trailing: Vec::new(),
-            refused: Vec::new(),
+            undecided: Vec::new(),
             appends: Vec::new(),
             next: 0,
             owed: roots
@@ -102,7 +103,7 @@ impl Unsent {
                 .collect(),
             roots,
             flying: BTreeMap::new(),
-            unkept: Vec::new(),
+            unkept: Box::default(),
             untold: false,
         };
         let mut gone = Vec::new();
@@ -116,7 +117,7 @@ impl Unsent {
             store.keyrings().keep(
                 partition,
                 &KeyringsHeld {
-                    sent: gone,
+                    refused: gone,
                     ..KeyringsHeld::default()
                 },
             )?;
@@ -255,7 +256,7 @@ impl Unsent {
             || !self.again.is_empty()
             || !self.parked.is_empty()
             || !self.trailing.is_empty()
-            || !self.refused.is_empty()
+            || !self.undecided.is_empty()
     }
 
     /// docs/spec/sync/keys.yaml, Ordered, Borne
@@ -297,7 +298,10 @@ impl Unsent {
                         .or_default()
                         .push((record, bytes));
                 }
-                Carried::Refused => self.unkept.push(record),
+                Carried::Refused => {
+                    self.untold = true;
+                    self.unkept.refused.push(record);
+                }
             }
         }
         self.keep(store)?;
@@ -323,13 +327,17 @@ impl Unsent {
         for answer in answers {
             let (id, sent) = match answer {
                 KeyringAnswer::Appended { id, result: Ok(_) } => (id, Sent::Taken),
-                KeyringAnswer::Appended { id, result: Err(_) } => (id, Sent::Refused),
+                KeyringAnswer::Appended {
+                    id,
+                    result: Err(refusal),
+                } if refusal.sender_refused => (id, Sent::Refused),
+                KeyringAnswer::Appended { id, result: Err(_) } => (id, Sent::Undecided),
                 KeyringAnswer::Unanswered { id } => (id, Sent::Unanswered),
                 KeyringAnswer::Read { .. } | KeyringAnswer::Restarted => continue,
             };
             // docs/spec/sync/keys.yaml, Ordered
             if sent == Sent::Taken {
-                self.again.extend(self.refused.drain(..));
+                self.again.extend(self.undecided.drain(..));
             }
             // docs/spec/sync/keys.yaml, Borne
             if let Some(root) = self.flying.remove(id) {
@@ -339,10 +347,12 @@ impl Unsent {
                 continue;
             }
             if let Some((record, bytes)) = self.sending.remove(id) {
+                self.untold |= sent == Sent::Refused;
                 match sent {
-                    Sent::Taken => self.unkept.push(record),
+                    Sent::Taken => self.unkept.sent.push(record),
                     Sent::Unanswered => self.again.push_back((record, bytes)),
-                    Sent::Refused => self.refused.push((record, bytes)),
+                    Sent::Undecided => self.undecided.push((record, bytes)),
+                    Sent::Refused => self.unkept.refused.push(record),
                 }
             }
         }
@@ -355,12 +365,9 @@ impl Unsent {
         if self.unkept.is_empty() {
             return Ok(());
         }
-        let kept = KeyringsHeld {
-            sent: std::mem::take(&mut self.unkept),
-            ..KeyringsHeld::default()
-        };
+        let kept = std::mem::take(&mut self.unkept);
         if let Err(error) = store.keyrings().keep(&self.partition, &kept) {
-            self.unkept = kept.sent;
+            self.unkept = kept;
             return Err(error);
         }
         Ok(())

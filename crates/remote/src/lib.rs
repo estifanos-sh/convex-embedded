@@ -30,7 +30,7 @@ pub use driver::{
     AcceptedIdentity, ActionEnd, Answered, Card, CarriedAnswer, Carry, Command, Effect, Forward,
     Home, Input, Key, KeyringAnswer, KeyringAppend, KeyringRead, KeyringReads, KeyringRefusal,
     KeyringSource, Lent, Named, Operations, Refusal, RemoteCursor, RemoteDriver, RemoteScope,
-    RemoteSubscription, Ridden, Route, Sends, Turn,
+    RemoteSubscription, Ridden, Route, Sends, Turn, handles, stored,
 };
 pub use error::{Behind, Halt, RemoteError, RemoteExit, Said};
 pub use push::{Hosted, RuntimeWireIdentity};

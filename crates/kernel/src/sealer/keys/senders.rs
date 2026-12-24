@@ -213,6 +213,21 @@ impl Keys {
             .min_by_key(Vec::len)
     }
 
+    /// docs/spec/sync/keys.yaml, Ordered
+    pub(super) fn apart<Named>(
+        handles: &std::collections::BTreeMap<[u8; HANDLE], Named>,
+        entropy: &mut Entropy,
+    ) -> Result<Key, seal::SealError> {
+        loop {
+            let key = Key::fresh(entropy)?;
+            let held = (key.id().first_chunk::<HANDLE>())
+                .is_some_and(|handle| handles.contains_key(handle));
+            if !held {
+                return Ok(key);
+            }
+        }
+    }
+
     /// docs/spec/sync/keys.yaml, Sender
     pub(super) fn own_sender(
         &mut self,
@@ -235,6 +250,7 @@ impl Keys {
             .get(&at)
             .into_iter()
             .flatten()
+            .filter(|(id, _)| !self.unsealing.contains(*id))
             .map(|(id, bytes)| (*id, bytes.clone()))
             .collect();
         let (generation_key, generation_id, generation_public) = {
@@ -269,7 +285,7 @@ impl Keys {
                 return Ok(key);
             }
         }
-        let key = Key::fresh(entropy).map_err(|_| "sender key")?;
+        let key = Self::apart(&self.handles, entropy).map_err(|_| "sender key")?;
         let writer: [u8; 16] = entropy.bytes();
         let record = Sender::signed(
             &self.device,

@@ -1,5 +1,5 @@
 use super::scoped;
-use crate::keyspace::keyrings::{KeyringWrap, KeyringsHeld};
+use crate::keyspace::keyrings::{KeyringWrap, KeyringsHeld, SenderState};
 use crate::store::StorageError;
 
 scoped! { Keyrings }
@@ -36,7 +36,7 @@ impl Keyrings<'_> {
         &self,
         principal: &str,
         handle: &str,
-    ) -> Result<Vec<[u8; 32]>, StorageError> {
+    ) -> Result<Vec<([u8; 32], SenderState)>, StorageError> {
         self.store.read(|txn| {
             txn.driver
                 .keys(&mut |keys| keys.keyrings_unsent_roots(principal, handle))
@@ -72,10 +72,13 @@ impl Keyrings<'_> {
                         keys.keyrings_clear(principal, owed);
                     }
                     for unsent in &kept.unsent {
-                        keys.keyrings_unsent(principal, unsent, true)?;
+                        keys.keyrings_unsent(principal, unsent, Some(SenderState::Unanswered))?;
+                    }
+                    for refused in &kept.refused {
+                        keys.keyrings_unsent(principal, refused, Some(SenderState::Refused))?;
                     }
                     for sent in &kept.sent {
-                        keys.keyrings_unsent(principal, sent, false)?;
+                        keys.keyrings_unsent(principal, sent, None)?;
                     }
                     for pin in &kept.pins {
                         keys.keyrings_pin(principal, pin);

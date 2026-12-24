@@ -5,8 +5,8 @@
 //! removes Carol draws hers under the new generation; and Bob's first write in a fresh vault,
 //! drawn offline, is followed by a relaunch before he reconnects. Each push leaves its device only
 //! once the deployment answered the append carrying its record. So does Bob's write naming a sealed
-//! file, whose sender handle only the file's own bytes carry, drawn offline and still unanswered
-//! once Alice removed him, while a file named after his record was answered goes out with no append
+//! file, whose sender handle only the file's own bytes carry, drawn offline and refused once Alice
+//! removed him, so it goes as a stub, while a file named after his record was answered goes out with no append
 //! ahead of it. A push sealing nothing reads no sender record to decide its order.
 //!
 //! A record the deployment refuses refuses the writes sealed under it, and those alone. Bob's first
@@ -266,9 +266,9 @@ pub(super) fn stock(
 }
 
 /// Whether, among the frames `session`'s socket carried, the first push of `function` went out
-/// after the successful answer to the first append carrying a sender record, or `None` where either
-/// is missing.
-fn ordered(frames: &[String], function: &str) -> Option<bool> {
+/// after the first append carrying a sender record was answered, `filed` or refused, or `None` where
+/// either is missing.
+fn ordered(frames: &[String], function: &str, filed: bool) -> Option<bool> {
     let parsed: Vec<serde_json::Value> = frames
         .iter()
         .filter_map(|frame| serde_json::from_str(frame).ok())
@@ -283,7 +283,7 @@ fn ordered(frames: &[String], function: &str) -> Option<bool> {
     let answered = parsed.iter().position(|frame| {
         frame["type"] == "MutationResponse"
             && frame["requestId"] == request
-            && frame["success"] == true
+            && frame["success"] == filed
     })?;
     let pushed = parsed.iter().position(|frame| {
         frame["udfPath"] == "embedded:push"
@@ -315,7 +315,7 @@ fn first(pack: &str, program: &str, dir: &Path) -> Result<Option<bool>, String> 
         repay(world, 1, &vault, "ordered", 2.0)?;
         world.settle()
     })?;
-    Ok(ordered(&frames, "vaults:repay"))
+    Ok(ordered(&frames, "vaults:repay", true))
 }
 
 /// Alice's first write after she removes Carol, under the generation the removal re-keys to
@@ -338,7 +338,7 @@ fn rekeyed(pack: &str, program: &str, dir: &Path) -> Result<Option<bool>, String
         stock(world, &vault.local, 1.0, 5.0)?;
         world.settle()
     })?;
-    Ok(ordered(&frames, "vaults:stock"))
+    Ok(ordered(&frames, "vaults:stock", true))
 }
 
 /// Bob's first sealed write, offline, then a relaunch before he reconnects.
@@ -352,7 +352,7 @@ fn relaunched(pack: &str, program: &str, dir: &Path) -> Result<Option<bool>, Str
         world.network(1, true)?;
         world.settle()
     })?;
-    Ok(ordered(&frames, "vaults:repay"))
+    Ok(ordered(&frames, "vaults:repay", true))
 }
 
 /// The order reads Alice's plain push takes, and Bob's first sealed write's, which shows the count
@@ -422,8 +422,8 @@ pub(super) fn filed(world: &mut World, at: usize, vault: &Vault, n: f64) -> Resu
 }
 
 /// Bob, offline, names a sealed file, drawing his record, and Alice removes him before he
-/// reconnects: his record's append is refused, so the push naming the file never goes out ahead of
-/// an answer that files it (docs/spec/fields/sealed.yaml, File).
+/// reconnects: his record's append is refused, so the push naming the file goes out behind that answer
+/// alone, as a stub (docs/spec/fields/sealed.yaml, File; docs/spec/sync/push.yaml, Refused).
 fn file(pack: &str, program: &str, dir: &Path) -> Result<Option<bool>, String> {
     let mut world = booted(pack, program, dir, &["bob"])?;
     let vault = opened(&mut world, 1, "ordered")?;
@@ -442,16 +442,19 @@ fn file(pack: &str, program: &str, dir: &Path) -> Result<Option<bool>, String> {
         world.settle()
     })?;
     Ok(Some(
-        !pushed(&frames, "vaults:file") || ordered(&frames, "vaults:file") == Some(true),
+        ordered(&frames, "vaults:file", false) == Some(true)
+            && !pushed(&frames, "vaults:file", true),
     ))
 }
 
-/// Whether the first push of `function` among `frames` went out.
-fn pushed(frames: &[String], function: &str) -> bool {
+/// Whether a push of `function` went out among `frames`, as a stub or, `whole`, with its values.
+fn pushed(frames: &[String], function: &str, whole: bool) -> bool {
     frames.iter().any(|frame| {
         serde_json::from_str::<serde_json::Value>(frame).is_ok_and(|frame| {
+            let record = &frame["args"][0]["request"]["record"];
             frame["udfPath"] == "embedded:push"
-                && frame["args"][0]["request"]["record"]["n"].as_str() == Some(function)
+                && record["n"].as_str() == Some(function)
+                && (!whole || record["x"].is_null())
         })
     })
 }
@@ -468,7 +471,7 @@ fn answered(pack: &str, program: &str, dir: &Path) -> Result<Option<bool>, Strin
         world.settle()
     })?;
     Ok(Some(
-        pushed(&frames, "vaults:file") && ordered(&frames, "vaults:file").is_none(),
+        pushed(&frames, "vaults:file", true) && ordered(&frames, "vaults:file", true).is_none(),
     ))
 }
 
@@ -728,7 +731,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ),
         (
             "file",
-            "a write naming a sealed file is never pushed ahead of the answer filing its record",
+            "a write naming a sealed file whose record the deployment refuses is pushed only once that is answered, and as a stub",
             file,
         ),
         (

@@ -48,7 +48,7 @@ pub use keyspace::keyrings::{
     KeyringAttempt, KeyringAudience, KeyringDeleted, KeyringEntry, KeyringHeal, KeyringJoin,
     KeyringLink, KeyringMember, KeyringMint, KeyringOwed, KeyringPin, KeyringPredecessor,
     KeyringProposed, KeyringRecipient, KeyringSender, KeyringSplit, KeyringStop, KeyringUnsent,
-    KeyringWrap, KeyringsHeld,
+    KeyringWrap, KeyringsHeld, SenderState,
 };
 pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
 #[cfg(feature = "counters")]

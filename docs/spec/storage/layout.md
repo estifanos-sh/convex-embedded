@@ -658,10 +658,11 @@ The keyrings a device holds, each as the deployment answered it and the device v
   table `members` as its row `member`, in the queued push of commit sequence `push`, owed until
   its `Add` or `Remove` is ordered, then kept settled while that push is queued
   (docs/spec/sync/keys.yaml, Added, Ordered);
-- unsent: `[Keyrings][4][principal][handle][root][key][sender]` → nothing: this device's own
-  sender record the deployment has not answered, sent again at each open, under the hex digits of
-  its sender handle first, so a push finds the records its sealed values name by their envelopes'
-  handles (docs/spec/sync/keys.yaml, Ordered);
+- unsent: `[Keyrings][4][principal][handle][root][key][sender]` → one byte: `0`, this device's own
+  sender record the deployment has not answered, sent again at each open, or `1`, one it refused,
+  whose key seals nothing more; under the hex digits of its sender handle first, so a push finds
+  the records its sealed values name by their envelopes' handles (docs/spec/sync/keys.yaml,
+  Ordered);
 - pins: `[Keyrings][5][principal][user]` → the account root this device first took for
   another user, never moved (docs/spec/sync/keys.yaml, Appended, Trusted).
 - deleted: `[Keyrings][6][principal][table][row][user]` → the membership row delivered deleted

@@ -1433,9 +1433,11 @@ pub(crate) struct Keys {
     recovering: Option<Digest>,
     recovery: Option<Code>,
     /// docs/spec/sync/keys.yaml, Ordered
-    unsent: BTreeMap<u64, KeyringUnsent>,
+    unsent: BTreeMap<u64, (KeyringUnsent, Vec<u8>)>,
     /// docs/spec/sync/keys.yaml, Ordered
-    resending: Vec<(KeyringUnsent, Resend)>,
+    resending: Vec<(KeyringUnsent, Vec<u8>, Resend)>,
+    /// docs/spec/sync/keys.yaml, Ordered
+    unsealing: BTreeSet<[u8; KEY_ID]>,
     /// docs/spec/sync/keys.yaml, Ordered, Unlocked
     unrooted: Tracked<Option<Failure>>,
     /// docs/spec/sync/keys.yaml, Ordered, Unlocked
@@ -1875,6 +1877,7 @@ impl Keys {
             recovery: None,
             unsent: BTreeMap::new(),
             resending: Vec::new(),
+            unsealing: BTreeSet::new(),
             unrooted: Tracked::new(None),
             blind: Tracked::new(None),
             unrootable: Tracked::new(None),
@@ -2098,6 +2101,9 @@ impl Keys {
         keys.pin_held();
         keys.anchor();
         let proposed = keys.reroot_held(held.proposed.into_values().collect(), resolve);
+        keys.unsealing = (held.refused.iter())
+            .filter_map(|refused| fixed::<KEY_ID>(&refused.sender))
+            .collect();
         let mut unsent: BTreeMap<(Digest, [u8; 16], String), Option<Vec<u8>>> = held
             .unsent
             .iter()
@@ -2107,24 +2113,18 @@ impl Keys {
             if let Some(bytes) = unsent.get_mut(&(sender.root, sender.key, sender.sender.clone())) {
                 *bytes = Some(sender.bytes.clone());
             }
+            let Some(id) = fixed::<KEY_ID>(&sender.sender) else {
+                continue;
+            };
+            keys.signed_record(&sender.root, &id, &sender.bytes);
             let Some(audience) = keys.audience(&sender.root) else {
                 continue;
             };
             let mut walked = 0;
-            let at = audience
-                .ring
-                .log
-                .as_ref()
-                .and_then(|log| walk(log, &sender.key, &mut walked));
-            if let (Some(at), Some(id)) = (at, fixed::<KEY_ID>(&sender.sender)) {
-                keys.signed_record(&sender.root, &id, &sender.bytes);
-                if let Some(audience) = keys.audience(&sender.root) {
-                    audience
-                        .records
-                        .entry(at)
-                        .or_default()
-                        .insert(id, sender.bytes);
-                }
+            let log = audience.ring.log.as_ref();
+            if let Some(at) = log.and_then(|log| walk(log, &sender.key, &mut walked)) {
+                let records = audience.records.entry(at).or_default();
+                records.insert(id, sender.bytes);
             }
             keys.counted.walked += walked;
         }

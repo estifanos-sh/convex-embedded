@@ -83,6 +83,8 @@ pub struct KeyringRefusal {
     pub refusal: Option<String>,
     pub message: String,
     pub removed: Option<Value>,
+    /// docs/spec/sync/keys.yaml, Ordered
+    pub sender_refused: bool,
 }
 
 impl KeyringRefusal {
@@ -97,6 +99,7 @@ impl KeyringRefusal {
             refusal: None,
             message,
             removed: None,
+            sender_refused: false,
         }
     }
 
@@ -125,6 +128,7 @@ impl KeyringRefusal {
                 refusal: text("refusal"),
                 message,
                 removed: data.get("removed").cloned(),
+                sender_refused: data.get("sender").and_then(Value::as_str) == Some("refused"),
             },
             None => Self::plain(message),
         }

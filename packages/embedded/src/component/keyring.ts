@@ -2,7 +2,7 @@ import { ConvexError, v, type Infer, type Value } from "convex/values";
 
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
-import { EmbeddedError, hostedError, removedRefused, unsuited } from "../lib/error";
+import { EmbeddedError, hostedError, removedRefused, senderRefused, unsuited } from "../lib/error";
 import { Reader } from "../lib/reader";
 import { Suite, SUITES } from "../lib/suite";
 import type { Decision } from "./carrier";
@@ -38,6 +38,7 @@ import type {
   Hosted,
   Invited,
   Keyring as Log,
+  Ordered,
   Paged,
   Reappended,
   Retained,
@@ -279,6 +280,14 @@ export class Keyrings {
     const joining = first?.entry.body.op.op === "invited";
     if (joining && (entries.length !== 1 || call.stage !== undefined))
       throw refused("an `Invited` beside other entries of its call");
+    // {@link Ordered}
+    const refuse =
+      entries.length === 0 &&
+      call.wraps.length === 0 &&
+      call.stage === undefined &&
+      call.senders.length > 0
+        ? senderRefused
+        : refused;
     const admitted = rooting
       ? {
           head: await this.#root(ctx, call, first.entry, first.digest, borne),
@@ -287,7 +296,7 @@ export class Keyrings {
         }
       : joining
         ? { head: await this.#audience(call.root), seat: "member" as const, named: undefined }
-        : await this.#admitted(call.principal, call.root);
+        : await this.#admitted(call.principal, call.root, refuse);
     const { head, seat } = admitted;
     if (
       call.invite !== undefined &&
@@ -303,9 +312,7 @@ export class Keyrings {
     if (rooting && (head.root !== first.digest || head.length > 0))
       return { root: head.root, head: head.head, length: head.length };
     if (head.status.kind === "reaped")
-      throw refused(
-        `keyring ${head.root} was outrun by another root of its row or its row is gone`,
-      );
+      throw refuse(`keyring ${head.root} was outrun by another root of its row or its row is gone`);
     if (!rooting && head.status.kind === "succeeded" && entries.length > 0)
       throw refused(`keyring ${head.root} is succeeded by ${head.status.successor}`);
     const audience = head.user === undefined;
@@ -556,7 +563,7 @@ export class Keyrings {
       for (const wrap of await this.#present(head, key, call.wraps, known, joined))
         await this.#wrap(ctx, head, { key, generations }, wrap, known);
     }
-    for (const sender of call.senders) await this.#sender(ctx, head._id, sender);
+    for (const sender of call.senders) await this.#sender(ctx, head._id, sender, refuse);
     if (entries.length > 0 || run !== undefined)
       await ctx.db.patch("keyrings", head._id, {
         head: tip,
@@ -1398,12 +1405,13 @@ export class Keyrings {
   async #admitted(
     principal: string,
     root: string | undefined,
+    refuse: Refuse = refused,
   ): Promise<{ head: Head; seat: Seat; named: Named }> {
     const head = root === undefined ? null : await this.#head(root);
-    if (head === null) throw refused(DENIED);
+    if (head === null) throw refuse(DENIED);
     const named = new Named(this.ctx, head, false);
     const seat = await this.#seat(principal, head, named);
-    if (seat === undefined) throw refused(DENIED);
+    if (seat === undefined) throw refuse(DENIED);
     return { head, seat, named };
   }
 
@@ -1740,14 +1748,15 @@ export class Keyrings {
     ctx: MutationCtx,
     keyring: Id<"keyrings">,
     sender: Infer<ReturnType<typeof senderValidator>>,
+    refuse: Refuse,
   ): Promise<void> {
-    if (!SENDER_ID.test(sender.sender)) throw refused(`a sender record under no sender id`);
-    Keyrings.decoded(sender.bytes, readSender, "a sender record");
+    if (!SENDER_ID.test(sender.sender)) throw refuse(`a sender record under no sender id`);
+    Keyrings.decoded(sender.bytes, readSender, "a sender record", refuse);
     const generation = await ctx.db
       .query("entries")
       .withIndex("by_keyring_and_key", (q) => q.eq("keyring", keyring).eq("key", sender.key))
       .first();
-    if (generation === null) throw refused(`a sender record of no generation ${sender.key}`);
+    if (generation === null) throw refuse(`a sender record of no generation ${sender.key}`);
     const held = await ctx.db
       .query("senders")
       .withIndex("by_keyring_and_key_and_sender", (q) =>
@@ -1760,7 +1769,7 @@ export class Keyrings {
     }
     // docs/spec/sync/keys.yaml, Ordered
     if (Hex.encode(held.bytes) !== Hex.encode(sender.bytes))
-      throw refused(`a second sender record ${sender.sender}`);
+      throw refuse(`a second sender record ${sender.sender}`);
   }
 
   /** {@link Sealer} */
@@ -1884,7 +1893,13 @@ export class Keyrings {
     };
   }
 
-  static decoded<T>(this: void, bytes: ArrayBuffer, read: (input: Reader) => T, what: string): T {
+  static decoded<T>(
+    this: void,
+    bytes: ArrayBuffer,
+    read: (input: Reader) => T,
+    what: string,
+    refuse: Refuse = refused,
+  ): T {
     try {
       if (Suite.decode(new Uint8Array(bytes)) === undefined)
         throw unsuited(`${what} names a suite this version does not read.`);
@@ -1894,11 +1909,14 @@ export class Keyrings {
       return value;
     } catch (error) {
       if (error instanceof EmbeddedError)
-        throw refused(`${what} the layout refuses: ${error.message}`);
+        throw refuse(`${what} the layout refuses: ${error.message}`);
       throw error;
     }
   }
 }
+
+/** {@link Ordered} */
+type Refuse = typeof refused | typeof senderRefused;
 
 function refused(message: string) {
   return hostedError("EMBEDDED_INVALID_ARGUMENT", message);

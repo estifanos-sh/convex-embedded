@@ -1,8 +1,8 @@
 //! docs/spec/sync/keys.yaml, Sender, Added
 
 use super::{
-    Deleted, Digest, Found, HANDLE, KEY_ID, KeyringDeleted, Keys, Log, Name, Resolve, Ring,
-    Successor, Unopened, audience_name, sender_of,
+    BTreeSet, Deleted, Digest, Found, HANDLE, KEY_ID, KeyringDeleted, Keys, Log, Name, Resolve,
+    Ring, Successor, Unopened, audience_name, sender_of,
 };
 
 impl Keys {
@@ -44,13 +44,18 @@ impl Keys {
         if sender_of(bytes).is_none_or(|record| record.signer != device) {
             return;
         }
-        let (Some(name), Some(handle)) = (self.roots.get(root), id.first_chunk::<HANDLE>()) else {
+        let Some(handle) = id.first_chunk::<HANDLE>() else {
             return;
         };
-        self.handles
-            .entry(*handle)
-            .or_default()
-            .insert(name.clone());
+        let named = self.handles.entry(*handle).or_default();
+        named.extend(self.roots.get(root).cloned());
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    pub(crate) fn sealed_under(&mut self, handles: BTreeSet<[u8; HANDLE]>) {
+        for handle in handles {
+            self.handles.entry(handle).or_default();
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Rooted, Trusted

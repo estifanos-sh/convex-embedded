@@ -677,7 +677,9 @@ impl Uploads {
                     return Ok(Claimed::Unsent(upload, body.content, None));
                 }
                 // docs/spec/fields/sealed.yaml, Stated
-                Some(body) => match super::dispatch::leading(store, body.content)?
+                Some(body) => match store
+                    .file()
+                    .head(body.content)?
                     .as_deref()
                     .map(seal::sealed_under)
                 {

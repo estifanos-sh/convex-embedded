@@ -1330,7 +1330,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     key: [6; 16],
                     sender: "00".repeat(16),
                 },
-                true,
+                Some(crate::SenderState::Unanswered),
             )?;
             keyrings_held(keys)?;
         }
