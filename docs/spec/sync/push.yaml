@@ -149,7 +149,9 @@ Refused:
     return validator among the nested call's work, since Convex commits a subtransaction before it
     checks `returns`. The push's crossings, what rolls the nested call back and where its judgment
     is filed are fields/log.yaml, Hold. A handler that throws having written nothing but patches,
-    which wait for the crossing, is filed refused and the pass goes on. The crossing goes on past a
+    which wait for the crossing, is filed refused and the pass goes on. A patch that the schema, a
+    document limit or a field limit refuses throws where the handler makes it, as Convex's does;
+    what an admitted patch writes still waits for the crossing. The crossing goes on past a
     record only where the next handler ran on the state that record leaves: it stops after one
     refused though its handler returned, or folded to another value than its handler left, and
     before a `stale` one. Another value is any a later handler could read as different, ids

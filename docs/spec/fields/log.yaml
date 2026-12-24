@@ -574,9 +574,9 @@ Hold:
     it, runs the handler on what that crossing prepared, and crosses again to file it, so the stale
     path ends after one resend, at the answer's arrival, a prepared-first record never answered
     `stale` but filed refused (sync/push.yaml, Resent); `stale` is the protocol's answer alone,
-    never an application's error. So each transaction runs a record's handler once, and no
-    rolled-back run shares a transaction with the authoritative one: the budget a rolled-back run
-    spent (reads, ranges, schedules) is never the one its record's run is judged within. A record
+    never an application's error. A transaction runs a record's handler as often as its passes do
+    (sync/push.yaml, Refused), a later run within what the earlier ones left it
+    (runtime/limits/transactions.yaml, Replay, Started). A record
     whose roots must be read before its handler runs, one carrying a plain sealed argument its
     field's validator refuses (fields/sealed.yaml, Rooted), and one queued behind a record of its
     field answered `stale` (sync/push.yaml, Resent), is prepared first from its first call. A record
