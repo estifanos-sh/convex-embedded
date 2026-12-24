@@ -5,9 +5,10 @@ import Embedded.Straight
 
 The first piece of `Straight` to be built, modelled before its code: the deployment judges a call as
 `Straight` does and a failed call files nothing, while a store still sends one call at a time and
-the handler still runs before the crossing that judges it. It would replace
-`docs/spec/mutations/admission.yaml, Counter, Gap` and `docs/spec/sync/push.yaml, Behind` and the
-filed refusal of `Refused`; `Serial` stands.
+the handler still runs before the crossing that judges it. It would replace the filed refusal of
+`docs/spec/sync/push.yaml, Refused`; `Serial`, `Behind` and
+`docs/spec/mutations/admission.yaml, Counter, Gap` stand, a writer's next counter one past the
+newest its row holds filed or under its watermark.
 
 A store that sends one call at a time sends a record only once every record below it is settled,
 and each one it does not hold applied is under a watermark: the one the call bears, or one the
@@ -44,6 +45,16 @@ never ran (`skipped`).
 - `unheard`: a call that is answered and neither commits nor is heard changes nothing. `stale`, a
   record prepared first and a resend rolled back are such calls, so the handler running before its
   judgment, in a nested call the crossing can roll back, is no state of the model.
+- `through_holds`, `waited_next`: a store that waits for the answer of its watermark's own call
+  before its next record (`Call.Waited`, a `Call.Next`) calls no counter past one above the newest
+  the row holds, under its watermark or filed. So the deployment keeps today's other comparison
+  too, answering a counter past that one unrun, and what it then catches is a row that lost
+  answers it gave. The counter such a store names at a connect is held the same way, and the
+  refused record whose watermark is not yet answered is not (`unmarked`), so the store names the
+  counter before it.
+- `through_pass`, `restored`: the watermark alone is held to the next counter as a record is. The
+  one a store that waits sends is taken as `Straight` takes it; one past the next counter raises
+  nothing, so no watermark carries a row a restore moved back up to its store's count.
 
 Assumed of a carrier: its custody is durable, so a restart calls no record it dropped.
 
@@ -479,6 +490,70 @@ theorem late : ((World.init.take ahead).take first).applied.map (·.counter) = [
 theorem kept :
     ((World.init.serve ahead).serve first).applied.map (·.counter) = [2] ∧
       ((World.init.serve ahead).serve first).told first.record = some .passed := by
+  decide
+
+/-- The row holds `n`: under its watermark, or at or below a counter it filed. -/
+def World.Holds (w : World) (n : Nat) : Prop := n ≤ w.row.heard ∨ ∃ c ∈ w.row.filed, n ≤ c
+
+instance (w : World) (n : Nat) : Decidable (w.Holds n) := by
+  unfold World.Holds
+  infer_instance
+
+/-- Every record through `n` is committed or under the watermark the row holds: what a store that
+sends its watermark alone past a refused record, and waits for that call's answer, has of the
+counter before its next record, and of the counter it names at a connect
+(`docs/spec/sync/drift.yaml, Diverged`): the one before a refused record whose watermark is not
+yet answered, else the newest it holds an answer of. -/
+def World.Through (made : Nat → Nat) (w : World) (n : Nat) : Prop :=
+  ∀ c, 0 < c → c ≤ n → c ≤ w.row.heard ∨ (⟨c, made c⟩ : Record) ∈ w.applied
+
+/-- The row holds every counter such a store names, so a row that does not hold one lost what it
+once answered (`docs/spec/sync/reset.md, Forgotten`). -/
+theorem through_holds {made : Nat → Nat} {w : World} {n : Nat} (inv : Inv w)
+    (through : w.Through made n) : w.Holds n := by
+  rcases Nat.eq_zero_or_pos n with zero | pos
+  · exact .inl (by omega)
+  · rcases through n pos (Nat.le_refl n) with under | held
+    · exact .inl under
+    · rcases inv.applied_kept _ held with low | ⟨filed, _⟩
+      · exact .inl low
+      · exact .inr ⟨n, filed, Nat.le_refl n⟩
+
+/-- A call of such a store: every record below its own is committed or under the watermark the
+row holds. -/
+structure Call.Waited (made : Nat → Nat) (k : Call) (w : World) : Prop where
+  below : w.Through made (k.counter - 1)
+
+theorem Call.Waited.next {made : Nat → Nat} {k : Call} {w : World} (waited : k.Waited made w) :
+    k.Next made w :=
+  ⟨fun c pos low => .inr (waited.below c pos (by omega))⟩
+
+/-- The first piece holds a record to its writer's next counter, one past the newest the row
+holds, and no store that waits calls a counter past it. -/
+theorem waited_next {made : Nat → Nat} {k : Call} {w : World} (inv : Inv w)
+    (waited : k.Waited made w) : w.Holds (k.counter - 1) :=
+  through_holds inv waited.below
+
+/-- The watermark alone as the first piece takes it: held to the next counter as a record is, so
+one naming a counter past it raises nothing. -/
+def World.pass (w : World) (h : Nat) : World := if w.Holds (h - 1) then w.mark h else w
+
+/-- The watermark a store that waits sends, the counter of the record it holds refused, is taken
+as `Straight` takes it. -/
+theorem through_pass {made : Nat → Nat} {w : World} {h : Nat} (inv : Inv w)
+    (through : w.Through made (h - 1)) : w.pass h = w.mark h := by
+  unfold World.pass
+  simp [through_holds inv through]
+
+/-- A refused record whose watermark is not yet answered is not held by the row: a store that
+named it at a connect would read a healthy row as one moved back. The counter before it is
+held. -/
+theorem unmarked : ¬(World.init.take own).Holds 1 ∧ (World.init.take own).Holds 0 := by
+  decide
+
+/-- A watermark past the next counter raises nothing: the row a restore moved back stays where
+the restore left it, and the record after it meets a counter past the next. -/
+theorem restored : (World.init.pass 2).row.heard = 0 ∧ ¬(World.init.pass 2).Holds 2 := by
   decide
 
 /-- A carrier that drops a failed record and still calls the one after it: its author's own call of
