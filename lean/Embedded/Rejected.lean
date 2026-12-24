@@ -63,6 +63,13 @@ frames (sync/keys.yaml, Slot), for no log entry names whom a device succeeded.
   `relay_cost`): a relayer queues a frame only after every entry it held when it chose the frame,
   so the far end places the frame only after them; a frame waits for the entries the far end
   lacked when the relayer chose it, at most, however the relayer's log grows meanwhile.
+
+Of an applied record the model leaves out more than one room at a time, an untruthful answer, and a
+fork of the frame's turn: `unmade_follows` assumes the device holds no other frame of that turn
+(`fork_waits` has the fork), and `unmade_author`, `unmade_peer` and `unmade_told` a frame that
+follows none (`unmade_any` has the rest). The verdict discloses one thing: the room's members learn
+that the deployment did not make that row, so that a row they may not read can stand in its way. A
+refusal of a record of one insert tells them as much.
 -/
 
 namespace Embedded.Rejected
