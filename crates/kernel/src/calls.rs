@@ -1452,6 +1452,16 @@ impl Calls {
         matches!(waiting.account, Some(Account::Nobody)) && self.stands.identity.is_some()
     }
 
+    /// docs/spec/fields/sealed.yaml, Laid; docs/spec/runtime/kernel.yaml, Gated
+    pub(crate) fn maker(&self, stand: &Stand, account: Option<&Account>) -> Option<&str> {
+        let own = match account {
+            None => self.serves(stand),
+            Some(Account::Named(_)) => !self.misbound(account),
+            Some(Account::Unread { .. } | Account::Guessed { .. } | Account::Nobody) => false,
+        };
+        own.then(|| self.partition())
+    }
+
     /// docs/spec/runtime/kernel.yaml, Gated
     fn misbound(&self, account: Option<&Account>) -> bool {
         matches!(account, Some(Account::Named(subject))

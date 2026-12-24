@@ -236,10 +236,10 @@ impl Core {
             crate::identity::Maker::Held(partition) => (partition.as_str(), false),
             crate::identity::Maker::Unread => (self.identity.signed_out(), true),
         };
-        let own = !unread && self.outbox.sealer.keys_of(partition);
         let partition = partition.to_owned();
         let mut kept = Vec::new();
-        let stored = self.seal_stored((&request.name, own), &mut args, &mut |step, args| {
+        let maker = (!unread).then_some(partition.as_str());
+        let stored = self.seal_stored((&request.name, maker), &mut args, &mut |step, args| {
             kept = step.outbox().refused(
                 (&partition, unread),
                 (&durable, &request.name, args),
@@ -302,6 +302,7 @@ impl Core {
             (String, value::Value),
             Option<(String, String)>,
             Option<(String, String)>,
+            Option<String>,
         );
         let calls: Vec<_> = match only {
             Some(only) => self.calls.gated_of(only),
@@ -314,30 +315,69 @@ impl Core {
                 let (durable, laid) = self.outbox.kept(call)?;
                 let receipt = request.replay.as_ref().map(crate::hosted::kept);
                 let name = request.name.clone();
+                let (args, maker) = self
+                    .unsealed(durable, laid, account.as_ref())
+                    .map_or_else(|| (laid.clone(), None), |(args, maker)| (args, Some(maker)));
                 Some((
                     call,
                     durable.to_owned(),
-                    (name, laid.clone()),
+                    (name, args),
                     receipt,
                     account,
+                    maker,
                 ))
             })
             .collect();
-        for (call, durable, (name, args), receipt, account) in gated {
-            if let Err(error) = self.stored(&mut |step| {
-                step.outbox().regate(
-                    &durable,
-                    (&name, &args),
-                    &storage::Outcome::Gated {
-                        receipt: receipt.clone(),
-                        account: account.clone(),
-                    },
-                )
-            }) {
+        for (call, durable, (name, mut args), receipt, account, maker) in gated {
+            let outcome = storage::Outcome::Gated { receipt, account };
+            let regated = |step: &storage::Step<'_>, args: &value::Value| {
+                step.outbox().regate(&durable, (&name, args), &outcome)
+            };
+            let stored = if maker.is_some() {
+                self.seal_stored((&name, maker.as_deref()), &mut args, &mut |step, args| {
+                    regated(step, args)
+                })
+                .map(|()| self.outbox.relay(call, args))
+            } else {
+                self.stored(&mut |step| regated(step, &args))
+                    .map_err(binding::Failure::from)
+            };
+            if let Err(failure) = stored {
                 self.calls.unblock(call);
-                self.unstored(call, error);
+                self.outbox.settle(
+                    (&self.store, &mut self.broken),
+                    call,
+                    binding::CoreAnswer::Failed { failure },
+                );
             }
         }
+    }
+
+    /// docs/spec/fields/sealed.yaml, Relaid
+    fn unsealed(
+        &self,
+        durable: &str,
+        laid: &value::Value,
+        account: Option<&(String, String)>,
+    ) -> Option<(value::Value, String)> {
+        let value::Value::Object(object) = laid else {
+            return None;
+        };
+        let given = self.outbox.given(durable)?;
+        if storage::marks(object)
+            .iter()
+            .all(|(_, mark)| *mark != value::Value::Null)
+        {
+            return None;
+        }
+        let (issuer, subject) = account?;
+        let account = crate::calls::Account::Named(crate::identity::Subject::new(
+            issuer.clone(),
+            subject.clone(),
+        ));
+        let maker = self.calls.maker(&given.stand, Some(&account))?;
+        let args = value::Value::decode(&given.args).ok()?;
+        Some((args, maker.to_owned()))
     }
 
     /// docs/spec/runtime/kernel.yaml, Stored; docs/spec/storage/outbox.md, Reconcile;

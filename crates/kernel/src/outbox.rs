@@ -607,6 +607,15 @@ impl Outbox {
         *self.tracks(call) = Some(Tracked::Parked { durable, laid });
     }
 
+    /// docs/spec/fields/sealed.yaml, Relaid
+    pub(crate) fn relay(&mut self, call: CallId, args: Value) {
+        if let Some(Tracked::Parked { laid, .. } | Tracked::Reparked { laid, .. }) =
+            self.tracks(call)
+        {
+            *laid = args;
+        }
+    }
+
     /// docs/spec/storage/outbox.md, Crossed; docs/spec/sync/reset.md, Carried
     pub(crate) fn cross(&mut self, call: CallId) {
         self.track(call);

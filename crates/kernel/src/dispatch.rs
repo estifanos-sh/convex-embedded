@@ -314,10 +314,11 @@ impl Core {
     /// docs/spec/fields/sealed.yaml, Laid
     pub(super) fn seal_stored(
         &mut self,
-        (name, own): (&str, bool),
+        (name, maker): (&str, Option<&str>),
         args: &mut Value,
         work: &mut dyn FnMut(&storage::Step<'_>, &Value) -> Result<(), StorageError>,
     ) -> Result<(), binding::Failure> {
+        let own = maker.is_some_and(|maker| self.outbox.sealer.keys_of(maker));
         let (handlers, sealer, entropy) = (
             self.handlers.as_ref(),
             &mut self.outbox.sealer,
@@ -356,12 +357,12 @@ impl Core {
             witness: self.outbox.witness(call),
             landed: request.landed,
         };
-        if let Err(failure) =
-            self.seal_stored((&request.name, true), &mut args, &mut |step, args| {
-                step.outbox()
-                    .wait(&durable, (&request.name, args), (parked, waited))
-            })
-        {
+        let maker = self.calls.maker(&request.stand, account).map(str::to_owned);
+        let sealing = (request.name.as_str(), maker.as_deref());
+        if let Err(failure) = self.seal_stored(sealing, &mut args, &mut |step, args| {
+            step.outbox()
+                .wait(&durable, (&request.name, args), (parked, waited))
+        }) {
             self.outbox.settle(
                 (&self.store, &mut self.broken),
                 call,

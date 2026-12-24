@@ -418,7 +418,10 @@ Laid:
     (runtime/value.yaml, Names): the bytes of the envelope its commit would seal from the generation
     the device holds, never asking the deployment; a one-item array of the plaintext for a verified
     keyless audience (Audience); or null, a stand-in, where the deployment has not filed the
-    audience row or the device holds no generation, wrap or sender key of it. A file's sealed
+    audience row, the device holds no generation, wrap or sender key of it, or no read named the
+    call's account as the one whose keys the device holds (runtime/kernel.yaml, Gated), since no
+    account seals or reads another's call. While its process lives, a call runs with the arguments
+    it was called with, whatever it was laid as. A file's sealed
     argument is laid as given, a storage id whose bytes were sealed at upload. A call whose sealed
     declaration names no sealed field of the schema or no audience is refused as it is laid,
     `EMBEDDED_DEFINITION` or `EMBEDDED_INVARIANT`, laying nothing. The run that takes the laid
@@ -432,9 +435,11 @@ Laid:
 
 Relaid:
   rule: >-
-    Laying a call is the one write of its sealed arguments: a later rewrite of the laid call (its
-    gate, its partition or the account it names) changes only its outcome and keeps the arguments
-    as laid, never the plaintext the device was called with.
+    Laying a call is the one write of its sealed arguments, save a stand-in's: a later rewrite of
+    the laid call (its gate, its partition or the account it names) changes only its outcome and
+    keeps the arguments as laid, never the plaintext the device was called with, but a rewrite that
+    finds the call's account to be the one whose keys the device holds, while the process that was
+    called lives, lays a call holding a stand-in as Laid states.
   from: [Laid, principles.OnePath, principles.Authorization]
 
 Looked:
