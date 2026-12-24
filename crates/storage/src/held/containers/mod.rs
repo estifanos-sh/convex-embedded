@@ -33,9 +33,9 @@ use crate::held::paged::Paged;
 use crate::held::readers::Readers;
 use crate::held::record::{Answer, Dot, Emptied, Mutation, Pair, Phase, Place, Stage, Version};
 
-use super::BOUND;
 use super::owners::{Owners, Retired};
 use super::session;
+use super::{BOUND, Shows};
 use crate::error::StorageError;
 use crate::held::undo::undone;
 use crate::held::view::{inc_of, lost};
@@ -749,7 +749,7 @@ pub struct Containers {
     unsent: i64,
     pub sequence: u64,
     /// docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/base.yaml, Restart
-    shown_at: Option<u64>,
+    stands: Shows,
     /// docs/spec/fields/base.yaml, Restart
     token: u64,
     opened: u64,
@@ -1005,7 +1005,7 @@ impl Containers {
             unsent: 0,
             windowed: std::cell::Cell::new(0),
             sequence: 0,
-            shown_at: None,
+            stands: Shows::Head,
             token: 0,
             opened: 0,
             carried: 0,

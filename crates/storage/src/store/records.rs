@@ -2161,7 +2161,10 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     field.delete(0, 1)?;
     field.delete(1, 1)?;
     field.mint(1, None)?;
-    field.show(Some(1))?;
+    field.show(crate::held::Shows::Ahead {
+        since: 1,
+        fold: Some(1),
+    })?;
     retiring(&mut field)?;
     branched(&mut field)?;
     let local = field.insert(0, "pq")?;

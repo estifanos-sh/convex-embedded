@@ -16,7 +16,7 @@ use super::record::{
     Anchor, Delete, Emptied, Insert, Mutation, Pair, Phase, Record, Stage, Target, Version,
 };
 use super::view::{Cell, Handle, State, inc_of, lost};
-use super::{Arrived, Chars};
+use super::{Arrived, Chars, Shows};
 use crate::error::StorageError;
 
 #[derive(Clone, Debug)]
@@ -70,7 +70,7 @@ pub struct Saved {
     /// docs/spec/fields/base.yaml, Restart
     pub token: u64,
     /// docs/spec/fields/base.yaml, Restart
-    pub shown: Option<u64>,
+    pub shown: Shows,
     pub landings: Vec<Remnant>,
 }
 
@@ -275,7 +275,11 @@ impl Chars {
                     }
                 }
             }
-            if self.shown_at.is_some_and(|shown| landing.sequence > shown) {
+            if self
+                .stands
+                .at()
+                .is_some_and(|shown| landing.sequence > shown)
+            {
                 self.retained
                     .entry(landing.sequence)
                     .or_default()
@@ -318,7 +322,7 @@ impl Chars {
             control: self.control,
             sequence: self.sequence,
             token: self.token,
-            shown: self.shown_at,
+            shown: self.stands,
             landings: self
                 .arrived
                 .iter()
@@ -397,12 +401,12 @@ impl Chars {
             field.records.push(kept.counter, record)?;
         }
         field.sequence = saved.sequence;
-        field.shown_at = saved.shown;
+        field.stands = saved.shown;
         (field.token, field.opened) = (saved.token, saved.token);
         field.arrive(&saved.landings)?;
         field
             .unsaved
-            .stored(field.counter, (field.shown_at, field.token, field.control));
+            .stored(field.counter, (field.stands, field.token, field.control));
         Ok(field)
     }
 

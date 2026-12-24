@@ -11,12 +11,12 @@ use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::router::Router;
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use super::Chars;
 use super::owners::Owners;
 use super::record::{Dot, Version};
 use super::saved::{Kept, Remnant, Saved};
 use super::session::Members;
 use super::view::lost;
+use super::{Chars, Shows};
 use crate::error::StorageError;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
@@ -79,19 +79,31 @@ pub(super) fn retired(stored: &Stored) -> impl Iterator<Item = (Doc, u32, &[u8])
         .map(|doc| (doc.1, doc.2, doc.3.as_slice()))
 }
 
-pub(super) fn shown_doc(shown: Option<u64>) -> (u32, Doc, Inc, Option<Vec<u8>>) {
-    (
-        0,
-        Doc::Shown,
-        0,
-        shown.map(|shown| shown.to_be_bytes().to_vec()),
-    )
+pub(super) fn shown_doc(stands: Shows) -> (u32, Doc, Inc, Option<Vec<u8>>) {
+    let bytes = (stands != Shows::Head).then(|| {
+        let mut out = Bytes::new();
+        out.option(stands.since().as_ref(), &mut |out, since| out.u64(*since));
+        out.option(stands.at().as_ref(), &mut |out, at| out.u64(*at));
+        out.finish()
+    });
+    (0, Doc::Shown, 0, bytes)
 }
 
-pub(super) fn shown_of(bytes: &[u8]) -> Result<u64, StorageError> {
-    <[u8; 8]>::try_from(bytes)
-        .map(u64::from_be_bytes)
-        .map_err(|_| lost("the sequence a held document shows"))
+pub(super) fn shown_of(bytes: &[u8]) -> Result<Shows, StorageError> {
+    let mut reader = Reader::new(bytes);
+    let read = |reader: &mut Reader<'_>| -> Result<_, Refusal> {
+        let since = reader.option(&mut Reader::u64)?;
+        let at = reader.option(&mut Reader::u64)?;
+        reader.finish()?;
+        Ok((since, at))
+    };
+    match read(&mut reader)
+        .map_err(|refusal| StorageError::unread("what a held document shows", &refusal))?
+    {
+        (Some(since), fold) => Ok(Shows::Ahead { since, fold }),
+        (None, Some(at)) => Ok(Shows::Behind(at)),
+        (None, None) => Err(lost("what a held document shows")),
+    }
 }
 
 /// docs/spec/fields/log.yaml, Reseeded
@@ -339,7 +351,7 @@ pub struct Unsaved {
     /// docs/spec/fields/log.yaml, Reseeded
     stood: Option<Version>,
     /// docs/spec/fields/base.yaml, Restart
-    shown: Option<u64>,
+    shown: Shows,
     token: u64,
 }
 
@@ -414,7 +426,7 @@ impl Unsaved {
     pub(super) fn clean(
         &self,
         counter: i64,
-        (shown, token, stood): (Option<u64>, u64, Option<Version>),
+        (shown, token, stood): (Shows, u64, Option<Version>),
     ) -> bool {
         self.chunks.is_empty()
             && self.maps.is_empty()
@@ -432,7 +444,7 @@ impl Unsaved {
     pub(super) fn stored(
         &mut self,
         counter: i64,
-        (shown, token, stood): (Option<u64>, u64, Option<Version>),
+        (shown, token, stood): (Shows, u64, Option<Version>),
     ) {
         self.chunks.clear();
         self.maps.clear();
@@ -480,7 +492,7 @@ impl Chars {
     #[must_use]
     pub fn flushed(&self) -> bool {
         self.unsaved
-            .clean(self.counter, (self.shown_at, self.token, self.control))
+            .clean(self.counter, (self.stands, self.token, self.control))
             && self.owners.flushed()
     }
 
@@ -500,8 +512,8 @@ impl Chars {
         {
             flush.docs.push(token_doc(self.token, self.control));
         }
-        if std::mem::replace(&mut self.unsaved.shown, self.shown_at) != self.shown_at {
-            flush.docs.push(shown_doc(self.shown_at));
+        if std::mem::replace(&mut self.unsaved.shown, self.stands) != self.stands {
+            flush.docs.push(shown_doc(self.stands));
         }
         if std::mem::take(&mut self.unsaved.routed) {
             flush.docs.push((
@@ -577,12 +589,12 @@ impl Saved {
         let mut by_inc: FxHashMap<Inc, Chunk> = FxHashMap::default();
         let mut raw = None;
         let mut landings = Vec::new();
-        let mut shown = None;
+        let mut shown = Shows::Head;
         let mut token = 0;
         let mut control = None;
         for (_, doc, number, bytes) in &stored.docs {
             match doc {
-                Doc::Shown => shown = Some(shown_of(bytes)?),
+                Doc::Shown => shown = shown_of(bytes)?,
                 Doc::Token => (token, control) = token_of(bytes)?,
                 Doc::Landed => landings.push(
                     Remnant::decode(bytes)

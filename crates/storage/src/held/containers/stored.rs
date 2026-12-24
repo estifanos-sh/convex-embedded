@@ -1,6 +1,7 @@
 //! docs/spec/fields/held.yaml, Flushed
 
 use crate::error::StorageError;
+use crate::held::Shows;
 use crate::held::flush::{
     Doc, Flush, Stored, Tip, addressed, laid, landing_number, mapped, relaid, retired, shape,
     shown_doc, shown_of, token_doc, token_of, unaddressed, unlaid, unmapped, unshape,
@@ -87,8 +88,9 @@ impl Containers {
             && !self
                 .acks
                 .values()
-                .chain(&self.shown_at)
-                .any(|ack| *ack <= self.sequence)
+                .copied()
+                .chain(self.stands.at())
+                .any(|ack| ack <= self.sequence)
         {
             self.headed_alone(record, next)?;
             return Ok(Landed::default());
@@ -280,8 +282,8 @@ impl Containers {
         let pending = self.records.values().next().map(|record| record.sequence);
         self.acks
             .values()
-            .chain(&self.shown_at)
             .copied()
+            .chain(self.stands.at())
             .chain(pending)
             .min()
             .unwrap_or(self.sequence)
@@ -289,16 +291,16 @@ impl Containers {
 
     /// docs/spec/fields/base.yaml, Restart
     #[must_use]
-    pub const fn shown_at(&self) -> Option<u64> {
-        self.shown_at
+    pub const fn stands(&self) -> Shows {
+        self.stands
     }
 
     /// docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/base.yaml, Restart
-    pub fn show(&mut self, at: Option<u64>) {
-        if self.shown_at == at {
+    pub fn show(&mut self, stands: Shows) {
+        if self.stands == stands {
             return;
         }
-        self.shown_at = at;
+        self.stands = stands;
         self.unsaved_shown = true;
         self.collect();
     }
@@ -503,7 +505,7 @@ impl Containers {
     /// docs/spec/mutations/revisions.yaml, Shown; docs/spec/fields/base.yaml, Restart
     fn flush_landings(&mut self, flush: &mut Flush) -> Result<(), StorageError> {
         if std::mem::take(&mut self.unsaved_shown) {
-            flush.docs.push(shown_doc(self.shown_at));
+            flush.docs.push(shown_doc(self.stands));
         }
         if std::mem::take(&mut self.unsaved_token) {
             flush.docs.push(token_doc(self.token, self.control));
@@ -514,7 +516,7 @@ impl Containers {
             .next()
             .map(|record| record.sequence)
             .into_iter()
-            .chain(self.shown_at)
+            .chain(self.stands.at())
             .min();
         let past = match first {
             Some(first) => self.stored_landings.split_off(&(first + 1)),
@@ -606,7 +608,7 @@ impl Containers {
                     continue;
                 }
                 Doc::Shown => {
-                    field.shown_at = Some(shown_of(bytes)?);
+                    field.stands = shown_of(bytes)?;
                     continue;
                 }
                 Doc::Token => {

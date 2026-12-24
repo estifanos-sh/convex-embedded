@@ -48,7 +48,7 @@ pub use containers::{
 };
 #[cfg(feature = "counters")]
 pub use containers::{Room, Tables};
-pub use field::{Field, Local, Recorded, Rendition, Texts, digest};
+pub use field::{Basis, Field, Local, Recorded, Rendition, Texts, digest};
 pub use flush::{
     Doc, Flush, Stored, Tip, Unsaved, laid, mapped, relaid, shape, unlaid, unmapped, unshape,
 };
@@ -70,6 +70,63 @@ pub use view::{LOOKED, WALKED, WROTE};
 
 /// docs/spec/fields/log.yaml, Unrendered
 pub const SHOWN: u32 = u32::MAX;
+
+/// docs/spec/fields/base.yaml, Restart, Trailed
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shows {
+    #[default]
+    Head,
+    /// docs/spec/fields/log.yaml, Unrendered
+    Behind(u64),
+    /// docs/spec/fields/base.yaml, Trailed
+    Ahead {
+        since: u64,
+        /// docs/spec/fields/log.yaml, Unrendered
+        fold: Option<u64>,
+    },
+}
+
+impl Shows {
+    /// docs/spec/fields/log.yaml, Unrendered
+    #[must_use]
+    pub const fn at(self) -> Option<u64> {
+        match self {
+            Self::Head => None,
+            Self::Behind(at) => Some(at),
+            Self::Ahead { fold, .. } => fold,
+        }
+    }
+
+    /// docs/spec/fields/base.yaml, Trailed
+    #[must_use]
+    pub const fn since(self) -> Option<u64> {
+        match self {
+            Self::Head | Self::Behind(_) => None,
+            Self::Ahead { since, .. } => Some(since),
+        }
+    }
+
+    /// docs/spec/fields/base.yaml, Trailed
+    #[must_use]
+    pub const fn folded(self) -> Self {
+        match self.at() {
+            Some(at) => Self::Behind(at),
+            None => Self::Head,
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Unrendered
+    #[must_use]
+    pub const fn behind(self, at: u64) -> Self {
+        match self {
+            Self::Head | Self::Behind(_) => Self::Behind(at),
+            Self::Ahead { since, .. } => Self::Ahead {
+                since,
+                fold: Some(at),
+            },
+        }
+    }
+}
 
 use crate::error::StorageError;
 use view::{fits, inc_of, lost};
@@ -144,7 +201,7 @@ pub struct Chars {
     /// docs/spec/mutations/revisions.yaml, Shown
     pub arrived: dead::Arrivals,
     /// docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/base.yaml, Restart
-    pub shown_at: Option<u64>,
+    pub stands: Shows,
     /// docs/spec/fields/base.yaml, Restart
     pub token: u64,
     pub opened: u64,
@@ -224,7 +281,7 @@ impl Chars {
             dead: dead::Dead::default(),
             acks: BTreeMap::new(),
             arrived: dead::Arrivals::default(),
-            shown_at: None,
+            stands: Shows::Head,
             token: 0,
             opened: 0,
             carried: 0,
@@ -804,8 +861,8 @@ impl Chars {
     pub fn floor(&self) -> u64 {
         self.acks
             .values()
-            .chain(&self.shown_at)
             .copied()
+            .chain(self.stands.at())
             .min()
             .unwrap_or(self.sequence)
     }
@@ -817,17 +874,17 @@ impl Chars {
             .next()
             .map(|record| record.sequence)
             .into_iter()
-            .chain(self.shown_at)
+            .chain(self.stands.at())
             .chain(self.acks.get(&SHOWN).copied())
             .min()
     }
 
     /// docs/spec/fields/log.yaml, Unrendered
-    pub fn show(&mut self, at: Option<u64>) -> Result<(), StorageError> {
-        if self.shown_at == at {
+    pub fn show(&mut self, stands: Shows) -> Result<(), StorageError> {
+        if self.stands == stands {
             return Ok(());
         }
-        self.shown_at = at;
+        self.stands = stands;
         self.collect()
     }
 

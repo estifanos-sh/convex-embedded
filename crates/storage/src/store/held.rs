@@ -10,7 +10,7 @@ use super::Txn;
 use super::batch::BatchRows;
 use crate::error::StorageError;
 use crate::fields::Kinds;
-use crate::held::{Field, Mutation, Phase, Rendition, SHOWN, Unkeyed};
+use crate::held::{Basis, Field, Mutation, Phase, Rendition, SHOWN, Shows, Unkeyed};
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::push::HeldRow;
 use crate::store::codec::push_seq;
@@ -119,7 +119,7 @@ pub struct Holds {
     /// docs/spec/storage/fields/cost.md, Rendered
     renderings: BTreeMap<String, Rendition>,
     /// docs/spec/fields/base.yaml, Restart
-    landings: BTreeMap<String, Vec<(u64, u64)>>,
+    landings: BTreeMap<String, Vec<(u64, Landed)>>,
     /// docs/spec/fields/floor.yaml, Retained
     pub floor: Option<u64>,
     /// docs/spec/fields/floor.yaml, Retained
@@ -135,6 +135,13 @@ pub struct Holds {
     journal: Option<(Mark, Vec<Undo>)>,
 }
 
+/// docs/spec/fields/base.yaml, Landed, Trailed
+#[derive(Clone, Copy, Debug)]
+enum Landed {
+    Fold(u64),
+    Page,
+}
+
 enum Undo {
     Loaded,
     Touched {
@@ -144,11 +151,11 @@ enum Undo {
     },
     Retired {
         name: String,
-        retired: Vec<(u64, u64)>,
+        retired: Vec<(u64, Landed)>,
     },
     Out {
         name: String,
-        landings: Vec<(u64, u64)>,
+        landings: Vec<(u64, Landed)>,
     },
     Fell(String),
 }
@@ -180,7 +187,7 @@ impl Holds {
     /// docs/spec/fields/base.yaml, Restart
     fn hold(&mut self, name: &str, field: Field) {
         self.landings
-            .insert(name.to_owned(), vec![(0, field.sequence())]);
+            .insert(name.to_owned(), vec![(0, Landed::Fold(field.sequence()))]);
         self.fields.insert(name.to_owned(), field);
     }
 
@@ -290,7 +297,7 @@ impl Holds {
             };
             if field.holding()
                 || field.trailing() != 0
-                || field.shown_at().is_some()
+                || field.stands().at().is_some()
                 || !field.flushed()
             {
                 continue;
@@ -329,23 +336,55 @@ impl Holds {
             || handed
                 .zip(self.landings.get(name).and_then(|kept| kept.first()))
                 .is_some_and(|(handed, (first, _))| *first != 0 && handed < *first);
-        (!older).then(|| self.sequence_at(name, handed))
+        if older {
+            return None;
+        }
+        self.sequence_at(name, handed)
     }
 
-    fn sequence_at(&self, name: &str, handed: Option<u64>) -> u64 {
+    /// docs/spec/fields/base.yaml, Landed, Trailed
+    fn sequence_at(&self, name: &str, handed: Option<u64>) -> Option<u64> {
         let Some(field) = self.fields.get(name) else {
-            return 0;
+            return Some(0);
         };
+        if let Some(since) = field.stands().since()
+            && handed.is_none_or(|handed| since <= handed)
+        {
+            return None;
+        }
         let Some(handed) = handed else {
-            return field.sequence();
+            return Some(field.sequence());
         };
+        match self.landing_at(name, handed).first() {
+            Some((_, Landed::Fold(sequence))) => Some(*sequence),
+            Some((_, Landed::Page)) => None,
+            None => Some(0),
+        }
+    }
+
+    /// docs/spec/fields/base.yaml, Landed, Trailed
+    fn landing_at(&self, name: &str, token: u64) -> &[(u64, Landed)] {
         self.landings
             .get(name)
             .and_then(|landings| {
-                let at = landings.partition_point(|(token, _)| *token <= handed);
-                at.checked_sub(1).and_then(|at| landings.get(at))
+                let at = landings.partition_point(|(at, _)| *at <= token);
+                landings.get(at.checked_sub(1)?..)
             })
-            .map_or_default(|(_, sequence)| *sequence)
+            .unwrap_or_default()
+    }
+
+    /// docs/spec/fields/base.yaml, Trailed
+    fn floored(&self, name: &str, floor: u64) -> u64 {
+        let landings = self.landing_at(name, floor);
+        let next = landings.iter().find_map(|(_, landing)| match landing {
+            Landed::Fold(sequence) => Some(*sequence),
+            Landed::Page => None,
+        });
+        match next {
+            Some(sequence) => sequence,
+            None if landings.is_empty() => 0,
+            None => self.fields.get(name).map_or_default(Field::sequence),
+        }
     }
 
     /// docs/spec/fields/base.yaml, Restart
@@ -361,14 +400,14 @@ impl Holds {
     #[must_use]
     pub fn based(&self, name: &str, handed: Option<u64>) -> Option<(u64, Option<u64>)> {
         let version = self.version(name, handed)?;
-        let shown = self.fields.get(name).and_then(Field::shown_at);
+        let shown = self.fields.get(name).and_then(|field| field.stands().at());
         Some((shown.map_or(version, |shown| version.min(shown)), shown))
     }
 
     fn collect(&mut self, names: &[&String]) -> Result<(), StorageError> {
         for name in names {
             self.retire(name);
-            let version = self.floor.map(|floor| self.sequence_at(name, Some(floor)));
+            let version = self.floor.map(|floor| self.floored(name, floor));
             let Some(field) = self.fields.get_mut(*name) else {
                 continue;
             };
@@ -396,7 +435,7 @@ impl Holds {
         if passed < 2 {
             return;
         }
-        let retired: Vec<(u64, u64)> = landings.drain(..passed - 1).collect();
+        let retired: Vec<(u64, Landed)> = landings.drain(..passed - 1).collect();
         self.note(Undo::Retired {
             name: name.to_owned(),
             retired,
@@ -407,7 +446,7 @@ impl Holds {
     fn showing(&mut self, before: &BTreeMap<String, u64>) -> Result<(), StorageError> {
         for (name, sequence) in before {
             if let Some(field) = self.fields.get_mut(name) {
-                let shown = field.shown_at().unwrap_or(*sequence);
+                let shown = field.stands().at().unwrap_or(*sequence);
                 field.ack(SHOWN, shown)?;
             }
         }
@@ -582,6 +621,10 @@ impl Txn<'_> {
             })
             .collect();
         for (name, sequence, carried) in moved {
+            // docs/spec/fields/base.yaml, Trailed
+            if (holds.fields.get(&name)).is_some_and(|field| field.stands().since().is_some()) {
+                continue;
+            }
             let token = self.fields_landed_next()?;
             if head
                 && carried
@@ -593,8 +636,28 @@ impl Txn<'_> {
                 .landings
                 .entry(name)
                 .or_default()
-                .push((token, sequence));
+                .push((token, Landed::Fold(sequence)));
         }
+        Ok(())
+    }
+
+    /// docs/spec/fields/base.yaml, Trailed
+    fn held_folded(&self, holds: &mut Holds, name: &String) -> Result<(), StorageError> {
+        let Some(field) = holds.fields.get_mut(name) else {
+            return Ok(());
+        };
+        let Some(since) = field.stands().since() else {
+            return Ok(());
+        };
+        let token = self.fields_landed_next()?;
+        field.show(field.stands().folded())?;
+        field.landed_at(token);
+        let fold = Landed::Fold(field.sequence());
+        holds
+            .landings
+            .entry(name.clone())
+            .or_default()
+            .extend([(since, Landed::Page), (token, fold)]);
         Ok(())
     }
 
@@ -725,10 +788,6 @@ impl Txn<'_> {
             let Some(held) = holds.fields.get_mut(&name) else {
                 return Err(unheld());
             };
-            if self.held_trails(held, (&table, &document_id, &field), at)? {
-                holds.unwrite(&written)?;
-                return Err(super::fields::pending(&table, &document_id, &field));
-            }
             if let Some(replica) = replica {
                 held.write_as(replica)?;
             }
@@ -777,6 +836,9 @@ impl Txn<'_> {
                     held.fold(counter)?;
                 }
             }
+        }
+        for name in before.keys() {
+            self.held_folded(&mut holds, name)?;
         }
         self.held_landed(&mut holds, &before, mutation.is_none())?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
@@ -1016,15 +1078,16 @@ impl Txn<'_> {
                 continue;
             };
             field.stale();
-            if field.shown_at().is_none()
+            if field.stands().at().is_none()
                 && let Some(sequence) = before.get(name)
             {
-                field.show(Some(*sequence))?;
+                field.show(field.stands().behind(*sequence))?;
             }
         }
         for name in rendered {
+            self.held_folded(&mut holds, name)?;
             if let Some(field) = holds.fields.get_mut(name) {
-                field.show(None)?;
+                field.show(Shows::Head)?;
             }
         }
         for name in before.keys() {
@@ -1393,7 +1456,7 @@ impl Txn<'_> {
                 holds
                     .landings
                     .entry(name.clone())
-                    .or_insert_with(|| vec![(0, field.sequence())]);
+                    .or_insert_with(|| vec![(0, Landed::Fold(field.sequence()))]);
                 holds.fields.insert(name, field);
             } else {
                 holds.places.remove(&name);
@@ -1744,25 +1807,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/base.yaml, Trailed
-    fn held_trails(
-        &self,
-        held: &mut Field,
-        (table, row, name): (&str, &str, &str),
-        at: Option<u64>,
-    ) -> Result<bool, StorageError> {
-        let runtime = self.store().runtime(table)?;
-        held.trails(
-            &mut || {
-                Ok(self
-                    .doc_before(table, row)?
-                    .and_then(|mut doc| doc.remove(name)))
-            },
-            at,
-            &mut |view| self.localize_ids(&runtime.def, name, view),
-        )
-    }
-
     fn held_keyed(&self, table: &str, row: &str, name: &str) -> Result<bool, StorageError> {
         Ok(self
             .doc_before(table, row)?
@@ -1786,19 +1830,45 @@ impl Txn<'_> {
         let mut holds = self.holds()?;
         let opened = self.held_open(&mut holds, [&name])?;
         let mut rendering = holds.renderings.remove(&name);
-        let shows = match holds.fields.get_mut(&name) {
+        let (shows, stands) = match holds.fields.get_mut(&name) {
             Some(held) => {
-                let at = held.shown_at();
+                let at = held.stands().at();
                 let mut local = |view: &mut Value| self.localize_ids(&runtime.def, field, view);
-                held.shows(value, at, (&mut rendering, &mut local))?
+                (
+                    held.shows(value, at, (&mut rendering, &mut local))?,
+                    held.stands(),
+                )
             }
-            None => None,
+            None => (Basis::Seed, Shows::Head),
         };
+        // docs/spec/fields/base.yaml, Trailed
+        match (&shows, stands) {
+            (Basis::Page, Shows::Head | Shows::Behind(_)) => {
+                holds.touch(&name);
+                let since = self.fields_landed_next()?;
+                if let Some(held) = holds.fields.get_mut(&name) {
+                    held.show(Shows::Ahead {
+                        since,
+                        fold: stands.at(),
+                    })?;
+                }
+                self.held_flush(&mut holds, [&name])?;
+            }
+            (Basis::Fold(_), Shows::Ahead { .. }) => {
+                holds.touch(&name);
+                self.held_folded(&mut holds, &name)?;
+                self.held_flush(&mut holds, [&name])?;
+            }
+            _ => {}
+        }
         if let Some(rendering) = rendering {
             holds.renderings.insert(name, rendering);
         }
         holds.put_out(&opened);
-        Ok(shows)
+        Ok(match shows {
+            Basis::Fold(view) => view,
+            Basis::Page | Basis::Seed => None,
+        })
     }
 
     pub(crate) fn held_floor(&self, floor: Option<u64>) -> Result<(), StorageError> {

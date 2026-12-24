@@ -9,7 +9,7 @@ use super::containers::Origin;
 use super::containers::{Unkeyed, again};
 use super::flush::{Flush, Stored, Tip};
 use super::record::{Answer, Dot, Emptied, Mutation, Pair, Phase, Stage, Version};
-use super::{Chars, Containers, Saved};
+use super::{Chars, Containers, Saved, Shows};
 use crate::error::StorageError;
 
 pub enum Field {
@@ -593,23 +593,23 @@ impl Field {
         }
     }
 
-    /// docs/spec/fields/base.yaml, Device
+    /// docs/spec/fields/base.yaml, Device, Trailed
     pub fn shows(
         &mut self,
         row: Option<&Value>,
         at: Option<u64>,
         (rendering, local): (&mut Option<Rendition>, &mut Local<'_>),
-    ) -> Result<Option<Value>, StorageError> {
+    ) -> Result<Basis, StorageError> {
         if self.pending() {
             let mut view = self.view(at)?;
             if row.is_none() && self.keyed().is_none() && view == self.empty() {
-                return Ok(Some(Value::Null));
+                return Ok(Basis::Fold(Some(Value::Null)));
             }
             local(&mut view)?;
-            return Ok(Some(view));
+            return Ok(Basis::Fold(Some(view)));
         }
-        let (Some(row), Self::Kinds(_), None) = (row, &*self, self.origin()) else {
-            return Ok(None);
+        let (Some(row), None) = (row, self.origin()) else {
+            return Ok(Basis::Seed);
         };
         let stamp = (self.sequence(), at);
         let view = match rendering {
@@ -617,32 +617,22 @@ impl Field {
             _ => {
                 let mut view = self.view(at)?;
                 local(&mut view)?;
-                *rendering = (!self.holding()).then(|| Rendition {
-                    stamp,
-                    value: view.clone(),
-                });
+                if matches!(self, Self::Kinds(_)) {
+                    *rendering = (!self.holding()).then(|| Rendition {
+                        stamp,
+                        value: view.clone(),
+                    });
+                }
                 view
             }
         };
-        Ok((view != *row && alike(&view, row)).then_some(view))
-    }
-
-    /// docs/spec/fields/base.yaml, Trailed
-    pub fn trails(
-        &mut self,
-        row: &mut dyn FnMut() -> Result<Option<Value>, StorageError>,
-        at: Option<u64>,
-        local: &mut Local<'_>,
-    ) -> Result<bool, StorageError> {
-        if self.pending() || self.origin().is_some() {
-            return Ok(false);
-        }
-        let Some(row) = row()? else {
-            return Ok(false);
-        };
-        let mut view = self.view(at)?;
-        local(&mut view)?;
-        Ok(view != row && !alike(&view, &row))
+        Ok(if view == *row {
+            Basis::Fold(None)
+        } else if alike(&view, row) {
+            Basis::Fold(Some(view))
+        } else {
+            Basis::Page
+        })
     }
 
     /// docs/spec/fields/lineage.yaml, Held
@@ -1077,12 +1067,12 @@ impl Field {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/base.yaml, Restart
+    /// docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/base.yaml, Restart, Trailed
     #[must_use]
-    pub fn shown_at(&self) -> Option<u64> {
+    pub const fn stands(&self) -> Shows {
         match self {
-            Self::Text(chars) => chars.shown_at,
-            Self::Kinds(containers) => containers.shown_at(),
+            Self::Text(chars) => chars.stands,
+            Self::Kinds(containers) => containers.stands(),
         }
     }
 
@@ -1114,11 +1104,11 @@ impl Field {
     }
 
     /// docs/spec/fields/base.yaml, Restart
-    pub fn show(&mut self, at: Option<u64>) -> Result<(), StorageError> {
+    pub fn show(&mut self, stands: Shows) -> Result<(), StorageError> {
         match self {
-            Self::Text(chars) => chars.show(at),
+            Self::Text(chars) => chars.show(stands),
             Self::Kinds(containers) => {
-                containers.show(at);
+                containers.show(stands);
                 Ok(())
             }
         }
@@ -1307,6 +1297,14 @@ pub fn digest(value: &Value) -> u128 {
         .first_chunk()
         .copied()
         .map_or_default(u128::from_be_bytes)
+}
+
+/// docs/spec/fields/base.yaml, Device, Trailed
+#[derive(Debug)]
+pub enum Basis {
+    Fold(Option<Value>),
+    Page,
+    Seed,
 }
 
 /// docs/spec/fields/kinds.yaml, Opaque
