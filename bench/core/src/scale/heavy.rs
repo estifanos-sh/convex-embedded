@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use binding::{CoreEffect, CoreInput};
@@ -548,6 +549,18 @@ impl Socket {
     /// Keeps every table as `convex export` writes it, which [`Self::restore`] imports.
     pub(super) fn snapshot(&mut self) -> Result<(), String> {
         self.exchange(r#"{"snapshot":true}"#).map(drop)
+    }
+
+    /// Writes every table to the file `path`, which [`Self::import`] fills another deployment by.
+    pub(super) fn export(&mut self, path: &Path) -> Result<(), String> {
+        self.exchange(&serde_json::json!({ "export": path }).to_string())
+            .map(drop)
+    }
+
+    /// Fills this fresh deployment with the tables [`Self::export`] wrote to `path`.
+    pub(super) fn import(&mut self, path: &Path) -> Result<(), String> {
+        self.exchange(&serde_json::json!({ "import": path }).to_string())
+            .map(drop)
     }
 
     /// Replaces every table by the kept ones, as `convex import --replace-all` of the export does

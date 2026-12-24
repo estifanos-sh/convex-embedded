@@ -20,6 +20,7 @@ use super::device::{Driven, request};
 use super::driver::base64;
 use super::heavy::{Cut, Dies, Severs, Socket};
 
+pub(super) mod aged;
 pub(super) mod aliased;
 pub(super) mod answers;
 pub(super) mod audiences;

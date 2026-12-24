@@ -467,6 +467,14 @@ impl Driven {
         drawn.started(placed.root, Vec::new())
     }
 
+    /// A core over the store another build's process left in `dir`, `pack` placed beside it: opened
+    /// offline at `step`, past every turn that process took.
+    pub(super) fn over(pack: &str, dir: &Path, step: u32) -> Result<Self, String> {
+        let placed = placing(pack, None, &dir.join("pack"))?;
+        let db = dir.join("device.db").to_string_lossy().into_owned();
+        Self::relaunched(Host::default(), &db, (true, step), placed.root, true)
+    }
+
     /// A core opened as [`Self::open`] opens it, its host holding the slot reads it hears in
     /// `peered`, unanswered (docs/spec/runtime/kernel.yaml, Slotted).
     pub(super) fn unslotted(pack: &str, path: &Path) -> Result<Self, String> {
@@ -1183,6 +1191,12 @@ static OPENS: AtomicU64 = AtomicU64::new(0);
 /// before (`paired/oracle.rs`: a trial replays from its tape alone).
 pub(crate) fn entropy_reset() {
     OPENS.store(0, Ordering::Relaxed);
+}
+
+/// Opens' seeds counted from `opens`, past every open another process made over a store this one
+/// opens.
+pub(crate) fn entropy_past(opens: u64) {
+    OPENS.store(opens, Ordering::Relaxed);
 }
 
 pub(crate) fn entropy() -> [u8; 32] {

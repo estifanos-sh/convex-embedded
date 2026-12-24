@@ -81,7 +81,9 @@
  * `{"refuse": null}` to stop), and every table kept as `convex export` writes it (`{"snapshot":
  * true}`), each answered no frames; every table replaced by the kept ones (`{"restore": true}`, as
  * `convex import --replace-all` of the export does), answered with the core's session's transition
- * to it. As
+ * to it; every table written to a file (`{"export": path}`), and a fresh deployment holding those of
+ * such a file, at a version past the one they were written at (`{"import": path}`), each answered no
+ * frames. As
  * Convex's sync worker
  * does, every transition the core's session is handed starts at the version the one before it
  * ended at: another client's commit reaches that session in its next transition, never by moving
@@ -90,6 +92,7 @@
  * that run read (`invalidated`), the run Convex makes of a subscription, on stderr at the end.
  */
 import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -97,6 +100,7 @@ import type { UserIdentity } from "convex/server";
 import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/values";
 
 import { Contexts } from "../../src/bundler/contexts";
+import { Value as Values } from "../../src/client/value";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { Computed } from "../../src/server/computed";
@@ -1471,19 +1475,52 @@ class Socket {
     return [await this.#transition()];
   }
 
+  /** Every table but the system's, written to `path` with the version it stands at. */
+  export(path: string): string[] {
+    const tables = [...this.#store.newest]
+      .filter(([table]) => !table.startsWith("_"))
+      .map(([table, rows]) => [table, [...rows.values()].map((doc) => Values.convexJson(doc))]);
+    writeFileSync(path, JSON.stringify({ version: this.#store.now, tables }));
+    return [];
+  }
+
+  /** The tables {@link export} wrote to `path`, ids and creation times kept, over this deployment's:
+   * every later commit is past the version and each creation time they were written at. */
+  async import(path: string): Promise<string[]> {
+    const { version, tables }: { version: number; tables: [string, JSONValue[]][] } = JSON.parse(
+      readFileSync(path, "utf8"),
+    );
+    while (this.#store.now < version) await this.#store.write(async () => {});
+    let newest = 0;
+    for (const [table, docs] of tables) {
+      const rows = docs.flatMap((doc) => {
+        const row = record(jsonToConvex(doc));
+        return row === undefined ? [] : [row];
+      });
+      for (const row of rows) newest = Math.max(newest, Number(row._creationTime));
+      await this.#laid(table, rows);
+    }
+    while (this.#store.create() < newest);
+    return [];
+  }
+
   /** `docs` inserted into `table` as one commit past the write limits, as a deployment seeded over
    * many commits holds them: another client's commit, which reaches a core's session by `moved`. */
   async insert(table: string, docs: readonly Record<string, unknown>[]): Promise<string[]> {
-    const scoped = this.#store.scoped(table);
+    await this.#laid(this.#store.scoped(table), docs);
+    return [];
+  }
+
+  /** {@link insert}'s commit, into the table keyed `key`. */
+  async #laid(key: string, docs: readonly Record<string, unknown>[]): Promise<void> {
     this.#store.unlimited = true;
     try {
       await this.#store.write(async (ctx) => {
-        for (const doc of docs) await ctx.db.insert(scoped, { ...doc });
+        for (const doc of docs) await ctx.db.insert(key, { ...doc });
       });
     } finally {
       this.#store.unlimited = false;
     }
-    return [];
   }
 
   /** `table`'s row `id`'s held text `name` wedged (docs/spec/fields/log.yaml, Wedged): its row's
@@ -1688,6 +1725,16 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "snapshot") === true) {
     process.stdout.write(`${JSON.stringify({ frames: socket.snapshot() })}\n`);
+    continue;
+  }
+  const exported: unknown = Reflect.get(Object(asked), "export");
+  if (typeof exported === "string") {
+    process.stdout.write(`${JSON.stringify({ frames: socket.export(exported) })}\n`);
+    continue;
+  }
+  const imported: unknown = Reflect.get(Object(asked), "import");
+  if (typeof imported === "string") {
+    process.stdout.write(`${JSON.stringify({ frames: await socket.import(imported) })}\n`);
     continue;
   }
   const inserted: unknown = Reflect.get(Object(asked), "insert");

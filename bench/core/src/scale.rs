@@ -252,6 +252,7 @@ const MEASURES: &[(&str, Measure)] = &[
     ("belated", paired::belated::run),
     ("undone", paired::undone::run),
     ("unseated", paired::unseated::run),
+    ("aged", paired::aged::run),
     ("rejoined", paired::rejoined::run),
     ("unfiled", paired::unfiled::run),
     ("keyed", paired::keyed::run),

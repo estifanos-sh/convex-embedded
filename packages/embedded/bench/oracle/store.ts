@@ -1173,7 +1173,9 @@ class Txn {
     },
     normalizeId: (table: string, id: string) => this.#id(table, id),
     insert: async (table: string, value: Record<string, unknown>) => {
-      const created = this.versions.create();
+      const { _creationTime: held } = value;
+      const kept = this.versions.unlimited && typeof held === "number";
+      const created = kept ? held : this.versions.create();
       const number = this.versions.number(table);
       const bits = new Uint8Array(16);
       new DataView(bits.buffer).setUint32(12, created);
@@ -1419,7 +1421,8 @@ export interface Ctx {
 /** Every committed version of the component's tables, oldest first; a table outside them (the
  * application's), `outside` answers a row of by its id at a version until a transaction writes it,
  * which every later version then holds. An insert naming its `_id` takes it, as a row a record
- * inserts takes the hosted id its device minted. */
+ * inserts takes the hosted id its device minted, and one past the write limits keeps its
+ * `_creationTime` too, as an import's does. */
 export class Versions implements HostedIds {
   readonly #versions: Tables[] = [new Map()];
   /** What each version's commit wrote, by the version's index. */
