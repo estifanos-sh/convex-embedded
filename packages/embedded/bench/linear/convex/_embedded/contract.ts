@@ -28,6 +28,7 @@ const entries = {
     jot: { kind: "mutation", placement: "replicated", visibility: "public" },
     link: { kind: "query", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
+    peeked: { kind: "query", placement: "replicated", visibility: "public" },
     read: { kind: "mutation", placement: "replicated", visibility: "public" },
     renumber: { kind: "mutation", placement: "replicated", visibility: "public" },
     sign: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -820,7 +821,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "f40b544557299bfd445fa8652edb911587210e726d72358a1650c5ddadbc3e8d";
+export const moduleGraphHash = "8d89f291cbf61c574543cfd5a2b20ece29f532d99b4c8e7828359113eec6199b";
 
 export const schemaHash = "1b3f1a1f97e38e669adf12f49d501c311557f5f6e4de0be01d42f74a6e031048";
 
