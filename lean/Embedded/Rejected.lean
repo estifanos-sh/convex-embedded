@@ -50,6 +50,12 @@ frames (sync/keys.yaml, Slot), for no log entry names whom a device succeeded.
   went (`row_gone_ends`); a verdict of some units, or another's key, does not end the debt (`part_owed`,
   `squat_fails`), and no
   arrival starts it again.
+* **An applied record's author takes back what the run left out** (`unmade_exact`, `unmade_author`,
+  `unmade_peer`, `unmade_told`, `unmade_stops`, `unmade_forgotten`, `unmade_unanswered`): the
+  settlement's commit keeps the units of the rows the run did not make and a later one signs them,
+  so the author shows none of them from the settlement on, a stop on either side of the signing
+  loses no verdict, no unit the run made is ever listed, and a peer shows such a row until it hears
+  the verdict and never after; no answer of the deployment's can tell it instead.
 * **A relayer's entries cross before its frame** (`relay_prefix`, `relay_progress`, `grow_keeps`,
   `relay_cost`): a relayer queues a frame only after every entry it held when it chose the frame,
   so the far end places the frame only after them; a frame waits for the entries the far end
@@ -499,7 +505,7 @@ theorem wrong_split :
 count's reset, and nothing of it at unit 2, a held field. The author's verdict lists unit 2: the
 reset shows at a device that landed nothing and still shows once unit 1 lands it, and the field's
 write goes. A verdict that lists both units hides the reset until unit 1 lands, a value no run
-produced (`Law.lean`, `reset_add`). No device signs such a list yet: a refusal lists every unit. -/
+produced (`Law.lean`, `reset_add`). -/
 theorem partly_applied :
     let told (us : List Nat) (landed : List (Nat × List Header)) : Dev :=
       { log := [.seat a1 10, .reject g0.key us 10], landed, held := [g0] }
@@ -1144,6 +1150,353 @@ theorem refusal_after_drop :
     let s : Side := { kept := [], log := [.seat a1 10, .seat a2 20, .drop a1] }
     (s.take (.refuse fa)).kept = [fa] ∧
       owed (s.take (.refuse fa)).kept (s.take (.refuse fa)).log fa = false := by decide
+
+/-! ## An applied record whose run left a row out
+
+The author's run inserted a row the deployment's run did not. The answer names each insert the run
+made (sync/remote.yaml, Settled), so the author alone learns the units of its frame that no landing
+will ever mark, and signs a `Rejected` of those units. The settlement keeps what is owed in its own
+commit and the signing is a later one, so the device can stop on either side of it. -/
+
+/-- What the author's store keeps of its own frame's answer: none yet, the units it owes a verdict
+of, or an answer with nothing owed. -/
+inductive Kept where
+  | unsettled
+  | owes (units : List Nat)
+  | heard
+deriving DecidableEq, Repr
+
+/-- The units of `f` the deployment's run did not make. -/
+def unmade (f : Header) (made : List Nat) : List Nat := f.units.filter fun u => u ∉ made
+
+/-- The author's store and one peer. `log` and `kept` are durable; `queued`, the verdicts signed and
+not yet sent, is memory. -/
+structure Pair where
+  kept : Kept
+  log : List Entry
+  queued : List Entry
+  peer : List Entry
+
+/-- What happens, in any order: the deployment's answer is settled, the owed verdict signed, what is
+queued sent, the author stops and opens again, or the two link again and the author sends the
+verdicts its store holds of `f` (sync/peers.yaml, Kept). -/
+inductive Event where
+  | settle
+  | sign
+  | send
+  | crash
+  | hello
+deriving DecidableEq, Repr
+
+def hear (log : List Entry) (es : List Entry) : List Entry := es.foldl append log
+
+def Pair.step (f : Header) (made : List Nat) (key : Nat) (w : Pair) : Event → Pair
+  | .settle => match w.kept with
+    | .unsettled => { w with kept := if unmade f made = [] then .heard else .owes (unmade f made) }
+    | _ => w
+  | .sign => match w.kept with
+    | .owes us => { w with
+        kept := .heard, log := append w.log (.reject f.key us key),
+        queued := w.queued ++ [.reject f.key us key] }
+    | _ => w
+  | .send => { w with peer := hear w.peer w.queued, queued := [] }
+  | .crash => { w with queued := [] }
+  | .hello => { w with peer := hear w.peer (w.log.filter (·.decides f.key)) }
+
+def Pair.run (f : Header) (made : List Nat) (key : Nat) (w : Pair) (es : List Event) : Pair :=
+  es.foldl (Pair.step f made key) w
+
+/-- What a device that landed nothing shows of `f` over `log`. -/
+def view (f : Header) (log : List Entry) (u : Nat) : Bool :=
+  ({ log, landed := [], held := [f] } : Dev).shows f u
+
+/-- What the author shows: the units it owes go with the settlement, before it signs. -/
+def Pair.author (f : Header) (w : Pair) (u : Nat) : Bool :=
+  (match w.kept with
+    | .owes us => decide (u ∉ us)
+    | _ => true) && view f w.log u
+
+theorem view_eq (f : Header) (log : List Entry) (u : Nat) (hp : f.prev = none)
+    (hg : goneIn log f.author = false) : view f log u = !withdrawnIn log f u := by
+  simp [view, Dev.shows, Dev.row, Dev.waits, hp, hg]
+
+/-- A log that seats the author's key, holds no departure of it, and decides `f` only by the
+verdict of exactly the units the run left out. -/
+structure Exact (f : Header) (made : List Nat) (key : Nat) (log : List Entry) : Prop where
+  seated : seated log f.author key = true
+  stays : goneIn log f.author = false
+  only : ∀ e ∈ log, e.decides f.key = true → e = .reject f.key (unmade f made) key
+
+theorem Exact.withdrawn {f : Header} {made : List Nat} {key : Nat} {log : List Entry}
+    (h : Exact f made key log) (u : Nat) :
+    withdrawnIn log f u = (rejectedIn log f && decide (u ∈ unmade f made)) := by
+  rw [Bool.eq_iff_iff]
+  simp only [withdrawnIn, takenKey, rejectedIn, rejectedKey, List.any_eq_true, Bool.and_eq_true,
+    decide_eq_true_eq]
+  constructor
+  · rintro ⟨e, he, ht⟩
+    have hd : e.decides f.key = true := by
+      cases e <;> simp_all [Entry.takes, Entry.decides]
+    have := h.only e he hd
+    subst this
+    exact ⟨⟨_, he, hd⟩, by simpa [Entry.takes] using ht⟩
+  · rintro ⟨⟨e, he, hd⟩, hu⟩
+    have := h.only e he hd
+    subst this
+    exact ⟨_, he, by simp [Entry.takes, hu]⟩
+
+theorem Exact.take {f : Header} {made : List Nat} {key : Nat} {log : List Entry}
+    (h : Exact f made key log) : Exact f made key (append log (.reject f.key (unmade f made) key)) ∧
+      rejectedIn (append log (.reject f.key (unmade f made) key)) f = true := by
+  have hs : Rejected.seated log f.key.author key = true := h.seated
+  have he : append log (.reject f.key (unmade f made) key) =
+      log ++ [.reject f.key (unmade f made) key] := by simp [append, hs]
+  rw [he]
+  refine ⟨⟨?_, ?_, ?_⟩, ?_⟩
+  · rw [seated_snoc]; exact h.seated
+  · rw [gone_snoc, h.stays]; rfl
+  · intro e hm hd
+    rcases List.mem_append.mp hm with hm | hm
+    · exact h.only e hm hd
+    · simpa using hm
+  · simp [rejectedIn, rejectedKey_snoc, Entry.decides]
+
+theorem Exact.hear {f : Header} {made : List Nat} {key : Nat} (es : List Entry)
+    (hq : ∀ e ∈ es, e = .reject f.key (unmade f made) key) : ∀ {log : List Entry},
+    Exact f made key log → Exact f made key (hear log es) ∧
+      rejectedIn (Rejected.hear log es) f = (rejectedIn log f || !es.isEmpty) := by
+  induction es with
+  | nil => intro log h; exact ⟨h, by simp [Rejected.hear]⟩
+  | cons e es ih =>
+    intro log h
+    have := hq e (by simp)
+    subst this
+    obtain ⟨h1, h2⟩ := ih (fun e he => hq e (by simp [he])) h.take.1
+    exact ⟨h1, by simpa [Rejected.hear, h.take.2] using h2⟩
+
+/-- What holds at every point of every history: neither log decides `f` but by the exact verdict,
+nothing is signed before the answer is settled, and an answer with nothing owed is signed wherever
+the run left a unit out. -/
+structure Sound (f : Header) (made : List Nat) (key : Nat) (w : Pair) : Prop where
+  log : Exact f made key w.log
+  peer : Exact f made key w.peer
+  queued : ∀ e ∈ w.queued, e = .reject f.key (unmade f made) key
+  owes : ∀ us, w.kept = .owes us → us = unmade f made
+  unsigned : w.kept ≠ .heard → rejectedIn w.log f = false ∧ w.queued = [] ∧
+    rejectedIn w.peer f = false
+  signed : w.kept = .heard → unmade f made ≠ [] → rejectedIn w.log f = true
+
+theorem Sound.step {f : Header} {made : List Nat} {key : Nat} {w : Pair}
+    (h : Sound f made key w) (e : Event) : Sound f made key (w.step f made key e) := by
+  obtain ⟨hl, hp, hq, ho, hu, hs⟩ := h
+  cases e with
+  | settle =>
+    cases hk : w.kept with
+    | unsettled =>
+      by_cases hn : unmade f made = []
+      · simp only [Pair.step, hk, hn, ite_true]
+        exact ⟨hl, hp, hq, fun _ h => (by cases h), fun h => absurd rfl h, fun _ h => absurd hn h⟩
+      · simp only [Pair.step, hk, hn, ite_false]
+        exact ⟨hl, hp, hq, fun _ h => (by cases h; rfl), fun _ => hu (by simp [hk]),
+          fun h => by cases h⟩
+    | owes us => simp only [Pair.step, hk]; exact ⟨hl, hp, hq, ho, hu, hs⟩
+    | heard => simp only [Pair.step, hk]; exact ⟨hl, hp, hq, ho, hu, hs⟩
+  | sign =>
+    cases hk : w.kept with
+    | unsettled => simp only [Pair.step, hk]; exact ⟨hl, hp, hq, ho, hu, hs⟩
+    | heard => simp only [Pair.step, hk]; exact ⟨hl, hp, hq, ho, hu, hs⟩
+    | owes us =>
+      have := ho us hk
+      subst this
+      simp only [Pair.step, hk]
+      refine ⟨hl.take.1, hp, ?_, fun _ h => (by cases h), fun h => absurd rfl h,
+        fun _ _ => hl.take.2⟩
+      intro e he
+      rcases List.mem_append.mp he with he | he
+      · exact hq e he
+      · simpa using he
+  | send =>
+    obtain ⟨h1, h2⟩ := Exact.hear w.queued hq hp
+    refine ⟨hl, h1, by simp [Pair.step], ho, fun hk => ?_, hs⟩
+    obtain ⟨a, b, c⟩ := hu hk
+    exact ⟨a, rfl, by simp only [Pair.step]; rw [h2, c, b]; rfl⟩
+  | crash =>
+    refine ⟨hl, hp, by simp [Pair.step], ho, fun hk => ?_, hs⟩
+    obtain ⟨a, _, c⟩ := hu hk
+    exact ⟨a, rfl, c⟩
+  | hello =>
+    have hf : ∀ e ∈ w.log.filter (·.decides f.key), e = .reject f.key (unmade f made) key := by
+      intro e he
+      obtain ⟨hm, hd⟩ := List.mem_filter.mp he
+      exact hl.only e hm hd
+    obtain ⟨h1, h2⟩ := Exact.hear _ hf hp
+    refine ⟨hl, h1, hq, ho, fun hk => ?_, hs⟩
+    obtain ⟨a, b, c⟩ := hu hk
+    refine ⟨a, b, ?_⟩
+    have : w.log.filter (·.decides f.key) = [] := by
+      rw [List.filter_eq_nil_iff]
+      intro e he hd
+      simp only [rejectedIn, rejectedKey, List.any_eq_false] at a
+      exact a e he hd
+    simp only [Pair.step]; rw [h2, c, this]; rfl
+
+theorem Sound.run {f : Header} {made : List Nat} {key : Nat} (es : List Event) :
+    ∀ {w : Pair}, Sound f made key w → Sound f made key (w.run f made key es) := by
+  induction es with
+  | nil => intro w h; exact h
+  | cons e es ih => intro w h; exact ih (h.step e)
+
+/-- The pair before the answer: both hold `f`, neither a verdict of it, over logs that seat its
+author. -/
+def before (log peer : List Entry) : Pair := { kept := .unsettled, log, queued := [], peer }
+
+/-- A log that seats the author, holds no departure of it and no verdict of `f`. -/
+structure Fresh (f : Header) (key : Nat) (log : List Entry) : Prop where
+  seated : seated log f.author key = true
+  stays : goneIn log f.author = false
+  undecided : rejectedIn log f = false
+
+theorem Fresh.exact {f : Header} {key : Nat} {log : List Entry} (h : Fresh f key log)
+    (made : List Nat) : Exact f made key log := by
+  refine ⟨h.seated, h.stays, fun e he hd => ?_⟩
+  have := h.undecided
+  simp only [rejectedIn, rejectedKey, List.any_eq_false] at this
+  exact absurd hd (this e he)
+
+theorem before_sound {f : Header} {key : Nat} {log peer : List Entry} (made : List Nat)
+    (hl : Fresh f key log) (hp : Fresh f key peer) : Sound f made key (before log peer) :=
+  ⟨hl.exact made, hp.exact made, by simp [before], fun _ h => (by cases h),
+    fun _ => ⟨hl.undecided, rfl, hp.undecided⟩, fun h => by cases h⟩
+
+/-- **The author signs what the run left out, and no more.** At every point of every history, a
+verdict of `f` either end holds lists exactly the units the run did not make, and until the answer
+is settled there is none: no unit the deployment made is ever taken back. -/
+theorem unmade_exact (f : Header) (made : List Nat) (key : Nat) (log peer : List Entry)
+    (hl : Fresh f key log) (hp : Fresh f key peer) (es : List Event) (e : Entry)
+    (he : e ∈ ((before log peer).run f made key es).log ∨
+      e ∈ ((before log peer).run f made key es).peer) (hd : e.decides f.key = true) :
+    e = .reject f.key (unmade f made) key ∧ ((before log peer).run f made key es).kept = .heard := by
+  have h := (before_sound made hl hp).run es
+  refine ⟨he.elim (fun he => h.log.only e he hd) (fun he => h.peer.only e he hd), ?_⟩
+  by_cases hk : ((before log peer).run f made key es).kept = .heard
+  · exact hk
+  · obtain ⟨a, _, c⟩ := h.unsigned hk
+    simp only [rejectedIn, rejectedKey, List.any_eq_false] at a c
+    exact he.elim (fun he => absurd hd (a e he)) (fun he => absurd hd (c e he))
+
+/-- **The author never shows the row again.** From the settlement's commit on, whatever is signed,
+sent or lost and however often the device stops, it shows `f` at exactly the units the run made. -/
+theorem unmade_author (f : Header) (made : List Nat) (key : Nat) (log peer : List Entry)
+    (hf : f.prev = none) (hl : Fresh f key log) (hp : Fresh f key peer) (es : List Event) (u : Nat)
+    (hu : u ∈ f.units) (hk : ((before log peer).run f made key es).kept ≠ .unsettled) :
+    ((before log peer).run f made key es).author f u = decide (u ∈ made) := by
+  have h := (before_sound made hl hp).run es
+  generalize (before log peer).run f made key es = w at h hk
+  have hm : (u ∈ unmade f made) ↔ u ∉ made := by simp [unmade, hu]
+  unfold Pair.author
+  rw [view_eq f w.log u hf h.log.stays, h.log.withdrawn u]
+  cases hw : w.kept with
+  | unsettled => exact absurd hw hk
+  | owes us =>
+    rw [h.owes us hw, (h.unsigned (by simp [hw])).1]
+    by_cases hx : u ∈ made <;> simp [hm, hx]
+  | heard =>
+    by_cases hx : u ∈ made
+    · simp [hm, hx]
+    · have hn : unmade f made ≠ [] := List.ne_nil_of_mem (hm.mpr hx)
+      simp [hm, hx, h.signed hw hn]
+
+/-- **What the peer shows is what it heard.** A peer that heard the frame and no verdict shows every
+unit, the row the deployment never made among them; one that heard it shows exactly the units the
+run made. Nothing else moves it: no history leaves it showing anything between. -/
+theorem unmade_peer (f : Header) (made : List Nat) (key : Nat) (log peer : List Entry)
+    (hf : f.prev = none) (hl : Fresh f key log) (hp : Fresh f key peer) (es : List Event) (u : Nat)
+    (hu : u ∈ f.units) :
+    let w := (before log peer).run f made key es
+    view f w.peer u = (!rejectedIn w.peer f || decide (u ∈ made)) := by
+  have h := (before_sound made hl hp).run es
+  have hm : (u ∈ unmade f made) ↔ u ∉ made := by simp [unmade, hu]
+  intro w
+  rw [view_eq f w.peer u hf h.peer.stays, h.peer.withdrawn u]
+  by_cases hx : u ∈ made <;> simp [w, hm, hx]
+
+/-- **A stop on either side of the signing loses nothing.** After any history, stops among them, the
+device settles its answer if it had not, signs what its store says is owed if it had not, and the
+next link brings the peer the verdict: the peer then shows exactly the units the run made. -/
+theorem unmade_told (f : Header) (made : List Nat) (key : Nat) (log peer : List Entry)
+    (hf : f.prev = none) (hl : Fresh f key log) (hp : Fresh f key peer) (es : List Event) (u : Nat)
+    (hu : u ∈ f.units) :
+    view f ((before log peer).run f made key (es ++ [.settle, .sign, .hello])).peer u =
+      decide (u ∈ made) := by
+  have hr := unmade_peer f made key log peer hf hl hp (es ++ [.settle, .sign, .hello]) u hu
+  simp only at hr
+  rw [hr]
+  by_cases hx : u ∈ made
+  · simp [hx]
+  have hn : unmade f made ≠ [] :=
+    List.ne_nil_of_mem (a := u) (by simp [unmade, hu, hx])
+  have h := (before_sound made hl hp).run es
+  have hs := (h.step .settle).step .sign
+  have hk : ((((before log peer).run f made key es).step f made key .settle).step f made key
+      .sign).kept = .heard := by
+    cases hw : ((before log peer).run f made key es).kept <;> simp [Pair.step, hw, hn]
+  have hg := hs.signed hk hn
+  have he : ((before log peer).run f made key (es ++ [.settle, .sign, .hello])) =
+      (((((before log peer).run f made key es).step f made key .settle).step f made key
+        .sign).step f made key .hello) := by simp [Pair.run, List.foldl_append]
+  rw [he]
+  generalize (((before log peer).run f made key es).step f made key .settle).step f made key
+    .sign = w at hs hg
+  have hall : ∀ e ∈ w.log.filter (·.decides f.key), e = .reject f.key (unmade f made) key :=
+    fun e he => hs.log.only e (List.mem_filter.mp he).1 (List.mem_filter.mp he).2
+  have h2 := (Exact.hear _ hall hs.peer).2
+  have hne : (w.log.filter (·.decides f.key)).isEmpty = false := by
+    simp only [rejectedIn, rejectedKey, List.any_eq_true] at hg
+    obtain ⟨e, hm, hd⟩ := hg
+    rw [List.isEmpty_eq_false_iff]
+    exact List.ne_nil_of_mem (List.mem_filter.mpr ⟨hm, hd⟩)
+  simp only [Pair.step]
+  rw [h2, hne]
+  simp [hx]
+
+/-- `g0` writes rows 1 and 2 and the run made row 2 alone. Stopped after the settlement and before
+the signing, the author still owes row 1, shows it nowhere, and tells the peer once it opens again;
+stopped after the signing and before the send, its store holds the verdict and the next link brings
+it. A peer that never hears it shows row 1 for as long. -/
+theorem unmade_stops :
+    let seats : List Entry := [.seat a1 10]
+    let run := (before seats seats).run g0 [2] 10
+    let mid := run [.settle, .crash]
+    let late := run [.settle, .sign, .crash, .send]
+    mid.kept = .owes [1] ∧ mid.author g0 1 = false ∧ mid.author g0 2 = true ∧
+      view g0 mid.peer 1 = true ∧
+      view g0 (run [.settle, .crash, .sign, .send]).peer 1 = false ∧
+      late.author g0 1 = false ∧ view g0 late.peer 1 = true ∧
+      view g0 (run [.settle, .sign, .crash, .send, .hello]).peer 1 = false ∧
+      view g0 (run [.settle, .sign, .crash, .send, .hello]).peer 2 = true := by decide
+
+/-- What the store keeps today: an applied answer is heard, whatever it left out. -/
+def forgets (w : Pair) : Pair := { w with kept := .heard }
+
+/-- **Without what is owed, no later event helps.** Row 1 shows at the author, opened again, and at
+the peer, linked again, though the run never made it. -/
+theorem unmade_forgotten :
+    let seats : List Entry := [.seat a1 10]
+    let w := (forgets (before seats seats)).run g0 [2] 10 [.crash, .settle, .sign, .send, .hello]
+    w.author g0 1 = true ∧ view g0 w.peer 1 = true := by decide
+
+/-- **An answer cannot stand in for the verdict.** A list that returns no row 1 lands no unit for
+it, so over that answer a peer shows row 1 alike whether the record is still queued or was admitted
+and left the row out: only the author's word tells the two apart. -/
+theorem unmade_unanswered (landed : List (Nat × List Header)) (h : ∀ p ∈ landed, p.1 ≠ 1) :
+    ({ log := [.seat a1 10], landed, held := [g0] } : Dev).shows g0 1 = true := by
+  have hr : ({ log := [.seat a1 10], landed, held := [g0] } : Dev).row g0 1 = none := by
+    have : landed.find? (hit g0 1) = none := by
+      rw [List.find?_eq_none]; intro p hp; simp [hit, h p hp]
+    simp [Dev.row, this]
+  unfold Dev.shows
+  rw [hr]
+  simp [Dev.waits, g0, goneIn, Entry.ends, withdrawnIn, takenKey, Entry.takes]
 
 /-! ## A relayer's entries cross before its frame -/
 

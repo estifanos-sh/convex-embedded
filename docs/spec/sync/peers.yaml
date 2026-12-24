@@ -539,8 +539,8 @@ Released:
     field (the fingerprint of the row with the cell is the deployment's, sync/pages.yaml, Applied),
     each field released alone, or the author's verdict frame names the record `rejected`, which
     takes its fields back to the deployment's last answer (sync/pages.yaml, Rejected). An author
-    sends a verdict frame only for a record rejected: an accepted record has none, the deployment's
-    answer releasing its cells, and every row its values name lands under the lineage the frame
+    sends a verdict frame only for what the deployment refused of a record or did not make (Unsigned):
+    whatever else an accepted record wrote has none, the deployment's answer releasing its cells, and every row its values name lands under the lineage the frame
     names it by (storage/ids.md, First). The rejected write's revision is kept once, on its author's
     device (mutations/revisions.yaml, Archive), and no other member keeps a trace of it.
   from:
@@ -876,11 +876,17 @@ Union:
 
 Unsigned:
   rule: >-
-    An own room frame whose record its deployment refused is kept as refused by the commit that
-    takes the refusal, its body with it, until the commit that signs its `rejected`: a room seated
-    over one signs it then, so a device that stops between the refusal and the signing still takes
-    the frame back. No other frame is signed so.
-  from: [Listed, Forked, principles.NoLoss]
+    The commit that settles an own record keeps with its room frame, its body with it, the units its
+    author owes a `rejected` of: every unit where the deployment refused the record, and where it
+    applied it, the units of each row its answer says the run did not make (sync/remote.yaml,
+    Settled). The author shows none of them from that commit, and a room seated over the frame signs
+    them, so a device that stops between the settlement and the signing still takes them back.
+  from: [Listed, Forked, sync/remote.Settled, principles.NoLoss]
+  lean:
+    - Embedded.Rejected.unmade_exact
+    - Embedded.Rejected.unmade_author
+    - Embedded.Rejected.unmade_told
+    - Embedded.Rejected.unmade_unanswered
 
 Moved:
   rule: >-
