@@ -980,13 +980,15 @@ export const seed = mutation({
       const held = capabilities.check(identity, owner, upTo, cap);
       const proof =
         handed === undefined ? undefined : await proving(ctx.db, field, named, handed, snapshot);
-      const seed = await logSeed(ctx.db, field, proof?.digest ?? named);
-      const later = seed !== undefined && seed > held ? seed : held;
+      const holds = proof?.digest ?? named;
+      if (!holds.startsWith(held.disclosed)) continue;
+      const seed = await logSeed(ctx.db, field, holds);
+      const later = seed !== undefined && seed > held.upTo ? seed : held.upTo;
       if (proof === undefined) {
         if (seed !== undefined)
           out.push({
             field,
-            cap: capabilities.cap(identity, owner, later, named),
+            cap: capabilities.cap(identity, owner, later, held.disclosed),
             upTo: later,
             seeded: false,
           });
@@ -1005,7 +1007,7 @@ export const seed = mutation({
       const bound = seeded ? snapshot : later;
       out.push({
         field,
-        cap: capabilities.cap(identity, owner, bound, digest),
+        cap: capabilities.cap(identity, owner, bound, held.disclosed),
         upTo: bound,
         seeded,
       });

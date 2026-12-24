@@ -542,7 +542,8 @@ interface Viewed {
 }
 
 /** The capabilities a read's answer handed for a row's fields. */
-type Capped = ReadonlyMap<string, { cap: string; upTo: bigint }>;
+type Granted = { readonly cap: string; readonly upTo: bigint };
+type Capped = ReadonlyMap<string, Granted>;
 
 /** The ways {@link Replay.barred}'s writer pushes: over a body another replica wrote or an outside
  * write seeded again, ops naming another author, a record he says was answered `stale`, or
@@ -8268,6 +8269,150 @@ export class Replay {
     return [await asked(), before];
   }
 
+  /** The public `open` and `tail` of the logged list a page of the row `id` showed a reader, holding
+   * one item texted `v1`: its log unbegun, or begun on an empty list before a write outside Embedded
+   * put the item there (`laid`). `outside` and `lay` write one item texted `v{n}` in its place,
+   * outside Embedded and through a mutation. */
+  async #listing(laid: boolean) {
+    const { key, id } = await this.#inserted();
+    const of = (n: number): { t: string }[] => (n === 0 ? [] : [{ t: `v${n}` }]);
+    const outside = async (n: number) => {
+      await this.#store.write(async (ctx) => {
+        await ctx.app.patch(id, { [REFS]: of(n) });
+      });
+    };
+    const lay = async (n: number) => {
+      await this.#registry.mutation("notes:lay", { id, field: REFS, value: of(n) });
+      await this.#registry.drain(JOBS);
+    };
+    if (laid) {
+      await outside(0);
+      await lay(0);
+    }
+    await outside(1);
+    const page = async (): Promise<Granted> => {
+      const caps = await this.#disclosing(id, "admitted", { id });
+      return caps.get(REFS) ?? this.#fail("read", `the page disclosed no ${REFS}`);
+    };
+    const open = async (value: Value, granted: Granted): Promise<Granted | undefined> => {
+      const answer = Registry.value(
+        await this.#registry.mutation(App.PUSH, {
+          request: {
+            kind: "open",
+            contract: CURRENT_WIRE_CONTRACT_ID,
+            epoch: this.#epoch ?? null,
+            fields: [
+              {
+                table: App.TABLE,
+                rowId: id,
+                field: REFS,
+                digest: hashValue(Domain.PLAIN, value),
+                ...granted,
+              },
+            ],
+          },
+        }),
+      );
+      await this.#registry.drain(JOBS);
+      const [given = null] = valueItems(valueField(answer, "fields") ?? []);
+      const [cap, upTo] = [valueField(given, "cap"), valueField(given, "upTo")];
+      return typeof cap === "string" && typeof upTo === "bigint" ? { cap, upTo } : undefined;
+    };
+    /** Whether a tail under `granted` reads the item texted `v{n}`. */
+    const reads = async (granted: Granted, n: number): Promise<boolean> => {
+      const answer = Registry.value(
+        await this.#registry.query("embedded:pull", {
+          request: {
+            kind: "tail",
+            follows: [
+              {
+                table: App.TABLE,
+                rowId: id,
+                name: REFS,
+                field: Lineage.ref(App.TABLE, id, REFS),
+                ...granted,
+                cursor: null,
+              },
+            ],
+          },
+        }),
+      );
+      const [tailed = null] = valueItems(valueField(answer, "tails"));
+      return valueItems(valueField(tailed, "rows") ?? []).some((row) => {
+        const bytes = valueField(row, "row");
+        return (
+          bytes instanceof ArrayBuffer && new TextDecoder("latin1").decode(bytes).includes(`v${n}`)
+        );
+      });
+    };
+    /** What the row holds. */
+    const listed = (): Value => {
+      const row = this.#store.docs(this.#store.scoped(App.TABLE)).find((doc) => doc._id === id);
+      return Registry.value(row?.[REFS] ?? null);
+    };
+    return { key, id, of, listed, outside, lay, page, open, reads };
+  }
+
+  /** docs/spec/fields/log.yaml, Seeded: what the public `open` answers a barred reader, under the
+   * capability of the page that showed him `v1`, once `v7` was written over it (`way`) or nothing
+   * was: for the item he was shown and for two he guesses, `v7` and `v8`; and whether a tail under
+   * any capability so answered reads him `v7`. */
+  async #namedBarred(way: "unwritten" | "outside" | "begun" | "laid"): Promise<{
+    readonly named: string;
+    readonly guessed: [string, string];
+    readonly read: boolean;
+  }> {
+    const { id, of, outside, lay, page, open, reads } = await this.#listing(way === "laid");
+    const shown = await page();
+    await this.#registry.mutation("notes:label", { id, label: "barred" });
+    if (way === "outside") await outside(7);
+    else if (way !== "unwritten") await lay(7);
+    let read = await reads(shown, 7);
+    const answered = async (n: number): Promise<string> => {
+      const granted = await open(of(n), shown);
+      if (granted === undefined) return "nothing";
+      read ||= await reads(granted, 7);
+      return "a capability";
+    };
+    const guessed: [string, string] = [await answered(7), await answered(8)];
+    return { named: await answered(1), guessed, read };
+  }
+
+  /** docs/spec/fields/log.yaml, Seeded; principles.NoLoss: a reader the application still admits.
+   * The open of what his page shows him is answered, whether nobody wrote since (`v1`) or his page
+   * ran again over the write of `v7` that logged its seed, or an outside write's adoption, in its own
+   * transaction, and a tail under it then reads `v7`. An item he added to the empty list, sent once
+   * another's write logged an outside one's in its own transaction, stands beside that write's. */
+  async #namedAdmitted(): Promise<void> {
+    for (const laid of [false, true]) {
+      const { listed, lay, page, open, reads } = await this.#listing(laid);
+      const current = async () => {
+        return await open(listed(), await page());
+      };
+      if ((await current()) === undefined)
+        this.#fail("read", "the open of a list nobody wrote since its page was answered nothing");
+      await lay(7);
+      const granted = await current();
+      if (granted === undefined || !(await reads(granted, 7)))
+        this.#fail("read", "the open of a list a later page shows was answered no reading of it");
+    }
+    const { key, id, of, listed, outside, lay, page } = await this.#listing(true);
+    await outside(0);
+    const kind = this.#app.installation.kinds.get(App.TABLE)?.get(REFS);
+    if (kind === undefined) this.#fail("threw", "the app declares no refs kind");
+    const [his] = this.#lay(key, id, new Fold(kind, Fold.TOP), of(5), 0, await page());
+    await outside(2);
+    await lay(7);
+    const added = { name: "trim" as const, args: { id, add: "v5" }, asked: true as const };
+    await this.#push([
+      { ...his, ...added, logged: his.logged?.map(({ argument: _, ...row }) => row) },
+    ]);
+    await this.#registry.drain(JOBS);
+    const kept = JSON.stringify(listed(), int64s);
+    if (!kept.includes("v5") || !kept.includes("v7"))
+      this.#fail("lost", `a record beside another's write left the list ${kept}`);
+  }
+
   /** docs/spec/fields/log.yaml, Unshown; principles.Authorization: a writer the application refuses,
    * shown a note's body before it barred him, pushes his record over that body himself, as no honest
    * device does. His answer is the same whether or not another replica wrote the body since: where
@@ -8327,6 +8472,29 @@ export class Replay {
             "a status read naming another's writer, once that writer wrote the body,",
             await new Replay(this.seed).#statusBeside(),
           );
+          const told: string[] = [];
+          for (const way of ["outside", "begun", "laid"] as const) {
+            const { named, guessed, read } = await new Replay(this.seed).#namedBarred(way);
+            this.#say(`barred open ${way}: named ${named}, guessed ${guessed.join(" and ")}`);
+            this.#alike(
+              `barred guess ${way}`,
+              `a barred reader's open naming what a list now holds, written ${way},`,
+              guessed,
+            );
+            if (read)
+              this.#fail(
+                "read",
+                `a barred reader's open of a list, written ${way}, answered a capability that reads him the write`,
+              );
+            told.push(named);
+          }
+          const { named } = await new Replay(this.seed).#namedBarred("unwritten");
+          this.#alike(
+            "barred named",
+            "a barred reader's open naming the list he was shown, written since,",
+            [told.join(), told.map(() => named).join()],
+          );
+          await new Replay(this.seed).#namedAdmitted();
         });
         return undefined;
       } catch (error) {

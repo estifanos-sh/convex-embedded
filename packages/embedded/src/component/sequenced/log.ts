@@ -481,12 +481,19 @@ export async function logSeed(
     .query("fieldLog")
     .withIndex("by_cursor", (q) => q.eq("field", field))
     .first();
-  return first !== null &&
-    first.digest === digest &&
-    first.writer === Writer.deployment().hex &&
-    typeof first.ts === "bigint"
-    ? first.ts
-    : undefined;
+  if (
+    first === null ||
+    first.digest !== digest ||
+    first.writer !== Writer.deployment().hex ||
+    typeof first.ts !== "bigint"
+  )
+    return undefined;
+  const { ts, seq } = first;
+  const beside = await db
+    .query("fieldLog")
+    .withIndex("by_cursor", (q) => q.eq("field", field).eq("ts", ts).gt("seq", seq))
+    .first();
+  return beside === null ? ts : undefined;
 }
 
 /** {@link Stated} */

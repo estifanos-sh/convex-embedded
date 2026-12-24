@@ -101,10 +101,10 @@ export class Capabilities {
     row: Row,
     upTo: bigint | undefined,
     cap: string | undefined,
-  ): bigint {
+  ): { readonly upTo: bigint; readonly disclosed: string } {
     const refusal = this.refusal(identity, row, upTo, cap);
     if (refusal !== undefined) throw new ConvexError(Capabilities.#refused(refusal));
-    return upTo ?? 0n;
+    return { upTo: upTo ?? 0n, disclosed: Seal.disclosed(cap ?? "") };
   }
 
   static #refused(this: void, refusal: CapabilityCode): CapabilityRefusal {

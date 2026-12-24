@@ -1015,18 +1015,21 @@ Seeded:
   rule: >-
     Opening a field names the capability a page gave and, as proof, the digest of the value the
     device holds. The capability is checked first, whatever the row holds or the digest names, so a
-    refused caller learns nothing of either. With a capability that verifies and a digest the row
+    refused caller learns nothing of either. The digest is of the value the capability seals
+    (fields/disclosure.yaml, Capability), so no caller's guess at another is answered. With one the row
     still renders, spelled by its hosted ids or its lineage, a field no write started is bare and its seed a pure function of what the row holds: the deployment's row taking the empty value, which a field no write started renders present, to that value (Born), which the device lays and the settle that starts the field holds on its control, so a row holding its kind's empty value seeds none and a device authors no presence `Cell` for it (Removed); the open writes nothing, and its answer is bound to its snapshot, which covers the row the seed renders. A started field keeps the
     bound named, save that a field whose seed or first row is the deployment's, naming the digest
     named or the one the row renders where the device named it by its lineage ids
     (fields/lineage.yaml, Rendered), answers a bound covering it, whatever rows others logged after
-    it: it takes the empty value to the digest it names, seed, adoption or hosted write alike, the device proved
-    it holds what that row renders, so the bound discloses nothing, and a row past the seed need
-    never reach the row, so no page rerun would. An open is one call: the application reads the row,
+    it, unless its transaction logged another row of the field: it takes the empty value to the value
+    the caller's page gave, seed, adoption or hosted write alike, so the bound discloses no other,
+    and a row past the seed need never reach the row, so no page rerun would. A bound covers whole
+    transactions, so one covering a seed logged beside a write would disclose that write, which only
+    a page may. An open is one call: the application reads the row,
     writing nothing, and hands its proof, and an open whose capability is absent or does not verify
     is refused `capabilityMissing` or `capabilityForeign` before the proof or the log is read, and
-    starts nothing; one whose capability verifies but whose digest neither the row nor its seed
-    renders starts nothing and answers no capability for that field; a later bound over a later row
+    starts nothing; one whose capability verifies but whose digest it does not seal, or neither the row nor its seed
+    renders, starts nothing and answers no capability for that field; a later bound over a later row
     comes only from a page (fields/disclosure.yaml, Capability). With no secret yet, it mints the
     secret and answers no capability, so the device opens again from the page's rerun.  The device opens a field once
     a bound: a read under the bound an `open` answered that still holds no row asks nothing more,
