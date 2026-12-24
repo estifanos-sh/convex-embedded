@@ -11,7 +11,8 @@ Convex:
     a rule states, never by a mode or option. The application's arguments reach its handler as
     Convex serializes them; the system narrows only what a spec rule names. Every model of Convex or
     a host (the oracle's
-    deployment, sockets and hosts) behaves as Convex's client and server and the platform do; a red
+    deployment, sockets and hosts) behaves as Convex's client and server and the platform do, and
+    refuses what Convex refuses; a red
     its own model causes is the model's bug.
   from: []
 
@@ -22,7 +23,8 @@ OnePath:
     answer means. A step's size may divide work, never change its result or refuse it.
     Every change starts from the existing
     primitives: it reuses or extends the receiver that already does the job and writes new code
-    only where none fits, since a copy is a second path. Every write, access and sealing invariant
+    only where none fits, since a copy is a second path. A shape two functions exchange is declared
+    once, and both take that declaration. Every write, access and sealing invariant
     has one choke point that every verb passes through, never a per-verb recheck. A refusal,
     diagnostic, replay or cached answer never bypasses an obligation of the operation it stands
     for. A bound
@@ -42,7 +44,8 @@ OnePath:
 
 Events:
   rule: >-
-    An outcome is decided by causal facts, counts or explicit state, and every wait ends when its
+    An outcome is decided by causal facts, counts or explicit state, a count deciding only what it
+    counts, and every wait ends when its
     event arrives: a reply, a socket's close or error, an `online`, `offline` or visibility change,
     a lock grant or release, a worker or port message, a store completion. A wait names the events
     that end it. No timeouts, polls, probes, grace periods or zero-delay yields; Convex's own client

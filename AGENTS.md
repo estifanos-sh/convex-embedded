@@ -99,9 +99,14 @@ one of them answers is decided, not asked: until the stable release a new public
 protocol change is decided by them too, and only a new error code no existing one fits, a paid
 service or credential, or shared infrastructure goes to the owner.
 
-1. [Convex is the specification](docs/spec/principles.yaml): plain Convex behaves as Convex's does; offline differs only as a rule states.
-2. [One clean path](docs/spec/principles.yaml): one implementation per behaviour, with no fallback, arbitrary number or threshold. A size may decide what is kept, never what an answer means. A step's size may divide work, never change its result or refuse it.
-3. [Events, never elapsed time](docs/spec/principles.yaml): every wait ends on an event it names; no timeout, poll or probe.
+1. [Convex is the specification](docs/spec/principles.yaml): plain Convex behaves as Convex's does;
+   offline differs only as a rule states. A model of Convex refuses what Convex refuses.
+2. [One clean path](docs/spec/principles.yaml): one implementation per behaviour, with no fallback,
+   arbitrary number or threshold. A size may decide what is kept, never what an answer means. A
+   step's size may divide work, never change its result or refuse it. A shape two functions exchange
+   is declared once, and both take that declaration.
+3. [Events, never elapsed time](docs/spec/principles.yaml): every wait ends on an event it names; no
+   timeout, poll or probe. A count decides only what it counts.
 4. [Reads are deterministic](docs/spec/principles.yaml): a shown answer changes only with its version or the pending writes.
 5. [No write is lost](docs/spec/principles.yaml): an accepted write is applied exactly once or refused with a typed code, save three named exceptions. A write carries the state its writer was shown and is applied against it.
 6. [Authorization is the application's code](docs/spec/principles.yaml): outside an `e.audience` room, a sync answer carries no value that no answer of the reader's queries held.
