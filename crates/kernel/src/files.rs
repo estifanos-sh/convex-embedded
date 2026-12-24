@@ -213,7 +213,8 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Lent; docs/spec/fields/sealed.yaml, Served
     fn lend_body(&mut self, storage_id: &str) -> Result<CoreAnswer, Failure> {
         let none = CoreAnswer::Transfer { transfer: None };
-        let Some(metadata) = self.stored(&mut |store| store.file().read(storage_id))? else {
+        let metadata = self.stored(&mut |store| store.file().read(storage_id))?;
+        let Some(metadata) = metadata.filter(storage::FileMetadata::held) else {
             return Ok(none);
         };
         let (broken, sealer) = (&mut self.broken, &mut self.outbox.sealer);
@@ -221,7 +222,7 @@ impl Core {
             &self.store,
             crate::broken::Asked::Somebody,
             &mut self.budgets.stored,
-            |step| Ok(sealer.opening(step, &metadata, &mut |_, _| {})),
+            |step| Ok(sealer.opening(step, &metadata)),
         ))
         .unwrap_or_else(|error| Err(Unread::Refused(error.unwrap_or(StorageError::Ended).into())));
         let opening = match opened {

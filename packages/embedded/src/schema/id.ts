@@ -165,19 +165,6 @@ export class Walk {
   }
 
   /** {@link Walked} */
-  only(table: string): Walk | undefined {
-    const walk = new Walk();
-    if (this.#tables.includes(table)) walk.#tables.push(table);
-    for (const [name, child] of this.#fields) {
-      const kept = child.only(table);
-      if (kept !== undefined) walk.#fields.set(name, kept);
-    }
-    walk.#items = this.#items?.only(table);
-    walk.#values = this.#values?.only(table);
-    return walk.#found ? walk : undefined;
-  }
-
-  /** {@link Walked} */
   references(value: unknown, kept: (id: string) => boolean = () => true): IdReference[] {
     const found: IdReference[] = [];
     this.#visit(value, [], found, kept);

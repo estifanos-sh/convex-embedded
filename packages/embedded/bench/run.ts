@@ -816,6 +816,12 @@ const rowsOf = (venue: Venue): readonly Row[] => {
       "costs",
     ],
     [
+      "oracle sealed uploads",
+      "node",
+      ["--no-warnings", cached("oracle-build/filings.mjs")],
+      "costs",
+    ],
+    [
       "oracle declared literals",
       "node",
       ["--no-warnings", cached("oracle-build/declared.mjs")],

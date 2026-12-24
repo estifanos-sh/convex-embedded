@@ -168,8 +168,10 @@ Caller:
     function, arguments and journal, and of one identity only where the run observed it. So a read
     carries nothing of its device that the page's own arguments lack until it holds something to
     carry (its scope, sync/peers.yaml, Scope; the rows it knows, Known), and a run observes the
-    identity only if its handler or any query it calls, at any depth, read it or a capability binds
-    it (fields/disclosure.yaml, Capability: a rendered field's capability seals the identity). An
+    identity only if its handler or any query it calls, at any depth, read it, a capability binds
+    it (fields/disclosure.yaml, Capability: a rendered field's capability seals the identity) or its
+    answer holds the URL of a sealed file, whose vault it names by the caller's seat
+    (fields/sealed.yaml, Named). An
     observation in a call that then threw counts though its caller caught the throw, so a nested
     answer and a nested throw each say whether they observed it: a watch of a page that observes
     none and renders no field is one run for every caller watching its span, and any other is one
@@ -195,7 +197,7 @@ Sealed:
     Convex's own, sealed by its `paginate` as on Convex, and the journal is Convex's too: the device
     holds and echoes each opaque, and the read mints no cursor or bound of its own. A page's read
     calls the component for itself at most once, past its run, and only where its answer returns a
-    row's collaborative field, names a stored file or spells more than one chunk (Chunked), what its
+    row's collaborative field, holds a stored file's URL or spells more than one chunk (Chunked), what its
     run returned deciding and never an option or a size of its own. That call answers the secret its
     capabilities and its chunks are sealed under, the stamp's (sync/drift.yaml, Rotated;
     fields/disclosure.yaml, Capability), and refuses a state of another contract (sync/reset.md,
@@ -263,26 +265,27 @@ Stand:
 Fingerprint:
   rule: >-
     A row's fingerprint is the first 8 bytes of the `member` digest of its table, id, body's plain
-    hash (its held fields' versions among it), its room units, its `lineage` and `refs`
-    (fields/lineage.yaml, Inline) and its files' digests (`null` for one the deployment holds no
-    longer), so a unit or a pair that changes changes its row, a write that pairs a reference its
+    hash (its held fields' versions among it), its room units and its `lineage` and `refs`
+    (fields/lineage.yaml, Inline), so a unit or a pair that changes changes its row, a write that pairs a reference its
     field already held among them, and so does every fold that moves a held field, which writes
-    the field's version into the row (fields/merge.yaml, Versioned); an answer carries units and
-    files exactly with their row, each
-    file once, whole, or `null` once the deployment holds none. A withheld row has none, for no
+    the field's version into the row (fields/merge.yaml, Versioned); an answer carries units
+    exactly with their row, and lists the files it discloses beside its rows, whole, the
+    device's digest of the answer covering that list as it was sent (files/hosted.yaml, Rows;
+    `lean/Embedded/ReadFiles.lean`, `listed_whole`). A row's fingerprint covers none of them, for a
+    digest there would confirm a guess at a file the answer left out (`print_confirms`). A withheld row has none, for no
     answer names it (Unreturned).
   from: [Watch, fields/lineage.Inline, principles.Deterministic, principles.Cost]
 
 Lean:
   rule: >-
     A page's answer carries only what the device reads and cannot name itself: a change is a row's
-    table, id, body without `_id` (which its id names), files, its fields' manifests, each
+    table, id, body without `_id` (which its id names), its fields' manifests, each
     naming its `fieldRef` only where the row's table, id and field do not, and its room units
     where its table names a room or the read's scope names the row (sync/peers.yaml, Housed),
     each only where the read does not name the row's fingerprint (Known), so a page holds no
     second structure a row; the device names
     each change's plain hash (its body but `_creationTime`, under the `plain` domain) and
-    fingerprint from what the change and its files carry, so no hash goes down
+    fingerprint from what the change carries, so no hash goes down
     (sync/contracts.yaml, Hasher); an open's or re-run's answer names its members only where its
     changes are not all of them in order, and its result's rows only where they are not its items
     (a `page`'s, or a result that is an array), each its member in order, naming once
@@ -347,7 +350,7 @@ Known:
     that page holds (Lent), and any other page opened names nothing; no page subscribes again to
     name more. The device prints exactly the copy it was handed, and the server prints a row in the
     form the read's scope sends it, units included or not. A row the run returns whose fingerprint
-    the read names goes as its member alone, its body, units and files the ones its page holds and
+    the read names goes as its member alone, its body and units the ones its page holds and
     its fields' capabilities the ones the store keeps of the row (fields/feeds.yaml, Durable), since
     a fingerprint the store holds unmarked means it holds every capability handed with that row
     (Rewritten), and the device stages nothing of it (Unchanged); a row a scoped read sends units the page's copy
@@ -883,8 +886,9 @@ Reduced:
     A page's read is one call (Transport) making at most one crossing of its own, its call into the
     component that reads its keys and stamp, and none where its page is plain (Sealed); one more
     only where its arguments name an id a device minted, which reads one row an id (storage/ids.md,
-    Behind), and one more only where its rows name stored files, which asks which of them are sealed
-    (files/hosted.yaml, Rows; fields/sealed.yaml, Stated); every other call is one the application's
+    Behind), and one more only where its result holds the URL of a stored file, which asks which
+    are sealed (files/hosted.yaml, Rows; fields/sealed.yaml, Stated), and where one is and its
+    caller is signed in, one more, which asks their vaults (Named there); every other call is one the application's
     handler makes, or a file's URL its answer carries. The read holds its arguments to the query's
     validator once, before the handler runs, and a refusal is the query's failure alone
     (queries/watches.yaml, Arguments); and the read's context spends the `_modules` reads of its
@@ -904,8 +908,8 @@ Reduced:
     transaction (sync/auth/partitions.yaml, Principal), captured before its answer is handed to the
     handler, so nothing the handler does to that answer or to a call that failed moves it; read by
     the read itself only where the handler made no such read. A value the run returns that is no
-    Convex value is refused as Convex's own crossing refuses it, and the reads of the files the rows
-    name (`_storage`), each read once a read with its URL, draw on the read's transaction as the
+    Convex value is refused as Convex's own crossing refuses it, and the reads of the files it
+    discloses (`_storage`), each read once a read with its URL, draw on the read's transaction as the
     handler's reads do (runtime/limits/transactions.yaml, Line). A read making any other call into
     the component, a call that checks arguments or of another query, or a run answering rows the
     answer drops, is a bug.
@@ -920,6 +924,7 @@ Reduced:
       queries/watches.Arguments,
       runtime/limits/transactions.Line,
       files/hosted.Rows,
+      fields/sealed.Named,
       fields/sealed.Stated,
       principles.Cost,
     ]

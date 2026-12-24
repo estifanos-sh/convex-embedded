@@ -116,7 +116,8 @@ export const DIGEST_DECLARATION = {
     path: "remote/member",
     hash: "sha256",
     link: false,
-    about: "A page row's fingerprint: its table, id, body, manifests and files.",
+    about:
+      "A page row's fingerprint: its table, id, body, manifests, room units, lineage and refs.",
   },
   printKey: {
     path: "remote/record-print-key",

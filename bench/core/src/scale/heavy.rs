@@ -553,7 +553,8 @@ impl Socket {
     /// Replaces every table by the kept ones, as `convex import --replace-all` of the export does
     /// (docs/spec/sync/drift.yaml, Diverged).
     /// Inserts `docs`, Convex JSON documents, into `table` as one commit past the write limits, as
-    /// a deployment seeded over many commits holds them.
+    /// a deployment seeded over many commits holds them: another client's commit, which a core's
+    /// session is handed by [`Self::moved`].
     pub(super) fn insert(&mut self, table: &str, docs: &[serde_json::Value]) -> Result<(), String> {
         self.exchange(
             &serde_json::json!({ "insert": { "table": table, "docs": docs } }).to_string(),

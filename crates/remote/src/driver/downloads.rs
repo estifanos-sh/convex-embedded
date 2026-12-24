@@ -8,7 +8,7 @@ use super::{
     ops::{Host, OpId, Retry},
     session::Session,
 };
-use crate::{ChangedRow, RemoteResult, RemoteTick};
+use crate::{RemoteResult, RemoteTick};
 
 /// docs/spec/files/hosted.yaml, Absent, Refused
 #[derive(Default)]
@@ -154,7 +154,7 @@ impl Downloads {
         let after = get.download.local_storage_id.clone();
         let pass = match Self::install(session, get, matches!(status, Ok(200..=299)))? {
             Some(true) => {
-                tick.row(Self::changed(after.clone()));
+                tick.stored(vec![after.clone()]);
                 *pass
             }
             Some(false) => *pass,
@@ -189,7 +189,7 @@ impl Downloads {
                 Ok(store.download().install(&download, None)?)
             })? {
                 *after = Some(download.local_storage_id.clone());
-                tick.row(Self::changed(download.local_storage_id));
+                tick.stored(vec![download.local_storage_id]);
                 continue;
             }
             let opened = session
@@ -199,7 +199,7 @@ impl Downloads {
             let op = session.ops.issue(Host::Fetch { stage })?;
             session.effects.push(Effect::Download {
                 op,
-                url: download.file.url.clone(),
+                url: download.url.clone(),
                 chunk: u32::try_from(opened.chunk).unwrap_or(u32::MAX),
             });
             self.walk = Walk::Took {
@@ -229,23 +229,11 @@ impl Downloads {
         }
         session.store.step(Partition, move |store| {
             let (sha256, size) = store.stage().digest(stage)?;
-            if sha256 != download.file.sha256
-                || i64::try_from(size).ok() != Some(download.file.size)
-            {
+            if sha256 != download.sha256 || i64::try_from(size).ok() != Some(download.size) {
                 store.stage().discard(stage);
                 return Ok(None);
             }
             Ok(Some(store.download().install(download, Some(stage))?))
         })
-    }
-
-    fn changed(local_storage_id: String) -> ChangedRow {
-        ChangedRow {
-            table: "_storage".to_owned(),
-            id: local_storage_id,
-            fields: Vec::new(),
-            paged: false,
-            deleted: false,
-        }
     }
 }

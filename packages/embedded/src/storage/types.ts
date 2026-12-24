@@ -191,8 +191,7 @@ export interface FileMetadata {
   sha256: string;
   size: number;
   contentType?: string;
-  url?: string;
-  createdTime: number;
+  createdTime?: number;
   updatedTime: number;
 }
 

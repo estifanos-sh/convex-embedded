@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core guessed ids",
-  "gate": "bytes of a file whose id a member wrote into a row of his own, no query answering him its URL, that his device reads",
-  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
-  "cause": "64 of 64: a held page discloses every file its rows name, with its metadata and a URL, whether or not a handler read the file (docs/spec/files/hosted.yaml, Rows), so a member who types the id of another member's file into a row of his own and lists that row holds the file. Plain Convex answers the row with the id alone, refuses the id as a storage path (400 InvalidStoragePath), and hands out the URL only from a function that calls getUrl. The fix sends a file's metadata where a query returned it and its bytes where a query returned its URL"
-}

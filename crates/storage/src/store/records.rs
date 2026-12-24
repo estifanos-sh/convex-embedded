@@ -29,13 +29,13 @@ use crate::keyspace::marks::Mark;
 use crate::keyspace::revisions::Base;
 use crate::keyspace::table::{Entry, Table};
 use crate::types::{
-    ColValue, ColumnDef, FileMetadata, HostedFile, IdMap, IdMappingContent, IndexDef, Lease,
-    MergeFieldDef, MergeFieldKind, MutationStatus, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
-    Origin, OriginCursor, OriginDisposition, OriginKind, OriginRecord, PendingDownload,
+    ColValue, ColumnDef, FileMetadata, FileSeal, FileState, HostedFile, IdMap, IdMappingContent,
+    IndexDef, Lease, MergeFieldDef, MergeFieldKind, MutationStatus, ORIGIN_FLAG_DISCARDED,
+    ORIGIN_FLAG_QUARANTINED, Origin, OriginCursor, OriginDisposition, OriginKind, OriginRecord,
     PendingUpload, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePrint, ResultEntry,
     ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
-    ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement, Unreturned,
-    UploadReceipt,
+    ScheduledJob, ScheduledState, ServedFile, StoreContract, StoreSchema, TableDef, TablePlacement,
+    Unreturned, UploadReceipt,
 };
 
 pub(super) const IDENTITY: &str = "identity";
@@ -221,16 +221,33 @@ fn jobs() -> Vec<ScheduledJob> {
     jobs
 }
 
+fn seal(full: bool) -> FileSeal {
+    if full {
+        FileSeal::Under {
+            table: TABLE.to_owned(),
+            row: ROW.to_owned(),
+        }
+    } else {
+        FileSeal::Plain
+    }
+}
+
 fn file(full: bool) -> FileMetadata {
     FileMetadata {
         storage_id: format!("_storage|file:{full}"),
         sha256: "digest".to_owned(),
         size: 3,
         content_type: text(full, "text/plain"),
-        url: text(full, "https://deployment.invalid/files/1"),
-        created_time: 1,
+        created_time: full.then_some(1),
         updated_time: 2,
-        sealed: full,
+        state: if full {
+            FileState::Awaited {
+                url: "https://deployment.invalid/files/1".to_owned(),
+                seal: seal(full),
+            }
+        } else {
+            FileState::Described
+        },
     }
 }
 
@@ -1694,25 +1711,24 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         }
         Table::Downloads => {
             for full in BRANCHES {
-                keys.download_write(
-                    IDENTITY,
-                    &PendingDownload {
-                        local_storage_id: format!("_storage|download:{full}"),
-                        storage_id: format!("hosted:{full}"),
-                        file: HostedFile {
-                            sha256: "digest".to_owned(),
-                            size: 3,
-                            content_type: text(full, "text/plain"),
-                            created_time: 1,
-                            url: "https://files/hosted".to_owned(),
-                            sealed: full,
-                        },
-                    },
-                )?;
+                keys.download_write(IDENTITY, &format!("_storage|download:{full}"), true)?;
             }
         }
         Table::FileHolders => {
-            keys.file_holder_write(IDENTITY, "subscription", &member("row"), "hosted")?;
+            for full in BRANCHES {
+                let file = HostedFile {
+                    sha256: "digest".to_owned(),
+                    size: 3,
+                    content_type: text(full, "text/plain"),
+                    created_time: full.then_some(1),
+                    served: full.then(|| ServedFile {
+                        url: "https://files/hosted".to_owned(),
+                        seal: seal(full),
+                    }),
+                };
+                let position = format!("position:{full}");
+                keys.file_told_write(IDENTITY, ("result", &position), ("hosted", &file))?;
+            }
         }
         Table::Fronts => {
             keys.settled_write(IDENTITY, 1, TABLE, "front")?;

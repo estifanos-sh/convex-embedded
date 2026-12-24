@@ -1373,13 +1373,19 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/remote.yaml, Restored
-    fn sweep(&mut self, session: &Session, pulls: &PullLane) -> RemoteResult<()> {
+    fn sweep(
+        &mut self,
+        session: &Session,
+        pulls: &PullLane,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         while let Some(key) = self.unread.first() {
             if !key.is_empty() && !self.filed.contains_key(key.as_str()) && !pulls.scope.reads(key)
             {
-                session
+                let files = session
                     .store
                     .step(Partition, move |store| Ok(store.result().delete(key)?))?;
+                tick.stored(files);
             }
             self.unread.pop_first();
         }
@@ -2225,7 +2231,7 @@ impl RowsLane {
     ) -> RemoteResult<()> {
         let page_id = self.page_key(page_id);
         let unit = self.discarded(session, names, pulls, &page_id)?;
-        self.stage(session, names, pulls, &mut unit.into_iter(), None)
+        self.stage(session, names, pulls, &mut unit.into_iter())
     }
 
     /// docs/spec/queries/watches.yaml, `StoreRefused`
@@ -2300,7 +2306,7 @@ impl RowsLane {
                 self.untaken(names, &page_id, generation);
             }
         }
-        self.stage(session, names, pulls, &mut unit.into_iter(), None)
+        self.stage(session, names, pulls, &mut unit.into_iter())
     }
 
     /// docs/spec/sync/remote.yaml, Opened
@@ -3174,7 +3180,7 @@ impl RowsLane {
         if pulls.writes.holds(PAGE_KEY) {
             return Ok(None);
         }
-        self.sweep(session, pulls)?;
+        self.sweep(session, pulls, tick)?;
         self.changed(session);
         self.stands_again(session);
         // docs/spec/storage/durability.md, Cached
@@ -3182,7 +3188,7 @@ impl RowsLane {
         let ((watched, results), fault) = self.watch_answers(session, names);
         let answered = !watched.is_empty();
         if answered {
-            if let Err(error) = self.apply(session, names, pulls, watched, None, tick) {
+            if let Err(error) = self.apply(session, names, pulls, watched, true, tick) {
                 self.untaken
                     .extend(results.into_iter().map(|(page_id, ..)| page_id));
                 return Err(error);
@@ -3590,7 +3596,7 @@ impl RowsLane {
                     .iter()
                     .map(|(answer, _)| Arc::from(answer.page_id()))
                     .collect();
-                self.apply(session, names, pulls, owned, None, tick)
+                self.apply(session, names, pulls, owned, true, tick)
             }
             // docs/spec/queries/watches.yaml, Behind
             Then::Rerun { page_id } if !self.reaches(session) => {
@@ -3702,7 +3708,7 @@ impl RowsLane {
             }
             owned.push((answer, page));
         }
-        self.apply(session, names, pulls, owned, Some(BTreeMap::new()), tick)?;
+        self.apply(session, names, pulls, owned, false, tick)?;
         self.covered(session, page_id);
         Ok(())
     }
@@ -5251,14 +5257,13 @@ impl RowsLane {
         names: &mut dyn Namer,
         pulls: &mut PullLane,
         answers: Vec<(PageAnswer, HeldPage)>,
-        mut split: Option<BTreeMap<String, Vec<storage::PageRow>>>,
+        printed: bool,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         #[cfg(feature = "counters")]
         let _apply = storage::Phase::enter("rows: apply");
         let mut pages = Vec::with_capacity(answers.len());
         for (answer, held) in answers {
-            let printed = split.is_none();
             let mut held = held;
             let page = match answer {
                 PageAnswer::Rows {
@@ -5341,19 +5346,13 @@ impl RowsLane {
                 });
             }
         }
-        self.sweep(session, pulls)?;
+        self.sweep(session, pulls, tick)?;
         self.supersede(pulls);
         tick.pull_attempted += pages.len();
         pages.sort_by(|page, other| page.scope.cmp(&other.scope));
         while let Some(last) = pages.last() {
             let entry = pages.partition_point(|page| page.scope < last.scope);
-            self.stage(
-                session,
-                names,
-                pulls,
-                &mut pages.drain(entry..).rev(),
-                split.as_mut(),
-            )?;
+            self.stage(session, names, pulls, &mut pages.drain(entry..).rev())?;
         }
         Ok(())
     }
@@ -5426,7 +5425,6 @@ impl RowsLane {
         names: &mut dyn Namer,
         pulls: &mut PullLane,
         unit: &mut dyn ExactSizeIterator<Item = Stash>,
-        mut split: Option<&mut BTreeMap<String, Vec<storage::PageRow>>>,
     ) -> RemoteResult<()> {
         let generation = pulls.writes.upcoming();
         let mut results = Vec::with_capacity(unit.len());
@@ -5461,9 +5459,6 @@ impl RowsLane {
             let carried = page.carried(!held.landed);
             let (mut write, pull_changes) = PullLane::prepare_page(session, page, &key, members)?;
             write.carried = carried;
-            if let Some(took) = split.as_mut().and_then(|rows| rows.remove(&page_id)) {
-                write.holdings.extend(took);
-            }
             write.kept = kept;
             writes.push(storage::RemoteHeldWrite {
                 lent: lent.as_deref().map(Self::key),

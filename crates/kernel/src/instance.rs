@@ -58,7 +58,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Driven; docs/spec/sync/pages.yaml, Held
     pub(super) fn close_client(&mut self) {
         if let ClientState::Active(client) = &mut self.client {
-            let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
+            let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None, None);
             self.watches.write(&lens, client, &mut self.broken);
             client.close();
         }
@@ -67,7 +67,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Driven; docs/spec/sync/pages.yaml, Held
     pub(crate) fn stop_client(&mut self, call: crate::client::Caller) {
         if let ClientState::Active(client) = &mut self.client {
-            let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
+            let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None, None);
             self.watches.write(&lens, client, &mut self.broken);
             client.stop(call);
         }

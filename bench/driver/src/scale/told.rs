@@ -344,7 +344,7 @@ fn uploaded(dir: &Path, unread: Unread, heard: Heard) -> Result<Told, String> {
         .ok_or("the driver reserved no upload")?;
     let ran = unread.over(&mut deployment, &|| (), |deployment| {
         deployment.feed(&format!(
-            r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"storageId":"s1","url":"u"}}}}"#
+            r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"storageId":"s1"}}}}"#
         ));
     });
     if let Heard::Asked = heard {

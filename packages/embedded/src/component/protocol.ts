@@ -2,12 +2,13 @@ import { v } from "convex/values";
 
 import { epochValidator } from "./sequenced/answers";
 import { carriedValidator } from "./carried";
+import { sealValidator } from "./seal";
 import { Uploads, bindRequestValidator, reserveRequestValidator } from "./uploads";
 import { mutation, query } from "./server";
 import { Stamp } from "./stamp";
 import type { Reserve, Bind, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Replayed } from "../../../../docs/spec/files/storage.yaml";
-import type { Stated } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Named } from "../../../../docs/spec/fields/sealed.yaml";
 
 export const experimental_reuseContext = true;
 
@@ -39,15 +40,15 @@ export const bind = mutation({
   },
 });
 
-/** {@link Stated} */
-export const sealed = query({
+/** {@link Named} */
+export const seals = query({
   get args() {
-    return { storageIds: v.array(v.string()) };
+    return { caller: v.optional(v.string()), storageIds: v.array(v.string()) };
   },
   get returns() {
-    return v.array(v.string());
+    return v.array(sealValidator());
   },
-  handler: async (ctx, args) => await Uploads.sealed(ctx.db, args.storageIds),
+  handler: async (ctx, args) => await Uploads.seals(ctx, args.caller, args.storageIds),
 });
 
 /** {@link Provenance} */

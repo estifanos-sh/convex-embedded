@@ -227,7 +227,7 @@ pub(crate) fn invalid(message: &str) -> Fault {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn pending_file(storage_id: &str) -> Fault {
+pub(crate) fn pending_file(storage_id: &str) -> Fault {
     authored(StorageError::Unheld(format!("file {storage_id}")))
 }
 
@@ -1837,25 +1837,39 @@ impl<'a, 'e> Session<'a, 'e> {
         }
         let metadata = self.env.store.file().read(local).map_err(authored)?;
         if metadata.is_none() {
-            self.unheld(local, storage_id)?;
+            self.unfiled(local, storage_id)?;
         }
         Ok(metadata)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Located, Fetched
-    pub(super) fn unheld(&mut self, local: &str, storage_id: &str) -> Result<(), Fault> {
-        if self
-            .env
-            .store
-            .download()
-            .read(local)
-            .map_err(authored)?
-            .is_none()
+    /// docs/spec/files/reads.yaml, Uninstalled; docs/spec/queries/watches.yaml, Named
+    pub(super) fn unfiled(&mut self, local: &str, storage_id: &str) -> Result<(), Fault> {
+        if self.state.effects.deletes.contains(local)
+            || gone(self.env.store, value::RowId::decode(local))?
         {
             return Ok(());
         }
-        self.state.tracker.waiting = true;
-        Err(pending_file(storage_id))
+        self.state.tracker.unfiled = true;
+        self.state.tracker.read_point(false, Some(local));
+        self.withhold(FILES, storage_id)
+    }
+
+    /// docs/spec/files/reads.yaml, Uninstalled
+    fn installed(
+        &mut self,
+        storage_id: &str,
+        metadata: &storage::FileMetadata,
+    ) -> Result<bool, Fault> {
+        match metadata.state {
+            storage::FileState::Held { .. } | storage::FileState::Own { .. } => Ok(true),
+            storage::FileState::Awaited { .. } => {
+                self.state.tracker.waiting = true;
+                Err(pending_file(storage_id))
+            }
+            storage::FileState::Described => self
+                .unfiled(&metadata.storage_id, storage_id)
+                .map(|()| false),
+        }
     }
 
     #[inline(never)]
@@ -1864,7 +1878,10 @@ impl<'a, 'e> Session<'a, 'e> {
         let Some(metadata) = self.file_metadata_of(storage_id)? else {
             return Ok(Value::Null);
         };
-        if !metadata.sealed {
+        if !self.installed(storage_id, &metadata)? {
+            return Ok(Value::Null);
+        }
+        if !metadata.sealed() {
             return self.opened_url(storage_id, &metadata);
         }
         if let Some(answered) = self.env.served.get(&metadata.storage_id) {
@@ -1883,41 +1900,18 @@ impl<'a, 'e> Session<'a, 'e> {
         storage_id: &str,
         metadata: &storage::FileMetadata,
     ) -> Result<Value, Fault> {
-        let asked = &mut self.state.tracker.asked;
-        let opened = self
-            .env
-            .sealer
-            .opening(self.env.store, metadata, &mut |table, row| {
-                asked.row(table, row, std::iter::empty());
-            });
-        let opening = match opened {
+        let opening = match self.env.sealer.opening(self.env.store, metadata) {
             Ok(opening) => opening,
             Err(Unread::Unloaded) => {
                 self.state.tracker.waiting = true;
                 return Err(pending_file(storage_id));
             }
             Err(Unread::Refused(failure)) => {
-                let tracker = &mut self.state.tracker;
-                tracker.opened.refuse(metadata.url.as_deref());
-                tracker.refusals.push(failure.clone());
+                self.state.tracker.refusals.push(failure.clone());
                 return Err(Box::new(failure));
             }
         };
-        let sealed = opening.is_some();
-        let url = match self.env.urls.directory() {
-            Some(directory) => exported(self.env.store, directory, metadata, opening)?,
-            None => Value::String(format!(
-                "http://convex-embedded.local/__convex_embedded/file/{}",
-                metadata.storage_id
-            )),
-        };
-        if sealed {
-            self.state
-                .tracker
-                .opened
-                .open(metadata.url.as_deref(), &url);
-        }
-        Ok(url)
+        device_url(self.env.store, self.env.urls.directory(), metadata, opening)
     }
 
     #[inline(never)]
@@ -1966,15 +1960,10 @@ impl<'a, 'e> Session<'a, 'e> {
             .local_file(row)?
             .map_or_else(|| storage_id.to_owned(), Locus::into_id);
         self.state.meter.point(FILES, &local).map_err(authored)?;
-        let gone = self.state.effects.deletes.contains(&local)
-            || self
-                .env
-                .store
-                .file()
-                .read(&local)
-                .map_err(authored)?
-                .is_none();
-        if gone {
+        let deleted = self.state.effects.deletes.contains(&local);
+        let held = self.env.store.file().read(&local).map_err(authored)?;
+        if deleted || held.is_none() {
+            self.unfiled(&local, storage_id)?;
             return Err(invalid(&format!("File {storage_id} not found")));
         }
         self.state.effects.deletes.push(&local, local.clone());
@@ -2014,10 +2003,11 @@ impl<'a, 'e> Session<'a, 'e> {
             content_type: text(argument, "contentType")
                 .filter(|held| !held.is_empty())
                 .map(str::to_owned),
-            url: None,
-            created_time: now,
+            created_time: Some(now),
             updated_time: now,
-            sealed: false,
+            state: storage::FileState::Own {
+                seal: storage::FileSeal::Plain,
+            },
         };
         let ordinal = u32::try_from(self.state.effects.files.len()).unwrap_or(u32::MAX);
         let frame = self.state.frame();
@@ -2048,6 +2038,9 @@ impl<'a, 'e> Session<'a, 'e> {
         let Some(metadata) = self.file_metadata_of(storage_id)? else {
             return Ok(Value::Null);
         };
+        if !self.installed(storage_id, &metadata)? {
+            return Ok(Value::Null);
+        }
         if !self.state.fetched.contains(&metadata.storage_id) {
             let size = usize::try_from(metadata.size).unwrap_or(usize::MAX);
             self.state.meter.fetched(size).map_err(authored)?;
@@ -2071,8 +2064,8 @@ impl<'a, 'e> Session<'a, 'e> {
             .local_file(value::RowId::decode(storage_id))?
             .map_or_else(|| storage_id.to_owned(), Locus::into_id);
         match self.env.store.file().read(&local).map_err(authored)? {
-            Some(metadata) => file_chunk(self.env.store, &metadata, index),
-            None => Ok(Value::Null),
+            Some(metadata) if metadata.held() => file_chunk(self.env.store, &metadata, index),
+            _ => Ok(Value::Null),
         }
     }
 
@@ -2190,6 +2183,34 @@ pub(crate) fn chunk_index(argument: &Value) -> Result<usize, Fault> {
             "EMBEDDED_INVARIANT",
             "a file chunk read names no chunk",
         )),
+    }
+}
+
+/// docs/spec/files/reads.yaml, Uninstalled
+pub(crate) fn gone(
+    store: &storage::Step<'_>,
+    row: Option<value::RowId<'_>>,
+) -> Result<bool, Fault> {
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let mapping = store.id().mapping("_storage", row).map_err(authored)?;
+    Ok(mapping.is_some_and(|map| matches!(map.mapping, storage::IdMappingContent::Deleted { .. })))
+}
+
+/// docs/spec/files/reads.yaml, Local
+pub(crate) fn device_url(
+    store: &storage::Step<'_>,
+    directory: Option<&str>,
+    metadata: &storage::FileMetadata,
+    opening: Option<crate::sealer::Plain>,
+) -> Result<Value, Fault> {
+    match directory {
+        Some(directory) => exported(store, directory, metadata, opening),
+        None => Ok(Value::String(format!(
+            "http://convex-embedded.local/__convex_embedded/file/{}",
+            metadata.storage_id
+        ))),
     }
 }
 

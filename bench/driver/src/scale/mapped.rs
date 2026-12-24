@@ -314,7 +314,6 @@ fn listing(before: Before, n: usize, clock: i64) -> storage::RemotePageWrite {
         holdings: (0..n)
             .map(|at| storage::PageRow {
                 member: member(at),
-                files: Vec::new(),
                 grants: vec![("body".to_owned(), "cap".to_owned(), 1)],
             })
             .collect(),

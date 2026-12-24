@@ -503,7 +503,6 @@ impl Membership {
                         table.as_bytes(),
                         id.as_bytes(),
                         plain,
-                        &[],
                         None,
                         (None, None),
                     )
@@ -517,18 +516,10 @@ impl Membership {
     }
 }
 
-/// docs/spec/files/hosted.yaml, Leaves
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileHolder {
-    pub subscription: String,
-    pub member: RemoteMember,
-}
-
 /// docs/spec/fields/feeds.yaml, Durable
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageRow {
     pub member: RemoteMember,
-    pub files: Vec<String>,
     /// docs/spec/fields/log.yaml, Feed
     pub grants: Vec<(String, String, i64)>,
 }
@@ -547,7 +538,6 @@ impl Fingerprint {
         table: &[u8],
         id: &[u8],
         plain: &str,
-        files: &[(&[u8], &[u8])],
         units: Option<&[u8]>,
         (lineage, refs): (Option<&[u8]>, Option<&[u8]>),
     ) -> Self {
@@ -555,13 +545,7 @@ impl Fingerprint {
         let mut member = value::Hasher::new(value::Domain::MEMBER);
         let present =
             u8::from(units.is_some()) + u8::from(lineage.is_some()) + u8::from(refs.is_some());
-        member.fixed(&[Tag::OBJECT, 5 + present]);
-        Self::spelled(&mut member, b"files");
-        member.fixed(&[Tag::ARRAY]);
-        Self::count(&mut member, files.len());
-        for (file, sha256) in files {
-            member.fixed(&[Tag::ARRAY, 2]).fixed(file).fixed(sha256);
-        }
+        member.fixed(&[Tag::OBJECT, 4 + present]);
         if let Some(lineage) = lineage {
             Self::spelled(&mut member, b"lineage");
             member.fixed(lineage);

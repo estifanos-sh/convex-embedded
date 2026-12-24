@@ -241,8 +241,8 @@ impl Uploads {
                     Err(error) => Err(error),
                 };
                 match reserved {
-                    Ok(Some(Reservation::Bound { storage_id, url })) => {
-                        self.complete(session, tick, &upload, (storage_id, url), "reserved")?;
+                    Ok(Some(Reservation::Bound(storage_id))) => {
+                        self.complete(session, tick, &upload, storage_id, "reserved")?;
                     }
                     Ok(Some(Reservation::Unbound)) => {
                         self.unbind(session, &upload, pass)?;
@@ -432,7 +432,7 @@ impl Uploads {
                     continue;
                 }
                 Claimed::Mapped(upload, storage_id) => {
-                    self.complete(session, tick, &upload, (storage_id, None), "mapped")?;
+                    self.complete(session, tick, &upload, storage_id, "mapped")?;
                 }
                 Claimed::Unsendable(upload, reason) => {
                     self.delete(session, &upload)?;
@@ -441,7 +441,7 @@ impl Uploads {
                 Claimed::Posted(upload, receipt) => {
                     return self.bind(session, upload, &receipt, pass);
                 }
-                Claimed::Unsent(upload, content) => {
+                Claimed::Unsent(upload, content, handle) => {
                     let replica = session
                         .store
                         .step(Partition, |store| Ok(store.replica().id()?))?;
@@ -455,7 +455,7 @@ impl Uploads {
                         runtime: &session.config.runtime,
                         epoch: &session.read_epoch()?,
                     }
-                    .reserve();
+                    .reserve(handle);
                     match request {
                         Ok(request) => {
                             session.mutation(
@@ -673,7 +673,23 @@ impl Uploads {
                     "pending upload {} size mismatch: queue={}, blob={}",
                     upload.local_storage_id, upload.size, body.size
                 ),
-                Some(body) => return Ok(Claimed::Unsent(upload, body.content)),
+                Some(body) if !upload.sealed => {
+                    return Ok(Claimed::Unsent(upload, body.content, None));
+                }
+                // docs/spec/fields/sealed.yaml, Stated
+                Some(body) => match super::dispatch::leading(store, body.content)?
+                    .as_deref()
+                    .map(seal::sealed_under)
+                {
+                    Some(Ok(under)) => {
+                        let handle = value::Hex::encode(&under.handle);
+                        return Ok(Claimed::Unsent(upload, body.content, Some(handle)));
+                    }
+                    _ => format!(
+                        "pending upload {} is stated sealed and is no envelope",
+                        upload.local_storage_id
+                    ),
+                },
             };
             Ok(Claimed::Unsendable(upload, unsendable))
         })
@@ -685,7 +701,7 @@ impl Uploads {
         session: &Session,
         tick: &mut RemoteTick,
         upload: &PendingUpload,
-        (storage_id, url): (String, Option<String>),
+        storage_id: String,
         what: &str,
     ) -> RemoteResult<()> {
         let local_storage_id = upload.local_storage_id.clone();
@@ -693,7 +709,7 @@ impl Uploads {
         let completed = session.store.step(Partition, move |store| {
             Ok(store
                 .upload()
-                .complete(&local_storage_id, &storage_id, url.as_deref(), now_ms)?)
+                .complete(&local_storage_id, &storage_id, now_ms)?)
         })?;
         self.claimed.remove(&upload.local_storage_id);
         self.struck.remove(&upload.local_storage_id);
@@ -731,8 +747,8 @@ impl Uploads {
     ) -> RemoteResult<Bind> {
         match Self::classify(result)? {
             Answer::Value(bound) => match Reservation::decode(&bound)? {
-                Reservation::Bound { storage_id, url } => {
-                    self.complete(session, tick, upload, (storage_id, url), "posted")?;
+                Reservation::Bound(storage_id) => {
+                    self.complete(session, tick, upload, storage_id, "posted")?;
                     Ok(Bind::Ended)
                 }
                 Reservation::Unbound => Ok(Bind::Unbound),
@@ -810,7 +826,8 @@ enum Claimed {
     Mapped(PendingUpload, String),
     /// docs/spec/sync/remote.yaml, Uploaded
     Posted(PendingUpload, UploadReceipt),
-    Unsent(PendingUpload, u64),
+    /// docs/spec/fields/sealed.yaml, Stated
+    Unsent(PendingUpload, u64, Option<String>),
     /// docs/spec/sync/remote.yaml, Uploaded
     Unsendable(PendingUpload, String),
 }

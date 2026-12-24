@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core tampered file",
-  "gate": "core tampered file a list that keeps the deployment's copy names the device's own URL for each sealed file the device holds, one its run no longer opens included",
-  "owner": "sealed files (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
-  "cause": "a copy's URLs are replaced from the files its own run opened (crates/kernel/src/watches/hosted/pin.rs, copy), and no index finds a held file by its deployment URL, so a file the copy names and the run did not open keeps the URL of its envelope (docs/spec/fields/sealed.yaml, Served)"
-}

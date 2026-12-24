@@ -180,8 +180,7 @@ export interface FileMetadata {
   sha256: string;
   size: number;
   contentType?: string;
-  url?: string;
-  createdTime: number;
+  createdTime?: number;
   updatedTime: number;
 }
 export interface FileStoreInput {
@@ -1212,18 +1211,16 @@ function readFileMetadata(input: Reader): FileMetadata {
   const $sha256 = input.str();
   const $size = input.i64();
   const $contentType = input.bool() ? input.str() : undefined;
-  const $url = input.bool() ? input.str() : undefined;
-  const $createdTime = input.i64();
+  const $createdTime = input.bool() ? input.i64() : undefined;
   const $updatedTime = input.i64();
   const result: FileMetadata = {
     storageId: $storageId,
     sha256: $sha256,
     size: $size,
-    createdTime: $createdTime,
     updatedTime: $updatedTime,
   };
   if ($contentType !== undefined) result.contentType = $contentType;
-  if ($url !== undefined) result.url = $url;
+  if ($createdTime !== undefined) result.createdTime = $createdTime;
   return result;
 }
 function writeFileStoreInput(out: Writer, value: FileStoreInput): void {

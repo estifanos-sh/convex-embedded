@@ -9,6 +9,7 @@ import type { Decision } from "./carrier";
 import { Joined } from "./joined";
 import { Standings } from "./standings";
 import { Named, type Seat } from "./named";
+import { Filings } from "./filings";
 import { Reaper } from "./reaper";
 import { Lineage } from "./sequenced/lineage";
 import { type Signed, Staged } from "./staged";
@@ -24,7 +25,7 @@ import {
   readWrap,
 } from "../lib/sealed";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
-import type { Rooted, Suited } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Named as NamedLaw, Rooted, Suited } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Homes } from "../../../../docs/spec/sync/peers.yaml";
 import type {
   Anchored,
@@ -574,6 +575,7 @@ export class Keyrings {
         ...(hosted === undefined ? {} : { hosted }),
         ...(reappended > (head.reappended ?? 0) ? { reappended } : {}),
       });
+    await this.#filed(ctx, call, head);
     const reaper = new Reaper(ctx);
     if (staged.reaping) await reaper.start(head._id);
     for (const each of outrun) await reaper.start(each);
@@ -1516,6 +1518,12 @@ export class Keyrings {
     }
   }
 
+  /** {@link NamedLaw} */
+  async seated(principal: string, table: string, row: string): Promise<Seat | undefined> {
+    const head = await new Roots(this.ctx.db).status(table, row, "keyed");
+    return head === null ? undefined : await this.#seat(principal, head);
+  }
+
   async #joined(principal: string, head: Head): Promise<boolean> {
     return (await this.#seat(principal, head)) === "member";
   }
@@ -1715,6 +1723,17 @@ export class Keyrings {
     if (second) throw refused(`a second wrap to ${wrap.member} of ${head.root}`);
     known.wrapped.add(wrap.member);
     await ctx.db.insert("wraps", { keyring: head._id, ...wrap, generations });
+  }
+
+  async #filed(
+    ctx: MutationCtx,
+    { principal: user, senders }: Pick<Append, "principal" | "senders">,
+    { table, row }: Head,
+  ): Promise<void> {
+    if (table === undefined || row === undefined || senders.length === 0) return;
+    const seated = (await this.seated(user, table, row)) !== undefined;
+    const handles = new Set(senders.map(({ sender }) => sender.slice(0, HANDLE_DIGITS)));
+    for (const handle of handles) await Filings.file(ctx.db, { user, handle, table, row, seated });
   }
 
   async #sender(

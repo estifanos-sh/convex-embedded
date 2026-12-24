@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core tampered file",
-  "gate": "core tampered file a device action that reads such a file's URL once for each of its rows, awaiting an effect after each, asks each row once",
-  "owner": "sealed files (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
-  "cause": "a file's outcome is kept on the step that read it (crates/kernel/src/handlers/session.rs, Env), since what lands between an action's steps may change it (docs/spec/fields/sealed.yaml, Served), so an action refused one file's URL in n steps asks each of its n rows in every one, though nothing that decides it changed between them"
-}

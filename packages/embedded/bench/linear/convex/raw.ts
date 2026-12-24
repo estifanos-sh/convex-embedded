@@ -60,7 +60,7 @@ export const large = internalMutationGeneric({
 
 /** A note deleted without the replicated functions ({@link Elsewhere}). */
 export const remove = internalMutationGeneric({
-  args: { id: v.id("notes") },
+  args: { id: v.union(v.id("notes"), v.id("attachments")) },
   handler: async (ctx, { id }) => {
     await ctx.db.delete(id);
     return null;

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use binding::{CoreAnswer, Failure, KeysDevice, KeysReport, KeysState};
 use remote::link::room::Resolve;
 use seal::Entropy;
-use storage::{EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld, StorageError};
+use storage::{EmbeddedStore, FileSeal, KeyringDeleted, KeyringMember, KeyringsHeld, StorageError};
 use value::{Limits, Reader, RowId, Tag, Validator, Value};
 
 pub(crate) use files::{Plain, Unread};
@@ -940,7 +940,7 @@ impl Sealer {
                 continue;
             };
             // docs/spec/fields/sealed.yaml, Stated
-            if metadata.sealed {
+            if metadata.sealed() {
                 return Err(refused(
                     "EMBEDDED_INVALID_ARGUMENT",
                     &format!(
@@ -2199,14 +2199,11 @@ impl Sealer {
             .transpose()
             .map_err(Failure::from)?
             .map_or_else(|| id.to_owned(), storage::Locus::into_id);
-        let sealed = match store.file().read(&local).map_err(Failure::from)? {
-            Some(metadata) => Some(metadata.sealed),
-            None => store
-                .download()
-                .read(&local)
-                .map_err(Failure::from)?
-                .map(|download| download.file.sealed),
-        };
+        let sealed = store
+            .file()
+            .read(&local)
+            .map_err(Failure::from)?
+            .and_then(|metadata| metadata.state.seal().map(|seal| *seal != FileSeal::Plain));
         match sealed {
             Some(true) if keyless => Err(refused(
                 "EMBEDDED_INVALID_ARGUMENT",

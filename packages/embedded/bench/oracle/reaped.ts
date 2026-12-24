@@ -389,14 +389,29 @@ const dropped = async (rows: number, bytes = WIDE): Promise<Ran> => {
         token: hex(at),
         state: "void",
       });
+      await ctx.db.insert("filings", {
+        user: hex(at),
+        handle: "handle",
+        table: "spaces",
+        row: "row",
+        seated: true,
+        at: 0,
+      });
     }
     return id;
   });
   const ran = await held.reap(keyring);
-  const left = ["keyrings", "entries", "accounts", "stagings", "seats", "senders", "invites"].map(
-    (table) => held.store.count(table),
-  );
-  return judged(ran, left.join() === "1,1,0,0,0,0,0" ? undefined : `${left.join()} rows left`);
+  const left = [
+    "keyrings",
+    "entries",
+    "accounts",
+    "stagings",
+    "seats",
+    "senders",
+    "invites",
+    "filings",
+  ].map((table) => held.store.count(table));
+  return judged(ran, left.join() === "1,1,0,0,0,0,0,0" ? undefined : `${left.join()} rows left`);
 };
 
 /** `rows` dropped rows, each a keyring's. */

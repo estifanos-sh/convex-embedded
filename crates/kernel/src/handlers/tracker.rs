@@ -126,6 +126,12 @@ impl Copied {
         shown.extend(fields.map(str::to_owned));
     }
 
+    pub(crate) fn join(&mut self, other: Self) {
+        for (row, fields) in other.rows {
+            self.rows.entry(row).or_default().extend(fields);
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
@@ -393,12 +399,10 @@ pub(crate) struct Tracker {
     pub(crate) unreturned: bool,
     /// docs/spec/queries/watches.yaml, Unreturned
     pub(crate) unmatched: bool,
-    /// docs/spec/runtime/dispatch.yaml, Tracked; docs/spec/fields/sealed.yaml, Served
-    pub(crate) opened: super::Opened,
+    /// docs/spec/files/reads.yaml, Uninstalled
+    pub(crate) unfiled: bool,
     /// docs/spec/fields/sealed.yaml, Served
     pub(crate) refusals: Vec<binding::Failure>,
-    /// docs/spec/fields/sealed.yaml, Served
-    pub(crate) asked: Copied,
     pub(crate) misses: BTreeSet<String>,
     /// docs/spec/mutations/online.yaml, Crossed
     pub(crate) unvouched: bool,

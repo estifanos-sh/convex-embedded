@@ -1025,7 +1025,12 @@ impl Core {
             } else {
                 None
             };
-            let lent = lens(self.handlers.as_ref(), &self.calls, self.client.active());
+            let lent = lens(
+                self.handlers.as_ref(),
+                &self.calls,
+                self.client.active(),
+                self.urls.directory(),
+            );
             let Some(based) = self.watches.ran(
                 due.watch,
                 due.run,
@@ -1053,7 +1058,12 @@ impl Core {
                 .and_then(|settled| settled.ran.reads)
                 .unwrap_or_else(Reads::empty);
             self.watches.based(due.watch, reads.walked);
-            let lent = lens(self.handlers.as_ref(), &self.calls, self.client.active());
+            let lent = lens(
+                self.handlers.as_ref(),
+                &self.calls,
+                self.client.active(),
+                self.urls.directory(),
+            );
             self.watches.ran(
                 due.watch,
                 due.run,
@@ -1225,12 +1235,14 @@ pub(crate) fn lens<'a>(
     handlers: Option<&'a Handlers>,
     calls: &'a Calls,
     client: Option<&'a Client>,
+    directory: Option<&'a str>,
 ) -> Lens<'a> {
     Lens {
         registry: handlers.map(Handlers::registry),
         calls,
         hashes: handlers.map_or(("", ""), Handlers::hashes),
         client,
+        directory,
     }
 }
 

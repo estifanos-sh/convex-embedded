@@ -1488,16 +1488,16 @@ export const refused = replicated.query({
   },
 });
 
-/** The URL of each of `vault`'s first sealed files, every one read by this one run as a list of
+/** The URL of each of `vault`'s first sealed files, `count` of them or ten, every one read by this one run as a list of
  * attachments reads them; `caught`, a refused one is caught and answered `null`
  * (docs/spec/fields/sealed.yaml, Served). */
 export const linked = replicated.query({
-  args: { vault: v.id("vaults"), caught: v.boolean() },
-  handler: async (ctx, { vault, caught }) => {
+  args: { vault: v.id("vaults"), caught: v.boolean(), count: v.optional(v.number()) },
+  handler: async (ctx, { vault, caught, count }) => {
     const rows = await ctx.db
       .query("sealedFiles")
       .withIndex("by_vault", (q) => q.eq("vault", vault))
-      .take(10);
+      .take(count ?? 10);
     const urls: Array<string | null> = [];
     for (const { file } of rows)
       try {

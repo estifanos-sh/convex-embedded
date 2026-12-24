@@ -56,6 +56,14 @@ import { stagingStateValidator } from "./staged";
 import { contractStatusValidator, sliceStatusValidator } from "./stamped";
 import { narrowedValidator } from "./status";
 
+/** docs/spec/fields/sealed.yaml, Named */
+const claimValidator = () =>
+  v.union(
+    v.object({ kind: v.literal("none") }),
+    v.object({ kind: v.literal("vault"), table: v.string(), row: v.string() }),
+    v.object({ kind: v.literal("open"), user: v.string() }),
+  );
+
 /** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Listed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Hold}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Reappended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Housed}, {@link Verified}, {@link SupersededLaw}, {@link Signed}, {@link Retired}, {@link Sealed}, {@link Validated}, {@link Published}, {@link Requested} */
 export default defineSchema({
   fieldLog: defineTable({
@@ -354,10 +362,10 @@ export default defineSchema({
     sha256: v.string(),
     size: v.number(),
     /** docs/spec/fields/sealed.yaml, Stated */
-    sealed: v.boolean(),
+    sealed: v.union(v.literal(false), v.string()),
     status: v.union(
       v.object({ kind: v.literal("reserved") }),
-      v.object({ kind: v.literal("bound"), storageId: v.string() }),
+      v.object({ kind: v.literal("bound"), storageId: v.string(), claim: claimValidator() }),
     ),
   })
     .index("by_identity_and_replicaid_and_localstorageid", [
@@ -719,4 +727,15 @@ export default defineSchema({
   })
     .index("by_keyring_and_key_and_sender", ["keyring", "key", "sender"])
     .index("by_sender", ["sender"]),
+  /** docs/spec/fields/sealed.yaml, Named */
+  filings: defineTable({
+    user: v.string(),
+    handle: v.string(),
+    table: v.string(),
+    row: v.string(),
+    seated: v.boolean(),
+    at: v.number(),
+  })
+    .index("by_user_and_handle_and_at", ["user", "handle", "at"])
+    .index("by_table_and_row_and_user_and_handle", ["table", "row", "user", "handle"]),
 });

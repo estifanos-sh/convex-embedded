@@ -335,8 +335,16 @@ export class QueryRun {
       },
       storage: {
         ...ctx.storage,
-        getUrl: (id: GenericId<"_storage">) => turn.act(() => ctx.storage.getUrl(id)),
-        getMetadata: (id: GenericId<"_storage">) => turn.act(() => ctx.storage.getMetadata(id)),
+        getUrl: async (id: GenericId<"_storage">) => {
+          const url = await turn.act(() => ctx.storage.getUrl(id));
+          capture.asked.url(id, url);
+          return url;
+        },
+        getMetadata: async (id: GenericId<"_storage">) => {
+          const metadata = await turn.act(() => ctx.storage.getMetadata(id));
+          capture.asked.document(id, metadata);
+          return metadata;
+        },
       },
       runQuery: queryCall("query", evaluation, async (reference, args, options, drawn) => {
         const call = () => queries(reference, args, options, drawn);

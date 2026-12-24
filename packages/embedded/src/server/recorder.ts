@@ -351,10 +351,10 @@ export class Recorder extends Capture implements HostedWriter {
       const enveloped =
         Capture.filed(sealed.validator) && typeof held === "string"
           ? (
-              await this.ask.runQuery(this.installation.component.protocol.sealed, {
+              await this.ask.runQuery(this.installation.component.protocol.seals, {
                 storageIds: [held],
               })
-            ).length > 0
+            ).some((seal) => seal !== "plain")
           : false;
       checks.set(
         sealed.field,

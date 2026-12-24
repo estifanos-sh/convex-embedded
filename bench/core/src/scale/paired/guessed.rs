@@ -173,12 +173,12 @@ fn opened(pack: &str, program: &str, dir: &Path) -> Result<Opened, String> {
             ("reads", Value::Float64(1.0)),
         ]);
         match world.call(1, CallKind::Action, "local/files:fileGet", &args) {
-            Ok(Value::Array(sizes)) => match sizes.first() {
-                Some(Value::Float64(size)) => size
+            Ok(Value::Array(sizes)) => match sizes.as_slice() {
+                [Value::Float64(size)] => size
                     .to_string()
                     .parse()
                     .map_err(|error| format!("a file read answers {size} bytes: {error}")),
-                _ => Ok(0),
+                sizes => Err(format!("a file read answers {sizes:?}")),
             },
             Ok(answer) => Err(format!("a file read answers {answer:?}")),
             Err(refused) if refused.contains("EMBEDDED_UNHELD") => Ok(0),
@@ -193,6 +193,11 @@ fn opened(pack: &str, program: &str, dir: &Path) -> Result<Opened, String> {
     ]);
     world.call(1, CallKind::Mutation, "attachments:attach", &his)?;
     world.settle()?;
+    if !(world.socket.rows("attachments")?.iter())
+        .any(|row| row["run"] == "his" && row["file"] == file.as_str())
+    {
+        return Err("the deployment holds no row of bob's naming the file".to_owned());
+    }
     let run = object(&[("run", Value::String("his".to_owned()))]);
     let listed = |world: &mut World, query: &str| {
         let answer = world.call(1, CallKind::Query, query, &run)?;

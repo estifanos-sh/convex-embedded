@@ -390,7 +390,6 @@ impl From<storage::FileMetadata> for FileMetadata {
             sha256: metadata.sha256,
             size: metadata.size,
             content_type: metadata.content_type,
-            url: metadata.url,
             created_time: metadata.created_time,
             updated_time: metadata.updated_time,
         }

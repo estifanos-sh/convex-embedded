@@ -1,15 +1,13 @@
 //! docs/spec/fields/sealed.yaml, File, Attached, Served
 
-use std::collections::BTreeSet;
-
 use binding::Failure;
 use seal::{Bound, Entropy, HANDLE, Key, Stream, Under};
-use storage::{CHUNK_ROOM, FileMetadata, StorageError};
-use value::{Digest, RowId, Value};
+use storage::{CHUNK_ROOM, FileMetadata, FileSeal, FileState, StorageError};
+use value::{Digest, RowId};
 
 use super::keys::Unopened;
 use super::{Sealer, Unsealed, refused, sealed, unheld, unsealed_of};
-use crate::handlers::Unready;
+use crate::handlers::{Unready, gone};
 
 /// docs/spec/sync/sealer.yaml, Streamed
 const HEADER: usize = 10 + HANDLE + seal::NONCE;
@@ -252,23 +250,29 @@ impl Sealer {
             .transpose()
             .map_err(Failure::from)?
             .map_or_else(|| id.to_owned(), storage::Locus::into_id);
-        let Some(metadata) = store.file().read(&local).map_err(Failure::from)? else {
-            if store
-                .download()
-                .read(&local)
-                .map_err(Failure::from)?
-                .is_some()
-            {
+        let metadata = match store.file().read(&local).map_err(Failure::from)? {
+            Some(metadata) if metadata.held() => metadata,
+            // docs/spec/files/reads.yaml, Uninstalled
+            Some(metadata) => {
+                let pending = matches!(metadata.state, FileState::Awaited { .. });
                 return Err(Unsealed {
                     failure: Box::new(unheld(&format!(
                         "file {id} is a sealed argument whose bytes this device does not hold yet"
                     ))),
-                    unready: self.stance.online().then_some(Unready::Unlanded),
+                    unready: (pending && self.stance.online()).then_some(Unready::Unlanded),
                 });
             }
-            return Err(
-                refused("EMBEDDED_INVALID_ARGUMENT", &format!("File {id} not found")).into(),
-            );
+            None if gone(store, RowId::decode(&local)).map_err(|fault| *fault)? => {
+                return Err(
+                    refused("EMBEDDED_INVALID_ARGUMENT", &format!("File {id} not found")).into(),
+                );
+            }
+            None => {
+                return Err(unheld(&format!(
+                    "file {id} is a sealed argument no query of this device was answered"
+                ))
+                .into());
+            }
         };
         let unnamed = store.file().unnamed(&local).map_err(Failure::from)?;
         if self.keyless_row(store, audience)? {
@@ -276,7 +280,7 @@ impl Sealer {
                 return Ok(Attach::Name(local));
             }
             // docs/spec/fields/sealed.yaml, Stated
-            if metadata.sealed {
+            if metadata.sealed() {
                 return Err(refused(
                     "EMBEDDED_INVALID_ARGUMENT",
                     &format!(
@@ -445,39 +449,15 @@ impl Sealer {
         &mut self,
         store: &storage::Step<'_>,
         metadata: &FileMetadata,
-        asked: &mut dyn FnMut(&str, &str),
     ) -> Result<Option<Plain>, Unread> {
-        if !metadata.sealed {
+        if !metadata.sealed() {
             return Ok(None);
         }
         let (mut envelope, prefix, found) = self.envelope(store, metadata)?;
         self.unlocked()?;
         let mut tried = Tried::Unnamed;
-        let own = self.own_audience(found);
-        if own.is_empty() {
-            let hosted_id = Self::hosted_file(store, metadata)?;
-            let mut past = None;
-            let mut met = BTreeSet::new();
-            while let Some(file) = &hosted_id
-                && let Some(holder) = store
-                    .file()
-                    .holder(file, past.as_ref())
-                    .map_err(|error| Unread::Refused(error.into()))?
-            {
-                #[cfg(feature = "counters")]
-                crate::OPENINGS
-                    .asked
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let mut named = self.audiences(store, (metadata, file), &holder.member, asked)?;
-                named.retain(|audience| met.insert(audience.clone()));
-                self.under(store, &mut envelope, &prefix, found, &named, &mut tried)?;
-                if matches!(tried, Tried::Opened(_)) {
-                    break;
-                }
-                past = Some(holder);
-            }
-        } else {
-            self.under(store, &mut envelope, &prefix, found, &own, &mut tried)?;
+        if let Some(audience) = self.stated(found, metadata) {
+            self.under(store, &mut envelope, &prefix, found, &audience, &mut tried)?;
         }
         self.tried(tried, metadata)?.map(Some).ok_or_else(|| {
             Unread::Refused(sealed(
@@ -494,7 +474,7 @@ impl Sealer {
         metadata: &FileMetadata,
         (audience, place): ((&str, &str), (&str, &str)),
     ) -> Result<Option<Plain>, Unread> {
-        if !metadata.sealed {
+        if !metadata.sealed() {
             return Ok(None);
         }
         let (mut envelope, prefix, found) = self.envelope(store, metadata)?;
@@ -543,11 +523,15 @@ impl Sealer {
     }
 
     /// docs/spec/fields/sealed.yaml, Served
-    fn own_audience(&mut self, under: Under) -> Vec<Audience> {
-        let own = |keys: &mut super::keys::Keys| keys.own(under.generation, under.handle);
-        let Some(audience) = self.held.keys_mut().and_then(own) else {
-            return Vec::new();
-        };
+    fn stated(&mut self, under: Under, metadata: &FileMetadata) -> Option<Vec<Audience>> {
+        let own = matches!(metadata.state, FileState::Own { .. })
+            .then(|| self.held.keys_mut())
+            .flatten()
+            .and_then(|keys| keys.own(under.generation, under.handle));
+        let audience = own.or_else(|| match metadata.state.seal() {
+            Some(FileSeal::Under { table, row }) => Some((table.clone(), row.clone())),
+            _ => None,
+        })?;
         let places: Vec<(String, String)> = self
             .fields
             .iter()
@@ -558,84 +542,7 @@ impl Sealer {
                     .map(move |field| (table.clone(), field.name.clone()))
             })
             .collect();
-        if places.is_empty() {
-            return Vec::new();
-        }
-        vec![(audience, places)]
-    }
-
-    /// docs/spec/fields/sealed.yaml, Served
-    fn hosted_file(
-        store: &storage::Step<'_>,
-        metadata: &FileMetadata,
-    ) -> Result<Option<String>, Unread> {
-        Ok(match RowId::decode(&metadata.storage_id) {
-            Some(RowId::Hosted { .. }) => Some(metadata.storage_id.clone()),
-            Some(row) => store
-                .id()
-                .mapping("_storage", row)
-                .map_err(|error| Unread::Refused(error.into()))?
-                .and_then(|mapping| mapping.mapping.hosted().map(str::to_owned)),
-            None => None,
-        })
-    }
-
-    /// docs/spec/fields/sealed.yaml, Served
-    fn audiences(
-        &self,
-        store: &storage::Step<'_>,
-        (metadata, hosted_id): (&FileMetadata, &str),
-        holder: &storage::RemoteMember,
-        asked: &mut dyn FnMut(&str, &str),
-    ) -> Result<Vec<Audience>, Unread> {
-        let failed = |error: StorageError| Unread::Refused(error.into());
-        let fields: Vec<_> = self
-            .fields
-            .get(&holder.table)
-            .into_iter()
-            .flatten()
-            .filter(|field| field.file)
-            .collect();
-        if fields.is_empty() {
-            return Ok(Vec::new());
-        }
-        let row = RowId::decode(&holder.server_document_id)
-            .map(|row| store.id().resolve(&holder.table, row))
-            .transpose()
-            .map_err(failed)?
-            .map_or_else(
-                || holder.server_document_id.clone(),
-                storage::Locus::into_id,
-            );
-        asked(&holder.table, &row);
-        let Some(Value::Object(doc)) = store.doc().image(&holder.table, &row).map_err(failed)?
-        else {
-            return Ok(Vec::new());
-        };
-        let names = |value: Option<&Value>| {
-            value
-                .and_then(Value::as_str)
-                .is_some_and(|named| named == hosted_id || named == metadata.storage_id)
-        };
-        let mut audiences = Vec::new();
-        for field in fields {
-            if !names(doc.get(&field.name)) {
-                continue;
-            }
-            let row = match doc.get(&field.audience).and_then(Value::as_str) {
-                Some(row) => super::named(store, &field.table, row)
-                    .map_err(|error| Unread::Refused(error.into()))?,
-                None => None,
-            };
-            let Some(row) = row else {
-                continue;
-            };
-            audiences.push((
-                (field.table.clone(), row),
-                vec![(holder.table.clone(), field.name.clone())],
-            ));
-        }
-        Ok(audiences)
+        (!places.is_empty()).then(|| vec![(audience, places)])
     }
 
     /// docs/spec/fields/sealed.yaml, Unkeyed
@@ -754,7 +661,7 @@ impl Sealer {
     fn tried(&mut self, tried: Tried, metadata: &FileMetadata) -> Result<Option<Plain>, Unread> {
         match tried {
             Tried::Unnamed => Err(Unread::Refused(unheld(&format!(
-                "this device holds no row that names file {} in a sealed field",
+                "no answer names the audience file {} is sealed for",
                 metadata.storage_id
             )))),
             Tried::Forged => Ok(None),

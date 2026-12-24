@@ -5,13 +5,13 @@ use crate::store::codec::push_seq;
 use crate::store::origin::Projection;
 use crate::store::remote::{Located, ResultDisclosure};
 use crate::store::{
-    AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemoteMember,
-    RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
-    RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, RemoteWork, RowHead, StorageError, Txn, Written,
+    AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemotePageAttempt,
+    RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, RemoteWork,
+    RowHead, StorageError, Txn, Written,
 };
 use crate::types::{
-    Attempt, HeldWritten, Membership, Origin, OriginKind, PageRow, RemoteHeldWrite, RemoteVerdicts,
+    Attempt, HeldWritten, Membership, Origin, OriginKind, RemoteHeldWrite, RemoteVerdicts,
 };
 
 fn unwritten() -> RemotePageWriteResult {
@@ -96,13 +96,11 @@ impl Subscription<'_> {
                     }
                     Ok(())
                 })?;
-                let files = txn.remote_files_drop(subscription)?;
                 txn.driver
                     .keys(&mut |keys| keys.page_delete(&identity, subscription))?;
                 Ok(RemotePageWriteResult {
                     projection,
                     projection_deleted: membered.deleted,
-                    files,
                     unlisted: membered.unlisted,
                     ..unwritten()
                 })
@@ -185,7 +183,10 @@ impl HeldPage<'_> {
 
     /// docs/spec/storage/layout.md, Memberships
     #[cfg(feature = "counters")]
-    pub fn members(&self, subscription: &str) -> Result<Vec<RemoteMember>, StorageError> {
+    pub fn members(
+        &self,
+        subscription: &str,
+    ) -> Result<Vec<crate::store::RemoteMember>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             txn.driver
@@ -198,31 +199,6 @@ impl HeldPage<'_> {
             let identity = txn.identity_key.read();
             txn.driver
                 .keys(&mut |keys| keys.membership_page(&identity, subscription))
-        })
-    }
-
-    /// docs/spec/fields/feeds.yaml, Piece
-    pub fn took(
-        &self,
-        subscription: &str,
-        members: &[RemoteMember],
-    ) -> Result<Vec<PageRow>, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.driver.keys(&mut |keys| {
-                let mut took = Vec::new();
-                for member in members {
-                    let files = keys.file_row_holdings(&identity, subscription, member)?;
-                    if !files.is_empty() {
-                        took.push(PageRow {
-                            member: member.clone(),
-                            grants: Vec::new(),
-                            files,
-                        });
-                    }
-                }
-                Ok(took)
-            })
         })
     }
 
@@ -484,7 +460,15 @@ impl Txn<'_> {
                 if !self.membership_lent(&held.page, held.lent.as_deref())? {
                     return Ok(None);
                 }
-                let result = self.remote_page_write(&held.page, false)?;
+                // docs/spec/storage/layout.md, Assets
+                let part = pages
+                    .last()
+                    .and_then(|last| {
+                        (last.page.results.iter())
+                            .find(|part| part.position == held.record.position)
+                    })
+                    .map(|part| (part.key.as_str(), part.position.as_str()));
+                let result = self.remote_page_write(&held.page, part, false)?;
                 if result.stale {
                     return Ok(None);
                 }
@@ -853,7 +837,11 @@ impl RemotePage<'_> {
             txn.validate_remote_pull(pull)?;
             let clock = EmbeddedStore::authoritative_clock(&pull.projections);
             let result = txn.atomic(|| {
-                let result = txn.remote_page_write(pull, true)?;
+                let part = pull
+                    .results
+                    .first()
+                    .map(|part| (part.key.as_str(), part.position.as_str()));
+                let result = txn.remote_page_write(pull, part, true)?;
                 if !result.stale {
                     txn.page_forget(&pull.subscription)?;
                 }

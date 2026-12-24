@@ -21,6 +21,8 @@ import { ensureReplicatedTable } from "../schema/define";
 import { fieldValue } from "../schema/field";
 import { EMBEDDED, Embedded, type Placement, type Written as Placed } from "../schema/embedded";
 import { root } from "../schema/disclosure";
+import { Asked } from "./asked";
+import { Described } from "./described";
 import { ProjectedQuery } from "./hosted";
 import { DocumentSize } from "../lib/size";
 import { Lineages } from "./lineage";
@@ -216,6 +218,8 @@ export class Capture implements HostedReader {
   /** {@link Caller} */
   readonly bounds: Bounds;
   minted: Minted[] = [];
+  /** docs/spec/files/hosted.yaml, Rows */
+  readonly asked = new Asked();
   /** {@link Single}, {@link Page}, {@link Grown} */
   paging: Paginated | undefined;
   readonly meter: Meter;
@@ -277,7 +281,7 @@ export class Capture implements HostedReader {
 
   /** {@link Serial} */
   get system(): HostedReader["system"] {
-    return this.turn.through(this.real.system);
+    return new Described(this.turn.through(this.real.system), this.asked);
   }
 
   /** {@link Deployment} */

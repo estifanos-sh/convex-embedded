@@ -1207,8 +1207,7 @@ pub struct FileMetadata {
     pub sha256: String,
     pub size: i64,
     pub content_type: Option<String>,
-    pub url: Option<String>,
-    pub created_time: i64,
+    pub created_time: Option<i64>,
     pub updated_time: i64,
 }
 
@@ -1220,10 +1219,9 @@ impl FileMetadata {
         out.option(self.content_type.as_ref(), &mut |out, v0| {
             out.str(v0);
         });
-        out.option(self.url.as_ref(), &mut |out, v0| {
-            out.str(v0);
+        out.option(self.created_time.as_ref(), &mut |out, v0| {
+            out.i64(*v0);
         });
-        out.i64(self.created_time);
         out.i64(self.updated_time);
     }
 
@@ -1233,8 +1231,7 @@ impl FileMetadata {
             sha256: input.str()?,
             size: input.i64()?,
             content_type: input.option(&mut |input| input.str())?,
-            url: input.option(&mut |input| input.str())?,
-            created_time: input.i64()?,
+            created_time: input.option(&mut |input| input.i64())?,
             updated_time: input.i64()?,
         })
     }
@@ -6782,9 +6779,8 @@ impl FileMetadata {
             input.slice()?;
         }
         if input.bool()? {
-            input.slice()?;
+            input.i64()?;
         }
-        input.i64()?;
         input.i64()?;
         Ok(())
     }

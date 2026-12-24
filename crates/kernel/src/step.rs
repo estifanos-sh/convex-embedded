@@ -327,7 +327,7 @@ impl Core {
             return;
         };
         let store = &*self.store;
-        let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
+        let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None, None);
         self.watches.write(&lens, client, &mut self.broken);
         client.list(now, self.peers.listing(), &mut self.watches);
         client.home(now, self.peers.rooms.asks(), &mut self.watches);
@@ -419,7 +419,12 @@ impl Core {
                 self.tally.reread(rereads);
             }
         }
-        let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, Some(&*client));
+        let lens = dispatch::lens(
+            self.handlers.as_ref(),
+            &self.calls,
+            Some(&*client),
+            self.urls.directory(),
+        );
         self.watches.took(&lens, &mut self.outbox, &mut self.broken);
         self.watches.report(&mut self.outbox);
         let moved = self.peers.land(&self.store, client, &mut self.broken);

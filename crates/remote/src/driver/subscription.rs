@@ -179,7 +179,6 @@ impl PullLane {
                     table: change.row.table.to_string(),
                     server_document_id: change.row.id.to_string(),
                 },
-                files: change.files.into(),
                 grants: change.caps.into(),
             });
             projections.push(AuthoritativeRow {
@@ -377,15 +376,7 @@ impl PullLane {
         tick.events
             .extend(apply.landed.into_iter().map(TickEvent::Landed));
         tick.revisions(apply.projection.reroots, crate::Retained::Archive);
-        for id in apply.files {
-            tick.row(ChangedRow {
-                table: "_storage".to_owned(),
-                id,
-                fields: Vec::new(),
-                paged: false,
-                deleted: false,
-            });
-        }
+        tick.stored(apply.files);
         if emit_result && let Some(key) = apply.result_changed {
             tick.result(key);
         }

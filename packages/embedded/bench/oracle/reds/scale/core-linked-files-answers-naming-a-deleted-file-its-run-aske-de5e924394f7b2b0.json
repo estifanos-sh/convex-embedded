@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core linked files",
-  "gate": "answers naming a deleted file its run asked for that do not say it is gone",
-  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
-  "cause": "1 of 1: an answer states a file only with a returned row that names it, so a query that returns the id alone leaves the device to answer null of every file it does not hold, deleted or not. The fix says a file is gone where the run asked for it and its result names its id"
-}

@@ -42,6 +42,8 @@ pub(crate) struct Lens<'a> {
     pub(crate) calls: &'a crate::calls::Calls,
     pub(crate) hashes: (&'a str, &'a str),
     pub(crate) client: Option<&'a Client>,
+    /// docs/spec/files/reads.yaml, Local
+    pub(crate) directory: Option<&'a str>,
 }
 
 impl Lens<'_> {

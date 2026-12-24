@@ -130,7 +130,7 @@ data class Schema(val hash: String, val tables: List<sh.estifanos.convex.embedde
 
 data class IdentityState(val identityKey: String, val identity: sh.estifanos.convex.embedded.wire.Value? = null)
 
-data class FileMetadata(val storageId: String, val sha256: String, val size: Long, val createdTime: Long, val updatedTime: Long, val contentType: String? = null, val url: String? = null)
+data class FileMetadata(val storageId: String, val sha256: String, val size: Long, val updatedTime: Long, val contentType: String? = null, val createdTime: Long? = null)
 
 data class FileStoreInput(val storageId: String, val createdTime: Long, val updatedTime: Long, val contentType: String? = null, val sha256: String? = null)
 
@@ -1157,8 +1157,7 @@ internal fun writeFileMetadata(out: Writer, value: FileMetadata) {
   out.str(value.sha256)
   out.i64(value.size)
   out.option(value.contentType) { o0 -> out.str(o0) }
-  out.option(value.url) { o0 -> out.str(o0) }
-  out.i64(value.createdTime)
+  out.option(value.createdTime) { o0 -> out.i64(o0) }
   out.i64(value.updatedTime)
 }
 
@@ -1167,10 +1166,9 @@ internal fun readFileMetadata(input: Reader): FileMetadata {
   val f_sha256 = input.str()
   val f_size = input.i64()
   val f_contentType = input.option { input.str() }
-  val f_url = input.option { input.str() }
-  val f_createdTime = input.i64()
+  val f_createdTime = input.option { input.i64() }
   val f_updatedTime = input.i64()
-  return FileMetadata(storageId = f_storageId, sha256 = f_sha256, size = f_size, contentType = f_contentType, url = f_url, createdTime = f_createdTime, updatedTime = f_updatedTime)
+  return FileMetadata(storageId = f_storageId, sha256 = f_sha256, size = f_size, contentType = f_contentType, createdTime = f_createdTime, updatedTime = f_updatedTime)
 }
 
 internal fun writeFileStoreInput(out: Writer, value: FileStoreInput) {

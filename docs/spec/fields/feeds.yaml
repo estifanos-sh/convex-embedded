@@ -7,14 +7,6 @@ Disclose:
     their fields hold.
   from: [fields/disclosure.Capability, fields/disclosure.Lazy, principles.Authorization]
 
-Piece:
-  rule: >-
-    A split's half (queries/pagination.yaml, Split) names the rows it took over from the page it split from without their
-    manifests or files, and discloses and holds of each what that page disclosed and held, stored
-    with the row in its write ahead of the page's own: a field or file a row the half holds still
-    reads stays held when the page lets the row go.
-  from: [fields/log.Followed, Durable, sync/pages.Watch, files/hosted.Leaves]
-
 Tail:
   rule: >-
     A field's tail is its own `tail` read, never a page's (sync/pages.yaml, Watch): it is subscribed

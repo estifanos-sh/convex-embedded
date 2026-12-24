@@ -212,6 +212,7 @@ impl Txn<'_> {
     pub(in super::super) fn remote_page_write(
         &self,
         pull: &RemotePageWrite,
+        part: Option<(&str, &str)>,
         whole: bool,
     ) -> Result<RemotePageWriteResult, StorageError> {
         let results = &pull.results;
@@ -265,7 +266,6 @@ impl Txn<'_> {
         let Membered {
             deleted: projection_deleted,
             entered,
-            exited,
             unlisted,
         } = self.membership_snapshot_write(
             &pull.subscription,
@@ -278,20 +278,15 @@ impl Txn<'_> {
         if !unmapped.is_empty() {
             self.remote_page_adopt(&carried, kept, &unmapped, (&mut projection, &mut ids))?;
         }
-        let (files, downloads) = if pull.kept {
-            (Vec::new(), false)
-        } else {
-            self.remote_files_write(
-                &pull.subscription,
-                &pull.holdings,
-                &exited,
-                &pull.files,
-                pull.received_time,
-            )?
+        // docs/spec/storage/layout.md, Parts
+        let (mut files, downloads) = match part.filter(|_| !pull.kept) {
+            Some(part) => self.remote_files_write(part, &pull.files, pull.received_time)?,
+            None => (Vec::new(), false),
         };
         self.remote_page_grants(pull, &located)?;
         let members = (!pull.kept).then_some((pull.subscription.as_str(), &pull.members));
-        let result_changed = self.remote_results_write(results, &dropped, pull.read_at, members)?;
+        let result_changed =
+            self.remote_results_write(results, (&dropped, &mut files), pull.read_at, members)?;
         let mut written = RemotePageWriteResult {
             projection,
             projection_deleted,
@@ -448,7 +443,7 @@ impl Txn<'_> {
     pub(super) fn remote_results_write(
         &self,
         results: &[ResultEntry],
-        dropped: &[(String, String)],
+        (dropped, files): (&[(String, String)], &mut Vec<String>),
         landed: Option<i64>,
         members: Option<(&str, &Membership)>,
     ) -> Result<Option<String>, StorageError> {
@@ -459,8 +454,9 @@ impl Txn<'_> {
             }
         }
         for (key, position) in dropped {
-            if self.result_part_delete(key, position)? {
+            if let Some(left) = self.result_part_delete(key, position)? {
                 changed = Some(key.clone());
+                files.extend(left);
             }
         }
         Ok(changed)

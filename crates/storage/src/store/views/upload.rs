@@ -1,7 +1,7 @@
 use super::{scoped, subviews};
 use crate::store::refs::Settled;
 use crate::store::{
-    CommitResult, FileMetadata, IdMap, IdMappingContent, PendingUpload, StorageError, UploadClaim,
+    CommitResult, IdMap, IdMappingContent, PendingUpload, StorageError, UploadClaim,
     UploadLeaseWrite, UploadReceipt,
 };
 
@@ -71,7 +71,6 @@ impl Upload<'_> {
         &self,
         local_storage_id: &str,
         convex_id: &str,
-        url: Option<&str>,
         now_ms: i64,
     ) -> Result<Option<CommitResult>, StorageError> {
         self.store.read(|txn| {
@@ -85,24 +84,9 @@ impl Upload<'_> {
                 let existing = txn.id_read("_storage", local_storage_id)?;
                 let identity = txn.identity_key.read();
                 let owner = txn.store().owner();
-                let completed = txn.driver.keys(&mut |keys| {
-                    if !keys.upload_complete(&identity, local_storage_id, owner)? {
-                        return Ok(false);
-                    }
-                    // docs/spec/files/upload.yaml, Bind
-                    if let Some(url) = url
-                        && let Some(held) = keys.file_read(&identity, local_storage_id)?
-                    {
-                        keys.file_write(
-                            &identity,
-                            &FileMetadata {
-                                url: Some(url.to_owned()),
-                                ..held
-                            },
-                        )?;
-                    }
-                    Ok(true)
-                })?;
+                let completed = txn
+                    .driver
+                    .keys(&mut |keys| keys.upload_complete(&identity, local_storage_id, owner))?;
                 drop(identity);
                 if !completed {
                     return Ok(None);

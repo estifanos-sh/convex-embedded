@@ -1754,7 +1754,7 @@ impl Session<'_, '_> {
                 .files
                 .iter()
                 .filter(|(file, _)| !effects.deletes.contains(&file.storage_id))
-                .map(|(file, _)| file_row(file))
+                .filter_map(|(file, _)| file_row(file))
                 .collect(),
             _ => Vec::new(),
         };
@@ -1797,11 +1797,13 @@ impl Session<'_, '_> {
                 "_storage" => {
                     for file in self.env.store.file().page(&walk).map_err(authored)? {
                         count += 1;
-                        at = Some((file.created_time, file.storage_id.clone()));
+                        at = file
+                            .created_time
+                            .map(|time| (time, file.storage_id.clone()));
                         if self.state.effects.deletes.contains(&file.storage_id) {
                             continue;
                         }
-                        let Some(written) = Written::decode(file_row(&file)) else {
+                        let Some(written) = file_row(&file).and_then(Written::decode) else {
                             continue;
                         };
                         if Self::system_taken(stream, written, read) {
@@ -1865,13 +1867,20 @@ impl Session<'_, '_> {
                         .map_err(authored)?;
                     filing.id()
                 }
-                Some(hosted) => match self.mapped(candidate, hosted)? {
-                    Some(local) => {
-                        mapped = local;
-                        &mapped
-                    }
-                    None => continue,
-                },
+                Some(hosted) => {
+                    let Some(local) = self.mapped(candidate, hosted)? else {
+                        // docs/spec/files/reads.yaml, Uninstalled
+                        if candidate == "_storage" {
+                            if !self.state.mutation {
+                                self.state.tracker.doc(candidate, id);
+                            }
+                            self.unfiled(id, id)?;
+                        }
+                        continue;
+                    };
+                    mapped = local;
+                    &mapped
+                }
                 None => continue,
             };
             if !self.state.mutation {
@@ -1884,8 +1893,8 @@ impl Session<'_, '_> {
                 }
                 return Ok(row);
             }
-            if candidate == "_storage" && !self.state.effects.deletes.contains(local) {
-                self.unheld(local, id)?;
+            if candidate == "_storage" {
+                self.unfiled(local, id)?;
             }
         }
         Ok(vec![Tag::NULL])
@@ -1896,14 +1905,15 @@ impl Session<'_, '_> {
         Ok(match table {
             "_storage" if self.state.effects.deletes.contains(local) => None,
             "_storage" => match self.state.effects.files.get(local) {
-                Some((file, _)) => Some(file_row(file)),
+                Some((file, _)) => file_row(file),
                 None => self
                     .env
                     .store
                     .file()
                     .read(local)
                     .map_err(authored)?
-                    .map(|file| file_row(&file)),
+                    .as_ref()
+                    .and_then(file_row),
             },
             "_scheduled_functions" => match self.state.effects.schedules.get(local) {
                 Some(job) => Some(self.job_row(job)),
@@ -2224,14 +2234,15 @@ fn between(
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Systems
-fn file_row(file: &storage::FileMetadata) -> Vec<u8> {
+/// docs/spec/runtime/dispatch.yaml, Systems; docs/spec/files/hosted.yaml, Dated
+fn file_row(file: &storage::FileMetadata) -> Option<Vec<u8>> {
+    let created = file.created_time?;
     let sha256 = sha256_base64(&file.sha256);
     let write = |out: &mut Writer| {
         out.byte(Tag::OBJECT);
         out.count(4 + usize::from(file.content_type.is_some()));
         out.str("_creationTime");
-        Value::Float64(file.created_time as f64).write(out);
+        Value::Float64(created as f64).write(out);
         out.str("_id");
         string(out, &file.storage_id);
         if let Some(content_type) = &file.content_type {
@@ -2243,7 +2254,7 @@ fn file_row(file: &storage::FileMetadata) -> Vec<u8> {
         out.str("size");
         Value::Float64(file.size as f64).write(out);
     };
-    written(&write)
+    Some(written(&write))
 }
 
 #[cold]

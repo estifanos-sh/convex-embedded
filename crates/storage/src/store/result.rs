@@ -266,34 +266,42 @@ impl Txn<'_> {
         Ok(false)
     }
 
-    pub(crate) fn result_delete(&self, key: &str) -> Result<(), StorageError> {
+    /// docs/spec/files/hosted.yaml, Leaves
+    pub(crate) fn result_delete(&self, key: &str) -> Result<Vec<String>, StorageError> {
         let identity = self.identity_key.read();
         let positions = self
             .driver
             .keys(&mut |keys| keys.result_positions(&identity, key))?;
+        let mut files = Vec::new();
         for position in positions {
-            self.result_part_delete(key, &position)?;
+            files.extend(
+                self.result_part_delete(key, &position)?
+                    .into_iter()
+                    .flatten(),
+            );
         }
         self.driver.keys(&mut |keys| {
             for position in keys.results_left(&identity, key)? {
                 keys.result_left_write(&identity, key, &position, false)?;
             }
             Ok(())
-        })
+        })?;
+        Ok(files)
     }
 
+    /// docs/spec/files/hosted.yaml, Leaves
     pub(crate) fn result_part_delete(
         &self,
         key: &str,
         position: &str,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Option<Vec<String>>, StorageError> {
         let identity = self.identity_key.read();
         let Some(stored) = self.driver.keys(&mut |keys| {
             keys.result_left_write(&identity, key, position, false)?;
             keys.result_part_stored(&identity, key, position)
         })?
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let part = stored.entry.part();
         let mut indexed = stored.unheld;
@@ -308,7 +316,8 @@ impl Txn<'_> {
             }
             Ok(())
         })?;
-        Ok(true)
+        drop(identity);
+        self.remote_files_drop((key, position)).map(Some)
     }
 
     pub(super) fn result_member_disclosed(

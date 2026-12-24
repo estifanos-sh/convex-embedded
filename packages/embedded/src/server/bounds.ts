@@ -78,11 +78,11 @@ export class Bounds {
   }
 
   /** {@link Caller} */
-  async identity(
+  async principal(
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth" | "runQuery">,
-  ): Promise<string | undefined> {
+  ): Promise<Principal | undefined> {
     this.#observed = true;
-    return (await Principal.open(ctx, this.#users))?.key;
+    return await Principal.open(ctx, this.#users);
   }
 
   /** {@link Sealed} */

@@ -1920,6 +1920,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             sha256: string;
             size: number;
             storageId: string;
+            user?: string;
           };
         },
         string,
@@ -1948,7 +1949,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             identity?: string;
             localStorageId: string;
             replicaId: string;
-            sealed: boolean;
+            sealed: false | string;
             sha256: string;
             size: number;
           };
@@ -1956,11 +1957,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         string | null,
         Name
       >;
-      sealed: FunctionReference<
+      seals: FunctionReference<
         "query",
         "internal",
-        { storageIds: Array<string> },
-        Array<string>,
+        { caller?: string; storageIds: Array<string> },
+        Array<"plain" | "sealed" | { row: string; table: string }>,
         Name
       >;
     };

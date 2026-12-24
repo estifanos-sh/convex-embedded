@@ -36,7 +36,7 @@ impl Results<'_> {
             .read(|txn| txn.atomic(|| txn.result_confirm((epoch, through), live, left)))
     }
 
-    pub fn delete(&self, key: &str) -> Result<(), StorageError> {
+    pub fn delete(&self, key: &str) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.atomic(|| txn.result_delete(key)))
     }
 }

@@ -84,7 +84,7 @@ const pushRequestValidator = () =>
       partition: v.string(),
       sha256: v.string(),
       size: v.number(),
-      sealed: v.boolean(),
+      sealed: v.union(v.literal(false), v.string()),
       contract: contractValidator(),
       epoch: epochValidator(),
     }),
@@ -151,7 +151,7 @@ type OpenAnswer = Infer<ReturnType<typeof openAnswerValidator>>;
 const uploadAnswerValidator = () =>
   v.union(
     v.object({ uploadUrl: v.string() }),
-    v.object({ storageId: v.string(), url: v.union(v.string(), v.null()) }),
+    v.object({ storageId: v.string() }),
     v.object({ unbound: v.literal(true) }),
   );
 type UploadAnswer = Infer<ReturnType<typeof uploadAnswerValidator>>;
@@ -371,7 +371,8 @@ export class Push {
     if (request.localStorageId.length === 0) {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An upload's localStorageId is empty.");
     }
-    const identity = (await Principal.open(ctx))?.key;
+    const principal = await Principal.open(ctx);
+    const identity = principal?.key;
     if (request.partition !== (identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY))
       return { unbound: true };
     const key = {
@@ -392,22 +393,27 @@ export class Push {
           "An upload's size must be a nonnegative safe integer.",
         );
       }
+      if (request.sealed !== false && !/^[0-9a-f]{16}$/.test(request.sealed)) {
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "An upload's sealed names its sender by 16 lowercase hex digits, or is false.",
+        );
+      }
       const bound = await ctx.runMutation(component.protocol.reserve, {
         request: { ...key, sha256: request.sha256, size: request.size, sealed: request.sealed },
         epoch: request.epoch,
       });
       return bound === null
         ? { uploadUrl: await ctx.storage.generateUploadUrl() }
-        : await Push.bound(ctx, bound);
+        : { storageId: bound };
     }
     const storageId = ctx.db.system.normalizeId("_storage", request.storageId);
     const stored = storageId === null ? null : await ctx.db.system.get("_storage", storageId);
     if (stored === null) {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `File ${request.storageId} not found.`);
     }
-    return await Push.bound(
-      ctx,
-      await ctx.runMutation(component.protocol.bind, {
+    return {
+      storageId: await ctx.runMutation(component.protocol.bind, {
         request: {
           ...key,
           storageId: stored._id,
@@ -415,16 +421,11 @@ export class Push {
           sha256: Hex.encode(unbase64(stored.sha256)),
           size: stored.size,
           creationTime: stored._creationTime,
+          ...(principal === undefined ? {} : { user: principal.name }),
         },
         epoch: request.epoch,
       }),
-    );
-  }
-
-  /** {@link Bind} */
-  private static async bound(ctx: Ctx, storageId: string): Promise<UploadAnswer> {
-    const id = ctx.db.system.normalizeId("_storage", storageId);
-    return { storageId, url: id === null ? null : await ctx.storage.getUrl(id) };
+    };
   }
 
   /** {@link Seeded} */

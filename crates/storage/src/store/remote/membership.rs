@@ -42,7 +42,6 @@ impl Txn<'_> {
             return Ok(Membered {
                 deleted: 0,
                 entered,
-                exited,
                 unlisted: Vec::new(),
             });
         }
@@ -83,7 +82,6 @@ impl Txn<'_> {
         Ok(Membered {
             deleted: projection_deleted,
             entered,
-            exited,
             unlisted,
         })
     }

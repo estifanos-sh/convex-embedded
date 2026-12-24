@@ -42,6 +42,7 @@ import { Transport } from "./transport";
 import { Meter } from "../component/meter";
 import { Tally } from "./tally";
 import { Limit, type Usage } from "../lib/limit";
+import { askedValidator } from "./asked";
 import { drawValidator, type Draw } from "./evaluation";
 import { transportValidator, type QueryTransport } from "./queried";
 import { mintedValidator, paginatedValidator, trackedRowValidator } from "./query";
@@ -98,6 +99,8 @@ export const nestedAnswerValidator = () =>
     value: v.any(),
     paging: v.optional(paginatedValidator()),
     minted: v.optional(v.array(mintedValidator())),
+    /** docs/spec/files/hosted.yaml, Rows */
+    asked: v.optional(v.array(askedValidator())),
     /** docs/spec/sync/pages.yaml, Caller */
     caller: v.optional(v.literal(true)),
     /** docs/spec/runtime/limits/transactions.yaml, Guarded */
@@ -252,15 +255,23 @@ export class Nest {
         throw hostedError("EMBEDDED_INVARIANT", `${name}'s chunk ${at} named another answer.`);
       text += next.text;
     }
-    const { value, read, rows, paging, minted, caller, ...learned } = nestedAnswerCrossing.decode(
-      Value.convex(Value.parse(text)),
-    );
+    const {
+      value,
+      read,
+      rows,
+      paging,
+      minted,
+      asked: files,
+      caller,
+      ...learned
+    } = nestedAnswerCrossing.decode(Value.convex(Value.parse(text)));
     await loaded?.learned(learned.loaded);
     this.capture.bounds.absorb(caller === true);
     this.capture.watched(read ?? []);
     if (paging !== undefined) this.capture.carry(paging);
     this.capture.add(rows ?? []);
     this.capture.minted.push(...(minted ?? []));
+    this.capture.asked.absorb(files ?? []);
     return value;
   }
 

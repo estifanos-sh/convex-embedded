@@ -78,7 +78,8 @@ pub(crate) struct Upload<'a> {
 }
 
 impl Upload<'_> {
-    pub(crate) fn reserve(&self) -> RemoteResult<crate::ConvexArgs> {
+    /// docs/spec/fields/sealed.yaml, Stated
+    pub(crate) fn reserve(&self, handle: Option<String>) -> RemoteResult<crate::ConvexArgs> {
         const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
         if !(0..=MAX_SAFE_INTEGER).contains(&self.pending.size) {
             return Err(RemoteError::protocol(
@@ -89,7 +90,10 @@ impl Upload<'_> {
             .object("upload")
             .text("sha256", &self.pending.sha256)
             .number("size", self.pending.size)
-            .value("sealed", ::value::Value::Boolean(self.pending.sealed))
+            .value(
+                "sealed",
+                handle.map_or(::value::Value::Boolean(false), ::value::Value::String),
+            )
             .request())
     }
 
@@ -114,10 +118,7 @@ impl Upload<'_> {
 pub(crate) enum Reservation {
     Url(String),
     /// docs/spec/files/upload.yaml, Bind
-    Bound {
-        storage_id: String,
-        url: Option<String>,
-    },
+    Bound(String),
     /// docs/spec/files/upload.yaml, Partitioned
     Unbound,
 }
@@ -127,21 +128,18 @@ impl Reservation {
         let fields = Spans::exact(
             value.bytes(),
             "upload reservation",
-            &["uploadUrl", "storageId", "url", "unbound"],
+            &["uploadUrl", "storageId", "unbound"],
         )?;
         match (
             fields.present_string("uploadUrl")?,
             fields.present_string("storageId")?,
             fields.optional_boolean("unbound")?,
         ) {
-            (Some(url), None, None) if fields.present("url").is_none() => Ok(Self::Url(url)),
-            (None, Some(storage_id), None) => Ok(Self::Bound {
-                storage_id,
-                url: fields.optional_string("url")?,
-            }),
+            (Some(url), None, None) => Ok(Self::Url(url)),
+            (None, Some(storage_id), None) => Ok(Self::Bound(storage_id)),
             (None, None, Some(true)) => Ok(Self::Unbound),
             _ => Err(RemoteError::protocol(
-                "upload reservation must answer one of uploadUrl, storageId with its url, or unbound",
+                "upload reservation must answer one of uploadUrl, storageId, or unbound",
             )),
         }
     }

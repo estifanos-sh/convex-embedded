@@ -20,13 +20,18 @@ interface Candidate<R> {
 export class Matched<R extends Handed> {
   readonly #documents: Record<string, Candidate<R>> = CREATE(null);
   readonly #revisions: Record<string, Candidate<R>> = CREATE(null);
+  readonly #files: Record<string, Candidate<R>> = CREATE(null);
   readonly #returned: R[] = [];
 
   constructor(rows: readonly R[]) {
     for (let at = 0; at < rows.length; at += 1) {
       const row = rows[at];
       if (row?.fields === undefined) continue;
-      const named = OWN(row.fields, "_id") ? this.#documents : this.#revisions;
+      const named = OWN(row.fields, "_id")
+        ? this.#documents
+        : OWN(row.fields, "revId")
+          ? this.#revisions
+          : this.#files;
       named[row.name] = { row, fields: row.fields, keys: KEYS(row.fields), added: false };
     }
   }
@@ -39,6 +44,7 @@ export class Matched<R extends Handed> {
   visit(held: Record<string, unknown>): void {
     this.#match(held, this.#documents, OWN(held, "_id") ? held._id : undefined);
     this.#match(held, this.#revisions, OWN(held, "revId") ? held.revId : undefined);
+    this.#match(held, this.#files, OWN(held, "storageId") ? held.storageId : undefined);
   }
 
   #match(held: Record<string, unknown>, named: Record<string, Candidate<R>>, name: unknown): void {

@@ -39,7 +39,7 @@ impl Domain {
     pub const SUBSCRIPTION_KEY: Self = Self::new(b"convex-embedded/remote/subscription-key\0");
     /// A device-minted page id.
     pub const PAGE_ID: Self = Self::new(b"convex-embedded/remote/page-id\0");
-    /// A page row's fingerprint: its table, id, body, manifests and files.
+    /// A page row's fingerprint: its table, id, body, manifests, room units, lineage and refs.
     pub const MEMBER: Self = Self::new(b"convex-embedded/remote/member\0");
     /// The key a record's row prints are keyed by, from its seed.
     pub const PRINT_KEY: Self = Self::new(b"convex-embedded/remote/record-print-key\0");

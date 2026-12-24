@@ -40,29 +40,16 @@ export const fileUrl = local.action({
   handler: (ctx, { id }): Promise<string | null> => ctx.storage.getUrl(id),
 });
 
-const renamed = makeFunctionReference<
-  "mutation",
-  { vault: GenericId<"vaults">; id: GenericId<"sealedFiles">; file: GenericId<"_storage"> },
-  null
->("vaults:rename");
-
 /**
- * What `getUrl` answers of the stored file `id` before and after the action awaits an effect, a
- * refusal caught as `null`: `rename` run as a nested mutation where one is given, and otherwise a
- * `fetch` its host answers when it likes (docs/spec/fields/sealed.yaml, Served).
+ * What `getUrl` answers of the stored file `id` before and after the action awaits a `fetch` its host
+ * answers when it likes, a refusal caught as `null` (docs/spec/fields/sealed.yaml, Served).
  */
 export const fileReread = local.action({
-  args: {
-    id: v.id("_storage"),
-    rename: v.optional(
-      v.object({ vault: v.id("vaults"), id: v.id("sealedFiles"), file: v.id("_storage") }),
-    ),
-  },
-  handler: async (ctx, { id, rename }): Promise<(string | null)[]> => {
+  args: { id: v.id("_storage") },
+  handler: async (ctx, { id }): Promise<(string | null)[]> => {
     const read = () => ctx.storage.getUrl(id).catch(() => null);
     const before = await read();
-    if (rename === undefined) await fetch("https://host.test/");
-    else await ctx.runMutation(renamed, rename);
+    await fetch("https://host.test/");
     return [before, await read()];
   },
 });

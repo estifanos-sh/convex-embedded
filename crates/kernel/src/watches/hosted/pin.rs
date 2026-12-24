@@ -6,8 +6,9 @@ use super::super::scope::Watch;
 use crate::handlers::cursor::{self, Cursor, Place};
 use crate::handlers::registry::{self};
 use crate::handlers::tracker::{Copied, Paged};
-use crate::handlers::{End, Ends, Opened, Pins, Reads, Split};
+use crate::handlers::{End, Ends, Pins, Reads, Split, device_url, gone};
 use crate::outbox::Outbox;
+use crate::sealer::{Sealer, Unread};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use storage::{ResultEntry, StorageError};
@@ -27,13 +28,20 @@ impl Watches {
         reads: &Reads,
         (kept, result): (&mut Kept, &ResultEntry),
         run: Option<&Value>,
-        lens: &Lens<'_>,
+        (lens, sealer): (&Lens<'_>, &mut Sealer),
     ) -> Result<Option<Cache>, StorageError> {
-        // docs/spec/fields/sealed.yaml, Served
-        let urls = match &reads.opened {
-            Opened::Unnamed => return Ok(None),
-            Opened::Named(urls) => urls.clone(),
-            Opened::Unopened => BTreeMap::new(),
+        let mut files = Copied::default();
+        let urls = self.served(step, kept.held.key(), (lens, sealer), &mut files)?;
+        let Some(entry) = self.watched.get_mut(&watch) else {
+            return Ok(None);
+        };
+        // docs/spec/files/reads.yaml, Uninstalled
+        let Some(urls) = urls else {
+            entry.view.localized = Some(Box::new(Localized {
+                copied: files,
+                ..Localized::default()
+            }));
+            return Ok(None);
         };
         let reading = match &mut kept.reading {
             Some(reading) => reading,
@@ -59,7 +67,7 @@ impl Watches {
         let localized = entry.view.localized.insert(Box::new(Localized {
             unnamed: retained.unnamed,
             paired: retained.paired,
-            copied: Copied::default(),
+            copied: files,
         }));
         match reconstructed {
             // docs/spec/runtime/dispatch.yaml, Localized
@@ -67,7 +75,7 @@ impl Watches {
             Ok(Some(mut spliced)) => {
                 spliced.localize(urls);
                 entry.view.unresolved = None;
-                localized.copied = retained.copied;
+                localized.copied.join(retained.copied);
                 let ended = self.end(watch, reads, &mut spliced, kept.turn.is_some(), past);
                 Ok(ended.map(|()| spliced.cache()))
             }
@@ -86,6 +94,53 @@ impl Watches {
                 Ok(None)
             }
         }
+    }
+
+    /// docs/spec/files/hosted.yaml, Rows; docs/spec/fields/sealed.yaml, Served
+    fn served(
+        &mut self,
+        step: &storage::Step<'_>,
+        key: &str,
+        (lens, sealer): (&Lens<'_>, &mut Sealer),
+        read: &mut Copied,
+    ) -> Result<Option<BTreeMap<String, Option<String>>>, StorageError> {
+        let mut urls = BTreeMap::new();
+        let mut landed = true;
+        for (local, file) in step.file().told(key)? {
+            let Some(served) = file.served else {
+                continue;
+            };
+            read.row("_storage", &local, std::iter::empty());
+            let metadata = step.file().read(&local)?;
+            let url = match metadata.filter(storage::FileMetadata::held) {
+                Some(metadata) => match sealer.opening(step, &metadata) {
+                    Ok(opening) => device_url(step, lens.directory, &metadata, opening),
+                    Err(Unread::Refused(_)) => Ok(Value::Null),
+                    Err(Unread::Unloaded) => {
+                        landed = false;
+                        continue;
+                    }
+                },
+                None => match gone(step, value::RowId::decode(&local)) {
+                    Ok(true) => Ok(Value::Null),
+                    Ok(false) => {
+                        landed = false;
+                        continue;
+                    }
+                    Err(fault) => Err(fault),
+                },
+            };
+            match url {
+                Ok(Value::String(url)) => urls.insert(served.url, Some(url)),
+                Ok(_) => urls.insert(served.url, None),
+                Err(fault) => {
+                    self.hosts.faults.push(("cache.serve", *fault));
+                    landed = false;
+                    continue;
+                }
+            };
+        }
+        Ok(landed.then_some(urls))
     }
 
     /// docs/spec/queries/pagination.yaml, Unnamed

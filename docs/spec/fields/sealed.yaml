@@ -105,9 +105,9 @@ Stated:
   rule: >-
     A file's own record states whether its bytes are an envelope (File), and nothing else decides
     it, neither its content type nor its bytes: the device records it of a file it seals
-    (Attached), its reservation carries it to the deployment, which keeps it with the upload
-    (files/upload.yaml, Reserve), and a page that discloses the file states it from that upload
-    (files/hosted.yaml, Rows). A file no reservation states sealed, one the deployment or a plain
+    (Attached), its reservation carries it to the deployment with the handle its header names, which
+    the deployment keeps with the upload (files/upload.yaml, Reserve), and an answer that discloses
+    the file's URL states it from that upload (files/hosted.yaml, Rows). A file no reservation states sealed, one the deployment or a plain
     upload stored, is plain whatever its content type and bytes, served as stored and never read
     as an envelope; one stated sealed is opened as Served states. A sealed file field decides by
     that record against its audience row's keyedness (Audience), on the device at the commit and
@@ -117,6 +117,29 @@ Stated:
     sealed file's record by its source, `sealed` (storage/outbox.md, Items).
   from: [File, Attached, files/upload.Reserve, files/hosted.Rows, principles.Explicit]
 
+Named:
+  rule: >-
+    An answer that discloses a sealed file's URL names the vault it is sealed for, by its table and
+    own id, only to a caller its newest keyed root seats as a reader, and tells any other only that
+    it is sealed, whichever the reason. The vault is the one the uploader filed the header's sender
+    under, decided as the upload binds: his filings of that handle name one vault whose newest keyed
+    root seats him, member or sealer, or they name none for good. With none filed yet, since the
+    record that files it waits for the upload (files/upload.yaml, Order), the first he files after
+    decides, and nothing later does: the vault, where its newest keyed root seated him as he filed,
+    whichever of its roots took the record, for one a successor ended takes records of members it
+    left out. A filing is one for each user, handle and vault, written once in the transaction that
+    files the sender, whoever filed the record's bytes first (`lean/Embedded/ReadFiles.lean`,
+    `told_since`, `unseated_blind`, `names_stand`, `held_current`, `split_unnamed`, `elder_kept`).
+  from:
+    [
+      Stated,
+      files/hosted.Rows,
+      files/upload.Bind,
+      files/upload.Order,
+      sync/keys.Sender,
+      principles.Authorization,
+    ]
+
 Served:
   rule: >-
     `get`, `getMetadata` and `db.system.get("_storage", id)` of a sealed file answer its envelope,
@@ -124,9 +147,12 @@ Served:
     deployment, so a handler decides as the deployment's run does (Blind). `getUrl` answers the
     device-local URL (files/reads.yaml, Local), which serves the opened bytes under the content type
     `last` holds once the file has landed, and until then loads (files/reads.yaml, Uninstalled). The
-    device opens it under the audience whose sender its header names: its own sender of that
-    generation, or the audience a held row naming the file in a sealed field names, trying every
-    such audience once for each field it is named in, and once a step of the run
+    device opens it by the sender its header names and no other, looked up in one audience: of a file
+    it stored itself, the one its own sender stands in, and of any other the one the answer that
+    disclosed it names (Named), though the header names a sender this reader knows elsewhere, his own
+    among them. The deployment reads no header, so an uploader may reserve a file under a handle its
+    header does not name, and it stays shut. The device tries it once
+    for each file field sealed for that audience's table, and once a step of the run
     (storage/lifecycle.yaml, Stepped) however often the step reads its URL: nothing lands
     within a step, which holds the store and the keys the outcome is read from, and an action reads
     anew after each effect it awaits (runtime/kernel.yaml, Awaited). One that opens it decides, and
@@ -135,16 +161,12 @@ Served:
     whose bytes are no envelope, that holds a chunk that does not authenticate under the key that opened
     its `last`, or whose header names a generation its keyring lacks as far as the deployment last
     answered, asked after the file was met (sync/keys.yaml, Sender), is refused `EMBEDDED_SEALED`
-    `forged`, one no held row names in a sealed field `EMBEDDED_UNHELD`, online as offline, since
-    no read the device waits on would name it, until a row that names it so lands or a held row
-    naming it changes, which runs each watch that read the file again, and one whose key the device does not hold, or that
+    `forged`, one no answer names the audience of `EMBEDDED_UNHELD`, online as offline, until an
+    answer names it, which runs each watch that read the file again, and one whose key the device does not hold, or that
     no held record of its handle opens, is Unkeyed's. The deployment's
-    copy of a query names its URL of the envelope, which the device holds as the file's `url` from
-    the answer that bound its upload (files/upload.yaml, Bind) or the download that installed it: a
-    watch whose run read sealed files' URLs answers the copy, once landed, with each string that is
-    exactly such a held URL replaced by the device's own for that file, online as offline. A run
-    that opened a file whose deployment URL the device does not hold keeps the deployment's last
-    answer until its next lands (queries/watches.yaml, Unreturned). A refused opening throws, and a
+    copy of a query names each file by the URL the answer listed it with (files/hosted.yaml, Rows): a
+    watch answers the copy, once landed, with each string that is exactly such a URL replaced by the
+    device's own for that file, plain or opened, online as offline. A refused opening throws, and a
     handler may catch it as any error of Convex's. The refusal that ends the run is its answer at
     once. Past a caught one the run answers where it would stand were the file not sealed
     (queries/watches.yaml, Online, Unreturned), and the copy answers elsewhere, `null` in the place of
@@ -157,7 +179,8 @@ Served:
       Unkeyed,
       files/reads.Local,
       files/reads.Uninstalled,
-      files/upload.Bind,
+      Named,
+      files/hosted.Rows,
       queries/watches.Unreturned,
       runtime/kernel.Awaited,
       storage/lifecycle.Stepped,

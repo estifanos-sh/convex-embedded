@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use value::{Domain, Hasher, Hex, Shared, Tag, Writer};
 
@@ -23,8 +23,6 @@ pub struct PullChange {
     pub plain: value::Digest,
     /// docs/spec/sync/pages.yaml, Fingerprint
     pub fingerprint: storage::Fingerprint,
-    /// docs/spec/files/hosted.yaml, Rows
-    pub files: Box<[String]>,
     /// docs/spec/fields/log.yaml, Feed
     pub caps: Box<[(String, String, i64)]>,
     /// docs/spec/fields/merge.yaml, Versioned
@@ -77,7 +75,6 @@ impl PullChange {
             },
             plain,
             fingerprint,
-            files: strings(wire.optional_array("files")?, "a row's files")?.into(),
             caps,
             embedded,
             lineage: wire.optional_string("lineage")?.map(Into::into),
@@ -167,13 +164,6 @@ pub(crate) fn decode_grant(value: &[u8]) -> RemoteResult<(String, String, i64)> 
     ))
 }
 
-pub(crate) fn strings(items: Option<Items<'_>>, what: &'static str) -> RemoteResult<Vec<String>> {
-    items.map_or_else(
-        || Ok(Vec::new()),
-        |items| items.map(|item| text(item, what)).collect(),
-    )
-}
-
 /// docs/spec/sync/link.yaml, Decoded
 fn text(item: &[u8], what: &'static str) -> RemoteResult<String> {
     match Value::decode(item) {
@@ -183,50 +173,25 @@ fn text(item: &[u8], what: &'static str) -> RemoteResult<String> {
 }
 
 /// docs/spec/sync/pages.yaml, Lean
-pub fn hashed(changes: &[u8], files: &[u8]) -> RemoteResult<Vec<(String, storage::Fingerprint)>> {
-    let files: Vec<&[u8]> = Items::decode(files).into_iter().flatten().collect();
-    let stored = stored(&files)?;
+pub fn hashed(changes: &[u8]) -> RemoteResult<Vec<(String, storage::Fingerprint)>> {
     let (mut item, mut body) = (
         Spans::unread("pull change"),
         Spans::unread("a page change's fields"),
     );
-    let mut named = Vec::new();
     Items::decode(changes)
         .ok_or_else(|| RemoteError::protocol("a page's changes must be an array"))?
         .map(|bytes| {
             item.reopen(bytes)?;
-            let (plain, print) = hash(&item, &stored, (&mut body, &mut named))?;
+            let (plain, print) = hash(&item, &mut body)?;
             Ok((Hex::encode(&plain), print))
         })
         .collect()
 }
 
-/// docs/spec/files/hosted.yaml, Rows
-fn stored<'a>(files: &[&'a [u8]]) -> RemoteResult<BTreeMap<String, &'a [u8]>> {
-    let mut stored = BTreeMap::new();
-    for &file in files {
-        let file = Spans::open(file, "page file")?;
-        let Ok(id) = file.string("storageId") else {
-            return Err(RemoteError::protocol("a page file names no storage id"));
-        };
-        let sha256 = file
-            .optional("file")
-            .and_then(|file| Spans::open(file, "hosted file").ok())
-            .and_then(|file| file.optional("sha256"))
-            .unwrap_or(&[Tag::NULL]);
-        stored.insert(id, sha256);
-    }
-    Ok(stored)
-}
-
-/// docs/spec/files/hosted.yaml, Rows
-type Named<'a> = Vec<(&'a [u8], &'a [u8])>;
-
 /// docs/spec/sync/pages.yaml, Lean, Fingerprint
 fn hash<'a>(
     change: &Spans<'a>,
-    stored: &BTreeMap<String, &'a [u8]>,
-    (body, named): (&mut Spans<'a>, &mut Named<'a>),
+    body: &mut Spans<'a>,
 ) -> RemoteResult<(value::Digest, storage::Fingerprint)> {
     let (Some(table), Some(row_id)) = (
         change.present("table").filter(|table| spells_text(table)),
@@ -237,21 +202,10 @@ fn hash<'a>(
     body.reopen(change.required("fields")?)
         .map_err(|_| RemoteError::protocol("a page change holds no fields"))?;
     let plain = plain(body, change.present("embedded"));
-    named.clear();
-    for id in change
-        .present("files")
-        .and_then(Items::decode)
-        .into_iter()
-        .flatten()
-    {
-        let text = text(id, "a row's files must be strings")?;
-        named.push((id, stored.get(&text).copied().unwrap_or(&[Tag::NULL])));
-    }
     let fingerprint = storage::Fingerprint::new(
         table,
         row_id,
         &Hex::spelled(&plain),
-        named,
         change.present("units"),
         (change.present("lineage"), change.present("refs")),
     );
@@ -406,7 +360,7 @@ impl PullResult {
     /// docs/spec/sync/pages.yaml, Lean, Unchanged
     fn digest(fields: &Spans<'_>, rows: &[PullResultRow]) -> String {
         let mut hash = Hasher::new(Domain::SKELETON);
-        for name in ["result", "withheld"] {
+        for name in ["result", "withheld", "files"] {
             hash.bytes(fields.present(name).unwrap_or_default());
         }
         for row in rows {
@@ -611,12 +565,10 @@ impl PullPage {
         answer: &Shared,
         seam: Option<Value>,
     ) -> RemoteResult<Self> {
-        let files = fields.array("files")?.collect::<Vec<_>>();
         let up_to = fields
             .present("upTo")
             .map(|_| fields.integer("upTo"))
             .transpose()?;
-        let stored = stored(&files)?;
         let items = fields.array("changes")?;
         // docs/spec/sync/pages.yaml, Known
         let mut placed = Vec::with_capacity(items.len());
@@ -625,7 +577,6 @@ impl PullPage {
             Spans::unread("pull change"),
             Spans::unread("a page change's fields"),
         );
-        let mut named = Vec::new();
         for bytes in items {
             item.reopen(bytes)?;
             let lone = item.present("print").is_some();
@@ -633,7 +584,7 @@ impl PullPage {
             if lone {
                 alone.push(PullMember::alone(&item)?);
             } else {
-                let hashed = hash(&item, &stored, (&mut body, &mut named))?;
+                let hashed = hash(&item, &mut body)?;
                 changes.push(PullChange::decode(
                     &item,
                     (answer, up_to),
@@ -642,10 +593,7 @@ impl PullPage {
                 )?);
             }
         }
-        let files = files
-            .into_iter()
-            .map(PullFile::decode)
-            .collect::<RemoteResult<Vec<_>>>()?;
+        let files = each(fields.array("files")?, PullFile::decode)?;
         let members = PullMember::listed(&placed, &alone, &changes)?;
         let skeleton = storage::json::value(fields.word("result")?)
             .map_err(|_| fields.invalid("result", "a value's Convex JSON text"))?;
@@ -711,26 +659,45 @@ impl PullFile {
                 let file = Spans::exact(
                     file,
                     "hosted file",
-                    &[
-                        "sha256",
-                        "size",
-                        "contentType",
-                        "creationTime",
-                        "url",
-                        "sealed",
-                    ],
+                    &["sha256", "size", "contentType", "creationTime", "served"],
                 )?;
                 storage::RemoteFileState::Hosted(storage::HostedFile {
                     sha256: file.string("sha256")?,
                     size: Self::count(&file, "size")?,
                     content_type: file.present_string("contentType")?,
-                    created_time: Self::count(&file, "creationTime")?,
-                    url: file.string("url")?,
-                    sealed: file.boolean("sealed")?,
+                    created_time: file
+                        .present("creationTime")
+                        .map(|_| Self::count(&file, "creationTime"))
+                        .transpose()?,
+                    served: file.present("served").map(Self::served).transpose()?,
                 })
             }
         };
         Ok(storage::RemoteFile { storage_id, file })
+    }
+
+    /// docs/spec/fields/sealed.yaml, Stated
+    fn served(value: &[u8]) -> RemoteResult<storage::ServedFile> {
+        let served = Spans::exact(value, "served file", &["url", "seal"])?;
+        let seal = match served.required("seal")? {
+            [Tag::OBJECT, ..] => {
+                let audience =
+                    Spans::exact(served.required("seal")?, "audience", &["table", "row"])?;
+                storage::FileSeal::Under {
+                    table: audience.string("table")?,
+                    row: audience.string("row")?,
+                }
+            }
+            _ => match served.string("seal")?.as_str() {
+                "plain" => storage::FileSeal::Plain,
+                "sealed" => storage::FileSeal::Sealed,
+                _ => return Err(served.invalid("seal", "plain, sealed or an audience")),
+            },
+        };
+        Ok(storage::ServedFile {
+            url: served.string("url")?,
+            seal,
+        })
     }
 
     fn count(fields: &Spans<'_>, name: &str) -> RemoteResult<i64> {

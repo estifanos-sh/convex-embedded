@@ -3,40 +3,53 @@
 
 Rows:
   rule: >-
-    A file reaches a device only through the rows naming it: a held page discloses every file its
-    rows type `v.id("_storage")` at any validator depth (`v.object`, `v.record`, `v.array`,
-    `v.union`, `v.optional`), and the deployment answers its metadata and a URL, which authorizes
-    nothing more.
-  from: [principles.Authorization, sync/pages.Fingerprint]
+    A file reaches a device as a row of `_storage` its query read and returned, never by a row naming
+    its id: the answer carries a file's metadata where the run was handed its document
+    (`db.system.get`, `getMetadata`) and the result holds that document whole (sync/pages.yaml,
+    Unreturned), and its metadata, URL and so its bytes where the run asked for its URL and the result
+    holds that URL as a string, at any depth. No string is matched but against a URL the same run was
+    handed, so a URL a member wrote into a row discloses nothing. A file the run asked for and did not
+    return, or returned in part, is in no part of the answer, its digests included, nor is one only
+    `db.system.query` listed.
+  from: [principles.Authorization, sync/pages.Unreturned]
 
-Union:
+Dated:
   rule: >-
-    Where a union types both `v.string()` and `v.id("_storage")`, a string is a file only if it is a
-    deployment storage id (`normalizeId`).
-  from: [Rows, principles.Convex]
+    A file's creation time, which its bytes do not tell, goes with its metadata only where the result
+    holds the document that states it.
+  from: [Rows]
+
+Gone:
+  rule: >-
+    An answer says a file is gone only where its run asked for the file, the deployment held none and
+    the result names its id; this tells the device one bit Convex keeps from a client whose handler
+    hid the `null` it was handed, without which the device could not run the query, as a withheld row
+    does (queries/watches.yaml, Unreturned).
+  from: [Rows]
 
 Install:
   rule: >-
-    The device checks the bytes' size and sha256 and installs blob and metadata in one commit under
-    the row reference's mapped id; until then the file is pending (files/reads.yaml, Uninstalled). Online
-    a watch shows the deployment's copy only once every file its run met has landed; offline it
-    answers from the store.
+    The device checks the bytes' size and sha256 and installs them in one commit under the file's
+    mapped id; until then the file is pending (files/reads.yaml, Uninstalled). Online a watch shows
+    the deployment's copy only once every file it answers a URL of has landed, each URL the device's
+    own (files/reads.yaml, Local); offline it answers from the store.
   from: [Rows, principles.NoLoss]
 
 Downloads:
   rule: >-
     A download appends only while its issuing driver awaits it, and a failing one never holds back
-    those after it: it is read again on the reconnect clock, once the network returns, or when a
-    page leaves a file waiting, never on a pull.
+    those after it: it is read again on the reconnect clock, once the network returns, or when an
+    answer leaves a file waiting, never on a pull.
   from: [principles.Events, sync/remote.Clocked]
 
 Absent:
   rule: >-
     A file whose URL answers 404 ends nothing by itself: a proxy, a stale host or a captive portal
     answers it as readily as a deleted file's host does. Its download stays pending
-    (files/reads.yaml, Uninstalled), read again at the next connection event, until a page answers the
-    file `null`, which is what deletes it, as Convex's `getUrl` answers `null` for a deleted file.
-  from: [Downloads, files/reads.Uninstalled, principles.Convex, principles.Events]
+    (files/reads.yaml, Uninstalled), read again at the next connection event, until an answer
+    says the file is gone (Gone), which is what deletes it, as Convex's `getUrl` answers `null` for
+    a deleted file, or no held query is answered it (Leaves).
+  from: [Downloads, Gone, files/reads.Uninstalled, principles.Convex, principles.Events]
 
 Refused:
   rule: >-
@@ -49,7 +62,12 @@ Refused:
 
 Leaves:
   rule: >-
-    The device keeps each held row's files, written with the row; a file leaves with its bytes, its
-    id still mapped, only once no held page's row names it, and a file this device stored that no
-    held row names stays until its delete, uploaded or not.
-  from: [Rows, sync/pages.Release]
+    A device keeps with each answer it retains the files that answer told of, and a file with its
+    bytes only while one of them discloses its URL: it leaves in the commit that drops the last such
+    answer, lands one in its place without it, or lands an answer that says it is gone, its id
+    still mapped. A file this device stored stays until its delete, and until its upload ends though
+    deleted, for the mutation that stored it replays only over the uploaded file
+    (files/storage.yaml, Delete); an answer that says it is gone meanwhile leaves it, the deployment
+    lacking it only because it has not arrived (`lean/Embedded/ReadFiles.lean`, `stored_stays`,
+    `gone_leaves`).
+  from: [Rows, Gone, files/storage.Delete, sync/pages.Release]

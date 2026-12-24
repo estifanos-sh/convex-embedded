@@ -5,6 +5,7 @@ use super::super::retained::{Edits, Readback, Stands, alone};
 use super::super::scope::Watch;
 use crate::handlers::{Base, Done, Reads, Walked};
 use crate::outbox::Outbox;
+use crate::sealer::Sealer;
 use storage::StorageError;
 use value::Value;
 
@@ -81,7 +82,8 @@ impl Watches {
         let copied = kept.is_some();
         let marked = kept.map(|kept| kept.held.withheld()).transpose()?.flatten();
         let withheld = unreturned
-            || copied && reads.unreturned
+            // docs/spec/files/reads.yaml, Uninstalled
+            || copied && (reads.unreturned || reads.unfiled)
             || marked.is_some_and(|mark| mark.hides(reads.unmatched));
         if let Some(entry) = self.watched.get_mut(&watch)
             && entry.view.cover == Cover::Sent
@@ -355,7 +357,7 @@ impl Watches {
         watch: Watch,
         reads: &Reads,
         scoped: bool,
-        lens: &Lens<'_>,
+        (lens, sealer): (&Lens<'_>, &mut Sealer),
     ) -> Result<Result<Landed, binding::CoreAnswer>, StorageError> {
         if !scoped {
             return Ok(Ok(Landed::Run(true)));
@@ -401,7 +403,14 @@ impl Watches {
             return Ok(Ok(Landed::Run(false)));
         };
         let copy = match kept.held.decode() {
-            Ok(result) => self.copy(step, watch, reads, (&mut kept, &result), None, lens),
+            Ok(result) => self.copy(
+                step,
+                watch,
+                reads,
+                (&mut kept, &result),
+                None,
+                (lens, sealer),
+            ),
             Err(error) => Err(error),
         };
         let unread = withheld && !self.online();
@@ -437,7 +446,7 @@ impl Watches {
         returned: &mut Returned,
         reads: &Reads,
         (scoped, own): (bool, bool),
-        lens: &Lens<'_>,
+        (lens, sealer): (&Lens<'_>, &mut Sealer),
     ) -> Result<Served, StorageError> {
         // docs/spec/files/reads.yaml, Uninstalled
         if reads.waiting {
@@ -491,7 +500,7 @@ impl Watches {
             returned,
             reads,
             (&mut kept, &mut edits, own),
-            lens,
+            (lens, sealer),
         );
         if let Some(entry) = self.watched.get_mut(&watch) {
             entry.view.retained = Some(kept);
@@ -513,7 +522,7 @@ impl Watches {
         returned: &mut Returned,
         reads: &Reads,
         (kept, edits, own): (&mut Kept, &mut Edits, bool),
-        lens: &Lens<'_>,
+        (lens, sealer): (&Lens<'_>, &mut Sealer),
     ) -> Result<Served, StorageError> {
         let (reading, decoded) = if let Some(reading) = kept.reading.take() {
             (reading, None)
@@ -587,7 +596,7 @@ impl Watches {
                 reads,
                 (kept, &result),
                 Some(returned.value()?),
-                lens,
+                (lens, sealer),
             )?
         };
         Ok(match copy {

@@ -1,12 +1,8 @@
-import { v, type GenericId, type Infer, type Value as ConvexValue } from "convex/values";
-import type {
-  DocumentByName,
-  GenericDataModel,
-  GenericQueryCtx,
-  SystemDataModel,
-} from "convex/server";
+import { v, type Infer, type Value as ConvexValue } from "convex/values";
+import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import { Value } from "../client/value";
+import { type Seal, sealValidator } from "../component/seal";
 import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
 import { inadmissible } from "../lib/error";
@@ -20,6 +16,8 @@ import { Embedded, inlineFields } from "../schema/embedded";
 import { fieldValue } from "../schema/field";
 import { pointerPart } from "../schema/id";
 import { Rows as Keyed } from "../lib/rows";
+import type { Asked, Disclosed } from "./asked";
+import type { Bounds } from "./bounds";
 import type { Installation } from "./installation";
 import { Position } from "./position";
 import { Intact } from "./intact";
@@ -29,6 +27,7 @@ import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Scope, Snapshot } from "../../../../docs/spec/sync/peers.yaml";
 import type {
+  Caller,
   Fingerprint,
   Known,
   Lean,
@@ -37,9 +36,8 @@ import type {
   Stand,
   Unreturned,
 } from "../../../../docs/spec/sync/pages.yaml";
-import type { Digest } from "../../../../docs/spec/files/storage.yaml";
-import type { Rows, Union } from "../../../../docs/spec/files/hosted.yaml";
-import type { Stated } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Rows } from "../../../../docs/spec/files/hosted.yaml";
+import type { Named } from "../../../../docs/spec/fields/sealed.yaml";
 
 const pageFileValidator = () =>
   v.object({
@@ -50,9 +48,9 @@ const pageFileValidator = () =>
         sha256: v.string(),
         size: v.number(),
         contentType: v.optional(v.string()),
-        creationTime: v.number(),
-        url: v.string(),
-        sealed: v.boolean(),
+        /** {@link Rows} */
+        creationTime: v.optional(v.number()),
+        served: v.optional(v.object({ url: v.string(), seal: sealValidator() })),
       }),
     ),
   });
@@ -66,7 +64,6 @@ const changedFields = () => ({
   fields: v.any(),
   embedded: v.optional(v.any()),
   ...inlineFields(),
-  files: v.optional(v.array(v.string())),
   /** {@link Snapshot} */
   units: v.optional(v.bytes()),
 });
@@ -132,13 +129,11 @@ export type Listed =
   | {
       readonly kind: "whole";
       readonly row: QueryRow;
-      readonly files: string[];
       readonly units: ArrayBuffer | undefined;
     }
   | {
       readonly kind: "alone";
       readonly row: QueryRow;
-      readonly files: string[];
       readonly print: ArrayBuffer;
     };
 
@@ -149,18 +144,17 @@ export type Answered = {
   readonly part: Infer<ReturnType<typeof resultPartValidator>>;
 };
 
-type StoredFile = {
-  storageId: GenericId<"_storage">;
-  document: DocumentByName<SystemDataModel, "_storage">;
-};
-
-type Reader = Pick<GenericQueryCtx<GenericDataModel>, "db" | "storage" | "meta" | "runQuery">;
+type Reader = Pick<
+  GenericQueryCtx<GenericDataModel>,
+  "auth" | "db" | "storage" | "meta" | "runQuery"
+>;
 
 /** {@link Reduced}, {@link Fingerprint}, {@link Lean} */
 export class Answer {
   constructor(
     private readonly ctx: Reader,
     private readonly installation: Installation,
+    private readonly bounds: Bounds,
   ) {}
 
   /** {@link Unreturned} */
@@ -169,6 +163,7 @@ export class Answer {
     rows: readonly QueryRow[],
     withheld: Ranged | undefined,
     minted: readonly Minted[],
+    asked: Asked,
     ask: Ask,
   ): Promise<Answered> {
     if (suspect !== undefined) {
@@ -181,23 +176,15 @@ export class Answer {
         throw inadmissible("limitExceeded", Limit.returned(name, crossed));
       }
     }
-    const stored = new Map<string, StoredFile | null>();
     const sent: Extract<Listed, { kind: "whole" }>[] = [];
     const scoped = new Keyed<true>();
     for (const { table, rowId } of ask.scoped ?? []) scoped.set(table, rowId, true);
+    const files = await this.#files(asked.disclosed(value));
     const placed = resultPart(value, rows, withheld, minted);
     const part = Answer.#part(value, rows, placed);
-    for (const row of rows)
-      sent.push({
-        kind: "whole",
-        row,
-        files: await this.#stored(row, stored),
-        units: this.#units(row, scoped),
-      });
+    for (const row of rows) sent.push({ kind: "whole", row, units: this.#units(row, scoped) });
     const known = Answer.#known(ask.known);
-    const files = await this.#files(sent, stored);
     if (known.size === 0) return { changes: sent, files, part };
-    const sha = new Map(files.map(({ storageId, file }) => [storageId, file?.sha256 ?? null]));
     const prints = new Prints();
     const changes = sent.map((held): Listed => {
       const { table, rowId, fields, embedded } = held.row;
@@ -206,16 +193,14 @@ export class Answer {
         rowId,
         prints.plain(embedded === undefined ? fields : { ...record(fields), embedded }),
         [],
-        held.files.map((id): [string, string | null] => [id, sha.get(id) ?? null]),
         held.units,
         Embedded.inline(held.row),
       );
       return known.has(Hex.encode(print))
-        ? { kind: "alone", row: held.row, files: held.files, print: new Uint8Array(print).buffer }
+        ? { kind: "alone", row: held.row, print: new Uint8Array(print).buffer }
         : held;
     });
-    const whole = new Set(changes.flatMap((each) => (each.kind === "alone" ? [] : each.files)));
-    return { changes, files: files.filter(({ storageId }) => whole.has(storageId)), part };
+    return { changes, files, part };
   }
 
   /** {@link Known} */
@@ -232,24 +217,6 @@ export class Answer {
     return units === undefined || (!this.installation.roomed(table) && !scoped.has(table, rowId))
       ? undefined
       : units;
-  }
-
-  /** {@link Union} */
-  async #stored(row: QueryRow, stored: Map<string, StoredFile | null>): Promise<string[]> {
-    const ids = new Set<string>();
-    for (const reference of this.installation.filed.get(row.table)?.references(row.fields) ?? [])
-      ids.add(reference.id);
-    const files = [];
-    for (const id of [...ids].sort()) {
-      const storageId = this.ctx.db.system.normalizeId("_storage", id);
-      if (storageId === null) continue;
-      if (!stored.has(id)) {
-        const document = await this.ctx.db.system.get("_storage", storageId);
-        stored.set(id, document === null ? null : { storageId, document });
-      }
-      files.push(id);
-    }
-    return files;
   }
 
   /** {@link Lean} */
@@ -283,51 +250,59 @@ export class Answer {
     };
   }
 
-  /** {@link Rows}, {@link Stated} */
-  async #files(
-    sent: readonly { readonly files: readonly string[] }[],
-    stored: ReadonlyMap<string, StoredFile | null>,
-  ): Promise<PageFile[]> {
-    if (stored.size === 0) return [];
-    const ids = [...new Set(sent.flatMap((row) => row.files))].sort();
-    const hosted = ids.flatMap((id) => {
-      const held = stored.get(id) ?? null;
-      return held === null ? [] : [held.storageId];
+  /** {@link Named}, {@link Caller} */
+  async #seals(served: readonly string[]): Promise<Map<string, Seal>> {
+    const seals = await this.#sealed(served);
+    const sealed = served.filter((storageId) => seals.get(storageId) !== "plain");
+    if (sealed.length === 0) return seals;
+    const caller = (await this.bounds.principal(this.ctx))?.name;
+    return caller === undefined
+      ? seals
+      : new Map([...seals, ...(await this.#sealed(sealed, caller))]);
+  }
+
+  async #sealed(storageIds: readonly string[], caller?: string): Promise<Map<string, Seal>> {
+    if (storageIds.length === 0) return new Map();
+    const read = await this.ctx.runQuery(this.installation.component.protocol.seals, {
+      ...(caller === undefined ? {} : { caller }),
+      storageIds: [...storageIds],
     });
-    const sealed = new Set(
-      hosted.length === 0
-        ? []
-        : await this.ctx.runQuery(this.installation.component.protocol.sealed, {
-            storageIds: hosted,
-          }),
+    return new Map(storageIds.map((storageId, at) => [storageId, read[at] ?? "sealed"]));
+  }
+
+  /** {@link Rows} */
+  async #files(disclosed: readonly Disclosed[]): Promise<PageFile[]> {
+    const seals = await this.#seals(
+      disclosed.flatMap(({ kind, storageId }) => (kind === "served" ? [storageId] : [])),
     );
     const files: PageFile[] = [];
-    for (const id of ids) {
-      const held = stored.get(id) ?? null;
-      const url = held === null ? null : await this.ctx.storage.getUrl(held.storageId);
+    for (const held of disclosed) {
+      const { storageId } = held;
+      const id = this.ctx.db.system.normalizeId("_storage", storageId);
+      if (id === null) continue;
+      if (held.kind === "gone") {
+        files.push({ storageId, file: null });
+        continue;
+      }
+      const document = await this.ctx.db.system.get("_storage", id);
+      if (document === null) continue;
+      const seal = seals.get(storageId);
+      const url = seal === undefined ? null : await this.ctx.storage.getUrl(id);
       files.push({
-        storageId: id,
-        file:
-          held === null || url === null
-            ? null
-            : {
-                sha256: Answer.#sha256(held),
-                size: held.document.size,
-                ...(typeof held.document.contentType === "string"
-                  ? { contentType: held.document.contentType }
-                  : {}),
-                creationTime: Math.floor(held.document._creationTime),
-                url,
-                sealed: sealed.has(held.storageId),
-              },
+        storageId,
+        file: {
+          /** docs/spec/files/storage.yaml, Digest */
+          sha256: Hex.encode(unbase64(document.sha256)),
+          size: document.size,
+          ...(typeof document.contentType === "string"
+            ? { contentType: document.contentType }
+            : {}),
+          ...(held.dated ? { creationTime: Math.floor(document._creationTime) } : {}),
+          ...(url === null || seal === undefined ? {} : { served: { url, seal } }),
+        },
       });
     }
     return files;
-  }
-
-  /** {@link Digest} */
-  static #sha256(this: void, held: StoredFile): string {
-    return Hex.encode(unbase64(held.document.sha256));
   }
 }
 

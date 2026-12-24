@@ -1,8 +1,12 @@
 import { v, type Infer } from "convex/values";
 
 import { hostedError } from "../lib/error";
+import { Rows as Keyed } from "../lib/rows";
 import { type Carried } from "./carried";
-import type { MutationCtx, QueryCtx } from "./server";
+import { Filings, type Vault } from "./filings";
+import { Keyrings } from "./keyring";
+import type { Seal } from "./seal";
+import type { Doc, MutationCtx, QueryCtx } from "./server";
 import type {
   Bind,
   Elsewhere,
@@ -11,7 +15,7 @@ import type {
   Reserve,
 } from "../../../../docs/spec/files/upload.yaml";
 import type { Replayed } from "../../../../docs/spec/files/storage.yaml";
-import type { Stated } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Named } from "../../../../docs/spec/fields/sealed.yaml";
 
 /** {@link Reserve} */
 const uploadKey = {
@@ -25,7 +29,7 @@ export const reserveRequestValidator = () =>
     ...uploadKey,
     sha256: v.string(),
     size: v.number(),
-    sealed: v.boolean(),
+    sealed: v.union(v.literal(false), v.string()),
   });
 
 export const bindRequestValidator = () =>
@@ -35,7 +39,10 @@ export const bindRequestValidator = () =>
     sha256: v.string(),
     size: v.number(),
     creationTime: v.number(),
+    user: v.optional(v.string()),
   });
+
+type Bound = Extract<Doc<"uploads">["status"], { kind: "bound" }>;
 
 type Key = Infer<ReturnType<typeof reserveRequestValidator>>;
 
@@ -114,9 +121,24 @@ export class Uploads {
       );
     }
     await this.ctx.db.patch("uploads", held._id, {
-      status: { kind: "bound", storageId: request.storageId },
+      status: {
+        kind: "bound",
+        storageId: request.storageId,
+        claim: await this.#claim(held.sealed, request.user),
+      },
     });
     return request.storageId;
+  }
+
+  /** {@link Named} */
+  async #claim(handle: string | false, user: string | undefined): Promise<Bound["claim"]> {
+    if (handle === false || user === undefined) return { kind: "none" };
+    const [filing, other] = await new Filings(this.ctx.db).first(user, handle, 2);
+    if (filing === undefined) return { kind: "open", user };
+    const { table, row } = filing;
+    const seat =
+      other === undefined ? await new Keyrings(this.ctx).seated(user, table, row) : undefined;
+    return seat === undefined ? { kind: "none" } : { kind: "vault", table, row };
   }
 
   /** {@link Replayed} */
@@ -141,21 +163,52 @@ export class Uploads {
     return out;
   }
 
-  /** {@link Stated} */
-  static async sealed(
+  /** {@link Named} */
+  static async seals(
     this: void,
-    db: QueryCtx["db"],
+    ctx: QueryCtx,
+    caller: string | undefined,
     storageIds: readonly string[],
-  ): Promise<string[]> {
-    const out: string[] = [];
+  ): Promise<Seal[]> {
+    const read = new Keyed<boolean>();
+    const reads = async ({ table, row }: Vault) => {
+      if (caller === undefined) return false;
+      const held = read.get(table, row);
+      if (held !== undefined) return held;
+      const seated = (await new Keyrings(ctx).seated(caller, table, row)) === "member";
+      read.set(table, row, seated);
+      return seated;
+    };
+    const out: Seal[] = [];
     for (const storageId of storageIds) {
-      const bound = await db
+      const bound = await ctx.db
         .query("uploads")
         .withIndex("by_storageid", (q) => q.eq("status.storageId", storageId))
         .first();
-      if (bound?.sealed === true) out.push(storageId);
+      if (bound === null || bound.sealed === false) {
+        out.push("plain");
+        continue;
+      }
+      const vault = await Uploads.#vault(ctx.db, bound.sealed, bound.status);
+      out.push(vault !== undefined && (await reads(vault)) ? vault : "sealed");
     }
     return out;
+  }
+
+  /** {@link Named} */
+  static async #vault(
+    this: void,
+    db: QueryCtx["db"],
+    handle: string,
+    status: Doc<"uploads">["status"],
+  ): Promise<Vault | undefined> {
+    if (status.kind === "reserved" || status.claim.kind === "none") return undefined;
+    if (status.claim.kind === "vault") {
+      const { table, row } = status.claim;
+      return { table, row };
+    }
+    const [filing] = await new Filings(db).first(status.claim.user, handle, 1);
+    return filing?.seated === true ? { table: filing.table, row: filing.row } : undefined;
   }
 
   /** {@link Provenance} */

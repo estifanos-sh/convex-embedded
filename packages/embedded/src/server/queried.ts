@@ -108,11 +108,12 @@ export class Queried {
       try {
         const held = ran.capture.read(ran.walked.value);
         const returned = ran.capture.returned(ran.walked, held);
-        answered = await new Answer(ctx, installation).read(
+        answered = await new Answer(ctx, installation, bounds).read(
           ran.walked,
           ran.capture.derived(held.filter((row) => returned.has(row))),
           Capture.ranged(held.filter((row) => !returned.has(row))),
           ran.capture.minted,
+          ran.capture.asked,
           transport.ask,
         );
       } catch (thrown) {

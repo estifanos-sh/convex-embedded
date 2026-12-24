@@ -4,12 +4,53 @@ pub struct FileMetadata {
     pub sha256: String,
     pub size: i64,
     pub content_type: Option<String>,
-    /// docs/spec/fields/sealed.yaml, Served
-    pub url: Option<String>,
-    pub created_time: i64,
+    /// docs/spec/files/hosted.yaml, Dated
+    pub created_time: Option<i64>,
     pub updated_time: i64,
+    pub state: FileState,
+}
+
+impl FileMetadata {
     /// docs/spec/fields/sealed.yaml, Stated
-    pub sealed: bool,
+    #[must_use]
+    pub fn sealed(&self) -> bool {
+        self.state
+            .seal()
+            .is_some_and(|seal| *seal != FileSeal::Plain)
+    }
+
+    /// docs/spec/files/hosted.yaml, Install
+    #[must_use]
+    pub const fn held(&self) -> bool {
+        matches!(self.state, FileState::Held { .. } | FileState::Own { .. })
+    }
+}
+
+/// docs/spec/files/hosted.yaml, Leaves
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileState {
+    Described,
+    Awaited { url: String, seal: FileSeal },
+    Held { seal: FileSeal },
+    Own { seal: FileSeal },
+}
+
+impl FileState {
+    #[must_use]
+    pub const fn seal(&self) -> Option<&FileSeal> {
+        match self {
+            Self::Described => None,
+            Self::Awaited { seal, .. } | Self::Held { seal } | Self::Own { seal } => Some(seal),
+        }
+    }
+}
+
+/// docs/spec/fields/sealed.yaml, Stated
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileSeal {
+    Plain,
+    Sealed,
+    Under { table: String, row: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,15 +210,22 @@ pub struct HostedFile {
     pub sha256: String,
     pub size: i64,
     pub content_type: Option<String>,
-    pub created_time: i64,
+    /// docs/spec/files/hosted.yaml, Dated
+    pub created_time: Option<i64>,
+    pub served: Option<ServedFile>,
+}
+
+/// docs/spec/files/hosted.yaml, Rows
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedFile {
     pub url: String,
-    /// docs/spec/fields/sealed.yaml, Stated
-    pub sealed: bool,
+    pub seal: FileSeal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingDownload {
     pub local_storage_id: String,
-    pub storage_id: String,
-    pub file: HostedFile,
+    pub sha256: String,
+    pub size: i64,
+    pub url: String,
 }

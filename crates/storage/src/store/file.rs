@@ -1,12 +1,24 @@
 use super::{
-    FileHolder, FileMetadata, FxHashSet, HostedFile, IdMap, IdMappingContent, Lease, PageRow,
-    PendingDownload, PendingUpload, RemoteFile, RemoteFileState, RemoteMember, StorageError, Txn,
+    FileMetadata, FileSeal, FileState, HostedFile, IdMap, IdMappingContent, Lease, PendingDownload,
+    PendingUpload, RemoteFile, RemoteFileState, ServedFile, StorageError, Txn,
 };
+use std::collections::{BTreeMap, BTreeSet};
 
 /// docs/spec/fields/sealed.yaml, File
 pub const SEALED: &str = "application/octet-stream";
 /// docs/spec/storage/outbox.md, Items; docs/spec/fields/sealed.yaml, Stated
 pub(crate) const SEALED_URL: &str = "sealed";
+
+/// docs/spec/storage/outbox.md, Items
+pub(crate) fn restored(url: Option<&str>) -> FileState {
+    FileState::Own {
+        seal: if url == Some(SEALED_URL) {
+            FileSeal::Sealed
+        } else {
+            FileSeal::Plain
+        },
+    }
+}
 
 impl Txn<'_> {
     #[inline(never)]
@@ -62,7 +74,7 @@ impl Txn<'_> {
             table: "_storage".to_owned(),
             local_id: metadata.storage_id.clone(),
             mapping: IdMappingContent::Local,
-            created_time: metadata.created_time,
+            created_time: metadata.created_time.unwrap_or(metadata.updated_time),
             updated_time: metadata.updated_time,
         })
     }
@@ -73,10 +85,10 @@ impl Txn<'_> {
             sha256: metadata.sha256.clone(),
             size: metadata.size,
             content_type: metadata.content_type.clone(),
-            sealed: metadata.sealed,
+            sealed: metadata.sealed(),
             lease: Lease::Free,
             receipt: None,
-            created_time: metadata.created_time,
+            created_time: metadata.created_time.unwrap_or(metadata.updated_time),
             updated_time: metadata.updated_time,
         })
     }
@@ -111,22 +123,14 @@ impl Txn<'_> {
             })?,
             content_type: Some(SEALED.to_owned()),
             updated_time: self.store().clock.lock().reading.now_ms(),
-            sealed: true,
+            state: FileState::Own {
+                seal: FileSeal::Sealed,
+            },
             ..metadata.clone()
         };
         self.file_meta_write(&sealed)?;
         self.file_upload(&sealed)?;
         Ok(sealed)
-    }
-
-    pub(super) fn file_holder(
-        &self,
-        file: &str,
-        past: Option<&FileHolder>,
-    ) -> Result<Option<FileHolder>, StorageError> {
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.file_holder_after(&identity, file, past))
     }
 
     pub(super) fn file_meta_write(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
@@ -137,17 +141,16 @@ impl Txn<'_> {
         })
     }
 
+    /// docs/spec/files/hosted.yaml, Rows, Gone
     pub(super) fn remote_files_write(
         &self,
-        subscription: &str,
-        holdings: &[PageRow],
-        exited: &[RemoteMember],
+        part: (&str, &str),
         files: &[RemoteFile],
         now: i64,
     ) -> Result<(Vec<String>, bool), StorageError> {
         let storage = ["_storage".to_owned()];
-        let (mut moved, entered) = self.file_holdings_write(subscription, holdings, exited)?;
-        let mut waiting = false;
+        let mut locals = BTreeMap::new();
+        let mut moved = BTreeSet::new();
         for remote in files {
             let local = match self.id_hosted("_storage", &remote.storage_id)? {
                 Some(mapping) if matches!(mapping.mapping, IdMappingContent::Deleted { .. }) => {
@@ -158,182 +161,203 @@ impl Txn<'_> {
                     .local_for(&storage, &remote.storage_id, super::id::Alias::Record(now))?
                     .ok_or_else(|| unmapped(&remote.storage_id))?,
             };
-            let identity = self.identity_key.read();
-            let held = self
-                .driver
-                .keys(&mut |keys| keys.file_read(&identity, &local))?;
             match &remote.file {
                 RemoteFileState::Gone => {
-                    self.file_gone(&local, &remote.storage_id, held.is_some(), now)?;
-                    if held.is_some() {
-                        moved.push(local);
+                    if self.file_gone(&local, &remote.storage_id, now)? {
+                        moved.insert(local);
                     }
                 }
-                RemoteFileState::Hosted(file)
-                    if held.as_ref().is_some_and(|held| held.sha256 == file.sha256) =>
-                {
-                    // docs/spec/fields/sealed.yaml, Served
-                    if held.as_ref().is_some_and(|held| held.sealed)
-                        && entered.contains(remote.storage_id.as_str())
-                    {
-                        moved.push(local.clone());
-                    }
-                    let named = held
-                        .filter(|held| held.url.as_deref() != Some(file.url.as_str()))
-                        .map(|held| FileMetadata {
-                            url: Some(file.url.clone()),
-                            ..held
-                        });
-                    self.driver.keys(&mut |keys| {
-                        keys.download_delete(&identity, &local)?;
-                        if let Some(named) = &named {
-                            keys.file_write(&identity, named)?;
-                        }
-                        Ok(())
-                    })?;
-                }
-                RemoteFileState::Hosted(file) => {
-                    let download = PendingDownload {
-                        local_storage_id: local,
-                        storage_id: remote.storage_id.clone(),
-                        file: file.clone(),
-                    };
-                    self.driver.keys(&mut |keys| {
-                        keys.download_write(&identity, &download)?;
-                        Ok(())
-                    })?;
-                    waiting = true;
+                RemoteFileState::Hosted(_) => {
+                    locals.insert(remote.storage_id.as_str(), local);
                 }
             }
         }
-        Ok((moved, waiting))
+        let told: BTreeMap<&str, &HostedFile> = files
+            .iter()
+            .filter_map(|remote| match &remote.file {
+                RemoteFileState::Hosted(file) => Some((remote.storage_id.as_str(), file)),
+                RemoteFileState::Gone => None,
+            })
+            .collect();
+        let mut waiting = false;
+        for file in self.files_told_write(part, &told)? {
+            let local = match locals.get(file.as_str()) {
+                Some(local) => local.clone(),
+                None => match self.local_id_for_server("_storage", &file)? {
+                    Some(local) => local,
+                    None => continue,
+                },
+            };
+            if let Some(settled) = self.file_settle(&file, &local, now)? {
+                waiting |= settled;
+                moved.insert(local);
+            }
+        }
+        Ok((moved.into_iter().collect(), waiting))
     }
 
     pub(super) fn remote_files_drop(
         &self,
-        subscription: &str,
+        part: (&str, &str),
     ) -> Result<Vec<String>, StorageError> {
-        let identity = self.identity_key.read();
-        let held = self
-            .driver
-            .keys(&mut |keys| keys.file_holdings(&identity, subscription))?;
-        let mut lost = FxHashSet::default();
-        self.driver.keys(&mut |keys| {
-            for (member, file) in &held {
-                keys.file_holder_delete(&identity, subscription, member, file)?;
-                lost.insert(file.as_str());
-            }
-            Ok(())
-        })?;
-        drop(identity);
-        self.files_let_go(&lost)
-    }
-
-    fn file_holdings_write<'h>(
-        &self,
-        subscription: &str,
-        holdings: &'h [PageRow],
-        exited: &[RemoteMember],
-    ) -> Result<(Vec<String>, FxHashSet<&'h str>), StorageError> {
-        let identity = self.identity_key.read();
-        let mut entered = FxHashSet::default();
-        let mut lost = FxHashSet::default();
-        self.driver.keys(&mut |keys| {
-            for holding in holdings {
-                let previous = keys.file_row_holdings(&identity, subscription, &holding.member)?;
-                let before: FxHashSet<&str> = previous.iter().map(String::as_str).collect();
-                let after: FxHashSet<&str> = holding.files.iter().map(String::as_str).collect();
-                #[cfg(feature = "counters")]
-                crate::COMPARED.fetch_add(
-                    (previous.len() + holding.files.len()) as u64,
-                    std::sync::atomic::Ordering::Relaxed,
-                );
-                for file in &holding.files {
-                    if !before.contains(file.as_str()) {
-                        keys.file_holder_write(&identity, subscription, &holding.member, file)?;
-                        entered.insert(file.as_str());
-                    }
-                }
-                for file in &previous {
-                    if !after.contains(file.as_str()) {
-                        keys.file_holder_delete(&identity, subscription, &holding.member, file)?;
-                        lost.insert(file.clone());
-                    }
-                }
-            }
-            for member in exited {
-                for file in keys.file_row_holdings(&identity, subscription, member)? {
-                    keys.file_holder_delete(&identity, subscription, member, &file)?;
-                    lost.insert(file);
-                }
-            }
-            Ok(())
-        })?;
-        drop(identity);
-        let left = self.files_let_go(&lost.iter().map(String::as_str).collect())?;
-        Ok((left, entered))
+        let now = self.store().clock.lock().reading.now_ms();
+        Ok(self.remote_files_write(part, &[], now)?.0)
     }
 
     /// docs/spec/files/hosted.yaml, Leaves
-    fn files_let_go(&self, lost: &FxHashSet<&str>) -> Result<Vec<String>, StorageError> {
+    fn files_told_write(
+        &self,
+        part: (&str, &str),
+        told: &BTreeMap<&str, &HostedFile>,
+    ) -> Result<Vec<String>, StorageError> {
         let identity = self.identity_key.read();
-        let mut released = Vec::new();
+        let mut moved = Vec::new();
         self.driver.keys(&mut |keys| {
-            for file in lost {
-                if !keys.file_held(&identity, file)? {
-                    released.push((*file).to_owned());
+            let held = keys.files_told(&identity, part.0, Some(part.1))?;
+            #[cfg(feature = "counters")]
+            crate::COMPARED.fetch_add(
+                (held.len() + told.len()) as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            let held: BTreeMap<String, HostedFile> = held.into_iter().collect();
+            for (id, file) in &held {
+                if told.get(id.as_str()) != Some(&file) {
+                    keys.file_told_delete(&identity, part, (id, file))?;
+                    moved.push(id.clone());
+                }
+            }
+            for (id, file) in told {
+                if held.get(*id) != Some(*file) {
+                    keys.file_told_write(&identity, part, (id, file))?;
+                    if !held.contains_key(*id) {
+                        moved.push((*id).to_owned());
+                    }
                 }
             }
             Ok(())
         })?;
-        released.sort();
-        let mut left = Vec::new();
-        for file in &released {
-            let Some(local) = self.local_id_for_server("_storage", file)? else {
-                continue;
-            };
-            let held = self.driver.keys(&mut |keys| {
-                if keys.upload_read(&identity, &local)?.is_some() {
-                    return Ok(false);
-                }
-                keys.download_delete(&identity, &local)?;
-                let held = keys.file_read(&identity, &local)?.is_some();
-                if held {
-                    keys.file_delete(&identity, &local)?;
-                }
-                Ok(held)
-            })?;
-            if held {
-                self.file_release_here(&local)?;
-                left.push(local);
-            }
-        }
-        Ok(left)
+        Ok(moved)
     }
 
-    fn file_gone(
+    /// docs/spec/files/hosted.yaml, Install, Leaves
+    fn file_settle(
         &self,
+        hosted: &str,
         local: &str,
-        convex_id: &str,
-        held: bool,
         now: i64,
-    ) -> Result<(), StorageError> {
+    ) -> Result<Option<bool>, StorageError> {
+        if self
+            .id_read("_storage", local)?
+            .is_some_and(|mapping| matches!(mapping.mapping, IdMappingContent::Deleted { .. }))
+        {
+            return Ok(None);
+        }
         let identity = self.identity_key.read();
+        let (prior, told) = self.driver.keys(&mut |keys| {
+            Ok((
+                keys.file_read(&identity, local)?,
+                keys.file_told(&identity, hosted)?,
+            ))
+        })?;
+        let next = Self::file_told(local, prior.as_ref(), told, now);
+        if next == prior {
+            return Ok(None);
+        }
+        let held = |file: &Option<FileMetadata>| {
+            file.as_ref().is_some_and(|file| {
+                matches!(file.state, FileState::Held { .. } | FileState::Own { .. })
+            })
+        };
+        let pending = |file: &Option<FileMetadata>| {
+            file.as_ref()
+                .is_some_and(|file| matches!(file.state, FileState::Awaited { .. }))
+        };
         self.driver.keys(&mut |keys| {
-            keys.download_delete(&identity, local)?;
-            if held {
-                keys.file_delete(&identity, local)?;
+            match &next {
+                Some(next) => keys.file_write(&identity, next)?,
+                None => keys.file_delete(&identity, local)?,
             }
-            Ok(())
+            if pending(&prior) == pending(&next) {
+                return Ok(());
+            }
+            keys.download_write(&identity, local, pending(&next))
         })?;
         drop(identity);
+        if held(&prior) && !held(&next) {
+            self.file_release_here(local)?;
+        }
+        Ok(Some(pending(&next)))
+    }
+
+    fn file_told(
+        local: &str,
+        prior: Option<&FileMetadata>,
+        told: Option<HostedFile>,
+        now: i64,
+    ) -> Option<FileMetadata> {
+        if let Some(own) = prior
+            && let FileState::Own { seal } = &own.state
+        {
+            // docs/spec/fields/sealed.yaml, Served
+            let seal = match (seal, told.and_then(|told| told.served)) {
+                (FileSeal::Plain, _) => FileSeal::Plain,
+                (_, Some(ServedFile { seal, .. })) if seal != FileSeal::Plain => seal,
+                _ => FileSeal::Sealed,
+            };
+            return Some(FileMetadata {
+                state: FileState::Own { seal },
+                ..own.clone()
+            });
+        }
+        let told = told?;
+        let held = prior.is_some_and(|prior| {
+            matches!(prior.state, FileState::Held { .. }) && prior.sha256 == told.sha256
+        });
+        Some(FileMetadata {
+            storage_id: local.to_owned(),
+            sha256: told.sha256,
+            size: told.size,
+            content_type: told.content_type,
+            created_time: told.created_time,
+            updated_time: prior.map_or(now, |prior| prior.updated_time),
+            state: match told.served {
+                None => FileState::Described,
+                Some(ServedFile { seal, .. }) if held => FileState::Held { seal },
+                Some(ServedFile { url, seal }) => FileState::Awaited { url, seal },
+            },
+        })
+    }
+
+    /// docs/spec/files/hosted.yaml, Gone; docs/spec/files/storage.yaml, Delete
+    fn file_gone(&self, local: &str, convex_id: &str, now: i64) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        let held = self.driver.keys(&mut |keys| {
+            if keys.upload_read(&identity, local)?.is_some() {
+                return Ok(None);
+            }
+            let held = keys.file_read(&identity, local)?;
+            if held
+                .as_ref()
+                .is_some_and(|held| matches!(held.state, FileState::Awaited { .. }))
+            {
+                keys.download_write(&identity, local, false)?;
+            }
+            keys.file_delete(&identity, local)?;
+            Ok(Some(held.is_some_and(|held| {
+                matches!(held.state, FileState::Held { .. } | FileState::Own { .. })
+            })))
+        })?;
+        drop(identity);
+        let Some(held) = held else {
+            return Ok(false);
+        };
         if held {
             self.file_release_here(local)?;
         }
         let created_time = self
             .id_read("_storage", local)?
             .map_or(now, |mapping| mapping.created_time);
-        let deleted = IdMap {
+        self.id_write(&IdMap {
             table: "_storage".to_owned(),
             local_id: local.to_owned(),
             mapping: IdMappingContent::Deleted {
@@ -341,8 +365,8 @@ impl Txn<'_> {
             },
             created_time,
             updated_time: now,
-        };
-        self.id_write(&deleted)
+        })?;
+        Ok(true)
     }
 
     pub(super) fn download_install(
@@ -353,43 +377,35 @@ impl Txn<'_> {
     ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         let local = &download.local_storage_id;
-        let waiting = self
+        let Some(file) = self
             .driver
-            .keys(&mut |keys| keys.download_read(&identity, local))?;
-        if waiting.as_ref() != Some(download) {
+            .keys(&mut |keys| keys.file_read(&identity, local))?
+        else {
             return Ok(false);
-        }
-        let HostedFile {
-            sha256,
-            size,
-            content_type,
-            created_time,
-            url,
-            sealed,
-        } = &download.file;
-        let metadata = FileMetadata {
-            storage_id: local.clone(),
-            sha256: sha256.clone(),
-            size: *size,
-            content_type: content_type.clone(),
-            url: Some(url.clone()),
-            created_time: *created_time,
-            updated_time: now,
-            sealed: *sealed,
+        };
+        let seal = match &file.state {
+            FileState::Awaited { url, seal }
+                if *url == download.url && file.sha256 == download.sha256 =>
+            {
+                seal.clone()
+            }
+            _ => return Ok(false),
         };
         let sha256 = match stage {
             Some(stage) => self.stage_publish(stage)?.0,
-            None => value::Hex::array::<32>(sha256).ok_or_else(|| {
+            None => value::Hex::array::<32>(&file.sha256).ok_or_else(|| {
                 StorageError::Unsatisfiable("a hosted file's digest is not sha256 hex".to_owned())
             })?,
         };
-        self.driver.keys(&mut |keys| {
-            keys.download_delete(&identity, local)?;
-            Ok(())
-        })?;
+        self.driver
+            .keys(&mut |keys| keys.download_write(&identity, local, false))?;
         drop(identity);
         self.file_hold_here(local, &sha256)?;
-        self.file_meta_write(&metadata)?;
+        self.file_meta_write(&FileMetadata {
+            state: FileState::Held { seal },
+            updated_time: now,
+            ..file
+        })?;
         Ok(true)
     }
 }
@@ -397,7 +413,7 @@ impl Txn<'_> {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn unmapped(storage_id: &str) -> StorageError {
+pub(super) fn unmapped(storage_id: &str) -> StorageError {
     StorageError::Invariant(format!(
         "a page names file {storage_id}, not a deployment id"
     ))

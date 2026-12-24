@@ -1449,7 +1449,7 @@ class Socket {
   }
 
   /** `docs` inserted into `table` as one commit past the write limits, as a deployment seeded over
-   * many commits holds them: the core's session handed its transition. */
+   * many commits holds them: another client's commit, which reaches a core's session by `moved`. */
   async insert(table: string, docs: readonly Record<string, unknown>[]): Promise<string[]> {
     const scoped = this.#store.scoped(table);
     this.#store.unlimited = true;
@@ -1460,7 +1460,7 @@ class Socket {
     } finally {
       this.#store.unlimited = false;
     }
-    return [await this.#transition()];
+    return [];
   }
 
   /** `table`'s row `id`'s held text `name` wedged (docs/spec/fields/log.yaml, Wedged): its row's

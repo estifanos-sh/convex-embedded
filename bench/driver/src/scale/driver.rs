@@ -2077,7 +2077,6 @@ fn held_record(
             .iter()
             .map(|(id, _)| storage::PageRow {
                 member: member(id),
-                files: Vec::new(),
                 grants: Vec::new(),
             })
             .collect(),
@@ -2628,6 +2627,147 @@ fn reasked(dir: &Path) -> Result<bool, String> {
     ))
 }
 
+/// A file the device stores, its upload owed.
+fn stored(store: &EmbeddedStore) -> Result<storage::FileMetadata, storage::StorageError> {
+    let stage = store.stage().open()?.stage;
+    store.stage().append(stage, b"uploaded")?;
+    store.file().write(
+        stage,
+        storage::FileStoreInput {
+            storage_id: value::Minted {
+                table: "_storage",
+                bits: [1; 16],
+            }
+            .text(),
+            content_type: None,
+            sha256: None,
+            created_time: 1,
+            updated_time: 1,
+        },
+    )
+}
+
+/// A stored file deleted or not while its reservation is on the wire, which the deployment then
+/// rejects (docs/spec/files/upload.yaml, Bind; docs/spec/files/storage.yaml, Delete): the uploads
+/// the store still owes, and whether it holds the file's bytes.
+fn rejected(dir: &Path, deleted: bool) -> Result<(usize, bool), String> {
+    let (store, entropy) = store(dir, &format!("rejected-{deleted}"))?;
+    let file = (|| {
+        prepare(&store, &schema())?;
+        store.identity().write("unauthenticated", None, None)?;
+        stored(&store)
+    })()
+    .map_err(|error| error.to_string())?;
+    let mut deployment = carrying(Arc::clone(&store), entropy, 0, Operations::default())?;
+    deployment.drain()?;
+    super::tails::woken(&mut deployment, 9)?;
+    let request = *deployment
+        .pushes
+        .first()
+        .ok_or("the driver reserved no upload")?;
+    if deleted {
+        (|| {
+            store.run().start(RunStart {
+                device: false,
+                args: None,
+                call: None,
+                push: None,
+            })?;
+            store.run().finish(RunFinish::Returned {
+                result: None,
+                commit_ts: false,
+                effects: RunEffects {
+                    file_deletes: vec![file.storage_id.clone()],
+                    ..RunEffects::default()
+                },
+                changes: false,
+            })
+        })()
+        .map_err(|error: storage::StorageError| error.to_string())?;
+    }
+    deployment.feed(&format!(
+        r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"rejected","logLines":[],"errorData":{{"code":"EMBEDDED_REJECTED"}}}}"#
+    ));
+    deployment.drain()?;
+    let held = |error: storage::StorageError| error.to_string();
+    let owed = store.remote().pending().read().map_err(held)?.uploads;
+    let bytes = store.file().body(&file.sha256).map_err(held)?.is_some();
+    Ok((owed, bytes))
+}
+
+/// The gate over [`rejected`].
+fn unowed(dir: &Path) -> Result<bool, String> {
+    let (deleted, kept) = (rejected(dir, true)?, rejected(dir, false)?);
+    Ok(report(
+        "uploads: a file deleted while its reservation is on the wire, which is then rejected",
+        "files held or uploads owed",
+        1,
+        as_i64(deleted.0 + usize::from(deleted.1)),
+        i64::from(kept == (0, true)),
+        "none (then one, its bytes kept, where no one deletes it)",
+        deleted == (0, false) && kept == (0, true),
+    ))
+}
+
+/// A query's page holding a file, its result then read under another key and the page answered
+/// again: the files the store keeps under the key it left and under the key it reads
+/// (docs/spec/sync/remote.yaml, Restored; docs/spec/files/hosted.yaml, Leaves).
+fn refiled(dir: &Path) -> Result<(usize, usize), String> {
+    const MOVED: &str = "notes:list:moved";
+    let (store, entropy) = store(dir, "rekeyed")?;
+    prepare(&store, &super::counter::schema()).map_err(|error| error.to_string())?;
+    let told = |key: &str| {
+        let files = store.file().told(key);
+        files
+            .map(|files| files.len())
+            .map_err(|error| error.to_string())
+    };
+    let file = format!(
+        r#""files":[[{{"storageId":"{}","file":{{"sha256":"{}","size":1,"served":{{"url":"https://files/f0","seal":"plain"}}}}}}]]"#,
+        crate::fixture::numbered_id(10_003, 0),
+        "ab".repeat(32)
+    );
+    let page = super::tails::page(0, "A", "h").replace(r#""files":[]"#, &file);
+    let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
+    deployment.hold_page(0, &page);
+    deployment.drain()?;
+    let entry = super::tails::entry(0);
+    if told(&entry.result_cache_key)? != 1 {
+        return Err("the store holds no file of the page".to_owned());
+    }
+    deployment.input(Input::Call {
+        call: 31,
+        command: Command::Scope(RemoteScope {
+            hold: vec![Arc::new(RemoteSubscription {
+                result_cache_key: MOVED.into(),
+                ..(*entry).clone()
+            })],
+            leave: Vec::new(),
+        }),
+    });
+    deployment.drain()?;
+    let query = super::tails::watched(&deployment, 0)?;
+    let set = deployment.version.0;
+    deployment.transition(set, &[(query, page)]);
+    deployment.drain()?;
+    super::tails::woken(&mut deployment, 34)?;
+    Ok((told(&entry.result_cache_key)?, told(MOVED)?))
+}
+
+/// The gate over [`refiled`].
+fn unfiled(dir: &Path) -> Result<bool, String> {
+    let (left, read) = refiled(dir)?;
+    Ok(report(
+        "restored: a retained result no page files and no query reads, its page answered under another key",
+        "files kept under it",
+        1,
+        as_i64(left),
+        i64::from(read != 1),
+        "none (then one under the key read)",
+        left == 0 && read == 1,
+    ))
+}
+
 /// The upload calls a driver sends while it authenticates in place, the identity read it was asked
 /// for never answered, as a stalled sync worker leaves it, for a file stored during the pause
 /// (docs/spec/sync/auth/switch.yaml, Paused; docs/spec/files/upload.yaml, Partitioned).
@@ -2648,25 +2788,7 @@ fn uploaded(dir: &Path) -> Result<usize, String> {
         },
     );
     drop(driver.effects());
-    (|| {
-        let stage = store.stage().open()?.stage;
-        store.stage().append(stage, b"uploaded")?;
-        store.file().write(
-            stage,
-            storage::FileStoreInput {
-                storage_id: value::Minted {
-                    table: "_storage",
-                    bits: [1; 16],
-                }
-                .text(),
-                content_type: None,
-                sha256: None,
-                created_time: 1,
-                updated_time: 1,
-            },
-        )
-    })()
-    .map_err(|error| error.to_string())?;
+    stored(&store).map_err(|error| error.to_string())?;
     driver.input(
         now,
         Input::Call {
@@ -5893,12 +6015,14 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 15] = [
+const GROUPS: [Group; 17] = [
     ("named", named),
     ("placed", placed),
     ("paired", paired),
     ("held", held),
     ("dispatches", dispatches),
+    ("unowed", unowed),
+    ("unfiled", unfiled),
     ("authenticated", |dir| authenticated(dir, 100)),
     ("keyrings", keyrings),
     ("sharing", sharing),

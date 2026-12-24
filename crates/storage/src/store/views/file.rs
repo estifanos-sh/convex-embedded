@@ -145,13 +145,23 @@ impl File<'_> {
         })
     }
 
-    /// docs/spec/fields/sealed.yaml, Served
-    pub fn holder(
-        &self,
-        file: &str,
-        past: Option<&crate::FileHolder>,
-    ) -> Result<Option<crate::FileHolder>, StorageError> {
-        self.store.read(|txn| txn.file_holder(file, past))
+    /// docs/spec/files/hosted.yaml, Rows
+    pub fn told(&self, result_key: &str) -> Result<Vec<(String, crate::HostedFile)>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            let told = txn
+                .driver
+                .keys(&mut |keys| keys.files_told(&identity, result_key, None))?;
+            drop(identity);
+            let mut files = Vec::with_capacity(told.len());
+            for (hosted, file) in told {
+                let mapping = txn
+                    .id_hosted("_storage", &hosted)?
+                    .ok_or_else(|| crate::store::file::unmapped(&hosted))?;
+                files.push((mapping.local_id, file));
+            }
+            Ok(files)
+        })
     }
 
     fn stored(
@@ -186,10 +196,11 @@ impl File<'_> {
                 sha256: value::Hex::encode(&sha256),
                 size,
                 content_type,
-                url: None,
-                created_time,
+                created_time: Some(created_time),
                 updated_time,
-                sealed: false,
+                state: crate::FileState::Own {
+                    seal: crate::FileSeal::Plain,
+                },
             };
             txn.atomic(|| {
                 if named {

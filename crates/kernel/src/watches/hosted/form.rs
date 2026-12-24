@@ -7,6 +7,7 @@ use super::super::{Watches, unrange};
 use crate::handlers::cursor::{Cursor, Place};
 use crate::handlers::{Done, Ends, Reads, stood, stored_key};
 use crate::outbox::Outbox;
+use crate::sealer::Sealer;
 use remote::RemoteCursor;
 use std::collections::BTreeSet;
 use storage::{ColValue, StorageError};
@@ -339,7 +340,14 @@ impl Watches {
             Done::Returned(bytes) => {
                 let mut returned = Returned { bytes, value };
                 let outcome = self.formed(broken, watch, |watches, step| {
-                    watches.hosted(step, watch, &mut returned, reads, scoped, lens)
+                    watches.hosted(
+                        step,
+                        watch,
+                        &mut returned,
+                        reads,
+                        scoped,
+                        (lens, &mut outbox.sealer),
+                    )
                 });
                 match outcome {
                     Ok(Ok(served)) => self.shown(watch, returned, reads, served, outbox),
@@ -359,7 +367,13 @@ impl Watches {
                 // docs/spec/fields/sealed.yaml, Served
                 let escaped = matches!(&done, Done::Threw(thrown) if reads.escaped(thrown));
                 let outcome = self.formed(broken, watch, |watches, step| {
-                    watches.landed(step, watch, reads, scoped && !escaped, lens)
+                    watches.landed(
+                        step,
+                        watch,
+                        reads,
+                        scoped && !escaped,
+                        (lens, &mut outbox.sealer),
+                    )
                 });
                 match outcome {
                     Ok(Ok(Landed::Copy(cache))) => self.shown(
@@ -397,7 +411,7 @@ impl Watches {
         returned: &mut Returned,
         reads: &Reads,
         scoped: bool,
-        lens: &Lens<'_>,
+        (lens, sealer): (&Lens<'_>, &mut Sealer),
     ) -> Result<Result<Served, binding::CoreAnswer>, StorageError> {
         let mut withheld = false;
         let mut halved = false;
@@ -454,7 +468,7 @@ impl Watches {
             Own::Not | Own::Read => {}
         }
         let own = matches!(local, Own::Read);
-        let mut served = self.serve(step, watch, returned, reads, (scoped, own), lens)?;
+        let mut served = self.serve(step, watch, returned, reads, (scoped, own), (lens, sealer))?;
         // docs/spec/queries/pagination.yaml, Halved
         if halved && !matches!(&served, Served::Run(Run { cache: Some(_), .. })) {
             return Ok(Ok(self.halved(watch)));

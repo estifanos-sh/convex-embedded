@@ -80,10 +80,14 @@ JavaScript's `JSON.stringify(convexToJson(value))` writes it, byte for byte.
 ## Assets
 
 Stored files, pending uploads and pending downloads, each `[table][identity][storage id]` → its
-metadata, a file also under `[FilesByCreated][identity][created time][storage id]` → empty; and
-the hosted files each row of a held page names, `[FileHolders][identity][subscription][table]
-[hosted id][hosted storage id]` → empty, with `[FileHoldersByFile][identity][hosted storage id]
-[subscription][table][hosted id]` → empty, so a file finds the pages holding it.
+metadata and state, a file whose creation time the device was told also under
+`[FilesByCreated][identity][created time][storage id]` → empty; and the hosted files each
+part of a retained result was answered with (Results), `[FileHolders][identity][key][position]
+[hosted storage id]` → what the answer disclosed of it, with
+`[FileHoldersByFile][identity][hosted storage id][class][key][position]` → empty, written and
+deleted in the commits that write and delete the part, `class` ordering those that disclosed its
+URL, its creation time, both or neither, so the strongest is one seek
+(docs/spec/files/hosted.yaml, Leaves).
 
 ## Book
 
@@ -561,9 +565,8 @@ old one.
 
 ## Member
 
-A row a page holds is named by the digest of the object `{files, lineage, merge, plainHash, refs,
-rowId, table, units}`: its table and id, each file it names by its id and the hosted `sha256`
-(`null` once none is held), `merge` empty, and its `lineage`, `refs` and room `units` only when
+A row a page holds is named by the digest of the object `{lineage, merge, plainHash, refs, rowId,
+table, units}`: its table and id, `merge` empty, and its `lineage`, `refs` and room `units` only when
 its change carries them, written as that object's encoding is, its fields in ascending order of
 names (docs/spec/sync/pages.yaml, Fingerprint).
 

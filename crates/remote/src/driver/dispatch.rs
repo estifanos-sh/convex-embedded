@@ -2901,16 +2901,25 @@ fn stored(envelope: &PushEnvelope) -> std::collections::BTreeSet<String> {
 fn header(store: &storage::Step<'_>, file: &str) -> RemoteResult<Option<Vec<u8>>> {
     let hosted = named(store, file)?.and_then(Locus::hosted);
     let file = hosted.as_deref().unwrap_or(file);
-    let Some(metadata) = store.file().read(file)?.filter(|metadata| metadata.sealed) else {
+    let Some(metadata) = store
+        .file()
+        .read(file)?
+        .filter(storage::FileMetadata::sealed)
+    else {
         return Ok(None);
     };
     let Some(body) = store.file().body(&metadata.sha256)? else {
         return Ok(None);
     };
+    leading(store, body.content)
+}
+
+/// docs/spec/sync/seal.yaml, Streamed
+pub(super) fn leading(store: &storage::Step<'_>, content: u64) -> RemoteResult<Option<Vec<u8>>> {
     let mut bytes = vec![0; storage::CHUNK_ROOM];
     if !store
         .file()
-        .read_chunk(body.content, 0, &mut bytes, &mut |_, _| {})?
+        .read_chunk(content, 0, &mut bytes, &mut |_, _| {})?
     {
         return Ok(None);
     }

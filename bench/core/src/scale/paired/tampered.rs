@@ -6,10 +6,10 @@
 //! demo's `files:list` does: the run whose opening was refused answers that refusal, so the list
 //! shows no file, though each other file's URL answers in a query of its own. A list whose handler
 //! catches the refusal answers what the handler returned, the other files, and a file whose bytes are no envelope is refused
-//! `forged`, never served as it is stored. Nor is an envelope only a row's plain field names: no
-//! audience of it is known, so its opening is refused as unheld, until a row's sealed field names it,
-//! a new row's or one that named it plain before, by its member's write or the device's own. A file
-//! many rows of one vault name is tried once for each field they name it in, whatever their number.
+//! `forged`, never served as it is stored. An envelope opens under the vault the answer that
+//! discloses its URL names, whichever row or field names the file, and is refused as unheld until an
+//! answer names one (docs/spec/fields/sealed.yaml, Named). A file that does not open is tried once
+//! for each file field of its vault's table, whatever the number of rows that name it.
 //! A device action refused a file's URL reads it anew after each effect it awaits. A file or a value
 //! that names a generation its keyring's log lacks is forged only as far as the deployment last
 //! answered (docs/spec/sync/keys.yaml, Sender).
@@ -43,8 +43,6 @@ const LATE: u32 = 9_109;
 const ALONE: u32 = 9_110;
 /// Bob's watch of the rows whose file field is plain.
 const PLAIN: u32 = 9_111;
-/// Bob's watch of a second file's URL alone.
-const SECOND: u32 = 9_112;
 /// Bob's watch of every row that names one file.
 const SHARED: u32 = 9_113;
 /// Bob's watch of a page of the list that catches a refusal.
@@ -66,6 +64,9 @@ const HANDLE: usize = 2;
 /// Where an envelope's header names its generation.
 const GENERATION: usize = 1;
 
+/// Who uploaded an envelope of [`Tamper::Unnamed`].
+const STRANGER: &str = "stranger";
+
 /// What stands in the altered file's place.
 #[derive(Clone, Copy)]
 enum Tamper {
@@ -75,6 +76,10 @@ enum Tamper {
     Plain,
     /// The envelope as Alice sealed it, named by a row whose file field is not sealed.
     Elsewhere,
+    /// The envelope, its last byte altered.
+    Forged,
+    /// The envelope as Alice sealed it, its uploader having filed its sender under no vault.
+    Unnamed,
     /// The envelope under a handle no sender's record names.
     Unfiled,
     /// The envelope naming the generation the vault's next `Key` orders.
@@ -87,7 +92,12 @@ impl Tamper {
         match self {
             Self::Suite => [&[0x4d], rest].concat(),
             Self::Plain => [suite, &[0xff; 10], b"words no member sealed"].concat(),
-            Self::Elsewhere => sealed.to_vec(),
+            Self::Elsewhere | Self::Unnamed => sealed.to_vec(),
+            Self::Forged => {
+                let (body, last) = sealed.split_at(sealed.len().saturating_sub(1));
+                let last: Vec<u8> = last.iter().map(|byte| !byte).collect();
+                [body, &last].concat()
+            }
             Self::Unfiled => sealed
                 .iter()
                 .enumerate()
@@ -134,6 +144,9 @@ fn stored(world: &mut World, tamper: Tamper) -> Result<(String, serde_json::Valu
     upload["sha256"] = serde_json::json!(pack::Digest::of(&bytes).hex());
     upload["size"] = serde_json::json!(bytes.len());
     upload["status"]["storageId"] = serde_json::json!(id);
+    if matches!(tamper, Tamper::Unnamed) {
+        upload["status"]["claim"] = serde_json::json!({ "kind": "open", "user": STRANGER });
+    }
     row["n"] = serde_json::json!(0.5);
     if let Some(embedded) = row["embedded"].as_object_mut() {
         embedded.remove("lineage");
@@ -147,7 +160,12 @@ fn planted(world: &mut World, tamper: Tamper) -> Result<String, String> {
     let (id, mut row) = stored(world, tamper)?;
     row["file"] = serde_json::json!(id);
     let table = match tamper {
-        Tamper::Suite | Tamper::Plain | Tamper::Unfiled | Tamper::Unordered => "sealedFiles",
+        Tamper::Suite
+        | Tamper::Plain
+        | Tamper::Forged
+        | Tamper::Unnamed
+        | Tamper::Unfiled
+        | Tamper::Unordered => "sealedFiles",
         Tamper::Elsewhere => {
             row["run"] = serde_json::json!(RUN);
             if let Some(row) = row.as_object_mut() {
@@ -849,149 +867,144 @@ fn unsealed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     Ok(refused & named)
 }
 
-/// An envelope only a row's plain field names, then a row of the vault naming it as well, which
-/// lands with no answer of the keys: what Bob's watch of its URL alone answers before and after.
+/// An envelope only a row's plain field names: what Bob's watch of its URL alone answers.
 fn elsewhere(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     let (mut world, _, file) = world(pack, program, dir, Tamper::Elsewhere)?;
-    let link = object(&[("id", Value::String(file.clone()))]);
-    watch(&mut world, 1, ALONE, "vaults:link", &link)?;
-    let before = shown(&world, ALONE);
-    let mut row = world
+    let shown = linked(&mut world, &file)?;
+    world.socket.close();
+    eprintln!("tampered: elsewhere {shown:?}");
+    Ok(exact(
+        ITEM,
+        "an envelope only a row's plain field names opens to a member of the vault the answer names",
+        "files not opened",
+        u64::from(!matches!(shown, Shown::Returned(Value::String(_)))),
+        0,
+    ))
+}
+
+/// The answer of Bob's watch of one file's URL.
+fn linked(world: &mut World, file: &str) -> Result<Shown, String> {
+    let link = object(&[("id", Value::String(file.to_owned()))]);
+    watch(world, 1, ALONE, "vaults:link", &link)?;
+    Ok(shown(world, ALONE))
+}
+
+/// The world where a row of the vault names an envelope no answer names the vault of, which refuses
+/// Bob's watch of its URL: with the file's id.
+fn unnamed(pack: &str, program: &str, dir: &Path) -> Result<(World, String), String> {
+    let (mut world, _) = shelved(pack, program, dir)?;
+    let file = planted(&mut world, Tamper::Unnamed)?;
+    let before = linked(&mut world, &file)?;
+    if before != Shown::Refused("EMBEDDED_UNHELD".to_owned(), String::new()) {
+        return Err(format!("no answer names its vault, answered {before:?}"));
+    }
+    Ok((world, file))
+}
+
+/// Files the sender the envelope's header names for [`STRANGER`] too, as his append would, under
+/// its own vault or `under` another.
+fn name(world: &mut World, under: Option<&Vault>) -> Result<(), String> {
+    let handle = world
         .socket
-        .rows("sealedFiles")?
+        .rows("uploads")?
         .into_iter()
-        .next()
-        .ok_or("the deployment holds no file row")?;
-    let named = row.as_object_mut().ok_or("a row is no object")?;
+        .find(|upload| upload["status"]["claim"]["user"] == STRANGER)
+        .ok_or("the deployment holds no such upload")?["sealed"]
+        .clone();
+    let mut filing = world
+        .socket
+        .rows("filings")?
+        .into_iter()
+        .find(|filing| filing["handle"] == handle)
+        .ok_or("the deployment holds no filing of the sender")?;
+    let named = filing.as_object_mut().ok_or("a filing is no object")?;
     named.remove("_id");
     named.remove("_creationTime");
-    row["file"] = serde_json::json!(file);
-    row["n"] = serde_json::json!(0.5);
-    if let Some(embedded) = row["embedded"].as_object_mut() {
-        embedded.remove("lineage");
+    filing["user"] = serde_json::json!(STRANGER);
+    if let Some(Vault { local, .. }) = under {
+        filing["row"] = serde_json::json!(local.as_str().ok_or("a vault has no id")?);
     }
-    world.socket.insert("sealedFiles", &[row])?;
-    world.settle()?;
+    world.socket.insert("filings", &[filing])?;
+    world.settle()
+}
+
+/// The envelope of [`unnamed`] once its uploader files its sender under the vault: what Bob's watch
+/// of its URL, refused before, answers.
+fn named(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let (mut world, _) = unnamed(pack, program, dir)?;
+    name(&mut world, None)?;
     let after = shown(&world, ALONE);
     world.socket.close();
-    eprintln!("tampered: elsewhere {before:?}, then named {after:?}");
-    let unheld = exact(
+    eprintln!("tampered: named {after:?}");
+    Ok(exact(
         ITEM,
-        "an envelope no sealed field names is refused unheld, never served as it is stored",
-        "files not refused",
-        u64::from(before != Shown::Refused("EMBEDDED_UNHELD".to_owned(), String::new())),
-        0,
-    );
-    let opened = exact(
-        ITEM,
-        "a row that comes to name such an envelope in a sealed field opens it to a watch already refused it",
+        "an envelope no answer names the vault of, refused unheld, opens to the watch already refused it once an answer names it",
         "files not opened",
         u64::from(!matches!(after, Shown::Returned(Value::String(_)))),
         0,
-    );
-    Ok(unheld & opened)
+    ))
 }
 
-/// The answer of Bob's watch of one file's URL, opened as `watch_id`.
-fn linked(world: &mut World, watch_id: u32, file: &str) -> Result<Shown, String> {
-    let link = object(&[("id", Value::String(file.to_owned()))]);
-    watch(world, 1, watch_id, "vaults:link", &link)?;
-    Ok(shown(world, watch_id))
-}
-
-/// The world where two rows of the vault, `2` and `3`, each name an envelope in their plain field
-/// and another file in their sealed one, so Bob's watches of the two URLs are refused: with the
-/// vault and the two envelopes' ids.
-fn mistaken(pack: &str, program: &str, dir: &Path) -> Result<(World, Vault, [String; 2]), String> {
-    let (mut world, vault) = shelved(pack, program, dir)?;
+/// An envelope of the first vault Bob shares with Alice, sealed by device `by`, stored again by one
+/// whose filing names the vault its sender stands in, or `crossed` the second they share: whether
+/// Bob's watch of its URL opens it.
+fn crossed(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (by, crossed): (usize, bool),
+) -> Result<bool, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let vault = opened(&mut world, 1, RUN)?;
+    filed(&mut world, by, &vault, 0.0)?;
+    world.settle()?;
+    let other = opened(&mut world, 1, "crossed")?;
     let rows = object(&[("vault", vault.hosted.clone())]);
-    watch(&mut world, 0, ROWS, "vaults:attached", &rows)?;
-    let mut files = Vec::new();
-    for n in [2.0, 3.0] {
-        let (id, mut row) = stored(&mut world, Tamper::Elsewhere)?;
-        row["plain"] = serde_json::json!(id);
-        row["n"] = serde_json::json!(n);
-        world.socket.insert("sealedFiles", &[row])?;
-        world.settle()?;
-        files.push(id);
-    }
-    let files: [String; 2] = files
-        .try_into()
-        .map_err(|_| "not two envelopes are stored".to_owned())?;
-    let before = [
-        linked(&mut world, ALONE, &files[0])?,
-        linked(&mut world, SECOND, &files[1])?,
-    ];
-    let unheld = Shown::Refused("EMBEDDED_UNHELD".to_owned(), String::new());
-    if before.iter().any(|shown| *shown != unheld) {
-        return Err(format!("a plain field names both, answered {before:?}"));
-    }
-    Ok((world, vault, files))
-}
-
-/// Each of [`mistaken`]'s rows, its sealed field then naming the envelope its plain one does, so the
-/// files either row names gain none: the first by Alice's write, the second by Bob's own, offline.
-/// What Bob's watches of the two URLs answer.
-fn renamed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
-    let (mut world, vault, _) = mistaken(pack, program, dir)?;
-    rename(&mut world, 0, &vault, 2.0)?;
-    world.settle()?;
-    let other = shown(&world, ALONE);
-    // going offline runs every watch again, so each answer is read before the next event
-    world.network(1, false)?;
-    rename(&mut world, 1, &vault, 3.0)?;
-    world.settle()?;
-    let after = [other, shown(&world, SECOND)];
+    watch(&mut world, 1, ROWS, "vaults:attached", &rows)?;
+    let file = planted(&mut world, Tamper::Unnamed)?;
+    name(&mut world, crossed.then_some(&other))?;
+    let shown = linked(&mut world, &file)?;
     world.socket.close();
-    eprintln!("tampered: renamed {after:?}");
-    let mut pass = true;
-    for (shown, name) in after.iter().zip([
-        "a row whose plain field named an envelope and whose sealed field comes to name it too, by another member's write, opens it to a watch already refused it",
-        "the same by the device's own write, offline",
-    ]) {
-        let unopened = u64::from(!matches!(shown, Shown::Returned(Value::String(_))));
-        pass &= exact(ITEM, name, "files not opened", unopened, 0);
+    eprintln!("tampered: sealed by device {by}, crossed {crossed}: {shown:?}");
+    Ok(matches!(shown, Shown::Returned(Value::String(_))))
+}
+
+/// docs/spec/fields/sealed.yaml, Served: an envelope opens by the sender its header names, in the
+/// vault the answer names and in no other its reader holds.
+fn elsewhere_named(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let (mut shut, mut let_through) = (0, 0);
+    for by in [0, 1] {
+        for other in [false, true] {
+            let open = apart(dir, &format!("{by}{other}"), |dir| {
+                crossed(pack, program, dir, (by, other))
+            })?;
+            shut += u64::from(!other && !open);
+            let_through += u64::from(other && open);
+        }
     }
-    Ok(pass)
+    let honest = exact(
+        ITEM,
+        "an envelope its reader or another member sealed, stored again by a stranger, opens where the answer names the vault its header's sender stands in",
+        "files not opened",
+        shut,
+        0,
+    );
+    let named = exact(
+        ITEM,
+        "the same envelope stays shut where the answer names another vault its reader sits in",
+        "files opened",
+        let_through,
+        0,
+    );
+    Ok(honest & named)
 }
 
-/// The call of `vaults:rename` by which device `at` names, in the sealed field of the vault's row
-/// `n`, the file its plain field names.
-fn renaming(world: &mut World, at: usize, vault: &Vault, n: f64) -> Result<Value, String> {
-    let rows = object(&[("vault", vault.hosted.clone())]);
-    let Value::Array(rows) = world.call(at, CallKind::Query, "vaults:attached", &rows)? else {
-        return Err("vaults:attached answered no rows".to_owned());
-    };
-    let row = rows
-        .iter()
-        .find(|row| row.get("n") == Some(&Value::Float64(n)))
-        .ok_or("the row is not listed")?;
-    let of = |key: &str| row.get(key).cloned().ok_or("the row lacks a field");
-    Ok(object(&[
-        ("vault", vault.hosted.clone()),
-        ("id", of("_id")?),
-        ("file", of("plain")?),
-    ]))
-}
-
-fn rename(world: &mut World, at: usize, vault: &Vault, n: f64) -> Result<(), String> {
-    let args = renaming(world, at, vault, n)?;
-    world.call(at, CallKind::Mutation, "vaults:rename", &args)?;
-    Ok(())
-}
-
-/// Bob's device actions that read the URL of one of [`mistaken`]'s envelopes, await an effect, and
-/// read it again: the first awaits a mutation of its own that names the envelope in the row's sealed
-/// field, the second a `fetch` its host answers once Alice's write that does so has landed.
+/// Bob's device action that reads the URL of [`unnamed`]'s envelope, awaits a `fetch` its host
+/// answers once an answer naming the vault has landed, and reads it again.
 fn reread(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
-    let (mut world, vault, [first, second]) = mistaken(pack, program, dir)?;
-    let args = object(&[
-        ("id", Value::String(first)),
-        ("rename", renaming(&mut world, 1, &vault, 2.0)?),
-    ]);
-    let nested = world.call(1, CallKind::Action, "local/files:fileReread", &args)?;
+    let (mut world, file) = unnamed(pack, program, dir)?;
     world.peer_mut(1)?.driven.others = Some(Vec::new());
-    let args = object(&[("id", Value::String(second))]);
+    let args = object(&[("id", Value::String(file))]);
     let call = drive(
         &mut world,
         CallKind::Action,
@@ -1010,8 +1023,7 @@ fn reread(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
             _ => None,
         })
         .ok_or("the action asked no fetch")?;
-    rename(&mut world, 0, &vault, 3.0)?;
-    world.settle()?;
+    name(&mut world, None)?;
     let driven = &mut world.peer_mut(1)?.driven;
     driven.drive(vec![CoreInput::Fetched {
         op,
@@ -1031,53 +1043,32 @@ fn reread(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         answer => return Err(format!("the action answered {answer:?}")),
     };
     world.socket.close();
-    eprintln!("tampered: reread, its own write {nested:?}, a landing {landed:?}");
-    let mut pass = true;
-    for (read, name) in [nested, landed].iter().zip([
-        "a device action refused a file's URL reads it once a mutation it ran names the file in a sealed field",
-        "the same once another member's write that names it so lands while the action awaits",
-    ]) {
-        let [Value::Null, after] = read.as_array().unwrap_or_default() else {
-            return Err(format!("the action's first read answered {read:?}"));
-        };
-        let unopened = u64::from(!matches!(after, Value::String(_)));
-        pass &= exact(ITEM, name, "files not opened", unopened, 0);
-    }
-    Ok(pass)
-}
-
-/// The work of one read of a file's URL.
-#[derive(Clone, Copy, Debug)]
-struct Work {
-    /// The audiences and fields it was tried under.
-    tried: u64,
-    /// The rows naming it that were asked.
-    asked: u64,
-}
-
-/// What one call by Bob of `name` costs, and what it answered.
-fn read(world: &mut World, kind: CallKind, name: &str, args: &Value) -> (Work, Option<Value>) {
-    let counted = || {
-        [&kernel::OPENINGS.tried, &kernel::OPENINGS.asked]
-            .map(|count| count.load(Ordering::Relaxed))
+    eprintln!("tampered: reread {landed:?}");
+    let [Value::Null, after] = landed.as_array().unwrap_or_default() else {
+        return Err(format!("the action's first read answered {landed:?}"));
     };
-    let [tried, asked] = counted();
+    Ok(exact(
+        ITEM,
+        "a device action refused a file's URL reads it once an answer naming its vault lands while the action awaits",
+        "files not opened",
+        u64::from(!matches!(after, Value::String(_))),
+        0,
+    ))
+}
+
+/// The audiences and fields one call by Bob of `name` tried a file under, and what it answered.
+fn read(world: &mut World, kind: CallKind, name: &str, args: &Value) -> (u64, Option<Value>) {
+    let tried = kernel::OPENINGS.tried.load(Ordering::Relaxed);
     let answered = world.loaded(1, kind, name, args);
-    let [now, then] = counted();
-    let work = Work {
-        tried: now - tried,
-        asked: then - asked,
-    };
-    (work, answered.ok().flatten())
+    let tried = kernel::OPENINGS.tried.load(Ordering::Relaxed) - tried;
+    (tried, answered.ok().flatten())
 }
 
-/// An envelope `rows` rows of the vault name in the sealed field it was not sealed as, then one more
-/// in the field it was, which opens it: what one query that reads its URL costs before, refused, and
-/// what one that reads it for each of those rows does, and a device action that awaits after each.
-fn shared(pack: &str, program: &str, dir: &Path, rows: u32) -> Result<[Work; 3], String> {
+/// An altered envelope `rows` rows of the vault name: what one query that reads its URL costs, what
+/// one that reads it for each of those rows does, and a device action that awaits after each.
+fn shared(pack: &str, program: &str, dir: &Path, rows: u32) -> Result<[u64; 3], String> {
     let (mut world, vault) = shelved(pack, program, dir)?;
-    let (file, mut row) = stored(&mut world, Tamper::Elsewhere)?;
-    let sealed = row["file"].clone();
+    let (file, mut row) = stored(&mut world, Tamper::Forged)?;
     let named: Vec<serde_json::Value> = (0..rows)
         .map(|at| {
             row["also"] = serde_json::json!(file);
@@ -1094,15 +1085,12 @@ fn shared(pack: &str, program: &str, dir: &Path, rows: u32) -> Result<[Work; 3],
     let link = object(&[("id", Value::String(file.clone()))]);
     let (once, url) = read(&mut world, CallKind::Query, "vaults:link", &link);
     if url.is_some() {
-        return Err(format!("a field it was not sealed as answered {url:?}"));
+        return Err(format!("an altered envelope answered {url:?}"));
     }
     let every = object(&[("vault", vault.hosted)]);
     let (each, count) = read(&mut world, CallKind::Query, "vaults:refused", &every);
     let reads = Value::Float64(f64::from(rows));
-    let polling = object(&[
-        ("id", Value::String(file.clone())),
-        ("reads", reads.clone()),
-    ]);
+    let polling = object(&[("id", Value::String(file)), ("reads", reads.clone())]);
     let (polled, polls) = read(
         &mut world,
         CallKind::Action,
@@ -1114,91 +1102,80 @@ fn shared(pack: &str, program: &str, dir: &Path, rows: u32) -> Result<[Work; 3],
             "{rows} rows' reads are refused {count:?} and {polls:?} times"
         ));
     }
-    row["also"] = sealed;
-    row["file"] = serde_json::json!(file);
-    row["n"] = serde_json::json!(5.0);
-    world.socket.insert("sealedFiles", &[row])?;
-    world.settle()?;
-    let (_, url) = read(&mut world, CallKind::Query, "vaults:link", &link);
     world.socket.close();
-    if !matches!(url, Some(Value::String(_))) {
-        return Err(format!("the field it was sealed as answered {url:?}"));
-    }
     eprintln!("tampered: shared by {rows}: {once:?}, by a list {each:?}, by an action {polled:?}");
     Ok([once, each, polled])
 }
 
-/// The rows asked by one query that reads, for each of `rows` rows of the vault, the URL of the one
-/// envelope they all name, while the sender's record it names is asked of the deployment.
+/// The tries of one query that reads, for each of `rows` rows of the vault, the URL of the one
+/// envelope they all name, from its first run through the read of the sender's record it names, which
+/// takes more than the same query does once that record is read.
 fn loading(pack: &str, program: &str, dir: &Path, rows: u32) -> Result<u64, String> {
     let (mut world, vault) = shelved(pack, program, dir)?;
     let (file, mut row) = stored(&mut world, Tamper::Unfiled)?;
     let named: Vec<serde_json::Value> = (0..rows)
         .map(|at| {
-            row["also"] = serde_json::json!(file);
+            row["file"] = serde_json::json!(file);
             row["n"] = serde_json::json!(10.0 + f64::from(at));
             row.clone()
         })
         .collect();
     world.socket.insert("sealedFiles", &named)?;
-    let listing = object(&[
-        ("vault", vault.hosted.clone()),
+    let every = object(&[
+        ("vault", vault.hosted),
+        ("caught", Value::Boolean(true)),
         ("count", Value::Float64(f64::from(rows + 10))),
     ]);
-    watch(&mut world, 1, SHARED, "vaults:attached", &listing)?;
-    let every = object(&[("vault", vault.hosted)]);
-    let asked = kernel::OPENINGS.asked.load(Ordering::Relaxed);
-    let call = drive(&mut world, CallKind::Query, "vaults:refused", &every)?;
-    let asked = kernel::OPENINGS.asked.load(Ordering::Relaxed) - asked;
-    let answer = world.peer_mut(1)?.driven.settled(call);
+    let (first, answer) = read(&mut world, CallKind::Query, "vaults:linked", &every);
+    let (again, _) = read(&mut world, CallKind::Query, "vaults:linked", &every);
     world.socket.close();
-    eprintln!("tampered: loading, {rows} rows, {asked} asked, {answer:?}");
-    if answer.is_some() || asked == 0 {
+    let refused = answer.as_ref().and_then(Value::as_array).map_or(0, |urls| {
+        urls.iter().filter(|url| **url == Value::Null).count()
+    });
+    if refused != rows as usize || first <= again {
         return Err(format!(
-            "{asked} rows asked and answered {answer:?} before the record's read"
+            "{first} tries, then {again} once the record is read, {refused} of {rows} refused"
         ));
     }
-    Ok(asked)
+    Ok(first)
 }
 
 fn grown(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     let small = apart(dir, "small", |dir| shared(pack, program, dir, 100))?;
     let large = apart(dir, "large", |dir| shared(pack, program, dir, 1_000))?;
-    let tried = flat(
+    let once = flat(
         ITEM,
-        "a read of a file whose rows, all of one vault, name it in a field it was not sealed as tries it once, however many they are, and a row that names it as it was sealed still opens it",
+        "a read of a file that does not open tries it once for each file field of its vault's table, however many rows name it",
         "tries",
         100,
-        small[0].tried,
-        large[0].tried,
+        small[0],
+        large[0],
     );
-    let asked = linear(
+    let listed = flat(
         ITEM,
-        "a list of the rows naming a file no row opens, reading its URL for each, asks each row once",
-        "rows asked",
+        "a list of the rows naming such a file, reading its URL for each, tries it as often as one read does",
+        "tries",
         100,
-        small[1].asked,
-        large[1].asked,
+        small[1],
+        large[1],
     );
     let polled = linear(
         ITEM,
-        "a device action that reads such a file's URL once for each of its rows, awaiting an effect after each, asks each row once",
-        "rows asked",
+        "a device action that reads such a file's URL once for each of its rows, awaiting an effect after each, tries it once a read",
+        "tries",
         100,
-        small[2].asked,
-        large[2].asked,
+        small[2],
+        large[2],
     );
-    let small = apart(dir, "few", |dir| loading(pack, program, dir, 100))?;
-    let large = apart(dir, "many", |dir| loading(pack, program, dir, 1_000))?;
-    let waited = linear(
+    let waited = flat(
         ITEM,
-        "the same list asks each row once while the file's sender record is still loading",
-        "rows asked",
+        "the same list tries it as often, however many rows name it, while the file's sender record is still loading",
+        "tries",
         100,
-        small,
-        large,
+        apart(dir, "few", |dir| loading(pack, program, dir, 100))?,
+        apart(dir, "many", |dir| loading(pack, program, dir, 1_000))?,
     );
-    Ok(tried & asked & polled & waited)
+    Ok(once & listed & polled & waited)
 }
 
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
@@ -1221,7 +1198,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         apart(&dir, "unordered", |dir| unordered(pack, program, dir)),
         apart(&dir, "unsealed", |dir| unsealed(pack, program, dir)),
         apart(&dir, "elsewhere", |dir| elsewhere(pack, program, dir)),
-        apart(&dir, "renamed", |dir| renamed(pack, program, dir)),
+        apart(&dir, "named", |dir| named(pack, program, dir)),
+        apart(&dir, "crossed", |dir| elsewhere_named(pack, program, dir)),
         apart(&dir, "reread", |dir| reread(pack, program, dir)),
         apart(&dir, "grown", |dir| grown(pack, program, dir)),
     ];

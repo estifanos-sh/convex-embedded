@@ -279,6 +279,19 @@ impl RemoteTick {
         self.events.push(TickEvent::Row(row));
     }
 
+    /// docs/spec/files/hosted.yaml, Leaves
+    pub(crate) fn stored(&mut self, files: Vec<String>) {
+        for id in files {
+            self.row(ChangedRow {
+                table: "_storage".to_owned(),
+                id,
+                fields: Vec::new(),
+                paged: false,
+                deleted: false,
+            });
+        }
+    }
+
     /// docs/spec/sync/link.yaml, Ticked
     pub(crate) fn projected(
         &mut self,

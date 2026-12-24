@@ -75,8 +75,6 @@ import { fieldValue } from "../../src/schema/field";
 import { Packed } from "../../src/server/packed";
 import { Lineages } from "../../src/server/lineage";
 import { Installation } from "../../src/server/installation";
-import { Answer } from "../../src/server/answer";
-import { Walk } from "../../src/schema/id";
 import { ValueHasher } from "../../src/lib/hash";
 import { nestedQueryCrossing } from "../../src/server/nest";
 import { UnitRow } from "../../src/component/unitrow";
@@ -2783,101 +2781,6 @@ export class Replay {
       if (!(refs instanceof ArrayBuffer) || refs.byteLength === 0)
         failed.push("notes:upped answered a row naming a device-minted parent no refs");
       return failed;
-    });
-  }
-
-  /** docs/spec/files/hosted.yaml, Union; principles.Cost: the ids a hosted read's answer finds
-   * looking for its rows' stored files, a page of `rows` notes (which name no file) and of a tenth
-   * as many filings, which Convex's read limit bounds, (five files each, in a nested object, an
-   * array, a union and a record, beside two plain ids), and the files each page answers. */
-  async filed(
-    rows: number,
-  ): Promise<
-    { query: string; rows: number; found: number; plain: number; files: number; want: number }[]
-  > {
-    return await this.#quiet(async () => {
-      await this.#registry.mutation(App.PUSH, {
-        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
-      });
-      await this.#registry.drain(JOBS);
-      const key = this.#key();
-      for (let at = 0; at < rows; at += ABSORBED)
-        await this.#registry.mutation("notes:fill", { key, count: Math.min(ABSORBED, rows - at) });
-      const want = await this.#store.write(async (ctx) => {
-        const parent = await ctx.app.insert(App.PARENTS, { key: this.#key(), n: 0 });
-        const stored = async () => await ctx.db.insert("_storage", { sha256: "", size: 0 });
-        const files = new Set<string>();
-        for (let n = 0; n < rows / 10; n += 1) {
-          const held = [
-            await stored(),
-            await stored(),
-            await stored(),
-            await stored(),
-            await stored(),
-          ];
-          for (const id of held) files.add(id);
-          await ctx.app.insert("filings", {
-            n,
-            doc: { file: held[0], up: parent },
-            files: [held[1], held[2]],
-            either: n % 2 === 0 ? held[3] : "not a file",
-            named: { file: held[4] },
-            up: parent,
-          });
-          if (n % 2 === 1) files.delete(held[3] ?? "");
-        }
-        return files.size;
-      });
-      await this.#registry.drain(JOBS);
-      // oxlint-disable-next-line typescript/unbound-method -- restored below
-      const read = Answer.prototype.read;
-      // oxlint-disable-next-line typescript/unbound-method -- restored below
-      const references = Walk.prototype.references;
-      const counted = [];
-      for (const query of ["listed", "filings"]) {
-        let [reading, found, plain] = [false, 0, 0];
-        Answer.prototype.read = async function (this: Answer, ...args) {
-          reading = true;
-          try {
-            return await Reflect.apply(read, this, args);
-          } finally {
-            reading = false;
-          }
-        };
-        Walk.prototype.references = function (this: Walk, ...args) {
-          const out = Reflect.apply(references, this, args);
-          if (reading) {
-            found += out.length;
-            plain += out.filter((each) => !each.tables.includes("_storage")).length;
-          }
-          return out;
-        };
-        let page: Value;
-        try {
-          page = await this.#landed(`${Transport.READS}/notes:${query}`, {
-            [Transport.READ]: { kind: "open" },
-            [Transport.ARGS]: {
-              paginationOpts: { numItems: query === "filings" ? rows / 10 : rows, cursor: null },
-              ...(query === "listed" ? { fail: false } : {}),
-            },
-          });
-        } finally {
-          Answer.prototype.read = read;
-          Walk.prototype.references = references;
-        }
-        const files = valueItems(valueField(page, "files") ?? []).filter(
-          (each) => valueField(each, "file") !== null,
-        ).length;
-        counted.push({
-          query,
-          rows: query === "filings" ? rows / 10 : rows,
-          found,
-          plain,
-          files,
-          want: query === "filings" ? want : 0,
-        });
-      }
-      return counted;
     });
   }
 
@@ -7903,8 +7806,8 @@ export class Replay {
   }
 
   /** docs/spec/sync/pages.yaml, Sealed; docs/spec/sync/reset.md, Refused, Unanswered: what each
-   * page's read calls of the component, one that returns no collaborative field, names no file and
-   * spells one chunk calling nothing; and each read at every step of a reset that mints the items
+   * page's read calls of the component, one that returns no collaborative field, holds no file's URL
+   * and spells one chunk calling nothing, though a row of it names a file; and each read at every step of a reset that mints the items
    * of {@link PLAIN} notes again: that page answers each note's items as they stood on one side of
    * its one write, notes of both sides beside each other, and every other page is refused the
    * mismatch a device leaves unanswered, until the reset ends. */
@@ -7937,13 +7840,7 @@ export class Replay {
           }
           await this.#store.write(async (ctx) => {
             const file = await ctx.db.insert("_storage", { sha256: "", size: 0 });
-            await ctx.app.insert("filings", {
-              n: 0,
-              doc: { file },
-              files: [],
-              either: "not a file",
-              named: {},
-            });
+            await ctx.app.insert("filings", { file });
           });
           await this.#registry.drain(JOBS);
           const [first] = ids;
@@ -7969,15 +7866,9 @@ export class Replay {
               "a page naming a file",
               "filings",
               { paginationOpts: { numItems: 1, cursor: null } },
-              "protocol:sealed 1, rows:page 1",
+              "",
             ],
-            [
-              "a page naming a file its device holds",
-              "filings",
-              { paginationOpts: { numItems: 1, cursor: null } },
-              "protocol:sealed 1, rows:page 1",
-              "alone",
-            ],
+            ["a page returning a file's URL", "linked", {}, "protocol:seals 1, rows:page 1"],
             [
               "a page of more than one chunk",
               "named",
@@ -8009,11 +7900,11 @@ export class Replay {
               .join(", ");
             return { answer, calls };
           };
-          const changed = (answered: Value) =>
+          const listed = (answered: Value, name: "changes" | "files") =>
             valueItems(
               valueField(
                 jsonToConvex(JSON.parse(valueText(valueField(answered, "text") ?? null))),
-                "changes",
+                name,
               ) ?? null,
             );
           /** docs/spec/sync/pages.yaml, Known: the fingerprints a device names once it holds what
@@ -8024,37 +7915,17 @@ export class Replay {
           ): Promise<ArrayBuffer> => {
             const { answer } = await read(name, args);
             if ("refused" in answer) this.#fail("threw", `${name} was refused ${answer.refused}`);
-            const text = valueText(valueField(answer.answered, "text") ?? null);
-            const files = new Map(
-              valueItems(valueField(jsonToConvex(JSON.parse(text)), "files") ?? null).map(
-                (each) => [
-                  valueField(each, "storageId"),
-                  record(valueField(each, "file"))?.sha256 ?? null,
-                ],
-              ),
-            );
             const prints = new Prints();
             return arrayBuffer(
               Buffer.concat(
-                changed(answer.answered).map((change) => {
-                  const {
-                    table,
-                    rowId,
-                    fields,
-                    embedded,
-                    files: named,
-                    ...rest
-                  } = record(change) ?? {};
+                listed(answer.answered, "changes").map((change) => {
+                  const { table, rowId, fields, embedded, ...rest } = record(change) ?? {};
                   const { units, lineage, refs } = rest;
                   return prints.member(
                     String(table),
                     String(rowId),
                     prints.plain(embedded === undefined ? fields : { ...record(fields), embedded }),
                     [],
-                    (Array.isArray(named) ? named : []).map((id): [string, string | null] => {
-                      const sha = files.get(id);
-                      return [String(id), typeof sha === "string" ? sha : null];
-                    }),
                     units instanceof ArrayBuffer ? units : undefined,
                     {
                       ...(typeof lineage === "string" ? { lineage } : {}),
@@ -8073,10 +7944,17 @@ export class Replay {
               if (
                 known !== undefined &&
                 "answered" in answer &&
-                !changed(answer.answered).every((row) => valueField(row, "print") !== undefined)
+                !listed(answer.answered, "changes").every(
+                  (row) => valueField(row, "print") !== undefined,
+                )
               )
                 this.#fail("threw", `${what}, ${when}, answered a row the read named whole`);
               if ("refused" in answer) wrong.add(`${what}, ${when}, was refused ${answer.refused}`);
+              else if (name !== "named") {
+                const files = listed(answer.answered, "files").length;
+                if (files !== (name === "linked" ? 1 : 0))
+                  wrong.add(`${what}, ${when}, listed ${files} files`);
+              }
               if (calls !== want)
                 wrong.add(
                   `${what}, ${when}, called ${calls || "nothing"}, not ${want || "nothing"}`,
@@ -8115,6 +7993,7 @@ export class Replay {
               } else if ("refused" in answer)
                 wrong.add(`${what}, a reset running, was refused ${answer.refused}`);
               else {
+                if (name !== "named") continue;
                 const { result } = record(
                   JSON.parse(valueText(valueField(answer.answered, "text") ?? null)),
                 ) ?? { result: "null" };

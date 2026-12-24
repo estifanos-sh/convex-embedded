@@ -76,6 +76,7 @@ pub(crate) use self::query::{stood, stored_key};
 use self::registry::{Declared, Function, Placement, Registry, canonical};
 pub(crate) use self::registry::{SealedArg, Veil};
 use self::session::{Env, Fault, Requested, Session, authored, fault, thrown_name};
+pub(crate) use self::session::{device_url, gone};
 use self::sleepers::Sleepers;
 use self::state::{Finished, Grant, Replay, State};
 pub(crate) use self::tracker::{Paged, ReadSet};
@@ -223,52 +224,12 @@ pub(crate) struct Reads {
     pub(crate) unreturned: bool,
     /// docs/spec/queries/watches.yaml, Unreturned
     pub(crate) unmatched: bool,
-    /// docs/spec/fields/sealed.yaml, Served
-    pub(crate) opened: Opened,
+    /// docs/spec/files/reads.yaml, Uninstalled
+    pub(crate) unfiled: bool,
     /// docs/spec/fields/sealed.yaml, Served
     pub(crate) refusals: Vec<Failure>,
-    /// docs/spec/fields/sealed.yaml, Served
-    pub(crate) asked: tracker::Copied,
     pub(crate) foreign: bool,
     pub(crate) misses: Vec<String>,
-}
-
-/// docs/spec/fields/sealed.yaml, Served
-#[derive(Clone, Default)]
-pub(crate) enum Opened {
-    #[default]
-    Unopened,
-    Named(BTreeMap<String, Option<String>>),
-    Unnamed,
-}
-
-impl Opened {
-    /// docs/spec/fields/sealed.yaml, Served
-    pub(crate) fn open(&mut self, hosted: Option<&str>, device: &Value) {
-        let device = match device {
-            Value::String(device) => Some(Some(device.clone())),
-            _ => None,
-        };
-        self.name(hosted.zip(device));
-    }
-
-    /// docs/spec/fields/sealed.yaml, Served
-    pub(crate) fn refuse(&mut self, hosted: Option<&str>) {
-        self.name(hosted.map(|hosted| (hosted, None)));
-    }
-
-    fn name(&mut self, named: Option<(&str, Option<String>)>) {
-        *self = match (std::mem::take(self), named) {
-            (Self::Unnamed, _) | (_, None) => Self::Unnamed,
-            (Self::Unopened, Some((hosted, device))) => {
-                Self::Named(BTreeMap::from([(hosted.to_owned(), device)]))
-            }
-            (Self::Named(mut named), Some((hosted, device))) => {
-                named.insert(hosted.to_owned(), device);
-                Self::Named(named)
-            }
-        };
-    }
 }
 
 impl Reads {
@@ -282,9 +243,8 @@ impl Reads {
             unreached: false,
             unreturned: false,
             unmatched: false,
-            opened: Opened::Unopened,
+            unfiled: false,
             refusals: Vec::new(),
-            asked: tracker::Copied::default(),
             foreign: false,
             misses: Vec::new(),
         }
@@ -919,9 +879,8 @@ fn reads_of(state: &mut State, unreached: bool) -> Reads {
     let mut tracker = std::mem::take(&mut state.tracker);
     let (waiting, foreign) = (tracker.waiting, tracker.foreign);
     let (unreturned, unmatched) = (tracker.unreturned, tracker.unmatched);
-    let opened = std::mem::take(&mut tracker.opened);
+    let unfiled = tracker.unfiled;
     let refusals = std::mem::take(&mut tracker.refusals);
-    let asked = std::mem::take(&mut tracker.asked);
     let (set, pages, misses) = tracker.wire();
     let (walked, proved) = state.meter.walked();
     Reads {
@@ -933,9 +892,8 @@ fn reads_of(state: &mut State, unreached: bool) -> Reads {
         unreached,
         unreturned,
         unmatched,
-        opened,
+        unfiled,
         refusals,
-        asked,
         foreign,
         misses,
     }
@@ -3008,7 +2966,15 @@ impl Handlers {
                 .into_id(),
             None => named.to_owned(),
         };
-        cx.store.file().read(&local).map_err(authored)
+        let metadata = cx.store.file().read(&local).map_err(authored)?;
+        if metadata.as_ref().is_some_and(storage::FileMetadata::held) {
+            return Ok(metadata);
+        }
+        // docs/spec/files/reads.yaml, Uninstalled
+        if gone(cx.store, value::RowId::decode(&local))? {
+            return Ok(None);
+        }
+        Err(session::pending_file(named))
     }
 }
 

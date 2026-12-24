@@ -36,7 +36,7 @@ export class Spelled {
     const { row } = change;
     const { table, rowId, embedded, merged } = row;
     if (change.kind === "alone") return Spelled.#json({ print: change.print, rowId, table });
-    const { files, units } = change;
+    const { units } = change;
     let out = "{";
     if (seal !== undefined && merged.length > 0) {
       const sealed = seal.seal.row(seal.identity, row);
@@ -48,7 +48,6 @@ export class Spelled {
     }
     if (embedded !== undefined) out += `"embedded":${Spelled.#json(embedded)},`;
     out += `"fields":${Spelled.#fields(row.fields)}`;
-    if (files.length > 0) out += `,"files":${JSON.stringify(files)}`;
     const { lineage, refs } = Embedded.inline(row);
     if (lineage !== undefined) out += `,"lineage":${JSON.stringify(lineage)}`;
     if (refs !== undefined) out += `,"refs":${Spelled.#json(refs)}`;

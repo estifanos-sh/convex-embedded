@@ -83,10 +83,7 @@ fn act(store: &EmbeddedStore, at: usize, act: Act) -> Result<(), StorageError> {
             let ended = if matches!(act, Act::Drop) {
                 store.upload().delete(&id)?
             } else {
-                store
-                    .upload()
-                    .complete(&id, &convex_id(at), None, 1)?
-                    .is_some()
+                store.upload().complete(&id, &convex_id(at), 1)?.is_some()
             };
             if !ended {
                 return Err(StorageError::Invariant(format!("no upload of {id}")));

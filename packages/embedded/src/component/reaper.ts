@@ -2,6 +2,7 @@ import { type Infer, v } from "convex/values";
 
 import type { internal } from "./_generated/api";
 import { Reference } from "../lib/reference";
+import { Roots } from "./roots";
 import { Standings } from "./standings";
 import type { Work } from "./pass";
 import type { Doc, Id, MutationCtx } from "./server";
@@ -64,6 +65,10 @@ export const reapValidator = v.union(
     past: v.optional(v.object({ key: v.string(), ...created })),
   }),
   v.object({ kind: v.literal("accounts"), past: v.optional(v.number()) }),
+  v.object({
+    kind: v.literal("filings"),
+    past: v.optional(v.object({ user: v.string(), handle: v.string() })),
+  }),
 );
 export type Reap = Infer<typeof reapValidator>;
 type Swept = Extract<Reap, { kind: "swept" }>;
@@ -118,7 +123,7 @@ export class Reaper {
     if (head === null) return;
     const next =
       head.status.kind === "reaped"
-        ? await this.#drop(keyring, at?.kind === "swept" ? undefined : at)
+        ? await this.#drop(head, at?.kind === "swept" ? undefined : at)
         : await this.#sweep(keyring, at?.kind === "swept" ? at : undefined);
     if (next !== undefined) await this.start(keyring, next);
   }
@@ -307,7 +312,10 @@ export class Reaper {
   }
 
   /** {@link Gone} */
-  async #drop(keyring: Id<"keyrings">, at: Dropped | undefined): Promise<Dropped | undefined> {
+  async #drop(
+    { _id: keyring, table, row }: Doc<"keyrings">,
+    at: Dropped | undefined,
+  ): Promise<Dropped | undefined> {
     const walk = this.#walk;
     const drops: readonly [Dropped["kind"], () => Promise<Dropped | undefined>][] = [
       [
@@ -432,6 +440,34 @@ export class Reaper {
                   : q.eq("keyring", keyring).gt("_creationTime", past),
             ]),
             (row) => ({ kind: "accounts", past: row._creationTime }),
+          );
+        },
+      ],
+      [
+        "filings",
+        async () => {
+          if (table === undefined || row === undefined) return undefined;
+          // docs/spec/fields/sealed.yaml, Named
+          if ((await new Roots(this.ctx.db).rooted(table, row)) !== "unrooted") return undefined;
+          const past = at?.kind === "filings" ? at.past : undefined;
+          return await walk.delete(
+            "filings",
+            walk.ranges(
+              "filings",
+              "by_table_and_row_and_user_and_handle",
+              past === undefined
+                ? [(q) => q.eq("table", table).eq("row", row)]
+                : [
+                    (q) =>
+                      q
+                        .eq("table", table)
+                        .eq("row", row)
+                        .eq("user", past.user)
+                        .gt("handle", past.handle),
+                    (q) => q.eq("table", table).eq("row", row).gt("user", past.user),
+                  ],
+            ),
+            ({ user, handle }) => ({ kind: "filings", past: { user, handle } }),
           );
         },
       ],

@@ -56,6 +56,7 @@ export default defineConfig({
         reserved: fileURLToPath(new URL("./reserved.ts", import.meta.url)),
         signers: fileURLToPath(new URL("./signers.ts", import.meta.url)),
         reaped: fileURLToPath(new URL("./reaped.ts", import.meta.url)),
+        filings: fileURLToPath(new URL("./filings.ts", import.meta.url)),
         declared: fileURLToPath(new URL("./declared.ts", import.meta.url)),
       },
       output: { entryFileNames: "[name].mjs" },

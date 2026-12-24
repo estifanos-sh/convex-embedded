@@ -17,7 +17,7 @@ Reserve:
   rule: >-
     Uploads go through the push endpoint beside its records' calls on the one session, and there is no
     upload function: `upload` reserves by identity key, replica, local id, sha256, size and
-    whether the file is sealed (fields/sealed.yaml, Stated), answering an upload URL or the file
+    `sealed`, `false` or the handle its envelope's header names (fields/sealed.yaml, Stated), answering an upload URL or the file
     an earlier attempt bound.
   from: [principles.OnePath]
 
@@ -62,8 +62,8 @@ Bind:
     the claim would only read the file twice. Neither deletes anything. A rejected binding, like a
     refused reservation, which reserving again would repeat, drops the upload, its replays settling
     `EMBEDDED_REJECTED`, archived. An answer binding a file, a reservation's of a digest already
-    bound or `uploaded`'s, names its `storageId` and the URL Convex's `getUrl` answers for it,
-    which the device keeps as the file's `url` as the upload completes (fields/sealed.yaml, Served).
+    bound or `uploaded`'s, names its `storageId`. The binding of a sealed file decides whose it is
+    (fields/sealed.yaml, Named).
   from: [Reserve, principles.NoLoss, principles.Typed]
 
 Answer:

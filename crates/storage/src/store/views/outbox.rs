@@ -877,16 +877,14 @@ impl Txn<'_> {
                             end: false,
                         });
                     }
-                    let sealed = url.as_deref() == Some(crate::store::file::SEALED_URL);
                     let metadata = FileMetadata {
                         storage_id: id,
                         sha256: String::new(),
                         size: 0,
                         content_type,
-                        url: if sealed { None } else { url },
-                        created_time: created,
+                        created_time: Some(created),
                         updated_time: created,
-                        sealed,
+                        state: crate::store::file::restored(url.as_deref()),
                     };
                     match self.restore_file(items, metadata, size) {
                         Ok((file, extent)) => {
@@ -945,15 +943,14 @@ impl Txn<'_> {
                 let Some(body) = self.driver.keys(&mut |keys| keys.body_read(content.id))? else {
                     continue;
                 };
+                let Some(created) = metadata.created_time else {
+                    continue;
+                };
                 let filed = Filed {
                     id: &id,
                     content_type: metadata.content_type.as_deref(),
-                    url: if metadata.sealed {
-                        Some(crate::store::file::SEALED_URL)
-                    } else {
-                        metadata.url.as_deref()
-                    },
-                    created: metadata.created_time,
+                    url: metadata.sealed().then_some(crate::store::file::SEALED_URL),
+                    created,
                     size: body.size,
                 };
                 let mut index = 0;

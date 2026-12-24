@@ -263,12 +263,14 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           const rows = transport === undefined ? [] : ran.capture.derived(ran.capture.read(value));
           const read = Watched.listed(ran.capture.fields);
           const minted = transport === undefined ? [] : ran.capture.minted;
+          const asked = transport === undefined ? [] : ran.capture.asked.listed;
           const answer = nestedAnswerCrossing.encode({
             value: Value.convex(json),
             ...(read.length === 0 ? {} : { read }),
             ...(rows.length === 0 ? {} : { rows }),
             ...(paging === undefined ? {} : { paging }),
             ...(minted.length === 0 ? {} : { minted }),
+            ...(asked.length === 0 ? {} : { asked }),
             ...(ran.capture.bounds.observed ? { caller: true as const } : {}),
             loaded: modules,
           });

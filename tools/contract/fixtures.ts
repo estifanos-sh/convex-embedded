@@ -31,7 +31,6 @@ interface Prints {
     rowId: string,
     plain: string,
     merge: readonly Record<string, unknown>[],
-    files: readonly (readonly [string, string | null])[],
     units: ArrayBuffer | undefined,
     inline: { readonly lineage?: string; readonly refs?: ArrayBuffer },
   ): Uint8Array;
@@ -42,11 +41,9 @@ interface Fixture {
     table: string;
     rowId: string;
     fields: Record<string, JSONValue>;
-    files: string[];
     lineage: string;
     refs: { $bytes: string };
   };
-  files: { storageId: string; file: { sha256: string } | null }[];
 }
 
 interface Digests {
@@ -129,17 +126,15 @@ if (process.argv[3] === "answered" && process.argv[4] !== undefined) {
 if (process.argv[3] !== undefined) {
   const prints = new (await load<{ Prints: new () => Prints }>("src/lib/prints.ts")).Prints();
   const fixture: Fixture = JSON.parse(readFileSync(process.argv[3], "utf8"));
-  const { change, files } = fixture;
+  const { change } = fixture;
   const fields: Record<string, unknown> = Object.fromEntries(
     Object.entries(change.fields).map(([name, value]) => [name, jsonToConvex(value)]),
   );
   fields._id = change.rowId;
   const plain = prints.plain(fields, []);
-  const digests = new Map(files.map(({ storageId, file }) => [storageId, file?.sha256 ?? null]));
-  const named = change.files.map((id) => [id, digests.get(id) ?? null] as const);
   const refs = jsonToConvex(change.refs);
   if (!(refs instanceof ArrayBuffer)) throw new Error("the row fixture's refs are no bytes");
-  const print = prints.member(change.table, change.rowId, plain, [], named, undefined, {
+  const print = prints.member(change.table, change.rowId, plain, [], undefined, {
     lineage: change.lineage,
     refs,
   });

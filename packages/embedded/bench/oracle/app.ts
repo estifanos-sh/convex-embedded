@@ -297,16 +297,8 @@ const schema = defineEmbeddedSchema({
   /** docs/spec/fields/log.yaml, Removed: required and optional texts named as every object's own
    * inherited methods are. */
   namesakes: replicatedTable({ n: v.number(), toString: e.text(), valueOf: v.optional(e.text()) }),
-  /** docs/spec/files/hosted.yaml, Union: stored files named in a nested object, an array, a
-   * record and a union with a string, beside plain ids of another table. */
-  filings: replicatedTable({
-    n: v.number(),
-    doc: v.object({ file: v.id("_storage"), up: v.optional(v.id("parents")) }),
-    files: v.array(v.id("_storage")),
-    either: v.union(v.id("_storage"), v.string()),
-    named: v.record(v.string(), v.id("_storage")),
-    up: v.optional(v.id("parents")),
-  }),
+  /** docs/spec/files/hosted.yaml, Rows: a row naming a stored file. */
+  filings: replicatedTable({ file: v.id("_storage") }),
 });
 
 const MODULE = "notes";
@@ -315,6 +307,7 @@ const NAMES = [
   "summed",
   "walked",
   "filings",
+  "linked",
   "ordered",
   "upped",
   "padded",
@@ -526,6 +519,7 @@ const QUERIES: ReadonlySet<string> = new Set([
   "summed",
   "walked",
   "filings",
+  "linked",
   "ordered",
   "upped",
   "kindred",
@@ -1498,12 +1492,6 @@ const notes = {
       return mutate === "key" ? Object.assign(row, { added: 1 }) : row;
     },
   }),
-  /** docs/spec/files/hosted.yaml, Union: a page of filings, returned whole. */
-  filings: replicated.query({
-    args: { paginationOpts: paginationOptsValidator },
-    handler: async (ctx, { paginationOpts }) =>
-      await ctx.db.query("filings").paginate(paginationOpts),
-  }),
   /** docs/spec/fields/disclosure.yaml, Capability: a note, and nothing to a reader its `label` bars. */
   admitted: replicated.query({
     args: { id: v.id("notes") },
@@ -1549,6 +1537,20 @@ const notes = {
       ),
       pad: "x".repeat(pad),
     }),
+  }),
+  /** docs/spec/files/hosted.yaml, Rows: a page of filings, returned whole. */
+  filings: replicated.query({
+    args: { paginationOpts: paginationOptsValidator },
+    handler: async (ctx, { paginationOpts }) =>
+      await ctx.db.query("filings").paginate(paginationOpts),
+  }),
+  /** docs/spec/files/hosted.yaml, Rows: the filed file's URL. */
+  linked: replicated.query({
+    args: {},
+    handler: async (ctx) => {
+      const filing = await ctx.db.query("filings").first();
+      return filing === null ? null : await ctx.storage.getUrl(filing.file);
+    },
   }),
   /** docs/spec/storage/ids.md, Behind: a file's metadata by its id. */
   stored: replicated.query({

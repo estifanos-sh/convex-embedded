@@ -65,10 +65,7 @@ fn rows(path: Option<&String>) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let changes = value::Value::Array(vec![change.clone()]).encode();
-    let files = fixture
-        .get("files")
-        .map_or_else(Vec::new, value::Value::encode);
-    match remote::pull::hashed(&changes, &files).as_deref() {
+    match remote::pull::hashed(&changes).as_deref() {
         Ok([(plain, print)]) => {
             println!("ROW {plain} {}", Hex::encode(&print.print));
             ExitCode::SUCCESS

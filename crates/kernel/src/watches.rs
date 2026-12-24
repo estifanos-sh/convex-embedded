@@ -447,9 +447,6 @@ impl Watches {
                     return self.basing(watch, rows, *ran, reads);
                 }
                 let mut set = reads.set;
-                if !reads.asked.is_empty() {
-                    set.join(reads.asked);
-                }
                 if let Err(error) = self.bound(watch, &reads.pages, &mut set, replayed, broken) {
                     shown = hosted::Shown::Error(binding::CoreAnswer::Failed {
                         failure: binding::Failure::from(error),

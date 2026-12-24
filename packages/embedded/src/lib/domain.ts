@@ -48,7 +48,7 @@ export class Domain {
   static readonly SUBSCRIPTION_KEY = new Domain("convex-embedded/remote/subscription-key");
   /** A device-minted page id. */
   static readonly PAGE_ID = new Domain("convex-embedded/remote/page-id");
-  /** A page row's fingerprint: its table, id, body, manifests and files. */
+  /** A page row's fingerprint: its table, id, body, manifests, room units, lineage and refs. */
   static readonly MEMBER = new Domain("convex-embedded/remote/member");
   /** The key a record's row prints are keyed by, from its seed. */
   static readonly PRINT_KEY = new Domain("convex-embedded/remote/record-print-key");
