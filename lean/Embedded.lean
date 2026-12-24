@@ -22,6 +22,7 @@ import Embedded.LagOrder
 import Embedded.Appended
 import Embedded.ReadFiles
 import Embedded.Batched
+import Embedded.Issued
 import Embedded.Passes
 import Embedded.Reads
 import Embedded.Depth
