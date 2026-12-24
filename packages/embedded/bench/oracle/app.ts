@@ -321,6 +321,7 @@ const NAMES = [
   "wrapped",
   "bulky",
   "stored",
+  "named",
   "bulked",
   "signed",
   "shadowed",
@@ -543,6 +544,7 @@ const QUERIES: ReadonlySet<string> = new Set([
   "wrapped",
   "bulky",
   "stored",
+  "named",
   "bulked",
   "signed",
   "shadowed",
@@ -1536,6 +1538,17 @@ const notes = {
   bulky: replicated.query({
     args: { id: v.id("notes"), pad: v.number() },
     handler: async (ctx, { id, pad }) => ({ row: await ctx.db.get(id), pad: "x".repeat(pad) }),
+  }),
+  /** docs/spec/sync/pages.yaml, Sealed: the names of each note's `items` and `pad` characters
+   * beside them, no collaborative field itself. */
+  named: replicated.query({
+    args: { ids: v.array(v.id("notes")), pad: v.number() },
+    handler: async (ctx, { ids, pad }) => ({
+      names: await Promise.all(
+        ids.map(async (id) => ((await ctx.db.get(id))?.items ?? []).map(({ _id }) => _id)),
+      ),
+      pad: "x".repeat(pad),
+    }),
   }),
   /** docs/spec/storage/ids.md, Behind: a file's metadata by its id. */
   stored: replicated.query({

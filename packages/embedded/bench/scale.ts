@@ -3782,6 +3782,9 @@ interface Shape {
     idle?: boolean;
   };
   read?: "page" | "rerun" | "get";
+  /** The rows it reads hold no collaborative text, so its read needs nothing of the component
+   * (docs/spec/sync/pages.yaml, Sealed). */
+  bare?: true;
   /** Its handler reads its caller's user first, on every arm: the shapes a report of an app's cost quotes. */
   checked?: true;
   /** `writers` writers each typing its own mark into its own paragraph of one text, at once or
@@ -3862,6 +3865,24 @@ const SHAPES: readonly Shape[] = [
   { key: "pageOpen", name: "100-row page opened", read: "page" },
   { key: "pageRerun", name: "100-row page rerun after a one-row change", read: "rerun" },
   { key: "get", name: "point read by id", read: "get" },
+  {
+    key: "pageOpenBare",
+    name: "100-row page of rows without a collaborative field opened",
+    read: "page",
+    bare: true,
+  },
+  {
+    key: "pageRerunBare",
+    name: "100-row page of rows without a collaborative field rerun after a one-row change",
+    read: "rerun",
+    bare: true,
+  },
+  {
+    key: "getBare",
+    name: "point read by id of a row without a collaborative field",
+    read: "get",
+    bare: true,
+  },
   {
     key: "pageOpenChecked",
     name: "100-row page opened, its handler checking its user",
@@ -3959,11 +3980,11 @@ const shapesAxis = async (size: number): Promise<void> => {
       }));
     };
     const write = { reads: 0, inserts: 0, fields: 0 };
-    const seeded = (group: string, inserts: number) => ({
+    const seeded = (group: string, inserts: number, { bare }: Pick<Shape, "bare"> = {}) => ({
       ...write,
       group,
       inserts,
-      fields: 1,
+      fields: bare === true ? 0 : 1,
       body: shapedBody("0", 100),
     });
     const ids = (value: unknown): string[] =>
@@ -4325,7 +4346,10 @@ const shapesAxis = async (size: number): Promise<void> => {
       if (shape.read === "page") {
         await timed(`${window} seed`, async () => {
           for (let at = 0; at < samples; at++)
-            await hosted.mutation(`${twin[arm]}:write`, seeded(`${group}-${at}`, SHAPED_PAGE));
+            await hosted.mutation(
+              `${twin[arm]}:write`,
+              seeded(`${group}-${at}`, SHAPED_PAGE, shape),
+            );
         });
         await timed(window, async () => {
           for (let at = 0; at < samples; at++) {
@@ -4371,7 +4395,9 @@ const shapesAxis = async (size: number): Promise<void> => {
         let last = "";
         const waiting: (() => void)[] = [];
         const { rows, held, stop } = await timed(`${window} seed`, async () => {
-          const rows = ids(await hosted.mutation(`${twin[arm]}:write`, seeded(group, SHAPED_PAGE)));
+          const rows = ids(
+            await hosted.mutation(`${twin[arm]}:write`, seeded(group, SHAPED_PAGE, shape)),
+          );
           if (arm === "device") {
             await owner.hold("shaped", `${twin[arm]}:page`, page(group));
             return {

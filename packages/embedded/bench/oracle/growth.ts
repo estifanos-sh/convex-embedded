@@ -5078,6 +5078,7 @@ export class Growth {
       (await new Replay(SEED).mended()) ??
       (await new Replay(SEED).outside()) ??
       (await new Replay(SEED).mapped()) ??
+      (await new Replay(SEED).plain()) ??
       (await new Replay(SEED).rolled()) ??
       (await new Replay(SEED).doubled()) ??
       (await new Replay(SEED).drained()) ??

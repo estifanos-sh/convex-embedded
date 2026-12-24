@@ -12,7 +12,7 @@
  */
 import { patchValueToJson } from "convex-js/value";
 import { mutationGeneric } from "convex/server";
-import { ConvexError, convexToJson, type Value } from "convex/values";
+import { ConvexError, convexToJson, jsonToConvex, type Value } from "convex/values";
 
 import { Addressed } from "../../src/component/chunked/addressed";
 import { Field, PENDING, type Row as Opened } from "../../src/component/chunked/field";
@@ -483,6 +483,9 @@ const STEPPED = 10 * 900 * 1024;
 const STEPPED_ROWS = 32;
 /** docs/spec/queries/pagination.yaml, Asked: the rows an `ended` open's page spans. */
 const ENDED = 6;
+/** The notes of {@link Replay.plain}, each near Convex's document limit, so that a reset mints
+ * their items again in more than one step. */
+const PLAIN = 24;
 /** The most job runs one settle takes before it is no settle. */
 const JOBS = 400;
 /** {@link Replay.hosted}'s keystrokes. */
@@ -7826,7 +7829,7 @@ export class Replay {
               );
             });
           const named = (calls: string): string =>
-            [...calls.split(", "), "rows:named 1"].sort().join(", ");
+            [...calls.split(", ").filter((call) => call !== ""), "rows:named 1"].sort().join(", ");
           const compared = (
             what: string,
             [answer, calls]: [string, string],
@@ -7856,6 +7859,260 @@ export class Replay {
               wrong.push(`${what} id's read answered ${refused.slice(0, 240)}`);
           }
           if (wrong.length > 0) this.#fail("refused", wrong.join("; "));
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/sync/pages.yaml, Sealed; docs/spec/sync/reset.md, Refused, Unanswered: what each
+   * page's read calls of the component, one that returns no collaborative field, names no file and
+   * spells one chunk calling nothing; and each read at every step of a reset that mints the items
+   * of {@link PLAIN} notes again: that page answers each note's items as they stood on one side of
+   * its one write, notes of both sides beside each other, and every other page is refused the
+   * mismatch a device leaves unanswered, until the reset ends. */
+  async plain(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const reset = { request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID } };
+          await this.#registry.mutation(App.PUSH, reset);
+          await this.#registry.drain(JOBS);
+          // docs/spec/sync/reset.md, Current, Ids: a reset runs only over some field's state, and a
+          // deployment's first keeps the ids it gave, so an earlier one's index stands.
+          await this.#grown();
+          await this.#store.write(async (ctx) => {
+            await ctx.db.insert("minted", { index: 0 });
+          });
+          const ids: string[] = [];
+          for (let at = 0; at < PLAIN; at += 1) {
+            const key = this.#key();
+            const value = [{ k: "a" }, { k: "b" }];
+            await this.#registry.mutation("notes:born", { key, field: "items", value });
+            const row = this.#store
+              .docs(this.#store.scoped(App.TABLE))
+              .find((doc) => doc.key === key);
+            ids.push(String(row?._id));
+            await this.#registry.mutation("notes:label", {
+              id: String(row?._id),
+              label: "l".repeat(LIMITS.documentBytes - 4096),
+            });
+          }
+          await this.#store.write(async (ctx) => {
+            const file = await ctx.db.insert("_storage", { sha256: "", size: 0 });
+            await ctx.app.insert("filings", {
+              n: 0,
+              doc: { file },
+              files: [],
+              either: "not a file",
+              named: {},
+            });
+          });
+          await this.#registry.drain(JOBS);
+          const [first] = ids;
+          const last = ids.at(-1);
+          if (first === undefined || last === undefined)
+            this.#fail("threw", "no note was inserted");
+          const pages: [string, string, Record<string, Value>, string, "alone"?][] = [
+            [
+              "a page returning no collaborative field",
+              "named",
+              { ids: [first, last], pad: 1 },
+              "",
+            ],
+            ["a page returning one", "bulky", { id: first, pad: 1 }, "rows:page 1"],
+            [
+              "a page returning one its device holds",
+              "bulky",
+              { id: first, pad: 1 },
+              "rows:page 1",
+              "alone",
+            ],
+            [
+              "a page naming a file",
+              "filings",
+              { paginationOpts: { numItems: 1, cursor: null } },
+              "protocol:sealed 1, rows:page 1",
+            ],
+            [
+              "a page naming a file its device holds",
+              "filings",
+              { paginationOpts: { numItems: 1, cursor: null } },
+              "protocol:sealed 1, rows:page 1",
+              "alone",
+            ],
+            [
+              "a page of more than one chunk",
+              "named",
+              { ids: [first], pad: LIMITS.functionResultBytes - 256 },
+              "rows:page 1",
+            ],
+          ];
+          const read = async (name: string, args: Record<string, Value>, known?: ArrayBuffer) => {
+            const before = new Map(this.#registry.entered);
+            const answer = await this.#registry
+              .query(`${Transport.READS}/notes:${name}`, {
+                [Transport.READ]: { kind: "open", ...(known === undefined ? {} : { known }) },
+                [Transport.ARGS]: args,
+              })
+              .then(
+                (answered) => ({ answered: Registry.value(answered) }),
+                (error: unknown) => ({
+                  refused:
+                    error instanceof ConvexError
+                      ? String(record(error.data)?.code)
+                      : message(error).slice(0, 200),
+                }),
+              );
+            const calls = [...this.#registry.entered]
+              .map(([called, count]) => [called, count - (before.get(called) ?? 0)] as const)
+              .filter(([, count]) => count > 0)
+              .map(([called, count]) => `${called} ${count}`)
+              .sort()
+              .join(", ");
+            return { answer, calls };
+          };
+          const changed = (answered: Value) =>
+            valueItems(
+              valueField(
+                jsonToConvex(JSON.parse(valueText(valueField(answered, "text") ?? null))),
+                "changes",
+              ) ?? null,
+            );
+          /** docs/spec/sync/pages.yaml, Known: the fingerprints a device names once it holds what
+           * `name` answers. */
+          const printed = async (
+            name: string,
+            args: Record<string, Value>,
+          ): Promise<ArrayBuffer> => {
+            const { answer } = await read(name, args);
+            if ("refused" in answer) this.#fail("threw", `${name} was refused ${answer.refused}`);
+            const text = valueText(valueField(answer.answered, "text") ?? null);
+            const files = new Map(
+              valueItems(valueField(jsonToConvex(JSON.parse(text)), "files") ?? null).map(
+                (each) => [
+                  valueField(each, "storageId"),
+                  record(valueField(each, "file"))?.sha256 ?? null,
+                ],
+              ),
+            );
+            const prints = new Prints();
+            return arrayBuffer(
+              Buffer.concat(
+                changed(answer.answered).map((change) => {
+                  const {
+                    table,
+                    rowId,
+                    fields,
+                    embedded,
+                    files: named,
+                    ...rest
+                  } = record(change) ?? {};
+                  const { units, lineage, refs } = rest;
+                  return prints.member(
+                    String(table),
+                    String(rowId),
+                    prints.plain(embedded === undefined ? fields : { ...record(fields), embedded }),
+                    [],
+                    (Array.isArray(named) ? named : []).map((id): [string, string | null] => {
+                      const sha = files.get(id);
+                      return [String(id), typeof sha === "string" ? sha : null];
+                    }),
+                    units instanceof ArrayBuffer ? units : undefined,
+                    {
+                      ...(typeof lineage === "string" ? { lineage } : {}),
+                      ...(refs instanceof ArrayBuffer ? { refs } : {}),
+                    },
+                  );
+                }),
+              ),
+            );
+          };
+          const wrong = new Set<string>();
+          const answering = async (when: string): Promise<void> => {
+            for (const [what, name, args, want, alone] of pages) {
+              const known = alone === undefined ? undefined : await printed(name, args);
+              const { answer, calls } = await read(name, args, known);
+              if (
+                known !== undefined &&
+                "answered" in answer &&
+                !changed(answer.answered).every((row) => valueField(row, "print") !== undefined)
+              )
+                this.#fail("threw", `${what}, ${when}, answered a row the read named whole`);
+              if ("refused" in answer) wrong.add(`${what}, ${when}, was refused ${answer.refused}`);
+              if (calls !== want)
+                wrong.add(
+                  `${what}, ${when}, called ${calls || "nothing"}, not ${want || "nothing"}`,
+                );
+            }
+          };
+          const items = (id: string): string => {
+            const row = this.#store
+              .docs(this.#store.scoped(App.TABLE))
+              .find((doc) => doc._id === id);
+            return JSON.stringify(
+              (Array.isArray(row?.items) ? row.items : []).map((item) => record(item)?._id),
+            );
+          };
+          await answering("no reset running");
+          const held = new Map<string, ArrayBuffer>();
+          for (const [what, name, args, , alone] of pages)
+            if (alone !== undefined) held.set(what, await printed(name, args));
+          const before = [items(first), items(last)];
+          await this.#store.write(async (ctx) => {
+            const stamp = await ctx.db.query("contracts").first();
+            if (stamp !== null) await ctx.db.patch(stamp._id, { wire: "another contract" });
+          });
+          await this.#registry.mutation(App.PUSH, reset);
+          const shown: string[][] = [];
+          for (let step = 0; step < JOBS && this.#registry.pending; step += 1) {
+            const [stamp] = this.#store.docs("contracts");
+            if (record(stamp?.status)?.kind !== "reset") break;
+            for (const [what, name, args, want] of pages) {
+              const { answer } = await read(name, args, held.get(what));
+              if (want !== "") {
+                if (!("refused" in answer) || answer.refused !== "EMBEDDED_PROTOCOL_MISMATCH")
+                  wrong.add(
+                    `${what}, a reset running, was ${"refused" in answer ? `refused ${answer.refused}` : "answered"}, not refused EMBEDDED_PROTOCOL_MISMATCH`,
+                  );
+              } else if ("refused" in answer)
+                wrong.add(`${what}, a reset running, was refused ${answer.refused}`);
+              else {
+                const { result } = record(
+                  JSON.parse(valueText(valueField(answer.answered, "text") ?? null)),
+                ) ?? { result: "null" };
+                const names = record(JSON.parse(String(result)))?.names;
+                shown.push((Array.isArray(names) ? names : []).map((each) => JSON.stringify(each)));
+              }
+            }
+            const failed = await this.#registry.step();
+            if (failed !== undefined) this.#fail("threw", `the reset failed: ${failed}`);
+          }
+          await this.#registry.drain(JOBS);
+          const after = [items(first), items(last)];
+          if (before.some((held, at) => held === after[at]))
+            this.#fail("threw", `the reset minted no items again: ${after.join(" and ")}`);
+          for (const names of shown)
+            if (
+              names.length !== before.length ||
+              names.some((each, at) => each !== before[at] && each !== after[at])
+            )
+              wrong.add(
+                `a page a reset ran beside answered items ${names.join(" and ")}, neither ${before.join(" and ")} nor ${after.join(" and ")}`,
+              );
+          if (
+            shown.length > 0 &&
+            !shown.some(([one, two]) => one === after[0] && two === before[1])
+          )
+            this.#fail(
+              "threw",
+              `${shown.length} reads beside the reset met no note minted again beside one that was not`,
+            );
+          await answering("the reset ended");
+          if (wrong.size > 0) this.#fail("refused", [...wrong].join("; "));
         });
         return undefined;
       } catch (error) {
