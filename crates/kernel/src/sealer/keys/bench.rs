@@ -767,6 +767,29 @@ impl Bench {
         Ok(self.keys.rekey_stale(&mut self.entropy))
     }
 
+    /// docs/spec/sync/keys.yaml, Rooted, Succeeded
+    pub fn sign_root(
+        &mut self,
+        audience: (&str, &str),
+        succeeds: Option<Op>,
+    ) -> Result<[u8; 32], String> {
+        let account = (self.keys.account.as_ref())
+            .map(|account| account.root)
+            .ok_or("no account")?;
+        let name = (audience.0.to_owned(), audience.1.to_owned());
+        self.keys
+            .root_audience(
+                &mut self.entropy,
+                (&name, true),
+                account,
+                &[],
+                Vec::new(),
+                succeeds,
+            )
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "an account with no key".to_owned())
+    }
+
     /// docs/spec/sync/keys.yaml, Succeeded
     pub fn reroot(&mut self) -> Result<bool, String> {
         self.keys

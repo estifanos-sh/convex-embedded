@@ -28,6 +28,7 @@ mod ops;
 mod owing;
 mod placed;
 mod queued;
+mod succeeded;
 mod trusts;
 mod unborne;
 mod unfiled;
@@ -975,6 +976,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let placing = placed::run(&mut lines)?;
     let refiled = unfiled::run(&mut lines)?;
     let carried = brought::run(&mut lines)?;
+    let succeeded = succeeded::run(&mut lines)?;
     let named = opened::run(&mut lines)?;
     let met = met::run(&mut lines)?;
     let tips = tipped(&mut lines)?;
@@ -985,6 +987,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         && placing
         && refiled
         && carried
+        && succeeded
         && trusting
         && named
         && met
