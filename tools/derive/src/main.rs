@@ -15,7 +15,7 @@
 //! - `groups`: the TLS code point of each key exchange group a peer link offers
 //!   (`endpoint::GROUPS`), one a line, which the wire identity digests;
 //! - `bytecode`: the bytecode the vendored QuickJS-ng writes for a fixed program, and a fixed
-//!   signed manifest's bytes (`bytecode.rs`, the `runtime` feature).
+//!   signed manifest's bytes (`bytecode.rs`).
 
 #![expect(
     clippy::print_stdout,
@@ -23,7 +23,6 @@
     reason = "a derivation: its output is its report"
 )]
 
-#[cfg(feature = "runtime")]
 mod bytecode;
 mod frames;
 
@@ -177,7 +176,6 @@ fn main() -> ExitCode {
         }
         Some("rows") => rows(args.get(1)),
         Some("answered") => answered(args.get(1)),
-        #[cfg(feature = "runtime")]
         Some("bytecode") => bytecode::run(),
         _ => {
             eprintln!(

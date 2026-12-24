@@ -12,11 +12,17 @@
 // releases and the key exchange groups the endpoint offers, as `derive groups` prints them, beside
 // the link machine's messages, apart from `wire`: an iroh upgrade holds no device from its
 // deployment (docs/spec/sync/upgrade.yaml, Dependency).
-import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
+import {
+  execFileSync,
+  spawn,
+  type ExecFileSyncOptions,
+  type SpawnOptions,
+} from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { SOURCES } from "../sources.ts";
 import { compare, sortByOrder } from "./digests.ts";
@@ -139,6 +145,10 @@ export interface Surfaces {
   bytecode: string;
   patches: [path: string, sha256: string][];
   linked: { groups: string; crates: [name: string, version: string, checksum: string][] };
+  /** The C header the host crate's build script wrote while the host was documented. */
+  header: string;
+  /** The built derivations binary (`tools/derive`). */
+  derive: string;
 }
 
 export const bin = (root: string, name: string): string =>
@@ -155,18 +165,52 @@ const read = (command: string, args: string[], options: ExecFileSyncOptions): st
     stdio: ["ignore", "pipe", "inherit"],
   }).toString();
 
-export const surfaces = (root: string, target: string): Surfaces => {
-  // Its own target directory, so rustdoc never waits on cargo's lock behind another build.
-  const cargo = { cwd: root, env: { ...process.env, CARGO_TARGET_DIR: join(target, "contract") } };
-  const derive = (what: string): string =>
-    read(
-      "cargo",
-      ["run", "-q", "--locked", "-p", "derive", "--features", "runtime", "--", what],
-      cargo,
-    );
-  const records = derive("records");
-  const frames = createHash("sha256").update(derive("frames")).digest("hex");
-  const bytecode = createHash("sha256").update(derive("bytecode")).digest("hex");
+/** Run `command` beside its siblings, its diagnostics passed on; answer what it printed. */
+const running = (command: string, args: string[], options: SpawnOptions): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const child = spawn(command, args, { ...options, stdio: ["ignore", "pipe", "inherit"] });
+    const chunks: Buffer[] = [];
+    child.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk));
+    child.once("error", reject);
+    child.once("close", (code) => {
+      if (code === 0) resolve(Buffer.concat(chunks).toString());
+      else reject(new Error(`${command} ${args.join(" ")} failed`));
+    });
+  });
+
+/** Run a cargo build into `target`; answer the messages it reports, one JSON object each. */
+const cargo = async (
+  root: string,
+  target: string,
+  [command, ...args]: string[],
+  env: Record<string, string> = {},
+): Promise<Json[]> => {
+  const printed = await running(
+    "cargo",
+    [command, "--locked", "--quiet", "--message-format=json-render-diagnostics", ...args],
+    { cwd: root, env: { ...process.env, ...env, CARGO_TARGET_DIR: target } },
+  );
+  return printed
+    .split("\n")
+    .filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line));
+};
+
+/**
+ * The compilers' view of every boundary. The derivations build into `target` and the crates are
+ * documented into a directory of their own, so the two run at once.
+ */
+export const surfaces = async (root: string, target: string): Promise<Surfaces> => {
+  const [built, documented] = await Promise.all([
+    // The derivations run for milliseconds, so they are built for the compiler's time.
+    cargo(root, target, ["build", "-p", "derive"], { CARGO_PROFILE_DEV_OPT_LEVEL: "0" }),
+    crates(root, join(target, "contract")),
+  ]);
+  const derive: string | undefined = built.find(
+    (message) => message.target?.name === "derive" && typeof message.executable === "string",
+  )?.executable;
+  if (derive === undefined) throw new Error("Cargo reported no derive binary");
+  const run = (what: string): string => read(derive, [what], { cwd: root });
   const patches = (SOURCES.find((each) => each.name === "quickjs-ng")?.patches ?? []).map(
     (path): [string, string] => [
       path,
@@ -176,13 +220,14 @@ export const surfaces = (root: string, target: string): Surfaces => {
     ],
   );
   return {
-    rust: crates(cargo),
+    ...documented,
     typescript: declarations(root),
-    records,
-    frames,
-    bytecode,
+    records: run("records"),
+    frames: createHash("sha256").update(run("frames")).digest("hex"),
+    bytecode: createHash("sha256").update(run("bytecode")).digest("hex"),
     patches,
-    linked: { groups: derive("groups"), crates: linked(root) },
+    linked: { groups: run("groups"), crates: linked(root) },
+    derive,
   };
 };
 
@@ -212,49 +257,56 @@ const linked = (root: string): [string, string, string][] => {
   });
 };
 
-const crates = (cargo: ExecFileSyncOptions): Record<string, unknown> => {
-  const metadata = JSON.parse(
-    read("cargo", ["metadata", "--format-version", "1", "--no-deps"], cargo),
-  );
-  const libraries = new Map<string, string>();
-  for (const pkg of metadata.packages) {
-    for (const t of pkg.targets) {
-      if (t.kind.some((kind: string) => ["lib", "rlib", "cdylib"].includes(kind))) {
-        libraries.set(pkg.name, t.name.replaceAll("-", "_"));
-      }
-    }
-  }
+/**
+ * Every boundary crate's API, and the host's generated C header. Both passes name the same crates
+ * and features, so Cargo checks each dependency once and the second only documents: the crates
+ * read for their private items first, then the rest.
+ */
+const crates = async (root: string, target: string): Promise<Pick<Surfaces, "rust" | "header">> => {
   // A crate several identities read part of is documented once; each reads its own root items.
-  const crates = new Map<string, Crate[]>();
+  const wanted = new Map<string, Crate[]>();
   for (const crate of Object.values(CRATES).flat()) {
-    crates.set(crate[0], [...(crates.get(crate[0]) ?? []), crate]);
+    wanted.set(crate[0], [...(wanted.get(crate[0]) ?? []), crate]);
   }
+  const names = [...wanted.keys()].toSorted(compare);
   const rust: Record<string, unknown> = {};
-  for (const [crate, selections] of [...crates].toSorted(([a], [b]) => compare(a, b))) {
-    const documentPrivate = selections.some(([, documented]) => documented);
-    const flags = documentPrivate ? ["--document-private-items"] : [];
-    const features = crate === "host" ? ["--features", "abi-jni"] : [];
-    execFileSync(
-      "cargo",
+  const document = async (documentPrivate: boolean): Promise<Json[]> => {
+    // A document Cargo did not write again is then missing, never an earlier pass's.
+    rmSync(join(target, "doc"), { recursive: true, force: true });
+    const flags = documentPrivate ? [...RUSTDOC, "--document-private-items"] : RUSTDOC;
+    const messages = await cargo(
+      root,
+      target,
       [
-        "rustdoc",
-        "-p",
-        crate,
+        "doc",
+        "--no-deps",
         "--lib",
-        "--locked",
-        "--quiet",
-        ...features,
-        "--",
-        ...RUSTDOC,
-        ...flags,
+        "--features",
+        "host/abi-jni",
+        ...names.flatMap((name) => ["-p", name]),
       ],
-      { ...cargo, stdio: "inherit" },
+      { RUSTDOCFLAGS: flags.join(" ") },
     );
-    const path = join(metadata.target_directory, "doc", `${libraries.get(crate)}.json`);
-    const doc = new Rustdoc(JSON.parse(readFileSync(path, "utf8")), documentPrivate);
-    for (const selection of selections) rust[surfaceKey(selection)] = doc.read(selection[2]);
-  }
-  return rust;
+    for (const name of names) {
+      const selections = wanted.get(name) ?? [];
+      if (selections.some(([, documented]) => documented) !== documentPrivate) continue;
+      // A crate's library is named for its package, the host's apart.
+      const library = name === "host" ? "convex_embedded_host" : name;
+      const json = JSON.parse(readFileSync(join(target, "doc", `${library}.json`), "utf8"));
+      const doc = new Rustdoc(json, documentPrivate);
+      for (const selection of selections) rust[surfaceKey(selection)] = doc.read(selection[2]);
+    }
+    return messages;
+  };
+  const prefix = `path+${pathToFileURL(join(root, "crates/host")).href}#`;
+  const out: string | undefined = (await document(true)).find(
+    (message) =>
+      message.reason === "build-script-executed" && message.package_id.startsWith(prefix),
+  )?.out_dir;
+  if (out === undefined) throw new Error("Cargo reported no generated host C header");
+  const header = readFileSync(join(out, "convex_embedded_host.h"), "utf8");
+  await document(false);
+  return { rust, header };
 };
 
 const declarations = (root: string): Record<string, Record<string, string>> => {

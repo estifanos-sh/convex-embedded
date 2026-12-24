@@ -8,15 +8,11 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[features]
-# QuickJS-ng's bytecode for a fixed program and a fixed signed manifest (`src/bytecode.rs`).
-runtime = ["dep:pack", "dep:runtime", "runtime/compile"]
-
 [dependencies]
 endpoint = { workspace = true }
-pack = { workspace = true, optional = true }
+pack = { workspace = true }
 remote = { workspace = true }
-runtime = { workspace = true, optional = true }
+runtime = { workspace = true, features = ["compile"] }
 sequence = { workspace = true }
 storage = { workspace = true, features = ["counters"] }
 value = { workspace = true }

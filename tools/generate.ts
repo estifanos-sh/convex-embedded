@@ -9,10 +9,8 @@
 //                                          sources
 //   node tools/generate.ts --ids [a.json…] print the identities, of the source or of declarations
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   existsSync,
-  mkdirSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -25,7 +23,7 @@ import { join, relative, resolve } from "node:path";
 import { runnerImport } from "vite-plus";
 
 import { Backend } from "./backend.ts";
-import { Contract, Header, stage } from "./contract/contract.ts";
+import { Contract, stage } from "./contract/contract.ts";
 import { Declaration } from "./contract/declaration.ts";
 import { Dataset, FILE } from "./icu.ts";
 import { Emit } from "./spec/emit.ts";
@@ -87,53 +85,19 @@ const moving = async (
   return moved;
 };
 
-/** A digest of `paths` under the root, each directory's files outside `_generated/` included. */
-const digest = (paths: string[]): string => {
-  const hash = createHash("sha256");
-  const files = paths.flatMap((path) =>
-    statSync(join(root, path), { throwIfNoEntry: false })?.isDirectory()
-      ? readdirSync(join(root, path), { recursive: true, encoding: "utf8" })
-          .map((file) => join(path, file))
-          .filter((file) => !file.includes("_generated/"))
-          .toSorted()
-      : [path],
-  );
-  for (const path of files) {
-    let content: Buffer | string = "";
-    try {
-      content = readFileSync(join(root, path));
-    } catch {}
-    hash.update(path).update("\0").update(content).update("\0");
-  }
-  return hash.digest("hex");
-};
-
 /**
- * Run `convex codegen` with `args` in `cwd` against a private backend, unless `inputs`, what it
- * reads, match the last run's and its `_generated` directory stands. With `check` it always runs,
- * and answers the files of `generated` it moved, each put back as it stood.
+ * Run `convex codegen` with `args` in `cwd` against a private backend; answer the files of
+ * `generated` it moved, with `check` each put back as it stood. It reads the built package, its
+ * dependencies and the CLI, so it always runs.
  */
-const codegen = async (
-  name: string,
+const codegen = (
   cwd: string,
   args: string[],
   generated: string,
-  inputs: string[],
   check: boolean,
-): Promise<string[]> => {
-  const key = digest([...inputs, "packages/embedded/node_modules/convex/package.json"]);
-  const record = join(target, `generate/${name}.key`);
-  if (
-    !check &&
-    existsSync(generated) &&
-    existsSync(record) &&
-    readFileSync(record, "utf8") === key
-  ) {
-    process.stdout.write(`convex codegen: ${name} unchanged\n`);
-    return [];
-  }
-  const convex = bin(root, "convex");
-  return moving([generated], check, async () => {
+): Promise<string[]> =>
+  moving([generated], check, async () => {
+    const convex = bin(root, "convex");
     // A backend of its own never contends for a fixed port and never reaches a cloud deployment.
     await using backend = await Backend.open(`codegen-${process.pid}`, convex, pkg);
     execFileSync(convex, ["codegen", ...args, "--typecheck", "disable"], {
@@ -141,34 +105,15 @@ const codegen = async (
       env: { ...process.env, ...backend.env },
       stdio: "inherit",
     });
-    if (!check) {
-      mkdirSync(join(target, "generate"), { recursive: true });
-      writeFileSync(record, key);
-    }
   });
-};
 
 const component = (check: boolean): Promise<string[]> =>
-  codegen(
-    "component",
-    pkg,
-    ["--component-dir", "src/component"],
-    join(pkg, "src/component/_generated"),
-    ["packages/embedded/src", "packages/embedded/package.json"],
-    check,
-  );
+  codegen(pkg, ["--component-dir", "src/component"], join(pkg, "src/component/_generated"), check);
 
 // It reads the component through `dist` and names the modules `applications` writes, so it runs
 // after both.
 const application = (check: boolean): Promise<string[]> =>
-  codegen(
-    "application",
-    root,
-    [],
-    join(root, APP_FUNCTIONS, "_generated"),
-    [APP_FUNCTIONS, "convex.json"],
-    check,
-  );
+  codegen(root, [], join(root, APP_FUNCTIONS, "_generated"), check);
 
 /**
  * Write every application's embedded contract through the built bundler, as the application's own
@@ -211,13 +156,18 @@ const icu = (check: boolean): string[] => {
   return [path];
 };
 
-const derive = async (): Promise<Contract> =>
-  new Contract(await Declaration.open(root), surfaces(root, target));
+const derive = async (): Promise<Contract> => {
+  const [declaration, compiled] = await Promise.all([
+    Declaration.open(root),
+    surfaces(root, target),
+  ]);
+  return new Contract(declaration, compiled);
+};
 
 const [mode, ...rest] = process.argv.slice(2);
 try {
   if (mode === "--ids") {
-    const derived = surfaces(root, target);
+    const derived = await surfaces(root, target);
     const declarations =
       rest.length === 0
         ? [await Declaration.open(root)]
@@ -234,8 +184,7 @@ try {
     const drifted = new Emit(root).check();
     if (drifted.length > 0)
       throw new Error(`${drifted.join(", ")} drifted from the spec's machines`);
-    Header.open(root, target).check();
-    (await derive()).check(root, target);
+    (await derive()).check(root);
     const stale = await component(true);
     execFileSync(vp, ["run", "build:ts"], { cwd: pkg, stdio: "inherit" });
     stale.push(...(await applications(true)), ...(await application(true)));
@@ -248,9 +197,8 @@ try {
       ...new Emit(root).write().map((path) => join(root, path)),
     ];
     const staged = await stage(root);
-    const header = Header.open(root, target).write();
-    const written = (await derive()).write(root, target);
-    const rewritten = [...new Set([...indexed, ...header, ...staged, ...written])].toSorted();
+    const written = (await derive()).write(root);
+    const rewritten = [...new Set([...indexed, ...staged, ...written])].toSorted();
     rewritten.push(...(await component(false)));
     execFileSync(vp, ["run", "build:ts"], { cwd: pkg, stdio: "inherit" });
     rewritten.push(...(await applications(false)));

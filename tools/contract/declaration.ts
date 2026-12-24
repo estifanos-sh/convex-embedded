@@ -1,10 +1,11 @@
 // The contract declarations (`WIRE_`, `BINDING_`, `PUSH_`, `SEAL_`, `LIMITS_`, `CLOCKS_`,
 // `FILES_` and `DIGEST_DECLARATION`) as one JSON value. The surface's `validators` are not declared: each is the digest of what an
 // endpoint defined from the package's source exports as its argument or return validator.
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 import { Exchange } from "./model.ts";
 import { Digests, canonical, mask } from "./digests.ts";
@@ -83,7 +84,7 @@ export class Declaration {
       }),
     );
     if (typeof data.surface === "object" && data.surface !== null) {
-      data.surface = Declaration.served(root, data.surface);
+      data.surface = await Declaration.served(root, data.surface);
     }
     const declaration = Declaration.decode(data);
     if (declaration === undefined) throw new Error(`${PATH}: not a valid declaration`);
@@ -133,19 +134,18 @@ export class Declaration {
    * identity is a literal inside the validators and is derived from these digests, so every
    * identity in them is masked.
    */
-  static served(root: string, surface: Json): Json {
+  static async served(root: string, surface: Json): Promise<Json> {
     const names = Object.keys(surface.endpoints ?? {});
-    const exported: Record<string, string> = JSON.parse(
-      execFileSync(
-        "node",
-        [
-          join(import.meta.dirname, "validators.ts"),
-          join(root, "packages/embedded"),
-          JSON.stringify(names),
-        ],
-        { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 },
-      ),
+    const printed = await promisify(execFile)(
+      "node",
+      [
+        join(import.meta.dirname, "validators.ts"),
+        join(root, "packages/embedded"),
+        JSON.stringify(names),
+      ],
+      { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 },
     );
+    const exported: Record<string, string> = JSON.parse(printed.stdout);
     const validators: Record<string, string> = {};
     for (const name of Object.keys(exported).toSorted()) {
       const text = mask(canonical(JSON.parse(exported[name])));
