@@ -281,13 +281,12 @@ export class Keyrings {
     if (joining && (entries.length !== 1 || call.stage !== undefined))
       throw refused("an `Invited` beside other entries of its call");
     // {@link Ordered}
-    const refuse =
+    const sending =
       entries.length === 0 &&
       call.wraps.length === 0 &&
       call.stage === undefined &&
-      call.senders.length > 0
-        ? senderRefused
-        : refused;
+      call.senders.length > 0;
+    const refuse = sending ? senderRefused : refused;
     const admitted = rooting
       ? {
           head: await this.#root(ctx, call, first.entry, first.digest, borne),
@@ -296,8 +295,16 @@ export class Keyrings {
         }
       : joining
         ? { head: await this.#audience(call.root), seat: "member" as const, named: undefined }
-        : await this.#admitted(call.principal, call.root, refuse);
+        : await this.#stood(call.principal, call.root, refuse);
     const { head, seat } = admitted;
+    // {@link Ordered}
+    if (
+      sending &&
+      (seat === undefined || head.status.kind === "reaped") &&
+      (await this.#refiled(head._id, call.senders))
+    )
+      return { root: head.root, head: head.root, length: 0 };
+    if (seat === undefined) throw refuse(DENIED);
     if (
       call.invite !== undefined &&
       entries.filter(({ entry }) => entry.body.op.op === "invite").length !== 1
@@ -1405,14 +1412,22 @@ export class Keyrings {
   async #admitted(
     principal: string,
     root: string | undefined,
-    refuse: Refuse = refused,
   ): Promise<{ head: Head; seat: Seat; named: Named }> {
+    const { head, seat, named } = await this.#stood(principal, root, refused);
+    if (seat === undefined) throw refused(DENIED);
+    return { head, seat, named };
+  }
+
+  /** {@link Appended} */
+  async #stood(
+    principal: string,
+    root: string | undefined,
+    refuse: Refuse,
+  ): Promise<{ head: Head; seat: Seat | undefined; named: Named }> {
     const head = root === undefined ? null : await this.#head(root);
     if (head === null) throw refuse(DENIED);
     const named = new Named(this.ctx, head, false);
-    const seat = await this.#seat(principal, head, named);
-    if (seat === undefined) throw refuse(DENIED);
-    return { head, seat, named };
+    return { head, seat: await this.#seat(principal, head, named), named };
   }
 
   /** {@link Invited} */
@@ -1744,6 +1759,31 @@ export class Keyrings {
     for (const handle of handles) await Filings.file(ctx.db, { user, handle, table, row, seated });
   }
 
+  /** {@link Ordered} */
+  async #refiled(keyring: Id<"keyrings">, senders: Append["senders"]): Promise<boolean> {
+    for (const sender of senders) {
+      const held = await this.#record(keyring, sender);
+      if (held === null || !Keyrings.#same(held, sender)) return false;
+    }
+    return true;
+  }
+
+  static #same(held: Doc<"senders">, sender: Append["senders"][number]): boolean {
+    return Hex.encode(held.bytes) === Hex.encode(sender.bytes);
+  }
+
+  async #record(
+    keyring: Id<"keyrings">,
+    { key, sender }: Append["senders"][number],
+  ): Promise<Doc<"senders"> | null> {
+    return await this.ctx.db
+      .query("senders")
+      .withIndex("by_keyring_and_key_and_sender", (q) =>
+        q.eq("keyring", keyring).eq("key", key).eq("sender", sender),
+      )
+      .unique();
+  }
+
   async #sender(
     ctx: MutationCtx,
     keyring: Id<"keyrings">,
@@ -1757,19 +1797,13 @@ export class Keyrings {
       .withIndex("by_keyring_and_key", (q) => q.eq("keyring", keyring).eq("key", sender.key))
       .first();
     if (generation === null) throw refuse(`a sender record of no generation ${sender.key}`);
-    const held = await ctx.db
-      .query("senders")
-      .withIndex("by_keyring_and_key_and_sender", (q) =>
-        q.eq("keyring", keyring).eq("key", sender.key).eq("sender", sender.sender),
-      )
-      .unique();
+    const held = await this.#record(keyring, sender);
     if (held === null) {
       await ctx.db.insert("senders", { keyring, ...sender });
       return;
     }
     // docs/spec/sync/keys.yaml, Ordered
-    if (Hex.encode(held.bytes) !== Hex.encode(sender.bytes))
-      throw refuse(`a second sender record ${sender.sender}`);
+    if (!Keyrings.#same(held, sender)) throw refuse(`a second sender record ${sender.sender}`);
   }
 
   /** {@link Sealer} */
