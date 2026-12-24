@@ -38,6 +38,7 @@ import {
   BURIES,
   JUMBLED,
   NAMES,
+  FILLED,
   type Jotted,
   LENGTHY,
   Replay,
@@ -2294,6 +2295,36 @@ export class Growth {
     print(
       `growth: ${wedged ? (wedges ? "listed" : "RED") : wedges ? "RED no longer: delete its row in bench/oracle/reds/, " : ""} deployment ${NAMES}, ${NAMED} devices: the row ${known.link}${known.failure === undefined ? "" : `, ${known.failure.message}`}`,
     );
+    return { failed };
+  }
+
+  /** docs/spec/fields/log.yaml, Settled: a settle refuses the first record of a writer its field's root
+   * has no room for and the row takes every other write, and takes it where the root has the room
+   * ({@link Replay.filled}). */
+  static async filled(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    let failed = 0;
+    let wedged = false;
+    for (const room of [1_000, 10]) {
+      const { failure, link, text, refused } = await new Replay(SEED).filled(room);
+      const holds = room === 1_000;
+      const wrong =
+        failure !== undefined ||
+        link !== "linked" ||
+        refused !== (holds ? "" : "0") ||
+        !(holds ? ["a", "b", "c"] : ["a", "c"]).every((typed) => text.includes(typed)) ||
+        text.length !== (holds ? 3 : 2);
+      const wedges = wrong && !holds && link.startsWith("wedged");
+      if (wrong && !wedges) failed += 1;
+      wedged ||= wedges;
+      print(
+        `growth: deployment a writer's first record in a field whose root has ${room} bytes left: the row ${link}, its text "${text}", refused ${refused || "none"}${failure === undefined ? "" : `, ${failure.message}`}`,
+      );
+    }
+    const listed = Replay.listed(FILLED) !== undefined;
+    if (wedged !== listed) failed += 1;
+    if (wedged) print(`growth: ${listed ? "listed" : "RED"} deployment ${FILLED}`);
+    else if (listed)
+      print(`growth: RED deployment ${FILLED} no longer: delete its row in bench/oracle/reds/`);
     return { failed };
   }
 

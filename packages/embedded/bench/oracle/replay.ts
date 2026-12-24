@@ -340,6 +340,8 @@ const STARTING = 100;
 /** {@link Replay.buried}'s row in `reds/`. */
 export const BURIES = "a settle that buries a deleted text reads each device that typed in it";
 export const NAMES = "a settle that buries a text whose devices each read the last";
+/** {@link Replay.filled}'s row in `reds/`. */
+export const FILLED = "a settle that adds a writer a full root cannot hold";
 /** {@link Replay.unowned}'s rows in `reds/`, by when the write comes that a plain write's ids stop. */
 export const UNOWNED = {
   hosted: "a replicated write after a plain write's ids",
@@ -1698,6 +1700,70 @@ export class Replay {
           const [after] = lay(fold, "c", next);
           await this.#push([after]);
           await settled();
+          const row = this.#store
+            .docs(this.#store.scoped(App.TABLE))
+            .find((doc) => doc.key === key);
+          out.text = text(Registry.value(row?.folio));
+        });
+        return out;
+      } catch (error) {
+        if (error instanceof Stop) return { ...out, failure: error.failure };
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/fields/log.yaml, Settled, Wedged: a row's logged {@link FOLIO} whose root holds all but
+   * `room` of a document's bytes, as its writers' counters fill it, takes a first record of another
+   * device, then one more of the device that placed its text: what the row's link is, the text it holds
+   * and the counters of the other device's records a settle refused. */
+  async filled(
+    room: number,
+  ): Promise<{ failure?: Failure; link: string; text: string; refused: string }> {
+    return await this.#quiet(async () => {
+      const out = { link: "", text: "", refused: "" };
+      try {
+        await this.#guard(async () => {
+          const { key, id, kind, granted } = await this.#disclosed(FOLIO, { text: "", parts: [] });
+          const fold = new Fold(kind, Fold.TOP);
+          const text = (value: Value | undefined): string =>
+            valueText(valueField(value ?? null, "text"));
+          const type = async (from: Fold, typed: string, clock: number, replica = REPLICA) => {
+            const written = { text: `${text(from.value(undefined))}${typed}`, parts: [] };
+            const [sent, next] = this.#lay(key, id, from, written, clock, granted, replica, FOLIO);
+            await this.#push([sent], replica);
+            const { failed } = await this.#registry.drain(JOBS);
+            if (failed.length > 0) this.#fail("threw", `a settle failed: ${failed.join("; ")}`);
+            return { counter: sent.counter + 1, next };
+          };
+          const first = await type(fold, "a", 0);
+          fold.settle(Writer.replica(REPLICA), first.counter, 1);
+          const [root] = this.#store.docs("fieldRoots");
+          if (root === undefined) throw new EmbeddedInvariantError("oracle: a field with no root");
+          await this.#store.write(async (ctx) => {
+            const slot = (length: number) => ({ counts: [{ slot: "x".repeat(length), sum: "0" }] });
+            const held = DocumentSize.measure(
+              { ...root, ...slot(0), _id: undefined },
+              LIMITS.longestId,
+            );
+            await ctx.db.patch(
+              "fieldRoots",
+              String(root._id),
+              slot(LIMITS.documentBytes - room - held),
+            );
+          });
+          const theirs = "e".repeat(32);
+          await type(Fold.decode(kind, Fold.TOP, fold.encode()), "b", 0, theirs);
+          await type(fold, "c", first.next);
+          const control = this.#store.docs("rowControls").find((doc) => doc.rowId === id);
+          const link = Registry.value(control?.link);
+          out.link =
+            `${valueText(valueField(link, "kind"))} ${valueText(valueField(link, "message"))}`.trim();
+          const { hex } = Writer.replica(theirs);
+          out.refused = this.#store
+            .docs("amends")
+            .flatMap(({ writer, counter }) => (writer === hex ? [String(counter)] : []))
+            .join();
           const row = this.#store
             .docs(this.#store.scoped(App.TABLE))
             .find((doc) => doc.key === key);
