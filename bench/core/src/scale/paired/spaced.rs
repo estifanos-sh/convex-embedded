@@ -124,6 +124,8 @@ const UNNAMED_RED: &str = "a device whose notes, each disclosed by its own watch
 const BACKLOG_RED: &str = "a member types a backlog of 1, 5, 20, 100 and 1,000 keystrokes offline into one text while another member's keystroke lands in it first, then returns, the other member done or landing one keystroke between each of its pushes and that push's answer until the backlog drains, or the socket closing before the first answer is heard, or the member having typed first into a second text where another's keystroke landed too: one stale answer prepares every keystroke into its text, a push stops at one and files the keystrokes before it, each push after it files keystrokes until its transaction holds no more and commits what it filed, none failing whole, so 20 file in one push, the deployment keeps every mark, and the round trips, crossings, documents, index ranges and bytes read and wire bytes until the last record files grow at most twofold a record from each backlog of 20 or more to the next (sync/push.yaml, Batch, Resent; fields/log.yaml, Prepared; principles.yaml, Cost)";
 /// The blamed part's verdict text.
 const BLAMED_RED: &str = "a member types three keystrokes offline into one text while another member's keystroke lands in it, and once back their socket closes 1011 naming a limit, as a query's error closes one, before the deployment runs a record they send prepared: each keystroke still lands, none refused for a close it did not cause (sync/push.yaml, Resent; principles.yaml, NoLoss)";
+/// The split part's verdict text.
+const SPLIT_RED: &str = "a member offline makes a sheet whose list starts empty, or a row whose list names a row made with it, then 100 rows each added to that list, and returns: a push that files the listing row and stops for room before a later write of it leaves the rest to the next, no push fails whole, none of the member's writes is kept refused, and the deployment and the device list each row once in the order it was made (fields/merge.yaml, Assigned; sync/push.yaml, Batch; principles.yaml, NoLoss)";
 /// The undeleted part's verdict text.
 const UNDELETED_RED: &str = "a member types into their own block offline, a co-member offline beside them removes it, and the deployment refuses the removal once the co-member returns: the member's device, still offline, shows the block again with the text they typed (sync/peers.yaml, Released; principles.yaml, NoLoss)";
 /// The unnamed part's first watch, one a note.
@@ -5061,17 +5063,8 @@ fn second(world: &mut World, seed: &str) -> Result<[Value; 2], String> {
     Ok([mark(0)?, mark(1)?])
 }
 
-/// Bob reads the text of a note Alice's device made, whose id on a device is not the deployment's,
-/// and goes offline; Alice's keystroke lands in it; Bob types `n` keystrokes into his own paragraph and returns, Alice typing one more each round while his
-/// backlog drains where `other` is [`Other::Beside`]: what his pushes spent until the last filed,
-/// and the faults, none when the deployment keeps her mark and his every keystroke.
-fn drained(
-    pack: &str,
-    program: &str,
-    dir: &Path,
-    n: usize,
-    other: Other,
-) -> Result<(Drained, Vec<String>), String> {
+/// Alice's and Bob's devices, both reading the text of a note hers made: the note, and its text.
+fn beheld(pack: &str, program: &str, dir: &Path) -> Result<(World, Value, String), String> {
     let mut world = World::open(program)?;
     for (user, session) in [("alice", 1), ("bob", 2)] {
         let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?.late());
@@ -5093,6 +5086,21 @@ fn drained(
         read_text(&mut world, at, &note)?;
     }
     world.settle_within(ROUNDS)?;
+    Ok((world, note, seed))
+}
+
+/// Bob reads the text of a note Alice's device made, whose id on a device is not the deployment's,
+/// and goes offline; Alice's keystroke lands in it; Bob types `n` keystrokes into his own paragraph and returns, Alice typing one more each round while his
+/// backlog drains where `other` is [`Other::Beside`]: what his pushes spent until the last filed,
+/// and the faults, none when the deployment keeps her mark and his every keystroke.
+fn drained(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    n: usize,
+    other: Other,
+) -> Result<(Drained, Vec<String>), String> {
+    let (mut world, note, seed) = beheld(pack, program, dir)?;
     let retitle = |title: String| object(&[("id", note.clone()), ("title", Value::String(title))]);
     let shown = shown_text(&world, 1)?;
     let apart = matches!(other, Other::Elsewhere).then(|| second(&mut world, &seed));
@@ -5188,6 +5196,11 @@ fn closing(world: &mut World, counter: u64) -> Result<Vec<String>, String> {
         code: Some(1011),
     }])?;
     world.settle_within(ROUNDS)?;
+    rejections(world)
+}
+
+/// A fault for each of Bob's writes his device keeps refused.
+fn rejections(world: &mut World) -> Result<Vec<String>, String> {
     let called = world.call(1, CallKind::Query, "vaults:called", &object(&[]))?;
     let page = called.get("page").and_then(Value::as_array);
     let page = page.ok_or("bob's revisions are no page")?;
@@ -5214,6 +5227,187 @@ fn blamed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
         );
         let found = found.into_iter();
         faults.extend(found.map(|fault| format!("closed at record {counter}: {fault}")));
+    }
+    Ok(faults)
+}
+
+/// What Bob makes offline in the split part: a row, then rows each listed in it as it is made.
+#[derive(Clone, Copy)]
+enum Listed {
+    /// A sheet whose list starts empty, so one push may carry it and the rows after.
+    Empty,
+    /// A row whose list names a row made with it, which the deployment names by another id.
+    Named,
+}
+
+impl Listed {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::Named => "named",
+        }
+    }
+
+    /// The write that makes the listing row, and the one after it at `at`.
+    fn calls(self, at: u32) -> [(&'static str, Value); 2] {
+        let run = ("run", Value::String("split".to_owned()));
+        let string = |text: String| Value::String(text);
+        match self {
+            Self::Empty => [
+                (
+                    "structured:create",
+                    object(&[run.clone(), ("name", string("sheet".to_owned()))]),
+                ),
+                (
+                    "structured:add",
+                    object(&[
+                        run,
+                        ("at", Value::Float64(f64::from(at))),
+                        ("content", string(format!("b{at}"))),
+                    ]),
+                ),
+            ],
+            Self::Named => [
+                (
+                    "spreads:seed",
+                    object(&[run.clone(), ("n", Value::Float64(1.0))]),
+                ),
+                ("spreads:place", object(&[run])),
+            ],
+        }
+    }
+
+    /// The tables of the listing row and of the rows it lists, and its list's field.
+    const fn tables(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Empty => ("sheets", "blocks", "body"),
+            Self::Named => ("spreads", "spreads", "children"),
+        }
+    }
+
+    /// How many rows Bob's device shows listed.
+    fn shown(self, world: &mut World) -> Result<usize, String> {
+        let args = object(&[("run", Value::String("split".to_owned()))]);
+        let blocks =
+            |held: Option<&Value>| held.and_then(Value::as_array).map_or(0, <[Value]>::len);
+        Ok(match self {
+            Self::Empty => {
+                let shown = world.call(1, CallKind::Query, "structured:outline", &args)?;
+                blocks(Some(&shown))
+            }
+            Self::Named => {
+                let shown = world.call(1, CallKind::Query, "spreads:rows", &args)?;
+                let first = shown.as_array().and_then(|rows| rows.first());
+                blocks(
+                    first
+                        .and_then(|row| row.get("children"))
+                        .and_then(|held| held.get("blocks")),
+                )
+            }
+        })
+    }
+
+    /// The faults of the rows the deployment holds, and of those Bob's device then shows, `rows`
+    /// listed in the order he made them.
+    fn judged(self, world: &mut World, rows: usize) -> Result<Vec<String>, String> {
+        let (listing, listed, field) = self.tables();
+        let first = world.socket.rows(listing)?;
+        let made = |row: &serde_json::Value| row["_creationTime"].as_f64().unwrap_or(0.0);
+        let first = first.iter().min_by(|a, b| made(a).total_cmp(&made(b)));
+        let first = first.ok_or("the deployment holds no listing row")?;
+        let mut held = world.socket.rows(listed)?;
+        held.retain(|row| row["_id"] != first["_id"]);
+        held.sort_by(|a, b| made(a).total_cmp(&made(b)));
+        let ids: Vec<_> = held.iter().map(|row| &row["_id"]).collect();
+        let named: Vec<_> = first[field]["blocks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .collect();
+        let mut faults = Vec::new();
+        if ids.len() != rows || named != ids {
+            faults.push(format!(
+                "the deployment holds {} rows and lists {}, not the {rows} bob made in their order",
+                ids.len(),
+                named.len()
+            ));
+        }
+        let shown = self.shown(world)?;
+        if shown != rows {
+            faults.push(format!("bob's device lists {shown} rows, not his {rows}"));
+        }
+        Ok(faults)
+    }
+}
+
+/// Bob makes `listed` and 100 rows after it offline and returns: the faults, none when a push files
+/// some of its records and stops for room, the first carrying the listing row's making with those
+/// after it where its list starts empty, no push fails whole, none of his writes is kept refused,
+/// and the deployment and his device list each row once in order.
+fn halted(pack: &str, program: &str, dir: &Path, listed: Listed) -> Result<Vec<String>, String> {
+    const WRITES: u32 = 100;
+    let (mut world, ..) = beheld(pack, program, dir)?;
+    world.network(1, false)?;
+    for at in 0..WRITES {
+        let [first, after] = listed.calls(at);
+        for (name, args) in (at == 0).then_some(first).into_iter().chain([after]) {
+            world.call(1, CallKind::Mutation, name, &args)?;
+        }
+    }
+    let from = world.socket.pushes()?.len();
+    let sent = |world: &World| world.socket.sent.get("push push").copied().unwrap_or(0);
+    let before = sent(&world);
+    world.network(1, true)?;
+    world.settle_within(ROUNDS)?;
+    let pushes = world.socket.pushes()?.split_off(from);
+    let answered = u64::try_from(pushes.len()).unwrap_or(u64::MAX);
+    let unfiled = (sent(&world) - before).saturating_sub(answered);
+    let carried: Vec<(u64, u64)> = pushes
+        .iter()
+        .map(|push| (count(&push["sent"]), count(&push["answered"])))
+        .collect();
+    eprintln!(
+        "{}",
+        serde_json::json!({ "made": listed.name(), "failed whole": unfiled, "carried and answered": carried })
+    );
+    let mut faults = rejections(&mut world)?;
+    let halts = |pushes: &[(u64, u64)]| pushes.iter().any(|(carried, answered)| answered < carried);
+    let halted = match listed {
+        Listed::Empty => halts(carried.get(..1).unwrap_or_default()),
+        Listed::Named => halts(&carried),
+    };
+    if !halted {
+        faults.push(format!(
+            "bob's pushes carried and were answered {carried:?}, none stopping for room where one should"
+        ));
+    }
+    if unfiled != 0 {
+        faults.push(format!("{unfiled} of bob's pushes failed whole, not none"));
+    }
+    let left = unheard(&world, 1)?;
+    if left != 0 {
+        faults.push(format!("bob still waits on {left} answers"));
+    }
+    let rows = match listed {
+        Listed::Empty => 100,
+        Listed::Named => 101,
+    };
+    faults.extend(listed.judged(&mut world, rows)?);
+    world.socket.close();
+    std::fs::remove_dir_all(dir).ok();
+    Ok(faults)
+}
+
+/// The faults of [`halted`] at each [`Listed`].
+fn halts(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for listed in [Listed::Empty, Listed::Named] {
+        let found = halted(pack, program, &dir.join(listed.name()), listed)?;
+        faults.extend(
+            found
+                .into_iter()
+                .map(|fault| format!("{}: {fault}", listed.name())),
+        );
     }
     Ok(faults)
 }
@@ -8050,6 +8244,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("obliged") => Some((obliged as Part, OBLIGED_RED)),
         Some("backlog") => Some((backlog as Part, BACKLOG_RED)),
         Some("blamed") => Some((blamed as Part, BLAMED_RED)),
+        Some("split") => Some((halts as Part, SPLIT_RED)),
         Some("undeleted") => Some((undeleted as Part, UNDELETED_RED)),
         Some("waited") => Some((waited as Part, WAITED)),
         Some("unseen") => Some((unseen as Part, UNSEEN)),
@@ -8064,7 +8259,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|begun|idle|lagging|away|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed|barred <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|begun|idle|lagging|away|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed|barred|split <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };

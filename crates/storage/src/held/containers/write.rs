@@ -462,15 +462,28 @@ impl Containers {
         &mut self,
         renamed: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Vec<Unkeyed>, StorageError> {
+        match self.renamed_seed(renamed)? {
+            Some(value) => self.reborn(&value, (None, None)),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// docs/spec/fields/merge.yaml, Assigned
+    pub fn respells(&self, minted: &dyn Fn(&str) -> bool) -> Result<bool, StorageError> {
+        let renamed = self.renamed_seed(&|id| minted(id).then(|| id.to_owned()))?;
+        Ok(renamed.is_some())
+    }
+
+    fn renamed_seed(
+        &self,
+        renamed: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Option<Value>, StorageError> {
         if !self.seeded() || self.raw.is_some() || self.origin.is_none_or(|origin| origin.named) {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let mut value =
             fold::render(&self.kind, &self.shown(&Layer::new())).map_err(crate::fields::engine)?;
-        if !value.rename(renamed) {
-            return Ok(Vec::new());
-        }
-        self.reborn(&value, (None, None))
+        Ok(value.rename(renamed).then_some(value))
     }
 
     /// docs/spec/fields/log.yaml, Unstarted

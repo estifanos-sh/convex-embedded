@@ -764,6 +764,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
       ["scale", "spaced", "blamed", pack, socket, dir("blamed")],
       "costs",
     ],
+    ["core split push", core, ["scale", "spaced", "split", pack, socket, dir("split")], "costs"],
     [
       "core undeleted row",
       core,

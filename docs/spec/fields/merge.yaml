@@ -623,10 +623,9 @@ Assigned:
     head; a record the re-key refuses is kept as a `rejected` revision in that settlement and
     leaves the order unsent (principles.NoLoss). A text whose whole value is such an id is not
     seeded again, for it holds no item to key a record by: a record keyed on it runs at head
-    (fields/log.yaml, Outrun). A record already sent is not keyed again: the
-    session carries one call at a time (sync/push.yaml, Serial), and a record naming the row goes
-    behind its insert, so one sent went in the call this settlement answers, keyed by the
-    deployment on its own seed, whose answer lands the head it applied on. A log-kind field's ids
+    (fields/log.yaml, Outrun). None of them was sent: a push stops before a record
+    of a field whose seed names a row that push inserts (sync/push.yaml, Batch), and the next goes
+    once this one settles (sync/push.yaml, Serial). A log-kind field's ids
     are its rows' dots, so its seed is the deployment's row at counter 1 from the empty value, a
     pure function of the value, which a device's insert lays and the settle that starts the field
     logs (fields/log.yaml, Born, Started), so the row holds what that seed renders and a device

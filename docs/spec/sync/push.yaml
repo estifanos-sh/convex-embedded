@@ -26,7 +26,8 @@ Clean:
 Batch:
   rule: >-
     One `embedded:push` call carries every record then waiting, in counter order, up to the next
-    call that is no record, to Convex's 8,192 array items and its argument bytes. The deployment
+    call that is no record, to its limit (Sized), to Convex's 8,192 array items and its argument
+    bytes, and to a record its answer keys again (fields/merge.yaml, Assigned). The deployment
     runs each record as one nested call (Refused) and files it before it runs the next, so a refusal
     undoes and refuses that record alone. It stops at a record that answers `stale` or that what the
     records before it spent leaves no room for, and what it filed commits. The first record has the

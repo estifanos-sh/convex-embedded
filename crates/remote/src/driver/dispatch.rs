@@ -355,9 +355,38 @@ struct Mints {
     entries: Vec<(String, i64)>,
     fence: bool,
     cursors: BTreeMap<String, i64>,
+    /// docs/spec/fields/merge.yaml, Assigned
+    inserts: BTreeSet<String>,
+    /// docs/spec/fields/merge.yaml, Assigned
+    seeds: BTreeSet<String>,
 }
 
 impl Mints {
+    /// docs/spec/fields/merge.yaml, Assigned
+    fn respells(
+        &mut self,
+        store: &storage::Step<'_>,
+        envelope: &PushEnvelope,
+    ) -> RemoteResult<bool> {
+        for entry in &envelope.held {
+            if !self.inserts.contains(&entry.row_id) || !self.seeds.insert(entry.held.clone()) {
+                continue;
+            }
+            let respells = store.fields().minted(&entry.held, |holds| {
+                Ok(match holds.fields.get(&entry.held) {
+                    Some(storage::held::Field::Kinds(held)) => {
+                        held.respells(&|id| self.inserts.contains(id))?
+                    }
+                    _ => false,
+                })
+            })?;
+            if respells {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/push.yaml, Lost
     fn keys(
         ids: &mut Resolved<'_, '_>,
@@ -2454,6 +2483,9 @@ impl PushLane {
             if matches!(went, Entry::Pushed | Entry::Prepared) {
                 envelope.roots = borne.carried(&envelope.inserts);
             }
+            if went != Entry::Asked && minting.respells(store, &envelope)? {
+                break;
+            }
             let mut unkeyed = false;
             let mut oversized = None;
             if went != Entry::Asked {
@@ -2512,6 +2544,10 @@ impl PushLane {
                 envelope: Arc::new(envelope),
             };
             let seq = ready.envelope.commit_seq;
+            let inserts = ready.envelope.inserts.iter();
+            minting
+                .inserts
+                .extend(inserts.map(|row| row.local_id.clone()));
             if went == Entry::Asked {
                 asked.push(ready);
             } else {
