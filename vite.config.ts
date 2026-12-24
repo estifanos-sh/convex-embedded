@@ -218,7 +218,7 @@ export default defineConfig({
         dependsOn: ["sources"],
         cache: { env: ["CONVEX_EMBEDDED_SOURCES"] },
         command:
-          "! cargo tree --workspace --exclude bench-peer --all-features -e normal,build --prefix none | grep -E '^(tokio|iroh|iroh-relay) ' && ! git grep -nE 'bench/scale/passkey' -- packages/embedded/src packages/swift packages/kotlin packages/platforms demos/notes",
+          "mkdir -p target && cargo tree --workspace --exclude bench-peer --all-features -e normal,build --prefix none > target/engines.tree && ! grep -E '^(tokio|iroh|iroh-relay) ' target/engines.tree && { git grep -nE 'bench/scale/passkey' -- packages/embedded/src packages/swift packages/kotlin packages/platforms demos/notes; test $? -eq 1; }",
       },
       clippy: {
         dependsOn: ["sources"],

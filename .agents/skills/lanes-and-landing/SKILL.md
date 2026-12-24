@@ -43,8 +43,9 @@ The coordinator lands reviewed commits from the integration workspace:
 node tools/land.ts <commits, oldest first>
 ```
 
-It stacks the commits on `main`, regenerates and runs 16 checks once: fmt, gen, cargo, shipped,
-pack, check, shape, spec, clippy, android, engines, bans, deps, dead, dupes, lean. When all are green, and they wrote no
+It stacks the commits on `main`, regenerates and runs 13 checks once: fmt, gen, cargo, shipped,
+pack, check, shape, spec, clippy, android, dead, dupes, lean; and engines, bans and deps, each only
+where the batch changed a file it reads. When all are green, and they wrote no
 tracked file, it moves `main`, pushes it to `origin` and mirrors it to GitHub
 (`estifanos-sh/convex-embedded`); a red batch leaves `main` where it was, its logs in
 `target/land/`. It needs `git-filter-repo` and `flock`, and sets

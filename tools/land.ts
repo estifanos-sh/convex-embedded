@@ -1,5 +1,5 @@
 // Lands reviewed commits on main (`lanes-and-landing`): refuses a batch that breaks a landing rule,
-// stacks it on main, regenerates, runs the checks once and, when all 16 are green, moves main,
+// stacks it on main, regenerates, runs the checks once and, when all are green, moves main,
 // pushes it to origin and mirrors it to GitHub.
 //
 //   node tools/land.ts <commits, oldest first>
@@ -66,11 +66,23 @@ const RUST: Step[] = [
     name: "android",
     command: ["cargo", "check", "-p", "lsm", "-p", "value", "--target", "aarch64-linux-android"],
   },
-  { name: "engines", command: ["vp", "run", "engines"] },
-  { name: "bans", command: ["vp", "run", "bans"] },
-  { name: "deps", command: ["vp", "run", "deps"] },
 ];
 const LEAN: Step = { name: "lean", command: ["vp", "run", "lean"] };
+/** Each runs beside the others, and only where the batch changed a file it reads. */
+const READERS: (Step & { reads: RegExp })[] = [
+  {
+    name: "engines",
+    command: ["vp", "run", "engines"],
+    reads:
+      /(^|\/)Cargo\.(toml|lock)$|^(packages\/(embedded\/src|swift|kotlin|platforms)|demos\/notes)\//,
+  },
+  {
+    name: "bans",
+    command: ["vp", "run", "bans"],
+    reads: /(^|\/)(Cargo\.(toml|lock)|deny\.toml)$/,
+  },
+  { name: "deps", command: ["vp", "run", "deps"], reads: /(^|\/)Cargo\.toml$|\.rs$/ },
+];
 
 /** The memory this process may use, in GiB: the machine's, or less where a control group says. */
 const memory = (): number => {
@@ -436,7 +448,10 @@ const land = async (revisions: string[], changes: string[]): Promise<void> => {
   const gated = commitId(tip);
   jj("new", gated);
   const failed: string[] = [];
-  for (const round of CHECKS) {
+  const paths = changed(base, gated);
+  const readers = READERS.filter(({ reads }) => paths.some((path) => reads.test(path)));
+  const [first, ...rest] = CHECKS;
+  for (const round of [[...first, ...readers.map((reader) => [reader])], ...rest]) {
     await Promise.all(
       round.map(async (chain) => {
         for (const each of chain) if (!(await step(each))) failed.push(each.name);
