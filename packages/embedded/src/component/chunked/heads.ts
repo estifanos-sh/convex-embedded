@@ -1,3 +1,4 @@
+import type { TransactionMetrics } from "convex/server";
 import { type Infer, type Value, v } from "convex/values";
 
 import type { Room } from "../room";
@@ -6,7 +7,7 @@ import { Respelled as Names } from "../../server/respelled";
 import { Cells } from "../../lib/cells";
 import { Rows } from "../../lib/rows";
 import type { MutationCtx } from "../server";
-import type { Admissions, Viewed } from "../sequenced/admissions";
+import type { Admissions } from "../sequenced/admissions";
 import type { HeldAnswer } from "../sequenced/answers";
 import { ensureKind, kindValidator } from "./kind";
 import { type Prepared, type Preparation, Push, type SeededField } from "./push";
@@ -151,8 +152,8 @@ export class Heads {
   }
 
   /** {@link Behind} */
-  async view(): Promise<Viewed> {
-    return await this.#push.admission();
+  async begin(metrics: TransactionMetrics): Promise<void> {
+    await this.#push.begin(metrics);
   }
 
   /** {@link Entrusted} */
@@ -163,8 +164,12 @@ export class Heads {
   }
 
   /** {@link Carried} */
-  async prepare(record: Held, hosted: (id: string) => string | undefined): Promise<Preparation> {
-    return await this.#push.prepare(record, hosted);
+  async prepare(
+    record: Held,
+    hosted: (id: string) => string | undefined,
+    admissions: Admissions,
+  ): Promise<Preparation> {
+    return await this.#push.prepare(record, hosted, admissions);
   }
 
   reject(record: Held): ReturnType<Push["reject"]> {

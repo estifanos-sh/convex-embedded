@@ -3,7 +3,9 @@ import type { Doc, QueryCtx } from "../server";
 import { Cells } from "../../lib/cells";
 import type { Usage } from "../../lib/limit";
 import { Rows } from "../../lib/rows";
+import { first } from "../first";
 import { Meter } from "../meter";
+import { Replicas } from "../sequenced/replicas";
 import type { Chunked, Reads } from "./store";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Snapshot } from "../../../../../docs/spec/fields/log.yaml";
@@ -99,18 +101,20 @@ export class ConvexReads implements Reads {
       "chunkHeads",
       field,
       "",
-      ({ rowId, first, last }) =>
-        this.ctx.db
+      async ({ rowId, first: from, last }) => {
+        const rows = this.ctx.db
           .query("chunkHeads")
-          .withIndex("by_row", (q) => q.eq("rowId", rowId).gte("field", first).lte("field", last))
-          .collect(),
+          .withIndex("by_row", (q) => q.eq("rowId", rowId).gte("field", from).lte("field", last));
+        if (from !== last) return await rows.collect();
+        const row = await first(rows);
+        return row === null ? [] : [row];
+      },
       span === undefined ? undefined : this.headed(span, field),
     );
     if (rowed !== undefined) return rowed[0] ?? null;
-    return await this.ctx.db
-      .query("chunkHeads")
-      .withIndex("by_field", (q) => q.eq("field", field))
-      .first();
+    return await first(
+      this.ctx.db.query("chunkHeads").withIndex("by_field", (q) => q.eq("field", field)),
+    );
   }
 
   /** {@link Floor} */
@@ -212,14 +216,11 @@ export class ConvexReads implements Reads {
   }
 
   admission(writer: string): Promise<Doc<"admissions"> | null> {
-    return this.ctx.db
-      .query("admissions")
-      .withIndex("by_writer", (q) => q.eq("writer", writer))
-      .first();
+    return Replicas.row(this.ctx.db, writer);
   }
 
   async floor(): Promise<number> {
-    const minted = await this.ctx.db.query("minted").first();
+    const minted = await first(this.ctx.db.query("minted"));
     return minted === null ? 0 : minted.index + 1;
   }
 }

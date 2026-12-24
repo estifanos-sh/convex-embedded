@@ -37,9 +37,6 @@ export interface Reads {
   maps(field: string, since: number): Promise<Doc<"chunkMaps">[]>;
   names(field: string): Promise<Doc<"chunkNames">[]>;
   hosted(field: string): Promise<Doc<"chunkHosted"> | null>;
-  admission(writer: string): Promise<Doc<"admissions"> | null>;
-  /** docs/spec/sync/reset.md, Ids */
-  floor(): Promise<number>;
 }
 
 export interface Writes {
@@ -55,6 +52,8 @@ export interface Store extends Reads, Writes {
   retiring(field: string, least: number | undefined): AsyncIterable<Doc<"chunkMaps">>;
   /** docs/spec/runtime/limits/transactions.yaml, Ranged */
   room(owed: Partial<Usage>): Promise<number>;
+  /** docs/spec/sync/reset.md, Ids */
+  floor(): Promise<number>;
 }
 
 /** docs/spec/fields/log.yaml, Hold */

@@ -15,11 +15,8 @@ export interface Snap {
   readonly bodies: Doc<"chunkBodies">[];
   readonly maps: Doc<"chunkMaps">[];
   readonly names: Doc<"chunkNames">[];
-  readonly admissions: Doc<"admissions">[];
   readonly counters?: Doc<"chunkHosted">[];
   readonly asked: readonly string[];
-  /** docs/spec/sync/reset.md, Ids */
-  readonly floor?: number;
 }
 
 export interface Held {
@@ -27,7 +24,6 @@ export interface Held {
   bodies: Doc<"chunkBodies">[];
   maps: Doc<"chunkMaps">[];
   names: Doc<"chunkNames">[];
-  admissions: Doc<"admissions">[];
   counters: Doc<"chunkHosted">[];
 }
 
@@ -48,14 +44,12 @@ export class Snapshot implements Reads {
   readonly #maps = new Map<string, Doc<"chunkMaps">>();
   readonly #asked: ReadonlySet<string>;
   readonly snapshot: bigint;
-  readonly #floor: number | undefined;
 
   constructor(
     snap: Snap,
     private readonly further?: Further,
   ) {
     this.snapshot = snap.snapshot;
-    this.#floor = snap.floor;
     this.#asked = new Set(snap.asked);
     this.#held = {
       ...snap,
@@ -63,15 +57,6 @@ export class Snapshot implements Reads {
     };
     this.#hold(this.#held.bodies);
     for (const doc of this.#held.maps) this.#maps.set(held(doc.field, doc.inc, doc.address), doc);
-  }
-
-  static join(this: void, snap: Snap, writer: Snap): Snap {
-    return {
-      ...snap,
-      admissions: writer.admissions,
-      asked: [...writer.asked, ...snap.asked],
-      ...(writer.floor === undefined ? {} : { floor: writer.floor }),
-    };
   }
 
   /** {@link Born} */
@@ -82,16 +67,8 @@ export class Snapshot implements Reads {
       bodies: [],
       maps: [],
       names: [],
-      admissions: [],
       asked: [asked("head", field)],
     };
-  }
-
-  /** docs/spec/sync/reset.md, Ids */
-  floor(): Promise<number> {
-    if (this.#floor !== undefined) return Promise.resolve(this.#floor);
-    this.#read(asked("floor"));
-    throw new EmbeddedInvariantError("chunked: the floor asked unread");
   }
 
   #hold(docs: readonly Doc<"chunkBodies">[]): void {
@@ -200,13 +177,6 @@ export class Snapshot implements Reads {
     return this.#one(
       this.#held.counters.find((doc) => doc.field === field),
       asked("hosted", field),
-    );
-  }
-
-  admission(writer: string): Promise<Doc<"admissions"> | null> {
-    return this.#one(
-      this.#held.admissions.find((doc) => doc.writer === writer),
-      asked("admission", writer),
     );
   }
 }

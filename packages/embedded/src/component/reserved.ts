@@ -15,17 +15,8 @@ import type {
 import type { DataModel, Doc, Id, TableNames } from "./_generated/dataModel";
 import type { DatabaseReader } from "./_generated/server";
 import { ReserveSpentError, spent } from "../lib/error";
-import { LIMITS } from "../lib/limits";
-import type { Usage } from "../lib/limit";
 import { Meter } from "./meter";
 import type { Reserved as Rule } from "../../../../docs/spec/runtime/limits/transactions.yaml";
-
-/** {@link Rule} */
-const READ: Partial<Usage> = {
-  databaseQueries: 1,
-  documentsRead: 1,
-  bytesRead: LIMITS.documentBytes,
-};
 
 /** {@link Rule} */
 export class Reserved implements DatabaseReader {
@@ -58,7 +49,7 @@ export class Reserved implements DatabaseReader {
     this.#running += documents;
     const counted = this.#running;
     try {
-      if (Meter.short(await this.meter.metrics(), Meter.times(READ, counted)) !== undefined)
+      if (Meter.short(await this.meter.metrics(), Meter.times(Meter.READ, counted)) !== undefined)
         throw spent();
       return await read();
     } finally {

@@ -92,8 +92,13 @@ export class Stamp {
   }
 
   /** {@link Pushed}, {@link Epoch} */
-  static async admitted(this: void, ctx: MutationCtx, epoch: string | null): Promise<void> {
-    const { row } = await Contract.open(ctx.db);
+  static async admitted(
+    this: void,
+    ctx: MutationCtx,
+    epoch: string | null,
+    read?: Doc<"contracts"> | null,
+  ): Promise<void> {
+    const row = read === undefined ? (await Contract.open(ctx.db)).row : read;
     Stamp.pushed(row, epoch);
     await Stamp.admit(ctx, row);
   }

@@ -35,6 +35,13 @@ export type Verdict =
   | { readonly kind: "replaced"; readonly logged: Logged }
   | { readonly kind: "refused"; readonly code: string };
 
+/** {@link Hold} */
+interface Opened extends Asked {
+  readonly deployed: number;
+  /** {@link Born}; docs/spec/sync/reset.md, Ids */
+  readonly floor?: number;
+}
+
 export class Head {
   #counter: number;
   readonly tie: Tie;
@@ -58,23 +65,17 @@ export class Head {
     return this.#counter;
   }
 
-  carry(counter: number): void {
-    this.#counter = Math.max(this.#counter, counter);
-  }
-
   /** {@link Hold} {@link Born} {@link Indexed} */
   static async open(
     this: void,
     snap: Snap,
-    asked: Asked,
+    asked: Opened,
     kind: Kind,
     value: Value,
     further?: Further,
     kept?: Kept,
   ): Promise<Head> {
     const reads = new Snapshot(snap, further);
-    const admission = await reads.admission(asked.writer);
-    const counter = admission?.deployed ?? 0;
     const stored = await Field.open(reads, asked.field, kind, {
       kind: "value",
       value,
@@ -90,9 +91,9 @@ export class Head {
     );
     const own =
       named?.index ??
-      (asked.born === true
-        ? Math.max(new Fold(kind).reserve(value) + 1, await reads.floor())
-        : PENDING);
+      (asked.floor === undefined
+        ? PENDING
+        : Math.max(new Fold(kind).reserve(value) + 1, asked.floor));
     let adopted = value;
     if (kept !== undefined && field.first === undefined) {
       await field.stand(kept);
@@ -108,7 +109,7 @@ export class Head {
       stored !== undefined,
       own,
       asked.writer,
-      counter,
+      asked.deployed,
       reads,
       adopted,
       version === undefined || named === undefined || sameVersion(version, FIRST)

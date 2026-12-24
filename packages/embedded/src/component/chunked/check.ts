@@ -1,5 +1,5 @@
 /** {@link HeadLaw} */
-import type { Born, Hold, Named } from "../../../../../docs/spec/fields/log.yaml";
+import type { Hold, Named } from "../../../../../docs/spec/fields/log.yaml";
 import type { Kind } from "../../sequence/schema";
 import { Addressed } from "./addressed";
 import { Container } from "./container";
@@ -18,19 +18,10 @@ export interface Asked {
   readonly digest: string;
   readonly ops: readonly ArrayBuffer[];
   readonly whole?: boolean;
-  /** {@link Born} */
-  readonly born?: boolean;
 }
 
 export class Check {
   constructor(private readonly reads: Reads) {}
-
-  async writer(writer: string, born: boolean): Promise<Snap> {
-    const recorded = new Recorded(this.reads);
-    await recorded.admission(writer);
-    if (born) await recorded.floor();
-    return recorded.snap;
-  }
 
   /** {@link Hold} */
   async field(asked: Asked): Promise<Snap> {

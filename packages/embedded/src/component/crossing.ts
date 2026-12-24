@@ -1,3 +1,4 @@
+import type { TransactionMetrics } from "convex/server";
 import type { Skip } from "./sequenced/skips";
 import { ConvexError, type Infer, v, type Value } from "convex/values";
 import { decodeValue } from "../runtime/context/values";
@@ -550,9 +551,10 @@ export class Cross {
   async run(): Promise<CrossAnswer | { embeddedUnfiled: Unfile }> {
     if (!this.#inside) return await this.#run();
     const meter = new Meter(this.ctx);
-    const standing = await meter.used();
+    const metrics = await meter.metrics();
+    const standing = Meter.usage(metrics);
     try {
-      return await this.#run();
+      return await this.#run(metrics);
     } catch (error) {
       const own = Unfiled.decode(error);
       const judgment =
@@ -570,7 +572,7 @@ export class Cross {
     }
   }
 
-  async #run(): Promise<CrossAnswer> {
+  async #run(metrics?: TransactionMetrics): Promise<CrossAnswer> {
     const { args } = this;
     const [first, ...rest] = args.records;
     // docs/spec/sync/push.yaml, Batch
@@ -610,18 +612,20 @@ export class Cross {
       let named;
       if (first === undefined) named = await Replicas.named(this.ctx.db, args.replicaId);
       else {
-        this.#viewed =
-          this.#heads === undefined
-            ? await Admissions.view(this.ctx, new Writer(new Uint8Array(this.#writer)).hex)
-            : await this.#heads.view();
+        [this.#viewed] = await Promise.all([
+          Admissions.view(this.ctx, new Writer(new Uint8Array(this.#writer)).hex),
+          metrics === undefined ? undefined : this.#heads?.begin(metrics),
+        ]);
         named = this.#viewed.admission;
       }
       if (args.partition === undefined && !(await this.#binds(named))) return await this.#unbind();
-      if (this.#viewed !== undefined)
+      if (this.#viewed !== undefined) {
+        await Stamp.admitted(this.ctx, args.epoch, this.#viewed.stood);
         this.#admitted = {
           kind: "viewed",
           admissions: new Admissions(this.ctx, undefined, this.#viewed),
         };
+      }
     }
     for (const { table, rowId, row } of places)
       if (row.gone !== undefined)
@@ -761,7 +765,7 @@ export class Cross {
           run?.kind === "ran",
         );
       const preparing = this.#spent.now();
-      const preparation = await heads.prepare(pushed, this.#hosted);
+      const preparation = await heads.prepare(pushed, this.#hosted, this.#admissions);
       this.#spent.add("prepare", preparing);
       if (preparation.kind === "refused") {
         const { error, held } = heads.reject(pushed);

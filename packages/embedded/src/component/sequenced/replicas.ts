@@ -5,8 +5,8 @@ import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import { Writer } from "../../sequence/writer";
 import { ReplicaName } from "../replicaname";
-import { Stamp, type Stood } from "../stamp";
-import { Contract } from "../contract";
+import { first } from "../first";
+import { Stamp } from "../stamp";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type {
   Admission,
@@ -49,7 +49,6 @@ import type {
   Writer as WriterLaw,
 } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Admitted, Held } from "../../../../../docs/spec/mutations/replay.yaml";
-import type { Pushed as PushedLaw } from "../../../../../docs/spec/sync/reset.md";
 import type { Moved, Status } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Answered as AnsweredPush, Lost } from "../../../../../docs/spec/sync/push.yaml";
 import type { Sealed, Taken } from "../../../../../docs/spec/sync/reclaim.yaml";
@@ -113,10 +112,7 @@ export class Replicas {
   }
 
   static async row(this: void, db: QueryCtx["db"], hex: string): Promise<Doc<"admissions"> | null> {
-    return await db
-      .query("admissions")
-      .withIndex("by_writer", (q) => q.eq("writer", hex))
-      .unique();
+    return await first(db.query("admissions").withIndex("by_writer", (q) => q.eq("writer", hex)));
   }
 
   /** {@link Status} */
@@ -190,7 +186,7 @@ export class Replicas {
     const { db } = ctx;
     const writer = ReplicaName.held(asked.replicaId).writer;
     const [, row] = await Promise.all([
-      Replicas.#stamped(ctx, asked.epoch),
+      Stamp.admitted(ctx, asked.epoch),
       Replicas.row(db, writer.hex),
     ]);
     const admission = row === null ? null : Replicas.#held(row);
@@ -384,11 +380,14 @@ export class Replicas {
     let row = held ?? null;
     let bound = true;
     if (held === undefined) {
-      const [, found] = await Promise.all([
-        Replicas.#stamped(ctx, claimed.epoch, viewed?.stood),
-        // docs/spec/mutations/admission.yaml, Bound
-        viewed === undefined ? Replicas.row(db, writer.hex) : viewed.admission,
-      ]);
+      const [, found] =
+        viewed === undefined
+          ? await Promise.all([
+              Stamp.admitted(ctx, claimed.epoch),
+              // docs/spec/mutations/admission.yaml, Bound
+              Replicas.row(db, writer.hex),
+            ])
+          : [undefined, viewed.admission];
       row = found === null ? null : Replicas.#held(found);
       if (found !== null) owner.found(found);
       bound = await Replicas.binds(db, found, claimed.root, {
@@ -407,12 +406,6 @@ export class Replicas {
         ? null
         : await (await owner.receipts(row.writer)).find(counter, row.acked);
     return new Replicas(db, row, writer, claimed, receipt, owner, !bound);
-  }
-
-  /** {@link PushedLaw} */
-  static async #stamped(ctx: MutationCtx, epoch: string | null, stood?: Stood): Promise<void> {
-    if (stood !== undefined && Contract.current(stood)) return Stamp.pushed(stood, epoch);
-    await Stamp.admitted(ctx, epoch);
   }
 
   /** {@link Resend} {@link Counter} {@link Clock} */

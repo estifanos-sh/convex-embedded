@@ -121,10 +121,10 @@ export class Deployment {
         Paged.decode(heads.spelled).map(({ id, lineage }) => [id, lineage] as const),
       );
       const hosted = (id: string): string | undefined => spelled.get(id);
-      const admissions = new Admissions(ctx, undefined, await holds.view());
+      const admissions = new Admissions(ctx, undefined, await Admissions.view(ctx, heads.writer));
       let answered: HeadsAnswer["record"];
       if (record !== undefined) {
-        const prepared = await holds.prepare(record, hosted);
+        const prepared = await holds.prepare(record, hosted, admissions);
         if (prepared.kind === "refused") {
           const { error, held } = holds.reject(record);
           throw new Unpushed({ kind: "refused", counter: record.counter, error, held });

@@ -1,3 +1,4 @@
+import type { TransactionMetrics } from "convex/server";
 import { ConvexError, type Value } from "convex/values";
 
 import { Addressed } from "./addressed";
@@ -17,6 +18,7 @@ import { Folds as Chunked } from "./folds";
 import { Rows } from "../../lib/rows";
 import { Head } from "./head";
 import { Judged } from "../sequenced/judged";
+import type { Admitted, Logged as Deployed } from "./log";
 import { type Logged, Records, writerTie } from "./records";
 import { Imprint } from "./imprint";
 import { type Snap, Snapshot, spelled } from "./snapshot";
@@ -46,8 +48,6 @@ import { Unminted } from "../../server/unminted";
 import { Respelled as Names } from "../../server/respelled";
 import { Paged } from "../../server/paged";
 import type { Checked, Entered, Booked, Holds as Holding, Place, Source, Start } from "./source";
-import type { Viewed as Admitting } from "../sequenced/admissions";
-import type { Stood } from "../stamp";
 import type {
   Adopted,
   Born,
@@ -150,7 +150,7 @@ interface Held {
   wide?: number;
 }
 
-type Viewed = Checked["fields"][number] & { readonly current: boolean };
+type Viewed = Checked & { readonly current: boolean };
 
 const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 
@@ -162,9 +162,9 @@ export class Push {
   readonly #edits = new Rows<Edited[]>();
   readonly #ops = new Map<string, ArrayBuffer[]>();
   readonly #verdicts: { readonly counter: number; readonly held: HeldAnswer[] }[] = [];
-  #viewed:
-    | { readonly fields: Map<string, Viewed>; readonly writer: Snap; readonly stood: Stood }
-    | undefined;
+  #viewed: ReadonlyMap<string, Viewed> | undefined;
+  /** docs/spec/sync/reset.md, Ids */
+  #floor: number | undefined;
   #caused: string | undefined;
   #admit = new Admit();
   readonly #rows = new Rows<Set<string>>();
@@ -234,57 +234,58 @@ export class Push {
   }
 
   /** {@link Born} */
-  #bare(field: string, writer: Snap): Viewed {
+  #bare(field: string): Viewed {
     const { value, digest } = this.source.stored(field);
     return {
       value,
       digest,
-      snap: Snapshot.join(Snapshot.born(field, this.source.now), writer),
+      snap: Snapshot.born(field, this.source.now),
       bytes: 0,
       current: true,
     };
   }
 
-  /** {@link Hold}, {@link Snapshot} */
-  async admission(): Promise<Admitting> {
-    const { writer, stood } = await this.#read();
-    return { admission: await new Snapshot(writer).admission(this.call.writer), stood };
+  get #standing(): readonly Place[] {
+    return this.places.filter((place) => !this.#born(place));
   }
 
-  async #read(): Promise<{
-    readonly fields: Map<string, Viewed>;
-    readonly writer: Snap;
-    readonly stood: Stood;
-  }> {
+  /** {@link Hold}, {@link Snapshot} */
+  async begin(metrics: TransactionMetrics): Promise<void> {
+    await this.source.begin(
+      this.#standing.map(({ field }) => field),
+      metrics,
+    );
+  }
+
+  async #read(): Promise<ReadonlyMap<string, Viewed>> {
     if (this.#viewed !== undefined) return this.#viewed;
-    const read = this.places.filter((place) => !this.#born(place));
+    const read = this.#standing;
     const checked = await this.source.check({
       writer: this.call.writer,
       whole: this.call.whole,
-      born: read.length < this.places.length,
       fields: read.map((place) => ({ ...place, ops: this.#ops.get(place.field) ?? [] })),
     });
     const viewed = new Map<string, Viewed>();
     for (const [at, { field }] of read.entries()) {
-      const each = checked.fields[at];
-      if (each !== undefined)
-        viewed.set(field, {
-          ...each,
-          snap: Snapshot.join(each.snap, checked.writer),
-          current: true,
-        });
+      const each = checked[at];
+      if (each !== undefined) viewed.set(field, { ...each, current: true });
     }
-    this.#viewed = { fields: viewed, writer: checked.writer, stood: checked.stood };
-    return this.#viewed;
+    return (this.#viewed = viewed);
   }
 
   /** {@link Born} */
-  async #open(held: Place, kind: Kind): Promise<Held> {
+  async #floored(place: Place): Promise<{ floor?: number }> {
+    if (!this.#born(place)) return {};
+    this.#floor ??= await this.source.floor();
+    return { floor: this.#floor };
+  }
+
+  /** {@link Born} */
+  async #open(held: Place, kind: Kind, admitted: Admitted<Deployed>): Promise<Held> {
     const place = { field: held.field, table: held.table, rowId: held.rowId, name: held.name };
-    const read = await this.#read();
     const checked = this.#born(place)
-      ? this.#bare(held.field, read.writer)
-      : read.fields.get(held.field);
+      ? this.#bare(held.field)
+      : (await this.#read()).get(held.field);
     if (checked === undefined) throw hostedError("EMBEDDED_INVARIANT", "a held field unviewed");
     const asked = {
       field: held.field,
@@ -292,7 +293,8 @@ export class Push {
       writer: this.call.writer,
       digest: checked.digest,
       ops: this.#ops.get(held.field) ?? [],
-      ...(this.#born(place) ? { born: true } : {}),
+      deployed: (await admitted.admitted(this.call.writer))?.deployed ?? 0,
+      ...(await this.#floored(place)),
     };
     const head = await Head.open(checked.snap, asked, kind, checked.value, this.#further);
     await Push.#folded(head, this.#hosted.get(held.field) ?? []);
@@ -389,14 +391,14 @@ export class Push {
         writer: this.call.writer,
         digest: Push.#digest(holding, checked.value),
         ops: [],
-        ...(this.#born(place) ? { born: true } : {}),
+        deployed: holding.head.counter,
+        ...(await this.#floored(place)),
       },
       kind,
       checked.value,
       this.#further,
       base?.kept,
     );
-    head.carry(holding.head.counter);
     for (const logged of corrected ? holding.logged.slice(base?.logged ?? 0) : holding.logged)
       await Push.#applied(head, corrected ? Records.folded(logged) : logged.ops);
     const rows = this.#hosted.get(place.field) ?? [];
@@ -456,7 +458,11 @@ export class Push {
   }
 
   /** {@link Commands}, {@link Outrun} */
-  async prepare(record: Pushed, hosted: (id: string) => string | undefined): Promise<Preparation> {
+  async prepare(
+    record: Pushed,
+    hosted: (id: string) => string | undefined,
+    admitted: Admitted<Deployed>,
+  ): Promise<Preparation> {
     const spelling = new Names(hosted);
     const prep: Prep =
       Push.#commands(record, this.#edits) > LIMITS.recordCommands ? "over" : "fresh";
@@ -479,7 +485,7 @@ export class Push {
       }
       let holding = this.#fields.get(held.field);
       if (holding === undefined) {
-        holding = await this.#open(held, kind);
+        holding = await this.#open(held, kind, admitted);
         this.#hold(holding);
       }
       // docs/spec/fields/log.yaml, Reseeded

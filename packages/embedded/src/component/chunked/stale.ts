@@ -1,10 +1,10 @@
+import type { TransactionMetrics } from "convex/server";
 import { Rows } from "../../lib/rows";
 import type { Doc, MutationCtx } from "../server";
 import { Meter } from "../meter";
 import { Room } from "../room";
 import { type Folded, Holder } from "./holder";
 import { Check } from "./check";
-import { Contract } from "../contract";
 import { Folds } from "./folds";
 import { FurtherReads } from "./further";
 import { Log, type Marks } from "./log";
@@ -56,12 +56,25 @@ export class Stale implements Source {
     return this.ctx.meta.getSnapshotTs();
   }
 
+  /** docs/spec/mutations/admission.yaml, Bound; {@link Ranged} */
+  async begin(fields: readonly string[], metrics: TransactionMetrics): Promise<void> {
+    const meter = new Meter(this.ctx);
+    let [at, room] = [0, Meter.many(metrics, Meter.READ, Meter.times(Meter.READ, 2))];
+    while (at < fields.length && room > 0) {
+      await Promise.allSettled(fields.slice(at, at + room).map((field) => this.#store.head(field)));
+      at += room;
+      if (at < fields.length) room = await meter.count(Meter.READ, {});
+    }
+  }
+
+  floor(): Promise<number> {
+    return this.#store.floor();
+  }
+
   /** {@link Hold} */
-  async check(asking: Ask): Promise<Checked> {
+  async check(asking: Ask): Promise<readonly Checked[]> {
     const check = new Check(this.#store);
-    const writer = await check.writer(asking.writer, asking.born);
-    const { row: stood } = await Contract.open(this.ctx.db);
-    const fields: Checked["fields"][number][] = [];
+    const fields: Checked[] = [];
     for (const { field, table, name, ops } of asking.fields) {
       const { value, digest, entry, bytes } = this.#row(field);
       const snap = await check.field({
@@ -74,7 +87,7 @@ export class Stale implements Source {
       });
       fields.push({ value, digest, ...(entry === undefined ? {} : { entry }), bytes, snap });
     }
-    return { writer, stood, at: this.now, fields };
+    return fields;
   }
 
   stored(field: string): Stored {

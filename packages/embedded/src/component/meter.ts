@@ -180,6 +180,13 @@ export class Meter {
     bytesWritten: 4 * LIMITS.documentBytes,
   };
 
+  /** {@link Ranged} */
+  static readonly READ: Partial<Usage> = {
+    databaseQueries: 1,
+    documentsRead: 1,
+    bytesRead: LIMITS.documentBytes,
+  };
+
   /** {@link Guarded}, {@link Load} */
   static readonly CALL: Partial<Usage> = { databaseQueries: LIMITS.callIndexRanges };
   /** {@link Owed} */

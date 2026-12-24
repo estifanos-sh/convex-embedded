@@ -10,7 +10,6 @@ const empty = (): Held => ({
   bodies: [],
   maps: [],
   names: [],
-  admissions: [],
   counters: [],
 });
 
@@ -18,7 +17,6 @@ export class Recorded implements Reads {
   readonly held: Held = empty();
   readonly #kept = new Set<string>();
   readonly #asked = new Set<string>();
-  #floor: number | undefined;
 
   constructor(private readonly reads: Reads) {}
 
@@ -31,14 +29,7 @@ export class Recorded implements Reads {
       snapshot: this.snapshot,
       ...this.held,
       asked: [...this.#asked],
-      ...(this.#floor === undefined ? {} : { floor: this.#floor }),
     };
-  }
-
-  /** docs/spec/sync/reset.md, Ids */
-  async floor(): Promise<number> {
-    this.#floor ??= await this.reads.floor();
-    return this.#floor;
   }
 
   #keep<T extends { _id: string }>(into: T[], doc: T | null): T | null {
@@ -115,10 +106,5 @@ export class Recorded implements Reads {
 
   async hosted(field: string): Promise<Doc<"chunkHosted"> | null> {
     return this.#one(this.held.counters, await this.reads.hosted(field), asked("hosted", field));
-  }
-
-  async admission(writer: string): Promise<Doc<"admissions"> | null> {
-    const doc = await this.reads.admission(writer);
-    return this.#one(this.held.admissions, doc, asked("admission", writer));
   }
 }

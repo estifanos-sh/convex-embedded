@@ -1,6 +1,7 @@
 import { ConvexError } from "convex/values";
 
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_PROTOCOL_MISMATCH } from "../contract/wire";
+import { first } from "./first";
 import type { Doc, QueryCtx } from "./server";
 import type { Stood } from "./stamp";
 import type {
@@ -49,7 +50,7 @@ export class Contract {
   ) {}
 
   static async open(this: void, db: QueryCtx["db"]): Promise<Contract> {
-    return new Contract(db, await db.query("contracts").first());
+    return new Contract(db, await first(db.query("contracts")));
   }
 
   /** {@link Current} */

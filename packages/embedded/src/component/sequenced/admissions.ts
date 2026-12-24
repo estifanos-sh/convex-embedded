@@ -11,7 +11,6 @@ import { type Skip, type Skipped, Skips } from "./skips";
 import { Receipts } from "./receipts";
 import { type Claimed, Replicas } from "./replicas";
 import { Secret } from "./secret";
-import type { Stood } from "../stamp";
 import type {
   Admission as AdmissionLaw,
   Retired,
@@ -29,7 +28,7 @@ export type Signer = NonNullable<Doc<"admissions">["signer"]>;
 /** {@link SnapshotLaw} */
 export interface Viewed {
   readonly admission: Doc<"admissions"> | null;
-  readonly stood: Stood;
+  readonly stood: Doc<"contracts"> | null;
 }
 
 /** {@link Hold} */
@@ -84,10 +83,11 @@ export class Admissions implements Admitted<Logged> {
 
   /** {@link SnapshotLaw}, {@link Hold} */
   static async view(this: void, ctx: MutationCtx, writer: string): Promise<Viewed> {
-    return {
-      admission: await Replicas.row(ctx.db, writer),
-      stood: (await Contract.open(ctx.db)).row,
-    };
+    const [admission, { row: stood }] = await Promise.all([
+      Replicas.row(ctx.db, writer),
+      Contract.open(ctx.db),
+    ]);
+    return { admission, stood };
   }
 
   /** docs/spec/fields/ids.yaml, Prefix */

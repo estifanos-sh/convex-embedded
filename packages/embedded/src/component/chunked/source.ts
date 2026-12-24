@@ -1,7 +1,7 @@
+import type { TransactionMetrics } from "convex/server";
 import type { Value } from "convex/values";
 
 import type { Doc } from "../server";
-import type { Stood } from "../stamp";
 import type { HeldVerdicts, Bare } from "../sequenced/answers";
 import type { Admitted, Logged, Marks } from "./log";
 import type { Framed } from "./patched";
@@ -43,18 +43,10 @@ export interface Row extends Stored {
 export interface Ask {
   readonly writer: string;
   readonly whole: boolean;
-  /** docs/spec/sync/reset.md, Ids */
-  readonly born: boolean;
   readonly fields: readonly (Place & { readonly ops: readonly ArrayBuffer[] })[];
 }
 
-export interface Checked {
-  readonly fields: readonly (Stored & { readonly snap: Snap })[];
-  readonly writer: Snap;
-  readonly at: bigint;
-  /** docs/spec/sync/reset.md, Pushed */
-  readonly stood: Stood;
-}
+export type Checked = Stored & { readonly snap: Snap };
 
 /** {@link Cut} */
 export type Start =
@@ -102,8 +94,12 @@ export interface Kept {
 /** {@link Hold} */
 export interface Source {
   readonly now: bigint;
+  /** {@link Snapshot} */
+  begin(fields: readonly string[], metrics: TransactionMetrics): Promise<void>;
   /** {@link Hold} */
-  check(asking: Ask): Promise<Checked>;
+  check(asking: Ask): Promise<readonly Checked[]>;
+  /** docs/spec/sync/reset.md, Ids */
+  floor(): Promise<number>;
   /** {@link Born} */
   stored(field: string): Stored;
   /** {@link Reseeded} */
