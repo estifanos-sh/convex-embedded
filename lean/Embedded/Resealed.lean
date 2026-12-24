@@ -39,7 +39,9 @@ What is proved, under the invariant every reachable state keeps (`inv_run`):
   newest by a seated account is never answered `reseal` (`newest_accepted`), and sealing again only
   moves to a newer generation (`resealed_newer`). The resend names the generation the `reseal` it
   answers named, and the deployment files `moved` for a resend still carrying a value under an
-  older one, which its device could not open to seal again (`unsealed_refused`, `lacked_moved`), so
+  older one, which its device could not open to seal again (`unsealed_refused`, `lacked_moved`); a relaunch forgets it (`drop_forgets`), which costs one
+  round, the deployment answering `reseal` again and the resend after it ending `moved`
+  (`relaunched_moved`), so
   a `reseal` answering a resend names a newer generation than the one before (`reseal_rises`):
   each `reseal` after the first follows a re-key (`raced`), and the loop ends once the keyring
   stops re-keying.
@@ -809,6 +811,21 @@ theorem lacked_moved :
     run ⟨0, [[0]], 1, .sealed 0, none, false, false, none⟩
         [.rekey [0], .send, .serve, .load, .deliver, .send, .serve, .deliver] =
       ⟨0, [[0], [0]], 2, .rejected, some (0, .refused), false, false, some 1⟩ := by
+  decide
+
+/-- A relaunch forgets the generation the last `reseal` named. -/
+theorem drop_forgets (s : State) : (step s .drop).named = none := by
+  simp only [step]; split <;> rfl
+
+/-- `lacked_moved` with a relaunch between the `reseal` and the resend: the plain resend is answered
+`reseal` again, naming the same generation, and the resend after it ends `moved`, one round more. -/
+theorem relaunched_moved :
+    let s := run ⟨0, [[0]], 1, .sealed 0, none, false, false, none⟩
+      [.rekey [0], .send, .serve, .load, .deliver, .drop]
+    s.named = none ∧ s.item = .sealed 0 ∧
+      run s [.send, .serve] = { s with item := .answered 0 (.reseal 1) } ∧
+      run s [.send, .serve, .deliver, .send, .serve, .deliver] =
+        ⟨0, [[0], [0]], 2, .rejected, some (0, .refused), false, false, some 1⟩ := by
   decide
 
 /-! ## A push across several keyrings

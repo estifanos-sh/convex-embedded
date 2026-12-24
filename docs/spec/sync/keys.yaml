@@ -1805,7 +1805,8 @@ Resealed:
     `reseal_newer`, `resealed_newer`, `filed_stays`, `replayed`, `never_reclaimed`,
     `readded_after`, `readded_before`, `forged_older`, `forged_unseated`, `relaunched`,
     `fold_settles`, `fold_refused`, `fold_reseal`, `mixed_refused`, `mixed_settles`,
-    `unsealed_refused`, `reseal_rises`, `lacked_moved`, `raced`).
+    `unsealed_refused`, `reseal_rises`, `lacked_moved`, `raced`,
+    `drop_forgets`, `relaunched_moved`).
   from: [Withheld, Sender, Generation, principles.Deterministic, principles.NoLoss]
 
 Held:
