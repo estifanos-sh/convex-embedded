@@ -12,15 +12,13 @@ import type { Op } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
 import { type Kind, unnamedValue } from "../../sequence/schema";
 import type { Doc, Id } from "../server";
-import { Lines } from "../sequenced/lines";
-import { type Past, pastOrder } from "../sequenced/log";
-import { type First, Field, type Judged, type Row, type Stored, type Written } from "./field";
+import { type First, Field, type Row, type Stored, type Written } from "./field";
 import { Own } from "./own";
 import { type Logged, Records } from "./records";
 import { Bodies } from "./bodies";
 import { type Filed, Folds, type Landed } from "./folds";
 import { type Fields, type Patch, type Store, sameAddress, stored } from "./store";
-import { type Cursor, FIRST, type Pair, UNFOLDED, type Version, sameVersion } from "./version";
+import { FIRST, type Pair, type Version, sameVersion } from "./version";
 import type {
   Collected,
   Flipped,
@@ -32,7 +30,6 @@ import type {
   Repointed,
   Reseeded,
   Settled,
-  Slice,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Born, Floor, Last, Versioned, Cut } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Ranged } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
@@ -58,9 +55,6 @@ export type Flip = keyof typeof FLIPS;
 /** {@link Settled} */
 export const ROWS = 1024;
 
-/** {@link Hold} */
-const END = 2n ** 63n - 2n;
-
 /** {@link Collected} */
 const ALL = -1;
 
@@ -73,10 +67,6 @@ export interface Asked {
   readonly value?: Value;
   readonly rest: number;
   readonly entry?: Version;
-  /** {@link Slice} */
-  readonly cut?: Past;
-  /** {@link Slice} */
-  readonly slice?: { readonly rows: readonly Doc<"chunkRows">[]; readonly more: boolean };
   /** {@link Hold} */
   readonly own?: readonly Owned[];
   /** {@link Hold} */
@@ -110,28 +100,13 @@ export type Answer =
       readonly shown: boolean;
       /** docs/spec/fields/merge.yaml, Versioned */
       readonly entered: boolean;
-      readonly records: number;
-      readonly flipped: number;
-      readonly more: boolean;
     }
-  | { readonly kind: "collected"; readonly flipped: number; readonly more: boolean };
+  | { readonly kind: "collected" };
 
 interface Given {
   n: number;
   floored: boolean;
 }
-
-interface Flipped {
-  readonly counter: number;
-  /** {@link Folded} */
-  readonly record: number;
-  readonly code: string;
-}
-
-const cursorPast = (row: Doc<"chunkRows">): Cursor => ({
-  ts: typeof row.ts === "bigint" ? row.ts : 0n,
-  seq: row.seq,
-});
 
 /** {@link Folded} */
 export interface Roomed {
@@ -158,16 +133,7 @@ interface Unclosed {
   readonly control: Omit<Fields<"chunkHeads">, "weight">;
   readonly patch: Pick<
     Fields<"chunkHeads">,
-    | "version"
-    | "digest"
-    | "state"
-    | "parts"
-    | "raw"
-    | "next"
-    | "writers"
-    | "bytes"
-    | "weight"
-    | "cursor"
+    "version" | "digest" | "state" | "parts" | "raw" | "next" | "writers" | "bytes" | "weight"
   > &
     Patch<"chunkHeads">;
   readonly mapped: Mapped | undefined;
@@ -178,7 +144,6 @@ interface Unclosed {
 type Owes = { readonly bytesWritten: number; readonly documentsWritten: number };
 
 export class Folder {
-  #flips = 0;
   /** {@link Holding} */
   #wrote: { readonly digest: string; readonly handed: string } | undefined;
   /** {@link Ranged} */
@@ -269,17 +234,6 @@ export class Folder {
     this.#fed.clear();
   }
 
-  async #mark(row: Doc<"chunkRows">, flipped: readonly Flipped[]): Promise<void> {
-    if (flipped.length === 0) return;
-    this.#flips += flipped.length;
-    await this.store.insert("chunkMarkers", {
-      writer: row.writer,
-      field: row.field,
-      flipped: flipped.map(({ counter, code }) => ({ counter, code })),
-    });
-    for (const { record, code } of flipped) await this.store.flip(row.writer, record, code);
-  }
-
   /** {@link Collected} {@link Lag} */
   async #orphans(asked: Asked, control: Stored | null): Promise<Answer> {
     if (control !== null) {
@@ -297,9 +251,7 @@ export class Folder {
       if (control.kept !== undefined) await new Folds(this.store).clear(asked.field);
       await this.store.delete("chunkHeads", control._id);
     }
-    const rows = await this.store.rows(asked.field, UNFOLDED, this.store.snapshot, ROWS);
-    for (const row of rows) await this.store.delete("chunkRows", row._id);
-    return { kind: "collected", flipped: this.#flips, more: rows.length >= ROWS };
+    return { kind: "collected" };
   }
 
   /** {@link Born} */
@@ -372,7 +324,6 @@ export class Folder {
     for (const field of new Set(fields)) {
       const stored = await store.head(field);
       if (stored?.mapped === undefined || stored.mapped.weight <= stored.weight) continue;
-      if ((await store.oldest(field, stored.cursor)) !== null) continue;
       const { mapped, weight, version } = stored;
       const { retired } = Folder.#left({ control: stored, patch: {}, mapped, record: undefined });
       const room = await store.room(Meter.plus(owed, retired));
@@ -496,14 +447,14 @@ export class Folder {
   }
 
   /** {@link Settled} */
-  async run(asked: Asked, read?: Stored | null, refused?: Flip): Promise<Answer> {
-    const answer = await this.fold(asked, read, refused);
+  async run(asked: Asked, read?: Stored | null): Promise<Answer> {
+    const answer = await this.fold(asked, read);
     await Folder.close([this], {});
     return answer;
   }
 
   /** {@link Settled} {@link Raw} {@link Reseeded} {@link Ranged} */
-  async fold(asked: Asked, read?: Stored | null, refused?: Flip): Promise<Answer> {
+  async fold(asked: Asked, read?: Stored | null): Promise<Answer> {
     const stored = read === undefined ? await this.store.head(asked.field) : read;
     const born = stored === null;
     if (asked.named !== undefined && sameVersion(asked.named.version, FIRST))
@@ -519,13 +470,7 @@ export class Folder {
     let opened: { control: Omit<Fields<"chunkHeads">, "weight">; field: Field | undefined };
     if (stored === null) {
       if (asked.value === undefined) return await this.#orphans(asked, null);
-      if (
-        own.length === 0 &&
-        (asked.slice === undefined
-          ? (await this.store.oldest(asked.field, UNFOLDED)) === null
-          : asked.slice.rows.length === 0)
-      )
-        return { kind: "idle" };
+      if (own.length === 0) return { kind: "idle" };
       opened = await this.#start(asked, asked.read ?? asked.value, bodies, asked.digest);
       this.#born = true;
     } else {
@@ -578,86 +523,7 @@ export class Folder {
       );
       changed = true;
     }
-    const ordered = own.some((row) => !Folder.commutes(field.kind, row));
-    const rows =
-      asked.slice === undefined
-        ? await this.store.rows(
-            asked.field,
-            control.cursor,
-            ordered ? END : this.store.snapshot,
-            ROWS,
-          )
-        : asked.slice.rows.filter((row) => pastOrder(cursorPast(row), control.cursor) > 0);
-    await this.#read(
-      asked.field,
-      rows.map((row) => row.writer),
-    );
-    let cursor: Cursor = control.cursor;
-    let applied = 0;
-    let more = asked.slice?.more ?? rows.length >= ROWS;
     const bound = LIMITS.documentBytes - asked.rest;
-    for (const row of rows) {
-      const own = await this.#index(field, row.writer, given);
-      const decoded = Records.decode(row.records, row.writer);
-      const records = decoded.records;
-      const rooms = await this.#rooms(row.writer, records);
-      const resumed = row.ts === control.cursor.ts && row.seq === control.cursor.seq + 1;
-      const through = (resumed ? control.cursor.through : undefined) ?? Number.NEGATIVE_INFINITY;
-      const flipped: Flipped[] = [];
-      let last: number | undefined;
-      for (const record of records) {
-        if (record.counter <= through) continue;
-        if (asked.cut !== undefined && pastOrder(Lines.key(row, record.counter), asked.cut) > 0)
-          break;
-        applied += 1;
-        last = record.counter;
-        this.#taken.push(Folder.#took(row.writer, record.record, rooms));
-        this.#feed(row.writer, record.counter);
-        changed = true;
-        if (record.retracted === true || Own.replaced(field, row)) continue;
-        const ops = Records.folded(record);
-        let flip: Flip | undefined;
-        if (refused !== undefined) flip = refused;
-        else if (row.seed !== undefined && row.seed !== field.control.seed) flip = "seed";
-        else if (field.raw) flip = "raw";
-        else {
-          await field.need(ops, own);
-          const judged: Judged = await field.judge(ops, own);
-          if (judged.held) flip = "held";
-          else if (judged.bytes > bound) flip = "bound";
-          else {
-            const rank = rooms?.get(record.record)?.rank;
-            const refused = await field.apply(ops, own, judged, rank);
-            if (refused !== undefined) flip = "limit";
-            else if (ops.length > 0)
-              this.#landed.push({
-                writer: row.writer,
-                index: own,
-                counter: record.counter,
-                ops: field.applied,
-                ...(rank === undefined ? {} : { rank }),
-              });
-          }
-        }
-        if (flip !== undefined && refused === undefined) Folder.#refuse(flip);
-        if (flip !== undefined)
-          flipped.push({ counter: record.counter, record: record.record, code: FLIPS[flip] });
-      }
-      await this.#mark(row, flipped);
-      const whole = last === undefined || last >= decoded.last;
-      if (whole && last !== undefined) {
-        await this.store.delete("chunkRows", row._id);
-        cursor = cursorPast(row);
-      } else if (last !== undefined) {
-        cursor = { ...cursorPast(row), seq: row.seq - 1, through: last };
-        await this.store.patch("chunkRows", row._id, { through: last });
-        more = true;
-        break;
-      } else {
-        more = true;
-        break;
-      }
-    }
     let row = from;
     if (own.length > 0) {
       const past =
@@ -744,7 +610,6 @@ export class Folder {
         writers: given.n,
         bytes: field.bytes,
         weight,
-        cursor,
         ...(first === undefined
           ? {}
           : {
@@ -754,12 +619,7 @@ export class Folder {
             }),
       },
     };
-    if (
-      mapped === undefined ||
-      mapped.weight <= weight ||
-      field.kind.kind !== "text" ||
-      (await this.store.oldest(field.field, cursor)) !== null
-    )
+    if (mapped === undefined || mapped.weight <= weight || field.kind.kind !== "text")
       await this.#close(unclosed, mapped, false);
     else this.#unclosed = unclosed;
     this.#wrote = { digest, handed };
@@ -769,9 +629,6 @@ export class Folder {
       version,
       shown,
       entered,
-      records: applied,
-      flipped: this.#flips,
-      more,
     };
   }
 
@@ -847,15 +704,6 @@ export class Folder {
     );
   }
 
-  /** {@link Last}, {@link Versioned} */
-  static commutes(this: void, kind: Kind, row: Owned): boolean {
-    return Records.decode(row.records, row.writer).records.every((record) =>
-      Records.folded(record).every((edited) =>
-        edited.ops.every((op) => Folder.#commuting(kind, op)),
-      ),
-    );
-  }
-
   /** {@link Hold} */
   static #ordered(this: void, kind: Kind, edits: readonly Edited[]): Edited[] {
     return edits
@@ -885,30 +733,6 @@ export class Folder {
       case "hang":
         return false;
     }
-  }
-
-  /** {@link Settled}  {@link Cut} */
-  static #refuse(this: void, flip: Flip): never {
-    throw new ConvexError({ code: FLIPS[flip], embeddedFlip: true });
-  }
-
-  /** {@link Settled} */
-  static flip(this: void, code: string | undefined): Flip | undefined {
-    if (code === undefined) return undefined;
-    const flips: readonly Flip[] = ["held", "seed", "bound", "limit", "raw", "invariant"];
-    const flip = flips.find((each) => FLIPS[each] === code);
-    if (flip === undefined) throw new EmbeddedInvariantError(`chunked: a settle flips by ${code}`);
-    return flip;
-  }
-
-  /** {@link Settled} */
-  static flipped(this: void, error: unknown): string | undefined {
-    if (!(error instanceof ConvexError) || typeof error.data !== "object" || error.data === null)
-      return undefined;
-    const code: unknown = Reflect.get(error.data, "code");
-    return Reflect.get(error.data, "embeddedFlip") === true && typeof code === "string"
-      ? code
-      : undefined;
   }
 
   /** {@link Composed} */

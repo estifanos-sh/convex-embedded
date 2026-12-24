@@ -948,8 +948,7 @@ export class Cross {
     const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
     if (
       data?.code !== "EMBEDDED_INADMISSIBLE" ||
-      (data.refusal !== undefined && data.refusal !== "limitExceeded") ||
-      Folder.flipped(error) !== undefined
+      (data.refusal !== undefined && data.refusal !== "limitExceeded")
     )
       throw error;
     const reason = typeof data.message === "string" ? data.message : "its fold refused it";

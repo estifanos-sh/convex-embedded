@@ -244,15 +244,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | { kind: "idle" }
                   | {
                       entered: boolean;
-                      flipped: number;
                       kind: "folded";
-                      more: boolean;
-                      records: number;
                       shown: boolean;
                       value?: any;
                       version: { counter: number; nonce: string };
                     }
-                  | { flipped: number; kind: "collected"; more: boolean };
+                  | { kind: "collected" };
                 outweighed?: true;
                 row: { index: number; records: ArrayBuffer; writer: string };
               }
@@ -636,15 +633,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     | { kind: "idle" }
                     | {
                         entered: boolean;
-                        flipped: number;
                         kind: "folded";
-                        more: boolean;
-                        records: number;
                         shown: boolean;
                         value?: any;
                         version: { counter: number; nonce: string };
                       }
-                    | { flipped: number; kind: "collected"; more: boolean };
+                    | { kind: "collected" };
                   outweighed?: true;
                   row: { index: number; records: ArrayBuffer; writer: string };
                 }

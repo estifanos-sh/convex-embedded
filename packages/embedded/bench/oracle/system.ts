@@ -24,25 +24,16 @@ import type { Value } from "convex/values";
 
 import type { Owner } from "../../../../docs/spec/fields/ids.yaml";
 import type { Indexed, Placed } from "../../../../docs/spec/sync/peers.yaml";
-import type { Settled } from "../../../../docs/spec/fields/log.yaml";
 
 import { Addressed } from "../../src/component/chunked/addressed";
 import { Field, PENDING } from "../../src/component/chunked/field";
-import { type Answer, Folder } from "../../src/component/chunked/fold";
+import { Folder } from "../../src/component/chunked/fold";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { Answers } from "../../src/component/chunked/answer";
 import { sameBytes } from "../../src/component/sequenced/bytes";
 import { Records, writerTie } from "../../src/component/chunked/records";
 import { ConvexStore } from "../../src/component/chunked/store";
-import {
-  type Pair,
-  UNFOLDED,
-  type Version,
-  digest,
-  unseeded,
-} from "../../src/component/chunked/version";
-import { Lines } from "../../src/component/sequenced/lines";
-import { type Past, pastOrder } from "../../src/component/sequenced/log";
+import { type Pair, type Version, digest, unseeded } from "../../src/component/chunked/version";
 import { Receipts } from "../../src/component/sequenced/receipts";
 import { Author } from "../../src/sequence/chunk/author";
 import type { Edited } from "../../src/sequence/chunk/fold";
@@ -246,9 +237,6 @@ class Stop {
 export class System {
   readonly #store = new Versions((table, version) => this.#outside(table, version));
   readonly #costs = new Costs(this.#store);
-  /** The version a push that logged began on, while the step after it has not run: a settle
-   * next folds first on that snapshot, as a fold that began beside the push. */
-  #beside: number | undefined;
   /** The row a push's run patched, its field's value and version entry: the application's row
    * lives in {@link System.#rows} alone, so the run's patch of it, a hold's fold or the entry of
    * ordered rows it left logged, is taken here and committed as the push's row
@@ -257,7 +245,7 @@ export class System {
   readonly #tokens: Tokens;
   readonly #rows: Row[] = [];
   readonly #models: Model[] = [];
-  /** Each version: no logged row unfolded at it. */
+  /** Each version: a device may sync to it, no outside write since the last settle. */
   readonly #settled: boolean[] = [];
   readonly #devices: Device[];
   readonly #shape: Shape;
@@ -398,13 +386,11 @@ export class System {
         this.#say(Histories.line(step));
         this.#carried = 0;
         this.meter?.begin(at, this.#store.metered);
-        if (step.t !== "settle") this.#beside = undefined;
         await this.#guard(() => this.#take(step));
         for (const line of this.#costs.conflicts(at)) this.#say(`cost: ${line}`);
         this.meter?.end(at, this.#store.metered, this.#row.value, this.#carried);
       }
       this.#step = this.history.steps.length;
-      this.#beside = undefined;
       await this.#guard(() => this.#end());
       for (const line of this.#costs.conflicts(this.#step)) this.#say(`cost: ${line}`);
       const past = this.#store.past;
@@ -426,7 +412,7 @@ export class System {
       costs: this.#costs.failures,
       steps: this.history.steps.length,
       commits: this.#store.now,
-      documents: ["chunkBodies", "chunkHeads", "chunkRows"].reduce(
+      documents: ["chunkBodies", "chunkHeads"].reduce(
         (sum, table) => sum + this.#store.count(table),
         0,
       ),
@@ -492,88 +478,6 @@ export class System {
     );
     this.#born = this.#store.now;
     for (const device of this.#devices) device.at = this.#store.now;
-  }
-
-  /** {@link Settled}: the settle's fold of the field over `row`; a record it would flip rolls it
-   * back, and the field folds again a key at a time through the record's, flipping it there, as the
-   * row's settle narrows to it and flips it at its one place. */
-  async #fold(row: Row, snapshot?: number): Promise<Answer> {
-    this.#store.op = "fold";
-    const run = async (at: Row, cut?: Past, refused?: string): Promise<Answer> =>
-      await this.#store.write(
-        async (ctx) =>
-          await new Folder(written(ctx)).run(
-            {
-              field: FIELD,
-              ...PLACE,
-              kind: this.#shape,
-              value: at.value,
-              rest: 0,
-              ...(at.entry === undefined ? {} : { entry: at.entry }),
-              ...(cut === undefined ? {} : { cut }),
-            },
-            undefined,
-            Folder.flip(refused),
-          ),
-        cut === undefined && refused === undefined ? snapshot : undefined,
-      );
-    try {
-      return await run(row);
-    } catch (error) {
-      if (Folder.flipped(error) === undefined) throw error;
-    }
-    const rows = await this.#store.read(
-      this.#store.now,
-      async (ctx) =>
-        await written(ctx).rows(
-          FIELD,
-          UNFOLDED,
-          BigInt(Number.MAX_SAFE_INTEGER),
-          Number.MAX_SAFE_INTEGER,
-        ),
-    );
-    const keys = rows.flatMap((doc) => Lines.keys(doc)).sort(pastOrder);
-    let at = row;
-    let shown: Answer | undefined;
-    let last: Answer | undefined;
-    let records = 0;
-    let flipped = 0;
-    let answer: Answer = { kind: "idle" };
-    let committed = false;
-    for (const key of keys) {
-      // `#rows` is the application's row at each store version (`#outside`), and each key's fold
-      // is a version of its own, holding the row the folds before it left; the settle journals the
-      // last.
-      if (committed) this.#commit(at, false);
-      committed = true;
-      try {
-        answer = await run(at, key);
-      } catch (error) {
-        const code = Folder.flipped(error);
-        if (code === undefined) throw error;
-        answer = await run(at, key, code);
-      }
-      if (answer.kind !== "folded") continue;
-      records += answer.records;
-      flipped += answer.flipped;
-      last = answer;
-      at = {
-        value: answer.shown ? answer.value : at.value,
-        entry: answer.entered ? answer.version : at.entry,
-      };
-      if (answer.shown) shown = answer;
-    }
-    // Each key's fold commits its own row in the settle (`server/settle.ts`), so the value the
-    // last shown fold left is the row's, and the entry the last fold's, whatever a later key's fold
-    // showed (docs/spec/fields/merge.yaml, Versioned).
-    if (last?.kind !== "folded") return answer;
-    return {
-      ...last,
-      ...(shown?.kind === "folded" ? { value: shown.value, shown: true } : {}),
-      records,
-      flipped,
-      more: answer.kind === "folded" && answer.more,
-    };
   }
 
   /** The field as a reader at `ctx`'s version holds it, `value` adopted; or the first state an
@@ -967,33 +871,16 @@ export class System {
     device.answered = this.#store.now;
     // docs/spec/fields/merge.yaml, Versioned
     const stored = this.#taken();
-    const committed = Versions.ts(this.#store.now);
-    const unfolded =
-      logged &&
-      (await this.#store.read(this.#store.now, async (ctx) =>
-        (await ctx.db.query("chunkRows").collect()).some(
-          (row) => row.writer === device.writer && row.ts === committed,
-        ),
-      ));
-    const held = unfolded ? undefined : stored;
-    if (
-      logged &&
-      (await this.#store.read(
-        this.#store.now,
-        async (ctx) => (await ctx.db.query("chunkRows").first()) !== null,
-      ))
-    )
-      this.#beside = now;
     // A moved record's correction is keyed on the head its call seeded from the row at `now`,
     // which its answer's chunks land on the device (docs/spec/fields/log.yaml, Rekeyed).
     if (outcomes.some((outcome) => "moved" in outcome)) device.at = now;
     this.#commit(
       stored ?? before,
-      (held !== undefined || !logged) && this.#settled[this.#settled.length - 1] === true,
+      (stored !== undefined || !logged) && this.#settled[this.#settled.length - 1] === true,
     );
-    if (held !== undefined) {
+    if (stored !== undefined) {
       for (const outcome of outcomes) if (!("code" in outcome)) outcome.record.held = true;
-      const shown = Tokens.observe(this.history.kind, held.value);
+      const shown = Tokens.observe(this.history.kind, stored.value);
       this.#change((model) => {
         model.adopt();
         model.base(shown);
@@ -1354,52 +1241,9 @@ export class System {
   async #settle(): Promise<void> {
     this.#change((model) => model.adopt());
     this.#window = undefined;
-    let folds = 0;
-    if (process.env.ORACLE_DEBUG !== undefined)
-      await this.#store.read(this.#store.now, async (ctx) => {
-        const rows = await ctx.db.query("chunkRows").collect();
-        const heads = await ctx.db.query("chunkHeads").collect();
-        this.#say(
-          `debug rows ${JSON.stringify(rows.map((row) => ({ ts: String(row.ts), seq: row.seq, field: row.field, writer: String(row.writer).slice(0, 4) })))} heads ${JSON.stringify(
-            heads.map((head) => ({ cursor: head.cursor, field: head.field })),
-            (_, v: unknown) => (typeof v === "bigint" ? String(v) : v),
-          )} snapshot ${String(Reflect.get(Object(ctx.meta), "getSnapshotTs")?.call(ctx.meta))}`,
-        );
-      });
-    for (;;) {
-      const before = this.#row;
-      const said: unknown[][] = [];
-      const log = console.log;
-      // A fold names a hosted row it flips only in the deployment's log (`fold.ts`, `#mark`).
-      console.log = (...args: unknown[]) => void said.push(args);
-      const beside = this.#beside;
-      this.#beside = undefined;
-      if (beside !== undefined)
-        this.#say(`fold on v${beside}, beside the push that committed after it`);
-      const answer = await this.#fold(before, beside).finally(() => {
-        console.log = log;
-      });
-      for (const args of said)
-        if (args[0] === "embedded-flipped") this.#say(`hosted row flipped: ${String(args[2])}`);
-      folds += 1;
-      if (answer.kind === "folded") this.#carried += answer.records;
-      this.#say(
-        answer.kind === "folded"
-          ? `fold: ${answer.records} record(s), shown ${answer.shown}, more ${answer.more}`
-          : `fold: ${answer.kind}`,
-      );
-      const done = beside === undefined && (answer.kind === "idle" || !answer.more || folds >= 64);
-      const row =
-        answer.kind === "folded"
-          ? {
-              value: answer.shown ? answer.value : before.value,
-              entry: answer.entered ? answer.version : before.entry,
-            }
-          : before;
-      this.#commit(row, done);
-      if (done) break;
-    }
-    this.#say(`settled in ${folds} fold(s)`);
+    this.#store.op = "settle";
+    await this.#store.write(async () => undefined);
+    this.#commit(this.#row, true);
     await this.#flips();
     this.#hold("the row after a settle", this.#row.value);
     const shown = Tokens.observe(this.history.kind, this.#row.value);

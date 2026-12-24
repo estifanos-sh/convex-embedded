@@ -63,11 +63,8 @@ export const heldValidator = <Optional extends OptionalProperty>(value: VAny<Val
       version: versionValidator(),
       shown: v.boolean(),
       entered: v.boolean(),
-      records: v.number(),
-      flipped: v.number(),
-      more: v.boolean(),
     }),
-    v.object({ kind: v.literal("collected"), flipped: v.number(), more: v.boolean() }),
+    v.object({ kind: v.literal("collected") }),
   );
 export type Held = Infer<ReturnType<typeof heldValidator<"optional">>>;
 

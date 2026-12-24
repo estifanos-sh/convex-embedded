@@ -3,19 +3,13 @@ import type { DocumentByName, WithoutSystemFields } from "convex/server";
 import type { CommitTsPlaceholder } from "convex/values";
 
 import type { DataModel, Doc, Id, MutationCtx } from "../server";
-import { Amends } from "../sequenced/amends";
 import { Receipts } from "../sequenced/receipts";
 import type { Admitted } from "./log";
 import { ConvexReads } from "./reads";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Usage } from "../../lib/limit";
 import type { Cursor } from "./version";
-import type {
-  Flipped,
-  Parted,
-  Slice,
-  Cursor as CursorLaw,
-} from "../../../../../docs/spec/fields/log.yaml";
+import type { Parted, Slice, Cursor as CursorLaw } from "../../../../../docs/spec/fields/log.yaml";
 
 export type Chunked =
   | "chunkHeads"
@@ -78,8 +72,6 @@ export interface Store extends Reads, Writes {
   retiring(field: string, least: number | undefined): AsyncIterable<Doc<"chunkMaps">>;
   /** docs/spec/runtime/limits/transactions.yaml, Ranged */
   room(owed: Partial<Usage>): Promise<number>;
-  /** {@link Flipped} */
-  flip(writer: string, counter: number, code: string): Promise<void>;
 }
 
 /** docs/spec/fields/log.yaml, Hold */
@@ -94,10 +86,7 @@ export class ConvexStore extends ConvexReads implements Store, Admitted<Doc<"adm
     spent?: Partial<Usage>,
   ) {
     super(writer, rowIds, spent);
-    this.#amends = new Amends(writer.db);
   }
-
-  readonly #amends: Amends;
 
   /** docs/spec/fields/log.yaml, Hold */
   override head(field: string): Promise<Doc<"chunkHeads"> | null> {
@@ -159,10 +148,6 @@ export class ConvexStore extends ConvexReads implements Store, Admitted<Doc<"adm
   /** docs/spec/mutations/admission.yaml, Resend */
   async receipts(writer: string): Promise<Receipts> {
     return (await Receipts.open(this.writer.db, writer)).receipts;
-  }
-
-  async flip(writer: string, counter: number, code: string): Promise<void> {
-    await this.#amends.file({ writer, counter, kind: "flipped", code });
   }
 
   static nonce(this: void): string {

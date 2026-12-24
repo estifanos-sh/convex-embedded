@@ -57,7 +57,6 @@ import { Header } from "../../src/sequence/room/header";
 import { Writer as Owner } from "../../src/sequence/writer";
 import { Cells } from "../../src/lib/cells";
 import { Meter as Budget } from "../../src/component/meter";
-import { ConvexStore } from "../../src/component/chunked/store";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { ReplicaName } from "../../src/component/replicaname";
 import { Capture } from "../../src/server/capture";
@@ -2623,9 +2622,9 @@ export class Growth {
       return { slot: row?.slot?.length ?? 0, found: await receipts.find(0, -1) };
     };
     const amends = async (ctx: Ctx): Promise<number> => {
-      const fold: ConvexStore = Reflect.construct(ConvexStore, [ctx]);
-      await fold.flip(writer, 0, "EMBEDDED_REJECTED");
-      await fold.flip(writer, 1, "EMBEDDED_INADMISSIBLE");
+      const fold: Amends = Reflect.construct(Amends, [ctx.db]);
+      await fold.file({ writer, counter: 0, kind: "flipped", code: "EMBEDDED_REJECTED" });
+      await fold.file({ writer, counter: 1, kind: "flipped", code: "EMBEDDED_INADMISSIBLE" });
       return (await ctx.db.query("amends").collect()).length;
     };
     const scheduler = { runAfter: async () => undefined };
@@ -2899,10 +2898,10 @@ export class Growth {
           collection: "idle",
           slot: [{ ...receipt, effects: { ...receipt.effects, inserts: "i".repeat(bytes) } }],
         });
-        const fold: ConvexStore = Reflect.construct(ConvexStore, [ctx]);
+        const fold: Amends = Reflect.construct(Amends, [ctx.db]);
         const before = ctx.used.bytesRead;
         for (let counter = 0; counter < n; counter += 1)
-          await fold.flip(writer, counter, "EMBEDDED_REJECTED");
+          await fold.file({ writer, counter, kind: "flipped", code: "EMBEDDED_REJECTED" });
         const read = ctx.used.bytesRead - before;
         if ((await ctx.db.query("amends").collect()).length !== n)
           throw new TypeError(`a fold filed fewer than its ${n} amends`);
