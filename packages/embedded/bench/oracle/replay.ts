@@ -298,19 +298,14 @@ const CROSSED = "nested refusal past a receipt";
 /** {@link Replay.crossed}'s row in `reds/`: a call main merges, refused past its push's own read
  * of its writer's admission row. */
 const NARROWED = "nested merge past a receipt";
-/** {@link Replay.strewed}'s row in `reds/`: a call main merges, refused past its push's own reads
- * of the held fields it writes. */
-const STREWED = "nested merge past its fields' reads";
-/** {@link Replay.strewed}: the held texts one record writes, one command each, the most a record holds
- * (docs/spec/fields/kinds.yaml, Commands): the index ranges a push may spend on `each`, on its row's
- * patch, its control's read and, where it is started, its control's patch, and the ranges `main`
- * left the handler of such a record before the push rebuild. */
+/** {@link Replay.strewed}: the most index ranges a push spends beside its handler's on a record of
+ * as many held texts as one holds, each a row's (docs/spec/fields/kinds.yaml, Commands): on `each`,
+ * its row's patch, its control's read and, where it is started, its control's patch, and `once`, an
+ * unstarted record's being its device's first, which stamps the state and files the replica. */
 const STREWN = [
-  { started: true, each: 3, main: 3217 },
-  { started: false, each: 2, main: 3704 },
+  { started: true, each: 3, once: 112 },
+  { started: false, each: 2, once: 137 },
 ] as const;
-/** The index ranges a push of {@link STREWN} may spend beside its fields' and its handler's. */
-const FIXED = 160;
 /** What {@link Replay.strewn}'s push came to. */
 interface Strewn {
   readonly failures: Failure[];
@@ -319,6 +314,9 @@ interface Strewn {
   readonly crossed: boolean;
   readonly next?: string;
 }
+/** How {@link Replay.strewn}'s record goes: as its device sends it, its run retiring that device, or
+ * prepared before its run, its stale reads on a snapshot one version behind its transaction's. */
+type Sort = "sent" | "retiring" | "prepared";
 /** A record refused past a limit, as its answer names it. */
 const LIMITED = "limitExceeded EMBEDDED_INADMISSIBLE limitExceeded";
 /** {@link Replay.strewed}: fewer index ranges than a crossing's module loads as it starts, so no span
@@ -6326,10 +6324,9 @@ export class Replay {
 
   /** docs/spec/runtime/limits/transactions.yaml, Replay: one record writing the held body of each of
    * `rows` rows, started by records of {@link STARTING} rows before it or holding no chunk, its
-   * handler reading `reads` index ranges of its own and first retiring its own device where it is
-   * `retiring`: how it was answered, the rows it wrote, whether its push started a crossing for its
+   * handler reading `reads` index ranges of its own, as `how` sends it: how it was answered, the rows it wrote, whether its push started a crossing for its
    * run beside the one that files a refusal, and how the device's next record was. */
-  async strewn(rows: number, started: boolean, reads = 0, retiring = false): Promise<Strewn> {
+  async strewn(rows: number, started: boolean, reads = 0, how: Sort = "sent"): Promise<Strewn> {
     let answered = "nothing";
     let kept = 0;
     let crossed = 0;
@@ -6345,7 +6342,7 @@ export class Replay {
         named: readonly string[],
         body: string,
         reads = 0,
-        retired = false,
+        how: Sort = "sent",
       ): Promise<number> => {
         this.#counter += 1;
         const held: HeldSent[] = [];
@@ -6362,7 +6359,7 @@ export class Replay {
         const ids = named.map((key) => this.#ids.get(key) ?? "");
         const sent = this.#sent(
           "strewing",
-          { ids, body, reads, ...(retired ? { retired: REPLICA } : {}) },
+          { ids, body, reads, ...(how === "retiring" ? { retired: REPLICA } : {}) },
           this.#counter,
           named[0] ?? "",
           false,
@@ -6370,7 +6367,15 @@ export class Replay {
           undefined,
           () => undefined,
         );
-        await this.#push([{ ...sent, asked: true as const }]);
+        const prepared = how === "prepared";
+        this.#registry.older = prepared ? 1 : 0;
+        try {
+          await this.#push([
+            { ...sent, asked: true as const, ...(prepared ? { prepared: true as const } : {}) },
+          ]);
+        } finally {
+          this.#registry.older = 0;
+        }
         return this.#counter;
       };
       for (let at = 0; started && at < rows; at += STARTING)
@@ -6378,12 +6383,13 @@ export class Replay {
       const crossings = () => this.#registry.called.get("fields:push") ?? 0;
       crossed = -crossings();
       try {
-        answered = this.#answers.get(await strew(keys, "ab", reads, retiring)) ?? "nothing";
+        answered = this.#answers.get(await strew(keys, "ab", reads, how)) ?? "nothing";
       } finally {
         crossed += crossings();
       }
       kept = this.#rows("key", keys).filter(({ body }) => body === "ab").length;
-      if (retiring) next = this.#answers.get(await strew(keys.slice(0, 1), "abc")) ?? "nothing";
+      if (how === "retiring")
+        next = this.#answers.get(await strew(keys.slice(0, 1), "abc")) ?? "nothing";
     });
     const filed = answered === LIMITED && crossed === 1;
     return { failures, answered, kept, crossed: !filed, ...(next === undefined ? {} : { next }) };
@@ -6391,12 +6397,12 @@ export class Replay {
 
   /** The most index ranges a handler of {@link strewn} reads that `within` holds of, found by
    * halving: `within` holds of a handler reading none and of no handler reading a transaction's. */
-  async #edge(retiring: boolean, within: (run: Strewn) => boolean): Promise<number> {
+  async #edge(how: Sort, within: (run: Strewn) => boolean): Promise<number> {
     let low = 0;
     let high: number = LIMITS.indexRanges;
     while (high - low > 1) {
       const reads = (low + high) >> 1;
-      if (within(await new Replay(this.seed).strewn(LIMITS.recordCommands, false, reads, retiring)))
+      if (within(await new Replay(this.seed).strewn(LIMITS.recordCommands, false, reads, how)))
         low = reads;
       else high = reads;
     }
@@ -6416,10 +6422,9 @@ export class Replay {
     const read = indexes.filter((index) => !SHARED.has(index));
     if (read.length > 0)
       red(`pushes of two fields of one row conflict on ${read.join(", ")}, which neither names`);
-    let narrowed = false;
-    for (const { started, each, main } of STREWN) {
-      const merges = LIMITS.indexRanges - each * LIMITS.recordCommands - FIXED;
-      for (const reads of [merges, merges + 64, main, main + 1, LIMITS.indexRanges]) {
+    for (const { started, each, once } of STREWN) {
+      const merges = LIMITS.indexRanges - each * LIMITS.recordCommands - once;
+      for (const reads of [merges, merges + 64, LIMITS.indexRanges]) {
         const rows = LIMITS.recordCommands;
         const run = await new Replay(this.seed).strewn(rows, started, reads);
         failures.push(...run.failures);
@@ -6431,46 +6436,38 @@ export class Replay {
           );
         if (reads === merges && !merged)
           red(
-            `a push of ${rows} ${started ? "started" : "unstarted"} fields was refused its handler's ${reads} ranges`,
+            `a push of ${rows} ${started ? "started" : "unstarted"} fields, spending more than ${each} index ranges a field and ${once} beside them, was refused its handler's ${reads}`,
           );
-        if (reads === main && !merged) narrowed = true;
       }
     }
     const unadmitted = (run: Strewn): boolean =>
       run.answered === "nothing" &&
       run.failures.some(({ message }) => message.includes(UNADMITTED));
-    for (const retiring of [false, true]) {
-      const held = await this.#edge(retiring, (run) => run.answered === "merge" || unadmitted(run));
-      const crossed = await this.#edge(retiring, (run) => run.crossed);
+    for (const how of ["sent", "retiring", "prepared"] as const) {
+      const held = await this.#edge(how, (run) => run.answered === "merge" || unadmitted(run));
+      const crossed = await this.#edge(how, (run) => run.crossed);
       const past = [held + 1, crossed, crossed + 1];
       for (let reads = held + LOADING; reads < crossed; reads += LOADING) past.push(reads);
       for (const reads of past) {
-        const run = await new Replay(this.seed).strewn(
-          LIMITS.recordCommands,
-          false,
-          reads,
-          retiring,
-        );
-        if (run.answered !== LIMITED || run.kept !== 0 || (retiring && run.next !== "merge"))
+        const run = await new Replay(this.seed).strewn(LIMITS.recordCommands, false, reads, how);
+        if (
+          run.answered !== LIMITED ||
+          run.kept !== 0 ||
+          (how === "retiring" && run.next !== "merge")
+        )
           red(
-            `a push reading ${reads}${retiring ? " whose run retired its own device" : ""}, past the ${held} its crossing holds and of the ${crossed} it starts within, answered ${run.answered}, ${run.kept} kept, and its device's next record ${run.next ?? "nothing"}: ${run.failures.map(({ message }) => message).join("; ")}`,
+            `a push (${how}) reading ${reads}, past the ${held} its crossing holds and of the ${crossed} it starts within, answered ${run.answered}, ${run.kept} kept, and its device's next record ${run.next ?? "nothing"}: ${run.failures.map(({ message }) => message).join("; ")}`,
           );
       }
     }
     const thrown = unadmitted(
-      await new Replay(this.seed).strewn(LIMITS.recordCommands, false, 0, true),
+      await new Replay(this.seed).strewn(LIMITS.recordCommands, false, 0, "retiring"),
     );
     if (thrown !== (Replay.listed(RETIRES) !== undefined))
       red(
         thrown
           ? "a push whose run retired its own device threw"
           : `no push whose run retired its own device threw: delete its row ${RETIRES} in bench/oracle/reds/`,
-      );
-    if (narrowed !== (Replay.listed(STREWED) !== undefined))
-      red(
-        narrowed
-          ? "a push whose handler reads what main leaves it was refused"
-          : `every push of strewing main merges merged: delete its row ${STREWED} in bench/oracle/reds/`,
       );
     return failures;
   }

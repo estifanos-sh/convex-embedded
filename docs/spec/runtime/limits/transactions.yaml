@@ -187,7 +187,10 @@ Replay:
     another writer's block under a shared prefix that it does not overlap (fields/lineage.yaml,
     Filed). A record
     reads the settled state of fields held as chunks (fields/merge.yaml, Holds) in its transaction, so it
-    counts against its limits, and what it reads of a row beside its handler counts against none
+    counts against its limits: an index range for each such field it writes, the lookup of its
+    control, one more, that control's patch, where the field is started, and one for each row it
+    patches, beside the dictionary entries and bodies its ops reach. What it reads of a row beside
+    its handler counts against none where its stale snapshot is the transaction's own
     (fields/log.yaml, Snapshot). A row is charged only for the handler's read of
     it, as plain Convex's run reads it, and for the push's one write of it, the run's and, for a mixed record, its inline settle's
     (fields/log.yaml, Hold): a write of only collaborative fields is the run's own, never the
