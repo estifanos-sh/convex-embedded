@@ -1431,7 +1431,7 @@ export class Growth {
     ] as const)
       if (ran.failure !== undefined || ran.calls === 0) {
         print(
-          `growth: RED deployment list judged: at ${n} records ${ran.failure === undefined ? "no record ran" : `${ran.failure.check}: ${ran.failure.message}`}; replay: sweep list judged`,
+          `growth: RED deployment list judged: at ${n} records ${ran.failure === undefined ? "no record ran" : `${ran.failure.check}: ${ran.failure.message}`}; replay: sweep`,
         );
         return { pairs: 0, failed: 1 };
       }
@@ -2110,7 +2110,7 @@ export class Growth {
             ? `at ${s}: ${small}`
             : `at ${10 * s}: ${typeof big === "string" ? big : ""}`;
         print(
-          `growth: RED deployment ${name} items: the history failed its checks ${failure}; replay: sweep ${name}`,
+          `growth: RED deployment ${name} items: the history failed its checks ${failure}; replay: sweep`,
         );
         continue;
       }
@@ -2140,7 +2140,7 @@ export class Growth {
 
   static line(this: void, red: Red, tag = "RED"): string {
     const fixed = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(1));
-    return `growth: ${tag} ${red.side} ${red.kind} ${red.axis} ${red.op} ${red.counter}: ${fixed(red.small)} a op -> ${fixed(red.big)} (${Number.isFinite(red.growth) ? red.growth.toFixed(1) : "from 0"}x a unit; units ${fixed(red.units[0])} -> ${fixed(red.units[1])}); seed ${red.seed}, replay: sweep ${red.kind} ${red.axis}`;
+    return `growth: ${tag} ${red.side} ${red.kind} ${red.axis} ${red.op} ${red.counter}: ${fixed(red.small)} a op -> ${fixed(red.big)} (${Number.isFinite(red.growth) ? red.growth.toFixed(1) : "from 0"}x a unit; units ${fixed(red.units[0])} -> ${fixed(red.units[1])}); seed ${red.seed}, replay: ${KINDS.some((kind) => kind === red.kind) ? `sweep ${red.kind} ${red.axis}` : "sweep"}`;
   }
 
   /** The sweep over `kinds` and `axes`: every red printed, one line an axis; whether none was. */
