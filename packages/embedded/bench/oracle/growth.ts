@@ -1633,8 +1633,6 @@ export class Growth {
     return { failed: red ? 1 : 0 };
   }
 
-  /** docs/spec/mutations/revisions.yaml, Refused: a page of the refused list beside 100 and then
-   * 1,000 savepoints reads the three refusals alone, a call's and two rows', newest first. */
   /**
    * Home's cards beside many refusals on one page: a page of `refused` reads the notices it shows
    * and their newest refusals, and a dismiss removes the one notice, at 1 as at 10,000 refusals and

@@ -1944,8 +1944,9 @@ enum Refusal {
 }
 
 /// One device's refusals read once: its Not saved list's first page as the app's watch asks it and
-/// every card it shows, and the `rejected` revisions its partition keeps, rows by table and id and
-/// calls in order (docs/spec/mutations/revisions.yaml, Refused, Kept).
+/// every card it shows, what its app reaches through those cards (each refused call a card shows,
+/// and each refused row, by table and id, of a place one does), and every `rejected` revision its
+/// partition keeps, reached or not (docs/spec/mutations/revisions.yaml, Refused, Kept).
 struct Unsaved {
     first: Value,
     cards: Vec<Value>,
@@ -1968,7 +1969,7 @@ struct Unrefused {
 type SignedBackup = (Vec<SignedOff>, Vec<(usize, Refusal)>, Vec<(usize, String)>);
 
 /// Where `revision`'s card stands among the refusals `kept` with it: a row's scope, else its row; a
-/// call's, its row's where the call kept that row's refusal too, else its function path
+/// call's, its row's where the call kept that row's refusal too, else its own revision
 /// (docs/spec/mutations/revisions.yaml, Refused).
 fn place_of(kept: &[Value], revision: &Value) -> String {
     fn text<'v>(revision: &'v Value, field: &str) -> Option<&'v str> {
@@ -1992,7 +1993,7 @@ fn place_of(kept: &[Value], revision: &Value) -> String {
         .map(of_row)
         .collect();
     match rows.first() {
-        None => text(revision, "path").unwrap_or_default().to_owned(),
+        None => text(revision, "revId").unwrap_or_default().to_owned(),
         Some(first) => rows
             .iter()
             .find(|place| text(revision, "place") == Some(place.as_str()))
@@ -4637,18 +4638,31 @@ impl Rooms {
                         .core
                         .refused_all()
                         .map_err(|error| format!("device {at}'s refusals do not read: {error}"))?;
+                    let text = |revision: &Value, field: &str| {
+                        revision
+                            .get(field)
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    };
+                    let places: BTreeSet<_> = list
+                        .cards
+                        .iter()
+                        .filter_map(|card| text(card, "place"))
+                        .collect();
                     for revision in &kept {
-                        match (
-                            revision.get("subject").and_then(Value::as_str),
-                            revision.get("table").and_then(Value::as_str),
-                            revision.get("rowId").and_then(Value::as_str),
-                        ) {
-                            (Some("row"), Some(table), Some(id)) => {
-                                list.rows.insert((table.to_owned(), id.to_owned()));
-                            }
-                            _ => list.calls.push(revision.clone()),
+                        if places.contains(&place_of(&kept, revision))
+                            && let (Some(table), Some(id)) =
+                                (text(revision, "table"), text(revision, "rowId"))
+                        {
+                            list.rows.insert((table, id));
                         }
                     }
+                    list.calls = list
+                        .cards
+                        .iter()
+                        .filter(|card| text(card, "subject").as_deref() == Some("call"))
+                        .cloned()
+                        .collect();
                     list.kept = kept;
                     Some(list)
                 }

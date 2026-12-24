@@ -241,7 +241,7 @@ struct Unsaved: Decodable, Equatable, Identifiable {
   let data: JSON?
   /// A row's after-image as its device showed it, absent for a call.
   let value: JSON?
-  /// The page it stands for, or the call's path (docs/spec/mutations/revisions.yaml, Refused).
+  /// The page it stands for, or the call's own `revId` (docs/spec/mutations/revisions.yaml, Refused).
   let place: String
 
   private enum CodingKeys: String, CodingKey {
@@ -269,7 +269,7 @@ struct Unsaved: Decodable, Equatable, Identifiable {
   var page: String? {
     switch subject {
     case .row(let table, let scope): table == "pages" || scope != nil ? place : nil
-    case .call(let path): place == path ? nil : place
+    case .call: place == revId ? nil : place
     }
   }
 

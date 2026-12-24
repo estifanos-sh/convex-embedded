@@ -227,7 +227,7 @@ export const page = replicated.query({
 
 /**
  * Clears one of {@link unsaved}'s cards, named by the refusal it showed: a refusal that arrived
- * since keeps the card, and every refusal stays in its page's history.
+ * since keeps the card, and every refused write stays in its page's history.
  */
 export const dismiss = replicated.mutation({
   args: { revId: v.string() },

@@ -423,7 +423,7 @@ impl Txn<'_> {
         row.insert("subject".to_owned(), text(CALLED));
         row.insert("path".to_owned(), text(path));
         // docs/spec/mutations/revisions.yaml, Refused
-        let place = place.unwrap_or_else(|| path.to_owned());
+        let place = place.unwrap_or_else(|| rev_id.clone());
         row.insert("place".to_owned(), text(&place));
         row.insert("origin".to_owned(), text("rejected"));
         row.insert("status".to_owned(), text("retained"));

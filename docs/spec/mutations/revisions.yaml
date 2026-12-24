@@ -374,9 +374,10 @@ Refused:
   rule: >-
     A device keeps, beside its `rejected` revisions, one notice for each place where its maker has
     refusals they have not dismissed: a refused row's place is its scope (Scope), else its row, and
-    a refused call's is its function path, or the place of its row where the call kept that row's
-    refusal too (Called), so one refusal shows one card, the call's, which holds what was typed; each is
-    written on the refusal as its `place`. A notice is a row of the revisions table, its subject
+    a refused call's is the place of its row where the call kept that row's refusal too (Called), so
+    one refusal shows one card, the call's, which holds what was typed, and else its own `revId`,
+    since no row's history lists it, so two such calls never share a card; each is written on the
+    refusal as its `place`. A notice is a row of the revisions table, its subject
     `notice`, its origin `unseen` and its `revId` `notice:` then its place, naming the newest
     refusal there by its `revId` and `createdAt`. The transaction that writes a
     `rejected` revision looks its place's notice up once and writes it once, made or moved to the
@@ -395,11 +396,12 @@ Refused:
     never the refusals behind them, and a notice whose refusal the application removed lists
     nothing. `revisions.refused.get(ctx, place)` answers one place's entry of that list, or null,
     by one lookup of its notice. `revisions.refused.remove(ctx, revId)` names the refusal its
-    reader was shown and deletes that place's notice while it still names it, one write; a refusal
-    that arrived since keeps the notice, and no revision is removed (Kept), so every refusal stays
-    in its row's history. A place is the application's to name: the list returns places, and the
-    application names one only through a read its handler may make now, so the notice of a page
-    its reader can no longer read names no page.
+    reader was shown and deletes that place's notice while it still names it; a refusal that arrived
+    since keeps the notice, and no revision is removed (Kept): a row's refusals stay in its history,
+    and a refused call's, which its notice alone lists, stays kept unlisted. A place is the
+    application's to name: the list returns places, and the application names one only through a
+    read its handler may make now, so the notice of a page its reader can no longer read names no
+    page.
   from: [Kept, Called, Scope, Archive, principles.NoLoss, principles.Cost, principles.Authorization]
 
 Validators:

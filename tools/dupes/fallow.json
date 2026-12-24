@@ -118,7 +118,7 @@
     "packages/embedded/src/sequence/chunk/key.ts:80-86|packages/embedded/src/sequence/chunk/key.ts:88-94",
     "tools/spec/bound.ts:122-127|tools/spec/bound.ts:143-149",
     "demos/notes/convex/pages.ts:188-193|demos/notes/convex/pages.ts:58-63",
-    "packages/embedded/src/component/chunked/field.ts:924-929|packages/embedded/src/component/chunked/field.ts:945-950",
+    "packages/embedded/src/component/chunked/field.ts:922-927|packages/embedded/src/component/chunked/field.ts:943-948",
     "packages/embedded/src/component/sequenced/log.ts:153-158|packages/embedded/src/component/sequenced/log.ts:192-197",
     "crates/runtime/gate/convex/matrix.ts:128-132|crates/runtime/gate/convex/matrix.ts:382-386",
     "demos/notes/convex/pages.ts:163-170|demos/notes/convex/pages.ts:655-662",

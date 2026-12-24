@@ -112,7 +112,8 @@ export function called(unsaved: Unsaved): Pick<Revision, "code" | "data"> {
  * whose row's refusal is kept beside it.
  */
 export function unsavedPage(unsaved: Unsaved): string | undefined {
-  if (unsaved.subject === "call") return unsaved.place === unsaved.path ? undefined : unsaved.place;
+  if (unsaved.subject === "call")
+    return unsaved.place === unsaved.revId ? undefined : unsaved.place;
   return unsaved.table === "pages" || unsaved.scope !== undefined ? unsaved.place : undefined;
 }
 

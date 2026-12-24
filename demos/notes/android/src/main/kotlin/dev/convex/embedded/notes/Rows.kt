@@ -342,7 +342,7 @@ sealed interface Unsaved {
     val code: String?
     val data: JsonElement?
 
-    /** The page it stands for, or the call's path (docs/spec/mutations/revisions.yaml, Refused). */
+    /** The page it stands for, or the call's own `revId` (docs/spec/mutations/revisions.yaml, Refused). */
     val place: String
 
     /** A row's write, its after-image kept in its table. */
@@ -378,7 +378,7 @@ sealed interface Unsaved {
      */
     fun page(): String? = when (this) {
         is Row -> place.takeIf { table == "pages" || scope != null }
-        is Call -> place.takeIf { it != path }
+        is Call -> place.takeIf { it != revId.raw }
     }
 
     /** The handler's own code its error carried, else the refusal's (demos/notes/lib/refused.ts, called). */
