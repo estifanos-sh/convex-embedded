@@ -847,7 +847,8 @@ Acked:
     keeps is saved with the pages that name it, so theirs outlast a worker that crashed and a leader
     that ended, and an acknowledgement writes nothing unless it lets a value go. A page that comes to
     name such a value's landing only after the value was saved is not among its pages, so once its
-    worker and its leader crash it names nothing held (Passed). A call names the
+    worker and its leader crash it names nothing held (fields/base.yaml, Restart). A landing let go
+    stays so for each next worker of its page, however often the page suspends. A call names the
     landing its client stands at (fields/base.yaml, Device; queries/watches.yaml, Taken) and holds
     it from the turn that takes it until it settles, whatever joins, gates, orders or parks it, past
     its client's next landing and its end, and across a reopen (storage/outbox.md, Parked), a
@@ -864,15 +865,6 @@ Acked:
       principles.NoLoss,
       principles.Cost,
     ]
-
-Passed:
-  rule: >-
-    A call that names a landing nothing kept (Acked), as one of a client whose landing was let go
-    before it attached does, is refused `EMBEDDED_REJECTED` as one naming a state from before a
-    reopen is (fields/base.yaml, Restart), its edit kept where no caller is left to hear it, and
-    never runs at the head, whose landings its edit would take out. A landing let go stays so for
-    each next worker of its page, however often the page suspends.
-  from: [Acked, fields/base.Restart, principles.NoLoss, principles.Typed]
 
 Fenced:
   rule: >-

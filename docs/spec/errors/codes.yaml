@@ -145,8 +145,7 @@ Unheld:
     `EMBEDDED_UNHELD` refuses, committing nothing, an offline read of what the device does not
     hold yet, and a write of it where no deployment can answer (mutations/online.yaml, Offline): a
     field held only as a manifest, a held field whose chunks trail the row it
-    shows (fields/base.yaml, Trailed) or written from a landing before the first the device kept
-    of it (fields/base.yaml, Restart), a hosted row an argument names that no page
+    shows (fields/base.yaml, Trailed), a hosted row an argument names that no page
     delivered (mutations/online.yaml, Unheld), or a held file's bytes (files/reads.yaml, Uninstalled);
     online the reader waits, a sealed call waits in memory for the answer it needs
     (fields/sealed.yaml, Unkeyed), and the deployment runs the mutation, which waits for it while

@@ -16,7 +16,7 @@ pub struct Named {
 pub struct Namers {
     /// docs/spec/runtime/tabs.yaml, Carried
     pub pages: Vec<String>,
-    /// docs/spec/runtime/kernel.yaml, Acked, Passed
+    /// docs/spec/runtime/kernel.yaml, Acked; docs/spec/fields/base.yaml, Restart
     pub held: bool,
 }
 
@@ -153,7 +153,7 @@ impl Replaced {
         Some(kept)
     }
 
-    /// docs/spec/fields/base.yaml, Unwritten; docs/spec/runtime/kernel.yaml, Passed
+    /// docs/spec/fields/base.yaml, Unwritten, Restart
     pub(super) fn shown(&self, field: &str, handed: Option<u64>, gone: u64) -> (u64, Option<u64>) {
         let handed = handed.unwrap_or(u64::MAX);
         let (from, since) = self.fields.get(field).map_or((None, None), |landings| {

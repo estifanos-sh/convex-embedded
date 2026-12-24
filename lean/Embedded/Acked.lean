@@ -109,7 +109,7 @@ inductive Step (r : Rules) (w : World) : World → Prop where
       waiting := fun m => m = n ∨ w.waiting m
       held := fun m => (m = n ∧ r.hold ≠ .never) ∨ w.held m }
   /-- A call naming a landing collected is refused and its edit kept, never run at the head
-  (docs/spec/runtime/kernel.yaml, Passed). -/
+  (docs/spec/fields/base.yaml, Restart). -/
   | refuse (c : Client) (n : Nat) (h : w.sent c n) (gone : n ≠ 0 ∧ n < w.cut)
       (rest : Nat → Prop) (left : ∀ m, rest m → w.sent c m) :
       Step r w { w with sent := put w.sent c rest }

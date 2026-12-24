@@ -117,15 +117,16 @@ Unwritten:
     handler made, against the row's. The first seeds the field with that value: where a page moved
     the row since, the field went ahead (Trailed) at the page's landing and shows the fold again
     from the write's commit, and the values kept of the field go. A declared write another client of
-    the store typed on a value before the seed is refused `EMBEDDED_REJECTED` (Restart), its text
-    returned to it: the letters its client was not shown stand in the seed as no record of the
+    the store typed on a value before the seed is on a state the store no longer holds (Restart):
+    the letters its client was not shown stand in the seed as no record of the
     field, so no diff could leave them out, and a field seeded at the older value would author what
     the page brought as the first writer's own. So the device's record never removes what a page
     brought after its client read the field, and neither does the deployment where it holds the
     seed; where it does not, the record runs at its head (fields/log.yaml, Resolved)
     (`lean/Embedded/Unwritten.lean`, `named_value`, `never_another`, `kept_named`, `still_one`,
     `below_refused`, `ahead_refused`, `old_deletes`).
-  from: [Device, Landed, Trailed, runtime/kernel.Acked, fields/log.Resolved, principles.NoLoss]
+  from:
+    [Device, Landed, Trailed, Restart, runtime/kernel.Acked, fields/log.Resolved, principles.NoLoss]
 
 Restart:
   rule: >-
@@ -145,19 +146,22 @@ Restart:
     ended a row's standing ahead (Trailed), for a
     landing of the device's own records alone moves nothing its client was not shown (a landing of
     whole chunks files each character under the author its run names and each delete, whose author
-    no chunk names, as another writer's), and a token
-    before the one it held when the field was read in names a state the device no longer holds: a
-    declared write from it is refused `EMBEDDED_REJECTED`, online or not, as any refusal of its own
-    run is, a parked call no caller is left to hear keeping its `rejected` revision
-    (mutations/revisions.yaml, Called), and its client writes again from the landing it is handed
-    with the state it then shows; diffed at the sequence the field reopened
-    at, or forwarded to the deployment, which diffs it at its head, a set's, map's or list's write
-    would take out what the landings past that token added, a lost update. A call an emptying crossed (storage/outbox.md, Crossed) names
-    no landing the store kept, so its declared write of a held field is refused the same way,
-    `EMBEDDED_REJECTED` with its `rejected` revision, by its device where the store holds the row
-    and by the deployment where its forward names the call crossed, save one it already ran, whose
-    receipt answers (storage/outbox.md, Twice); a crossed call that writes no
-    held field, or writes one a value it made, runs as any call does. A version is
+    no chunk names, as another writer's). It holds no state that a token before the one it held when
+    the field was read in names, none for a landing nothing kept (runtime/kernel.yaml, Acked), as
+    one let go before its client attached is, and none for any landing a call an emptying crossed
+    (storage/outbox.md, Crossed) names. A declared write is diffed against the state its landing
+    names; where the store no longer holds that state, it is refused `EMBEDDED_REJECTED`, online or
+    not, as any refusal of its own run is, a parked call no caller is left to hear keeping its text
+    as a `rejected` revision (mutations/revisions.yaml, Called), and its client writes again from
+    the landing it is handed with the state it then shows. Such a write never runs at the head:
+    diffed there,
+    at the sequence the field reopened at, or forwarded to the deployment, which diffs it at its
+    head, a set's, map's or list's write would take out what the landings past that state added, a
+    lost update. A crossed call's declared write of a held field is
+    refused by its device where the store holds the row and by the deployment where its forward
+    names the call crossed, save one it already ran, whose receipt answers (storage/outbox.md,
+    Twice); a crossed call that writes no held field, or writes one a value it made, runs as any
+    call does. A version is
     read from a token, or from the field in the transaction that uses it, and no caller keeps one
     across a reopen. One fact of a held field's view survives it too: while the view waits filed
     unrendered, the sequence its document shows, kept beside the field's state in an entry of its
@@ -168,7 +172,7 @@ Restart:
     `resolve_exact`, `resolve_older`, `reopened_drops`).
     Every held landing takes the store's next landing token, as a field log's row does, and each
     field maps those tokens to its own sequence.
-  from: [Landed, Trailed, principles.Deterministic, principles.NoLoss]
+  from: [Landed, Trailed, principles.Deterministic, principles.NoLoss, principles.Typed]
 
 Shown:
   rule: >-

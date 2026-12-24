@@ -20,7 +20,7 @@ pub(crate) struct Acks {
     opening: Vec<u64>,
     partition: String,
     names: BTreeMap<u64, Holders>,
-    /// docs/spec/runtime/kernel.yaml, Acked, Passed
+    /// docs/spec/runtime/kernel.yaml, Acked; docs/spec/fields/base.yaml, Restart
     moved: BTreeMap<u64, bool>,
 }
 

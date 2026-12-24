@@ -143,7 +143,7 @@ An emptying (storage/layout.md, Emptied; sync/reset.md, Epoch) crosses every cal
 carries, whatever it waits for. A clear (sync/auth/partitions.yaml, Clear) crosses each call that
 waits to run on its device, in its open as in the next, and with nothing queued each forwarded one
 too, for it drops their records. A call that names a landing the store let go of
-(runtime/kernel.yaml, Passed) is crossed by its lay. Only settling the call ends that; nothing else
+(fields/base.yaml, Restart) is crossed by its lay. Only settling the call ends that; nothing else
 crosses one (`lean/Embedded/Crossed.lean`, `emptied_crosses`, `cleared_crosses`, `passed_crosses`,
 `uncleared_uncrossed`). A call the emptying's reopen carries in memory (sync/reset.md, Carried) is
 crossed the same, for its run, its lay and each send of its forward, one sent before the emptying

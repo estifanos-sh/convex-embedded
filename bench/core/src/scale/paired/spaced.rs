@@ -92,9 +92,9 @@ const OLDER_RED: &str = "a member's app reopens, and another member's mark lands
 /// The stayed part's verdict text.
 const STAYED_RED: &str = "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows, their core open throughout: the deployment keeps both marks (fields/base.yaml, Landed; principles.yaml, NoLoss)";
 /// The cleared part's verdict text.
-const CLEARED_RED: &str = "a member who only read a text clears their data, and another member's mark lands after it: a keystroke they typed before the clear, made after it or waiting since, is refused to the page that typed it, which types it again and it lands, or, that page gone, kept with its text across a reopen, and one typed a landing behind since lands, the deployment keeping every other mark once (sync/auth/partitions.yaml, Clear; runtime/kernel.yaml, Acked, Passed; principles.yaml, NoLoss)";
+const CLEARED_RED: &str = "a member who only read a text clears their data, and another member's mark lands after it: a keystroke they typed before the clear, made after it or waiting since, is refused to the page that typed it, which types it again and it lands, or, that page gone, kept with its text across a reopen, and one typed a landing behind since lands, the deployment keeping every other mark once (sync/auth/partitions.yaml, Clear; runtime/kernel.yaml, Acked; fields/base.yaml, Restart; principles.yaml, NoLoss)";
 /// The passed part's verdict text.
-const PASSED_RED: &str = "a member who only reads a text types a keystroke into one their page moved past, or read before they cleared their data, and it waits, their app reopened or not: it is refused to the page that typed it, or, the app reopened, kept with its text, and the deployment keeps the other member's every mark (runtime/kernel.yaml, Acked, Passed; sync/auth/partitions.yaml, Clear; principles.yaml, NoLoss)";
+const PASSED_RED: &str = "a member who only reads a text types a keystroke into one their page moved past, or read before they cleared their data, and it waits, their app reopened or not: it is refused to the page that typed it, or, the app reopened, kept with its text, and the deployment keeps the other member's every mark (runtime/kernel.yaml, Acked; fields/base.yaml, Restart; sync/auth/partitions.yaml, Clear; principles.yaml, NoLoss)";
 /// The removed part's verdict text.
 const REMOVED_RED: &str = "a member makes a sealed memo in their own vault that waits for their device's keys, and clears their data, which removes the vault's rows: the memo, run over a store that no longer holds them, is refused EMBEDDED_UNHELD, never answered that they are no member (storage/outbox.md, Crossed; mutations/online.yaml, Crossed; principles.yaml, NoLoss)";
 /// The seeded part's verdict text.
@@ -1289,7 +1289,7 @@ fn miscounted(deployment: &str, marks: &[(String, usize)]) -> Vec<String> {
 }
 
 /// One landing of Bob's device behind the other, a call typed into the text each shows, by two tabs
-/// or by one client (runtime/kernel.yaml, Passed): the one behind first or last, the first call
+/// or by one client (fields/base.yaml, Restart): the one behind first or last, the first call
 /// pushed before the second or not.
 fn lagging_by(
     pack: &str,
@@ -2537,7 +2537,7 @@ enum Maker {
 /// The faults of `by` in the note's text the deployment ends with, none when it keeps both marks
 /// or, where his app closed after her mark landed, his device keeps the refused keystroke
 /// (fields/base.yaml, Restart), or, where he cleared his data in an app still open, it is refused to
-/// him (runtime/kernel.yaml, Passed).
+/// him (fields/base.yaml, Restart).
 fn kept_both(by: Relaunch, deployment: &str, codes: &[String]) -> Vec<String> {
     let mut faults = Vec::new();
     if !deployment.contains("[w0r1]") {
@@ -2762,7 +2762,7 @@ fn vaulted(world: &mut World, landed: Option<i64>) -> Result<String, String> {
 
 /// Bob's second device only reads a text; Alice's marks land there and his page moves past the text
 /// it first showed, so nothing names that landing. A keystroke typed into that text then waits
-/// behind a sealed call, his app closing and opening again or not (runtime/kernel.yaml, Passed).
+/// behind a sealed call, his app closing and opening again or not (fields/base.yaml, Restart).
 /// Or he clears his data before her last mark, which lets that landing go too
 /// (sync/auth/partitions.yaml, Clear).
 fn passed_by(

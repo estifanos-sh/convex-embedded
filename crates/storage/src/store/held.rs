@@ -404,7 +404,7 @@ impl Holds {
         }
     }
 
-    /// docs/spec/fields/base.yaml, Restart, Trailed, Unwritten; docs/spec/runtime/kernel.yaml, Passed
+    /// docs/spec/fields/base.yaml, Restart, Trailed, Unwritten
     #[must_use]
     pub fn rewound(&self, name: &str, handed: Option<u64>) -> bool {
         let Some(handed) = handed else {
@@ -2010,13 +2010,13 @@ impl Txn<'_> {
         Ok(awaited)
     }
 
-    /// docs/spec/runtime/kernel.yaml, Passed
+    /// docs/spec/fields/base.yaml, Restart
     pub(crate) fn landing_named(&self, landing: i64) -> Result<bool, StorageError> {
         let holds = self.holds()?;
         Ok(u64::try_from(landing).is_ok_and(|landing| holds.replaced.named(landing)))
     }
 
-    /// docs/spec/runtime/kernel.yaml, Acked, Passed
+    /// docs/spec/runtime/kernel.yaml, Acked; docs/spec/fields/base.yaml, Restart
     pub(crate) fn held_names(&self, told: &[Named]) -> Result<(), StorageError> {
         let gone = self.fields_replica()?.gone;
         let names: Vec<String> = {

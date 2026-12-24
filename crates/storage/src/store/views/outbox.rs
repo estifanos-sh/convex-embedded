@@ -244,7 +244,7 @@ impl Outbox<'_> {
                 // docs/spec/storage/outbox.md, Crossed
                 let identity = txn.identity_key.read();
                 if txn.laid_read(&identity, mutation_id)?.is_none() {
-                    // docs/spec/runtime/kernel.yaml, Passed
+                    // docs/spec/fields/base.yaml, Restart
                     let waited = match waited.landed {
                         Some(landed) if !txn.landing_named(landed)? => Waited::LOST,
                         _ => waited,

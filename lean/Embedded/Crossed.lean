@@ -14,8 +14,8 @@ call, whose barrier record already tells it from a carried one, keeps one only o
   ends that (`emptied_crosses`). A clear (sync/auth/partitions.yaml, Clear) crosses each call that
   waits to run on its device, and with nothing queued each forwarded one (`cleared_crosses`). Nothing
   else crosses a waiting one (`uncleared_uncrossed`).
-- A call's lay writes whether the store holds the landing the call names (runtime/kernel.yaml,
-  Passed): one that names a landing let go, before it was made or by an emptying or a clear while it
+- A call's lay writes whether the store holds the landing the call names (fields/base.yaml,
+  Restart): one that names a landing let go, before it was made or by an emptying or a clear while it
   waited in memory, is crossed at its first lay, so an open never names that landing again
   (`passed_crosses`, `carried_crosses`). A lay of a call either record tells changes nothing
   (`lay_once`), one after a clear took its witness leaves it crossed (`cleared_relaid`), and a gated

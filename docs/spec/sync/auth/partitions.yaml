@@ -55,7 +55,7 @@ Clear:
     Its count of landings goes on: the clear takes the next, and lets every one before it go
     (fields/base.yaml, Unwritten), so a declared write typed before the clear is refused: one that
     waited across it is crossed (storage/outbox.md, Crossed), and one made after it names a landing
-    let go (runtime/kernel.yaml, Passed) (`lean/Embedded/Unwritten.lean`, `cleared_unnamed`,
+    let go (fields/base.yaml, Restart) (`lean/Embedded/Unwritten.lean`, `cleared_unnamed`,
     `restarted_deletes`), except of a field whose held state a queued record keeps here, which that
     field's own sequence judges (fields/base.yaml, Restart).
     With nothing queued it takes a new replica at once; else its replica is reclaimed
@@ -69,7 +69,7 @@ Clear:
     [
       Partition,
       Unpushed,
-      runtime/kernel.Passed,
+      fields/base.Restart,
       sync/reclaim.Settled,
       sync/reclaim.Rotate,
       principles.NoLoss,
