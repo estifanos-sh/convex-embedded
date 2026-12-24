@@ -1501,8 +1501,8 @@ impl Core {
         if !open {
             return;
         }
-        let unsent = std::mem::take(&mut self.hosted.unsent);
-        for watch in unsent {
+        let mut unsent = std::mem::take(&mut self.hosted.unsent);
+        while let Some(watch) = unsent.pop_first() {
             #[cfg(feature = "counters")]
             self.hosted.visit();
             let Some(query) = self.hosted.queries.get(&watch) else {
@@ -1521,33 +1521,29 @@ impl Core {
                 (ClientState::Active(client), _)
                     if client.running() && self.calls.serves(&query.stand) =>
                 {
-                    let path = query.path.clone();
+                    let (path, args) = (query.path.clone(), query.args.clone());
                     let provider = crate::provider_of(&query.stand);
-                    match mapped(
-                        &mut self.broken,
-                        &mut self.budgets.hosted,
-                        &self.store,
-                        &query.args,
-                    ) {
-                        Ok(Mapped::Ready(args)) => client.subscribe(watch, path, args, provider),
-                        Ok(Mapped::Queued(row)) => self.hosted.park(row, Parked::Watch(watch)),
-                        Ok(Mapped::Unmapped) => {
+                    let held = (&*self.store, &mut self.broken);
+                    let mapped = self.hosted.read(held, &mut self.budgets.watched, |step| {
+                        #[cfg(feature = "counters")]
+                        storage::owed("asked")?;
+                        map(step, &args)
+                    });
+                    let Some(mapped) = mapped else {
+                        self.hosted.unsent.insert(watch);
+                        self.hosted.unsent.append(&mut unsent);
+                        return;
+                    };
+                    match mapped {
+                        Mapped::Ready(args) => client.subscribe(watch, path, args, provider),
+                        Mapped::Queued(row) => self.hosted.park(row, Parked::Watch(watch)),
+                        Mapped::Unmapped => {
                             let at = self.watches.at();
                             self.outbox.publish(
                                 (&self.store, &mut self.broken),
                                 watch,
                                 at,
                                 Some(unmapped()),
-                            );
-                        }
-                        Err(error) => {
-                            let at = self.watches.at();
-                            let failure = Failure::from(error);
-                            self.outbox.publish(
-                                (&self.store, &mut self.broken),
-                                watch,
-                                at,
-                                Some(CoreAnswer::Failed { failure }),
                             );
                         }
                     }

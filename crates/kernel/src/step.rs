@@ -51,6 +51,8 @@ pub(super) struct Budgets {
     pub(super) plain: Owed<()>,
     /// docs/spec/runtime/kernel.yaml, Mapped
     pub(super) mapped: Owed<()>,
+    /// docs/spec/runtime/kernel.yaml, Sessioned, Mapped
+    pub(super) watched: Owed<()>,
     pub(super) stored: Owed<()>,
     pub(super) file: Owed<()>,
     /// docs/spec/runtime/kernel.yaml, Slotted
@@ -88,6 +90,7 @@ impl Default for Budgets {
             low: Owed::Fresh(()),
             plain: Owed::Fresh(()),
             mapped: Owed::Fresh(()),
+            watched: Owed::Fresh(()),
             stored: Owed::Fresh(()),
             file: Owed::Fresh(()),
             slot: Owed::Fresh(()),
