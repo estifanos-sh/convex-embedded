@@ -9,13 +9,28 @@ the handler still runs before the crossing that judges it. It would replace
 `docs/spec/mutations/admission.yaml, Counter, Gap` and `docs/spec/sync/push.yaml, Behind` and the
 filed refusal of `Refused`; `Serial` stands.
 
-A store that sends one call at a time sends a record, or hands it to a carrier, only once every
-record below it is settled, and each one it does not hold applied is under a watermark: the one the
-call bears, or one the deployment answered (`Call.Next`). So the watermark alone goes, and is
-answered, between a refused record and the next. A carrier sends an author's records in counter
-order and stops at the first that fails, so its calls are such calls too. A carried call names no
-watermark and is judged under the row's own (`carry`): it is a call of its author's store
-(`carry_own`) and raises nothing (`carry_keeps`).
+A store that sends one call at a time sends a record only once every record below it is settled,
+and each one it does not hold applied is under a watermark: the one the call bears, or one the
+deployment answered (`Call.Next`). So the watermark alone goes, and is answered, between a refused
+record and the next.
+
+A store refuses a record it has sent only on an answer of a call the row judged: its own call's
+failure, or its asking of the record by counter and seed (`Call.ask`), a call that runs no handler.
+A record that committed on a call whose answer was lost is so answered `applied` and never refused
+(`asked_applied`), and one answered not filed is not committed (`ask_unfiled`). No store refuses a
+sent record on its own word: the record's calls failing with no answer of the row's say nothing of
+it.
+
+A carrier is a step of the model (`Lines`). A store hands a carrier its queue in counter order
+(`hand`), whose first record has every record below it applied or under a watermark the deployment
+answered. The carrier calls the lowest record it holds, and goes on to the next only past an
+answer of `applied`; any other answer drops that record and every later one it holds, in one write
+(`Custody.after`), and they wait for their author. A call whose answer is lost goes again (`lost`).
+A carried call names no watermark and is judged under the row's own (`carry`), so it raises nothing
+(`carry_keeps`). Every carried call is then a call of such a store (`lines_line`), so what is proved
+of one holds with its carriers. A carrier that drops a failed record and still calls the one after
+it breaks this: its author's own call of the dropped record is answered `passed`, and the record
+never ran (`skipped`).
 
 - `line_above`: every counter the deployment runs for such a store is above every one committed, so
   its records commit in counter order (`line_order`), as `Counter` and `Behind` have it today. The
@@ -29,6 +44,8 @@ watermark and is judged under the row's own (`carry`): it is a call of its autho
 - `unheard`: a call that is answered and neither commits nor is heard changes nothing. `stale`, a
   record prepared first and a resend rolled back are such calls, so the handler running before its
   judgment, in a nested call the crossing can roll back, is no state of the model.
+
+Assumed of a carrier: its custody is durable, so a restart calls no record it dropped.
 
 Not modelled, as in `Straight`: what a record's handler reads or merges, the receipt a filed counter
 keeps beside its seed, and the identity a carried call runs under.
@@ -260,6 +277,192 @@ theorem carry_keeps (w : World) (r : Record) (commits reaches : Bool) :
   show max w.row.heard (min w.row.heard (r.counter - 1)) = w.row.heard
   omega
 
+/-- The store asks of a record by its counter and seed: a call that runs no handler. -/
+def Call.ask (k : Call) : Call := { k with commits := false }
+
+/-- A record asked of and answered not filed is not committed. -/
+theorem ask_unfiled {w : World} (any : Any w) {k : Call} (a : w.answer k.ask = .failed) :
+    k.record ∉ w.applied := by
+  have inv := any_inv any
+  have ⟨_, above, fresh⟩ := answer_run (.inr a)
+  intro held
+  rcases inv.applied_kept _ held with low | ⟨kept, _⟩
+  · have low : k.counter ≤ w.row.heard := low
+    have above : w.row.heard < k.counter := above
+    omega
+  · exact fresh kept
+
+/-- A record that committed on a call whose answer was lost is answered `applied` when asked. -/
+theorem asked_applied : (World.init.take stray).answer own.ask = .applied := by
+  decide
+
+theorem take_applied {w : World} {r : Record} (k : Call) (held : r ∈ w.applied) :
+    r ∈ (w.take k).applied := by
+  unfold World.take
+  split
+  next => exact held
+  next => exact held
+  next => rw [hear_applied]; exact held
+  next => rw [hear_applied]; exact held
+  next => rw [hear_applied]; exact held
+  next => rw [hear_applied, commit_applied]; exact List.mem_cons_of_mem _ held
+
+theorem take_sent (w : World) (k : Call) : (w.take k).sent = w.sent := by
+  unfold World.take
+  split
+  next => rfl
+  next => rfl
+  next => exact hear_sent _ _ _
+  next => exact hear_sent _ _ _
+  next => exact hear_sent _ _ _
+  next => rw [hear_sent]; rfl
+
+/-- A record whose call is answered `filed` or `applied` is committed. -/
+theorem take_applies {w : World} {k : Call} (inv : Inv w)
+    (a : w.answer k = .filed ∨ w.answer k = .applied) : k.record ∈ (w.take k).applied := by
+  unfold World.take
+  split
+  next other => rw [other] at a; rcases a with a | a <;> cases a
+  next other => rw [other] at a; rcases a with a | a <;> cases a
+  next other => rw [other] at a; rcases a with a | a <;> cases a
+  next same =>
+    rw [hear_applied]
+    have ⟨kept, seed⟩ := answer_applied same
+    have held := inv.filed_applied _ kept
+    rw [seed] at held
+    exact held
+  next other => rw [other] at a; rcases a with a | a <;> cases a
+  next => rw [hear_applied, commit_applied]; exact List.mem_cons_self
+
+/-- A carrier's custody of the store's records: it calls `next`, and holds through `upto - 1`. -/
+structure Custody where
+  next : Nat
+  upto : Nat
+
+/-- The custody after its call is answered: past a record answered `applied`, or holding none. -/
+def Custody.after (c : Custody) (a : Answer) : Custody :=
+  if a = .filed ∨ a = .applied then { c with next := c.next + 1 } else { c with upto := c.next }
+
+/-- Every record below the one a carrier calls next is committed or under the row's watermark, and
+its store handed over each record it holds. -/
+structure Custody.Kept (made : Nat → Nat) (c : Custody) (w : World) : Prop where
+  below : ∀ x, 0 < x → x < c.next → x ≤ w.row.heard ∨ (⟨x, made x⟩ : Record) ∈ w.applied
+  sent : ∀ x, c.next ≤ x → x < c.upto → (⟨x, made x⟩ : Record) ∈ w.sent
+
+theorem kept_take {made : Nat → Nat} {c : Custody} {w : World} (k : Call)
+    (kept : c.Kept made w) : c.Kept made (w.take k) := by
+  refine ⟨fun x pos low => ?_, fun x low high => ?_⟩
+  · rcases kept.below x pos low with under | held
+    · have := heard_grows w k
+      exact .inl (by omega)
+    · exact .inr (take_applied k held)
+  · rw [take_sent]; exact kept.sent x low high
+
+/-- One store that sends one call at a time, and the carriers it hands its queue to. -/
+inductive Lines (made : Nat → Nat) : World → List Custody → Prop where
+  | init : Lines made World.init []
+  | take {w : World} {k : Call} {cs : List Custody} : Lines made w cs → k.Own made w →
+      k.Next made w → Lines made (w.take k) cs
+  | forget {w : World} {r : Record} {cs : List Custody} : Lines made w cs →
+      w.fenced < r.counter → w.told r ≠ some .refused ∧ w.told r ≠ some .ended →
+      Lines made (w.forget r) cs
+  | fence {w : World} {n : Nat} {cs : List Custody} : Lines made w cs →
+      (∀ c, 0 < c → c ≤ n → w.told ⟨c, made c⟩ ≠ none) → Lines made (w.fence n) cs
+  | send {w : World} {r : Record} {cs : List Custody} : Lines made w cs →
+      w.told r ≠ some .ended → Lines made (w.send r) cs
+  | ended {w : World} {r : Record} {cs : List Custody} : Lines made w cs → r ∉ w.sent →
+      Lines made (w.ended r) cs
+  | mark {w : World} {h : Nat} {cs : List Custody} : Lines made w cs → h ≤ w.fenced →
+      Lines made (w.mark h) cs
+  /-- The store hands a carrier its queue from `c.next`. -/
+  | hand {w : World} {cs : List Custody} {c : Custody} : Lines made w cs →
+      (∀ x, 0 < x → x < c.next → x ≤ w.row.heard ∨ (⟨x, made x⟩ : Record) ∈ w.applied) →
+      (∀ x, c.next ≤ x → x < c.upto → (⟨x, made x⟩ : Record) ∈ w.sent) →
+      Lines made w (c :: cs)
+  /-- A carrier calls the lowest record it holds; its author does not hear the answer. -/
+  | carry {w : World} {before behind : List Custody} {c : Custody} (commits : Bool) :
+      Lines made w (before ++ c :: behind) → c.next < c.upto →
+      Lines made (w.take (w.carry ⟨c.next, made c.next⟩ commits false))
+        (before ++ c.after (w.answer (w.carry ⟨c.next, made c.next⟩ commits false)) :: behind)
+  /-- A carrier's call whose answer is lost: it holds what it held, and calls again. -/
+  | lost {w : World} {cs : List Custody} {c : Custody} (commits : Bool) : Lines made w cs →
+      c ∈ cs → c.next < c.upto →
+      Lines made (w.take (w.carry ⟨c.next, made c.next⟩ commits false)) cs
+
+theorem lines_kept {made : Nat → Nat} {w : World} {cs : List Custody} (lines : Lines made w cs) :
+    Line made w ∧ ∀ c ∈ cs, c.Kept made w := by
+  induction lines with
+  | init => exact ⟨.init, fun c held => (by cases held)⟩
+  | take _ own next ih => exact ⟨.take ih.1 own next, fun c held => kept_take _ (ih.2 c held)⟩
+  | forget _ past kind ih =>
+    exact ⟨.forget ih.1 past kind, fun c held => ⟨(ih.2 c held).below, (ih.2 c held).sent⟩⟩
+  | fence _ told ih =>
+    exact ⟨.fence ih.1 told, fun c held => ⟨(ih.2 c held).below, (ih.2 c held).sent⟩⟩
+  | send _ live ih =>
+    exact ⟨.send ih.1 live, fun c held => ⟨(ih.2 c held).below,
+      fun x low high => List.mem_cons_of_mem _ ((ih.2 c held).sent x low high)⟩⟩
+  | ended _ unsent ih =>
+    exact ⟨.ended ih.1 unsent, fun c held => ⟨(ih.2 c held).below, (ih.2 c held).sent⟩⟩
+  | @mark w h _ _ under ih =>
+    refine ⟨.mark ih.1 under, fun c held => ⟨fun x pos low => ?_, (ih.2 c held).sent⟩⟩
+    show x ≤ max w.row.heard h ∨ (⟨x, made x⟩ : Record) ∈ w.applied
+    rcases (ih.2 c held).below x pos low with low | kept
+    · exact .inl (by omega)
+    · exact .inr kept
+  | hand _ below sent ih =>
+    refine ⟨ih.1, fun c held => ?_⟩
+    rcases List.mem_cons.mp held with same | old
+    · exact same ▸ ⟨below, sent⟩
+    · exact ih.2 c old
+  | @carry w before behind c commits _ more ih =>
+    have kept := ih.2 c (List.mem_append.mpr (.inr List.mem_cons_self))
+    have inv := any_inv (reach_any (line_reach ih.1))
+    have sent := kept.sent c.next (Nat.le_refl _) more
+    have own := carry_own (line_reach ih.1) sent rfl commits false
+    refine ⟨.take ih.1 own ⟨fun x pos low => .inr (kept.below x pos low)⟩, fun d held => ?_⟩
+    rcases List.mem_append.mp held with early | rest
+    · exact kept_take _ (ih.2 d (List.mem_append.mpr (.inl early)))
+    rcases List.mem_cons.mp rest with same | later
+    · rw [same]
+      unfold Custody.after
+      split
+      · next applies =>
+        refine ⟨fun x pos low => ?_, fun x low high => ?_⟩
+        · have low : x < c.next + 1 := low
+          by_cases at_ : x = c.next
+          · subst at_
+            exact .inr (take_applies inv applies)
+          · exact (kept_take _ kept).below x pos (by omega)
+        · have low : c.next + 1 ≤ x := low
+          exact (kept_take _ kept).sent x (by omega) high
+      · refine ⟨(kept_take _ kept).below, fun x low high => ?_⟩
+        have low : c.next ≤ x := low
+        have high : x < c.next := high
+        omega
+    · exact kept_take _ (ih.2 d (List.mem_append.mpr (.inr (List.mem_cons_of_mem _ later))))
+  | @lost w cs c commits _ holds more ih =>
+    have kept := ih.2 c holds
+    have sent := kept.sent c.next (Nat.le_refl _) more
+    have own := carry_own (line_reach ih.1) sent rfl commits false
+    exact ⟨.take ih.1 own ⟨fun x pos low => .inr (kept.below x pos low)⟩,
+      fun d held => kept_take _ (ih.2 d held)⟩
+
+/-- Every call of a carrier is a call of a store that sends one call at a time. -/
+theorem lines_line {made : Nat → Nat} {w : World} {cs : List Custody} (lines : Lines made w cs) :
+    Line made w := (lines_kept lines).1
+
+/-- A store and its carriers commit its records in counter order. -/
+theorem lines_order {made : Nat → Nat} {w : World} {cs : List Custody}
+    (lines : Lines made w cs) : (w.applied.map (·.counter)).Pairwise (· > ·) :=
+  line_order (lines_line lines)
+
+/-- A carrier's call of the first record: it fails, and its author does not hear. -/
+def dropped : Call := { own with reaches := false }
+
+/-- The call of the second record by a carrier that dropped the first alone. -/
+def onward : Call :=
+  { counter := 2, seed := 0, heard := 0, bound := true, commits := true, reaches := false }
+
 /-- A copy's call of a counter above the store's next. -/
 def ahead : Call :=
   { counter := 2, seed := 7, heard := 0, bound := true, commits := true, reaches := true }
@@ -276,6 +479,13 @@ theorem late : ((World.init.take ahead).take first).applied.map (·.counter) = [
 theorem kept :
     ((World.init.serve ahead).serve first).applied.map (·.counter) = [2] ∧
       ((World.init.serve ahead).serve first).told first.record = some .passed := by
+  decide
+
+/-- A carrier that drops a failed record and still calls the one after it: its author's own call of
+the dropped record is answered `passed`, and the record never ran. -/
+theorem skipped :
+    (((World.init.serve dropped).serve onward).serve first).told first.record = some .passed ∧
+      first.record ∉ (((World.init.serve dropped).serve onward).serve first).applied := by
   decide
 
 end Embedded.Straight
