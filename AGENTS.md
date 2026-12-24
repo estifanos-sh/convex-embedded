@@ -52,10 +52,11 @@ Claude Code under `.claude/skills`); load the ones your task touches:
    the rows your task names, likewise, and at most your domain's `--race gates --rows <group>`. A red
    row is reported, not chased. The oracle's seeds and the scale gates run behind `main`.
 5. Never run the oracle beyond the one case your task names, another race, a sweep,
-   `vp run checks`, `node tools/generate.ts`, a platform build, a simulator, a live run on cloud
-   previews (the release audit's alone) or a deploy, and leave generated files out,
-   `node tools/spec/emit.ts`'s Lean among them: the landing regenerates and checks
-   (`lanes-and-landing`, Land).
+   `vp run checks`, a platform build, a simulator, a live run on cloud previews (the release
+   audit's alone) or a deploy. A change to a codec or a hash domain carries the files
+   `node tools/generate.ts` writes for it; every other change runs no generator and leaves
+   generated files out, `node tools/spec/emit.ts`'s Lean among them: the landing regenerates and
+   checks (`lanes-and-landing`, Land).
 6. Report what changed, what ran and its numbers, and what was not measured.
 
 A bare `cargo` build needs the C sources once: `node tools/build.ts sources`.
