@@ -406,6 +406,11 @@ impl Host {
         self.send(runner::Event::Bench(runner::Bench::PanicNext))
     }
 
+    /// docs/spec/storage/end.md, Corrupt
+    pub fn corrupt(self) -> Result<(), Failure> {
+        self.send(runner::Event::Bench(runner::Bench::Corrupt))
+    }
+
     /// docs/spec/runtime/kernel.yaml, Supervised
     pub fn stall(self, answer: Settled<Option<String>>) {
         #[expect(

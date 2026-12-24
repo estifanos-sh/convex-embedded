@@ -111,6 +111,12 @@ impl Hosted {
         self.named.panic_next().map_err(|failure| failed(&failure))
     }
 
+    /// docs/spec/storage/end.md, Corrupt
+    #[napi]
+    pub fn corrupt(&self) -> napi::Result<()> {
+        self.named.corrupt().map_err(|failure| failed(&failure))
+    }
+
     /// docs/spec/runtime/kernel.yaml, Supervised
     #[napi]
     pub fn stall<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {

@@ -50,6 +50,8 @@ pub(crate) enum Event {
 pub(crate) enum Bench {
     /// docs/spec/storage/end.md, Unwind
     PanicNext,
+    /// docs/spec/storage/end.md, Corrupt
+    Corrupt,
     /// docs/spec/runtime/kernel.yaml, Supervised
     Stall(Settled<Option<String>>),
     /// docs/spec/runtime/host.yaml, Peered
@@ -350,6 +352,8 @@ impl Runner {
             Event::Resolved(addresses) => self.peer.resolved(self.wait.poll.registry(), addresses),
             #[cfg(feature = "counters")]
             Event::Bench(Bench::PanicNext) => self.core.panic_next(),
+            #[cfg(feature = "counters")]
+            Event::Bench(Bench::Corrupt) => self.core.corrupted(),
             #[cfg(feature = "counters")]
             Event::Bench(Bench::Stall(answer)) => answer.send(Ok(self.core.stall())),
             #[cfg(feature = "counters")]

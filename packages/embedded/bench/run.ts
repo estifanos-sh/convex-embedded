@@ -808,6 +808,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core borne roots", core, ["scale", "borne", pack, socket, dir("borne")], "costs"],
     ["core reseated removal", core, ["scale", "reseated", pack, socket, dir("reseated")], "costs"],
     ["core stale room", core, ["scale", "stale", pack, socket, dir("stale")], "costs"],
+    ["core refenced room", core, ["scale", "refenced", pack, socket, dir("refenced")], "costs"],
     ["core unseated record", core, ["scale", "reached", pack, socket, dir("reached")], "costs"],
     ["core rewound calls", core, ["scale", "rewound"], "costs"],
     ["core looked rows", core, ["scale", "looked", pack, socket, dir("looked")], "costs"],
@@ -961,9 +962,11 @@ const peerRace = async (): Promise<string[]> => {
 };
 
 /**
- * The `panicked` row (bench/panicked.ts) in a Node or Bun process over the addon built with the
- * bench's counters: the host loop's pass panics; red where the process ends by the panic or any
- * answer differs from docs/spec/runtime/host.yaml, Failed and Closed; and the S1 slot gate
+ * The programs of a Node or Bun process over the addon built with the bench's counters: the
+ * `panicked` row (bench/panicked.ts), the host loop's pass panicking, red where the process ends by
+ * the panic or any answer differs from docs/spec/runtime/host.yaml, Failed and Closed; and the
+ * `listened` row (bench/listened.ts), red where the core of a store that reopened in place has no
+ * endpoint (docs/spec/storage/end.md, Reopen). Then the S1 slot gate
  * (docs/spec/sync/keys.yaml, Slot) in each browser's store worker on the WASM module, each
  * browser's report `PREFIX.BROWSER.json`. A Node or Bun store's slot is the host's.
  */
@@ -976,33 +979,37 @@ const hostRace = async (prefix: string): Promise<string[]> => {
     "trace",
     process.platform === "darwin" ? "libnode.dylib" : "libnode.so",
   );
-  const bundle = join(mkdtempSync(join(tmpdir(), "bench-panicked-bundle-")), "panicked.mjs");
-  await workspace.must(workspace.bin("esbuild"), [
-    join(workspace.package, "bench/panicked.ts"),
-    "--bundle",
-    "--platform=node",
-    "--format=esm",
-    `--outfile=${bundle}`,
-  ]);
-  const dir = mkdtempSync(join(tmpdir(), "bench-panicked-"));
-  try {
-    const child = spawnSync(runtime, [bundle, library, dir], { encoding: "utf8" });
-    const line = child.stdout.trim().split("\n").at(-1) ?? "";
-    const invariant = { kind: "code", code: "EMBEDDED_INVARIANT" };
-    const expected = JSON.stringify({
+  const invariant = { kind: "code", code: "EMBEDDED_INVARIANT" };
+  const programs = {
+    panicked: {
       before: { kind: "answered" },
       panicked: invariant,
       after: invariant,
       closed: invariant,
       reopened: { kind: "answered" },
-    });
-    if (child.status !== 0 || line !== expected)
-      red.push(
-        `panicked ${runtime}: exited ${child.status}, answered ${line}\n${child.stderr.split("\n").slice(0, 6).join("\n")}`,
-      );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(dirname(bundle), { recursive: true, force: true });
+    },
+    listened: { before: true, after: true },
+  };
+  for (const [program, answers] of Object.entries(programs)) {
+    const dir = mkdtempSync(join(tmpdir(), `bench-${program}-`));
+    const bundle = join(dir, `${program}.mjs`);
+    try {
+      await workspace.must(workspace.bin("esbuild"), [
+        join(workspace.package, `bench/${program}.ts`),
+        "--bundle",
+        "--platform=node",
+        "--format=esm",
+        `--outfile=${bundle}`,
+      ]);
+      const child = spawnSync(runtime, [bundle, library, dir], { encoding: "utf8" });
+      const line = child.stdout.trim().split("\n").at(-1) ?? "";
+      if (child.status !== 0 || line !== JSON.stringify(answers))
+        red.push(
+          `${program} ${runtime}: exited ${child.status}, answered ${line}\n${child.stderr.split("\n").slice(0, 6).join("\n")}`,
+        );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
   return [...red, ...(await slotRace(at(prefix, "slot")))];
 };

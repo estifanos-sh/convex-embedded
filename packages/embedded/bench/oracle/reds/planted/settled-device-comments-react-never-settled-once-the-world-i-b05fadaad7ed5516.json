@@ -1,0 +1,34 @@
+{
+  "side": "planted",
+  "class": "settled | device # comments:react never settled once the world is quiet",
+  "steps": [
+    {
+      "op": "comment",
+      "at": 1,
+      "page": 0
+    },
+    {
+      "op": "stop",
+      "at": 0
+    },
+    {
+      "op": "rotate"
+    },
+    {
+      "op": "reauth",
+      "at": 2,
+      "other": true
+    },
+    {
+      "op": "react",
+      "at": 2,
+      "room": true
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 154,
+  "owner": "oracle reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+  "cause": "seed 154: a rotation empties device 2's store and the core reopens it in place with the outbox it held, whose count of fences returned stood at 8 while the fresh store counts from 0, so fence 2, which the reaction waits for, returned to a core that took it for one it had seen and sent nothing (docs/spec/storage/end.md, Reopen; docs/spec/storage/durability.md, Asked)"
+}

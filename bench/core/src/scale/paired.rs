@@ -59,6 +59,7 @@ pub(super) mod parked;
 pub(super) mod quoted;
 pub(super) mod reached;
 pub(super) mod recovered;
+pub(super) mod refenced;
 pub(super) mod rejoined;
 pub(super) mod removed;
 pub(super) mod reopened;
@@ -1165,8 +1166,8 @@ impl World {
                     op,
                     name,
                     secret,
-                    synced,
                     count,
+                    ..
                 } => {
                     // A slot holding a seed is never written again (docs/spec/runtime/swift.yaml,
                     // Keychain; browser.yaml; node.yaml).
@@ -1179,9 +1180,6 @@ impl World {
                             }),
                         });
                         continue;
-                    }
-                    if !synced {
-                        peer.key = seal::Seed::take(secret.clone()).map(|seed| seed.key());
                     }
                     if let Some(count) = count {
                         peer.markers.insert(name.clone(), count);
@@ -1207,6 +1205,9 @@ impl World {
             .map_or_else(Vec::new, std::mem::take)
         {
             match effect {
+                // An open endpoint takes no second listen (crates/host/src/peer.rs, `perform`;
+                // packages/embedded/src/storage/peer.ts, `listen`).
+                CoreEffect::Listen { .. } if peer.endpoint => {}
                 CoreEffect::Listen { relay, .. } => {
                     peer.listens += 1;
                     if peer.unbound > 0 {
@@ -1221,6 +1222,7 @@ impl World {
                         });
                     } else {
                         peer.endpoint = true;
+                        peer.key = peer.driven.core.seed().map(seal::Seed::key);
                         inputs.push(CoreInput::Endpoint {
                             open: true,
                             relay,
