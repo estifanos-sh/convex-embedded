@@ -999,33 +999,14 @@ impl<'a, 'e> Session<'a, 'e> {
                     if minted == table || minted == name =>
                 {
                     let filing = self.env.store.id().resolve(minted, row).map_err(authored)?;
-                    let replicated = def
-                        .as_ref()
-                        .is_none_or(|def| def.placement == TablePlacement::Replicated);
-                    if !replicated || !matches!(filing, Locus::Unbound { .. }) {
-                        return Ok(Value::String(filing.into_id()));
-                    }
-                    if self.minted_here(minted, id) {
-                        return Ok(Value::String(filing.into_id()));
-                    }
-                    if is_system {
+                    // docs/spec/storage/ids.md, Normalize
+                    if is_system
+                        && matches!(filing, Locus::Unbound { .. })
+                        && !self.minted_here(minted, id)
+                    {
                         return Ok(Value::Null);
                     }
-                    // docs/spec/storage/ids.md, Normalize
-                    let behind = match value::Minted::decode(id) {
-                        Some(minted_id) => self
-                            .env
-                            .store
-                            .id()
-                            .hosted()
-                            .behind(name, &minted_id)
-                            .map_err(authored)?,
-                        None => None,
-                    };
-                    if behind.is_none() {
-                        self.state.tracker.table(name);
-                    }
-                    Value::String(behind.unwrap_or_else(|| filing.into_id()))
+                    Value::String(filing.into_id())
                 }
                 _ => Value::Null,
             });

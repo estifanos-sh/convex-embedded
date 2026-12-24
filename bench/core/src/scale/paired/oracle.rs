@@ -2298,6 +2298,8 @@ impl Revert {
 struct Made {
     by: usize,
     call: &'static str,
+    /// Its device's store was emptied since (docs/spec/mutations/revisions.yaml, Own).
+    emptied: bool,
     amid: BTreeSet<&'static str>,
     since: Since,
 }
@@ -4187,6 +4189,7 @@ impl Rooms {
                     removed: Removal::Kept,
                     made: Some(Made {
                         by: at,
+                        emptied: false,
                         call: if from.is_some() {
                             "blocks:split"
                         } else {
@@ -4261,6 +4264,7 @@ impl Rooms {
             Then::Remove { block } => {
                 let removed = Made {
                     by: at,
+                    emptied: false,
                     call: "blocks:remove",
                     amid: self.episodes.get(at).cloned().unwrap_or_default(),
                     since: if self.reached(at) {
@@ -6225,6 +6229,13 @@ impl Rooms {
             Act::Elapse => self.world.socket.elapse()?,
             Act::Rotate => {
                 self.world.socket.rotate()?;
+                for made in self
+                    .blocks
+                    .iter_mut()
+                    .flat_map(|block| block.made.iter_mut().chain(block.removed.made_mut()))
+                {
+                    made.emptied = true;
+                }
             }
             Act::Fail { dismissal: true } => {
                 self.world.socket.fail(Some("rev:dismiss"))?;
@@ -8526,6 +8537,7 @@ impl Rooms {
             if made.by == at && made.since != Since::Quieted {
                 made.amid.insert(event);
             }
+            made.emptied |= made.by == at && matches!(event, "emptied" | "corrupt");
         }
     }
 
@@ -10484,6 +10496,7 @@ impl Rooms {
             return Ok(Maker::Unkept);
         };
         let (at, call, page, from) = (by.by, by.call, made.page, made.from);
+        let emptied = by.emptied;
         if self.lock(at) != Lock::Open {
             return Ok(Maker::Unkept);
         }
@@ -10495,8 +10508,8 @@ impl Rooms {
             made.key.clone(),
             row.as_str().unwrap_or_default().to_owned(),
         );
-        self.block_revisions(at, &id, &row, &mut |revision| {
-            found = revision
+        let refusal = |revision: &Value| {
+            revision
                 .get("mutationId")
                 .and_then(Value::as_str)
                 .filter(|_| archived(revision, &lineage, &key))
@@ -10504,9 +10517,40 @@ impl Rooms {
                     let named = (mutation.to_owned(), call.to_owned(), lineage.clone());
                     let absent = records.get(&named)?;
                     Some((named.0, absent.clone()))
-                });
+                })
+        };
+        self.block_revisions(at, &id, &row, &mut |revision| {
+            found = refusal(revision);
             found.is_some()
         })?;
+        // docs/spec/mutations/revisions.yaml, Own: an emptied store no longer proves the row
+        // absent, so its history answers the deployment's copy; the page's refusals still name it.
+        if emptied && found.is_none() {
+            let page = [("id", id.clone())];
+            self.history(at, ("rev:refused", &page), &mut |revision| {
+                found = refusal(revision);
+                found.is_some()
+            })?;
+        }
+        // docs/spec/storage/ids.md, Normalize
+        if emptied
+            && let Some((_, newest)) = self.revisions(at, id.clone())?
+            && rejected(&newest).is_some()
+            && newest
+                .get("value")
+                .and_then(|value| value.get("key"))
+                .and_then(Value::as_str)
+                == Some(key.as_str())
+            && newest.get("rowId").and_then(Value::as_str) != Some(lineage.as_str())
+        {
+            self.failed.push((
+                "named",
+                format!(
+                    "device {at}'s newest revision names block {key} otherwise than its call did\n  {:?}, not {lineage}",
+                    newest.get("rowId")
+                ),
+            ));
+        }
         let Some((mutation, absent)) = found else {
             return Ok(Maker::Unkept);
         };

@@ -144,21 +144,6 @@ impl Hosted<'_> {
         })
     }
 
-    /// docs/spec/storage/ids.md, Normalize
-    pub fn behind(
-        &self,
-        table: &str,
-        minted: &value::Minted<'_>,
-    ) -> Result<Option<String>, StorageError> {
-        Ok(self.number(table)?.map(|number| {
-            crate::keyspace::hosted::Hosted {
-                table: number,
-                internal: minted.bits,
-            }
-            .text()
-        }))
-    }
-
     /// docs/spec/runtime/schema.yaml, Checked
     pub fn refusal(
         &self,
