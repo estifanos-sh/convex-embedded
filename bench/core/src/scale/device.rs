@@ -190,6 +190,9 @@ pub(super) struct Driven {
     owed: Vec<CoreInput<'static>>,
     /// An input the host hands the core once it ran that many more turns.
     pub(super) later: Option<(u32, CoreInput<'static>)>,
+    /// The store's entries each turn read or passed over, and wrote, by the turn, kept only for a
+    /// gate that reads them.
+    pub(super) touched: Option<Vec<(u32, [u64; 2])>>,
 }
 
 /// A host's secret slots, each by name, which outlive every core it opens over a store: a core
@@ -606,6 +609,7 @@ impl Driven {
             host,
             owed: Vec::new(),
             later: None,
+            touched: None,
         })
     }
 
@@ -723,7 +727,17 @@ impl Driven {
                 }
             }
             let empties = self.core.empties();
+            if self.touched.is_some() {
+                lsm::counted::TOUCHED.record();
+            }
             let reply = self.core.run(now(self.step), std::mem::take(&mut inputs));
+            if let Some(touched) = &mut self.touched {
+                let mut turn = [0, 0];
+                for (touch, _) in lsm::counted::TOUCHED.take() {
+                    turn[usize::from(touch == lsm::counted::Touch::Write)] += 1;
+                }
+                touched.push((self.step, turn));
+            }
             if self.turns.is_some() && self.core.empties() != empties {
                 let published = self.published.as_ref().map_or(0, Vec::len);
                 self.emptied.get_or_insert(published);

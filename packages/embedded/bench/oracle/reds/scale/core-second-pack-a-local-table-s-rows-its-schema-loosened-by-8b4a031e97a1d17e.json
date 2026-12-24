@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core second pack",
+  "gate": "a local table's rows, its schema loosened by a second pack: the store's entries read before the first 20 rows are answered",
+  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+  "cause": "every schema change copies the store's rows into a candidate generation and checks each before the install answers (crates/storage/src/store/migration; docs/spec/storage/migration.md, Candidate); the approved design leaves the rows in place and switches the schema in one commit"
+}

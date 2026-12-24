@@ -17,7 +17,12 @@
 //!   no local table changes and no restore is owed (docs/spec/storage/outbox.md, Restored);
 //! - `reset`: a store whose local rows a compaction moved to the kept file is reset, then upgraded
 //!   to a schema that changes a local table, which owes a restore
-//!   (docs/spec/sync/auth/partitions.yaml, Clear; docs/spec/storage/outbox.md, Kept, Restored).
+//!   (docs/spec/sync/auth/partitions.yaml, Clear; docs/spec/storage/outbox.md, Kept, Restored);
+//! - `returned`: a store holds `n` rows of a local table no compaction moved yet, a second pack
+//!   drops the table and a third declares it again, which owes a restore
+//!   (docs/spec/storage/outbox.md, Restored);
+//! - `answered`: the entries a store of `50n` rows reads and writes from the second pack's arrival
+//!   until the first 20 rows are answered (principles.Cost).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -26,14 +31,18 @@ use binding::{CallKind, CoreAnswer, CoreInput};
 use pack::{Digest, Manifest, Section};
 use value::Value;
 
-use super::device::{Driven, now, place};
-use super::none;
+use super::device::{Driven, now, place, request};
+use super::{flat, none};
 
 const N: u32 = 20;
 /// The call number the host resets under.
 const RESET: u32 = 10_000;
 const STRING: &[u8] = br#""fieldType":{"type":"string"}"#;
-const NUMBER: &[u8] = br#""fieldType":{"type":"number"}"#;
+const NUMBER: &[u8; STRING.len()] = br#""fieldType":{"type":"number"}"#;
+/// Every string is one, so no row of the table needs a check.
+const ANY: &[u8; STRING.len()] = br#""fieldType":{"type":"any"   }"#;
+/// The call that asks for the rows an upgraded application shows first.
+const FIRST: u32 = 50_000;
 
 pub(super) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
@@ -133,13 +142,60 @@ fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
             large,
         );
     }
+    held &= none(
+        "P5",
+        "a local table a second pack drops and a third declares again, its rows not compacted between: rows lost",
+        "rows",
+        u64::from(N),
+        returned(pack, dir, N)?,
+        returned(pack, dir, 10 * N)?,
+    );
+    held &= first(pack, dir)?;
     std::fs::remove_dir_all(dir).ok();
     Ok(held)
 }
 
-/// `pack` placed at `to`, its schema declaring the string field `field` of `table` a number: the
+/// The gates of [`answered`].
+fn first(pack: &str, dir: &Path) -> Result<bool, String> {
+    let mut held = true;
+    for (table, name) in [(Placed::Synced, "synced"), (Placed::Local, "local")] {
+        let small = answered(pack, dir, 50 * N, table)?;
+        let large = answered(pack, dir, 500 * N, table)?;
+        for (what, at) in [("read", 0), ("written", 1)] {
+            held &= flat(
+                "P7",
+                &format!(
+                    "a {name} table's rows, its schema loosened by a second pack: the store's entries {what} before the first 20 rows are answered"
+                ),
+                "entries",
+                u64::from(50 * N),
+                small[at],
+                large[at],
+            );
+        }
+    }
+    Ok(held)
+}
+
+/// `pack` placed at `to`, its schema declaring the string field `field` of `table` a `kind`: the
 /// root it installs.
-fn retyped(pack: &str, to: &Path, table: &str, field: &str) -> Result<String, String> {
+fn retyped(
+    pack: &str,
+    to: &Path,
+    (table, field, kind): (&str, &str, &[u8; STRING.len()]),
+) -> Result<String, String> {
+    let spelled = [format!("\"{field}\":{{").as_bytes(), STRING].concat();
+    let edit = (spelled.len() - STRING.len(), kind.as_slice());
+    respelled(pack, to, (table, &spelled, edit))
+}
+
+/// `pack` placed at `to`, the bytes `edit` names of the first `spelled` its schema holds from
+/// `table` on written over: the root it installs.
+fn respelled(
+    pack: &str,
+    to: &Path,
+    (table, spelled, (into, written)): (&str, &[u8], (usize, &[u8])),
+) -> Result<String, String> {
     let text = |error: &dyn std::fmt::Display| error.to_string();
     let placed = place(pack, to)?;
     let read = std::fs::read(&placed.root).map_err(|error| text(&error))?;
@@ -159,12 +215,11 @@ fn retyped(pack: &str, to: &Path, table: &str, field: &str) -> Result<String, St
     let mut bytes = std::fs::read(to.join(app.file())).map_err(|error| text(&error))?;
     let schema = find(&bytes, 0, &placed.store)?;
     let named = find(&bytes, schema, table.as_bytes())?;
-    let spelled = [format!("\"{field}\":{{").as_bytes(), STRING].concat();
-    let at = find(&bytes, named, &spelled)? + spelled.len() - STRING.len();
-    bytes[at..at + NUMBER.len()].copy_from_slice(NUMBER);
+    let at = find(&bytes, named, spelled)? + into;
+    bytes[at..at + written.len()].copy_from_slice(written);
     // The schema's hash leads its item (docs/spec/runtime/calls.yaml, Schema).
     let hash = find(&bytes, schema, manifest.schema.hex().as_bytes())?;
-    let schema = Digest::of(field.as_bytes());
+    let schema = Digest::of(&[table.as_bytes(), written].concat());
     bytes[hash..hash + 64].copy_from_slice(schema.hex().as_bytes());
     let retyped = Section::new("app", Digest::of(&bytes), bytes.len() as u64)
         .ok_or("no section for the retyped schema")?;
@@ -259,7 +314,7 @@ fn lacked(driven: &mut Driven, n: u32) -> Result<u64, String> {
 fn refused(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
     let at = dir.join(format!("refused-{n}"));
     let mut driven = serving(pack, &at)?;
-    let next = retyped(pack, &at.join("next"), "shapeLocal", "body")?;
+    let next = retyped(pack, &at.join("next"), ("shapeLocal", "body", NUMBER))?;
     let odd = |rest: &[(&str, Value)]| {
         let run = [
             ("run", text("odd")),
@@ -292,7 +347,7 @@ fn failing(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
     for after in 0.. {
         let at = dir.join(format!("failing-{n}"));
         let mut driven = serving(pack, &at)?;
-        let next = retyped(pack, &at.join("next"), "shapeLocal", "body")?;
+        let next = retyped(pack, &at.join("next"), ("shapeLocal", "body", NUMBER))?;
         storage::FILES.fail_once(after);
         let failure = driven.install(next.clone(), None, Vec::new());
         storage::FILES.fail_after(None);
@@ -313,7 +368,7 @@ fn failing(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
 fn during(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     let at = dir.join(format!("during-{n}"));
     let mut driven = serving(pack, &at)?;
-    let next = retyped(pack, &at.join("next"), "finds", "title")?;
+    let next = retyped(pack, &at.join("next"), ("finds", "title", NUMBER))?;
     for job in 0..n {
         driven.call(
             CallKind::Mutation,
@@ -354,7 +409,7 @@ fn cleared(pack: &str, dir: &Path, n: u32, resets: Resets) -> Result<(u64, u64),
     for turns in 0.. {
         let at = dir.join(format!("cleared-{n}"));
         let mut driven = serving(pack, &at)?;
-        let next = retyped(pack, &at.join("next"), "ceilings", "body")?;
+        let next = retyped(pack, &at.join("next"), ("ceilings", "body", NUMBER))?;
         written(&mut driven, n)?;
         let step = driven.step;
         (driven.core.close(now(step + 1))).map_err(|error| error.to_string())?;
@@ -393,7 +448,7 @@ fn cleared(pack: &str, dir: &Path, n: u32, resets: Resets) -> Result<(u64, u64),
 fn reset(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
     let at = dir.join(format!("reset-{n}"));
     let mut driven = serving(pack, &at)?;
-    let next = retyped(pack, &at.join("next"), "shapeLocal", "body")?;
+    let next = retyped(pack, &at.join("next"), ("shapeLocal", "body", NUMBER))?;
     written(&mut driven, n)?;
     // Enough rows written and deleted that a compaction moves the rows' items to the kept file.
     let dropped = [
@@ -418,6 +473,166 @@ fn reset(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
         return Err(format!("the upgrade: {}", failure.message));
     }
     standing(&mut driven, n)
+}
+
+/// The rows a local table lacks once a schema that drops it stood between two that declare it.
+fn returned(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let at = dir.join(format!("returned-{n}"));
+    let (mut driven, root) = Driven::prepared(pack, None, &at, false, &|_| Ok(()))?;
+    if let Some(failure) = driven.install(root.clone(), None, Vec::new())? {
+        return Err(format!("install: {}", failure.message));
+    }
+    let without = respelled(
+        pack,
+        &at.join("next"),
+        ("shapeLocal", b"shapeLocal", (0, b"shapeOther")),
+    )?;
+    let rows = [
+        ("run", text("kept")),
+        ("from", count(0)),
+        ("count", count(n)),
+        ("bytes", count(8)),
+    ];
+    driven.call(CallKind::Mutation, "local/shapes:insert", &object(&rows))?;
+    for next in [without, root] {
+        if let Some(failure) = driven.install(next, None, Vec::new())? {
+            return Err(format!("the upgrade: {}", failure.message));
+        }
+    }
+    let shows = object(&[("numItems", count(2 * n)), ("cursor", Value::Null)]);
+    let page = driven.call(
+        CallKind::Query,
+        "local/shapes:page",
+        &object(&[("run", text("kept")), ("paginationOpts", shows)]),
+    )?;
+    let held = (page.as_ref())
+        .and_then(|page| page.get("page").and_then(Value::as_array))
+        .ok_or("local/shapes:page answered no page")?;
+    Ok(u64::from(n).abs_diff(held.len() as u64))
+}
+
+#[derive(Clone, Copy)]
+enum Placed {
+    Synced,
+    Local,
+}
+
+/// The store's entries read and written from a second pack's arrival, which loosens the schema of
+/// a table holding `n` landed rows, until its first 20 are answered.
+fn answered(pack: &str, dir: &Path, n: u32, placed: Placed) -> Result<[u64; 2], String> {
+    let at = dir.join(format!("answered-{n}"));
+    let landed = |store: &storage::EmbeddedStore| match placed {
+        Placed::Synced => paged(store, n),
+        Placed::Local => Ok(()),
+    };
+    let (mut driven, root) = Driven::prepared(pack, None, &at, false, &landed)?;
+    if let Some(failure) = driven.install(root, None, Vec::new())? {
+        return Err(format!("install: {}", failure.message));
+    }
+    let run = ("run", text("after"));
+    let (table, name, limits) = match placed {
+        Placed::Synced => ("ceilings", "ceilings:rows", ("count", count(20))),
+        Placed::Local => {
+            for from in (0..n).step_by(1000) {
+                driven.call(
+                    CallKind::Mutation,
+                    "local/shapes:insert",
+                    &object(&[
+                        run.clone(),
+                        ("from", count(from)),
+                        ("count", count(1000.min(n - from))),
+                        ("bytes", count(200)),
+                    ]),
+                )?;
+            }
+            let first = object(&[("numItems", count(20)), ("cursor", Value::Null)]);
+            ("shapeLocal", "local/shapes:page", ("paginationOpts", first))
+        }
+    };
+    let next = retyped(pack, &at.join("next"), (table, "body", ANY))?;
+    let asked = CoreInput::Call {
+        call: FIRST,
+        request: request(CallKind::Query, name, &object(&[run, limits])),
+    };
+    driven.settles = Some(Vec::new());
+    driven.touched = Some(Vec::new());
+    if let Some(failure) = driven.install(next, None, vec![asked])? {
+        return Err(format!("the second install: {}", failure.message));
+    }
+    let shown = match driven.settled(FIRST) {
+        Some(CoreAnswer::Returned { value }) => Value::decode(&value).ok(),
+        _ => None,
+    };
+    let rows = match &shown {
+        Some(Value::Array(rows)) => rows.len(),
+        Some(page) => (page.get("page").and_then(Value::as_array)).map_or(0, <[Value]>::len),
+        None => 0,
+    };
+    if rows != 20 {
+        return Err(format!("{name} answered no 20 rows"));
+    }
+    let settled = (driven.settles.iter().flatten())
+        .find(|settle| settle.call == FIRST)
+        .ok_or("the first answer has no turn")?
+        .step;
+    let mut spent = [0, 0];
+    for (_, [read, written]) in (driven.touched.iter().flatten()).filter(|(at, _)| *at <= settled) {
+        spent[0] += read;
+        spent[1] += written;
+    }
+    Ok(spent)
+}
+
+/// `n` rows of a replicated table, landed as pages of 100.
+fn paged(store: &storage::EmbeddedStore, n: u32) -> Result<(), storage::StorageError> {
+    let body = "a".repeat(200);
+    store.outbox().carried()?;
+    for (page, from) in (0..n).step_by(100).enumerate() {
+        let rows: Vec<_> = (from..n.min(from + 100))
+            .map(|at| {
+                let id = bench_trace::fixture::convex_id(at as usize);
+                let row = object(&[
+                    ("_creationTime", Value::Float64(1.0 + f64::from(at))),
+                    ("run", text("after")),
+                    ("n", count(at)),
+                    ("body", text(&body)),
+                ]);
+                storage::AuthoritativeRow {
+                    pairs: storage::Packed::default(),
+                    table: "ceilings".to_owned(),
+                    local_document_id: None,
+                    server_document_id: id,
+                    plain_hash: "h".to_owned(),
+                    row: Some(value::Shared::from(&row)),
+                    logical_clock: Some(1),
+                    received_time: 1,
+                }
+            })
+            .collect();
+        let ids: Vec<String> = rows
+            .iter()
+            .map(|row| row.server_document_id.clone())
+            .collect();
+        store.remote().page().write(storage::RemotePageWrite {
+            subscription: format!("page:{page}"),
+            members: storage::Membership::whole(
+                ids.iter().map(|id| ("ceilings", id.as_str(), "h")),
+            ),
+            projections: rows,
+            holdings: Vec::new(),
+            files: Vec::new(),
+            received_time: 1,
+            results: Vec::new(),
+            kept: false,
+            stands: false,
+            observed: None,
+            read_at: None,
+            tails: Vec::new(),
+            landed: Vec::new(),
+            carried: Vec::new(),
+        })?;
+    }
+    Ok(())
 }
 
 /// A fresh core over the store `driven` closed at `dir`.
