@@ -64,6 +64,10 @@ if (kind === "listed") {
   process.exitCode = (await Growth.unsettled(say)).failed === 0 ? 0 : 1;
 } else if (kind === "buried") {
   process.exitCode = (await Growth.buried(say)).failed === 0 ? 0 : 1;
+} else if (kind === "typed") {
+  process.exitCode = (await Growth.typed(say)).failed === 0 ? 0 : 1;
+} else if (kind === "itemized") {
+  process.exitCode = (await Growth.itemized(say)).failed === 0 ? 0 : 1;
 } else if (kind === "under") {
   process.exitCode = (await Growth.under(say)).failed === 0 ? 0 : 1;
 } else if (kind === "filled") {

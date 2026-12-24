@@ -1,0 +1,6 @@
+{
+  "side": "replay",
+  "check": "an edit of one item's text reads the text of every item",
+  "owner": "Nested kinds design (T-01a2a73a-ace8-709e-b912-e7bc5832328c)",
+  "cause": "a list or tree whose items hold a text keeps each text in chunks of its own, and a push renders the whole field to check it and to write the row, so it reads every item's text whichever item was typed in (packages/embedded/src/component/chunked/field.ts): 38 index ranges at 10 items, 98 at 40, two an item. It is every device that types in any item, and past Convex's 4,096 ranges a call the write is refused. The design renders only the containers an edit touches, so an edit reads by its depth, never by its siblings (docs/spec/principles.yaml, Cost)"
+}

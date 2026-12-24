@@ -346,6 +346,8 @@ export const TYPED = ["early", "before", "within", "after"] as const;
 export const OVERWRITES = "a first write under a floor deletes what others typed since";
 /** {@link Replay.filled}'s row in `reds/`. */
 export const FILLED = "a settle that adds a writer a full root cannot hold";
+/** {@link Replay.itemized}'s row in `reds/`. */
+export const ITEMIZES = "an edit of one item's text reads the text of every item";
 /** {@link Replay.unowned}'s rows in `reds/`, by when the write comes that a plain write's ids stop. */
 export const UNOWNED = {
   hosted: "a replicated write after a plain write's ids",
@@ -842,7 +844,7 @@ export interface Split {
 export type Jotted = "admission" | "ranges";
 
 /** Others' writes of the note `key`, begun, and what ends them. */
-type Others = (replay: Replay, key: string) => Promise<() => Promise<void>>;
+type Others = (replay: Replay, key: string) => Promise<() => Promise<unknown>>;
 
 /** What a device is answered past a text or a mark taken away: documents, and none of it. */
 const UNTOLD = "started, untold";
@@ -1924,6 +1926,67 @@ export class Replay {
     });
   }
 
+  /** docs/spec/sync/peers.yaml, Indexed; docs/spec/principles.yaml, Cost: `devices` devices each type
+   * a character somewhere in one chunk-held text, then another device writes `(text, typed)` over it.
+   * Answers the writers' names its push read, the index ranges in all, and what the text then holds. */
+  async typed(
+    devices: number,
+    write: (text: string, typed: string) => string,
+  ): Promise<{ failure?: Failure; names: number; ranges: number; text: string; want: string }> {
+    return await this.#quiet(async () => {
+      const out = { names: 0, ranges: 0, text: "", want: "" };
+      try {
+        await this.#guard(async () => {
+          const { key } = await this.#inserted();
+          const body = (): string => valueText(Registry.value(this.#row(key).body ?? ""));
+          await this.#wrote(key, "body", "a".repeat(BURIED), "e1");
+          for (let at = 0; at < devices; at += 1) {
+            const text = body();
+            const place = (at * 7_919) % text.length;
+            await this.#wrote(
+              key,
+              "body",
+              `${text.slice(0, place)}b${text.slice(place)}`,
+              `e${at.toString(16).padStart(31, "0")}`,
+            );
+          }
+          out.want = write(body(), "b");
+          const ranged = await this.#wrote(key, "body", out.want, "e2");
+          out.ranges = Object.values(ranged).reduce((sum, each) => sum + each, 0);
+          out.names = ranged["chunkNames"] ?? 0;
+          out.text = body();
+        });
+        return out;
+      } catch (error) {
+        if (error instanceof Stop) return { ...out, failure: error.failure };
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/principles.yaml, Cost: a device types in one of `items` items' texts, its tree held in
+   * chunks: the index ranges its push read. */
+  async itemized(items: number): Promise<{ failure?: Failure; ranges: number }> {
+    return await this.#quiet(async () => {
+      const out = { ranges: 0 };
+      try {
+        await this.#guard(async () => {
+          const { key } = await this.#inserted();
+          const rows = Array.from({ length: items }, (_, at) => ({ t: `item ${at}` }));
+          await this.#wrote(key, TASKS, rows, "e1");
+          const typed = valueItems(this.#rowValue(key, TASKS)).map((item, at) =>
+            at === 0 ? { ...record(item), t: "typed" } : item,
+          );
+          const ranged = await this.#wrote(key, TASKS, typed, "e2");
+          out.ranges = Object.values(ranged).reduce((sum, each) => sum + each, 0);
+        });
+        return out;
+      } catch (error) {
+        if (error instanceof Stop) return { ...out, failure: error.failure };
+        throw error;
+      }
+    });
+  }
   /** docs/spec/fields/log.yaml, Adopted; docs/spec/fields/kinds.yaml, Diff: a plain mutation leaves
    * a list or a tree as {@link LEFT} says, each value one its validator takes. A replicated mutation
    * then writes back what it read and an item more; a device's record pushed before it, unsettled,
@@ -9930,17 +9993,17 @@ export class Replay {
     return field ?? null;
   }
 
-  /** The note `key`'s `name` written `value` by the writer of `byte`, its own push and its settle:
+  /** The note `key`'s `name` written `value` by the writer `byte` repeats to, its own push and its settle:
    * `made` before others' writes landed, or its device having typed `past` characters more than its
-   * handler keeps. */
+   * handler keeps. Answers the index ranges its push began, by table. */
   async #wrote(
     key: string,
     name: "body" | "rich" | "items" | typeof TASKS,
     value: Value,
     byte: string,
     { made, past }: { readonly made?: HeldSent; readonly past?: string } = {},
-  ): Promise<void> {
-    const writer = byte.repeat(16);
+  ): Promise<Record<string, number>> {
+    const writer = byte.repeat(32 / byte.length);
     const typed = past === undefined ? value : `${valueText(value)}${past}`;
     const rows = made ?? (await this.#made(key, name, typed, writer));
     const sent =
@@ -9968,9 +10031,11 @@ export class Replay {
     await this.#push([{ ...sent, asked: true }], writer);
     if (this.#answers.get(rows.counter) === "stale")
       await this.#push([{ ...sent, asked: true, prepared: true }], writer);
+    const { ranged } = this.#store.tabled;
     await this.#registry.drain(JOBS);
     if (this.#answers.get(rows.counter) !== "merge")
       this.#fail("threw", `a write of ${name} answered ${this.#answers.get(rows.counter)}`);
+    return ranged;
   }
 
   /** The record of `writer`'s device typing `value` over the note `key`'s `name` as it stands. */
@@ -10140,7 +10205,7 @@ export class Replay {
   async #taken(
     name: "body" | "rich" | "items" | typeof TASKS,
     shown: Value,
-    others: (replay: Replay, key: string) => Promise<() => Promise<void>>,
+    others: (replay: Replay, key: string) => Promise<() => Promise<unknown>>,
     secret: string,
     [barred, stays]: readonly [boolean, boolean],
   ): Promise<[string, string]> {

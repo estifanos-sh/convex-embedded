@@ -1250,14 +1250,17 @@ Indexed:
     holds and equals a fold of every record again (`last_keeps`, `tied_fold`), and two namings
     commute (`ren_comm`). A chunk spells each writer's tie once beside its index; a row spells
     none for its own writer, whose tie every reader derives from the row's writer, and spells
-    one for each other indexed writer it names. The deployment's fold derives the tie of every
-    index a record's keys name, its pusher's from the pusher's writer and every other's from the
-    writer the field's dictionary gives that index or the adoption it folds, and refuses
-    `EMBEDDED_INVARIANT` a record whose keys name an index under any other tie or an index no
-    writer holds, as it refuses a char its pusher did not mint: a spelled tie is never trusted,
-    for a chunk holding one index under two ties cannot be spelled. It refuses as well a record
-    whose pusher's tie another writer carries, among the writers its keys name or in a chunk it
-    puts a key in, for two writers of one tie at one position order as one writer's runs and
+    one for each other indexed writer it names. The deployment's fold takes the tie of every
+    index a key a record puts in a chunk names from that chunk, else from the writer the field's
+    dictionary gives that index or the adoption it folds, and its pusher's from the pusher's
+    writer, and refuses `EMBEDDED_INVARIANT` a record whose key names an index under any other
+    tie or an index no writer holds, as it refuses a char its pusher did not mint: a spelled tie
+    is never trusted, for a chunk holding one index under two ties cannot be spelled. An op that
+    puts in none leaves no tie in a chunk: a delete or a mark reaches only the runs its ties spell,
+    and a drop, a set or a keyed edit names an item's id, which spells none. It refuses as well a
+    record whose pusher's tie another writer carries, among the writers those keys name or in a
+    chunk it puts a key in, for two writers of one tie at one position order as one writer's runs
+    and
     interleave. A view that finds two writers' keys out of order after a rename, two ties
     colliding, folds every record again. An index chunk is
     put back in id order, and an id it renamed that the index routes to another chunk moves

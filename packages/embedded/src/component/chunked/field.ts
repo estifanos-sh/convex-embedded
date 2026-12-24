@@ -913,37 +913,47 @@ export class Field {
   /** {@link Indexed} */
   async tied(edits: readonly Edited[], own: number, tie: Tie): Promise<Tied> {
     const dictionary = new Dictionary(this.store, this.field, this.control);
-    for (const edited of edits)
-      for (const op of edited.ops)
-        for (const span of op.spans)
-          for (const element of span.run) {
-            if (element.kind !== "at" || typeof element.author.who !== "number") continue;
-            const index = element.author.who;
-            if (index === own || this.#ties.has(index)) continue;
-            const writer = await dictionary.writer(index);
-            this.#ties.set(index, writer === undefined ? undefined : writerTie(writer));
-          }
-    return await this.#loaded(() => this.#tied(edits, own, tie));
+    for (;;) {
+      const unread = new Set<number>();
+      const tied = await this.#loaded(() => {
+        unread.clear();
+        return this.#tied(edits, own, tie, unread);
+      });
+      if (tied.kind !== "tied" || unread.size === 0) return tied;
+      for (const index of unread) {
+        const writer = await dictionary.writer(index);
+        this.#ties.set(index, writer === undefined ? undefined : writerTie(writer));
+      }
+    }
   }
 
-  #tied(edits: readonly Edited[], own: number, tie: Tie): Tied {
+  /** {@link Indexed} */
+  #tied(edits: readonly Edited[], own: number, tie: Tie, unread: Set<number>): Tied {
     let unnamed = false;
     const tables = new Map<Inc, Map<number, Tie>>();
     for (const edited of edits) {
       const fold = this.#at(edited, own).fold;
-      for (const op of edited.ops)
+      for (const op of edited.ops) {
+        const places = PLACING.has(op.kind);
+        if (!places && op.kind !== "ahead") continue;
         for (const span of op.spans) {
+          const beside = Field.#beside(fold, span, own, tables);
           for (const element of span.run) {
             if (element.kind !== "at" || typeof element.author.who !== "number") continue;
             const index = element.author.who;
-            const held = index === own ? tie : this.#ties.get(index);
-            if (held === undefined) unnamed = true;
-            else if (!held.equal(element.tie) || (index !== own && held.equal(tie)))
+            const held =
+              index === own
+                ? tie
+                : (beside.find((ties) => ties.has(index))?.get(index) ?? this.#ties.get(index));
+            if (held === undefined) {
+              if (this.#ties.has(index)) unnamed = true;
+              else unread.add(index);
+            } else if (!held.equal(element.tie) || (index !== own && held.equal(tie)))
               return { kind: "untied", index, spelled: element.tie, held };
           }
-          if (PLACING.has(op.kind) && Field.#crowds(fold, span, own, tie, tables))
-            return { kind: "crowded" };
+          if (places && Field.#crowds(beside, own, tie)) return { kind: "crowded" };
         }
+      }
     }
     return { kind: unnamed ? "unnamed" : "tied" };
   }
@@ -962,7 +972,11 @@ export class Field {
               element.tie.equal(tie)
             )
               return true;
-          if (PLACING.has(op.kind) && Field.#crowds(fold, span, own, tie, tables)) return true;
+          if (
+            PLACING.has(op.kind) &&
+            Field.#crowds(Field.#beside(fold, span, own, tables), own, tie)
+          )
+            return true;
         }
     }
     return false;
@@ -970,22 +984,33 @@ export class Field {
 
   static #crowds(
     this: void,
+    beside: readonly ReadonlyMap<number, Tie>[],
+    own: number,
+    tie: Tie,
+  ): boolean {
+    return beside.some((ties) => {
+      for (const [index, held] of ties) if (index !== own && held.equal(tie)) return true;
+      return false;
+    });
+  }
+
+  /** {@link Indexed} */
+  static #beside(
+    this: void,
     fold: Fold,
     span: Span,
     own: number,
-    tie: Tie,
     tables: Map<Inc, Map<number, Tie>>,
-  ): boolean {
-    for (const piece of fold.current(span, [own])) {
+  ): ReadonlyMap<number, Tie>[] {
+    return fold.current(span, [own]).map((piece) => {
       const inc = incOf(piece.run);
       let table = tables.get(inc);
       if (table === undefined) {
         table = Field.#tables(fold.chunk(inc).text);
         tables.set(inc, table);
       }
-      for (const [index, held] of table) if (index !== own && held.equal(tie)) return true;
-    }
-    return false;
+      return table;
+    });
   }
 
   static #tables(this: void, text: Text): Map<number, Tie> {

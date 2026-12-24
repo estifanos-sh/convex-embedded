@@ -36,6 +36,7 @@ import { Told } from "./told";
 import { Waited } from "./waited";
 import {
   BURIES,
+  ITEMIZES,
   JUMBLED,
   NAMES,
   FILLED,
@@ -2363,6 +2364,52 @@ export class Growth {
     return { failed };
   }
 
+  /** docs/spec/sync/peers.yaml, Indexed; docs/spec/principles.yaml, Cost: a device that deletes a
+   * text, or types over what others typed in it, reads no more names for each of them
+   * ({@link Replay.typed}). `TYPED` names other counts of devices. */
+  static async typed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    let failed = 0;
+    for (const [did, write] of [
+      ["deletes it", () => ""],
+      ["types over each", (text: string, typed: string) => text.replaceAll(typed, "c")],
+    ] as const) {
+      let first: number | undefined;
+      for (const devices of (process.env.TYPED ?? "10,50").split(",").map(Number)) {
+        const { failure, names, ranges, text, want } = await new Replay(SEED).typed(devices, write);
+        first ??= names;
+        const red = failure !== undefined || names > first || text !== want;
+        if (red) failed += 1;
+        print(
+          `growth: ${red ? "RED " : ""}deployment ${devices} devices typed in a text, another ${did}: ${names} names of ${ranges} index ranges read, its text ${text === want ? "as written" : `${text.length} long, not ${want.length}`}${failure === undefined ? "" : `, ${failure.message}`}`,
+        );
+      }
+    }
+    return { failed };
+  }
+
+  /** docs/spec/principles.yaml, Cost: a device that types in one item's text reads no more for the
+   * items beside it ({@link Replay.itemized}). `ITEMIZED` names other counts of items. */
+  static async itemized(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const listed = Replay.listed(ITEMIZES) !== undefined;
+    let failed = 0;
+    let first: number | undefined;
+    let grew = false;
+    for (const items of (process.env.ITEMIZED ?? "10,40").split(",").map(Number)) {
+      const { failure, ranges } = await new Replay(SEED).itemized(items);
+      first ??= ranges;
+      grew ||= ranges > first;
+      if (failure !== undefined) failed += 1;
+      print(
+        `growth: ${failure === undefined ? "" : "RED "}deployment one of ${items} items' texts typed in: ${ranges} index ranges a push${failure === undefined ? "" : `, ${failure.message}`}`,
+      );
+    }
+    if (grew !== listed) failed += 1;
+    if (grew || listed)
+      print(
+        `growth: ${grew ? (listed ? "listed" : "RED") : "RED no longer: delete its row in bench/oracle/reds/,"} deployment ${ITEMIZES}`,
+      );
+    return { failed };
+  }
   /** docs/spec/fields/log.yaml, Adopted: a list or tree a plain mutation left with ids its field
    * does not hold still takes every write ({@link Replay.unowned}). */
   static async unowned(this: void, print: (line: string) => void): Promise<{ failed: number }> {
