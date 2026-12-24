@@ -5,7 +5,8 @@
 //! after it, or read alone, with the lineage the copy states and without it, and he edits her memo
 //! by the `_id` he was shown: each write that reached the copy or missed her row, and each list
 //! that shows her memo other than once (docs/spec/storage/ids.md, First;
-//! docs/spec/sync/peers.yaml, Placed, Housed).
+//! docs/spec/sync/peers.yaml, Placed, Housed). Last, plain code leaves her row stating no lineage, and
+//! he edits her memo before his device lands it or after.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -38,6 +39,9 @@ struct Found {
     stated: Vec<String>,
     sourced: Vec<String>,
     misread: Vec<String>,
+    /// Edits that missed her row, and lists that show it other than once, where it states no lineage.
+    lost: Vec<String>,
+    doubled: Vec<String>,
 }
 
 fn text(value: &str) -> Value {
@@ -77,17 +81,21 @@ fn copy(world: &mut World, n: f64, stated: bool) -> Result<serde_json::Value, St
     Ok(honest)
 }
 
-fn copied(
-    (pack, program, dir): (&str, &str, &Path),
-    (met, n, alone): (&str, f64, bool),
-    stated: bool,
-    found: &mut Found,
-) -> Result<(), String> {
-    let run = format!("{met}, lineage {stated}");
+/// Bob holds Alice's memo by her room frame alone, out of the deployment's reach: the vault's
+/// arguments, the memo's `_id`, and his edit of it. Each device watches the vault, and its memos
+/// where it is `listing`.
+struct Framed {
+    world: World,
+    listed: Value,
+    id: Value,
+    edit: Value,
+}
+
+fn framed((pack, program, dir): (&str, &str, &Path), listing: bool) -> Result<Framed, String> {
     let mut world = booted(pack, program, dir, &["bob"])?;
-    let vault = opened(&mut world, 1, RUN)?;
-    let listed = object(&[("vault", vault.hosted.clone())]);
-    let count = if alone { 2 } else { 3 };
+    let vault = opened(&mut world, 1, RUN)?.hosted;
+    let listed = object(&[("vault", vault.clone())]);
+    let count = if listing { 3 } else { 2 };
     for at in 0..2 {
         let watches = ["vaults:named", "vaults:members", "vaults:memos"];
         for (name, on) in watches.into_iter().take(count).zip(ROOM..) {
@@ -96,43 +104,69 @@ fn copied(
     }
     world.refuse(1, true)?;
     let hers = object(&[
-        ("vault", vault.hosted.clone()),
+        ("vault", vault.clone()),
         ("n", Value::Float64(HERS)),
         ("text", text("hers")),
     ]);
     let id = world.call(0, CallKind::Mutation, "vaults:memo", &hers)?;
     world.settle()?;
+    let got = object(&[("memo", id.clone())]);
+    let placed = world.call(1, CallKind::Query, "vaults:memoGet", &got)?;
+    if placed.get("_id") != Some(&id) {
+        return Err(format!(
+            "bob's device placed no frame of alice's memo: {placed:?}"
+        ));
+    }
+    let edit = object(&[
+        ("memo", id.clone()),
+        ("vault", vault),
+        ("text", text("his")),
+    ]);
+    Ok(Framed {
+        world,
+        listed,
+        id,
+        edit,
+    })
+}
+
+/// Bob's device returns to the deployment.
+fn back(world: &mut World) -> Result<(), String> {
+    world.refuse(1, false)?;
+    world.network(1, true)?;
+    world.settle()
+}
+
+fn copied(
+    at: (&str, &str, &Path),
+    (met, n, alone): (&str, f64, bool),
+    stated: bool,
+    found: &mut Found,
+) -> Result<(), String> {
+    let run = format!("{met}, lineage {stated}");
+    let Framed {
+        mut world,
+        listed,
+        id,
+        edit,
+    } = framed(at, !alone)?;
     let shows = |read: &Value| {
         (read.as_array().into_iter().flatten())
             .filter(|row| row.get("_id") == Some(&id))
             .count()
     };
-    let got = object(&[("memo", id.clone())]);
-    let framed = world.call(1, CallKind::Query, "vaults:memoGet", &got)?;
-    if framed.get("_id") != Some(&id) {
-        return Err(format!(
-            "{run}: bob's device placed no frame of alice's memo: {framed:?}"
-        ));
-    }
     let honest = copy(&mut world, n, stated)?;
     if alone {
         let at = object(&[("n", Value::Float64(n))]);
         watch(&mut world, 1, COPY, "vaults:memoAt", &at)?;
     }
-    world.refuse(1, false)?;
-    world.network(1, true)?;
-    world.settle()?;
+    back(&mut world)?;
     let strayed = if stated {
         &mut found.stated
     } else {
         &mut found.sourced
     };
     let before = stored(&mut world, n)?;
-    let edit = object(&[
-        ("memo", id.clone()),
-        ("vault", vault.hosted),
-        ("text", text("his")),
-    ]);
     let answered = world.call(1, CallKind::Mutation, "vaults:edit", &edit);
     world.settle()?;
     if stored(&mut world, n)?["memo"] != before["memo"] {
@@ -149,12 +183,58 @@ fn copied(
     Ok(())
 }
 
+/// Bob holds Alice's memo by her room frame alone, when plain code leaves her row stating no
+/// lineage, or no `embedded` field at all. He edits it out of the deployment's reach or once back:
+/// each edit that missed her row, and each list that shows her memo other than once.
+fn bared(
+    at: (&str, &str, &Path),
+    (whole, away): (bool, bool),
+    found: &mut Found,
+) -> Result<(), String> {
+    let run = format!("whole {whole}, away {away}");
+    let Framed {
+        mut world,
+        listed,
+        edit,
+        ..
+    } = framed(at, true)?;
+    let honest = stored(&mut world, HERS)?;
+    world.socket.write(
+        "raw:bared",
+        &serde_json::json!({ "id": honest["_id"], "whole": whole }),
+    )?;
+    let mut answered = None;
+    if away {
+        answered = world.loaded(1, CallKind::Mutation, "vaults:edit", &edit)?;
+    }
+    back(&mut world)?;
+    if !away {
+        answered = world.loaded(1, CallKind::Mutation, "vaults:edit", &edit)?;
+    }
+    world.settle()?;
+    if stored(&mut world, HERS)?["memo"] == honest["memo"] {
+        found.lost.push(format!("{run}: {answered:?}"));
+    }
+    match world.loaded(1, CallKind::Query, "vaults:memos", &listed)? {
+        Some(read) if read.as_array().is_some_and(|rows| rows.len() == 1) => {}
+        read => found.doubled.push(format!("{run}: {read:?}")),
+    }
+    world.socket.close();
+    Ok(())
+}
+
 fn measured(pack: &str, program: &str, dir: &Path) -> Result<Found, String> {
     let mut found = Found::default();
     for (at, met) in MET.into_iter().enumerate() {
         for stated in [true, false] {
             let dir = dir.join(format!("{at}-{stated}"));
             copied((pack, program, &dir), met, stated, &mut found)?;
+        }
+    }
+    for whole in [false, true] {
+        for away in [true, false] {
+            let dir = dir.join(format!("bared-{whole}-{away}"));
+            bared((pack, program, &dir), (whole, away), &mut found)?;
         }
     }
     Ok(found)
@@ -182,7 +262,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     };
     println!(
         "{RUN} {}",
-        serde_json::json!({ "stated": found.stated, "sourced": found.sourced, "misread": found.misread })
+        serde_json::json!({ "stated": found.stated, "sourced": found.sourced, "misread": found.misread, "lost": found.lost, "doubled": found.doubled })
     );
     let passes = [
         (
@@ -199,6 +279,16 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             "lists that show a memo a room frame placed other than once beside a copy plain code made of its row",
             "lists",
             &found.misread,
+        ),
+        (
+            "edits of a memo a room frame placed that miss its row where plain code left the row stating no lineage",
+            "edits",
+            &found.lost,
+        ),
+        (
+            "lists that show a memo a room frame placed other than once where plain code left its row stating no lineage",
+            "lists",
+            &found.doubled,
         ),
     ]
     .map(|(name, unit, found)| bench_trace::exact("", name, unit, found.len() as u64, 0));

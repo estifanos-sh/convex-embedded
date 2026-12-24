@@ -139,6 +139,18 @@ export const lineaged = mutationGeneric({
   handler: async (ctx, { lineage, ...row }) =>
     await ctx.db.insert("pairs", { ...row, embedded: { lineage: lineage.join("|") } }),
 });
+/** Memo `id`'s row left stating no lineage, or no `embedded` field at all where it is `whole`, as plain
+ * code rewriting the row leaves it: the `aliased` gate's. */
+export const bared = internalMutationGeneric({
+  args: { id: v.id("memos"), whole: v.boolean() },
+  handler: async (ctx, { id, whole }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) return null;
+    const { lineage: _, ...embedded } = Object(row.embedded);
+    await ctx.db.patch(id, { embedded: whole ? undefined : embedded });
+    return null;
+  },
+});
 /** Memo `id` moved into `vault` around the replicated builders: the `repointed` gate's write. */
 export const rehouse = internalMutationGeneric({
   args: { id: v.id("memos"), vault: v.id("vaults") },

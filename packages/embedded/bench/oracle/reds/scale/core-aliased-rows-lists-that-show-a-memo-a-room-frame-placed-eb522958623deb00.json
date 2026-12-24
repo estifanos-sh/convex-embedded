@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core aliased rows",
+  "gate": "lists that show a memo a room frame placed other than once where plain code left its row stating no lineage",
+  "owner": "oracle reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+  "cause": "a row plain code left without its embedded field lands under its hosted id, and nothing ends the image a room frame placed under its lineage, so a list shows the row twice for good (docs/spec/storage/ids.md, First; docs/spec/sync/peers.yaml, Released)"
+}
