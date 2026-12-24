@@ -250,6 +250,48 @@ export const moveLike = replicated.mutation({
   },
 });
 
+/** `memo` given the sealed text of `like`, a memo of its own vault, then moved into `vault`: a run
+ * that holds no key and writes text sealed to the vault it leaves. */
+export const moveUnder = replicated.mutation({
+  args: { memo: v.id("memos"), like: v.id("memos"), vault: v.id("vaults") },
+  handler: async (ctx, { memo, like, vault }) => {
+    const [row, held] = [await ctx.db.get(memo), await ctx.db.get(like)];
+    if (row === null || held === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    await member(ctx, vault);
+    await ctx.db.patch(memo, { memo: held.memo });
+    await ctx.db.patch(memo, { vault });
+    return null;
+  },
+});
+
+/** `memo` moved into `vault` as an insert of its row there and a delete of the one it leaves. */
+export const moveRemade = replicated.mutation({
+  args: { memo: v.id("memos"), vault: v.id("vaults") },
+  handler: async (ctx, { memo, vault }) => {
+    const row = await ctx.db.get(memo);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    await member(ctx, vault);
+    await ctx.db.insert("memos", { vault, n: row.n, memo: row.memo });
+    await ctx.db.delete(memo);
+    return null;
+  },
+});
+
+/** The file row `id` moved into `vault`, which only a member of both vaults may. */
+export const moveFile = replicated.mutation({
+  args: { id: v.id("sealedFiles"), vault: v.id("vaults") },
+  handler: async (ctx, { id, vault }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id });
+    await member(ctx, row.vault);
+    await member(ctx, vault);
+    await ctx.db.patch(id, { vault });
+    return null;
+  },
+});
+
 /** A vault of `run` that seals nothing, its caller its one member. */
 export const keyless = replicated.mutation({
   args: { run: v.string() },

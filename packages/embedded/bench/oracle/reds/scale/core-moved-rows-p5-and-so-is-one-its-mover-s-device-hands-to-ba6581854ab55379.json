@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core moved rows",
+  "gate": "P5 and so is one its mover's device hands to the deployment, given another text of the vault it leaves first",
+  "owner": "sender-handled (T-01a29208-8234-7692-980d-dcae0bac257d)",
+  "cause": "a call run by the deployment for a device that does not hold the memo gives it the text of another memo of its vault and then moves it: the memo lands unreadable in the new vault and nothing is reported. 1 move not refused: the check compares the envelope with the one the row held before the run, so another envelope of the old vault passes (packages/embedded/src/server/capture.ts, resealed; docs/spec/fields/sealed.yaml, Audience)"
+}

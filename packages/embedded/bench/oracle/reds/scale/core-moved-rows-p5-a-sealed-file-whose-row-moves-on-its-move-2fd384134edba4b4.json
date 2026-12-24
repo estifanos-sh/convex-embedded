@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core moved rows",
+  "gate": "P5 a sealed file whose row moves, on its mover's device or handed to the deployment, is opened by a member of the vault it enters or its move is refused",
+  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+  "cause": "a person moves a row holding a sealed file to another vault, and the members of that vault cannot open the file. 2 files not opened, moved on the mover's device and by the deployment for a device that does not hold the row: a move seals a row's values again and passes its files by (crates/kernel/src/sealer.rs, reseal), and the row holds a file's id, which names no vault the deployment could check (docs/spec/fields/sealed.yaml, File, Audience)"
+}

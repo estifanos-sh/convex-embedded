@@ -1473,6 +1473,10 @@ enum Handed {
     Nested,
     /// By a call that first gives it the text of a memo of the vault it moves to.
     Like,
+    /// By a call that first gives it the text of another memo of the vault it leaves.
+    Under,
+    /// By a call that inserts it in the vault it moves to and deletes it from the one it leaves.
+    Remade,
     /// To a vault that seals nothing.
     Opened,
     /// From a vault that seals nothing to another.
@@ -1486,6 +1490,8 @@ impl Handed {
             Self::Left => "handed, left",
             Self::Nested => "handed, nested",
             Self::Like => "handed, like",
+            Self::Under => "handed, under",
+            Self::Remade => "handed, remade",
             Self::Opened => "handed, opened",
             Self::Keyless => "handed, keyless",
         }
@@ -1503,6 +1509,11 @@ impl Handed {
                 )
             }
             Self::Nested => ("vaults:moveNested", object(&[memo, into])),
+            Self::Under => (
+                "vaults:moveUnder",
+                object(&[memo, ("like", Value::String(like.to_owned())), into]),
+            ),
+            Self::Remade => ("vaults:moveRemade", object(&[memo, into])),
             Self::Like => (
                 "vaults:moveLike",
                 object(&[memo, ("like", Value::String(like.to_owned()))]),
@@ -1535,7 +1546,10 @@ fn keyless(world: &mut World) -> Result<([String; 2], String), String> {
 fn handed((pack, program, dir): (&str, &str, &Path), handed: Handed) -> Result<usize, String> {
     let name = handed.name();
     let dir = dir.join(name.replace([',', ' '], "-"));
-    let (mut world, [mut a, mut b], [mut memo, like]) = apart((pack, program), &dir)?;
+    let (mut world, [mut a, mut b], [mut memo, mut like]) = apart((pack, program), &dir)?;
+    if handed == Handed::Under {
+        like = another(&mut world, &a)?;
+    }
     if handed == Handed::Keyless {
         ([a, b], memo) = keyless(&mut world)?;
     } else if handed == Handed::Opened {
@@ -1605,9 +1619,9 @@ fn handed((pack, program, dir): (&str, &str, &Path), handed: Handed) -> Result<u
         after["vault"] == a.as_str()
     );
     match handed {
-        Handed::Heard | Handed::Left | Handed::Nested => Ok(usize::from(
-            ended != "EMBEDDED_REJECTED:moved" || after != before,
-        )),
+        Handed::Heard | Handed::Left | Handed::Nested | Handed::Under | Handed::Remade => Ok(
+            usize::from(ended != "EMBEDDED_REJECTED:moved" || after != before),
+        ),
         Handed::Keyless => Ok(usize::from(
             ended != "taken"
                 || read(&mut world, 0, "vaults:opened", (&b, &memo))?.as_str() != "memo",
@@ -1619,6 +1633,120 @@ fn handed((pack, program, dir): (&str, &str, &Path), handed: Handed) -> Result<u
             Ok(usize::from(ended != "taken") + unopened(&mut world, name, (&b, &memo), "memo"))
         }
     }
+}
+
+/// Another memo of `vault`, by the id the deployment gave it.
+fn another(world: &mut World, vault: &str) -> Result<String, String> {
+    let args = object(&[
+        ("vault", Value::String(vault.to_owned())),
+        ("n", Value::Float64(2.0)),
+        ("text", Value::String("beside".to_owned())),
+    ]);
+    world.call(0, CallKind::Mutation, "vaults:memo", &args)?;
+    world.settle()?;
+    let rows = world.socket.rows("memos")?;
+    let made = rows.iter().find(|row| row["n"] == 2.0);
+    Ok(made
+        .and_then(|row| row["_id"].as_str())
+        .ok_or("the deployment holds no second memo")?
+        .to_owned())
+}
+
+/// The deployment's own mutation moves a memo of A to B: one unless it is refused as `moved` and the
+/// memo stands as it did.
+fn placed((pack, program, dir): (&str, &str, &Path)) -> Result<usize, String> {
+    let (mut world, [_, b], _) = apart((pack, program), &dir.join("placed"))?;
+    let before = world.socket.rows("memos")?;
+    let memo = before.iter().find(|row| row["n"] == 0.0).ok_or("no memo")?["_id"].clone();
+    let answer = world.socket.write(
+        "vaults:place",
+        &serde_json::json!({ "memo": memo, "vault": b }),
+    );
+    let refused = answer.err().unwrap_or_default();
+    println!("moved placed: refused [{refused}]");
+    let stands = world.socket.rows("memos")? == before;
+    Ok(usize::from(
+        !(refused.contains("EMBEDDED_REJECTED") && refused.contains("moved") && stands),
+    ))
+}
+
+/// Alice moves a row of A naming a sealed file to B, on her device or, its store `emptied`, by the
+/// deployment: one if the row stands in B and Carol, its member, does not open the file.
+fn attached((pack, program, dir): (&str, &str, &Path), emptied: bool) -> Result<usize, String> {
+    let name = if emptied { "file handed" } else { "file" };
+    let dir = dir.join(name.replace(' ', "-"));
+    let (mut world, [a, b], _) = apart((pack, program), &dir)?;
+    // Each member opens a file sealed to their own vault, so Carol's refusal is the move's.
+    for (member, vault, n) in [(BOB, &a, 0.0), (CAROL, &b, 1.0)] {
+        let named = super::ordered::Vault {
+            local: Value::String(vault.clone()),
+            hosted: Value::String(vault.clone()),
+            secret: Value::Null,
+        };
+        super::ordered::filed(&mut world, 0, &named, n)?;
+        world.settle()?;
+        if !linked(&mut world, member, (vault, n))? {
+            return Err(format!(
+                "{name}: device {member} opens no file of its vault"
+            ));
+        }
+    }
+    let row = |world: &mut World| -> Result<serde_json::Value, String> {
+        let rows = world.socket.rows("sealedFiles")?;
+        (rows.into_iter().find(|row| row["n"] == 0.0))
+            .ok_or_else(|| "the deployment holds no file row".to_owned())
+    };
+    let filed = row(&mut world)?;
+    if emptied {
+        let alice = world.peer_mut(0)?;
+        alice.driven.corrupted();
+        alice.driven.drive(Vec::new())?;
+        world.settle()?;
+    }
+    let id = filed["_id"].as_str().ok_or("a file row without an id")?;
+    let args = object(&[
+        ("id", Value::String(id.to_owned())),
+        ("vault", Value::String(b.clone())),
+    ]);
+    let peer = world.peer_mut(0)?;
+    let call = peer.driven.next_call();
+    let stand = Stand::Provider {
+        provider: peer.provider,
+    };
+    peer.driven.drive(vec![CoreInput::Call {
+        call,
+        request: CallRequest {
+            stand,
+            ..request(CallKind::Mutation, "vaults:moveFile", &args)
+        },
+    }])?;
+    // A forwarded move is answered once the device's next answers land.
+    let listing = object(&[("vault", Value::String(a))]);
+    world.loaded(0, CallKind::Query, "vaults:attached", &listing)?;
+    world.settle()?;
+    let answer = world.peer_mut(0)?.driven.settled(call);
+    let moved = row(&mut world)?["vault"] == b.as_str();
+    if answer.is_none() {
+        return Err(format!("{name}: the move was never answered"));
+    }
+    let opens = moved && linked(&mut world, CAROL, (&b, 0.0))?;
+    println!("moved {name}: moved {moved}, carol opens {opens}");
+    Ok(usize::from(moved && !opens))
+}
+
+/// Whether device `at` opens the file of row `n` of `vault`.
+fn linked(world: &mut World, at: usize, (vault, n): (&str, f64)) -> Result<bool, String> {
+    let args = object(&[("vault", Value::String(vault.to_owned()))]);
+    let rows = world.loaded(at, CallKind::Query, "vaults:attached", &args)?;
+    let file = match &rows {
+        Some(Value::Array(rows)) => (rows.iter())
+            .find(|row| row.get("n") == Some(&Value::Float64(n)))
+            .and_then(|row| row.get("file")),
+        _ => None,
+    };
+    let link = object(&[("id", file.ok_or("the vault lists no such file")?.clone())]);
+    let shown = world.loaded(at, CallKind::Query, "vaults:link", &link);
+    Ok(matches!(shown, Ok(Some(Value::String(_)))))
 }
 
 /// The code and reason of each refused call of `path` Alice's device keeps
@@ -2092,6 +2220,40 @@ fn undecided(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
     ])
 }
 
+/// The moves that leave a row under what is sealed to the vault it left.
+fn sealed_apart(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
+    let own = placed(at)?;
+    let under = handed(at, Handed::Under)?;
+    let remade = handed(at, Handed::Remade)?;
+    let files = attached(at, false)? + attached(at, true)?;
+    Ok(vec![
+        (
+            "P5",
+            "a sealed memo the deployment's own mutation moves is refused as moved, its transaction rolled back",
+            "moves not refused",
+            count(own),
+        ),
+        (
+            "P5",
+            "and so is one its mover's device hands to the deployment, given another text of the vault it leaves first",
+            "moves not refused",
+            count(under),
+        ),
+        (
+            "P5",
+            "and so is one handed over as an insert in the vault it enters and a delete from the one it leaves",
+            "moves not refused",
+            count(remade),
+        ),
+        (
+            "P5",
+            "a sealed file whose row moves, on its mover's device or handed to the deployment, is opened by a member of the vault it enters or its move is refused",
+            "files not opened",
+            count(files),
+        ),
+    ])
+}
+
 /// The gates over moves of a memo whose sealed text a co-member rewrote and the deployment lacks.
 fn sealed_again(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
     let mut resealed = (0, 0, 0);
@@ -2183,6 +2345,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let ran = decided(at).and_then(|mut gates| {
         gates.extend(undecided(at)?);
         gates.extend(sealed_again(at)?);
+        gates.extend(sealed_apart(at)?);
         Ok(gates)
     });
     std::fs::remove_dir_all(&dir).ok();
