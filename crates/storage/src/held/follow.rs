@@ -120,6 +120,48 @@ impl Chars {
     }
 
     /// docs/spec/fields/log.yaml, Issued
+    fn sent(
+        &self,
+        own: u32,
+        writer: Writer,
+        pushes: usize,
+        folded: &dyn Fn(i64) -> bool,
+    ) -> Vec<(Vec<Landed>, Vec<Sip>)> {
+        let mut sent: Vec<(Vec<Landed>, Vec<Sip>)> = Vec::new();
+        let mut through = i64::MIN;
+        for (counter, record) in self
+            .records
+            .iter()
+            .take_while(|(_, record)| record.stage.phase() == Phase::Sent)
+        {
+            if record.stage.retracted() || folded(counter) {
+                continue;
+            }
+            if counter > through {
+                if sent.len() == pushes {
+                    break;
+                }
+                through = record.through();
+                sent.push((Vec::new(), Vec::new()));
+            }
+            if let Some((records, sips)) = sent.last_mut() {
+                records.push(Landed {
+                    writer: self.owners.writer_of(counter).unwrap_or(writer),
+                    index: own,
+                    counter,
+                    edits: vec![Edited {
+                        address: Vec::new(),
+                        ops: record.row().to_vec(),
+                    }],
+                    rank: None,
+                });
+                sips.push(Sip::new(Domain::VERSION_KEY, &record.mutation().id));
+            }
+        }
+        sent
+    }
+
+    /// docs/spec/fields/log.yaml, Issued
     pub fn issued(
         &mut self,
         (from, to): (Version, Version),
@@ -137,33 +179,11 @@ impl Chars {
         else {
             return Ok(Vec::new());
         };
-        let mut sent: Vec<(Landed, Sip)> = Vec::new();
-        for (counter, record) in self
-            .records
-            .iter()
-            .take_while(|(_, record)| record.stage.phase() == Phase::Sent)
-        {
-            if record.stage.retracted() || folded(counter) {
-                continue;
-            }
-            if sent.len() == folds {
-                break;
-            }
-            let landed = Landed {
-                writer: self.owners.writer_of(counter).unwrap_or(writer),
-                index: own,
-                counter,
-                edits: vec![Edited {
-                    address: Vec::new(),
-                    ops: record.row().to_vec(),
-                }],
-                rank: None,
-            };
-            sent.push((landed, Sip::new(Domain::VERSION_KEY, &record.mutation().id)));
-        }
-        if sent.len() != folds {
+        let sent = self.sent(own, writer, folds, folded);
+        let Some(((records, sips), earlier)) = sent.split_last().filter(|_| sent.len() == folds)
+        else {
             return Ok(Vec::new());
-        }
+        };
         let mut router = self.view.router.clone();
         let mut reader = Headed {
             view: &mut self.view,
@@ -172,44 +192,113 @@ impl Chars {
         };
         let mut version = from;
         let mut wrote: Vec<Vec<(Inc, u32)>> = Vec::with_capacity(folds);
-        for (landed, sip) in &sent {
-            let stepped = step(router, &self.maps, &mut reader, landed, version.counter);
-            let Some(folded) = stepped else {
+        for (records, sips) in earlier {
+            let (Some(key), Some(folded)) = (
+                sips.first(),
+                step(router, &self.maps, &mut reader, records, version.counter),
+            ) else {
                 return reader.failed.map_or_else(|| Ok(Vec::new()), Err);
             };
-            let entries: Vec<(Inc, u32)> = folded
-                .chunks
-                .iter()
-                .map(|chunk| {
-                    (
-                        chunk.inc,
-                        u32::try_from(chunk.text.chars()).unwrap_or(u32::MAX),
-                    )
-                })
-                .collect();
-            version = imprint(sip, version, landed, &entries)?;
+            let entries = entries(&folded);
+            let mut run = begun(key, version, own);
+            for (landed, sip) in records.iter().zip(sips) {
+                run = linked(key, run, &rows(sip, landed)?);
+            }
+            version = issued(key, (run, records.len()), version, &entries);
             wrote.push(entries);
             router = folded.router;
             reader
                 .over
                 .extend(folded.chunks.into_iter().map(|chunk| (chunk.inc, chunk)));
         }
-        if version != to {
+        let ended = ended(
+            (version, to),
+            own,
+            router.clone(),
+            &self.maps,
+            &mut reader,
+            (records, sips),
+        )?;
+        let (Some(key), Some((run, taken))) = (sips.first(), ended) else {
+            return reader.failed.map_or_else(|| Ok(Vec::new()), Err);
+        };
+        let taken = records.get(..taken).unwrap_or_default();
+        let Some(folded) = step(router, &self.maps, &mut reader, taken, version.counter) else {
+            return reader.failed.map_or_else(|| Ok(Vec::new()), Err);
+        };
+        let last = entries(&folded);
+        if issued(key, (run, taken.len()), version, &last) != to {
             return Ok(Vec::new());
         }
-        let folds: Vec<Answered<'_>> = sent
+        wrote.push(last);
+        let landed: Vec<&[Landed]> = earlier
+            .iter()
+            .map(|(records, _)| records.as_slice())
+            .chain([taken])
+            .collect();
+        let folds: Vec<Answered<'_>> = landed
             .iter()
             .zip(&wrote)
             .zip(from.counter + 1..)
-            .map(|(((landed, _), entries), version)| Answered {
-                records: std::slice::from_ref(landed),
+            .map(|((records, entries), version)| Answered {
+                records,
                 entries,
                 version: u32::try_from(version).unwrap_or(u32::MAX),
             })
             .collect();
         self.followed(&folds, Some(own))?;
-        Ok(sent.iter().map(|(landed, _)| landed.counter).collect())
+        Ok(landed
+            .iter()
+            .flat_map(|records| records.iter().map(|landed| landed.counter))
+            .collect())
     }
+}
+
+/// docs/spec/fields/log.yaml, Issued
+fn ended(
+    (from, to): (Version, Version),
+    index: u32,
+    mut router: Router,
+    maps: &Maps,
+    reader: &mut Headed<'_>,
+    (sent, sips): (&[Landed], &[Sip]),
+) -> Result<Option<([u8; 8], usize)>, StorageError> {
+    let Some(key) = sips.first() else {
+        return Ok(None);
+    };
+    let mut run = begun(key, from, index);
+    let mut laid: Vec<(Inc, Option<Chunk>)> = Vec::new();
+    let mut written: Vec<(Inc, u32)> = Vec::new();
+    let mut ended = None;
+    for (at, (landed, sip)) in sent.iter().zip(sips).enumerate() {
+        let alone = std::slice::from_ref(landed);
+        let Some(folded) = step(router, maps, reader, alone, from.counter) else {
+            break;
+        };
+        run = linked(key, run, &rows(sip, landed)?);
+        for (inc, chars) in entries(&folded) {
+            if let Some(entry) = written.iter_mut().find(|entry| entry.0 == inc) {
+                entry.1 = chars;
+            } else {
+                written.push((inc, chars));
+            }
+        }
+        router = folded.router;
+        for chunk in folded.chunks {
+            laid.push((chunk.inc, reader.over.insert(chunk.inc, chunk)));
+        }
+        if issued(key, (run, at + 1), from, &written) == to {
+            ended = Some((run, at + 1));
+            break;
+        }
+    }
+    for (inc, before) in laid.into_iter().rev() {
+        match before {
+            Some(chunk) => reader.over.insert(inc, chunk),
+            None => reader.over.remove(&inc),
+        };
+    }
+    Ok(ended)
 }
 
 /// docs/spec/fields/log.yaml, Issued
@@ -217,13 +306,15 @@ fn step(
     router: Router,
     maps: &Maps,
     reader: &mut Headed<'_>,
-    landed: &Landed,
+    records: &[Landed],
     from: u64,
 ) -> Option<Folded> {
     let mut fold = Fold::new(Content::Text, router, maps, reader);
-    for edited in &landed.edits {
-        if !matches!(fold.record(&edited.ops, &[landed.index]), Ok(None)) {
-            return None;
+    for landed in records {
+        for edited in &landed.edits {
+            if !matches!(fold.record(&edited.ops, &[landed.index]), Ok(None)) {
+                return None;
+            }
         }
     }
     let version = u32::try_from(from + 1).ok()?;
@@ -233,12 +324,21 @@ fn step(
 }
 
 /// docs/spec/fields/log.yaml, Issued
-fn imprint(
-    sip: &Sip,
-    from: Version,
-    landed: &Landed,
-    entries: &[(Inc, u32)],
-) -> Result<Version, StorageError> {
+fn entries(folded: &Folded) -> Vec<(Inc, u32)> {
+    folded
+        .chunks
+        .iter()
+        .map(|chunk| {
+            (
+                chunk.inc,
+                u32::try_from(chunk.text.chars()).unwrap_or(u32::MAX),
+            )
+        })
+        .collect()
+}
+
+/// docs/spec/fields/log.yaml, Issued
+fn rows(sip: &Sip, landed: &Landed) -> Result<[u8; 8], StorageError> {
     let mut rows = value::Writer::sipping(sip);
     rows.count(landed.edits.len());
     for edited in &landed.edits {
@@ -253,22 +353,44 @@ fn imprint(
         .map_err(followed)?;
         rows.bytes(&row);
     }
+    Ok(rows.sipped())
+}
+
+/// docs/spec/fields/log.yaml, Issued
+fn begun(key: &Sip, from: Version, index: u32) -> [u8; 8] {
+    let mut out = value::Writer::sipping(key);
+    out.u64(from.counter);
+    out.bytes(&from.nonce.to_be_bytes());
+    out.u32(index);
+    out.sipped()
+}
+
+/// docs/spec/fields/log.yaml, Issued
+fn linked(key: &Sip, run: [u8; 8], next: &[u8]) -> [u8; 8] {
+    let mut out = value::Writer::sipping(key);
+    out.bytes(&run);
+    out.bytes(next);
+    out.sipped()
+}
+
+/// docs/spec/fields/log.yaml, Issued
+fn issued(
+    key: &Sip,
+    (run, records): ([u8; 8], usize),
+    from: Version,
+    entries: &[(Inc, u32)],
+) -> Version {
     let mut wrote = value::Writer::new();
+    wrote.count(records);
     wrote.count(entries.len());
     for (inc, chars) in entries {
         wrote.u32(*inc);
         wrote.u32(*chars);
     }
-    let mut out = value::Writer::sipping(sip);
-    out.u64(from.counter);
-    out.bytes(&from.nonce.to_be_bytes());
-    out.u32(landed.index);
-    out.bytes(&rows.sipped());
-    out.bytes(&wrote.finish());
-    Ok(Version {
+    Version {
         counter: from.counter + 1,
-        nonce: u64::from_be_bytes(out.sipped()),
-    })
+        nonce: u64::from_be_bytes(linked(key, run, &wrote.finish())),
+    }
 }
 
 fn fold(

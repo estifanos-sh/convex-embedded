@@ -2855,13 +2855,14 @@ impl Held {
 /// docs/spec/sync/link.yaml, Called
 fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Edited>)> {
     let mut out = Vec::new();
+    let through = counters.last().copied().unwrap_or(i64::MIN);
     for counter in counters {
         if field
             .record(*counter)
             .is_some_and(|record| record.stage.phase() == Phase::Minted)
             && let Some(rows) = field.rows(*counter)
         {
-            field.sent(*counter);
+            field.sent(*counter, through);
             out.push((*counter, rows));
         }
     }

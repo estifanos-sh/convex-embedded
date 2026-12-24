@@ -18,7 +18,7 @@ export const ownedValidator = () =>
     writer: v.string(),
     records: v.bytes(),
     /** {@link Issued} */
-    sent: v.optional(v.object({ seed: v.string(), rows: v.bytes() })),
+    sent: v.optional(v.array(v.object({ seed: v.string(), rows: v.bytes() }))),
     seed: v.optional(v.string()),
     pair: v.optional(pairValidator()),
     principal: v.optional(v.string()),

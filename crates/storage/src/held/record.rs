@@ -291,6 +291,8 @@ pub struct Pushed {
     pub writer: Option<sequence::Writer>,
     /// docs/spec/sync/push.yaml, Lost
     pub pair: Pair,
+    /// docs/spec/fields/log.yaml, Issued
+    pub through: i64,
 }
 
 static UNPUSHED: Mutation = Mutation {
@@ -405,6 +407,12 @@ impl Record {
     #[must_use]
     pub fn mutation(&self) -> &Mutation {
         self.pushed().map_or(&UNPUSHED, |pushed| &pushed.mutation)
+    }
+
+    /// docs/spec/fields/log.yaml, Issued
+    #[must_use]
+    pub fn through(&self) -> i64 {
+        self.pushed().map_or(i64::MIN, |pushed| pushed.through)
     }
 
     #[must_use]

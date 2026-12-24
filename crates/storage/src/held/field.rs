@@ -1013,13 +1013,17 @@ impl Field {
         }
     }
 
-    pub fn sent(&mut self, counter: i64) {
+    /// docs/spec/fields/log.yaml, Issued
+    pub fn sent(&mut self, counter: i64, through: i64) {
         match self {
             Self::Text(chars) => {
                 if let Some(record) = chars.records.get_mut(&counter)
                     && record.stage.phase() == Phase::Minted
                 {
                     record.stage.send();
+                    if let Some(pushed) = record.carried_mut() {
+                        pushed.through = through;
+                    }
                 }
             }
             Self::Kinds(containers) => {

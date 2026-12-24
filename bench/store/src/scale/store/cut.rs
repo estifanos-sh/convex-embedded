@@ -118,7 +118,7 @@ pub fn cut_sent(dir: &Path, held: usize, placed: bool) -> Result<u64, StorageErr
                 storage::held::Pair::default(),
             )?;
             for counter in minted {
-                field.sent(counter);
+                field.sent(counter, counter);
             }
         }
         Ok(())

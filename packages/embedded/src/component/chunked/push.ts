@@ -860,18 +860,17 @@ export class Push {
       holding.start.kind === "step"
         ? this.source.stored(place.field)
         : { value: holding.checked.value, digest: Push.#digest(holding, holding.checked.value) };
-    const [only, ...more] = holding.logged;
-    const sent =
-      only === undefined || more.length > 0
-        ? undefined
-        : this.#sent.get(place.field, String(only.counter));
+    const sent = holding.logged.flatMap(({ counter }) => {
+      const each = this.#sent.get(place.field, String(counter));
+      return each === undefined ? [] : [each];
+    });
     return {
       place,
       kind,
       own: {
         writer: this.call.writer,
         records: stored(new Records(holding.logged).encode(this.call.writer)),
-        ...(sent === undefined ? {} : { sent }),
+        ...(sent.length === holding.logged.length ? { sent } : {}),
         ...(holding.start.kind === "unstarted"
           ? { seed: Push.#digest(holding, holding.checked.value) }
           : {}),

@@ -27,13 +27,23 @@ export class Imprint {
   }
 
   /** {@link Issued} */
-  version(from: Version, index: number, rows: ArrayBuffer, wrote: Uint8Array): string {
+  version(from: Version, index: number, rows: readonly ArrayBuffer[], wrote: Uint8Array): string {
+    const begun = new Bytes();
+    begun.count(from.counter);
+    begun.bytes(Hex.decode(from.nonce) ?? new Uint8Array());
+    begun.u32(index);
+    let run = this.#sip.hash(begun.finish());
+    for (const each of rows) run = this.#linked(run, new Uint8Array(each));
+    const last = new Bytes();
+    last.count(rows.length);
+    last.raw(wrote);
+    return Hex.encode(this.#linked(run, last.finish()));
+  }
+
+  #linked(run: Uint8Array, next: Uint8Array): Uint8Array {
     const out = new Bytes();
-    out.count(from.counter);
-    out.bytes(Hex.decode(from.nonce) ?? new Uint8Array());
-    out.u32(index);
-    out.bytes(new Uint8Array(rows));
-    out.bytes(wrote);
-    return Hex.encode(this.#sip.hash(out.finish()));
+    out.bytes(run);
+    out.bytes(next);
+    return this.#sip.hash(out.finish());
   }
 }

@@ -122,6 +122,8 @@ const DEPARTED_RED: &str = "a member reads a text, goes offline and types their 
 const EXCLUDED_RED: &str = "a member types into a text offline, the application's query stops returning the note to them meanwhile, and they come back, their text landed without a read at the version their last keystroke issued, or still at the version they were handed: either way the deployment keeps the keystroke, their watch answers null once they are back, their device reads the keystroke's fold once and keeps no revision rejected, and it ends the same (fields/log.yaml, Issued; fields/feeds.yaml, Renewed)";
 /// The issued part's verdict text.
 const ISSUED_RED: &str = "a member alone in a text, whose device made another row before, types six keystrokes, each settled before the next: the deployment draws no version of the text at random, and their device reads none of its own folds back (fields/log.yaml, Issued)";
+/// The together part's verdict text.
+const TOGETHER_RED: &str = "a member alone in a text types three keystrokes offline and comes back, one push carrying all three: the deployment folds them in one fold, draws no version of the text at random, keeps all three, and their device reads none of its own folds back (fields/log.yaml, Issued)";
 /// The frozen part's verdict text.
 const FROZEN_RED: &str = "a member online types three keystrokes into a text, each the text their watch shows with one mark more, the second and third before the deployment answers anything the first asked: their watch shows each keystroke once it was typed, before the next is typed, and the deployment keeps all three (queries/watches.yaml, OwnWrites; fields/base.yaml, Device; principles.yaml, NoLoss)";
 /// The obliged part's verdict text.
@@ -4384,6 +4386,60 @@ fn issued(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
     if read != followed {
         faults.push(format!(
             "alice's device read its own folds back: {followed} reads of the text before her keystrokes, {read} after"
+        ));
+    }
+    Ok(faults)
+}
+
+/// The faults of [`TOGETHER_RED`]: the versions the deployment drew at random, the folds it made
+/// and the reads Alice's device made, over three keystrokes of hers one push carried.
+fn together(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut world, note) = noted(program, pack, dir, ("shown", true))?;
+    let typed = marked(&shown_text(&world, 0)?, 0, 1).ok_or("the text has no paragraph to mark")?;
+    let answered = retitled(&mut world, 0, &titled(&note, typed), None)?;
+    if answered != "returned" {
+        return Err(format!("alice's first keystroke answered {answered}"));
+    }
+    world.settle_within(ROUNDS)?;
+    let drawn = world.socket.drawn()?;
+    let followed = world.socket.pulls("follow")?["runs"].clone();
+    world.network(0, false)?;
+    for round in 2..=4 {
+        let typed =
+            marked(&shown_text(&world, 0)?, 0, round).ok_or("the text has no paragraph to mark")?;
+        let answered = retitled(&mut world, 0, &titled(&note, typed), None)?;
+        if answered != "returned" {
+            return Err(format!(
+                "alice's offline keystroke {round} answered {answered}"
+            ));
+        }
+    }
+    world.network(0, true)?;
+    world.settle_within(ROUNDS)?;
+    let random = world.socket.drawn()? - drawn;
+    let read = world.socket.pulls("follow")?["runs"].clone();
+    eprintln!(
+        "{}",
+        serde_json::json!({ "versions drawn at random": random, "reads of the text before": followed, "after": read })
+    );
+    let deployment = deployed(&mut world, &note)?;
+    world.socket.close();
+    let mut faults = Vec::new();
+    for round in 1..=4 {
+        if !deployment.contains(&format!("[w0r{round}]")) {
+            faults.push(format!(
+                "the deployment's text lacks alice's keystroke {round}: {deployment:?}"
+            ));
+        }
+    }
+    if random != 0 {
+        faults.push(format!(
+            "the deployment drew {random} versions of the text at random over the push carrying alice's three keystrokes, where it issues the fold's from her records"
+        ));
+    }
+    if read != followed {
+        faults.push(format!(
+            "alice's device read its own fold back: {followed} reads of the text before her keystrokes, {read} after"
         ));
     }
     Ok(faults)
@@ -8731,6 +8787,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("departed") => Some((departed as Part, DEPARTED_RED)),
         Some("excluded") => Some((excluded as Part, EXCLUDED_RED)),
         Some("issued") => Some((issued as Part, ISSUED_RED)),
+        Some("together") => Some((together as Part, TOGETHER_RED)),
         Some("unnamed") => Some((unnamed as Part, UNNAMED_RED)),
         Some("obliged") => Some((obliged as Part, OBLIGED_RED)),
         Some("backlog") => Some((backlog as Part, BACKLOG_RED)),
@@ -8750,7 +8807,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|begun|cleared|passed|removed|idle|lagging|away|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|issued|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed|barred|split <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|begun|cleared|passed|removed|idle|lagging|away|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|issued|together|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed|barred|split <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };

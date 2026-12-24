@@ -93,7 +93,7 @@ export interface Owned {
   readonly writer: string;
   readonly records: ArrayBuffer;
   /** {@link Issued} */
-  readonly sent?: { readonly seed: string; readonly rows: ArrayBuffer };
+  readonly sent?: { readonly seed: string; readonly rows: ArrayBuffer }[];
   readonly seed?: string;
   readonly pair?: Pair;
   readonly principal?: string;
@@ -541,7 +541,7 @@ export class Folder {
     }
     const bound = LIMITS.documentBytes - asked.rest;
     let row = from;
-    let sent: (NonNullable<Owned["sent"]> & { readonly index: number }) | undefined;
+    let sent: { readonly records: NonNullable<Owned["sent"]>; readonly index: number } | undefined;
     if (own.length > 0) {
       const past =
         asked.moved !== true
@@ -566,7 +566,7 @@ export class Folder {
           first === undefined &&
           !field.raw
         )
-          sent = { ...only.sent, index };
+          sent = { records: only.sent, index };
       }
       for (const { index, ops } of past) {
         if (ops.length === 0) continue;
@@ -593,18 +593,20 @@ export class Folder {
       field.kind.kind === "text"
         ? folded.find((each) => each.address.length === 0)?.folded
         : undefined;
+    const [keyed] = sent?.records ?? [];
     const version: Version = {
       counter,
       nonce:
         sent === undefined ||
+        keyed === undefined ||
         text === undefined ||
         text.maps.length > 0 ||
         field.next !== control.next
           ? this.store.nonce()
-          : new Imprint(sent.seed).version(
+          : new Imprint(keyed.seed).version(
               control.version,
               sent.index,
-              sent.rows,
+              sent.records.map(({ rows }) => rows),
               Folds.entries(text.chunks),
             ),
     };
@@ -708,7 +710,7 @@ export class Folder {
     const own = await this.#index(field, row.writer, given);
     const rooms = await this.#rooms(row.writer, records);
     const tie = writerTie(row.writer);
-    let sent = records.length === 1;
+    let sent = records.length > 0 && row.sent?.length === records.length;
     for (const record of records) {
       this.#taken.push(Folder.#took(row.writer, record.record, rooms));
       await this.#feed(field, row.writer, record.counter);
