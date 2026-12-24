@@ -1,5 +1,5 @@
 /-!
-# A field row's argument is handed a head only as far as its caller may read it
+# A field row's argument is handed a head only when its caller already holds it
 
 The model of the capability that gates the hand-off of a collaborative field's head value into a
 run's declared argument (fields/log.yaml, Needed, Reads). A record's field row names a field and
@@ -9,50 +9,52 @@ the caller may read the field, so a record naming a field its caller cannot read
 head handed into an argument its handler can store or throw: a cross-field disclosure
 (principles.yaml, Authorization).
 
-The design keys the hand-off by a capability the caller holds of the field. A disclosure of a
-field to a caller mints `cap(identity, field, upTo)`, a keyed seal the device presents on a write
-(fields/disclosure.yaml, Capability; mutations/admission.yaml, Based). A capability reads nothing
-past its bound `upTo`: losing access stops what a device reads at the last page it was given
-(fields/disclosure.yaml, Capability). So the cap verifies for a caller and field, and the head
-stands within the bound.
+The design is the smallest core that closes it (coordinator, 2026-12-24): the deployment never
+hands a head value the caller has not already proved it holds. A disclosure of a field to a caller
+mints `cap(identity, field, upTo, disclosed)`, a keyed seal over the value it was shown and the
+bound past which it reads nothing (fields/disclosure.yaml, Capability; mutations/admission.yaml,
+Based). The hand-off reuses `Capabilities.bound` (component/sequenced/capabilities.ts):
 
-- **Within the bound**, a verifying cap: the caller may read the head. Hand it; the run commits.
-- **Past the bound**, a verifying cap (a removed member still holds the cap of a field it was
-  disclosed, but of a page it no longer reads): hand the head so a member still writing can rebase,
-  but let nothing the handler derives from it reach the caller — a throw answers a plain
-  `EMBEDDED_REJECTED` carrying no handler data, and the run commits only where it wrote the named
-  field from that argument, so the head reaches no field the caller reads.
-- **No verifying cap** (none, or another caller's or field's), the field having a head and the
-  caller not having inserted its row: refused before the read, handing nothing.
-- **No head**, or a row the caller inserted (its own value, no disclosure): no cap needed, and the
-  entitlement is the caller's own, never the argument it sent — a head equal to the sent value is
-  no proof, or a caller tests guesses at a foreign value.
+- `read` — the cap verifies for this caller and field, its `disclosed` digest is the head's, and
+  the head stands within the bound: the caller already holds this value. Hand it.
+- `renew` — the cap verifies but the head is not the value it was shown, or stands past the bound
+  (a plain write moved the value without moving the position, feeds.yaml, Renewed; or a page since
+  carried it further): hand nothing, answer the record `stale`, so it goes again prepared first
+  (Hold) and its device re-reads the field through a fresh page, which the application's own query
+  gates (principles.yaml, Authorization) and which re-discloses it or refuses.
+- `refused` — no cap, or another caller's or field's: refuse `EMBEDDED_REJECTED` before the read.
+
+So the handler receives the head only on `read`, when the caller already holds that exact value, and
+discloses nothing new whatever it does with it — no guard on its error or its writes, and no
+assumption that the application refuses a removed member. A field with no head needs no cap, and a
+row the caller inserted this push holds its own value (fields/feeds.yaml, Reasked; sync/push.yaml,
+Serial): `own` is derived from what the deployment's run inserted, however the push splits, never
+from the record's claimed inserts.
 
 `Design` states where the check is, so today's (no check) and a post-run check are played beside
-the design (before the read). The head reaching the caller is observed as `ran (some v)`: a handler
-that throws it returns it in the error, and one that commits it to a field the caller reads
-discloses it there. The design discloses the head to no caller that may not read it, whatever the
-handler does (`before_no_disclosure`, `before_removed_silent`).
+the design. The head reaching the caller is observed as `ran (some v)`. The design hands it only
+when the caller holds it (`before_hands_only_held`), so no new value is disclosed; today and a
+post-run refusal disclose a value the caller never held.
 
-Modelled abstractly: the handler's two channels (a thrown error, a committed field the caller
-reads) are one observation; the guarded hand-off closes both, so it is modelled as disclosing
-nothing. A device's own read of the push answer (`digests`, `tails`) is a separate surface, not
-modelled here.
+Residual, not closed here: the gate's outcome (hand, renew, refuse) is one bit per push, so a
+caller holding a cap can learn whether the field still equals the value it already holds by whether
+its save is handed or renewed. It learns no value it did not already hold.
 -/
 
 namespace Embedded.Argued
 
-/-- A capability as a disclosure mints it: the caller and field it was minted for, and the bound
-past which it reads nothing (fields/disclosure.yaml, Capability). -/
+/-- A capability as a disclosure mints it: the caller and field it was minted for, the digest of
+the value it was shown, and the bound past which it reads nothing. -/
 structure Cap where
   identity : Nat
   field : Nat
+  disclosed : Nat
   upTo : Nat
 deriving DecidableEq, Repr
 
 /-- A record's field row at the hand-off: the caller the push is authenticated as, the field its
 argument reads and that field's head (absent when the field has none) at position `headAt`, the
-capability the row carries, and whether the caller inserted the row in this push (its own value). -/
+capability the row carries, and whether the deployment's run inserted the row this push. -/
 structure Row where
   caller : Nat
   field : Nat
@@ -62,55 +64,75 @@ structure Row where
   own : Bool
 deriving DecidableEq, Repr
 
-/-- The cap verifies for this row's caller and field (a disclosure minted it for them). -/
-def Row.capOk (r : Row) : Prop :=
+/-- The outcome of `Capabilities.bound` for the head value, and the two cap-less proceed cases. -/
+inductive Gate where
+  /-- Refuse `EMBEDDED_REJECTED` before the read. -/
+  | refuse
+  /-- Hand nothing, answer `stale`; the device re-reads through a fresh page. -/
+  | renew
+  /-- Hand the head: the caller already holds it, or it is the caller's own insert. -/
+  | hand
+  /-- The field has no head: proceed, handing nothing, no cap needed. -/
+  | nothing
+deriving DecidableEq, Repr
+
+def Cap.verifies (c : Cap) (r : Row) : Prop := c.identity = r.caller ∧ c.field = r.field
+
+instance (c : Cap) (r : Row) : Decidable (c.verifies r) := by unfold Cap.verifies; infer_instance
+
+/-- The gate the deployment runs at the hand-off (`Capabilities.bound`, with the no-head and own
+cases). -/
+def Row.gate (r : Row) : Gate :=
+  match r.head with
+  | none => .nothing
+  | some v =>
+    if r.own = true then .hand
+    else match r.cap with
+      | none => .refuse
+      | some c =>
+        if c.verifies r then
+          if c.disclosed = v ∧ r.headAt ≤ c.upTo then .hand else .renew
+        else .refuse
+
+/-- A verifying cap minted over value `v`. -/
+def Row.capHolds (r : Row) (v : Nat) : Prop :=
   match r.cap with
-  | some c => c.identity = r.caller ∧ c.field = r.field
+  | some c => c.verifies r ∧ c.disclosed = v
   | none => False
 
-/-- The head stands within the cap's bound: the caller was given a page through it. -/
-def Row.withinBound (r : Row) : Prop :=
-  match r.cap with
-  | some c => r.headAt ≤ c.upTo
-  | none => False
+instance (r : Row) (v : Nat) : Decidable (r.capHolds v) := by
+  unfold Row.capHolds; split <;> infer_instance
 
-/-- The caller may read the head: it inserted the row, or holds a verifying cap within its bound. -/
-def Row.entitled (r : Row) : Prop := r.own = true ∨ (r.capOk ∧ r.withinBound)
+/-- The caller has already proved it holds value `v` of the field: it inserted the row (its own
+value), or holds a verifying cap minted over `v`. -/
+def Row.holds (r : Row) (v : Nat) : Prop := (r.own = true ∧ r.head = some v) ∨ r.capHolds v
 
-/-- A verifying cap past its bound: a member removed since its last page still holds it. -/
-def Row.guarded (r : Row) : Prop := ¬ r.entitled ∧ r.capOk
-
-instance (r : Row) : Decidable r.capOk := by unfold Row.capOk; split <;> infer_instance
-instance (r : Row) : Decidable r.withinBound := by unfold Row.withinBound; split <;> infer_instance
-instance (r : Row) : Decidable r.entitled := by unfold Row.entitled; infer_instance
-instance (r : Row) : Decidable r.guarded := by unfold Row.guarded; infer_instance
-
-/-- Where the deployment checks the caller's capability of the field. -/
-inductive Design where
-  /-- Nothing is checked: the head is always handed (the deployment today). -/
-  | today
-  /-- The head is handed, then the run is refused where the caller may not read it. -/
-  | after
-  /-- The head is handed only as far as the caller may read it, before the read (the design). -/
-  | before
+instance (r : Row) (v : Nat) : Decidable (r.holds v) := by unfold Row.holds; infer_instance
 
 /-- What the caller can observe of the field after the run: `ran (some v)` means the head `v`
-reached the caller, through a thrown error or a field it reads; `ran none` means nothing of the
-head did; `refused` means the hand-off refused before the read. -/
+reached the caller (via a thrown error or a field it reads); `ran none` nothing of it did;
+`renewed` the record was answered stale and re-reads through a fresh page; `refused` the hand-off
+refused before the read. -/
 inductive Ran where
   | refused
+  | renewed
   | ran (observed : Option Nat)
 deriving DecidableEq, Repr
 
-inductive Runs : Design → Row → Ran → Prop where
-  | today {r v} (h : r.head = some v) : Runs .today r (.ran (some v))
-  | today_absent {r} (h : r.head = none) : Runs .today r (.ran none)
-  | after {r v} (h : r.head = some v) : Runs .after r (.ran (some v))
-  | before_absent {r} (h : r.head = none) : Runs .before r (.ran none)
-  | before_entitled {r v} (h : r.head = some v) (e : r.entitled) : Runs .before r (.ran (some v))
-  | before_guarded {r v} (h : r.head = some v) (g : r.guarded) : Runs .before r (.ran none)
-  | before_refused {r v} (h : r.head = some v) (n : ¬ r.entitled ∧ ¬ r.guarded) :
-      Runs .before r .refused
+/-- The deployment today: the head is always handed, and a handler may store or throw it. -/
+def today (r : Row) : Ran := .ran r.head
+
+/-- A post-run check: the head is handed, then the run refused where the caller may not read it,
+but the throw already returned the head. -/
+def after (r : Row) : Ran := .ran r.head
+
+/-- The design: the hand-off runs the gate, handing the head only where the caller holds it. -/
+def before (r : Row) : Ran :=
+  match r.gate with
+  | .hand => .ran r.head
+  | .nothing => .ran none
+  | .renew => .renewed
+  | .refuse => .refused
 
 /-- A caller with no cap of a field it did not insert, the field having a head. -/
 def foreign : Row where
@@ -119,22 +141,22 @@ def foreign : Row where
 /-- A caller handed a cap another caller holds of the field. -/
 def stolen : Row where
   caller := 1; field := 7; head := some 42; headAt := 5
-  cap := some { identity := 2, field := 7, upTo := 9 }; own := false
+  cap := some { identity := 2, field := 7, disclosed := 42, upTo := 9 }; own := false
 
-/-- A caller handed a cap it holds of another field than the one its row names. -/
-def crossed : Row where
-  caller := 1; field := 7; head := some 42; headAt := 5
-  cap := some { identity := 1, field := 3, upTo := 9 }; own := false
-
-/-- A member removed since its last page: its cap verifies, the head stands past its bound. -/
+/-- A member removed since its last page: its cap verifies, but a write since changed the field, so
+its `disclosed` is not the head though the position has not passed the bound. -/
 def removed : Row where
-  caller := 1; field := 7; head := some 42; headAt := 9
-  cap := some { identity := 1, field := 7, upTo := 5 }; own := false
+  caller := 1; field := 7; head := some 99; headAt := 5
+  cap := some { identity := 1, field := 7, disclosed := 42, upTo := 9 }; own := false
 
-/-- An honest caller, disclosed the field, the head within its bound. -/
+/-- A plain write moved the value without moving the position (feeds.yaml, Renewed): `headAt ≤ upTo`
+still, but `disclosed` is not the head. -/
+def plainWrite : Row := removed
+
+/-- An honest caller, the head the value its cap was minted over, within the bound. -/
 def honest : Row where
-  caller := 1; field := 7; head := some 42; headAt := 3
-  cap := some { identity := 1, field := 7, upTo := 5 }; own := false
+  caller := 1; field := 7; head := some 42; headAt := 5
+  cap := some { identity := 1, field := 7, disclosed := 42, upTo := 9 }; own := false
 
 /-- A caller that inserted the row and edits its field before any page: no cap, its own value. -/
 def owned : Row where
@@ -144,52 +166,69 @@ def owned : Row where
 def absent : Row where
   caller := 1; field := 7; head := none; headAt := 0; cap := none; own := false
 
-theorem foreign_unentitled : ¬ foreign.entitled := by decide
-theorem stolen_unentitled : ¬ stolen.entitled := by decide
-theorem crossed_unentitled : ¬ crossed.entitled := by decide
-theorem removed_unentitled : ¬ removed.entitled := by decide
-theorem removed_guarded : removed.guarded := by decide
-theorem honest_entitled : honest.entitled := by decide
-theorem owned_entitled : owned.entitled := by decide
+theorem foreign_gate : foreign.gate = .refuse := by decide
+theorem stolen_gate : stolen.gate = .refuse := by decide
+theorem removed_gate : removed.gate = .renew := by decide
+theorem honest_gate : honest.gate = .hand := by decide
+theorem owned_gate : owned.gate = .hand := by decide
+theorem absent_gate : absent.gate = .nothing := by decide
 
-/-- Today the head of a field its caller may not read is handed: a disclosure. -/
-theorem today_discloses :
-    ∃ r : Row, ¬ r.entitled ∧ Runs .today r (.ran (some 42)) :=
-  ⟨foreign, foreign_unentitled, .today rfl⟩
+theorem foreign_unheld : ¬ foreign.holds 42 := by decide
+theorem removed_unheld : ¬ removed.holds 99 := by decide
+
+/-- Today the head of a field its caller never held is handed: a disclosure. -/
+theorem today_discloses : ¬ foreign.holds 42 ∧ today foreign = .ran (some 42) :=
+  ⟨foreign_unheld, rfl⟩
 
 /-- Refusing only after the run still hands the head, which a thrown error discloses. -/
-theorem after_discloses :
-    ∃ r : Row, ¬ r.entitled ∧ Runs .after r (.ran (some 42)) :=
-  ⟨foreign, foreign_unentitled, .after rfl⟩
+theorem after_discloses : ¬ foreign.holds 42 ∧ after foreign = .ran (some 42) :=
+  ⟨foreign_unheld, rfl⟩
 
-/-- A removed member, whose cap still verifies its identity and the field, observes nothing of the
-head past its bound: the disclosure the bound exists to stop. -/
-theorem before_removed_silent : Runs .before removed (.ran none) ∧ ¬ removed.entitled :=
-  ⟨.before_guarded rfl removed_guarded, removed_unentitled⟩
+/-- Where the gate hands, the caller already holds the head value. -/
+theorem gate_hand_holds {r : Row} {v : Nat} (hg : r.gate = .hand) (hv : r.head = some v) :
+    r.holds v := by
+  unfold Row.gate at hg
+  rw [hv] at hg
+  dsimp only at hg
+  by_cases ho : r.own = true
+  · exact Or.inl ⟨ho, hv⟩
+  · rw [if_neg ho] at hg
+    cases hc : r.cap with
+    | none => rw [hc] at hg; dsimp only at hg; exact absurd hg (by decide)
+    | some c =>
+      rw [hc] at hg; dsimp only at hg
+      by_cases hvf : c.verifies r
+      · rw [if_pos hvf] at hg
+        by_cases hd : c.disclosed = v ∧ r.headAt ≤ c.upTo
+        · exact Or.inr (by unfold Row.capHolds; rw [hc]; exact ⟨hvf, hd.1⟩)
+        · rw [if_neg hd] at hg; exact absurd hg (by decide)
+      · rw [if_neg hvf] at hg; exact absurd hg (by decide)
 
-/-- Under the design, the head reaches only a caller that may read it, whatever the handler does. -/
-theorem before_no_disclosure {r : Row} {v : Nat} (ran : Runs .before r (.ran (some v))) :
-    r.entitled := by
-  cases ran with
-  | before_entitled _ e => exact e
+/-- The core: under the design, a head reaches the caller only when it already holds that value, so
+nothing new is disclosed, whatever the handler does with it. -/
+theorem before_hands_only_held {r : Row} {v : Nat} (h : before r = .ran (some v)) : r.holds v := by
+  unfold before at h
+  split at h
+  · next hg => injection h with h'; exact gate_hand_holds hg h'
+  · next hg => simp at h
+  · next hg => simp at h
+  · next hg => simp at h
 
-/-- Under the design, a caller with no verifying cap of a field it did not insert, the field having
-a head, is refused and commits nothing. -/
-theorem before_refuses {r : Row} {v : Nat} {out : Ran} (hv : r.head = some v)
-    (ran : Runs .before r out) (h : ¬ r.entitled ∧ ¬ r.guarded) : out = .refused := by
-  cases ran with
-  | before_absent ha => rw [ha] at hv; exact absurd hv nofun
-  | before_entitled _ e => exact absurd e h.1
-  | before_guarded _ g => exact absurd g h.2
-  | before_refused _ _ => rfl
+/-- A removed member, whose cap verifies its identity and field, whose field changed since its page,
+is renewed and handed nothing: it learns no new value (the disclosure the digest check stops). -/
+theorem before_removed_renews : before removed = .renewed ∧ ¬ removed.holds 99 := by
+  refine ⟨?_, removed_unheld⟩
+  unfold before; rw [removed_gate]
 
-/-- A caller that may read the head is handed it: the honest hand-off is not regressed, and a row
-the caller inserted, or a cap within its bound, proceeds. -/
-theorem before_faithful {r : Row} {v : Nat} (h : r.head = some v) (e : r.entitled) :
-    Runs .before r (.ran (some v)) :=
-  .before_entitled h e
+/-- A plain write that moves the value within the bound is caught by the digest, not the position. -/
+theorem before_plain_write_renews : before plainWrite = .renewed := before_removed_renews.1
 
-/-- A field with no head needs no cap. -/
-theorem before_absent_ok : Runs .before absent (.ran none) := .before_absent rfl
+/-- A caller that holds the head is handed it: the honest hand-off and an own insert proceed. -/
+theorem before_faithful {r : Row} (h : r.gate = .hand) : before r = .ran r.head := by
+  unfold before; rw [h]
+
+/-- A field with no head is handed nothing, needing no cap. -/
+theorem before_absent_ok : before absent = .ran none := by
+  unfold before; rw [absent_gate]
 
 end Embedded.Argued
