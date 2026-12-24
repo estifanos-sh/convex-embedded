@@ -191,8 +191,9 @@ Listed:
     whose run read it answers that run where every row the run read is held whole, a refused write's
     revision beside the deployment's; where Unreturned keeps its held result from its run
     (queries/watches.yaml), the run cannot answer and the deployment's copy does, as for any other
-    read, so the refused write's revision shows only through a query that returns the revisions it
-    lists whole, or whose rows another held query does (Own).
+    read, so a query that walks rows it does not return never shows a refused write's revision. One
+    shows it that returns whole the rows it walks and the revisions it lists, or that finds the
+    refusal among the device's notices (Refused) and reads its row by the id it names (Own).
   from:
     [Denial, Kept, sync/pages.Unreturned, queries/watches.Overlay, mutations/settlement.Answered]
 

@@ -233,14 +233,23 @@ impl Txn<'_> {
         landing: &Lodged,
         projection: Option<&Projection>,
     ) -> Result<(), StorageError> {
-        let stands = matches!(landing, Lodged::Rowed { rowed: true, .. })
+        let layered = matches!(landing, Lodged::Rowed { rowed: true, .. });
+        let stands = layered
             || cells
                 .iter()
                 .any(|(_, shown)| !matches!(shown, Shown::Landed))
             || projection.is_some_and(|projection| !projection.units.is_empty());
+        // docs/spec/queries/watches.yaml, Rebuilt; docs/spec/sync/peers.yaml, Released
+        let shown = layered
+            || matches!(landing, Lodged::Unlanded)
+            || cells
+                .iter()
+                .any(|(_, shown)| matches!(shown, Shown::Logged { .. } | Shown::Held { .. }));
         let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.room_rowed(&identity, room, (table, id), stands))
+        self.driver.keys(&mut |keys| {
+            keys.room_rowed(&identity, room, (table, id), stands)?;
+            keys.room_show(&identity, room, (table, id), shown)
+        })
     }
 
     fn room_row(
@@ -425,11 +434,11 @@ impl Txn<'_> {
     }
 
     /// docs/spec/queries/watches.yaml, Rebuilt
-    pub(super) fn room_rowed_in(&self, tables: &[&str]) -> Result<bool, StorageError> {
+    pub(super) fn room_shown_in(&self, tables: &[&str]) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             for table in tables {
-                if keys.room_rowed_in(&identity, table)? {
+                if keys.room_shown_in(&identity, table)? {
                     return Ok(true);
                 }
             }

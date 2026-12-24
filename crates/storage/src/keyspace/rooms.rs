@@ -17,6 +17,8 @@ const FRAMED: i64 = 1;
 const BY_ROW: u8 = 0;
 /// docs/spec/storage/layout.md, `RoomKeys`
 const BY_ROOM: u8 = 1;
+/// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/queries/watches.yaml, Rebuilt
+const SHOWN: u8 = 2;
 /// docs/spec/sync/peers.yaml, Kept
 const OWED: i64 = 2;
 /// docs/spec/sync/peers.yaml, Unsigned
@@ -203,13 +205,13 @@ impl Keys<'_> {
     }
 
     /// docs/spec/queries/watches.yaml, Rebuilt
-    pub(crate) fn room_rowed_in(
+    pub(crate) fn room_shown_in(
         &mut self,
         identity: &str,
         table: &str,
     ) -> Result<bool, StorageError> {
         let prefix = (self.scoped(Table::RoomRowed, identity)?)
-            .tag(BY_ROW)
+            .tag(SHOWN)
             .text(table);
         self.held(&prefix)
     }
@@ -252,6 +254,31 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/queries/watches.yaml, Rebuilt
+    pub(crate) fn room_show(
+        &mut self,
+        identity: &str,
+        room: &str,
+        (table, row): (&str, &str),
+        shown: bool,
+    ) -> Result<(), StorageError> {
+        let Some(ordinal) = self.name(Kind::Room, room)? else {
+            return Ok(());
+        };
+        let key = self
+            .scoped(Table::RoomRowed, identity)?
+            .tag(SHOWN)
+            .text(table)
+            .text(row)
+            .ordinal(ordinal);
+        match (shown, self.read(&key)?.is_some()) {
+            (true, false) => self.write(key, Vec::new()),
+            (false, true) => self.delete(key),
+            (true, true) | (false, false) => {}
+        }
+        Ok(())
+    }
+
     /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Room, Switched
     pub(crate) fn room_unrow(&mut self, identity: &str, room: &str) -> Result<(), StorageError> {
         let Some(ordinal) = self.name(Kind::Room, room)? else {
@@ -271,13 +298,15 @@ impl Keys<'_> {
             },
         )?;
         for (table, row) in rows {
-            self.delete(
-                head.clone()
-                    .tag(BY_ROW)
-                    .text(&table)
-                    .text(&row)
-                    .ordinal(ordinal),
-            );
+            for by in [BY_ROW, SHOWN] {
+                self.delete(
+                    head.clone()
+                        .tag(by)
+                        .text(&table)
+                        .text(&row)
+                        .ordinal(ordinal),
+                );
+            }
         }
         self.clear(&prefix);
         Ok(())

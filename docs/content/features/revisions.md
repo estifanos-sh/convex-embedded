@@ -89,6 +89,10 @@ takes the `revId` of the refusal you showed and clears its place, unless a newer
 there since. A row's refusals stay in its history; a refused call has no row, so nothing lists it
 once it is dismissed.
 
+Find a refused write through `revisions.refused`, never by walking the rows it may be on: a query
+that walks rows and does not return them shows the deployment's answer, and the deployment holds no
+refusal.
+
 They read offline and reactively, and a page of a query that lists them discloses them. A
 revision stays until the application `remove`s it.
 

@@ -1,6 +1,6 @@
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { revisionRowValidator } from "@estifanos-sh/convex-embedded/values";
-import { ConvexError, type GenericId, type Infer, v } from "convex/values";
+import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, revisions, type MutationCtx } from "./_embedded/members";
 import { caller, member } from "./lib/access";
@@ -58,31 +58,38 @@ export const named = replicated.query({
 
 const history = revisions("members");
 
+/** The refusals `refused` looks through a call of {@link revisions}. */
+const NOTICES = 32;
+
 /**
- * A write of this space's members the deployment refused, while it needs you: each member row's
- * newest revision, the newest of those while it is `rejected`, null otherwise. The device keeps a
- * refused write as that revision alone, never through its call (docs/spec/mutations/revisions.yaml,
+ * A write of this space's members the deployment refused, while it needs you: the newest `rejected`
+ * revision of a member row this person has not dismissed, null when there is none. The device keeps
+ * a refused write as that revision alone, never through its call (docs/spec/mutations/revisions.yaml,
  * Archive, Origin), so this is how the Members sheet learns a role change or removal was turned
- * away; `dismiss` removes it once seen.
+ * away; `dismiss` removes it once seen. It looks through the device's own refusals, which the
+ * deployment has none of, and never through the space's members: a query that walks rows it does not
+ * return shows the deployment's answer, which holds no refusal (docs/spec/mutations/revisions.yaml,
+ * Listed, Refused). It reads a row's newest revision by `newest`, never a page of its `list`: only
+ * the device's run reaches the row, so no deployment answer would end that page
+ * (docs/spec/queries/pagination.yaml, Unpinned).
  */
 export const refused = replicated.query({
   args: { space: v.id("spaces") },
   returns: v.union(v.object({ member: v.id("members"), revision: revisionRowValidator }), v.null()),
   handler: async (ctx, { space }) => {
     await member(ctx, space, "viewer");
-    const one = { cursor: null, numItems: 1 };
-    let newest: {
-      member: GenericId<"members">;
-      revision: Infer<typeof revisionRowValidator>;
-    } | null = null;
-    for await (const row of ctx.db
-      .query("members")
-      .withIndex("by_space_and_user", (q) => q.eq("space", space))) {
-      const held = (await history.list(ctx, row._id, one)).page[0];
-      if (held !== undefined && (newest === null || held.createdAt > newest.revision.createdAt))
-        newest = { member: row._id, revision: held };
+    for (let cursor: string | null = null, done = false; !done;) {
+      const listed = await revisions.refused.list(ctx, { cursor, numItems: NOTICES });
+      for (const { place } of listed.page) {
+        const id = ctx.db.normalizeId("members", place);
+        const row = id === null ? null : await ctx.db.get(id);
+        if (row === null || row.space !== space) continue;
+        const [kept = null] = await history.newest(ctx, [row._id]);
+        if (kept?.origin === "rejected") return { member: row._id, revision: kept };
+      }
+      ({ continueCursor: cursor, isDone: done } = listed);
     }
-    return newest?.revision.origin === "rejected" ? newest : null;
+    return null;
   },
 });
 

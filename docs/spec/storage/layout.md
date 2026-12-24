@@ -350,7 +350,10 @@ row's:
   (Ranked), and `[RoomRowed][identity][1][room][table][row]` → nothing, the same link filed by its
   room, the two put and dropped together: each render of the row in the room puts or drops it as
   that holds, a landing of a unit puts it, and the room's unseat reads its own links by room and
-  drops them all, then lets go of the units and print of each row the room held a cell on that no
+  drops them all, with each `[RoomRowed][identity][2][table][row][room]` → nothing, the rows of
+  them whose last render showed a cell the deployment has not answered (docs/spec/sync/peers.yaml,
+  Released) or held a collaborative field's, which alone tell a run that its tables hold a
+  co-member's unreleased write (docs/spec/queries/watches.yaml, Rebuilt), then lets go of the units and print of each row the room held a cell on that no
   other room's link still names, so another room's hold of a row is the link alone, and a landing reads the rooms a row stands in by the row, its document or none,
   and a row no room claims and none stands on lands in no room (docs/spec/sync/peers.yaml,
   Switched).

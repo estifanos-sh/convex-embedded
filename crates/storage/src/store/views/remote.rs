@@ -1059,7 +1059,7 @@ impl Settled<'_> {
     /// docs/spec/queries/watches.yaml, Rebuilt
     pub fn unreleased(&self, tables: &[&str]) -> Result<bool, StorageError> {
         self.store.read(|txn| {
-            Ok(txn.remote_settled_written(tables, i64::MIN)? || txn.room_rowed_in(tables)?)
+            Ok(txn.remote_settled_written(tables, i64::MIN)? || txn.room_shown_in(tables)?)
         })
     }
 
