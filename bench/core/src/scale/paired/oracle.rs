@@ -65,7 +65,9 @@
 //! refused, by mutation id, or a call an emptied store's outbox replayed that the deployment
 //! refused, and each such replay and each refused visit no caller heard is one; **identity**, every
 //! application mutation a device's push ran ran as the account one of its calls was bound to as
-//! it was made (docs/spec/runtime/kernel.yaml, Gated). At `gather`, every
+//! it was made (docs/spec/runtime/kernel.yaml, Gated); **alone**, no record a device pushed carries
+//! a frame of the room of an account no other device stood in (docs/spec/sync/peers.yaml, Scope).
+//! At `gather`, every
 //! device's network up and the deployment refusing each, the world settled between the devices
 //! alone: **local**, each shows every block another made out of the deployment's reach, and none
 //! another removed there.
@@ -2538,6 +2540,8 @@ pub(super) struct Rooms {
     replayed: BTreeSet<(usize, String)>,
     /// The accounts each device's calls were bound to, by device and function (**identity**).
     bound: BTreeMap<(usize, String), Bound>,
+    /// Each account a device's session ever stood in (**alone**).
+    stood_in: BTreeSet<(usize, &'static str)>,
     /// The application mutations the world's setup ran, which no call of the oracle's made.
     setup: usize,
     searches: Searches,
@@ -2693,6 +2697,7 @@ impl Rooms {
             places: Default::default(),
             replayed: BTreeSet::new(),
             bound: BTreeMap::new(),
+            stood_in: BTreeSet::new(),
             setup,
             searches: Searches::default(),
             delivered: Vec::new(),
@@ -7791,6 +7796,7 @@ impl Rooms {
                     self.scheduler = Scheduler::Prompt;
                 }
                 self.identified()?;
+                self.alone()?;
                 self.outboxed()?;
                 self.unrefused()?;
                 self.closed
@@ -8134,6 +8140,52 @@ impl Rooms {
             })
             .map(|(_, heard)| *heard)
             .sum()
+    }
+
+    /// Keeps the account each device's session stands in (**alone**).
+    fn account_stood(&mut self) {
+        for at in 0..self.world.peers.len() {
+            if let Some(account) = self.account(at) {
+                self.stood_in.insert((at, account));
+            }
+        }
+    }
+
+    /// No record a device pushed for itself carries a frame of its account's room where no other
+    /// device ever stood in that account: a device alone in its account log holds no account
+    /// scope, so it signs no frame and its pushes carry none (**alone**;
+    /// docs/spec/sync/peers.yaml, Scope; principles.Cost).
+    fn alone(&mut self) -> Result<(), String> {
+        self.account_stood();
+        let ran = self.world.socket.ran()?;
+        for (at, peer) in self.world.peers.iter().enumerate() {
+            let seat = u64::from(peer.session);
+            let shared = |subject: &str| {
+                self.stood_in
+                    .iter()
+                    .any(|(other, account)| *other != at && subject == format!("session-{account}"))
+            };
+            let framed = ran
+                .iter()
+                .filter(|run| {
+                    run["seat"].as_u64() == Some(seat)
+                        && run["accounted"].as_bool() == Some(true)
+                        && run["carried"].as_bool() != Some(true)
+                        && run["subject"]
+                            .as_str()
+                            .is_some_and(|subject| !shared(subject))
+                })
+                .count();
+            if framed > 0 {
+                self.failed.push((
+                    "alone",
+                    format!(
+                        "device {at} framed {framed} of the records it pushed for the room of an account no other device stood in"
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Every application mutation a device's push ran, each record of a pass, is a call its device
@@ -11269,6 +11321,7 @@ impl Rooms {
     /// The step `act` taken and checked: the check that failed, if one did.
     pub(super) fn step(&mut self, act: &Act) -> Result<Option<(&'static str, String)>, String> {
         self.act(act)?;
+        self.account_stood();
         for at in 0..DEVICES {
             if !self.online(at) {
                 self.searched(at)?;

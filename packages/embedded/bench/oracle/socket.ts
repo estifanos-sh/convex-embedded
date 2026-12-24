@@ -57,6 +57,7 @@ import { Installation } from "../../src/server/installation";
 import { EntropyStream } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { record } from "../../src/lib/record";
+import { decodeNamed } from "../../src/sequence/room/scope";
 import * as actions from "../linear/convex/actions";
 import * as attachments from "../linear/convex/attachments";
 import * as borns from "../linear/convex/borns";
@@ -449,6 +450,8 @@ class Socket {
     carried: boolean;
     outcome: string | null;
     wrote: number;
+    /** Whether its record carried a frame of an account's room (docs/spec/sync/peers.yaml, Scope). */
+    accounted: boolean;
   })[] = [];
   /** Each record a device core's session pushed that the deployment decided, in order: the seat
    * that sent it, its mutation id (the seed its device laid it under), function, arguments and
@@ -840,7 +843,8 @@ class Socket {
         for (const run of this.#registry.applied.splice(0)) {
           const outcome = run.counter === null ? null : (outcomes.get(run.counter) ?? null);
           const wrote = spent?.documentsWritten ?? 0;
-          this.applied.push({ seat: this.#seat, ...run, carried, outcome, wrote });
+          const accounted = Socket.#accounted(request, run.counter);
+          this.applied.push({ seat: this.#seat, ...run, carried, outcome, wrote, accounted });
         }
         const length = (list: unknown): number => (Array.isArray(list) ? list.length : 0);
         const segments: unknown = Reflect.get(
@@ -1146,6 +1150,19 @@ class Socket {
   static #carried(request: unknown): readonly unknown[] {
     const records: unknown = Reflect.get(Object(request), "records");
     return Array.isArray(records) ? records : [];
+  }
+
+  /** Whether the record at `counter` of a push carries a frame of an account's room
+   * (docs/spec/sync/peers.yaml, Scope). */
+  static #accounted(request: unknown, counter: number | null): boolean {
+    const record = Socket.#carried(request).find(
+      (each) => Reflect.get(Object(each), "c") === counter,
+    );
+    const frames: unknown = Reflect.get(Object(record), "y");
+    return (Array.isArray(frames) ? frames : []).some(
+      (frame: unknown) =>
+        decodeNamed(String(Reflect.get(Object(frame), "room"))).kind === "account",
+    );
   }
 
   /** The records a push carries, kept before it runs: a stub names a record that failed, whose
