@@ -881,6 +881,25 @@ export const crossAnswerValidator = () =>
   });
 export type CrossAnswer = Infer<ReturnType<typeof crossAnswerValidator>>;
 
+/** docs/spec/storage/outbox.md, Twice */
+export interface ForwardAsk {
+  readonly replicaId: string;
+  readonly mutationId: string;
+  readonly next?: number;
+  /** docs/spec/sync/reset.md, Pushed; docs/spec/mutations/online.yaml, Barrier */
+  readonly epoch?: string | null;
+  readonly outcome: ForwardOutcome;
+}
+
+/** docs/spec/mutations/replay.yaml, Transport */
+export type CrossAsk = {
+  readonly request: CrossingArgs | { readonly forwarded: ForwardAsk };
+};
+export type CrossReply =
+  | CrossAnswer
+  | { readonly embeddedUnfiled: Value }
+  | { readonly kept: ForwardOutcome | "reclaimed" | "moved" | null };
+
 /**
  * How far a joined run has gone: the order its rows and values were first written in, and how many
  * rows it inserted, in all and of each table, functions it scheduled, upload URLs it made, files it

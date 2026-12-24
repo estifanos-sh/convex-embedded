@@ -6,10 +6,11 @@ Transport:
     A replicated mutation runs on the deployment through its module's generated internal transport,
     the one wrapper sync/pages.yaml Transport states, so the mutation registers exactly the
     arguments and return value it declares and a call of it no replicated mutation runs is a hosted
-    run. Convex validates the mutation's own arguments there; `embeddedTransport` and the
-    transport's answer, which only the deployment's own push and runs build from what the push
-    already validated, carry no validator Convex would parse and check again on every nested call;
-    each list their validator declares goes as pages of at most Convex's 8,192 items an array,
+    run. Convex validates the mutation's own arguments there; `embeddedTransport`, the
+    transport's answer, and what a crossing (`fields:push`) is handed and answers, which only the
+    deployment's own push and runs build from what the push already validated, carry no validator
+    Convex would parse and check again on every call;
+    each list the transport's validator declares goes as pages of at most Convex's 8,192 items an array,
     walked along that validator, and what it holds as `v.any()` (rows, arguments, a handler's value)
     as it is, so no count of rows or fields a call carries fails a nested call untyped.
   from: [principles.Convex, principles.Cost, sync/pages.Transport]

@@ -1,4 +1,5 @@
 import { Rows as Keyed } from "../lib/rows";
+import type { RegisteredMutation } from "convex/server";
 import { ConvexError, type Infer, type ObjectType, v, type Value } from "convex/values";
 import { rootedValidator } from "./roots";
 
@@ -23,7 +24,7 @@ import { Cross } from "./crossing";
 import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
 import { narrowedValidator } from "./status";
-import { crossAnswerValidator, crossingValidator, outcomeValidator } from "../server/batch";
+import type { CrossAsk, CrossReply } from "../server/batch";
 import { heldFields, rowValidator, writtenValidator } from "../schema/embedded";
 import { Stamp } from "./stamp";
 import { Keyrings } from "./keyring";
@@ -110,7 +111,7 @@ import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Compared } from "../../../../docs/spec/fields/cost.yaml";
 import type { CapabilityRefused, Tail as TailLaw } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Calls, Runs } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Calls, Runs, Transport } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Folded } from "../../../../docs/spec/sync/reset.md";
 
@@ -1039,28 +1040,13 @@ export const digest = query({
   },
 });
 
-/** {@link Hold}, {@link Calls} */
-export const push = mutation({
+/** {@link Hold}, {@link Calls}, {@link Transport} */
+export const push: RegisteredMutation<"public", CrossAsk, Promise<CrossReply>> = mutation({
   get args() {
-    // docs/spec/storage/outbox.md, Twice
-    const forwarded = v.object({
-      replicaId: v.string(),
-      mutationId: v.string(),
-      next: v.optional(v.number()),
-      /** docs/spec/sync/reset.md, Pushed; docs/spec/mutations/online.yaml, Barrier */
-      epoch: v.optional(v.union(v.string(), v.null())),
-      outcome: outcomeValidator(),
-    });
-    return { request: v.union(crossingValidator(), v.object({ forwarded })) };
+    return { request: v.any() };
   },
   get returns() {
-    return v.union(
-      crossAnswerValidator(),
-      v.object({ embeddedUnfiled: v.any() }),
-      v.object({
-        kept: v.union(outcomeValidator(), v.literal("reclaimed"), v.literal("moved"), v.null()),
-      }),
-    );
+    return v.any();
   },
   handler: async (ctx, { request }) => {
     if (!("forwarded" in request)) return await new Cross(ctx, request).run();

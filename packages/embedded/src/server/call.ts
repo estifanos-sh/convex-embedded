@@ -33,6 +33,7 @@ import { equalValues } from "../sequence/values";
 import { Roots } from "./roots";
 import {
   type CrossAnswer,
+  type CrossReply,
   type Crossable,
   type CrossingArgs,
   encodeAnswer,
@@ -428,9 +429,10 @@ export class Call {
 
   async #cross(crossing: CrossingArgs): Promise<CrossAnswer> {
     if (crossing.records.length <= 1) Call.#budgeted(crossing);
-    const crossed = await this.#guarded.runMutation(this.installation.component.fields.push, {
-      request: crossing,
-    });
+    const crossed: CrossReply = await this.#guarded.runMutation(
+      this.installation.component.fields.push,
+      { request: crossing },
+    );
     if ("embeddedUnfiled" in crossed) {
       const unfiled = Unfiled.decode(crossed);
       if (unfiled === undefined)
