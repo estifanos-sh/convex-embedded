@@ -2354,12 +2354,21 @@ fn authenticate(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
     Ok((taken[0], taken[1], taken[2]))
 }
 
-/// What `embedded:pull identity` answers a session that names no one.
-pub fn signed_out() -> String {
+/// What `embedded:pull identity` answers a session that names `key`, or no one.
+fn named_identity(key: Option<&str>) -> String {
+    let (key, named) = key.map_or_else(
+        || (String::new(), "null".to_owned()),
+        |key| (key.to_owned(), format!(r#"{{"tokenIdentifier":"{key}"}}"#)),
+    );
     format!(
-        r#"{{"contractId":"{}","identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
+        r#"{{"contractId":"{}","identityKey":"{key}","identity":{named},"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
         storage::CURRENT_WIRE_CONTRACT_ID
     )
+}
+
+/// What `embedded:pull identity` answers a session that names no one.
+pub fn signed_out() -> String {
+    named_identity(None)
 }
 
 /// The mutation frames among `effects`.
@@ -5001,6 +5010,233 @@ fn rekeyed(dir: &Path, n: usize) -> Result<(usize, usize, usize, bool), String> 
     Ok((subscribed, restarts, read, first))
 }
 
+/// A driver on one socket and the versions its deployment's transitions move it through.
+struct Switched {
+    driver: Driven,
+    socket: u32,
+    /// The query set and identity versions of what the driver sent.
+    sent: (u64, u64),
+    /// The version the driver's last transition ended at, its time counted.
+    held: (u64, u64, u64),
+}
+
+impl Switched {
+    /// A session over a store bound to `from`, its socket open, and what it did on opening.
+    fn open(dir: &Path, case: &str, from: Option<&str>) -> Result<(Self, Vec<Effect>), String> {
+        let (store, mut entropy) = store(dir, &format!("switched-{case}"))?;
+        (|| {
+            prepare(&store, &schema())?;
+            store
+                .identity()
+                .write(from.unwrap_or(SIGNED_OUT), None, None)
+        })()
+        .map_err(|error| error.to_string())?;
+        let mut driver = open(
+            store,
+            value::Entropy::new(entropy.read()),
+            Operations::default(),
+        )?;
+        let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+        let mut line = Self {
+            driver,
+            socket,
+            sent: (0, 0),
+            held: (0, 0, 0),
+        };
+        let effects = line.input(Input::Connected {
+            socket,
+            result: Ok(()),
+        });
+        Ok((line, effects))
+    }
+
+    fn effects(&mut self) -> Vec<Effect> {
+        let effects = self.driver.effects();
+        for effect in &effects {
+            let Effect::Send { frame, .. } = effect else {
+                continue;
+            };
+            let Ok(frame) = serde_json::from_str::<serde_json::Value>(frame) else {
+                continue;
+            };
+            match frame["type"].as_str() {
+                Some("ModifyQuerySet") => {
+                    self.sent.0 = frame["newVersion"].as_u64().unwrap_or(self.sent.0);
+                }
+                Some("Authenticate") => self.sent.1 += 1,
+                _ => {}
+            }
+        }
+        effects
+    }
+
+    fn input(&mut self, input: Input<'_>) -> Vec<Effect> {
+        self.driver.input(value::Time::ZERO, input);
+        self.effects()
+    }
+
+    /// The deployment's transition carrying `modification`, run at the versions `at`.
+    fn transition(&mut self, at: (u64, u64), modification: &str) -> Vec<Effect> {
+        let (set, identity, ts) = self.held;
+        let text = format!(
+            r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":{identity},"ts":"{}"}},"endVersion":{{"querySet":{},"identity":{},"ts":"{}"}},"modifications":[{modification}]}}"#,
+            timestamp(ts),
+            at.0,
+            at.1,
+            timestamp(ts + 1)
+        );
+        self.held = (at.0, at.1, ts + 1);
+        let socket = self.socket;
+        self.input(Input::Frame {
+            socket,
+            text: &text,
+        })
+    }
+
+    fn identified(&mut self, query: u64, at: (u64, u64), key: Option<&str>) -> Vec<Effect> {
+        let updated = format!(
+            r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
+            named_identity(key)
+        );
+        self.transition(at, &updated)
+    }
+
+    /// The host's `Authenticate`, as call `call`, under a provider whose token names `key`, or
+    /// its `clearAuth`: every effect until the token is in.
+    fn authenticate(&mut self, call: u64, key: Option<&str>) -> Result<Vec<Effect>, String> {
+        let mut effects = self.input(Input::Call {
+            call,
+            command: Command::Authenticate {
+                provider: key.map(|_| u32::try_from(call).unwrap_or(u32::MAX)),
+            },
+        });
+        let Some(key) = key else {
+            return Ok(effects);
+        };
+        let op = effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Auth { op, .. } => Some(*op),
+                _ => None,
+            })
+            .ok_or("the authentication asked for no token")?;
+        effects.extend(self.input(Input::Token {
+            op,
+            result: Ok(Some(format!("token-{key}"))),
+        }));
+        Ok(effects)
+    }
+}
+
+/// The partitions `effects` answer call 9 with.
+fn settled_as(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Answer {
+                call: 9,
+                answer: Ok(remote::Answered::Identity(accepted)),
+            } => Some(accepted.identity_key.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// docs/spec/sync/auth/switch.yaml, `InPlace`: the token changing from `from`'s to `to`'s while a
+/// session read waits. The deployment answers the read asked before the change as `from`, then a
+/// read asked after it, if the driver asked one, as `to`.
+fn switched(
+    dir: &Path,
+    case: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let (mut line, mut effects) = Switched::open(dir, case, from)?;
+    if from.is_some() {
+        effects = line.authenticate(2, from)?;
+    }
+    let (watched, _) = identity_read(&effects).ok_or("the session read no identity")?;
+    line.identified(watched, line.sent, from);
+    // A query refused for a reset makes the session read its identity again.
+    let refused = format!(
+        r#"{{"type":"QueryFailed","queryId":{watched},"errorMessage":"reset","errorData":{{"code":"EMBEDDED_PROTOCOL_MISMATCH","expected":["{}"]}},"logLines":[]}}"#,
+        storage::CURRENT_WIRE_CONTRACT_ID
+    );
+    let (waiting, _) = identity_read(&line.transition(line.sent, &refused))
+        .ok_or("the refused query started no identity read")?;
+    let before = line.sent;
+    let mut effects = line.authenticate(9, to)?;
+    let after = identity_read(&effects).map(|(query, _)| query);
+    effects.extend(line.identified(waiting, before, from));
+    if let Some(after) = after {
+        effects.extend(line.identified(after, line.sent, to));
+    }
+    Ok(settled_as(&effects))
+}
+
+/// docs/spec/sync/auth/switch.yaml, Refetch: a confirmed token read again, and none given, while
+/// the identity read asked under it waits.
+fn refetched_away(dir: &Path) -> Result<Vec<String>, String> {
+    let (mut line, _) = Switched::open(dir, "refetch", None)?;
+    let effects = line.authenticate(9, Some("user|a"))?;
+    let (waiting, _) = identity_read(&effects).ok_or("the session read no identity")?;
+    let before = line.sent;
+    let op = line
+        .transition(before, "")
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Auth { op, .. } => Some(*op),
+            _ => None,
+        })
+        .ok_or("the confirmed token was not read again")?;
+    let mut effects = line.input(Input::Token {
+        op,
+        result: Ok(None),
+    });
+    let after = identity_read(&effects).map(|(query, _)| query);
+    effects.extend(line.identified(waiting, before, Some("user|a")));
+    if let Some(after) = after {
+        effects.extend(line.identified(after, line.sent, None));
+    }
+    Ok(settled_as(&effects))
+}
+
+/// The gates of an identity read across a token change: a sign-in, a sign-out, a switch of
+/// account and a refetch that signs out.
+fn switches(dir: &Path) -> Result<bool, String> {
+    let mut held = true;
+    for (case, answered, to) in [
+        (
+            "sign-in",
+            switched(dir, "sign-in", None, Some("user|a"))?,
+            "user|a",
+        ),
+        (
+            "sign-out",
+            switched(dir, "sign-out", Some("user|a"), None)?,
+            SIGNED_OUT,
+        ),
+        (
+            "account switch",
+            switched(dir, "account", Some("user|a"), Some("user|b"))?,
+            "user|b",
+        ),
+        ("refetch", refetched_away(dir)?, SIGNED_OUT),
+    ] {
+        let stale = answered.iter().filter(|key| key.as_str() != to).count();
+        held &= report(
+            &format!("authenticate: {case} settled by a read asked before the token"),
+            "answers naming another identity",
+            1,
+            as_i64(stale),
+            as_i64(stale),
+            "0, one answer naming the token's identity",
+            answered == [to],
+        );
+    }
+    Ok(held)
+}
+
 /// The gates of an in-place authentication: no held page taken up before the identity read
 /// answers, and every one once it keeps the store's partition.
 fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
@@ -5072,7 +5308,7 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
         "none (then after Authenticate)",
         early == 0 && after,
     );
-    held &= reasked(dir)?;
+    held &= reasked(dir)? & switches(dir)?;
     let uploads = uploaded(dir)?;
     held &= report(
         "authenticate: a file stored during it",
