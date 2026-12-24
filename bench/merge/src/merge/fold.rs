@@ -16,15 +16,9 @@
 //! - `fold laws` counts the engine's cost laws at `n` and `10n` as `gate` lines (`fold/laws.rs`);
 //! - `fold sweep <writers> <seed> [purged] [cycles] [seeded] [grouped <steps>] [deep] [out.json]`
 //!   runs one seed of the gate's sweeps and prints its failures;
-//! - `fold trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened]` writes a history's calls on
-//!   every fold; `cycles` is the gate's second sweep, eight nodes and nearly every row a move;
-//!   `seeded` reloads every fold from a snapshot at its seed floor, and must author its plain twin;
-//!   `reopened` rebuilds a device's fold now and then as its store does, restoring its held rows;
 //! - `fold seed <writers>...` counts finding a seed floor at each writer count and at 10x;
 //! - `fold snapshot <n>` counts a snapshot's bytes against the live value at `n` and `10n`;
-//! - `fold lag <writers>...` counts the rows between a seed floor and the plain floor at typing rates;
-//! - `fold replay <trace.json>...` replays them, one line per call; `bench/walker.ts fold replay`
-//!   prints the same lines from the TypeScript port.
+//! - `fold lag <writers>...` counts the rows between a seed floor and the plain floor at typing rates.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -37,7 +31,7 @@ mod laws;
 mod sweeps;
 mod traces;
 use sweeps::{gate, grown};
-use traces::{drain, replay, seatings, shifted, trace, typing};
+use traces::{drain, seatings, shifted, typing};
 
 type Fail = Box<dyn std::error::Error>;
 
@@ -623,17 +617,6 @@ pub(super) fn hex(bytes: &[u8]) -> String {
         out.push(char::from_digit(u32::from(byte & 15), 16).unwrap_or('0'));
     }
     out
-}
-
-pub(super) fn unhex(text: &str) -> Result<Vec<u8>, Fail> {
-    (0..text.len())
-        .step_by(2)
-        .map(|at| {
-            text.get(at..at + 2)
-                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-                .ok_or_else(|| Fail::from("a hex string"))
-        })
-        .collect()
 }
 
 const COUNTERS: [&str; 14] = [
@@ -3227,14 +3210,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         Some((command, rest)) if command == "gate" => gate(rest),
         Some((command, rest)) if command == "typing" => typing(rest),
         Some((command, rest)) if command == "laws" => laws::run(rest.first().map(String::as_str)),
-        Some((command, rest)) if command == "trace" => trace(rest),
-        Some((command, rest)) if command == "replay" => rest.iter().try_fold(true, |agreed, path| {
-            for line in replay(path)? {
-                println!("{path} {line}");
-            }
-            Ok(agreed)
-        }),
-        _ => Err("usage: bench-merge merge fold gate <steps> <writers>... | typing <n> | laws [gap|stale] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | replay <trace.json>...".into()),
+        _ => Err("usage: bench-merge merge fold gate <steps> <writers>... | typing <n> | laws [gap|stale]".into()),
     };
     match result {
         Ok(true) => Ok(()),

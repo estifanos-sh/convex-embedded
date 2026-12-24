@@ -68,7 +68,7 @@ A bare `cargo` build needs the C sources once: `node tools/build.ts sources`.
   store), `worker` (the browser, Node and Bun worker runtime), `browser`, `node`, `bun`, `native`
   (React Native host), `bundler` (unplugin, Vite, Metro), `server` (replicated builders),
   `component` (the Convex component; `component/sequenced` the sequencer), `keyrings`, `sequence`
-  (the engine's TypeScript port), `peer` (peer sessions), `local` (device-only function types),
+  (what the component still runs of the engine in TypeScript), `peer` (peer sessions), `local` (device-only function types),
   `schema`, `lib`, `contract`, `devtools`. `bench/` there: the bench and the compatibility gate.
 - `packages/platforms`: the platform packages, `darwin-arm64` and `linux-x64-gnu` (addon, pack
   compiler) and `react-native` (the React Native module; C++ in `cpp/`, `ios/`, `android/`).
@@ -164,8 +164,9 @@ rest is **review**: only a reader checks it. The skills show each rule in real c
 - **Rust** (enforced by clippy and `.ast-grep`): return errors, never panic; no `anyhow`; nothing
   printed on a success path; error construction `#[cold]`, `#[inline(never)]`, `#[optimize(size)]`;
   the replication driver holds no `async`, executor, channel, lock or thread. See `rust-patterns`.
-- **One implementation**: the engine's two ports, `crates/sequence` and `src/sequence`, change
-  together; no reference copies.
+- **One implementation**: the engine is `crates/sequence`, which the component runs as WebAssembly.
+  What `src/sequence` still ports, the chunk core and the log's rows, changes with it until the
+  module takes it over; no reference copies.
 - **Docs** (enforced by `tools/citations.ts`): links and backticked repo paths name tracked files;
   a spec rule is cited by its id (`{@link Held}` in TypeScript, `docs/spec/sync/pages.yaml, Held`
   in Rust).

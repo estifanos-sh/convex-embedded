@@ -27,6 +27,8 @@ import { pathToFileURL } from "node:url";
 
 import { runnerImport } from "vite-plus";
 
+import { engine } from "../../packages/embedded/engine.ts";
+
 import { SOURCES } from "../sources.ts";
 import { compare, sortByOrder } from "./digests.ts";
 
@@ -220,6 +222,7 @@ export const surfaces = async (root: string, target: string): Promise<Surfaces> 
   const run = (what: string): string => read(derive, [what], { cwd: root });
   const { Stored } = (
     await runnerImport<typeof import("./stored.ts")>(join(import.meta.dirname, "stored.ts"), {
+      plugins: [engine],
       configFile: false,
       logLevel: "silent",
       root: join(root, "packages/embedded"),

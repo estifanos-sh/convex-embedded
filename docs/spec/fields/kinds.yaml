@@ -104,7 +104,8 @@ Composed:
 Unwritten:
   rule: >-
     A field an `e.object` declares renders only once a row its view knows reached it: until then the value
-    omits it, as the row does, never its kind's empty value. A write of the empty value on a field
+    omits it, as the row does, never its kind's empty value; a key written `null`, where its
+    validator takes it, renders `null`, as plain Convex keeps it. A write of the empty value on a field
     no known row reached, which no other change authors, reaches it by a map `Assign` of that empty
     value under the field's key, the one value an `Assign` on a declared key may carry, and a write
     omitting it `Unset`s it; once the field's own rows render it, they render over that `Assign`. A

@@ -561,6 +561,48 @@ const profiled = (triple = hostTriple()): { file: string; flags: string[] } => {
   };
 };
 
+// The module the Convex component runs, at most its linear memory's 64 MiB.
+const sequence = (): string => {
+  const target = join(TARGET, "component");
+  const rustflags = [
+    ...WASM_FEATURES.map((feature) => `-Ctarget-feature=${feature}`),
+    "-Clink-arg=--max-memory=67108864",
+  ];
+  const log = cargo(
+    "sequence",
+    [
+      "rustc",
+      "-p",
+      "sequence",
+      ...LIBRARY,
+      "cdylib",
+      "--features",
+      "component",
+      "--profile",
+      "release-wasm",
+      "--target",
+      "wasm32-unknown-unknown",
+      "--config",
+      `target.wasm32-unknown-unknown.rustflags=${JSON.stringify(rustflags)}`,
+      "--locked",
+    ],
+    { CARGO_TARGET_DIR: target, RUSTC: rustc(), ...BUILD_STD },
+  );
+  verify(
+    log,
+    "sequence",
+    "sequence",
+    profile("release-wasm"),
+    "optimize_for_size",
+    WASM_FEATURES,
+    true,
+  );
+  const artifact = join(PACKAGE, "dist/wasm/sequence.wasm");
+  place(join(target, "wasm32-unknown-unknown/release-wasm/sequence.wasm"), artifact);
+  wasmOpt(artifact);
+  return artifact;
+};
+
 const native = (heap: boolean): string => {
   const name = heap ? "release-native-heap" : "release-native";
   const host = hostTriple();
@@ -2940,6 +2982,12 @@ const ARTIFACTS: Record<string, Artifact> = {
       if (flag("--names") && flag("--heap")) fail("--names and --heap: one of them");
       built(await wasm(flag("--names"), flag("--heap")));
     },
+  },
+  sequence: {
+    args: "",
+    does: "the module the Convex component runs into dist/wasm",
+    sources: [],
+    build: async () => built(sequence()),
   },
   native: {
     args: "[--heap]",

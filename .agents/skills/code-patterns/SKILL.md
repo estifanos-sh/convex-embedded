@@ -189,7 +189,7 @@ A cast through `unknown` (**enforced**: `no-double-cast`) and a cast of `fieldVa
 typed from the document it reads (**enforced**: `no-fieldvalue-cast`), are refused.
 
 Not enforced by a gate: about 200 casts in `src` are debt, most of them `xs[i] as T` index narrowing under
-`noUncheckedIndexedAccess` (`packages/embedded/src/sequence/tree.ts`, `lib/digest.ts`). The hook
+`noUncheckedIndexedAccess` (`packages/embedded/src/lib/digest.ts`). The hook
 reports a file whose cast count rises above the lane's base. Narrow with a check (`const x =
 xs[i]; if (x === undefined) throw ...`) or restructure the loop; never add a cast across a
 boundary (a JSON body, a message frame, a store answer): decode it.
@@ -216,9 +216,9 @@ its reason.
 - Code the React Native host reaches runs on Hermes: no `toSorted`/`toReversed`/`toSpliced`,
   no `Blob.arrayBuffer`/`stream`, `Object.groupBy` (**enforced**: oxlint
   `no-restricted-properties`).
-- Each behaviour has one implementation. The engine has two ports and no third:
-  `packages/embedded/src/sequence` and `crates/sequence`, held to one output by `--race gates --rows parity`. A
-  change to one is a change to both. A "reference" or "oracle" copy is dead code
+- Each behaviour has one implementation. The engine is `crates/sequence`;
+  `packages/embedded/src/sequence` ports only what the component still runs in TypeScript, held to
+  one output by `--race gates --rows parity`, and a change to that part is a change to both. A "reference" or "oracle" copy is dead code
   (**enforced** for what nothing imports: `vp run dead`). Small helpers are shared, not copied: a
   three-way order is `compare` (`packages/embedded/src/lib/compare.ts`; **enforced**:
   `no-three-way-ternary`).

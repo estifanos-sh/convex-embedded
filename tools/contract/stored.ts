@@ -14,6 +14,7 @@ import { State } from "../../packages/embedded/src/component/chunked/state.ts";
 import { Revisions } from "../../packages/embedded/src/component/revision.ts";
 import { Room } from "../../packages/embedded/src/component/room.ts";
 import schema from "../../packages/embedded/src/component/schema.ts";
+import { Fold } from "../../packages/embedded/src/component/sequenced/fold.ts";
 import { Fragment } from "../../packages/embedded/src/component/sequenced/fragment.ts";
 import { Judged } from "../../packages/embedded/src/component/sequenced/judged.ts";
 import {
@@ -59,7 +60,6 @@ import { type Span, Text } from "../../packages/embedded/src/sequence/chunk/text
 import { Tie } from "../../packages/embedded/src/sequence/chunk/tie.ts";
 import { Valued } from "../../packages/embedded/src/sequence/chunk/valued.ts";
 import { Values } from "../../packages/embedded/src/sequence/chunk/values.ts";
-import { Fold } from "../../packages/embedded/src/sequence/fold/field.ts";
 import { Frontier } from "../../packages/embedded/src/sequence/fold/frontier.ts";
 import { type Form, type Op as LogOp, Row } from "../../packages/embedded/src/sequence/fold/row.ts";
 import { Id } from "../../packages/embedded/src/sequence/id.ts";

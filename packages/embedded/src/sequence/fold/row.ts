@@ -356,6 +356,15 @@ export function opsBytes(ops: readonly Op[]): Uint8Array {
 }
 
 /** {@link RowLaw} */
+/** {@link Unsettled} */
+export const PENDING = Number.MAX_SAFE_INTEGER;
+
+export interface Placed {
+  readonly id: Id;
+  readonly anchor: Id | undefined;
+  readonly side: Side;
+}
+
 export class Row {
   constructor(
     readonly writer: Writer,

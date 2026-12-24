@@ -1,5 +1,5 @@
 import { Id } from "../../sequence/id";
-import type { Placed } from "../../sequence/fold/positions";
+import type { Placed } from "../../sequence/fold/row";
 import type { Side } from "../../sequence/fold/row";
 import type { Seat as SeatLaw } from "../../../../../docs/spec/fields/conflicts.yaml";
 

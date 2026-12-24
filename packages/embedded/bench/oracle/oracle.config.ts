@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite-plus";
 
+import { engine } from "../../engine";
 import { EXPORTS } from "./exports";
 
 const source = (path: string): string =>
@@ -14,6 +15,7 @@ const source = (path: string): string =>
 export default defineConfig({
   root: fileURLToPath(new URL("../../", import.meta.url)),
   logLevel: "warn",
+  plugins: [engine],
   resolve: {
     alias: EXPORTS.map(([exported, path]) => ({
       find: `@estifanos-sh/convex-embedded/${exported}`,

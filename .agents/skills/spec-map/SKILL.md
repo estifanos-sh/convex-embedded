@@ -35,9 +35,9 @@ Rules:
   cause become the one rule that says why, and a rule the code does not follow, that no principle
   requires, is deleted, never kept for history. A falsity found is corrected or deleted in the
   change that finds it.
-- The engine has two ports held to one output: a rule about fields, conflicts or ids binds
-  `crates/sequence` and `packages/embedded/src/sequence` alike, and a change to one is a change to
-  both (`node packages/embedded/bench/run.ts --race gates --rows parity` holds them).
+- A rule about fields, conflicts or ids binds `crates/sequence`, and where the component still
+  ports it, `packages/embedded/src/sequence` alike
+  (`node packages/embedded/bench/run.ts --race gates --rows parity` holds them).
 - When the code and a rule disagree, neither is presumed right: find which one the Principles in
   `AGENTS.md` and Convex's own behaviour support, and fix the other.
 

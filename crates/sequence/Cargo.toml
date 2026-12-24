@@ -1,6 +1,6 @@
 [package]
 name = "sequence"
-description = "The collaborative fields' engine: the chunk core, the order-free fold, and model A's write law for every collaborative kind, held line for line to `packages/embedded/src/sequence`"
+description = "The collaborative fields' engine: the chunk core, the order-free fold, and model A's write law for every collaborative kind, which the Convex component also runs as WebAssembly"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +15,8 @@ doctest = false
 [features]
 # The bench's counters; never in a shipped build, `tools/build.ts` refuses it.
 counters = []
+# The exports of the module the Convex component runs (`node tools/build.ts sequence`).
+component = []
 
 [dependencies]
 rustc-hash = { workspace = true }

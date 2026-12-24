@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { transformWithOxc } from "vite-plus";
 import { defineConfig } from "vite-plus/pack";
 
+import { engine } from "./engine.ts";
+
 const tsgo = { path: fileURLToPath(new URL("../../node_modules/.bin/tsrs", import.meta.url)) };
 
 const { version } = JSON.parse(
@@ -152,7 +154,6 @@ const neverBundle = [
   "solid-js",
   "solid-js/web",
   "solid-js/store",
-  /\.wasm$/,
   // The Bun addon entry names its `.node` artifact with a literal specifier so that
   // `bun build --compile` can embed it. Resolving it here would inline a 21 MB binary.
   /\.node$/,
@@ -195,6 +196,8 @@ const main = defineConfig({
     codeSplitting: {
       // Apart from `table`, or every chunk that throws an error pulls in `convex/server`.
       groups: [
+        // Its own chunk, so only the component modules that fold the field log load its bytes.
+        { name: "engine", test: /sequence\.wasm$/, priority: 1 },
         { name: "error", test: /src[\\/]lib[\\/](error|refusal)\.ts$/, priority: 1 },
         { name: "table", test: /src[\\/]schema[\\/](table|meta|shape)\.ts$/ },
         { name: "crossing", test: (id: string) => crossing.has(id) && !client.has(id) },
@@ -203,6 +206,7 @@ const main = defineConfig({
     },
   },
   deps: { neverBundle },
+  plugins: [engine],
 });
 
 /**

@@ -116,7 +116,8 @@ mutations through `embedded:push`, watches the deployment's copy of each page of
 through `embedded:pull`, follows each collaborative field's feed or chunks, transfers files, and
 carries the application's own deployment functions on the same socket
 ([remote](./crates/remote.md)). `crates/sequence` is the merge engine for collaborative
-fields, with a TypeScript port in `packages/embedded/src/sequence` for the deployment
+fields; the component runs its field log as WebAssembly and still ports the chunk core in
+`packages/embedded/src/sequence`
 ([sequence](./crates/sequence.md)).
 
 **The deployment.** The application exports `push` and `pull` from `defineEmbedded`

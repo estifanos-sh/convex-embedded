@@ -6,7 +6,6 @@
 import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -20,7 +19,6 @@ import { parseArgs } from "node:util";
 
 import { signingKey } from "./benchkey.ts";
 import { CarriedCheck } from "./runner/carried.ts";
-import { Folds } from "./runner/merge.ts";
 import { NearbyCheck } from "./runner/nearby.ts";
 import { StagedCheck } from "./runner/staged.ts";
 import { TypistsCheck } from "./runner/typists.ts";
@@ -38,8 +36,8 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
   --race gates              the gates only a count, a byte or a second port can fail, one table
                             failing on any red: the rows of --rows
   --rows R,...              with --race gates; default parity,store,crypto,costs,peer
-                              parity      the merge engine's fold and chunk laws and its two
-                                          ports' parity, and the keyed register against its Lean
+                              parity      the merge engine's fold and chunk laws, the chunk
+                                          core's two ports' parity, and the keyed register against its Lean
                                           oracle
                               store       the LSM, the memtable, the outbox, the cipher, the index
                                           order and search
@@ -274,57 +272,14 @@ const oracleRace = async (prefix: string): Promise<void> => {
 };
 
 /**
- * Hold the order-independent fold to its laws and its two ports to one output: typing at a
- * text's and a list's end and front costs one log factor at `n` and `10n`, and every line of each
- * trace both ports replay must match. The fold's own gate is the `slow` row.
+ * Typing at a text's and a list's end and front costs the order-independent fold one log factor at
+ * `n` and `10n`. The fold's own gate is the `slow` row.
  */
-const foldParity = async (runner: string, prefix: string, say: string[]): Promise<string[]> => {
-  const harness = built("bench-merge");
-  const folder = join(workspace.scratch, "folds");
-  mkdirSync(folder, { recursive: true });
-  const traced = (...rest: string[]) => workspace.job(harness, ["merge", "fold", ...rest]);
-  const typing = traced("typing", "2000");
-  const generated = Folds.TRACES.map(([seed, steps, writers, purged]) => {
-    const path = join(folder, `fold-${seed}-${steps}-${writers}${purged ? "-purged" : ""}.json`);
-    const job = existsSync(path)
-      ? Promise.resolve({ output: "", code: 0 })
-      : workspace.job(harness, [
-          "merge",
-          "fold",
-          "trace",
-          String(seed),
-          String(steps),
-          String(writers),
-          path,
-          ...(purged ? ["purged"] : []),
-        ]);
-    return { path, job };
-  });
-  const cycles = join(folder, "fold-cycles.json");
-  const floored = join(folder, "fold-seeded.json");
-  const reopened = join(folder, "fold-reopened.json");
-  const written = await Promise.all([
-    ...generated.map((each) => each.job),
-    traced("trace", "3", "600", "3", cycles, "cycles"),
-    traced("trace", "3", "1200", "3", floored, "seeded"),
-    traced("trace", "5", "1200", "3", reopened, "reopened"),
-  ]);
-  const red: string[] = [];
-  for (const [place, ran] of written.entries())
-    if (ran.code !== 0) red.push(`a fold trace (${place}) exited ${ran.code}`);
-  const done = await typing;
+const foldTyping = async (prefix: string, say: string[]): Promise<string[]> => {
+  const done = await workspace.job(built("bench-merge"), ["merge", "fold", "typing", "2000"]);
   writeFileSync(at(prefix, "fold-typing.jsonl"), done.output);
   say.push(done.output.trim());
-  if (done.code !== 0) red.push(`fold-typing exited ${done.code}`);
-  const paths = [...generated.map((each) => each.path), cycles, floored, reopened];
-  const [rust, typescript] = await Promise.all([
-    workspace.job(harness, ["merge", "fold", "replay", ...paths]),
-    workspace.job("node", [runner, "fold", "replay", ...paths]),
-  ]);
-  writeFileSync(at(prefix, "fold.txt"), rust.output);
-  const folds = new Folds(rust.output, typescript.output);
-  say.push(folds.table().text);
-  return [...red, ...folds.failures];
+  return done.code === 0 ? [] : [`fold-typing exited ${done.code}`];
 };
 
 /**
@@ -463,14 +418,14 @@ const outcomeParity = async (runner: string, prefix: string): Promise<string[]> 
   });
 };
 
-/** The fold and chunk parity between the Rust and TypeScript ports, over the engine's laws, and
- * the outcome's ports against its Lean oracle. */
+/** The fold's typing, the chunk core's parity between the Rust and TypeScript ports over the
+ * engine's laws, and the outcome's ports against its Lean oracle. */
 const parityRace = async (prefix: string): Promise<string[]> => {
   await workspace.cargo("-p", "bench-merge", "--profile", "trace");
   const runner = await walkerBuild();
   const [folded, chunked] = [[] as string[], [] as string[]];
   const [fold, chunk, outcome] = await Promise.all([
-    foldParity(runner, prefix, folded),
+    foldTyping(prefix, folded),
     chunkParity(runner, prefix, chunked),
     outcomeParity(runner, prefix),
   ]);

@@ -25,9 +25,10 @@ engines, each for the kinds the product runs on it, and what both share:
 - ids, writers and Convex's index sort key, Convex's bounds (`Fits`), and the codec the fold's
   rows spell their ids in (`codec`).
 
-`packages/embedded/src/sequence` is the same engine in TypeScript, for the deployment. The merge
-gates (`node packages/embedded/bench/run.ts --race gates --rows parity`) hold the two ports to one output; a
-change to one is a change to both.
+The component runs the order-free fold as WebAssembly, built by `node tools/build.ts sequence`
+(`component.rs`). `packages/embedded/src/sequence` is the chunk core in TypeScript, for the
+deployment. The merge gates (`node packages/embedded/bench/run.ts --race gates --rows parity`) hold
+the two to one output; a change to one is a change to both.
 
 ## The idea
 

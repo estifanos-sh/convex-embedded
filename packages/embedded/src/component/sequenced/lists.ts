@@ -6,7 +6,7 @@ import { LIMITS } from "../../lib/limits";
 import { checkFits } from "../../sequence/fits";
 import type { Path } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
-import { Fold } from "../../sequence/fold/field";
+import { Fold } from "./fold";
 import { type Op, Row } from "../../sequence/fold/row";
 import { type Frontier } from "../../sequence/fold/frontier";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
@@ -344,7 +344,7 @@ function foldLater(fold: Fold, rows: readonly Row[], seeded: View): void {
       putRow(fold, row, seeded);
     } catch (error) {
       if (!(error instanceof EmbeddedError)) throw error;
-      throw UNHELD.has(error.message)
+      throw UNHELD.has(error.message.split(", in row ")[0] ?? "")
         ? hostedError("EMBEDDED_INVALID_ARGUMENT", error.message)
         : hostedFailure(error);
     }

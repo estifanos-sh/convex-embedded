@@ -14,7 +14,7 @@ from this repository.
 | [`value`](./value.md)       | The binary codec and the Convex `Value` every boundary crosses                                                                                                                      |
 | [`lsm`](./lsm.md)           | A log-structured key-value engine, the store's: immutable sorted segments and a two-slot manifest, each unit sealed under AES-256-GCM, over any file IO, its log the store's outbox |
 | [`storage`](./storage.md)   | The device store: typed keyspaces over the log-structured engine, collaborative fields, search and queries                                                                          |
-| [`sequence`](./sequence.md) | The collaborative fields' engine: the chunk core, the order-free fold, and model A's write law for every collaborative kind, held line for line to `packages/embedded/src/sequence` |
+| [`sequence`](./sequence.md) | The collaborative fields' engine: the chunk core, the order-free fold, and model A's write law for every collaborative kind, the component's Wasm module among its builds           |
 | [`seal`](./seal.md)         | End-to-end sealing on the device: device keys, keyrings and their signed logs, HPKE wraps, sender records and sealed values in frozen layouts                                       |
 | [`remote`](./remote.md)     | The replication driver: a sans-IO state machine speaking Convex's sync protocol over the local store                                                                                |
 | [`endpoint`](./endpoint.md) | The iroh-compatible endpoint every host runs, sans-IO: noq-proto under iroh's TLS, and the relay's protocol over a byte stream or a host's WebSocket                                |

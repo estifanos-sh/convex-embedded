@@ -7,7 +7,7 @@ import { hostedError } from "../../lib/error";
 import { Id } from "../../sequence/id";
 import { Writer } from "../../sequence/writer";
 import { type Side, opAnchor } from "../../sequence/fold/row";
-import type { Placed } from "../../sequence/fold/positions";
+import type { Placed } from "../../sequence/fold/row";
 import { findSeat } from "./seat";
 import type { View } from "./view";
 import { equalValues } from "../../sequence/values";

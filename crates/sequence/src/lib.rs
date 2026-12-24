@@ -2,6 +2,8 @@
 
 pub mod chunk;
 pub mod codec;
+#[cfg(feature = "component")]
+pub mod component;
 mod diff;
 mod dir;
 mod error;

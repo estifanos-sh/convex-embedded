@@ -165,14 +165,16 @@ name what you reused in the report. The per-edit hook reports a copy as you writ
 - **Use this for:** deciding what stands at a room cell.
 - **Never build:** a cell map, cell numbering or change log that outlives the writes in it.
 
-### The sequence engine (both ports, change together)
+### The sequence engine
 
 - **Files:** `crates/sequence` (`chunk/` keys, mint, `chunk::rank::Rank`, `fold/`, `diff`,
-  `codec`); `packages/embedded/src/sequence` (mirror). `--race gates --rows parity` holds them to one output.
+  `codec`). The component runs `fold/` as WebAssembly (`component.rs`,
+  `packages/embedded/src/component/sequenced/fold.ts`); `packages/embedded/src/sequence` still ports
+  `chunk/`, held to one output by `--race gates --rows parity`.
 - **For:** ordering chars and items by key, chunks by router, framed writes by `Rank` (principal,
   stamp, chain, room form, op).
 - **Cost:** O(log s) per insert within a chunk of at most 4,096; mint is LogootSplit.
-- **Use this for:** any new order: add a `Rank` form in both ports.
+- **Use this for:** any new order: add a `Rank` form, in both ports where the chunk core is ported.
 - **Never build:** a second order type with its own comparison in one port.
 
 ### Events, not polls

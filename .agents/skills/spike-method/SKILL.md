@@ -20,7 +20,7 @@ changes, and no model is prototyped in Python or another throwaway language (own
   and prints canonical JSON.
 - Random and exhaustive exploration runs in the compiled oracle, not a script: it replayed 5,727
   orders in 0.46 s.
-- The oracle becomes the parity check for both ports in `--race gates --rows parity`, so the model that settled
+- The oracle becomes the parity check for what two ports still share in `--race gates --rows parity`, so the model that settled
   the design is the one the code is held to. A Python simulator found nothing the Lean model did
   not, and its blind spots went unseen until a second model existed.
 - Each model cites the spec rules it models (`fields/conflicts.yaml, Framed`), so a spec change
@@ -101,10 +101,10 @@ into the product change; never land a spike beside the product path.
 
 Do not reopen these without new evidence of the kind above and the owner's word.
 
-- **No wasm engine inside Convex.** A Convex function loads its module on every call, so a WASM
-  engine there pays its instantiation per call. The deployment runs the TypeScript port
-  (`packages/embedded/src/sequence`); the device runs Rust. Two ports, held to one output by
-  `--race gates --rows parity`.
+- **One engine, in Rust** (owner, 2026-12-24). The component runs `crates/sequence` as
+  WebAssembly; the spike measured it no slower than the TypeScript port and byte for byte the
+  same. The module's bytes are inlined by the build and compiled at first use. What is still in
+  TypeScript moves to the module and is deleted, never kept beside it or behind a switch.
 - **One oracle, no example suites** (owner, 2026-11-29). Quality comes from reading the paths
   (audits, sweeps), cross-model review, the static gates, the bench's product checks, the
   two-engine parity races and the seeded whole-system oracle (`--race oracle`). Do not add a test
