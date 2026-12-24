@@ -4645,21 +4645,25 @@ const shapesAxis = async (size: number): Promise<void> => {
         const wait = began + at * every - performance.now();
         if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
         if (beside !== undefined && others.length * beside <= at * every) {
-          const theirs = text(record(await owner.ask("read", { tag: "beside" }))?.f0) ?? "";
           others.push(
-            owner.ask<{ at: number; refused?: string }>("burst", {
+            owner.ask<{ at: number; refused?: string }>("type", {
+              tag: "beside",
               name: "shapes:type",
-              list: [{ id, f0: marked(theirs, 1, others.length) }],
+              args: { id },
+              by: 1,
+              at: others.length,
               parallel: true,
               beside: true,
             }),
           );
         }
-        const shown = text(record(await each.ask("read", { tag: "typed" }))?.f0) ?? "";
         calls.push(
-          each.ask<{ at: number; refused?: string }>("burst", {
+          each.ask<{ at: number; refused?: string }>("type", {
+            tag: "typed",
             name: "shapes:type",
-            list: [{ id, f0: marked(shown, 0, at) }],
+            args: { id },
+            by: 0,
+            at,
             parallel: true,
             beside: true,
           }),

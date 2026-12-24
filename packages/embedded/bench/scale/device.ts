@@ -470,10 +470,10 @@ class Device {
    * answer handed between a read and its call would make the call one that deletes what the screen
    * showed (docs/spec/fields/base.yaml, Landed).
    */
-  async type(tag: string, name: string, args: Args, by: number, at: number) {
+  async type(tag: string, name: string, args: Args, by: number, at: number, beside = false) {
     const shown = text(record(this.read(tag))?.f0);
     if (shown === undefined) throw new Error(`${tag} shows no text to type into`);
-    return await this.burst(name, [{ ...args, f0: marked(shown, by, at) }]);
+    return await this.burst(name, [{ ...args, f0: marked(shown, by, at) }], beside);
   }
 
   memory(): Record<string, number> {
@@ -625,6 +625,7 @@ const handle = async (request: Record<string, unknown>): Promise<unknown> => {
         args,
         Number(request.by),
         Number(request.at),
+        request.beside === true,
       );
     case "record":
       return device.record(String(request.tag));
