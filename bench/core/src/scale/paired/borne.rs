@@ -385,8 +385,9 @@ fn moved_gates(moved: &Moved) -> bool {
 
 /// What [`refused`] came to for one kind of row: the records of the failed function the deployment
 /// filed refused, whether her first memo settled answered, whether the socket carried her sender
-/// append twice, the same request, both answered at one head and length, whether the write after
-/// them settled answered, and how many sender records of hers the deployment holds for the vault.
+/// append twice, the same request, both answered filed (docs/spec/sync/keys.yaml, Ordered), whether
+/// the write after them settled answered, and how many sender records of hers the deployment holds
+/// for the vault.
 struct Refused {
     failed: usize,
     first: bool,
@@ -482,11 +483,7 @@ fn refused(pack: &str, program: &str, dir: &Path, sealed: bool) -> Result<Refuse
     };
     let heard = world.socket.heard.take().unwrap_or_default();
     let resent = appends(&heard).into_values().any(|(sent, answers)| {
-        sent == 2
-            && answers.len() == 2
-            && answers.iter().all(|answer| answer["length"].is_number())
-            && answers[0]["head"] == answers[1]["head"]
-            && answers[0]["length"] == answers[1]["length"]
+        sent == 2 && answers.len() == 2 && answers.iter().all(|answer| answer["filed"] == true)
     });
     let next = if sealed {
         world.loaded(0, CallKind::Mutation, "vaults:memo", &memo(1.0))
@@ -559,7 +556,7 @@ fn refused_gates(runs: &[Refused; 2]) -> bool {
                 String::from("unsettled"),
             ),
             (
-                format!("the socket carries her sender append again on rejoin, the same request, answered at the head and length it first took, before {how} row"),
+                format!("the socket carries her sender append again on rejoin, the same request, answered filed both times, before {how} row"),
                 run.resent,
                 String::from("not resent and answered held"),
             ),
