@@ -547,11 +547,8 @@ export class Cross {
         for (const { table, localId } of Inserts.decode(pushed.inserts))
           this.#inserted.set(table, localId, true);
     const { held } = args;
+    const places = held === undefined || first === undefined ? [] : Paged.decode(args.places);
     if (held !== undefined && first !== undefined) {
-      const places = Paged.decode(args.places);
-      for (const { table, rowId, row } of places)
-        if (row.gone !== undefined)
-          this.#dropped.set(table, rowId, { table, rowId, fields: row.gone });
       this.#heads = new Heads(
         this.ctx,
         {
@@ -588,6 +585,9 @@ export class Cross {
           admissions: new Admissions(this.ctx, undefined, this.#viewed),
         };
     }
+    for (const { table, rowId, row } of places)
+      if (row.gone !== undefined)
+        this.#dropped.set(table, rowId, { table, rowId, fields: row.gone });
     // docs/spec/fields/ids.yaml, Prefix; docs/spec/mutations/admission.yaml, Bound
     if (
       (args.retired ?? []).length > 0 &&
