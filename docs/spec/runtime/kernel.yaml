@@ -625,7 +625,10 @@ Reopened:
     reconnect clock does not start afresh; the host's answer to a POST stays with the POST among
     the operations until a store takes its receipt, whatever ended the store while it settled, so a
     POST the ended instance left, answered or not, is settled by the reopened store, and the reopen,
-    unlike a close (Freed), waits on no POST (files/upload.yaml, Answer); the reports the host
+    unlike a close (Freed), waits on no POST (files/upload.yaml, Answer); neither a reopen nor a close
+    waits on a forwarded call held since an emptying until its account is read (sync/reset.md,
+    Carried), which only an open store places: the reopened core holds it for that read, and a close
+    answers it (storage/close.md, Drained); the reports the host
     observes (Reported) are observed still, the first of each whole, for no host is told of a
     reopen; the watches' commit sequence carries on, so no answer stands below one the host took,
     and each watch its last answer, which it holds while its first run on the reopened store loads

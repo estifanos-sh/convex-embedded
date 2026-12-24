@@ -193,6 +193,7 @@ impl Core {
         #[cfg(feature = "counters")]
         fresh.store.carry_fault(&self.store);
         fresh.recovered = std::mem::take(&mut self.recovered);
+        fresh.reopen = self.reopen;
         if emptied {
             fresh.emptied();
         }

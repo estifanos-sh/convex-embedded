@@ -868,16 +868,19 @@ impl Hosted {
             && self.awaiting.is_empty()
             && self.mutations.is_empty()
             && self.deferred.is_empty()
-            && !self.unplaced()
+            && !self.placing()
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Barred
+    fn placing(&self) -> bool {
+        self.placing
+            .iter()
+            .any(|(_, placing)| matches!(placing, Anchored::Deferred(_)))
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
     fn unplaced(&self) -> bool {
-        !self.rejoining.is_empty()
-            || self
-                .placing
-                .iter()
-                .any(|(_, placing)| matches!(placing, Anchored::Deferred(_)))
+        !self.rejoining.is_empty() || self.placing()
     }
 }
 
