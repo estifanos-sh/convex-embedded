@@ -713,6 +713,24 @@ impl Field {
         }
     }
 
+    /// docs/spec/sync/driver.yaml, Follow
+    #[must_use]
+    pub fn queued(&self) -> bool {
+        let stage = match self {
+            Self::Text(chars) => chars
+                .records
+                .values()
+                .next_back()
+                .map(|record| record.stage),
+            Self::Kinds(containers) => containers
+                .records
+                .values()
+                .next_back()
+                .map(|record| record.stage),
+        };
+        stage.is_some_and(|stage| !stage.answered())
+    }
+
     #[must_use]
     pub fn holding(&self) -> bool {
         self.pending()

@@ -358,6 +358,8 @@ struct Tracks {
     folded: BTreeSet<(u64, Dot)>,
     /// docs/spec/principles.yaml, Cost
     writers: BTreeMap<Writer, usize>,
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/principles.yaml, Cost
+    pushes: BTreeMap<Writer, BTreeMap<u64, usize>>,
     owned: usize,
     folds: usize,
 }
@@ -384,6 +386,16 @@ impl Tracks {
         }
         if tracked.folded.is_some() {
             self.folds = self.folds.saturating_add_signed(by);
+            return;
+        }
+        let pushes = self.pushes.entry(tracked.writer).or_default();
+        let records = pushes.entry(tracked.ts).or_default();
+        *records = records.saturating_add_signed(by);
+        if *records == 0 {
+            pushes.remove(&tracked.ts);
+        }
+        if pushes.is_empty() {
+            self.pushes.remove(&tracked.writer);
         }
     }
 
@@ -543,6 +555,29 @@ impl Awaited {
         crate::visit(writers.len());
         writers.retain(|writer| self.holds(*writer));
         writers
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/principles.yaml, Cost
+    fn pushes(&self, writer: Writer) -> usize {
+        let base = self.base.pushes.get(&writer);
+        let held = base.map_or_default(BTreeMap::len);
+        let Some(staged) = &self.staged else {
+            return held;
+        };
+        let records = |pushes: Option<&BTreeMap<u64, usize>>, ts: &u64| {
+            pushes
+                .and_then(|pushes| pushes.get(ts))
+                .copied()
+                .unwrap_or(0)
+        };
+        let gone = staged.gone.pushes.get(&writer);
+        let left = |ts: &u64| records(base, ts) > records(gone, ts);
+        let added = staged.index.pushes.get(&writer).into_iter().flatten();
+        let added = added.filter(|(ts, _)| !left(ts)).count();
+        let emptied = gone.into_iter().flatten();
+        let emptied = emptied.filter(|(ts, _)| !left(ts)).count();
+        crate::visit(added + emptied);
+        (held + added).saturating_sub(emptied)
     }
 
     /// docs/spec/sync/link.yaml, Folded
@@ -2741,6 +2776,20 @@ impl Held {
         self.fields
             .get(name)
             .and_then(|holding| holding.answered.map(|(control, _)| control))
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    #[must_use]
+    pub(crate) fn owned(&self, name: &str) -> bool {
+        let Some(holding) = self.fields.get(name) else {
+            return false;
+        };
+        let (Some((Some(held), _)), Listed::Now(page)) = (holding.answered, holding.page) else {
+            return false;
+        };
+        let folds = (page.row).and_then(|shown| shown.counter.checked_sub(held.counter));
+        let pushes = u64::try_from(holding.pending.pushes(self.writer)).unwrap_or(u64::MAX);
+        !holding.ask && folds.is_some_and(|folds| folds > 0 && folds <= pushes)
     }
 
     /// docs/spec/sync/link.yaml, Folded

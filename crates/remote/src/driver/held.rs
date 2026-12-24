@@ -1983,6 +1983,14 @@ impl Watch {
         if asked && wants.iter().all(|want| self.open.contains_key(want)) {
             return Ok(None);
         }
+        // docs/spec/sync/driver.yaml, Follow
+        if Self::owned(session, held, &versions)? {
+            self.unread(session, &row);
+            if let Some(followed) = self.follows.get_mut(&row) {
+                followed.follow = Follow::Unasked;
+            }
+            return Ok(None);
+        }
         self.unread(session, &row);
         if versions.is_empty() {
             // docs/spec/sync/driver.yaml, Follow
@@ -2083,6 +2091,30 @@ impl Watch {
     }
 
     /// docs/spec/sync/driver.yaml, Follow
+    fn owned(session: &Session, held: &Held, versions: &Versions) -> RemoteResult<bool> {
+        if versions.is_empty() || !versions.iter().all(|(name, _)| held.owned(&name.text())) {
+            return Ok(false);
+        }
+        let texts: Vec<String> = versions.iter().map(|(name, _)| name.owned()).collect();
+        Self::any(session, &texts, storage::held::Field::queued)
+    }
+
+    fn any(
+        session: &Session,
+        texts: &[String],
+        holds: fn(&storage::held::Field) -> bool,
+    ) -> RemoteResult<bool> {
+        let (any, _) = session.store.step(Partition, |store| {
+            Ok(store.fields().held(texts, |held| {
+                Ok(texts
+                    .iter()
+                    .any(|name| held.fields.get(name).is_some_and(holds)))
+            })?)
+        })?;
+        Ok(any)
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
     fn unread(&mut self, session: &mut Session, row: &Row) {
         let stale: Vec<Want> = self
             .names(row)
@@ -2104,18 +2136,11 @@ impl Watch {
 
     /// docs/spec/sync/driver.yaml, Follow
     fn waited(&self, session: &Session, row: &Row) -> RemoteResult<bool> {
-        let texts = self.fields_of(row);
-        let (waited, _) = session.store.step(Partition, |store| {
-            Ok(store.fields().held(&texts, |holds| {
-                Ok(texts.iter().any(|name| {
-                    holds
-                        .fields
-                        .get(name)
-                        .is_some_and(storage::held::Field::unanswered)
-                }))
-            })?)
-        })?;
-        Ok(waited)
+        Self::any(
+            session,
+            &self.fields_of(row),
+            storage::held::Field::unanswered,
+        )
     }
 
     /// docs/spec/sync/driver.yaml, Follow
