@@ -75,11 +75,7 @@ impl Unsent {
     /// docs/spec/sync/keys.yaml, Ordered, Borne
     pub(crate) fn open(store: &storage::Step<'_>, partition: &str) -> Result<Self, StorageError> {
         let held = store.keyrings().held(partition)?;
-        let bytes: BTreeMap<([u8; 32], [u8; 16], String), Vec<u8>> = held
-            .senders
-            .into_iter()
-            .map(|sender| ((sender.root, sender.key, sender.sender), sender.bytes))
-            .collect();
+        let again = held.unanswered();
         let user = super::principal(store)?;
         let mut roots = BTreeMap::new();
         for proposed in held.proposed.into_values() {
@@ -87,10 +83,10 @@ impl Unsent {
                 roots.insert(root, carried);
             }
         }
-        let mut unsent = Self {
+        Ok(Self {
             partition: partition.to_owned(),
             sending: BTreeMap::new(),
-            again: VecDeque::new(),
+            again: again.into(),
             parked: BTreeMap::new(),
             trailing: Vec::new(),
             undecided: Vec::new(),
@@ -105,24 +101,7 @@ impl Unsent {
             flying: BTreeMap::new(),
             unkept: Box::default(),
             untold: false,
-        };
-        let mut gone = Vec::new();
-        for record in held.unsent {
-            match bytes.get(&(record.root, record.key, record.sender.clone())) {
-                Some(bytes) => unsent.again.push_back((record, bytes.clone())),
-                None => gone.push(record),
-            }
-        }
-        if !gone.is_empty() {
-            store.keyrings().keep(
-                partition,
-                &KeyringsHeld {
-                    refused: gone,
-                    ..KeyringsHeld::default()
-                },
-            )?;
-        }
-        Ok(unsent)
+        })
     }
 
     /// docs/spec/sync/keys.yaml, Borne

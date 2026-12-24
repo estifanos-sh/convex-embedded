@@ -2052,6 +2052,7 @@ impl Keys {
         resolve: Resolve<'_>,
     ) -> Result<Self, seal::SealError> {
         let mut keys = Self::new(partition, user, Device::new(seed.bytes())?);
+        let unsent = held.unanswered();
         let mut wraps: BTreeMap<[u8; 32], Vec<KeyringWrap>> = BTreeMap::new();
         for wrap in held.wraps {
             wraps.entry(wrap.root).or_default().push(wrap);
@@ -2104,15 +2105,7 @@ impl Keys {
         keys.unsealing = (held.refused.iter())
             .filter_map(|refused| fixed::<KEY_ID>(&refused.sender))
             .collect();
-        let mut unsent: BTreeMap<(Digest, [u8; 16], String), Option<Vec<u8>>> = held
-            .unsent
-            .iter()
-            .map(|unsent| ((unsent.root, unsent.key, unsent.sender.clone()), None))
-            .collect();
         for sender in held.senders {
-            if let Some(bytes) = unsent.get_mut(&(sender.root, sender.key, sender.sender.clone())) {
-                *bytes = Some(sender.bytes.clone());
-            }
             let Some(id) = fixed::<KEY_ID>(&sender.sender) else {
                 continue;
             };
@@ -2133,17 +2126,7 @@ impl Keys {
         }
         keys.repart(held.splits);
         keys.reowe_held(held.owed, proposed);
-        let _ = keys.resend(
-            held.unsent
-                .into_iter()
-                .map(|record| {
-                    let bytes = unsent
-                        .remove(&(record.root, record.key, record.sender.clone()))
-                        .flatten();
-                    (record, bytes)
-                })
-                .collect(),
-        );
+        let _ = keys.resend(unsent);
         keys.retake(held.joins, held.minted);
         keys.prune();
         Ok(keys)

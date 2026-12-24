@@ -197,28 +197,21 @@ impl Keys {
         self.resending = dormant;
         let resending = resending
             .into_iter()
-            .map(|(unsent, bytes, _)| (unsent, Some(bytes)))
+            .map(|(unsent, bytes, _)| (unsent, bytes))
             .collect();
         self.resend(resending)
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
-    pub(super) fn resend(&mut self, unsent: Vec<(KeyringUnsent, Option<Vec<u8>>)>) -> bool {
+    pub(super) fn resend(&mut self, unsent: Vec<(KeyringUnsent, Vec<u8>)>) -> bool {
         let mut moved = false;
         for (unsent, bytes) in unsent {
-            match bytes {
-                // docs/spec/sync/keys.yaml, Borne
-                Some(bytes) if self.signing.contains_key(&unsent.root) => {
-                    self.resending.push((unsent, bytes, Resend::Root));
-                }
-                Some(bytes) => {
-                    self.send(&unsent, bytes);
-                    moved = true;
-                }
-                None => {
-                    self.unfile(unsent);
-                    moved = true;
-                }
+            // docs/spec/sync/keys.yaml, Borne
+            if self.signing.contains_key(&unsent.root) {
+                self.resending.push((unsent, bytes, Resend::Root));
+            } else {
+                self.send(&unsent, bytes);
+                moved = true;
             }
         }
         moved

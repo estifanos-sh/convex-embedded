@@ -256,6 +256,28 @@ pub struct KeyringsHeld {
 }
 
 impl KeyringsHeld {
+    /// docs/spec/sync/keys.yaml, Ordered
+    #[must_use]
+    pub fn unanswered(&self) -> Vec<(KeyringUnsent, Vec<u8>)> {
+        let unsent: std::collections::BTreeSet<_> = self
+            .unsent
+            .iter()
+            .map(|each| (each.root, each.key, each.sender.as_str()))
+            .collect();
+        self.senders
+            .iter()
+            .filter(|each| unsent.contains(&(each.root, each.key, each.sender.as_str())))
+            .map(|each| {
+                let record = KeyringUnsent {
+                    root: each.root,
+                    key: each.key,
+                    sender: each.sender.clone(),
+                };
+                (record, each.bytes.clone())
+            })
+            .collect()
+    }
+
     /// docs/spec/sync/sealer.yaml, Turn
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -895,6 +917,11 @@ impl Keys<'_> {
                 key,
                 sender: fields.text()?,
             };
+            // docs/spec/sync/keys.yaml, Ordered; docs/spec/storage/end.md, Corrupt
+            let named = (record.root, record.key, record.sender.as_str());
+            held.senders
+                .binary_search_by(|held| (held.root, held.key, held.sender.as_str()).cmp(&named))
+                .map_err(|_| malformed())?;
             match SenderState::decode(bytes)? {
                 SenderState::Unanswered => held.unsent.push(record),
                 SenderState::Refused => held.refused.push(record),

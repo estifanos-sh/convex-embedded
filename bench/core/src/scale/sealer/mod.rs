@@ -19,6 +19,7 @@ use value::{Digest, Hex, Value, Writer};
 
 mod attacks;
 mod brought;
+mod drawn;
 mod frozen;
 pub(super) mod layouts;
 mod met;
@@ -977,6 +978,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let refiled = unfiled::run(&mut lines)?;
     let carried = brought::run(&mut lines)?;
     let succeeded = succeeded::run(&mut lines)?;
+    let drawn = drawn::run(&mut lines)?;
     let named = opened::run(&mut lines)?;
     let met = met::run(&mut lines)?;
     let tips = tipped(&mut lines)?;
@@ -988,6 +990,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         && refiled
         && carried
         && succeeded
+        && drawn
         && trusting
         && named
         && met

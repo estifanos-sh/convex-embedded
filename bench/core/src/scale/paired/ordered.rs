@@ -557,6 +557,26 @@ fn reseated(pack: &str, program: &str, dir: &Path) -> Result<Told, String> {
     told(&mut world, &vault)
 }
 
+/// Bob is removed while his first sealed write waits, and his store is emptied with it queued: the
+/// replay is refused, and once he is seated again he seals under a key drawn since.
+fn emptied(pack: &str, program: &str, dir: &Path) -> Result<Told, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let vault = opened(&mut world, 1, "ordered")?;
+    outed(&mut world, &vault)?;
+    world.peer(1)?.driven.unlaid()?;
+    world.restart_between(1, true, &|_| Ok(()))?;
+    world.settle()?;
+    seated(&mut world, 1, &vault.local)?;
+    let secret = object(&[("secret", vault.secret.clone())]);
+    watch(&mut world, 1, PAID + 10, "vaults:secret", &secret)?;
+    let named = object(&[("vault", vault.hosted.clone())]);
+    watch(&mut world, 1, VAULT + 10, "vaults:named", &named)?;
+    world.settle()?;
+    repay(&mut world, 1, &vault, "ordered", LAST)?;
+    world.settle()?;
+    told(&mut world, &vault)
+}
+
 /// Bob's sealed write waits offline as the deployment's state comes to stand under another wire
 /// contract, his sender record `filed` by an earlier write or refused `EMBEDDED_PROTOCOL_MISMATCH`
 /// ahead of the reset his return begins (docs/spec/sync/reset.md, Refused).
@@ -653,7 +673,7 @@ type Refusal = fn(&str, &str, &Path) -> Result<Told, String>;
 
 /// The rows of what a refused record takes: whether each held.
 fn refusals(pack: &str, program: &str, dir: &Path) -> bool {
-    let rows: [(&str, &str, Refusal, usize); 5] = [
+    let rows: [(&str, &str, Refusal, usize); 6] = [
         (
             "spaces",
             "a member removed from one vault while his first sealed write to it waited hears that write refused, and his write to another vault behind it lands",
@@ -664,6 +684,12 @@ fn refusals(pack: &str, program: &str, dir: &Path) -> bool {
             "reseated",
             "a member removed while his first sealed write waited, then seated again, hears that write refused, and his next one lands",
             reseated,
+            1,
+        ),
+        (
+            "emptied",
+            "a member removed while his first sealed write waited, his store emptied, then seated again, hears that write refused once, and his next one lands",
+            emptied,
             1,
         ),
         (

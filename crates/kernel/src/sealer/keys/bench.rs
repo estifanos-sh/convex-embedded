@@ -202,6 +202,13 @@ impl Bench {
         self.keys.own(under.generation, under.handle)
     }
 
+    /// docs/spec/sync/keys.yaml, Ordered
+    pub fn queue_under(&mut self, envelope: &[u8]) -> Result<(), String> {
+        let under = seal::sealed_under(envelope).map_err(|error| error.to_string())?;
+        self.keys.sealed_under([under.handle].into());
+        Ok(())
+    }
+
     /// docs/spec/sync/peers.yaml, Keyrings
     pub fn tipping(rings: u64) -> Result<KeyringsHeld, String> {
         use seal::layout::{Kind, Member, Name};
