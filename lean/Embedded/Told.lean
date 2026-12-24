@@ -527,6 +527,12 @@ theorem ends {app : App T} {head : Head T} {p : Push T} {t : Turn}
             omega
       · simp only [Answer.again.injEq] at again; subst again; simp [Turn.owes]
 
+omit [DecidableEq T] in
+/-- **The names need no storing.** A device holds its record's turn in memory: one relaunched sends the
+record as for the first time, is told the names again and has the whole of `ends` before it, two pushes and
+one for each text. What it is told is `untold`'s whatever turn it takes. -/
+theorem relaunched (p : Push T) : (Turn.hand []).owes p = p.held.length + 2 := by simp [Turn.owes, left]
+
 /-- Every push but the check makes one run, so no rerun is counted against it. -/
 theorem once {app : App T} {head : Head T} {p : Push T} {on : List Field} (turn : p.turn = .hand on) :
     (push app head p).runs = 1 := by
@@ -901,6 +907,26 @@ theorem renew_ends {now : Stored} {upTo : Nat} (here : now.here = true)
   split
   · split <;> simp
   · simp
+
+/-- E1's round 1 case, with no reset: an optional text folded, then unset outside or by a fold, then
+written again. Its log stands throughout, each change is a `Next`, and he hears `renew` once for good; unset
+outside with no fold before it he hears nothing until the text is written again. -/
+theorem unset_told :
+    let cap : Cap := ⟨0, 5, 8, true⟩
+    let shown : Stored := ⟨0, true, some ⟨5, 8, []⟩, 8, true⟩
+    let folded : Stored := ⟨0, true, some ⟨6, 9, []⟩, 9, true⟩
+    let outside : Stored := ⟨0, true, some ⟨6, 9, []⟩, 0, true⟩
+    let unset : Stored := ⟨0, true, some ⟨7, 0, []⟩, 0, true⟩
+    let again : Stored := ⟨0, true, some ⟨9, 8, []⟩, 8, true⟩
+    let bare : Stored := ⟨0, true, some ⟨5, 8, []⟩, 0, true⟩
+    (Next cap shown folded ∧ Next cap folded outside ∧ Next cap outside again ∧
+      [shown, folded, outside, again].map (follow cap) = [.state ⟨5, 8, []⟩, .renew, .renew, .renew]) ∧
+    (Next cap folded unset ∧ Next cap unset again ∧
+      [shown, folded, unset, again].map (follow cap) = [.state ⟨5, 8, []⟩, .renew, .renew, .renew]) ∧
+    (Next cap shown bare ∧ Next cap bare again ∧
+      [shown, bare, again].map (follow cap) = [.state ⟨5, 8, []⟩, .state ⟨5, 8, []⟩, .renew]) :=
+  ⟨⟨.fold (by decide), .outside, .fold (by decide), by decide⟩,
+    ⟨.fold (by decide), .fold (by decide), by decide⟩, .outside, .fold (by decide), by decide⟩
 
 /-- Main's follow tells him of each write outside and back, with a log as without. -/
 theorem follow_tells :
