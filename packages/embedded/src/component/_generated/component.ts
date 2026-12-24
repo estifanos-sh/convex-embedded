@@ -1813,7 +1813,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             recipient: ArrayBuffer;
           }>;
         },
-        { head: string; length: number; root: string },
+        { head: string; length: number; root: string } | { filed: true },
         Name
       >;
       find: FunctionReference<
