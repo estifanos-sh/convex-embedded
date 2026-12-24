@@ -149,10 +149,14 @@ inductive Ran where
   /-- Guarded, the run did not write the named field, or the application refused: a plain
   `EMBEDDED_REJECTED` carrying no handler data, committing nothing. -/
   | plainRefused
-  /-- A cap-less held row with no argument on a started field: answered the existing rekey before the
-  head is read. It reveals only that the field exists; a member re-pages and resends, a stranger
-  never does. -/
+  /-- A cap-less held row with no argument on a field that has a value: answered the existing rekey
+  before the head is read. It reveals one bit — that the field has a value — nothing of the value or
+  its shape; a member re-pages and resends, a stranger never does. -/
   | rekeyed
+  /-- A no-argument write (a tag add, an increment) by a caller that holds a cap or inserted the row:
+  nothing is handed, so it proceeds as today and keeps the handler's own errors (principles.yaml,
+  Convex). -/
+  | proceeded
 deriving DecidableEq, Repr
 
 /-- Whether the field's head could reach the caller. -/
@@ -168,17 +172,22 @@ def today (r : Row) : Ran := if r.head = none then .noHead else .committedHead
 the throw returned the head. -/
 def after (r : Row) : Ran := today r
 
-/-- The design. -/
+/-- The design. `head = none` means the field has no value at all; a never-edited inserted field is
+unstarted but its value sits in the row (log.yaml, Born), so it has a head here and is gated (E1's
+fix 1). A no-argument row hands nothing, so a cap-holder proceeds as today (E1's fix 2). -/
 def before (r : Row) : Ran :=
   match r.head with
   | none => .noHead
   | some _ =>
-    if r.ownFresh then .handedOwn
-    else if r.withinBound then .handedHeld
-    else if r.verifyingCap || r.ownInsert then
-      if r.wroteNamed && r.appAllows then .committedHead else .plainRefused
-    else if r.hasArgument then .refusedBeforeRead
-    else .rekeyed
+    if r.hasArgument then
+      if r.ownFresh then .handedOwn
+      else if r.withinBound then .handedHeld
+      else if r.verifyingCap || r.ownInsert then
+        if r.wroteNamed && r.appAllows then .committedHead else .plainRefused
+      else .refusedBeforeRead
+    else
+      if r.verifyingCap || r.ownInsert then .proceeded
+      else .rekeyed
 
 /-- A cross-field attacker, or a member adding an optional field another writer started: no cap, not
 its own insert. It is refused before the read and kept, never reaching the head. -/
@@ -230,6 +239,13 @@ def concurrentAdd : Row where
   caller := 1; field := 7; head := some 42; headAt := 5; born := none; cap := none
   ownInsert := false; hasArgument := false; wroteNamed := true; appAllows := true
 
+/-- A current member's tag add or increment, no argument, its cap past the bound as soon as another
+writer touched the field: nothing is handed, so it proceeds as today, not the guarded branch. -/
+def tagAdd : Row where
+  caller := 1; field := 7; head := some 99; headAt := 5; born := none
+  cap := some { identity := 1, field := 7, disclosed := 42, upTo := 9 }
+  ownInsert := false; hasArgument := false; wroteNamed := true; appAllows := true
+
 /-- Today commits the head of a field its caller never held: a disclosure. -/
 theorem today_discloses : ¬ foreign.verifyingCap ∧ (today foreign).observesHead :=
   ⟨by decide, by decide⟩
@@ -278,6 +294,10 @@ head. -/
 theorem concurrent_add_rekeys :
     before concurrentAdd = .rekeyed ∧ ¬ (before concurrentAdd).observesHead := ⟨by decide, by decide⟩
 
+/-- A current member's no-argument tag add, its cap past the bound, proceeds as today and is not
+refused (E1's fix 2): nothing is handed by a row with no argument. -/
+theorem tag_add_proceeds : before tagAdd = .proceeded := by decide
+
 /-- The gate's refusal of a cap-less, non-own caller does not depend on the head: for any head
 value the outcome is the same, so the caller learns nothing of the head — not its value, and not
 whether it equals a guess (the held-row `#stale` equality oracle E1 found). The read that would feed
@@ -301,15 +321,17 @@ theorem before_discloses_only_entitled {r : Row} (h : (before r).observesHead) :
   split at hc
   · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
   · split at hc
-    · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
     · split at hc
-      · next hw => exact Or.inl hw
+      · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
       · split at hc
+        · next hw => exact Or.inl hw
         · split at hc
-          · next ha => exact Or.inr ((Bool.and_eq_true _ _).mp ha)
+          · split at hc
+            · next ha => exact Or.inr ((Bool.and_eq_true _ _).mp ha)
+            · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
           · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
-        · split at hc
-          · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
-          · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
+    · split at hc
+      · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
+      · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
 
 end Embedded.Argued
