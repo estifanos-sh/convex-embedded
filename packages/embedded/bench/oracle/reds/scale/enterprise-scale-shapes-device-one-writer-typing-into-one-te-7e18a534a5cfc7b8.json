@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "enterprise scale",
+  "gate": "shapes device: one writer typing into one text every 50 ms, 40 ms each way from the deployment, beside another typing into it every 250 ms, keystrokes the deployment keeps",
+  "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+  "cause": "on main e54bec9e the deployment keeps 8, 7 and 8 of his 50 keystrokes in three runs and 9, 10 and 9 of the other writer's 10, no call refused, where two writers in one field keep both (docs/spec/fields/merge.yaml, Both): his watch of the row stops answering early in the typing and answers again only seconds after its last keystroke (the last keystroke it shows appears 3.5 to 5.9 s after its call), read as Late holding every run that read the row while a chunk read of it is asked (docs/spec/queries/watches.yaml, Late), each of the other writer's folds moving the row past what his chunks read; why the hold outlasts the typing is untraced. A keystroke written whole from the text his watch still shows is compared with the field holding the ones typed since (docs/spec/fields/base.yaml, Device), so its record deletes them, as traced for one writer (core frozen keystroke); which records delete the other writer's keystrokes is untraced"
+}

@@ -3798,9 +3798,10 @@ interface Shape {
   /**
    * One writer typing into one text every `every` ms, waiting on no answer, each keystroke the
    * text its own client shows with one mark more, as a controlled input writes it; `lag`: its
-   * device's ms each way from the deployment, where it is some way from it.
+   * device's ms each way from the deployment, where it is some way from it; `beside`: another
+   * writer, beside the deployment, types into another paragraph every `beside` ms.
    */
-  typing?: { every: number; lag?: number };
+  typing?: { every: number; lag?: number; beside?: number };
   /**
    * One writer beside the deployment typing into one text every `every` ms without a pause, and a
    * reader of it `lag` ms each way from the deployment, who `wrote` into it before the typing or
@@ -3875,6 +3876,11 @@ const SHAPES: readonly Shape[] = [
     name: "one writer typing into one text every 50 ms, 40 ms each way from the deployment",
     typing: { every: 50, lag: 40 },
   },
+  ...[100, 50].map((every) => ({
+    key: `typeBeside${1000 / every}`,
+    name: `one writer typing into one text every ${every} ms, 40 ms each way from the deployment, beside another typing into it every 250 ms`,
+    typing: { every, lag: 40, beside: 250 },
+  })),
   ...[40, 60, 100].flatMap((lag) => [
     {
       key: `readTyped${lag}`,
@@ -4535,9 +4541,17 @@ const shapesAxis = async (size: number): Promise<void> => {
      * OwnWrites), so no keystroke waits on the network and none is written from a text lacking
      * the one before it. The paragraph typed into opens with a character outside the basic plane,
      * which a device and a deployment counting a chunk's length in different units would hash
-     * apart (docs/spec/fields/log.yaml, Issued).
+     * apart (docs/spec/fields/log.yaml, Issued). With `beside`, another writer types into another
+     * paragraph meanwhile, each keystroke the text their own watch shows with one mark more, and
+     * the first row is red unless the deployment keeps theirs too: two writers in one field keep
+     * both (docs/spec/fields/merge.yaml, Both).
      */
-    const typing = async (shape: Shape, every: number, lag: number | undefined): Promise<void> => {
+    const typing = async (
+      shape: Shape,
+      every: number,
+      lag: number | undefined,
+      beside?: number,
+    ): Promise<void> => {
       const window = `shapes ${size} ${shape.name}`;
       const group = window.replaceAll(" ", "-");
       await owner.ask("idle");
@@ -4550,7 +4564,7 @@ const shapesAxis = async (size: number): Promise<void> => {
         await each.start();
         await linked(each);
       }
-      const seed = paragraphed(2).replace("\n\n", "\n\n\u{1F600} ");
+      const seed = paragraphed(beside === undefined ? 2 : 4).replace("\n\n", "\n\n\u{1F600} ");
       const [id = ""] = ids(
         (await each.mutate("shapes:write", { ...write, group, inserts: 1, fields: 1, body: seed }))
           .value,
@@ -4560,12 +4574,29 @@ const shapesAxis = async (size: number): Promise<void> => {
       await each.hold("typed", "shapes:get", { id });
       await each.until("typed", `"f0":${JSON.stringify(seed)}`);
       await each.ask("record", { tag: "typed" });
+      if (beside !== undefined) {
+        await owner.hold("beside", "shapes:get", { id });
+        await owner.until("beside", `"f0":${JSON.stringify(seed)}`);
+      }
+      /** The other writer's calls, one every `beside` ms into another paragraph. */
+      const others: Promise<{ at: number; refused?: string }>[] = [];
       /** Each keystroke's call: the device's own wall time at it, and its error where it failed. */
       const calls: Promise<{ at: number; refused?: string }>[] = [];
       const began = performance.now();
       for (let at = 0; at < SAMPLES; at++) {
         const wait = began + at * every - performance.now();
         if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+        if (beside !== undefined && others.length * beside <= at * every) {
+          const theirs = text(record(await owner.ask("read", { tag: "beside" }))?.f0) ?? "";
+          others.push(
+            owner.ask<{ at: number; refused?: string }>("burst", {
+              name: "shapes:type",
+              list: [{ id, f0: marked(theirs, 1, others.length) }],
+              parallel: true,
+              beside: true,
+            }),
+          );
+        }
         const shown = text(record(await each.ask("read", { tag: "typed" }))?.f0) ?? "";
         calls.push(
           each.ask<{ at: number; refused?: string }>("burst", {
@@ -4577,7 +4608,12 @@ const shapesAxis = async (size: number): Promise<void> => {
         );
       }
       const made = await Promise.all(calls);
+      const theirs = await Promise.all(others);
       await each.ask("idle");
+      if (beside !== undefined) {
+        await owner.ask("idle");
+        await owner.ask("drop", { tag: "beside" });
+      }
       await settled();
       const held = text(await hosted.query("ranges:typed", { table: "shaped", group })) ?? "";
       const seen = await each.ask<{ at: number; text: string }[]>("recorded", { tag: "typed" });
@@ -4590,17 +4626,25 @@ const shapesAxis = async (size: number): Promise<void> => {
         return first === undefined ? [] : [first - (made[at]?.at ?? first)];
       });
       const prompt = own.filter((ms) => ms <= OWN_MS).length;
-      const refused = made.flatMap((call) => (call.refused === undefined ? [] : [call.refused]));
+      const refused = [...made, ...theirs].flatMap((call) =>
+        call.refused === undefined ? [] : [call.refused],
+      );
+      const stood = theirs.filter((_, at) => held.includes(`[w1r${at + 1}] `)).length;
       report({
         axis: "shapes",
         size,
         operation: `device: ${shape.name}, keystrokes the deployment keeps`,
         ms: spread(own),
-        counted: { keystrokes: SAMPLES, kept, refused: refused.length },
-        ...(kept === SAMPLES
+        counted: {
+          keystrokes: SAMPLES,
+          kept,
+          refused: refused.length,
+          ...(theirs.length === 0 ? {} : { others: theirs.length, othersKept: stood }),
+        },
+        ...(kept === SAMPLES && stood === theirs.length
           ? {}
           : {
-              red: `of ${SAMPLES} keystrokes the deployment's text keeps ${kept}${refused[0] === undefined ? "" : `; ${refused.length} calls failed, the first: ${refused[0]}`}`,
+              red: `of ${SAMPLES} keystrokes the deployment's text keeps ${kept}${theirs.length === 0 ? "" : `, and ${stood} of the other writer's ${theirs.length}`}${refused[0] === undefined ? "" : `; ${refused.length} calls failed, the first: ${refused[0]}`}`,
             }),
       });
       report({
@@ -4734,7 +4778,7 @@ const shapesAxis = async (size: number): Promise<void> => {
 
     for (const shape of shapes) {
       if (shape.typing !== undefined) {
-        await typing(shape, shape.typing.every, shape.typing.lag);
+        await typing(shape, shape.typing.every, shape.typing.lag, shape.typing.beside);
         continue;
       }
       if (shape.reading !== undefined) {
