@@ -2433,7 +2433,7 @@ impl RemoteDriver {
             // docs/spec/sync/remote.yaml, Identified
             Waiter::Stamp | Waiter::Epoch if self.authenticating() => {}
             Waiter::Stamp | Waiter::Epoch => {
-                self.session.resend()?;
+                self.pushes.resend(&mut self.session)?;
                 self.hosted.stood(&mut self.session);
             }
             Waiter::Identity { .. } => {
@@ -2485,7 +2485,7 @@ impl RemoteDriver {
             return Ok(Next::Parked(VecDeque::new()));
         }
         if answer.is_ok() {
-            self.session.resend()?;
+            self.pushes.resend(&mut self.session)?;
         }
         self.attach = if answer.is_ok() {
             Retry::Clear

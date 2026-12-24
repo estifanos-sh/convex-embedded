@@ -1236,20 +1236,25 @@ impl Session {
     }
 
     /// docs/spec/sync/remote.yaml, Resets
-    pub(crate) fn resend(&mut self) -> RemoteResult<()> {
+    pub(crate) fn resend(&mut self) -> RemoteResult<Option<SessionRequestSeqNumber>> {
         let refused = self.ops.held();
         if refused.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
+        let mut push = None;
         for (waiter, path, args) in refused {
             let at = self.clock.wall_ms();
             let request = self.base.mutation(path, args, at);
             if matches!(waiter, Waiter::Mutation { .. }) {
                 self.base.claim(request);
             }
+            if matches!(waiter, Waiter::Push) {
+                push = Some(request);
+            }
             self.ops.mutation(request, waiter);
         }
-        self.need()
+        self.need()?;
+        Ok(push)
     }
 
     /// docs/spec/sync/remote.yaml, Tokens

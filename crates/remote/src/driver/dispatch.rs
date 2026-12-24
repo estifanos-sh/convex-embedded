@@ -994,6 +994,16 @@ enum Bound {
 }
 
 impl PushLane {
+    /// docs/spec/sync/reset.md, Held; docs/spec/sync/push.yaml, Lost
+    pub(crate) fn resend(&mut self, session: &mut Session) -> RemoteResult<()> {
+        if let Some(request) = session.resend()?
+            && let Some(call) = self.call.as_mut()
+        {
+            call.request = request;
+        }
+        Ok(())
+    }
+
     /// docs/spec/sync/push.yaml, Resent; docs/spec/sync/reset.md, Held
     pub(crate) fn held(&mut self, session: &mut Session) {
         self.resent.held();
