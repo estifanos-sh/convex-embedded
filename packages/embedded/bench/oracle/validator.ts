@@ -24,6 +24,20 @@ export type Owner = (id: string) => string | undefined;
 export class Validator {
   readonly #shape: ValidatorJSON | null;
 
+  /** Each table's validator as the schema's pushed JSON declares it (`schema.export()`). */
+  static tables(this: void, schema: object, owner: Owner): ReadonlyMap<string, Validator> {
+    // convex-js keeps `export` out of its types, for the CLI alone.
+    const pushed: unknown = Reflect.apply(Reflect.get(schema, "export"), schema, []);
+    const { tables }: { tables: readonly { tableName: string; documentType: unknown }[] } =
+      JSON.parse(String(pushed));
+    return new Map(
+      tables.map(({ tableName, documentType }) => [
+        tableName,
+        new Validator(JSON.stringify(documentType), owner),
+      ]),
+    );
+  }
+
   /** `owner` answers the table of an id, whose `v.id` Convex holds to its table; without one the
    * validator is the component's own, whose ids the oracle spells by their table's name. */
   constructor(

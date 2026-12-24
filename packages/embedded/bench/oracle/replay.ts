@@ -118,6 +118,7 @@ import {
   INSTALLATION,
   MASK,
 } from "./app";
+import { Validator } from "./validator";
 import type { RoomClaim } from "../../src/component/room";
 import { authSession } from "./auth";
 import { placed, WALKED } from "./walked";
@@ -862,6 +863,8 @@ export class Replay {
       [App.TALLIES, App.TALLIES_NUMBER],
     ]),
     this.#app.indexes,
+    new Map(),
+    (owner) => Validator.tables(App.SCHEMA, owner),
   );
   readonly #registry = new Registry(this.#store);
   /** The rows plain Convex's run of every applied record leaves, by key. */
@@ -5750,6 +5753,30 @@ export class Replay {
       );
       if (patched !== "[101,101]")
         failed.push(`a row its run inserted and patched holds ${patched}, pushed then called`);
+
+      // docs/spec/principles.yaml, Convex: a patch the schema refuses throws where the handler
+      // makes it, so a handler that catches it goes on and one that does not is refused alone.
+      const judged = await row();
+      const run = (step: string) => ({ id: judged.id, job, steps: [step] });
+      try {
+        const answers = await push(
+          replica(),
+          ["trybad", "bad", "badbody", "mark"].map((step, counter) =>
+            wired("stride", run(step), counter),
+          ),
+        );
+        await this.#registry.mutation("notes:stride", run("trybad"));
+        const { label, n } = this.#row(judged.key);
+        const left = JSON.stringify([
+          answers.map((answer) => valueField(valueField(answer, "error") ?? null, "code") ?? null),
+          label,
+          n,
+        ]);
+        if (left !== '[[null,"EMBEDDED_REJECTED","EMBEDDED_REJECTED",null],"tmt",0]')
+          failed.push(`patches the schema refuses left ${left}`);
+      } catch (error) {
+        failed.push(`a push of a patch the schema refuses threw ${message(error).slice(0, 200)}`);
+      }
 
       const draws = new Random(this.seed);
       const pick = <T>(from: readonly T[]): T | undefined =>

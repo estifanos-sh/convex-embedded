@@ -91,7 +91,7 @@ export class Writes {
         if (!inserted) out.push({ table, rowId, field, ref, kind, inserted, value: undefined });
         continue;
       }
-      this.#check(table, field, kind, held);
+      this.check(table, field, held);
       out.push({ table, rowId, field, ref, kind, inserted, value: held });
     }
     return out;
@@ -196,7 +196,8 @@ export class Writes {
 
   /** {@link FitsLaw} */
   /** {@link Schema} */
-  #check(table: string, field: string, kind: Kind | undefined, value: Value): void {
+  check(table: string, field: string, value: Value): void {
+    const kind = this.installation.kinds.get(table)?.get(field);
     const definition = this.installation.mergeFields.get(table)?.get(field);
     const valid = (validator: ValidatorJSON) => this.#valid(value, validator, table, `.${field}`);
     if (definition?.kind === "text") valid({ type: "string" });

@@ -3435,6 +3435,20 @@ const notes = {
           case "caught":
             await history.create(ctx, id).catch(() => null);
             break;
+          case "bad":
+            await Reflect.apply(ctx.db.patch, ctx.db, ["notes", id, { n: "x" }]);
+            break;
+          case "badbody":
+            await Reflect.apply(ctx.db.patch, ctx.db, ["notes", id, { body: 5 }]);
+            break;
+          case "trybad":
+            for (const refused of [{ n: "x" }, { body: 5 }])
+              try {
+                await Reflect.apply(ctx.db.patch, ctx.db, ["notes", id, refused]);
+              } catch {
+                await ctx.db.patch("notes", id, { label: `${label}t` });
+              }
+            break;
           // Its record names a function scheduled and its run schedules none.
           case "owe":
           // Its record edits the held text and its run writes none of it.
@@ -4357,6 +4371,7 @@ const notes = {
 };
 
 export class App {
+  static readonly SCHEMA = schema;
   static readonly TABLE = "notes";
   static readonly NUMBER = 10_101;
   /** The table of the `split` shape, whose held `order` lists its rows by id. */

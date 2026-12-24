@@ -598,7 +598,7 @@ class Socket {
       new Map(tables.map((table, at) => [table, 10_001 + at])),
       installation.indexes,
       new Map(mounted),
-      (owner) => Socket.#documents(application.schema, owner),
+      (owner) => Validator.tables(application.schema, owner),
     );
     this.#registry = new Registry(this.#store, contexts);
     this.#registry.add("embedded:push", application.push);
@@ -617,24 +617,6 @@ class Socket {
         this.#registry.beside(`${prefix}:${name}`, registration);
     this.#registry.add("auth/public:getSession", authSession(Socket.#user));
     this.#registry.mount(COUNTER, { public: counterPublic });
-  }
-
-  /** Each table's validator as the schema's pushed JSON declares it (`schema.export()`). */
-  static #documents(
-    this: void,
-    schema: object,
-    owner: (id: string) => string | undefined,
-  ): ReadonlyMap<string, Validator> {
-    // convex-js keeps `export` out of its types, for the CLI alone.
-    const pushed: unknown = Reflect.apply(Reflect.get(schema, "export"), schema, []);
-    const { tables }: { tables: readonly { tableName: string; documentType: unknown }[] } =
-      JSON.parse(String(pushed));
-    return new Map(
-      tables.map(({ tableName, documentType }) => [
-        tableName,
-        new Validator(JSON.stringify(documentType), owner),
-      ]),
-    );
   }
 
   /**

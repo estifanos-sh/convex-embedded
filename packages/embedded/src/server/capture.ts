@@ -49,6 +49,7 @@ import { Value } from "../client/value";
 import { type Kind } from "../sequence/schema";
 import { Veiled } from "./veiled";
 import { Turn } from "./turn";
+import { Writes } from "./writes";
 import { Tally } from "./tally";
 import { Cached } from "./cached";
 import { Views } from "./views";
@@ -1567,7 +1568,11 @@ export class Capture implements HostedReader {
       if (definition === undefined || !(whole || Object.hasOwn(value, field))) continue;
       const held = Object.hasOwn(value, field) ? value[field] : undefined;
       Capture.present(table, field, held, definition.optional === true);
-      merged.set(field, Capture.veils(value, current, field) ? undefined : (held ?? null));
+      const veiled = Capture.veils(value, current, field);
+      // docs/spec/principles.yaml, Convex
+      if (!veiled && held !== undefined)
+        new Writes(this, this.installation).check(table, field, held);
+      merged.set(field, veiled ? undefined : (held ?? null));
     }
     return merged;
   }

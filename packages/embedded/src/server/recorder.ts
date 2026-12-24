@@ -7,7 +7,7 @@ import type {
 } from "convex/server";
 
 import { ApplicationError, hostedError, limited, mistaken } from "../lib/error";
-import { worded } from "../client/validate";
+import { validateJson, worded } from "../client/validate";
 import { validatorText, valueText } from "../client/shown";
 import type { Reserved } from "../../../../docs/spec/runtime/schema.yaml";
 import { Cells } from "../lib/cells";
@@ -838,13 +838,55 @@ export class Recorder extends Capture implements HostedWriter {
         throw limited(error);
       });
     const held = this.#owed.get(table, id);
+    const owed = { ...held?.plain, ...plain };
+    // docs/spec/principles.yaml, Convex
+    if (!this.#admitted(table, plain, patched)) {
+      await this.writes.patch(id, owed).catch((error: unknown) => {
+        throw limited(error);
+      });
+      this.#owed.delete(table, id);
+      return;
+    }
     this.#owed.set(table, id, {
       table,
       id,
-      plain: { ...held?.plain, ...plain },
+      plain: owed,
       bytes: DocumentSize.value(patched),
       stood: held?.stood ?? (current === null ? 0 : DocumentSize.value(current)),
     });
+  }
+
+  /** docs/spec/principles.yaml, Convex */
+  #admitted(table: string, plain: object, patched: GenericDocument): boolean {
+    const document = this.installation.document(table);
+    if (document === undefined) return true;
+    const { _id, _creationTime, [EMBEDDED]: _reserved, ...fields } = patched;
+    let value: Record<string, unknown> = fields;
+    let validator = document;
+    if (document.type === "object") {
+      const collaborative = this.installation.mergeFields.get(table);
+      const set = Object.keys(plain).filter(
+        (name) => name !== EMBEDDED && collaborative?.has(name) !== true,
+      );
+      value = Object.fromEntries(
+        set.flatMap((name) => (fields[name] === undefined ? [] : [[name, fields[name]]])),
+      );
+      validator = {
+        type: "object",
+        value: Object.fromEntries(
+          set.flatMap((name) => {
+            const declared = document.value[name];
+            return declared === undefined ? [] : [[name, declared]];
+          }),
+        ),
+      };
+    }
+    try {
+      validateJson(value, validator, worded.document(table), this);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** docs/spec/sync/push.yaml, Refused */
