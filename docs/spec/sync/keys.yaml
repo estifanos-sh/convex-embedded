@@ -1681,8 +1681,8 @@ Ordered:
     or open of its audience meanwhile is refused unheld; a
     refused read of the device's own account roots nothing until an answer of it arrives. Each
     membership a device owes stays in its store until the deployment answers its append
-    successfully, and each of its own sender records until the deployment files it, or refuses it and
-    no push or run seals under it, each owed or sent again at each open while unanswered, so a
+    successfully, and each of its own sender records until the deployment files it or, refused, as long as
+    the device keeps its key, each owed or sent again at each open while unanswered, so a
     restart loses neither (principles.NoLoss), and each of its appends to an audience's log until
     the deployment answers it, sent again as it was while the log's tip is the one it was signed
     on (Succeeded), the pages staging its generation sent again ahead of it (Paged): a membership
@@ -1691,21 +1691,26 @@ Ordered:
     whether a removal, the user it names and the push that owed it, so every later move of one row, back to an earlier user included, is owed, and a sender record from the bytes the store holds of it, whether or
     not its audience's log verifies at that open. An append's error that states `sender: refused` is the component's decision on the record, read
     from the keyring as it answers: the caller holds no seat in it, none stands under its root, or
-    the record is malformed, of no generation or a second one of its id. Any other error, a reset or
+    the record is malformed, of no generation or a second one of its id. A record is sent only once
+    its root is answered, so none of these is a root still on its way. Any other error, a reset or
     another wire contract standing (sync/reset.md, Refused), a caller signed out or an untyped
     failure, decides nothing: the record is sent
     again with the deployment's next answer that takes an append, never on that error itself
     (principles.Events). A refused record is kept refused, in the commit that takes the answer, its
-    key sealing nothing more, and is never sent again; a refused root refuses the records under it.
+    key opening what its author wrote and sealing nothing more, and is never sent again; a refused root refuses the records under it.
     A push sealing under a refused record goes in its place as a stub, its identity and
     `EMBEDDED_REJECTED` and none of its values (sync/push.yaml, Refused), so its caller hears the
     refusal, its device keeps it as a `rejected` revision (mutations/revisions.yaml, Kept) and the
     pushes behind it go on. An account seated again has lost the writes refused while it was out,
-    and seals its next under a key of its own. The component files a sender record sent again with
+    and seals its next under a key of its own. A sealed value names its key by its handle alone
+    (sync/seal.yaml, Enveloped), so a draw takes no key whose handle another key this device drew
+    has, and a refused record takes no other key's writes. The component files a sender record sent again with
     the bytes it holds as the one it holds. A device's sender record is ordered before any push
     that seals under it: from the device's drawing of one until the deployment answers its append,
     no push sealing under it is pushed, unless every record still unanswered is under a root that
-    push carries (Borne), so the hold never withholds the push its own answer waits on. The driver
+    push carries (Borne), so the hold never withholds the push its own answer waits on: that record
+    follows its root by an append of its own, so a creator removed between the two leaves the value
+    that push landed open to no one. The driver
     decides the hold at each push from its store, whether or not the keys are loaded: the sender
     handle of each sealed value the push carries, and of each sealed file it names, read from the
     file's own header since the push carries only its id (fields/sealed.yaml, File), names the

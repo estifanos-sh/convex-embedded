@@ -12,7 +12,8 @@ the push carries the record's root (Borne). The answer to a record is one of thr
 - `filed`: the deployment holds it, and the device drops it.
 - `refused`: the deployment read the keyring and refused the record: the caller holds no seat in it,
   no keyring stands under its root, or the record is malformed. The device keeps the record as
-  refused, in its store, and seals under its key no more.
+  refused, in its store, as long as it keeps the key, which still opens what its author wrote, and
+  seals under that key no more.
 - `undecided`: the deployment decided nothing of the record: a reset or another wire contract
   stands, the call came signed out, or it failed untyped. The record stays as it was.
 
@@ -28,7 +29,11 @@ had they been sent while he was out. His next seal draws a key of its own.
 The answers are any the deployment may give, in any order, so a member removed, seated again, or
 removed from one space of two is a sequence of them and needs no state here.
 
-What is proved, for any handle `h` two keys may share:
+A sealed value names its key by a handle, `h`, alone (`docs/spec/sync/seal.yaml, Enveloped`). A draw
+takes no key whose handle another key of the device has, among those it keeps a record of and those
+the deployment filed, so a handle names one key of the device's.
+
+What is proved, for any handle `h`:
 
 - No push lands sealing under a key the deployment never filed (`landed_filed`), whatever is
   answered, lost, crashed or refused.
@@ -38,8 +43,8 @@ What is proved, for any handle `h` two keys may share:
 - An undecided answer changes nothing (`undecided_idle`).
 - A refusal survives a crash and a reopen (`refusal_stands`), so a push queued behind it, or queued
   by a run that sealed before it, is never sent whole.
-- Where no two keys share a handle, a push sealing under no refused or unanswered record goes whole
-  (`other_goes`): a space that refused nothing loses nothing.
+- A push sealing under no refused or unanswered record goes whole (`other_goes`), whatever handles
+  the keys were drawn with: a space that refused nothing loses nothing.
 
 `landed_filed` needs both halves. Dropping a record on an undecided answer, or on a refusal, lands a
 push that opens for no one (`dropped_lands`).
@@ -47,6 +52,7 @@ push that opens for no one (`dropped_lands`).
 What the model assumes and today's build does not do: a push that carries a root files the sender
 records under it in its own transaction, as outbox format 26 does. Today such a record goes by an
 append of its own once the root is answered, so a refusal between the two finds the push landed.
+A record is sent only once its root is answered, so no refusal of it is for a root still unanswered.
 -/
 
 namespace Embedded.Ordered
@@ -122,7 +128,8 @@ def borne (roots : List Nat) (r : Rec) : Bool := r.status = .unanswered && roots
 inductive Event where
   | begin (id : Nat) (carries : List Nat)
   /-- The run seals under `k` of `root`: its record is drawn if the deployment never filed it and
-  the store holds none; a key whose record is refused seals nothing. -/
+  the store holds none; a key whose record is refused, or whose handle another key has, seals
+  nothing. -/
   | seals (k root : Nat)
   | commit
   | crash
@@ -133,8 +140,6 @@ inductive Event where
   | unheard (k : Nat)
   /-- The driver sends the front; the deployment applies it where `ok`, if it went whole. -/
   | dispatch (ok : Bool)
-  /-- A refused record no push or run seals under is dropped. -/
-  | retire (k : Nat)
   /-- The deployment answers the push `id`, sent whole, `reseal`, naming a generation whose key is
   `k` of `root`: sealed again under it, at the queue's front (`Embedded.Resealed`). -/
   | reseal (id k root : Nat)
@@ -145,6 +150,10 @@ def dead (s : State) (k : Nat) : Bool := s.records.any fun r => r.key = k && r.s
 def waits (s : State) (k : Nat) : Bool :=
   s.records.any fun r => r.key = k && r.status = .unanswered
 
+/-- Whether another key of the device's has `k`'s handle. -/
+def clash (h : Nat → Nat) (s : State) (k : Nat) : Bool :=
+  (s.filed ++ s.records.map (·.key)).any fun j => j != k && h j == h k
+
 def draw (s : State) (k root : Nat) : List Rec :=
   if known s k then s.records else s.records ++ [⟨k, root, .unanswered⟩]
 
@@ -154,7 +163,7 @@ def step (h : Nat → Nat) (s : State) : Event → State
   | .seals k root =>
     match s.run with
     | some p =>
-      if s.live && !dead s k then
+      if s.live && !dead s k && !clash h s k then
         { s with run := some { p with keys := p.keys ++ [k] }, records := draw s k root }
       else s
     | none => s
@@ -189,13 +198,10 @@ def step (h : Nat → Nat) (s : State) : Event → State
       else
         { s with queue := ps, sent := s.sent ++ [(p, .denied)],
                  records := refuse (borne p.carries) s.records }
-  | .retire k =>
-    if (s.queue ++ s.run.toList).any (·.keys.contains k) then s
-    else { s with records := s.records.filter fun r => !(r.key = k && r.status = .refused) }
   | .reseal id k root =>
     match s.sent.find? (fun e => e.1.id = id && e.2 = .denied) with
     | some (p, _) =>
-      if s.live && !s.queue.any (·.id = id) && !dead s k then
+      if s.live && !s.queue.any (·.id = id) && !dead s k && !clash h s k then
         { s with queue := { p with keys := [k] } :: s.queue, records := draw s k root }
       else s
     | none => s
@@ -365,24 +371,6 @@ theorem step_inv (h : Nat → Nat) (s : State) (e : Event) (i : Inv s) : Inv (st
                 fun p' a => known_mono (t := { s with records := _ }) m (r p' a), ?_⟩
               intro p' a
               exact l p' (by simpa using a)
-  | retire k =>
-    simp only [step]; split
-    · exact i
-    · next idle =>
-      have m : ∀ p, p ∈ s.queue ++ s.run.toList → Known s p →
-          Known { s with records := s.records.filter fun r => !(r.key = k && r.status = .refused) } p := by
-        intro p hp a j hj
-        refine (a j hj).imp id ?_
-        rintro ⟨r, b, e⟩
-        refine ⟨r, List.mem_filter.2 ⟨b, ?_⟩, e⟩
-        have ne : j ≠ k := by
-          rintro rfl
-          exact idle (List.any_eq_true.2 ⟨p, hp, List.contains_iff_mem.2 hj⟩)
-        simp [e, ne]
-      exact ⟨fun p hp => m p (List.mem_append_left _ hp) (q p hp),
-        fun p hp => m p (List.mem_append_right _ (by
-          have : s.run = some p := hp
-          simp [this])) (r p hp), l⟩
   | reseal id k root =>
     simp only [step]; split
     · next p _ _ =>
@@ -458,7 +446,6 @@ theorem step_kept (h : Nat → Nat) (s : State) (e : Event) (id : Nat) (a : plac
   | crash => exact a
   | reopen => exact a
   | unheard _ => simp only [step]; split <;> exact a
-  | retire _ => simp only [step]; split <;> exact a
 
 /-- A queued push stays queued or is sent. -/
 theorem kept (h : Nat → Nat) (es : List Event) (s : State) (id : Nat) (a : placed s id) :
@@ -554,18 +541,162 @@ theorem drains (h : Nat → Nat) (oks : List Bool) (s : State) (l : s.live = tru
 theorem refusal_stands (h : Nat → Nat) (s : State) (p : Push) (a : stubbed h s p = true) :
     stubbed h (run h s [.crash, .reopen]) p = true := a
 
-/-- Where no two keys share a handle, a push sealing under no kept record goes whole. -/
-theorem other_goes (h : Nat → Nat) (inj : ∀ a b, h a = h b → a = b) (s : State) (ok : Bool)
-    (p : Push) (ps : List Push) (l : s.live = true) (q : s.queue = p :: ps)
-    (free : ∀ r ∈ s.records, r.key ∉ p.keys) :
-    (step h s (.dispatch ok)).sent = s.sent ++ [(p, if ok then .landed else .denied)] := by
+/-- The keys the device keeps a record of or had filed. -/
+def Holds (s : State) (k : Nat) : Prop := k ∈ s.filed ∨ ∃ r ∈ s.records, r.key = k
+
+def Distinct (h : Nat → Nat) (s : State) : Prop :=
+  ∀ a b, Holds s a → Holds s b → h a = h b → a = b
+
+theorem distinct_shrinks {h : Nat → Nat} {s t : State} (m : ∀ k, Holds t k → Holds s k)
+    (d : Distinct h s) : Distinct h t := fun a b x y => d a b (m a x) (m b y)
+
+theorem draw_holds (s : State) (k root j : Nat) (a : ∃ r ∈ draw s k root, r.key = j) :
+    j = k ∨ Holds s j := by
+  obtain ⟨r, m, e⟩ := a
+  unfold draw at m
+  split at m
+  · exact .inr (.inr ⟨r, m, e⟩)
+  · rcases List.mem_append.1 m with m | m
+    · exact .inr (.inr ⟨r, m, e⟩)
+    · simp at m; subst m; exact .inl e.symm
+
+theorem draw_distinct (h : Nat → Nat) (s t : State) (k root : Nat) (d : Distinct h s)
+    (c : clash h s k = false) (f : t.filed = s.filed) (r : t.records = draw s k root) :
+    Distinct h t := by
+  have m : ∀ j, Holds t j → j = k ∨ Holds s j := by
+    rintro j (a | a)
+    · exact .inr (.inl (f ▸ a))
+    · exact draw_holds s k root j (r ▸ a)
+  have apart : ∀ j, Holds s j → h j = h k → j = k := by
+    intro j a e
+    by_cases ne : j = k
+    · exact ne
+    · have mem : j ∈ s.filed ++ s.records.map (·.key) := by
+        rcases a with a | ⟨r, a, e⟩
+        · exact List.mem_append_left _ a
+        · exact List.mem_append_right _ (List.mem_map.2 ⟨r, a, e⟩)
+      have := List.any_eq_false.1 c j mem
+      simp [ne, e] at this
+  intro a b x y e
+  rcases m a x with x | x <;> rcases m b y with y | y
+  · rw [x, y]
+  · subst x; exact (apart b y e.symm).symm
+  · subst y; exact apart a x e
+  · exact d a b x y e
+
+theorem refuse_holds (w : Rec → Bool) (rs : List Rec) (k : Nat)
+    (a : ∃ r ∈ refuse w rs, r.key = k) : ∃ r ∈ rs, r.key = k := by
+  obtain ⟨r, m, e⟩ := a
+  obtain ⟨r', m', x⟩ := List.mem_map.1 m
+  refine ⟨r', m', ?_⟩
+  split at x <;> subst x <;> exact e
+
+theorem refuse_distinct (h : Nat → Nat) (s t : State) (w : Rec → Bool) (d : Distinct h s)
+    (f : t.filed = s.filed) (r : t.records = refuse w s.records) : Distinct h t := by
+  refine distinct_shrinks ?_ d
+  rintro j (x | x)
+  · exact .inl (f ▸ x)
+  · exact .inr (refuse_holds w _ j (r ▸ x))
+
+theorem waits_holds (s : State) (k : Nat) (a : waits s k = true) : ∃ r ∈ s.records, r.key = k := by
+  obtain ⟨r, m, e⟩ := List.any_eq_true.1 a
+  exact ⟨r, m, by simp at e; exact e.1⟩
+
+theorem step_distinct (h : Nat → Nat) (s : State) (e : Event) (d : Distinct h s) :
+    Distinct h (step h s e) := by
+  cases e with
+  | begin _ _ => simp only [step]; split <;> exact d
+  | seals k root =>
+    simp only [step]; split
+    · split
+      · next c =>
+        simp only [Bool.and_eq_true, Bool.not_eq_true'] at c
+        exact draw_distinct h s _ k root d c.2 rfl rfl
+      · exact d
+    · exact d
+  | commit =>
+    simp only [step]; split
+    · split <;> exact d
+    · exact d
+  | crash => exact d
+  | reopen => exact d
+  | answer k a =>
+    simp only [step]; split
+    · next c =>
+      have w := waits_holds s k (by simp only [Bool.and_eq_true] at c; exact c.2)
+      cases a with
+      | filed =>
+        refine distinct_shrinks ?_ d
+        rintro j (x | ⟨r, x, e⟩)
+        · rcases List.mem_cons.1 x with x | x
+          · subst x; exact .inr w
+          · exact .inl x
+        · exact .inr ⟨r, (List.mem_filter.1 x).1, e⟩
+      | refused => exact refuse_distinct h s _ _ d rfl rfl
+      | undecided => exact d
+    · exact d
+  | unheard k =>
+    simp only [step]; split
+    · next c =>
+      refine distinct_shrinks ?_ d
+      rintro j (x | x)
+      · rcases List.mem_cons.1 x with x | x
+        · subst x; exact .inr (waits_holds s j c)
+        · exact .inl x
+      · exact .inr x
+    · exact d
+  | dispatch ok =>
+    simp only [step]; split
+    · exact d
+    · next p ps _ =>
+      split
+      · exact d
+      · split
+        · exact refuse_distinct h s _ _ d rfl rfl
+        · split
+          · exact d
+          · split
+            · refine distinct_shrinks ?_ d
+              rintro j (x | ⟨r, x, e⟩)
+              · rcases List.mem_append.1 x with x | x
+                · obtain ⟨r, x, e⟩ := List.mem_map.1 x
+                  exact .inr ⟨r, (List.mem_filter.1 x).1, e⟩
+                · exact .inl x
+              · exact .inr ⟨r, (List.mem_filter.1 x).1, e⟩
+            · exact refuse_distinct h s _ _ d rfl rfl
+  | reseal id k root =>
+    simp only [step]; split
+    · split
+      · next c =>
+        simp only [Bool.and_eq_true, Bool.not_eq_true'] at c
+        exact draw_distinct h s _ k root d c.2 rfl rfl
+      · exact d
+    · exact d
+
+theorem run_distinct (h : Nat → Nat) (es : List Event) (s : State) (d : Distinct h s) :
+    Distinct h (run h s es) := by
+  induction es generalizing s with
+  | nil => exact d
+  | cons e es ih => exact ih _ (step_distinct h s e d)
+
+/-- In any state a device reaches, a push at the queue's front sealing under no kept record goes
+whole. -/
+theorem other_goes (h : Nat → Nat) (es : List Event) (ok : Bool) (p : Push) (ps : List Push)
+    (l : (run h start es).live = true) (q : (run h start es).queue = p :: ps)
+    (free : ∀ r ∈ (run h start es).records, r.key ∉ p.keys) :
+    (step h (run h start es) (.dispatch ok)).sent =
+      (run h start es).sent ++ [(p, if ok then .landed else .denied)] := by
+  have d : Distinct h (run h start es) :=
+    run_distinct h es start (by rintro a b (x | ⟨r, x, _⟩) <;> simp [start] at x)
+  have i := (run_inv h es start start_inv).queued p (by simp [q])
+  generalize run h start es = s at *
   have no : ∀ r ∈ s.records, names h r p = false := by
     intro r m
     cases c : names h r p
     · rfl
     · simp only [names, List.contains_iff_mem, List.mem_map] at c
       obtain ⟨k, hk, e⟩ := c
-      exact absurd (inj k r.key e ▸ hk) (free r m)
+      exact absurd (d k r.key (i k hk) (.inr ⟨r, m, rfl⟩) e ▸ hk) (free r m)
   have ns : stubbed h s p = false :=
     List.any_eq_false.2 fun r m => by simp [refuses, no r m]
   have nh : held h s p = false := List.any_eq_false.2 fun r m => by simp [blocks, no r m]
@@ -631,10 +762,12 @@ theorem crashed :
         [(⟨1, [1], []⟩, .landed)] := by
   decide
 
-/-- A refused record is dropped once no push seals under it, never before. -/
-theorem retired :
-    let s := run id start [.begin 0 [], .seals 0 0, .commit, .answer 0 .refused]
-    run id s [.retire 0] = s ∧ (run id s [.dispatch true, .retire 0]).records = [] := by
+/-- Were a draw to take a key whose handle a filed key has, its refusal would take the filed key's
+write: the draw takes none. -/
+theorem shared_drawn_again :
+    let h : Nat → Nat := fun _ => 0
+    let s := run h start [.begin 0 [], .seals 0 0, .commit, .answer 0 .filed]
+    run h s [.begin 1 [], .seals 1 1] = run h s [.begin 1 []] := by
   decide
 
 /-- Dropping an unfiled record instead, as an answer that ends the wait whatever it says would, lands
