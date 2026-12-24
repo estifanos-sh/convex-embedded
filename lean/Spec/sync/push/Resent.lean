@@ -6,7 +6,6 @@ inductive State where
   | Piped
   | Alone
   | Stubbed
-  | Parked (row : Nat) (version : Nat)
   | Ended
   | Prepared
   | Isolated
@@ -17,8 +16,6 @@ inductive Input where
   | Untyped
   | Again
   | Stale
-  | Busy (row : Nat) (version : Nat)
-  | Folded (row : Nat)
   deriving DecidableEq, Repr
 
 inductive Step : State → Input → State → Prop where
@@ -28,8 +25,6 @@ inductive Step : State → Input → State → Prop where
       Step .Piped .Untyped .Alone
   | Piped_Again_Piped :
       Step .Piped .Again .Piped
-  | Piped_Busy_Parked {i_row : Nat} {i_version : Nat} {t_row : Nat} {t_version : Nat} :
-      Step .Piped (.Busy i_row i_version) (.Parked t_row t_version)
   | Piped_Stale_Prepared :
       Step .Piped .Stale .Prepared
   | Alone_Answered_Piped :
@@ -38,8 +33,6 @@ inductive Step : State → Input → State → Prop where
       Step .Alone .Untyped .Stubbed
   | Alone_Again_Alone :
       Step .Alone .Again .Alone
-  | Alone_Busy_Parked {i_row : Nat} {i_version : Nat} {t_row : Nat} {t_version : Nat} :
-      Step .Alone (.Busy i_row i_version) (.Parked t_row t_version)
   | Alone_Stale_Prepared :
       Step .Alone .Stale .Prepared
   | Prepared_Answered_Piped :
@@ -48,31 +41,17 @@ inductive Step : State → Input → State → Prop where
       Step .Prepared .Untyped .Isolated
   | Prepared_Again_Prepared :
       Step .Prepared .Again .Prepared
-  | Prepared_Busy_Parked {i_row : Nat} {i_version : Nat} {t_row : Nat} {t_version : Nat} :
-      Step .Prepared (.Busy i_row i_version) (.Parked t_row t_version)
   | Isolated_Answered_Piped :
       Step .Isolated .Answered .Piped
   | Isolated_Untyped_Stubbed :
       Step .Isolated .Untyped .Stubbed
   | Isolated_Again_Isolated :
       Step .Isolated .Again .Isolated
-  | Isolated_Busy_Parked {i_row : Nat} {i_version : Nat} {t_row : Nat} {t_version : Nat} :
-      Step .Isolated (.Busy i_row i_version) (.Parked t_row t_version)
   | Stubbed_Answered_Piped :
       Step .Stubbed .Answered .Piped
   | Stubbed_Untyped_Ended :
       Step .Stubbed .Untyped .Ended
   | Stubbed_Again_Stubbed :
       Step .Stubbed .Again .Stubbed
-  | Parked_Answered_Piped {s_row : Nat} {s_version : Nat} :
-      Step (.Parked s_row s_version) .Answered .Piped
-  | Parked_Untyped_Parked {s_row : Nat} {s_version : Nat} {t_row : Nat} {t_version : Nat} :
-      Step (.Parked s_row s_version) .Untyped (.Parked t_row t_version)
-  | Parked_Again_Parked {s_row : Nat} {s_version : Nat} {t_row : Nat} {t_version : Nat} :
-      Step (.Parked s_row s_version) .Again (.Parked t_row t_version)
-  | Parked_Folded_Piped {s_row : Nat} {s_version : Nat} {i_row : Nat} (h : s_row = i_row) :
-      Step (.Parked s_row s_version) (.Folded i_row) .Piped
-  | Parked_Folded_stale {s_row : Nat} {s_version : Nat} {i_row : Nat} (h : s_row ≠ i_row) :
-      Step (.Parked s_row s_version) (.Folded i_row) (.Parked s_row s_version)
 
 end Spec.sync.push.Resent

@@ -42,7 +42,6 @@ export type Answer =
   | "clock"
   | "unbound"
   | "taken"
-  | "held"
   | "stale";
 
 export interface Receipted {
@@ -73,16 +72,7 @@ export type Ran =
 /** {@link Hold}, {@link Owed} */
 export type Event<R extends Receipted = Receipted> =
   | {
-      readonly kind:
-        | "send"
-        | "ask"
-        | "past"
-        | "lose"
-        | "replay"
-        | "rotate"
-        | "hold"
-        | "stale"
-        | "pass";
+      readonly kind: "send" | "ask" | "past" | "lose" | "replay" | "rotate" | "stale";
     }
   | { readonly kind: "admit"; readonly admit: Admit<R> }
   | { readonly kind: "ran"; readonly ran: Ran }
@@ -103,7 +93,7 @@ export type Wire =
 
 /** {@link Hold} */
 export type State =
-  | { readonly kind: "queued" | "forgotten" | "ended" | "parked" | "prepared" }
+  | { readonly kind: "queued" | "forgotten" | "ended" | "prepared" }
   | { readonly kind: "stub"; readonly refusal: Refusal }
   | { readonly kind: "wire"; readonly entry: Entry; readonly wire: Wire }
   | { readonly kind: "applied"; readonly verdict: Verdict }
@@ -139,8 +129,7 @@ export type Effect<R extends Receipted = Receipted> =
         | "halve"
         | "end"
         | "replay"
-        | "rename"
-        | "owe";
+        | "rename";
     };
 
 export interface Stepped<R extends Receipted = Receipted> {
@@ -266,8 +255,6 @@ export class Outcome {
         }
       case "ended":
         return this.#rest(event);
-      case "parked":
-        return event.kind === "pass" ? Outcome.#to(QUEUED, "resend") : this.#rest(event);
       case "applied":
       case "refused":
         return this.#same();
@@ -326,11 +313,6 @@ export class Outcome {
               { kind: "wire", entry, wire: { kind: "answered", answer: Outcome.ran(event.ran) } },
               "receipt",
             );
-          case "hold":
-            return {
-              state: { kind: "wire", entry, wire: { kind: "answered", answer: "held" } },
-              effects: [{ kind: "answer", answer: "held" }],
-            };
           // docs/spec/sync/push.yaml, Resent
           case "stale":
             return entry.kind === "prepared"
@@ -517,8 +499,6 @@ export class Outcome {
         return again("unbind");
       case "taken":
         return { state: QUEUED, effects: [{ kind: "remint" }, { kind: "resend" }] };
-      case "held":
-        return { state: { kind: "parked" }, effects: [{ kind: "owe" }] };
       case "stale":
         return Outcome.#to({ kind: "prepared" }, "prepare");
       default:

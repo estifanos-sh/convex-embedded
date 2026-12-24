@@ -27,7 +27,6 @@ import type { Prepared } from "./chunked/push";
 import { Unpushed } from "./chunked/unpushed";
 import { Controls } from "./sequenced/controls";
 import { ensureKind } from "./chunked/kind";
-import { api } from "./_generated/api";
 import { Paged, pagedValidator } from "../server/paged";
 import {
   admissionValidator,
@@ -86,7 +85,6 @@ import { Cells } from "../lib/cells";
 import { Rows } from "../lib/rows";
 import type { Rootedness } from "./roots";
 import { Runs } from "../server/runs";
-import { Transport } from "../server/transport";
 import type {
   Born,
   Collected,
@@ -94,7 +92,6 @@ import type {
   Settled as SettledLaw,
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
-import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Admitted, Held, Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type {
   Bound,
@@ -661,8 +658,7 @@ export class Cross {
         preparation = await heads.prepare(pushed, this.#hosted);
       } catch (error) {
         const unpush = Unpushed.decode(error);
-        if (unpush?.kind === "held" && this.#answers.length === 0) await this.#wait(pushed);
-        if (unpush?.kind === "held" || unpush?.kind === "unsnapshot") return undefined;
+        if (unpush?.kind === "unsnapshot") return undefined;
         throw error;
       }
       this.#spent.add("prepare", preparing);
@@ -808,14 +804,6 @@ export class Cross {
     switch (judgment.kind) {
       case "stale":
         this.#answer({ outcome: "stale", readyThrough: this.#through ?? -1, rows: [] });
-        return;
-      case "held":
-        this.#answer({
-          outcome: "held",
-          readyThrough: this.#through ?? -1,
-          rows: [],
-          wait: judgment.wait,
-        });
         return;
       case "refused":
         await this.#refuse(pushed, judgment.error, [], judgment.held);
@@ -1210,43 +1198,6 @@ export class Cross {
     await rooms.release(writer, pushed.counter);
     await rooms.pass(writer, pushed.claims ?? pushed.failed?.claims ?? []);
     this.#answer({ ...settled, rows: [] });
-  }
-
-  /** {@link Hold}, {@link Stale} */
-  async #wait(pushed: Sent): Promise<void> {
-    const rows = Rows.distinct(
-      (pushed.held ?? []).flatMap(({ table, rowId }) =>
-        this.#inserted.has(table, rowId) ? [] : [{ table, rowId }],
-      ),
-    );
-    let wait: NonNullable<Answer["wait"]> | undefined;
-    let backlog = 0;
-    for (const { table, rowId } of rows) {
-      const behind = await this.ctx.runQuery(
-        api.chunks.backlog,
-        { table, rowId },
-        { useStaleSnapshot: true },
-      );
-      if (behind.at !== this.ctx.meta.getSnapshotTs()) return;
-      backlog += behind.rows;
-      if (wait === undefined || behind.rows > wait.backlog)
-        wait = { table, rowId, ts: behind.ts, seq: behind.seq, backlog: behind.rows };
-    }
-    if (wait === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "a held record named no row of its own");
-    const waited = this.args.waited;
-    Transport.why("held", pushed.counter, backlog, waited?.rows ?? -1);
-    if (waited?.counter === pushed.counter && backlog >= waited.rows) {
-      await this.#heads?.unrun(pushed);
-      await this.#judge(pushed, {
-        kind: "refused",
-        error: Runs.limited(
-          `its held rows' backlog of ${backlog} rows did not shrink below ${waited.rows} since it was held`,
-        ),
-      });
-      return;
-    }
-    await this.#judge(pushed, { kind: "held", wait: { ...wait, backlog } });
   }
 
   /** {@link Hold}, {@link Born} */

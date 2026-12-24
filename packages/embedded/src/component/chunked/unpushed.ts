@@ -20,7 +20,6 @@ export type Unpush =
       readonly error: Refused;
       readonly held: readonly HeldAnswer[];
     }
-  | { readonly kind: "held" }
   | { readonly kind: "unsnapshot" }
   /** docs/spec/storage/outbox.md, Twice */
   | { readonly kind: "forwarded"; readonly value: Value }
@@ -54,7 +53,6 @@ export class Unpushed {
     if (!(error instanceof ConvexError)) return undefined;
     const data = record(record(error.data)?.embeddedUnpushed);
     switch (data?.kind) {
-      case "held":
       case "unsnapshot":
       case "reclaimed":
         return { kind: data.kind };

@@ -13,13 +13,13 @@ record's `Embedded.Outcome.State` and prints one line per event: the record, the
 to and the effects of the step. Its ports are the deployment's,
 `packages/embedded/src/component/outcome.ts`, which takes every event, and the device's,
 `crates/remote/src/driver/outcome.rs`, which takes only the events the device meets (send, ask,
-past, deliver, fail, pass, replay, rotate; `docs/spec/sync/remote.yaml`, Stepped).
+past, deliver, fail, replay, rotate; `docs/spec/sync/remote.yaml`, Stepped).
 
 The trace: `domain`, `seed`, `n` and `ops`, each `["send", r]`, `["ask", r]`, `["past", r]`,
 `["admit", r, admit]` (`admit` one of `unbound`, `after`, `retired`, `other`, `taken`, `past`, `behind`,
 `sealed`, `next` or a receipt's outcome `merge`, `head`, `none`, `rejected`, `limitExceeded`),
 `["ran", r, run]` (`merge`, `head`, `none`, `threw`, `oversized`, `limit`), `["deliver", r, gap]`,
-`["hold", r]`, `["stale", r]`, `["pass", r]`, `["lose", r]`, `["fail", r]`, `["refused", r, refusal]`
+`["stale", r]`, `["lose", r]`, `["fail", r]`, `["refused", r, refusal]`
 (`refusal` `rejected` or `limitExceeded`), `["close", r]`,
 `["replay", r]` or `["rotate", r]`.
 -/
@@ -50,7 +50,6 @@ def answerJson : Answer → Json
   | .clock => "clock"
   | .unbound => "unbound"
   | .taken => "taken"
-  | .held => "held"
   | .stale => "stale"
 
 def entryJson : Entry → Json
@@ -70,7 +69,6 @@ def stateJson : State → Json
   | .refused c => Json.arr #["refused", codeJson c]
   | .forgotten => "forgotten"
   | .ended => "ended"
-  | .parked => "parked"
   | .prepared => "prepared"
 
 def effectJson : Effect → Json
@@ -98,7 +96,6 @@ def effectJson : Effect → Json
   | .end_ => "end"
   | .replayed => "replay"
   | .renamed => "rename"
-  | .owe => "owe"
 
 def admitName : Admit → String
   | .unbound => "unbound"
@@ -156,9 +153,7 @@ def opJson (r : Nat) : Event → Json
   | .past => Json.arr #["past", toJson r]
   | .admit a => Json.arr #["admit", toJson r, Json.str (admitName a)]
   | .ran x => Json.arr #["ran", toJson r, Json.str (ranName x)]
-  | .hold => Json.arr #["hold", toJson r]
   | .stale => Json.arr #["stale", toJson r]
-  | .pass => Json.arr #["pass", toJson r]
   | .deliver g => Json.arr #["deliver", toJson r, toJson g]
   | .lose => Json.arr #["lose", toJson r]
   | .fail => Json.arr #["fail", toJson r]
@@ -178,9 +173,7 @@ def opOf (j : Json) : Except String (Nat × Event) := do
     | "past" => pure Event.past
     | "admit" => do let x ← admitOf (← (at_ 2).getStr?); pure (Event.admit x)
     | "ran" => do let x ← ranOf (← (at_ 2).getStr?); pure (Event.ran x)
-    | "hold" => pure Event.hold
     | "stale" => pure Event.stale
-    | "pass" => pure Event.pass
     | "deliver" => do let g ← flag 2; pure (Event.deliver g)
     | "lose" => pure Event.lose
     | "fail" => pure Event.fail
@@ -228,7 +221,7 @@ def Gen.admit (g : Gen) : Gen × Event :=
 
 /-- Any event, for a state that may not take it. -/
 def Gen.any (g : Gen) : Gen × Event :=
-  let (d, k) := g.d.next 14
+  let (d, k) := g.d.next 12
   let g := { g with d }
   let (g, b) := g.bool 50
   match k with
@@ -242,9 +235,7 @@ def Gen.any (g : Gen) : Gen × Event :=
   | 7 => (g, .fail)
   | 8 => (g, .close)
   | 9 => (g, .replay)
-  | 10 => (g, .hold)
-  | 11 => (g, .pass)
-  | 12 => (g, .stale)
+  | 10 => (g, .stale)
   | _ => (g, .rotate)
 
 /-- An event drawn for `s`, now and then one it does not take. -/
@@ -264,8 +255,7 @@ def Gen.event (g : Gen) (s : State) : Gen × Event :=
     else if r < 97 then (g, .close)
     else (g, .replay)
   | .wire _ .live =>
-    if r < 76 then let (g, x) := g.pick runs (.wrote .merge); (g, .ran x)
-    else if r < 84 then (g, .hold)
+    if r < 80 then let (g, x) := g.pick runs (.wrote .merge); (g, .ran x)
     else if r < 90 then (g, .stale)
     else if r < 94 then (g, .fail)
     else (g, .close)
@@ -276,7 +266,6 @@ def Gen.event (g : Gen) (s : State) : Gen × Event :=
     else (g, .fail)
   | .prepared => if r < 84 then (g, .send) else if r < 94 then (g, .ask) else (g, .rotate)
   | .forgotten | .ended => (g, .replay)
-  | .parked => if r < 88 then (g, .pass) else if r < 96 then (g, .replay) else (g, .rotate)
   | .applied _ | .refused _ => g.any
 
 def Gen.run (g : Gen) (r : Nat) (e : Event) : Gen :=

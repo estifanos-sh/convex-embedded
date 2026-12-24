@@ -190,7 +190,6 @@ impl Carries {
             asked: None,
             record,
             replayed: false,
-            waited: None,
             asks: None,
         };
         let bound = session.store.step(Partition, |store| {

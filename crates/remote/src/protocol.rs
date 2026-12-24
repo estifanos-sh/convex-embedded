@@ -86,22 +86,6 @@ pub(crate) fn owed_args(rows: &[storage::Unshown]) -> RemoteResult<ConvexArgs> {
     Ok(::value::Object::from([("request".to_owned(), request)]))
 }
 
-/// docs/spec/fields/log.yaml, Owed, Hold
-pub(crate) fn owed_row_args(wait: &crate::push::Wait) -> ConvexArgs {
-    let row = crate::codec::Object::default()
-        .text("table", &wait.table)
-        .text("rowId", &wait.row_id)
-        .value("ts", Value::Int64(wait.ts))
-        .number("seq", wait.seq)
-        .finish();
-    let request = crate::codec::Object::default()
-        .text("kind", "owed")
-        .value("rows", Value::Array(Vec::new()))
-        .value("row", row)
-        .finish();
-    ::value::Object::from([("request".to_owned(), request)])
-}
-
 /// docs/spec/fields/log.yaml, Spent
 pub(crate) fn unlogged_args(rows: &[storage::Asked]) -> RemoteResult<ConvexArgs> {
     let rows = rows

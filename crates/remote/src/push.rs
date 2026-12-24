@@ -790,8 +790,6 @@ pub(crate) struct PushCall<'a> {
     pub record: Option<Json<'a>>,
     /// docs/spec/mutations/admission.yaml, Resend; docs/spec/sync/reclaim.yaml, Fresh
     pub replayed: bool,
-    /// docs/spec/fields/log.yaml, Hold
-    pub waited: Option<(u64, u64)>,
     /// docs/spec/sync/pages.yaml, Unreturned
     pub asks: Option<&'a crate::driver::asks::Carry>,
 }
@@ -849,17 +847,6 @@ impl<'a> PushCall<'a> {
             request.push((
                 "succeeds",
                 Json::Owned(Value::String(value::Hex::encode(&moved.succeeds.0))),
-            ));
-        }
-        if let Some((counter, rows)) = self.waited {
-            request.push((
-                "waited",
-                Json::Owned(
-                    crate::codec::Object::default()
-                        .value("counter", count(counter))
-                        .value("rows", count(rows))
-                        .finish(),
-                ),
             ));
         }
         if let Some(asks) = self.asks {
@@ -1175,35 +1162,6 @@ pub struct RecordAnswer {
     pub refused: Vec<String>,
     /// docs/spec/fields/log.yaml, Hold
     pub held: Vec<crate::held::Verdict>,
-    /// docs/spec/fields/log.yaml, Hold
-    pub wait: Option<Wait>,
-}
-
-/// docs/spec/fields/log.yaml, Hold, Owed
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Wait {
-    pub table: String,
-    pub row_id: String,
-    pub ts: i64,
-    pub seq: i64,
-    pub backlog: u64,
-}
-
-impl Wait {
-    fn decode(bytes: &[u8]) -> RemoteResult<Self> {
-        let wait = Spans::exact(
-            bytes,
-            "held wait",
-            &["table", "rowId", "ts", "seq", "backlog"],
-        )?;
-        Ok(Self {
-            table: wait.string("table")?,
-            row_id: wait.string("rowId")?,
-            ts: wait.integer("ts")?,
-            seq: wait.integer("seq")?,
-            backlog: wait.count("backlog")?,
-        })
-    }
 }
 
 /// docs/spec/sync/push.yaml, Refused
@@ -1311,7 +1269,6 @@ impl RecordAnswer {
                 "held",
                 "rows",
                 "same",
-                "wait",
             ],
         )?;
         let outcome = wire.word("outcome")?;
@@ -1351,7 +1308,6 @@ impl RecordAnswer {
             stamp,
             refused,
             held,
-            wait: wire.present("wait").map(Wait::decode).transpose()?,
         };
         if let Some(effects) = wire.present("effects") {
             answer.effects(effects, record)?;
@@ -1366,7 +1322,6 @@ impl RecordAnswer {
             ("clock", None) if answer.clock.is_some() => Answer::Clock,
             ("reclaimed", None) => Answer::Refused(RejectionCode::Reclaimed),
             ("taken", None) => Answer::Taken,
-            ("held", None) if answer.wait.is_some() => Answer::Held,
             ("stale", None) => Answer::Stale,
             (
                 outcome @ ("rejected" | "limitExceeded"),

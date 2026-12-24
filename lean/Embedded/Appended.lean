@@ -26,11 +26,7 @@ when that socket closes, a commit's answer among them. The deployment files a co
 writer's next. A failure the device cannot pin on its record (an error answer, a 1011) sends the
 first unanswered record alone on a session of its own that holds no query and no other call; only a
 second such failure of that call stubs it, and a stub that fails so ends replication. A stub
-carries its record's seed, so a counter already filed answers its receipt. A mixed record
-whose row holds more backlog than one transaction folds is answered behind the settle at the row's
-control version, filing nothing; the device parks it, sending nothing, until a version past that one
-lands, then sends it again with its counter and seed. Every settle moves the version, so the wait
-ends.
+carries its record's seed, so a counter already filed answers its receipt.
 
 - `no_lost`, `half_none`, `row_bound`: each filed counter's row is in the log exactly once when it
   committed and absent when refused; a mixed record's plain writes stand only beside its field
@@ -45,8 +41,6 @@ ends.
 - `stub_isolated`, `stub_head`: a stub goes only for the first unanswered record after an untyped
   failure met it alone on its session.
 - `mode_resent`: each step's move of the device's mode is the step of `Resent` its event names.
-- `busy_nothing`, `parked_ends`: an answer behind the settle files nothing and moves no field; a
-  parked record's version is passed already or passed by the next settle, which is always enabled.
 - `pure_appends`, `field_writers`: a pure push appends one log row and writes nothing else of the
   row; only a settle, a mixed push or an outside write moves the row or the fields' state.
 - `folded_grows`: no step rewrites what is folded, so the tail a page's watch reads only grows.
@@ -159,9 +153,6 @@ structure Call where
 inductive Answer where
   | filed (o : Outcome)
   | behind
-  /-- Behind the settle: the row's backlog is more than one transaction folds, at control
-  version `v`. -/
-  | busy (v : Nat)
   | failed
   | done
   deriving DecidableEq, Repr
@@ -205,14 +196,11 @@ def adv : Resent.State → Resent.Input → Resent.State
   | .Piped, .Untyped => .Alone
   | .Alone, .Untyped => .Stubbed
   | .Stubbed, .Untyped => .Ended
-  | .Parked w v, .Untyped => .Parked w v
   | .Prepared, .Untyped => .Isolated
   | .Isolated, .Untyped => .Stubbed
   | .Piped, .Stale | .Alone, .Stale => .Prepared
   | m, .Stale => m
   | m, .Again => m
-  | m, .Busy _ _ => m
-  | m, .Folded _ => m
 
 /-- A 1011 blames a record only when one was on the session. -/
 def blame (s : Sys) : Resent.Input :=
@@ -271,21 +259,11 @@ inductive Step : Sys → Label → Sys → Prop where
   /-- Any other answer on the session: an `upload`'s or `forward`'s, a `behind` the device sends
   again, or a resend's. -/
   | dropped (r : Reply) : s.mode ≠ .Ended → r ∈ s.replies → r.call.session = s.session →
-      (r.call.load = .other ∨ r.answer = .behind ∨ (∃ o, r.answer = .filed o ∧ r.call.counter ≠ s.acked) ∨
-        ∃ v, r.answer = .busy v ∧ r.call.counter ≠ s.acked) →
+      (r.call.load = .other ∨ r.answer = .behind ∨ ∃ o, r.answer = .filed o ∧ r.call.counter ≠ s.acked) →
       Step s (.device none) { s with
         replies := s.replies.erase r, flight := s.flight.erase r.call,
         sent := if r.call.load ≠ .other ∧ s.acked < r.call.counter then min s.sent r.call.counter
           else s.sent }
-  /-- Its first unanswered record is behind the settle: the device parks it, sending nothing, until
-  the row's control version passes `v`. -/
-  | parked (r : Reply) (v : Nat) : s.mode = .Piped ∨ s.mode = .Alone → r ∈ s.replies →
-      r.call.session = s.session → r.answer = .busy v → r.call.counter = s.acked →
-      Step s (.device (some (.Busy 0 v))) (leave { s with replies := s.replies.erase r } (.Parked 0 v))
-  /-- A version past the one it waits on lands through the page's watch: it sends the record
-  again, the same counter and seed. -/
-  | unpark (w v : Nat) : s.mode = .Parked w v → v < s.f.folded.length →
-      Step s (.device (some (.Folded w))) { s with mode := .Piped }
   | failed (r : Reply) : s.mode ≠ .Ended → r ∈ s.replies → r.call.session = s.session →
       r.call.load ≠ .other → r.answer = .failed →
       Step s (.device (some .Untyped)) (leave { s with replies := s.replies.erase r } (adv s.mode .Untyped))
@@ -300,10 +278,6 @@ inductive Step : Sys → Label → Sys → Prop where
       Step s .answer (take s c (.filed o))
   | behind (c : Call) : c ∈ s.inbox → c.load ≠ .other → s.next < c.counter →
       Step s .answer (take s c .behind)
-  /-- A mixed record meets a backlog one transaction cannot fold: it is answered behind the settle
-  at the row's control version, filing nothing. -/
-  | busy (c : Call) : c ∈ s.inbox → c.load = .record → c.counter = s.next → kind s.next = .mixed →
-      s.f.pending ≠ [] → Step s .answer (take s c (.busy s.f.folded.length))
   /-- Any call fails untyped, filing nothing. -/
   | fail (c : Call) : c ∈ s.inbox → Step s .answer (take s c .failed)
   | done (c : Call) : c ∈ s.inbox → c.load = .other → Step s .answer (take s c .done)
@@ -708,17 +682,11 @@ theorem step_inv (h : Inv B s) (hs : Step B kind growth s l t) : Inv B t := by
     · next hp => exact received_inv B h hp hr hss ho hc
     · exact leave_inv B (received_core B h.core hr ho hc) _
   | dropped r _ hr hss _ => exact drop_inv B h hr hss _
-  | parked r v _ _ _ _ _ => exact leave_inv B (core_erase B h.core r) _
-  | unpark _ _ _ _ =>
-    have c := h.core
-    exact ⟨⟨c.room, c.counted, c.owns, c.plain, c.applied, c.pending, c.refused, c.answers, c.known,
-      c.acked, c.inbox, c.replies⟩, h.queue, h.window, fun e => by simp at e⟩
   | failed r _ _ _ _ _ => exact leave_inv B (core_erase B h.core r) _
   | closed _ => exact leave_inv B h.core _
   | again _ => exact leave_inv B h.core _
   | receipt c o hc _ _ ho => exact take_inv B h hc (fun o' e => by cases e; exact ho)
   | behind c hc _ _ => exact take_inv B h hc (fun o e => by cases e)
-  | busy c hc _ _ _ _ => exact take_inv B h hc (fun o e => by cases e)
   | fail c hc => exact take_inv B h hc (fun o e => by cases e)
   | done c hc _ => exact take_inv B h hc (fun o e => by cases e)
   | stubbed j x hc =>
@@ -917,13 +885,6 @@ theorem mode_resent (hs : Step B kind growth s l t) :
     exact ⟨fun i e => (by cases e; exact adv_step hm (blame_is s)), fun n => absurd rfl (n _)⟩
   | again hm =>
     exact ⟨fun i e => (by cases e; exact adv_step hm (Or.inr (Or.inr rfl))), fun n => absurd rfl (n _)⟩
-  | parked r v hm =>
-    refine ⟨fun i e => ?_, fun n => absurd rfl (n _)⟩
-    cases e
-    rcases hm with k | k <;> rw [k] <;> constructor
-  | unpark w v hm =>
-    refine ⟨fun i e => ?_, fun n => absurd rfl (n _)⟩
-    cases e; rw [hm]; exact Resent.Step.Parked_Folded_Piped rfl
   | _ => exact ⟨fun i e => (by cases e), fun _ => rfl⟩
 
 theorem adv_stub (h : adv m i = .Stubbed) (hn : m ≠ .Stubbed) :
@@ -998,8 +959,6 @@ theorem stub_isolated (h : Reach B kind growth s) (hs : Step B kind growth s l t
     · cases ai
   | again _ =>
     have := adv_stub ht hn; cases this.2
-  | parked => cases ht
-  | unpark => cases ht
   | _ => exact absurd ht hn
 
 /-- The only stub the deployment ever receives is the device's first unanswered record, sent
@@ -1030,7 +989,6 @@ theorem stub_head (hs : Step B kind growth s l t) (ht : c ∈ t.inbox) (hn : c �
   | answered => rw [answered_inbox] at ht; exact absurd ht hn
   | receipt => exact absurd (List.mem_of_mem_erase ht) hn
   | behind => exact absurd (List.mem_of_mem_erase ht) hn
-  | busy => exact absurd (List.mem_of_mem_erase ht) hn
   | fail => exact absurd (List.mem_of_mem_erase ht) hn
   | done => exact absurd (List.mem_of_mem_erase ht) hn
   | stubbed => exact absurd (List.mem_of_mem_erase ht) hn
@@ -1314,128 +1272,5 @@ or blind write of its writer, it waited through unfolded. -/
 theorem folded_moves (h : Run w) (hi : i < w.log.length) : w.folds i ≤ 1 + w.waited i := by
   have := (run_rendered h).budget i hi
   omega
-
-/-! ## The settle wait -/
-
-/-- A control version a settle has passed, or the version of a row with backlog left to fold. -/
-def ahead (s : Sys) (v : Nat) : Prop :=
-  v < s.f.folded.length ∨ (v = s.f.folded.length ∧ s.f.pending ≠ [])
-
-theorem settle_len (hs : Settle B f g) : f.folded.length < g.folded.length := by
-  cases hs <;> simp
-
-theorem ahead_le (ha : ahead s v) : v ≤ s.f.folded.length := by
-  rcases ha with k | ⟨k, _⟩ <;> omega
-
-/-- No step undoes a version: what folds passes it, what does not keeps its backlog. -/
-theorem ahead_step (hs : Step B kind growth s l t) (ha : ahead s v) : ahead t v := by
-  have le := ahead_le ha
-  cases hs with
-  | answered => unfold ahead; rw [answered_f]; exact ha
-  | pure =>
-    rcases ha with k | ⟨k, _⟩
-    · exact Or.inl k
-    · exact Or.inr ⟨k, by simp [take, file]⟩
-  | foreign =>
-    rcases ha with k | ⟨k, _⟩
-    · exact Or.inl k
-    · exact Or.inr ⟨k, by simp⟩
-  | mixed _ _ _ _ _ _ _ hu =>
-    have := (settled_grows B hu).length_le
-    left; simp only [take, file, List.length_append, List.length_singleton]; omega
-  | foreignMixed _ _ _ _ _ _ _ hu =>
-    have := (settled_grows B hu).length_le
-    left; simp only [List.length_append, List.length_singleton]; omega
-  | settle g hg =>
-    have := settle_len B hg
-    left; show v < g.folded.length; omega
-  | _ => exact ha
-
-/-- Every answer behind the settle on its way, and the version the device waits on, is ahead. -/
-def Waits (s : Sys) : Prop :=
-  (∀ r ∈ s.replies, ∀ v, r.answer = .busy v → ahead s v) ∧
-    ∀ w v, s.mode = .Parked w v → ahead s v
-
-theorem adv_parked (h : adv m i = .Parked w v) (hi : i = .Answered ∨ i = .Untyped ∨ i = .Again) :
-    m = .Parked w v := by
-  rcases hi with rfl | rfl | rfl <;> cases m <;> simp_all [adv]
-
-theorem waits_step (hw : Waits s) (hs : Step B kind growth s l t) : Waits t := by
-  have up : ∀ v, ahead s v → ahead t v := fun _ => ahead_step B kind growth hs
-  obtain ⟨hr, hm⟩ := hw
-  have keep : t.replies ⊆ s.replies → (∀ w v, t.mode = .Parked w v → s.mode = .Parked w v) →
-      Waits t := fun a b => ⟨fun r m v e => up v (hr r (a m) v e), fun w v e => up v (hm w v (b w v e))⟩
-  have took : ∀ c a, (∀ v, a ≠ .busy v) → t.replies = s.replies ++ [⟨c, a⟩] → t.mode = s.mode →
-      Waits t := fun c a na er em => by
-    refine ⟨fun r m v e => ?_, fun w v e => up v (hm w v (em ▸ e))⟩
-    rw [er] at m
-    simp only [List.mem_append, List.mem_singleton] at m
-    rcases m with m | rfl
-    · exact up v (hr r m v e)
-    · exact absurd e (na v)
-  cases hs with
-  | answered r o =>
-    refine keep (fun x m => ?_) (fun w v e => ?_)
-    · unfold answered at m; split at m <;> exact List.mem_of_mem_erase m
-    · rw [answered_mode] at e; cases e
-  | failed r =>
-    exact keep (fun _ m => List.mem_of_mem_erase m)
-      (fun w v e => adv_parked e (Or.inr (Or.inl rfl)))
-  | closed => exact keep (fun _ m => m) (fun w v e => adv_parked e (blame_is s))
-  | again => exact keep (fun _ m => m) (fun w v e => adv_parked e (Or.inr (Or.inr rfl)))
-  | dropped => exact keep (fun _ m => List.mem_of_mem_erase m) (fun _ _ e => e)
-  | parked r v _ hr' _ he =>
-    refine ⟨fun q m x e => up x (hr q (List.mem_of_mem_erase m) x e), fun w x e => ?_⟩
-    cases e; exact up _ (hr r hr' _ he)
-  | unpark => exact keep (fun _ m => m) (fun _ _ e => by cases e)
-  | busy c _ _ _ _ hp =>
-    refine ⟨fun r m v e => ?_, fun w v e => up v (hm w v e)⟩
-    simp only [take, List.mem_append, List.mem_singleton] at m
-    rcases m with m | rfl
-    · exact up v (hr r m v e)
-    · cases e; exact Or.inr ⟨rfl, hp⟩
-  | receipt c o => exact took c _ (fun _ e => by cases e) rfl rfl
-  | behind c => exact took c _ (fun _ e => by cases e) rfl rfl
-  | fail c => exact took c _ (fun _ e => by cases e) rfl rfl
-  | done c => exact took c _ (fun _ e => by cases e) rfl rfl
-  | stubbed j x => exact took _ _ (fun _ e => by cases e) rfl rfl
-  | thrown j x => exact took _ _ (fun _ e => by cases e) rfl rfl
-  | pure j x => exact took _ _ (fun _ e => by cases e) rfl rfl
-  | mixed j x => exact took _ _ (fun _ e => by cases e) rfl rfl
-  | _ => exact keep (fun _ m => m) (fun _ _ e => e)
-
-theorem reach_waits (h : Reach B kind growth s) : Waits s := by
-  induction h with
-  | init => exact ⟨fun r m => by simp [init] at m, fun w v e => by simp [init] at e⟩
-  | step _ st ih => exact waits_step B kind growth ih st
-
-/-- `docs/spec/fields/log.yaml, Hold`: the step that answers a record behind the settle files
-nothing, moves no field and keeps nothing as rejected. -/
-theorem busy_nothing (hs : Step B kind growth s l t) (hr : (⟨c, .busy v⟩ : Reply) ∈ t.replies)
-    (hn : (⟨c, .busy v⟩ : Reply) ∉ s.replies) : t.receipts = s.receipts ∧ t.f = s.f := by
-  cases hs
-  case busy => exact ⟨rfl, rfl⟩
-  all_goals exfalso; apply hn
-  all_goals first
-    | exact hr
-    | exact List.mem_of_mem_erase hr
-    | (simp only [take, file, List.mem_append, List.mem_singleton, Reply.mk.injEq, reduceCtorEq,
-        and_false, or_false] at hr; exact hr)
-    | (unfold answered at hr; split at hr <;> exact List.mem_of_mem_erase hr)
-
-/-- `docs/spec/sync/push.yaml, Resent`: the version a parked record waits on is passed already, or
-the next settle passes it, and that settle is always enabled. -/
-theorem parked_ends (h : Reach B kind growth s) (hm : s.mode = .Parked w v) :
-    v < s.f.folded.length ∨ ∃ g, Settle B s.f g ∧ v < g.folded.length := by
-  rcases (reach_waits B kind growth h).2 w v hm with k | ⟨k, hp⟩
-  · exact Or.inl k
-  · right
-    obtain ⟨r, rest, e⟩ : ∃ r rest, s.f.pending = r :: rest := by
-      cases q : s.f.pending with
-      | nil => exact absurd q hp
-      | cons r rest => exact ⟨r, rest, rfl⟩
-    cases mv : s.f.moved
-    · exact ⟨_, .refuse [] rest r mv (by simp [e]) (by simp), by simp [k]⟩
-    · exact ⟨_, .adopt mv, by simp [k]⟩
 
 end Embedded.Appended

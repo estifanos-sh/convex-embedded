@@ -939,7 +939,7 @@ export class System {
 
   /** The device's one record in one call (docs/spec/sync/push.yaml, Batch): its run's one
    * `fields.push`, as `server/runs.ts` makes it, over the row its run read, handed back once when
-   * its declared argument is not `render(S + ops)`, and ended where it is refused, a wait helps or
+   * its declared argument is not `render(S + ops)`, and ended where it is refused or
    * the stale view is not the transaction's own (`component/chunked/unpushed.ts`). */
   async #call(
     ctx: Ctx,
@@ -991,9 +991,6 @@ export class System {
               ],
               view,
             };
-          case "held":
-            this.#say(`${device.name}'s record #${record.counter} waits: its row narrowed`);
-            return { outcomes: [], view };
           case "unsnapshot":
             this.#say(`${device.name}'s call ended: its view not its transaction's snapshot`);
             return { outcomes: [], view };

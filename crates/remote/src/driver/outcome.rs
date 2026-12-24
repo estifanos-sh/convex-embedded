@@ -25,8 +25,6 @@ pub enum Answer {
     Unbound,
     /// docs/spec/sync/reclaim.yaml, Taken
     Taken,
-    /// docs/spec/fields/log.yaml, Hold
-    Held,
     /// docs/spec/fields/log.yaml, Prepared
     Stale,
 }
@@ -46,8 +44,6 @@ pub enum Event {
     Ask,
     /// docs/spec/sync/push.yaml, Refused
     Past,
-    /// docs/spec/fields/log.yaml, Owed
-    Pass,
     /// docs/spec/sync/remote.yaml, Stepped
     Deliver { gap: bool },
     /// docs/spec/sync/push.yaml, Untyped
@@ -85,8 +81,6 @@ pub enum State {
     Refused(RejectionCode),
     Forgotten,
     Ended,
-    /// docs/spec/sync/remote.yaml, Stepped
-    Parked,
     /// docs/spec/sync/push.yaml, Resent
     Prepared,
 }
@@ -119,8 +113,6 @@ pub enum Effect {
     End,
     Replayed,
     Renamed,
-    /// docs/spec/sync/remote.yaml, Stepped
-    Owe,
 }
 
 /// docs/spec/sync/remote.yaml, Stepped
@@ -153,7 +145,6 @@ impl State {
             | Self::Refused(_)
             | Self::Forgotten
             | Self::Ended
-            | Self::Parked
             | Self::Prepared => None,
         }
     }
@@ -190,21 +181,18 @@ impl State {
             (Self::Wire(_, _), Event::Fail) => {
                 (Self::Stub(Refusal::Rejected), Effects::one(Effect::Stubbed))
             }
-            (Self::Parked, Event::Pass) => (Self::Queued, Effects::one(Effect::Resend)),
             (
                 Self::Queued
                 | Self::Stub(_)
                 | Self::Wire(..)
                 | Self::Forgotten
                 | Self::Ended
-                | Self::Parked
                 | Self::Prepared,
                 Event::Replay,
             ) => (Self::Queued, Effects::one(Effect::Replayed)),
-            (
-                Self::Queued | Self::Stub(_) | Self::Ended | Self::Parked | Self::Prepared,
-                Event::Rotate,
-            ) => (Self::Queued, Effects::one(Effect::Renamed)),
+            (Self::Queued | Self::Stub(_) | Self::Ended | Self::Prepared, Event::Rotate) => {
+                (Self::Queued, Effects::one(Effect::Renamed))
+            }
             (
                 Self::Queued
                 | Self::Stub(_)
@@ -213,12 +201,10 @@ impl State {
                 | Self::Refused(_)
                 | Self::Forgotten
                 | Self::Ended
-                | Self::Parked
                 | Self::Prepared,
                 Event::Send
                 | Event::Ask
                 | Event::Past
-                | Event::Pass
                 | Event::Deliver { .. }
                 | Event::Fail
                 | Event::Replay
@@ -251,7 +237,6 @@ const fn delivered(entry: Entry, answer: Answer, gap: bool) -> (State, Effects) 
         (_, Answer::Clock, _) => (State::Queued, Effects::two(Effect::Reclock, Effect::Resend)),
         (_, Answer::Unbound, _) => (State::Queued, Effects::two(Effect::Unbind, Effect::Resend)),
         (_, Answer::Taken, _) => (State::Queued, Effects::two(Effect::Remint, Effect::Resend)),
-        (_, Answer::Held, _) => (State::Parked, Effects::one(Effect::Owe)),
         (_, Answer::Stale, _) => (State::Prepared, Effects::one(Effect::Prepare)),
     }
 }

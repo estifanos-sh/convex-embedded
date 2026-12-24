@@ -47,7 +47,6 @@ import { Paged } from "../../server/paged";
 import type { Checked, Entered, Booked, Holds as Holding, Place, Source, Start } from "./source";
 import type { Viewed as Admitting } from "../sequenced/admissions";
 import type { Stood } from "../stamp";
-import { Unpushed } from "./unpushed";
 import type {
   Adopted,
   Born,
@@ -483,16 +482,6 @@ export class Push {
       }
       if (holding.pending === undefined) this.#base(holding);
       const read = await Push.#render(holding);
-      const named = new Unminted(kind, holding.checked.value).written(read);
-      if (
-        holding.start.kind === "snapshot" &&
-        holding.logged.length === 0 &&
-        holding.pending === undefined &&
-        !this.#born(holding.place) &&
-        Push.#digest(holding, read) !== holding.row &&
-        (named === undefined || digest(named) !== holding.row)
-      )
-        throw Unpushed.encode({ kind: "held" });
       touched.push(holding);
       const fielded: Fielded =
         gone || holding.head.moved(held.pair)

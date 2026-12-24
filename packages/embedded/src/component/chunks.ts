@@ -38,24 +38,18 @@ import { Meter, readValidator } from "./meter";
 import { handlesValidator } from "./handles";
 import { Stamp, stoodValidator } from "./stamp";
 import { Contract } from "./contract";
-import { Controls } from "./sequenced/controls";
-import { logPast, ORIGIN, pastOrder } from "./sequenced/log";
-import { ROWS } from "./chunked/fold";
 import { markersValidator, nextValidator, statusAnswerValidator } from "./status";
 import type {
   Follow,
   Hold,
   Hosted as HostedLaw,
-  Owed,
-  Slice,
   Snapshot,
-  Wedged,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Indexed, Moved, Markers, Status } from "../../../../docs/spec/sync/peers.yaml";
 import type { Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
-import type { Stale, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Renewed } from "../../../../docs/spec/fields/feeds.yaml";
 
 export const experimental_reuseContext = true;
@@ -331,59 +325,6 @@ export const drafted = internalQuery({
       written,
       full,
     };
-  },
-});
-
-/** {@link Hold}, {@link Slice}, {@link Stale} */
-export const backlog = query({
-  get args() {
-    return { table: v.string(), rowId: v.string() };
-  },
-  get returns() {
-    return v.object({ ts: v.int64(), seq: v.number(), rows: v.number(), at: v.int64() });
-  },
-  handler: async (ctx, { table, rowId }) => {
-    const control = await new Controls(ctx.db).row(table, rowId);
-    const through = control === null ? ORIGIN : Controls.through(control);
-    const last = await ctx.db
-      .query("chunkRows")
-      .withIndex("by_row", (q) => q.eq("rowId", rowId))
-      .order("desc")
-      .first();
-    const past = await ctx.db
-      .query("chunkRows")
-      .withIndex("by_row", (q) => q.eq("rowId", rowId).gte("ts", through.ts))
-      .take(ROWS + 1);
-    const rows = past.filter((row) => pastOrder(logPast(row), through) > 0).length;
-    return { ...(last === null ? through : logPast(last)), rows, at: ctx.meta.getSnapshotTs() };
-  },
-});
-
-/** {@link Owed}, {@link Wedged}, {@link Hold} */
-export const passed = query({
-  get args() {
-    return { table: v.string(), rowId: v.string(), ts: v.int64(), seq: v.number() };
-  },
-  get returns() {
-    return v.union(v.literal("through"), v.literal("wedged"), v.null());
-  },
-  handler: async (ctx, { table, rowId, ts, seq }) => {
-    const control = await new Controls(ctx.db).row(table, rowId);
-    if (control?.link.kind === "wedged") return "wedged";
-    if (Controls.narrowed(control)) return null;
-    if (control !== null && pastOrder(Controls.through(control), { ts, seq }) >= 0)
-      return "through";
-    // {@link Slice}
-    const from = control?.through?.ts;
-    const first = await ctx.db
-      .query("chunkRows")
-      .withIndex("by_row", (q) =>
-        from === undefined
-          ? q.eq("rowId", rowId).lte("ts", ts)
-          : q.eq("rowId", rowId).gte("ts", from).lte("ts", ts),
-      )
-      .first();
-    return first === null || pastOrder(logPast(first), { ts, seq }) > 0 ? "through" : null;
   },
 });
 

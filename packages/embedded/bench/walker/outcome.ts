@@ -81,9 +81,7 @@ const decodeEvent = (op: readonly Json[], plain: boolean): Event => {
     case "lose":
     case "replay":
     case "rotate":
-    case "hold":
     case "stale":
-    case "pass":
       return { kind };
     case "admit":
       return { kind, admit: decodeAdmit(text(op[2])) };
@@ -118,7 +116,6 @@ const answerJson = (answer: Answer): Json => {
     case "clock":
     case "unbound":
     case "taken":
-    case "held":
     case "stale":
       return answer;
     case "out-of-order":
@@ -136,7 +133,6 @@ const stateJson = (state: State): Json => {
     case "queued":
     case "forgotten":
     case "ended":
-    case "parked":
     case "prepared":
       return state.kind;
     case "stub":

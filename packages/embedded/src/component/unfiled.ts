@@ -93,8 +93,6 @@ export class Unfiled {
                 })),
               }),
         };
-      case "held":
-        return { kind: judgment.kind, wait: { ...judgment.wait } };
     }
   }
 
@@ -110,25 +108,6 @@ export class Unfiled {
         return error === undefined || held === null
           ? undefined
           : { kind: judgment.kind, error, ...(held === undefined ? {} : { held }) };
-      }
-      case "held": {
-        const wait = record(judgment.wait);
-        return typeof wait?.table !== "string" ||
-          typeof wait.rowId !== "string" ||
-          typeof wait.ts !== "bigint" ||
-          typeof wait.seq !== "number" ||
-          typeof wait.backlog !== "number"
-          ? undefined
-          : {
-              kind: judgment.kind,
-              wait: {
-                table: wait.table,
-                rowId: wait.rowId,
-                ts: wait.ts,
-                seq: wait.seq,
-                backlog: wait.backlog,
-              },
-            };
       }
       default:
         return undefined;

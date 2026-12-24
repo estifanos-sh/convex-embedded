@@ -27,7 +27,6 @@ fn event_of(op: &[Json], plain: bool) -> Option<Event> {
         "send" => Event::Send,
         "ask" => Event::Ask,
         "past" => Event::Past,
-        "pass" => Event::Pass,
         "deliver" => Event::Deliver {
             gap: op.get(2).and_then(Json::as_bool)? != plain,
         },
@@ -96,7 +95,6 @@ fn answer_json(answer: Answer) -> Json {
         Answer::Clock => json!("clock"),
         Answer::Unbound => json!("unbound"),
         Answer::Taken => json!("taken"),
-        Answer::Held => json!("held"),
         Answer::Stale => json!("stale"),
     }
 }
@@ -115,7 +113,6 @@ fn answer_of(json: &Json) -> Option<Answer> {
         "clock" => Some(Answer::Clock),
         "unbound" => Some(Answer::Unbound),
         "taken" => Some(Answer::Taken),
-        "held" => Some(Answer::Held),
         "stale" => Some(Answer::Stale),
         _ => None,
     }
@@ -158,7 +155,6 @@ fn state_json(state: State) -> Json {
         State::Refused(code) => json!(["refused", code_json(code)]),
         State::Forgotten => json!("forgotten"),
         State::Ended => json!("ended"),
-        State::Parked => json!("parked"),
         State::Prepared => json!("prepared"),
     }
 }
@@ -184,7 +180,6 @@ fn held_of(json: &Json) -> Option<Held> {
         "queued" => device(State::Queued),
         "forgotten" => device(State::Forgotten),
         "ended" => device(State::Ended),
-        "parked" => device(State::Parked),
         "prepared" => device(State::Prepared),
         _ => None,
     }
@@ -208,7 +203,6 @@ fn effect_json(effect: Effect) -> Json {
         Effect::End => json!("end"),
         Effect::Replayed => json!("replay"),
         Effect::Renamed => json!("rename"),
-        Effect::Owe => json!("owe"),
         Effect::Prepare => json!("prepare"),
         Effect::Prepares => json!("prepares"),
     }

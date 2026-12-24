@@ -51,9 +51,6 @@ export const FLIPS = {
   invariant: "EMBEDDED_INVARIANT",
 } as const;
 
-/** {@link Settled} */
-export const ROWS = 1024;
-
 /** {@link Collected} */
 const ALL = -1;
 

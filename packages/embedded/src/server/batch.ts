@@ -16,7 +16,6 @@ import {
   epochValidator,
   errorValidator,
   heldAnswerValidator,
-  waitValidator,
 } from "../component/sequenced/answers";
 import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Envelope } from "../component/sequenced/claim";
@@ -380,9 +379,6 @@ const pushValidator = () =>
     record: v.optional(pushedValidator()),
     carried: v.optional(v.literal(true)),
     asked: v.optional(v.array(v.object({ counter: v.number(), seed: v.string() }))),
-    /** {@link Hold}: the backlog the last `held` answer of the record of `counter` named,
-     * which a resend's backlog must fall below. */
-    waited: v.optional(v.object({ counter: v.number(), rows: v.number() })),
     /** {@link Unreturned} */
     asks: v.optional(
       v.object({
@@ -843,7 +839,6 @@ export const judgmentValidator = () =>
       error: errorValidator(),
       held: v.optional(v.array(heldAnswerValidator())),
     }),
-    v.object({ kind: v.literal("held"), wait: waitValidator() }),
     v.object({ kind: v.literal("again") }),
   );
 export type Judgment = Infer<ReturnType<typeof judgmentValidator>>;

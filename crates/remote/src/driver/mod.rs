@@ -2995,12 +2995,6 @@ impl RemoteDriver {
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         self.settle(names, tick)?;
-        if self
-            .owed
-            .passed(&mut self.session, self.pushes.waits().as_ref())?
-        {
-            self.pushes.pass();
-        }
         self.pushes.alone(&mut self.session)?;
         if !self.replay.fenced() {
             self.pushes.dispatch(&mut self.session, &self.rows, tick)?;

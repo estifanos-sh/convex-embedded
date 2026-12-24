@@ -149,7 +149,7 @@ Refused:
     and data, or `EMBEDDED_INADMISSIBLE` `limitExceeded`), spends its counter and answers it. A
     record past the argument bound goes as a stub (counter, clock, mutation, size and seed),
     which the push files refused `limitExceeded` the same way. A failure Convex makes uncatchable
-    fails the call untyped, and Resent decides what goes again, as it does for a throw behind the settle, which files nothing (fields/log.yaml, Hold): a nested system timeout, a system
+    fails the call untyped, and Resent decides what goes again: a nested system timeout, a system
     table's write limit or an internal error closes the socket 1011; the push's own 15 s system
     timeout, which keeps running while the push waits on its nested call, answers the call an error
     result, and Convex runs the next call; a conflict past Convex's retries closes the socket 1013.
@@ -167,11 +167,11 @@ Resent:
     fails untyped again there, the one call of a session nothing else shares, goes as a stub
     (Stubbed), which carries the record's seed, so a counter the deployment already filed answers its receipt, matched by that seed alone (mutations/admission.yaml, Claim) and only a counter never filed is filed
     refused in the deployment's words (Refused): a record that committed is never stubbed, a 1011 from a query or another call refuses no valid write, a record whose failure is deterministic is
-    refused the first time it fails alone, and none is retried forever. A stub that fails untyped ends replication (Ended; Untyped). A record answered behind the settle (fields/log.yaml, Hold) parks (Parked), holding its row and the control version it was answered at: the device leaves the session, so nothing pipelined after the record is filed first, sends nothing, and on the first version past that one its page watch delivers (Folded) pipelines again from the record, the same counter and seed. A failure while parked blames no record, for none is on the wire. A record answered `stale` (fields/log.yaml, Prepared) is sent again once (Prepared), as its answer arrives, the same counter and seed, prepared first: a fresh call whose first crossing prepares it from the deployment's head and whose transaction runs its handler once on what it prepared, so it is never answered `stale` again and no wait follows it: its filing crossing that still finds an argument other than the one it prepared, which only a fault can cause, files the record refused `EMBEDDED_REJECTED`, the invariant its error's data (Refused), so its counter is spent in order and the device keeps it as a `rejected` revision from that receipt, its handler run no third time; one that fails untyped goes again alone, still prepared first (Isolated). Every record then queued behind it that names a field it names was made without what others wrote there too, so one `stale` speaks for all of them: each goes prepared first from its first call, in whatever state it is sent, until the last record then queued is answered. So a backlog of n records behind another writer files in n + 1 calls, and one more for each `stale` answer lost before it is heard; the device keeps none of this in its store, and a restart hears `stale` once more (`lean/Embedded/Law.lean` decides one history of three records, `backlog_linear`, and the same with a `stale` answer lost, `backlog_lost`). Once the record is answered the device pipelines again on its
+    refused the first time it fails alone, and none is retried forever. A stub that fails untyped ends replication (Ended; Untyped). A record answered `stale` (fields/log.yaml, Prepared) is sent again once (Prepared), as its answer arrives, the same counter and seed, prepared first: a fresh call whose first crossing prepares it from the deployment's head and whose transaction runs its handler once on what it prepared, so it is never answered `stale` again and no wait follows it: its filing crossing that still finds an argument other than the one it prepared, which only a fault can cause, files the record refused `EMBEDDED_REJECTED`, the invariant its error's data (Refused), so its counter is spent in order and the device keeps it as a `rejected` revision from that receipt, its handler run no third time; one that fails untyped goes again alone, still prepared first (Isolated). Every record then queued behind it that names a field it names was made without what others wrote there too, so one `stale` speaks for all of them: each goes prepared first from its first call, in whatever state it is sent, until the last record then queued is answered. So a backlog of n records behind another writer files in n + 1 calls, and one more for each `stale` answer lost before it is heard; the device keeps none of this in its store, and a restart hears `stale` once more (`lean/Embedded/Law.lean` decides one history of three records, `backlog_linear`, and the same with a `stale` answer lost, `backlog_lost`). Once the record is answered the device pipelines again on its
     session. A close Convex marks as load (1013: a full queue, a conflict past Convex's retries) or
     the network's sends the unanswered calls again as they were, in the same state. An answer a
     socket took with it, a commit's among them, is answered again from the receipt, and what the
-    device learns of a counter is its receipt (`lean/Embedded/Appended.lean`, `mode_resent`, `parked_ends`,
+    device learns of a counter is its receipt (`lean/Embedded/Appended.lean`, `mode_resent`,
     `stub_isolated`, `stub_head`, `committed_never_stubbed`, `answers_true`, `known_true`).
   from: [Batch, Behind, principles.NoLoss, principles.Typed]
   machine:
@@ -179,26 +179,16 @@ Resent:
       Piped: {}
       Alone: {}
       Stubbed: {}
-      Parked: { holds: { row: id, version: u32 }, ends: [Folded] }
       Ended: {}
       Prepared: {}
       Isolated: {}
-    inputs:
-      {
-        Answered: {},
-        Untyped: {},
-        Again: {},
-        Stale: {},
-        Busy: { holds: { row: id, version: u32 } },
-        Folded: { holds: { row: id } },
-      }
+    inputs: { Answered: {}, Untyped: {}, Again: {}, Stale: {} }
     transitions:
-      Piped: { Answered: Piped, Untyped: Alone, Again: Piped, Busy: Parked, Stale: Prepared }
-      Alone: { Answered: Piped, Untyped: Stubbed, Again: Alone, Busy: Parked, Stale: Prepared }
-      Prepared: { Answered: Piped, Untyped: Isolated, Again: Prepared, Busy: Parked }
-      Isolated: { Answered: Piped, Untyped: Stubbed, Again: Isolated, Busy: Parked }
+      Piped: { Answered: Piped, Untyped: Alone, Again: Piped, Stale: Prepared }
+      Alone: { Answered: Piped, Untyped: Stubbed, Again: Alone, Stale: Prepared }
+      Prepared: { Answered: Piped, Untyped: Isolated, Again: Prepared }
+      Isolated: { Answered: Piped, Untyped: Stubbed, Again: Isolated }
       Stubbed: { Answered: Piped, Untyped: Ended, Again: Stubbed }
-      Parked: { Answered: Piped, Untyped: Parked, Again: Parked, Folded: Piped }
 
 Behind:
   rule: >-

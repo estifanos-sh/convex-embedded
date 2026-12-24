@@ -49,14 +49,7 @@ import type { Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type { Looked } from "../../../../docs/spec/fields/sealed.yaml";
-import type {
-  Collected,
-  Hold,
-  Owed,
-  Spent,
-  Wedged,
-  Confirmed,
-} from "../../../../docs/spec/fields/log.yaml";
+import type { Owed, Spent, Wedged, Confirmed } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal as PrincipalRule } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type {
   Denied,
@@ -89,13 +82,10 @@ const pullRequestValidator = () =>
       kind: v.literal("lookup"),
       rows: v.array(rowValidator()),
     }),
-    /** {@link Owed}, {@link Hold} */
+    /** {@link Owed} */
     v.object({
       kind: v.literal("owed"),
       rows: v.array(v.object({ field: v.string(), replica: v.string(), counter: v.number() })),
-      row: v.optional(
-        v.object({ table: v.string(), rowId: v.string(), ts: v.int64(), seq: v.number() }),
-      ),
     }),
     v.object({
       kind: v.literal("unlogged"),
@@ -198,11 +188,10 @@ export const pullReturnsValidator = () =>
     }),
     /** {@link Homes} */
     v.object({ homes: v.array(homeValidator()) }),
-    /** {@link Owed}, {@link Hold} */
+    /** {@link Owed} */
     v.object({
       owed: v.array(v.number()),
       wedged: v.optional(v.string()),
-      row: v.optional(v.union(v.literal("through"), v.literal("gone"), v.literal("wedged"))),
     }),
     v.object({ unlogged: v.array(v.number()) }),
     /** {@link Tail} */
@@ -367,11 +356,7 @@ export class Pull {
         contracts: { wire: CURRENT_WIRE_CONTRACT_ID, link: CURRENT_LINK_CONTRACT_ID },
         release: RELEASE,
       };
-    if (args.kind === "owed") {
-      const owed = await this.owed(ctx, args.rows);
-      const row = args.row === undefined ? null : await this.#passed(ctx, args.row);
-      return row === null ? owed : { ...owed, row };
-    }
+    if (args.kind === "owed") return await this.owed(ctx, args.rows);
     if (args.kind === "unlogged") {
       const identity = (await Principal.open(ctx))?.key;
       return {
@@ -535,21 +520,6 @@ export class Pull {
         bytesRead: costliest.bytesRead ?? 0,
       },
     };
-  }
-
-  /** {@link Owed}, {@link Hold}, {@link Collected} */
-  async #passed(
-    ctx: GenericQueryCtx<GenericDataModel>,
-    { table, rowId, ts, seq }: { table: string; rowId: string; ts: bigint; seq: number },
-  ): Promise<"through" | "gone" | "wedged" | null> {
-    const id = ctx.db.normalizeId(table, rowId);
-    if (id === null || (await ctx.db.get(table, id)) === null) return "gone";
-    return await ctx.runQuery(this.installation.component.chunks.passed, {
-      table,
-      rowId,
-      ts,
-      seq,
-    });
   }
 
   /** {@link Owed}, {@link Wedged} */

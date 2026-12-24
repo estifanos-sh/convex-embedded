@@ -4,7 +4,6 @@ use crate::store::Access::Partition;
 use storage::Unshown;
 use value::Limits;
 
-use crate::push::Wait;
 use crate::sync::{FunctionResult, SubscriberId, Value};
 use crate::tick::Wedged;
 use crate::{ConvexArgs, RemoteResult, fields::Spans};
@@ -19,8 +18,6 @@ pub(crate) struct Owed {
     watch: Option<Watch<Unshown>>,
     /// docs/spec/sync/remote.yaml, Metered
     read: Option<(u64, Vec<Unshown>)>,
-    /// docs/spec/fields/log.yaml, Hold
-    row: Option<(SubscriberId, Wait)>,
 }
 
 /// docs/spec/sync/remote.yaml, Metered
@@ -107,38 +104,6 @@ impl Owed {
             Some(None) => {}
         }
         Ok(())
-    }
-
-    /// docs/spec/fields/log.yaml, Owed, Hold
-    pub(crate) fn passed(
-        &mut self,
-        session: &mut Session,
-        wait: Option<&Wait>,
-    ) -> RemoteResult<bool> {
-        if self.row.as_ref().map(|(_, held)| held) != wait {
-            if let Some((id, _)) = self.row.take() {
-                session.base.unsubscribe(id);
-            }
-            let Some(wait) = wait else {
-                return Ok(false);
-            };
-            let id = session.pull(crate::protocol::owed_row_args(wait))?;
-            self.row = Some((id, wait.clone()));
-            session.need()?;
-        }
-        let Some((id, _)) = &self.row else {
-            return Ok(false);
-        };
-        let Some(FunctionResult::Value(answer)) = session.base.latest_results().get(id) else {
-            return Ok(false);
-        };
-        let passed = Spans::open(answer.bytes(), "owed answer")?
-            .present("row")
-            .is_some();
-        if passed && let Some((id, _)) = self.row.take() {
-            session.base.unsubscribe(id);
-        }
-        Ok(passed)
     }
 
     /// docs/spec/sync/remote.yaml, Metered

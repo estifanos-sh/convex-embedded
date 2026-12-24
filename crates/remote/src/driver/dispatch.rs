@@ -526,15 +526,6 @@ enum Resent {
         refusal: Refusal,
         failed: value::Value,
     },
-    /// docs/spec/fields/log.yaml, Hold
-    Parked {
-        counter: u64,
-        table: String,
-        row: String,
-        ts: i64,
-        version: i64,
-        backlog: u64,
-    },
     /// docs/spec/sync/push.yaml, Resent
     Prepared {
         counter: u64,
@@ -551,7 +542,6 @@ impl Resent {
     const fn outcome(&self) -> State {
         match self {
             Self::Stubbed { refusal, .. } => State::Stub(*refusal),
-            Self::Parked { .. } => State::Parked,
             Self::Ended => State::Ended,
             Self::Prepared { .. } | Self::Isolated { .. } => State::Prepared,
             Self::Piped | Self::Alone { .. } => State::Queued,
@@ -585,7 +575,6 @@ impl Resent {
             Self::Piped
             | Self::Alone { .. }
             | Self::Stubbed { .. }
-            | Self::Parked { .. }
             | Self::Prepared { .. }
             | Self::Isolated { .. }
             | Self::Ended => State::Queued,
@@ -630,7 +619,7 @@ impl Resent {
             | Self::Stubbed { counter, .. }
             | Self::Prepared { counter }
             | Self::Isolated { counter } => Some(*counter),
-            Self::Piped | Self::Parked { .. } | Self::Ended => None,
+            Self::Piped | Self::Ended => None,
         };
         if through.is_some_and(|through| counter >= through) {
             *self = Self::Piped;
@@ -643,7 +632,7 @@ impl Resent {
             Self::Alone { counter, .. }
             | Self::Stubbed { counter, .. }
             | Self::Isolated { counter } => Some(*counter),
-            Self::Piped | Self::Parked { .. } | Self::Prepared { .. } | Self::Ended => None,
+            Self::Piped | Self::Prepared { .. } | Self::Ended => None,
         }
     }
 }
@@ -852,8 +841,6 @@ pub(crate) struct PushLane {
     pub(crate) keys: Keys,
     /// docs/spec/fields/sequencer.yaml, Lag
     gone: BTreeSet<String>,
-    /// docs/spec/fields/log.yaml, Hold
-    waited: Option<(u64, u64)>,
 }
 
 /// docs/spec/sync/remote.yaml, Batched; docs/spec/sync/reclaim.yaml, Rotate
@@ -866,48 +853,6 @@ enum Bound {
 }
 
 impl PushLane {
-    /// docs/spec/fields/log.yaml, Owed
-    pub(crate) fn waits(&self) -> Option<crate::push::Wait> {
-        match &self.resent {
-            Resent::Parked {
-                table,
-                row,
-                ts,
-                version,
-                backlog,
-                ..
-            } => Some(crate::push::Wait {
-                table: table.clone(),
-                row_id: row.clone(),
-                ts: *ts,
-                seq: *version,
-                backlog: *backlog,
-            }),
-            Resent::Piped
-            | Resent::Alone { .. }
-            | Resent::Stubbed { .. }
-            | Resent::Prepared { .. }
-            | Resent::Isolated { .. }
-            | Resent::Ended => None,
-        }
-    }
-
-    /// docs/spec/fields/log.yaml, Hold
-    fn waited(&self, front: Option<u64>) -> Option<(u64, u64)> {
-        let waited = match &self.resent {
-            Resent::Parked {
-                counter, backlog, ..
-            } => Some((*counter, *backlog)),
-            Resent::Piped
-            | Resent::Alone { .. }
-            | Resent::Stubbed { .. }
-            | Resent::Prepared { .. }
-            | Resent::Isolated { .. }
-            | Resent::Ended => self.waited,
-        };
-        waited.filter(|(counter, _)| front.is_none_or(|front| front == *counter))
-    }
-
     /// docs/spec/sync/push.yaml, Resent
     pub(crate) fn alone(&self, session: &mut Session) -> RemoteResult<()> {
         match (self.resent.through().is_some(), session.base.alone()) {
@@ -916,21 +861,6 @@ impl PushLane {
             (true, true) | (false, false) => {}
         }
         Ok(())
-    }
-
-    /// docs/spec/fields/log.yaml, Hold; docs/spec/sync/push.yaml, Resent
-    pub(crate) fn pass(&mut self) {
-        let Resent::Parked {
-            counter, backlog, ..
-        } = self.resent
-        else {
-            return;
-        };
-        let (_, effects) = self.resent.outcome().step(Event::Pass);
-        if effects.iter().any(|effect| effect == Effect::Resend) {
-            self.waited = Some((counter, backlog));
-            self.resent = Resent::Piped;
-        }
     }
 
     /// docs/spec/fields/sequencer.yaml, Lag; docs/spec/sync/status.yaml, Idle
@@ -1569,7 +1499,6 @@ impl PushLane {
             // docs/spec/mutations/admission.yaml, Counter
             let gap = first
                 && i64::try_from(wire).is_ok_and(|counter| counter > answer.ready_through + 1);
-            self.waited.take_if(|(counter, _)| *counter == wire);
             let (_, effects) =
                 State::Wire(entry, Wire::Answered(answer.outcome)).step(Event::Deliver { gap });
             for effect in effects.iter() {
@@ -1617,20 +1546,6 @@ impl PushLane {
                             .step(Partition, |store| Ok(store.remote().envelope().last()?))?;
                         self.behind
                             .stale(sent, last.map_or(sent.commit_seq, |(seq, _)| seq));
-                        break 'answers;
-                    }
-                    // docs/spec/fields/log.yaml, Hold
-                    Effect::Owe => {
-                        if let Some(wait) = answer.wait.take() {
-                            self.resent = Resent::Parked {
-                                counter: wire,
-                                table: wait.table,
-                                row: wait.row_id,
-                                ts: wait.ts,
-                                version: wait.seq,
-                                backlog: wait.backlog,
-                            };
-                        }
                         break 'answers;
                     }
                     _ => continue,
@@ -2097,7 +2012,6 @@ impl PushLane {
         if self.syncing()
             || self.unbound
             || session.refused()
-            || self.waits().is_some()
             || matches!(self.keys, Keys::Keyless { .. })
             || self.awaits(session, rows)?
         {
@@ -2129,7 +2043,6 @@ impl PushLane {
         let failed = self.resent.clone();
         let limit = self.limit(&failed, retired);
         let batch = replica.writer();
-        let waited = self.waited(None);
         // docs/spec/sync/peers.yaml, Moved
         let moved = session
             .store
@@ -2158,7 +2071,6 @@ impl PushLane {
                 measured: 0,
             }),
             replayed: retired,
-            waited,
             asks: None,
         }
         .measure();
@@ -2204,8 +2116,6 @@ impl PushLane {
             .map(|plan| plan.send(session, batch, held, &self.watch, self.committed_at))
             .transpose()?;
         tick.push_attempted += asked.len() + usize::from(record.is_some());
-        let first = asked.first().or(record.as_ref());
-        let waited = self.waited(first.map(|ready| ready.envelope.counter));
         let pushed = |asks| PushCall {
             carried: false,
             epoch: &epoch,
@@ -2224,7 +2134,6 @@ impl PushLane {
             asked: (!asked.is_empty()).then(|| asked.iter().map(Ready::entry).collect()),
             record: record.as_ref().map(Ready::entry),
             replayed: retired,
-            waited,
             asks,
         };
         // docs/spec/sync/pages.yaml, Unreturned

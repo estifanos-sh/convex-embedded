@@ -624,18 +624,9 @@ export class Replay {
   readonly #unfolded = new Map<string, Set<string>>();
   readonly #offs = { next: 0 };
   readonly #outcomes: Record<string, number> = {};
-  /** docs/spec/fields/log.yaml, Hold: the backlog each record's last `held` answer named, by
-   * replica and counter, which its resend states. */
-  readonly #waited = new Map<string, number>();
-  /** What `embedded:pull` `owed` answered each `held` record's row key, in order. */
-  readonly #passes: string[] = [];
   /** The reds a check recorded and ran on past. */
   readonly #reds: Failure[] = [];
   readonly #flipped = new Set<number>();
-  /** docs/spec/fields/log.yaml, Hold: run once as the next `held` record's wait begins, and
-   * once its row's key is answered, before it goes again ({@link wait}). */
-  #onHeld: (() => Promise<void>) | undefined;
-  #onPassed: (() => Promise<void>) | undefined;
   /** The records plain Convex's run applied, by counter. */
   readonly #applied = new Set<number>();
   readonly #origins = new Map<number, string>();
@@ -7051,7 +7042,7 @@ export class Replay {
 
   /** docs/spec/fields/log.yaml, Reseeded: a device's push onto a held text a plain patch wrote since
    * its last fold is filed at once, whether the device edited it before the patch reached it or
-   * after, or handed it back unedited; none is answered `held`, since nothing would end that wait. An
+   * after, or handed it back unedited. An
    * edit of a text the device had folded, or whose patch it saw, stands beside the patch; one keyed on
    * the seed the patch replaced is its handler's whole write (docs/spec/fields/log.yaml, Unlanded). */
   async outside(): Promise<Failure | undefined> {
@@ -7079,7 +7070,6 @@ export class Replay {
                     },
                   ]);
                 };
-                const held = this.#waited.size;
                 if (grown && !seen) {
                   const refused = await filed(sent).then(
                     () => undefined,
@@ -7102,8 +7092,6 @@ export class Replay {
                     ],
                   });
                 } else await filed(sent);
-                if (this.#waited.size > held)
-                  this.#fail("threw", "a push onto a text patched outside was answered held");
               }
         });
         return undefined;
@@ -8735,7 +8723,7 @@ export class Replay {
   }
 
   /** A push of `records`, one record a call (docs/spec/sync/push.yaml, Batch) in order, as the
-   * device sends them: a record answered `held` sent again once its wait ends, and the records
+   * device sends them: the records
    * after one whose answer named a field unstarted keyed again onto its row's value. How many their
    * answers cover, and each field answered unstarted, with the digest of what its row holds. */
   async #push(
@@ -8749,28 +8737,24 @@ export class Replay {
     for (let record = left[0]; record !== undefined; record = left[0]) {
       const one = await this.#send(record, replica, when);
       when = undefined;
-      if (one === "held") continue;
       for (const [field, row] of one) unstarted.set(field, row);
       left = await this.#rekey(left.slice(1), one);
     }
     return { answered: queued.length, unstarted };
   }
 
-  /** One `embedded:push` call carrying `record`: `held` where its answer held it and its wait
-   * ended, else each field its answer named unstarted, with the digest of what its row holds. */
+  /** One `embedded:push` call carrying `record`: each field its answer named unstarted, with the digest of what its row holds. */
   async #send(
     record: Sent,
     replica: string,
     at: number | undefined,
     whole = false,
-  ): Promise<"held" | Map<string, string>> {
+  ): Promise<Map<string, string>> {
     const held = record.held.length > 0 || this.#read(record).b !== undefined;
     const writer = Hex.encode(Writer.replica(replica).bytes);
-    const waited = this.#waited.get(`${replica}:${record.counter}`);
     const inserts = record.local === undefined ? [] : [record.local];
     const request = {
       kind: "push",
-      ...(waited === undefined ? {} : { waited: { counter: record.counter, rows: waited } }),
       contract: CURRENT_WIRE_CONTRACT_ID,
       replicaId: replica,
       partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
@@ -8818,10 +8802,6 @@ export class Replay {
     const [each] = answers;
     if (each === undefined || answers.length !== 1)
       this.#fail("threw", `a push of one record answered ${answers.length}`);
-    if (valueText(valueField(each, "outcome")) === "held") {
-      await this.#wait(record, each, replica);
-      return "held";
-    }
     this.#judge(record, each, replica);
     const unstarted = new Map<string, string>();
     for (const landed of Paged.decode(
@@ -8903,54 +8883,6 @@ export class Replay {
       ...(rows.length === 0 ? {} : { q: Packed.encode(rows) }),
       ...(unfolded.length === 0 ? {} : { b: Paged.encode(unfolded) }),
     };
-  }
-
-  /** docs/spec/fields/log.yaml, Hold, Owed: a record answered `held` waits, as its device does,
-   * until `embedded:pull` `owed` answers its row's key, the settle's jobs running one at a time
-   * meanwhile; its resend, and every record after it, states the backlog it was held at. */
-  async #wait(record: Sent, answer: Value, replica: string): Promise<void> {
-    const wait = valueField(answer, "wait");
-    const backlog = valueField(wait, "backlog");
-    if (wait === undefined || typeof backlog !== "number")
-      this.#fail("threw", `held record #${record.counter} answered no row to wait on`);
-    const row = {
-      table: valueText(valueField(wait, "table")),
-      rowId: valueText(valueField(wait, "rowId")),
-      ts: valueField(wait, "ts"),
-      seq: valueField(wait, "seq"),
-    };
-    this.#outcomes.held = (this.#outcomes.held ?? 0) + 1;
-    this.#waited.set(`${replica}:${record.counter}`, backlog);
-    this.#say(
-      `#${record.counter} ${record.name} ${record.key}: held at ${row.table} ${row.rowId}, a backlog of ${backlog} row(s)`,
-    );
-    const held = this.#onHeld;
-    this.#onHeld = undefined;
-    await held?.();
-    for (let jobs = 0; ; jobs += 1) {
-      const owed = Registry.value(
-        await this.#registry.query("embedded:pull", {
-          request: { kind: "owed", rows: [], row },
-        }),
-      );
-      const passed = valueText(valueField(owed, "row"));
-      if (passed !== "") {
-        this.#passes.push(passed);
-        this.#say(`#${record.counter}'s row answered ${passed} after ${jobs} job(s)`);
-        const after = this.#onPassed;
-        this.#onPassed = undefined;
-        await after?.();
-        return;
-      }
-      if (jobs >= JOBS)
-        this.#fail("threw", `held record #${record.counter}'s row passed no bound in ${JOBS} jobs`);
-      const before = this.#registry.job;
-      const failed = await this.#registry.step();
-      this.#cost();
-      if (failed !== undefined) this.#fail("threw", `a scheduled job failed: ${failed}`);
-      if (this.#registry.job === before)
-        this.#fail("threw", `held record #${record.counter}'s row waits on no job`);
-    }
   }
 
   /** A record's answer: the outcome its draw expects, the model moved where it applied. */

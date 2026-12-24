@@ -46,13 +46,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null | number,
         Name
       >;
-      backlog: FunctionReference<
-        "query",
-        "internal",
-        { rowId: string; table: string },
-        { at: bigint; rows: number; seq: number; ts: bigint },
-        Name
-      >;
       bodies: FunctionReference<
         "query",
         "internal",
@@ -281,13 +274,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           ready?: number;
           sealed?: true;
         },
-        Name
-      >;
-      passed: FunctionReference<
-        "query",
-        "internal",
-        { rowId: string; seq: number; table: string; ts: bigint },
-        "through" | "wedged" | null,
         Name
       >;
       status: FunctionReference<
@@ -1080,21 +1066,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                             }>;
                             kind: "refused";
                           }
-                        | {
-                            kind: "held";
-                            wait: {
-                              backlog: number;
-                              rowId: string;
-                              seq: number;
-                              table: string;
-                              ts: bigint;
-                            };
-                          }
                         | { kind: "again" };
                       kind: "judged";
                     };
                 succeeds?: string;
-                waited?: { counter: number; rows: number };
               }
             | {
                 forwarded: {
@@ -1154,7 +1129,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 | "clock"
                 | "unbound"
                 | "taken"
-                | "held"
                 | "stale";
               readyThrough: number;
               rows: Array<
@@ -1168,13 +1142,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               >;
               same?: Array<number>;
               stamp?: number;
-              wait?: {
-                backlog: number;
-                rowId: string;
-                seq: number;
-                table: string;
-                ts: bigint;
-              };
             }>;
             bound:
               | { kind: "filed"; root: string }
