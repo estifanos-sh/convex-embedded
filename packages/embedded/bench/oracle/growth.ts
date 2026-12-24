@@ -1686,7 +1686,7 @@ export class Growth {
 
   /** docs/spec/sync/push.yaml, Batch, Refused: {@link Replay.passed}. */
   static async passed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const { failed, costs } = await new Replay(SEED).passed();
+    const { failed, costs, stood } = await new Replay(SEED).passed();
     let red = 0;
     for (const { what, records, crossings, runs, read, written, paged } of costs) {
       const first = costs.find((each) => each.what === what);
@@ -1700,6 +1700,13 @@ export class Growth {
         `growth: ${over ? "RED deployment" : "deployment"} one push of ${records} ${what}${records === 1 ? "" : "s"}: ${runs} nested calls, ${crossings} crossings, ${read} documents read and ${written} written, ${lone} and ${wrote + inserted + paged} where its records share one`,
       );
     }
+    const [few, many] = stood;
+    if (few === undefined || many === undefined) throw new TypeError("two sizes were not run");
+    const grew = many.read * few.records > 2 * few.read * many.records;
+    if (grew) red += 1;
+    print(
+      `growth: ${grew ? "RED deployment" : "deployment"} one push of ${few.records} -> ${many.records} rows' held edits, each nesting a query and inserting: ${few.read} -> ${many.read} documents read (${((many.read * few.records) / (few.read * many.records)).toFixed(2)}x a record)`,
+    );
     for (const line of failed) print(`growth: RED deployment ${line}`);
     if (failed.length === 0)
       print("growth: deployment every drawn sequence left what one record a call leaves");

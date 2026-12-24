@@ -3401,6 +3401,12 @@ const notes = {
           case "ask":
             await ctx.runQuery(count, {});
             break;
+          case "echo":
+            await ctx.runQuery(echoedBare);
+            break;
+          case "drop":
+            await ctx.db.patch("notes", id, { note: undefined });
+            break;
           case "insert":
             await ctx.db.insert("parents", { key: row.key, n: row.n });
             break;

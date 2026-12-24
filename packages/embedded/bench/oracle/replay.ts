@@ -555,6 +555,10 @@ const EMPTIED = 80;
 /** The records each push of {@link Replay.passed} carries, the sequences it runs both ways, the
  * steps a scripted record draws from and the most records a sequence holds. */
 const PASSED = [1, 8, 100] as const;
+/** The rows, each edited by a record of its own that nests a query and inserts, one push of
+ * {@link Replay.passed} files; and those of a push past what one pass files. */
+const STOOD = [10, 100] as const;
+const SPREAD = 1_400;
 const SEQUENCES = 400;
 const STEPS = [
   "mark",
@@ -572,6 +576,7 @@ const STEPS = [
   "cancel",
   "keep",
   "caught",
+  "drop",
 ] as const;
 const STRODE = 6;
 /** The rows one `fill` call of {@link Replay.absorbed} inserts. */
@@ -5214,6 +5219,7 @@ export class Replay {
       written: number;
       paged: number;
     }[];
+    stood: { records: number; read: number }[];
   }> {
     return await this.#quiet(async () => {
       const failed: string[] = [];
@@ -5356,6 +5362,60 @@ export class Replay {
           await this.#registry.drain(JOBS);
         }
 
+      // Each record edits a text of its own row, a first round having started them all.
+      const spread = async (
+        records: number,
+        record: (id: string, body: string) => { name: string; args: Record<string, Value> },
+      ): Promise<number> => {
+        const replicaId = replica();
+        const rows: { key: string; id: string }[] = [];
+        for (let each = 0; each < records; each += 1) rows.push(await row());
+        let read = 0;
+        for (const [round, body] of ["a", "ab"].entries()) {
+          const sent: Wired[] = [];
+          for (const [each, at] of rows.entries()) {
+            const counter = round * records + each;
+            const [held = []] = await typed(at, replicaId, [body], counter);
+            const { name, args } =
+              round === 0 ? { name: "jot", args: { id: at.id, body } } : record(at.id, body);
+            sent.push(wired(name, args, counter, held));
+          }
+          for (let next = 0; next < records; ) {
+            const said = await push(replicaId, sent.slice(next)).catch((error: unknown) => {
+              failed.push(
+                `a push of ${records - next} rows' edits threw ${message(error).slice(0, 200)}`,
+              );
+              return [];
+            });
+            if (round === 1) read += this.#registry.used?.documentsRead ?? 0;
+            if (said.length === 0) return read;
+            next += said.length;
+          }
+          await this.#registry.drain(JOBS);
+        }
+        return read;
+      };
+      await spread(SPREAD, (id, body) => ({ name: "jot", args: { id, body } }));
+      const stood: { records: number; read: number }[] = [];
+      const job = await this.#store.write(
+        async (ctx) =>
+          await ctx.db.insert("_scheduled_functions", {
+            name: "notes:insert",
+            args: { key: this.#key() },
+            scheduledTime: EPOCH,
+            // ast-grep-ignore: no-ing-name-ts
+            state: { kind: "pending" },
+          }),
+      );
+      for (const records of STOOD)
+        stood.push({
+          records,
+          read: await spread(records, (id, body) => ({
+            name: "stride",
+            args: { id, body, job, steps: ["echo", "insert"] },
+          })),
+        });
+
       const draws = new Random(this.seed);
       const pick = <T>(from: readonly T[]): T | undefined =>
         from[Math.floor(draws.next() * from.length)];
@@ -5369,6 +5429,9 @@ export class Replay {
         const left = async (whole: boolean): Promise<string> => {
           const replicaId = replica();
           const at = await row();
+          await this.#store.write(async (ctx) => {
+            await ctx.db.patch(this.#store.scoped(App.TABLE), at.id, { note: "" });
+          });
           let from = 0;
           let body = "";
           if (stored) {
@@ -5380,6 +5443,12 @@ export class Replay {
           }
           const bodies = drawn.map((each) => (each.typed ? (body += "y") : undefined));
           const held = await typed(at, replicaId, bodies, from);
+          const dropping = drawn.findIndex(({ steps }) => steps.includes("drop"));
+          if (dropping >= 0) {
+            const viewed = await this.#view(at.key, NOTE, new Map(), new Map(), replicaId);
+            const dropped = await this.#held(viewed, NOTE, "", from + dropping, true);
+            held[dropping]?.push({ ...dropped, rowId: at.id });
+          }
           const job = await this.#store.write(
             async (ctx) =>
               await ctx.db.insert("_scheduled_functions", {
@@ -5419,13 +5488,15 @@ export class Replay {
                 ...(owes ? { e: 1 } : {}),
                 ...(kept.length === 0 ? {} : { r: kept }),
               }));
-            const said = await push(replicaId, calls);
-            if (said.length === 0) throw new TypeError("a push answered no record");
-            const last = said.at(-1);
+            const heard = await push(replicaId, calls);
+            if (heard.length === 0) throw new TypeError("a push answered no record");
+            const last = heard.at(-1);
             const stale = last !== undefined && valueText(valueField(last, "outcome")) === "stale";
-            const filed = stale ? said.slice(0, -1) : said;
+            const filed = stale ? heard.slice(0, -1) : heard;
             answered.push(...filed);
             next += filed.length;
+            if (whole && !stale && next < records.length)
+              failed.push(`${said}: one push stopped at record ${next} of ${records.length}, none stale`);
             again = stale;
           }
           const canceled = this.#store
@@ -5468,7 +5539,7 @@ export class Replay {
           failed.push(`${said}: threw ${message(error).slice(0, 300)}`);
         }
       }
-      return { failed, costs };
+      return { failed, costs, stood };
     });
   }
 
