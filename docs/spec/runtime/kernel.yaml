@@ -296,7 +296,9 @@ Dispatched:
     as convex-backend's `JsError` spells an uncaught one. While the pack an install names is placed
     or set up and none serves, the calls and watches taken and the peers' lane wait for it and run
     once it is installed, since only its functions tell the deployment's queries from the device's
-    and only its schema names the tables a room's rows are filed in. The engine's settled calls are
+    and only its schema names the tables a room's rows are filed in. While a setup is owed its answer,
+    calls, watches, jobs, the frames a client reads, the peers' lane, the receipts (Fenced), identity
+    moves and resets wait for it, a pack serving or none (storage/migration.md, Units). The engine's settled calls are
     answered in order behind the watches their commits reached, and jobs the scheduler wrote reach
     the watches as the same table change a commit of a job makes.
   from: [runtime/handlers.Owned, Released, queries/watches.Fan]
@@ -848,7 +850,9 @@ Fenced:
     Superseded); a carried source is fresh only where the worker's page held the session. The
     receipts' writes (an ack, a keep, a clear, an answer, the acked floor, a close's flush) are one
     queue written in order: a write its store failed stays at its head, nothing behind it written
-    first, and is written before the next turn takes an input (Broken).
+    first, and is written before the next turn takes an input (Broken), but while a setup is owed
+    its answer the queue waits for it (Dispatched): the acked floor trims held fields, whose tables
+    the setup copies in units apart (storage/migration.md, Units, Carried).
   from:
     [
       runtime/tabs.Judge,

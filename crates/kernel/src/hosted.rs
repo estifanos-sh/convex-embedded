@@ -933,7 +933,7 @@ impl Core {
     #[inline(never)]
     pub(crate) fn send_hosted(&mut self, now: Time) {
         // docs/spec/runtime/kernel.yaml, Sessioned
-        if self.reconciling() || !self.is_open() && self.carrying() {
+        if self.reconciling() || self.copying() || !self.is_open() && self.carrying() {
             return;
         }
         if self.hosted.unplaced() && self.is_open() && self.handlers.is_none() && !self.routing() {

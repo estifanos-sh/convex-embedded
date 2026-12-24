@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core second pack",
-  "gate": "jobs due as a second pack's install begins, each inserting a row: rows lost or doubled",
-  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-  "cause": "jobs run between an install's units while the first pack serves (crates/kernel/src/step.rs, conclude), so each commits to one generation while the other is copied"
-}

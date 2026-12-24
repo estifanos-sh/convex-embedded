@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core second pack",
-  "gate": "a store of an earlier pack's rows reset between the units of a second pack's install: rows that stand",
-  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-  "cause": "a reset answered before the candidate is bound clears the active generation alone, and the install cuts over to the copy the candidate holds"
-}

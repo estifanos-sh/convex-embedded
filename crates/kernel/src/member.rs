@@ -123,7 +123,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Fenced; docs/spec/storage/end.md, Failed
     pub(super) fn write_receipts(&mut self) {
-        if !self.receipts.owed() {
+        if !self.receipts.owed() || self.copying() {
             return;
         }
         self.receipts.write(&self.store, &mut self.broken);

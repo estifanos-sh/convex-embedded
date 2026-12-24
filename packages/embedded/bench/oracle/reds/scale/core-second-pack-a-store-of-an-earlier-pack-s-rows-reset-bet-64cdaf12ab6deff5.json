@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core second pack",
-  "gate": "a store of an earlier pack's rows reset between the units of a second pack's install: resets refused",
-  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-  "cause": "a reset asked while an install has bound its candidate is refused EMBEDDED_STORAGE (crates/storage/src/store/views/identity.rs, clear), where it could run once the install is answered"
-}

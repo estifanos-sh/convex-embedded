@@ -40,14 +40,16 @@ view it showed. A migration that fails leaves every call live.
 
 Each unit is one bounded transaction behind the maintenance its commits owe, where its stage stands
 committed with it; a crash or an instance's end resumes from the candidate where the last unit left
-it, each stage before that one run once more to find it done.
+it, each stage before that one run once more to find it done. Between its units the store takes no
+other write of a row, a call or an identity: what would make one waits for the install's answer
+(runtime/kernel.yaml, Dispatched).
 
 ## Abandoned
 
-A candidate holds what its source held as it was copied, so a store that opens on its active schema
-or refuses an install (Failure) gives up any candidate in a commit before its next write, and
-deletes it as a replaced generation (Replaced): the next upgrade copies anew. A build from before this rule leaves the candidate, and
-an upgrade after one resumes the stale copy.
+A candidate holds what its source held as it was copied, so a store that opens on its active schema,
+refuses an install (Failure) or is reset gives up any candidate no later than its next commit, and
+deletes it as a replaced generation (Replaced): the next upgrade copies anew. A build from before
+this rule leaves the candidate, and an upgrade after one resumes the stale copy.
 
 ## Failure
 

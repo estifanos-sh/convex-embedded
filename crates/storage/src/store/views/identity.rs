@@ -126,6 +126,7 @@ impl Identity<'_> {
                     "cannot clear while a candidate generation is bound".to_owned(),
                 ));
             }
+            let schema = txn.stored_schema_manifest()?;
             txn.driver.fence(false)?;
             let left = txn.read_replica_for_identity(&identity_key)?;
             let deferred = txn.replica_deferred(&identity_key)?;
@@ -150,8 +151,9 @@ impl Identity<'_> {
                 ..crate::fields::Replica::default()
             };
             txn.atomic(|| {
-                let tables: Vec<_> = txn.store().tables.lock().defs().collect();
-                for table in tables {
+                // docs/spec/storage/migration.md, Abandoned
+                txn.candidate_stale(txn.driver.generation())?;
+                for table in schema.iter().flat_map(|schema| &schema.tables) {
                     txn.driver
                         .keys(&mut |keys| keys.documents_clear(&table.name, &identity_key))?;
                 }

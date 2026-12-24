@@ -154,7 +154,7 @@ impl Core {
             self.then(|core| core.supervise(now));
             self.then(|core| core.send_hosted(now));
             self.then(|core| {
-                if core.reconciling() {
+                if core.reconciling() || core.copying() {
                     core.keep(frames);
                 } else if matches!(core.client, ClientState::Active(_)) {
                     core.online(now, frames);
@@ -172,6 +172,10 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Turn
     #[inline(never)]
     fn prepare(&mut self, now: Time) {
+        // docs/spec/storage/migration.md, Units
+        if self.copying() {
+            return;
+        }
         self.then(|core| {
             let moved = core.peers.drive(
                 &core.store,
@@ -468,11 +472,13 @@ impl Core {
     #[inline(never)]
     fn conclude(&mut self, now: Time) -> Step {
         self.then(|core| {
-            core.decide(|owing| &mut owing.admit, Self::admit);
+            if !core.copying() {
+                core.decide(|owing| &mut owing.admit, Self::admit);
+            }
         });
         self.then(|core| core.settled_turn(now));
         self.then(Self::serve);
-        if self.phase == Phase::Open && !self.reconciling() {
+        if self.phase == Phase::Open && !self.reconciling() && !self.copying() {
             // docs/spec/sync/sealer.yaml, Needed
             self.then(Self::stand_keys);
             self.then(|core| core.expire_jobs(now));
@@ -687,7 +693,8 @@ impl Core {
         self.coordinate();
         self.then(|core| {
             // docs/spec/runtime/kernel.yaml, Dispatched
-            if core.phase == Phase::Open && !core.routing() && core.turn_peers(now) {
+            let waits = core.routing() || core.copying();
+            if core.phase == Phase::Open && !waits && core.turn_peers(now) {
                 step = Step::Busy;
             }
         });

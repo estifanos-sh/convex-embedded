@@ -648,6 +648,11 @@ impl Core {
         matches!(self.phase, Phase::Open) && !matches!(self.reconcile, Reconcile::Idle)
     }
 
+    /// docs/spec/runtime/kernel.yaml, Dispatched; docs/spec/storage/migration.md, Units
+    pub(super) const fn copying(&self) -> bool {
+        matches!(self.phase, Phase::Open) && self.install.installing()
+    }
+
     /// docs/spec/runtime/kernel.yaml, Stored
     pub(super) fn admit(&mut self, step: &storage::Step<'_>) -> Result<(), StorageError> {
         let installed = self.handlers.is_some();
@@ -672,6 +677,11 @@ impl Core {
     pub(super) fn serve(&mut self) {
         let ended = matches!(self.phase, Phase::Fenced(_) | Phase::Closed(_));
         while let Some(ask) = self.asked.stored.pop_front() {
+            // docs/spec/storage/migration.md, Units
+            if matches!(ask, Stored::Reset { .. }) && self.copying() {
+                self.asked.stored.push_front(ask);
+                break;
+            }
             let (call, answer) = match ask {
                 Stored::Fence {
                     call,
