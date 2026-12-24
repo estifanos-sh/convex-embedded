@@ -105,6 +105,8 @@ const UNWATCHED_RED: &str = "a member types into a text they watch offline and d
 const DEPARTED_RED: &str = "a member reads a text, goes offline and types their own mark into it, edited in place or written whole, while another member moves its row out of the query and leaves the text alone, the text typed into before or still its seed, the query closed first or open: once back, no page returning the row, the deployment holds the row moved with their mark in it, a note they make next lands, and their device keeps no rejected revision, their core open throughout, or ended and opened again offline or after any frame of their return (fields/disclosure.yaml, Capability; fields/log.yaml, Unshown; principles.yaml, NoLoss)";
 /// The excluded part's verdict text.
 const EXCLUDED_RED: &str = "a member types into a text offline, the application's query stops returning the note to them meanwhile, and they come back, their text landed without a read at the version their last keystroke issued, or still at the version they were handed: either way the deployment keeps the keystroke, their watch answers null once they are back, their device reads the keystroke's fold once and keeps no revision rejected, and it ends the same (fields/log.yaml, Issued; fields/feeds.yaml, Renewed)";
+/// The frozen part's verdict text.
+const FROZEN_RED: &str = "a member online types three keystrokes into a text, each the text their watch shows with one mark more, the second and third before the deployment answers anything the first asked: their watch shows each keystroke once it was typed, before the next is typed, and the deployment keeps all three (queries/watches.yaml, OwnWrites; fields/base.yaml, Device; principles.yaml, NoLoss)";
 /// The obliged part's verdict text.
 const OBLIGED_RED: &str = "a member types into 10, 100 and 1,000 texts offline whose rows leave every query meanwhile, beside as many settled queries and as many closed: once back each text is refused in turn, a note they make last lands, and what their device counts of the answers it is owed grows at most twofold a text from each size to the next (sync/driver.yaml, Follow; principles.yaml, Cost)";
 /// The unnamed part's verdict text.
@@ -2931,6 +2933,41 @@ fn unwritten(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, Strin
                 .to_owned(),
         );
     }
+    world.socket.close();
+    Ok(faults)
+}
+
+/// The faults of [`FROZEN_RED`]: Alice, online, types each keystroke from the text her watch last
+/// published and names the landing her client was last handed, as a page that writes its query's
+/// answer does; no answer of the deployment is delivered until she typed all three.
+fn frozen(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut world, note) = noted(program, pack, dir, ("shown", false))?;
+    let mut faults = Vec::new();
+    for round in 1..=3 {
+        let typed =
+            marked(&shown_text(&world, 0)?, 0, round).ok_or("the text has no paragraph to mark")?;
+        let landed = world.peer(0)?.driven.landed;
+        let answered = retitled(&mut world, 0, &titled(&note, typed), landed)?;
+        if answered != "returned" && answered != "waiting" {
+            return Err(format!("alice's keystroke {round} answered {answered}"));
+        }
+        if !shown_text(&world, 0)?.contains(&format!("[w0r{round}]")) {
+            faults.push(format!(
+                "alice's watch does not show her keystroke {round} once it was typed, the \
+                 deployment having answered nothing since her first"
+            ));
+        }
+    }
+    world.settle_within(ROUNDS)?;
+    let deployment = deployed(&mut world, &note)?;
+    for round in 1..=3 {
+        if !deployment.contains(&format!("[w0r{round}]")) {
+            faults.push(format!(
+                "the deployment's text lacks alice's keystroke {round}: {deployment:?}"
+            ));
+        }
+    }
+    faults.extend(parted(&world, &deployment, &["alice"]));
     world.socket.close();
     Ok(faults)
 }
@@ -7362,6 +7399,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("continued") => Some((continued as Part, CONTINUED_RED)),
         Some("relaunched") => Some((relaunched as Part, RELAUNCHED_RED)),
         Some("unwritten") => Some((unwritten as Part, UNWRITTEN_RED)),
+        Some("frozen") => Some((frozen as Part, FROZEN_RED)),
         Some("corrected") => Some((corrected as Part, CORRECTED_RED)),
         Some("unwatched") => Some((unwatched as Part, UNWATCHED_RED)),
         Some("departed") => Some((departed as Part, DEPARTED_RED)),
