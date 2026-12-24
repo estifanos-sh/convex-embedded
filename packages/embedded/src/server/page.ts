@@ -7,6 +7,7 @@ import type { Installation } from "./installation";
 import { askValidator, pageRowsValidator, resultPartValidator, type Answered } from "./answer";
 import { invokeQueryCapture, type Refused, unplaced } from "./query";
 import { Bounds } from "./bounds";
+import { type Sealed, Spelled } from "./spelled";
 import { Evaluation } from "./evaluation";
 import type { Queries } from "./queries";
 import { Value } from "../client/value";
@@ -23,8 +24,6 @@ import type { Disclose } from "../../../../docs/spec/fields/feeds.yaml";
 import type {
   Caller,
   Chunked,
-  Fingerprint,
-  Lean,
   Reduced,
   Stateless,
   Transport as TransportLaw,
@@ -156,7 +155,7 @@ export class Page {
     args: unknown,
     request: Request,
     { seed, clock, upTo }: { seed: string; clock: number; upTo: bigint },
-  ): Promise<Read> {
+  ): Promise<string> {
     /** {@link Unplaced} */
     const missing = unplaced(this.installation.manifest, name, "query");
     if (missing !== undefined) return Page.refused(missing);
@@ -174,29 +173,12 @@ export class Page {
       if (refused !== undefined) return Page.refused(refused);
       if (answered === undefined)
         throw hostedError("EMBEDDED_INVARIANT", "A page's run answered no page.");
-      return await this.paged(ctx, bounds, answered, upTo);
+      return Spelled.encode(answered, await Page.#sealed(ctx, bounds, answered, upTo));
     } catch (error) {
       const why = Page.failed(error);
       if (why === undefined) throw error;
-      return why;
+      return Page.spelled(why);
     }
-  }
-
-  /** {@link Lean} */
-  private async paged(
-    ctx: Reader,
-    bounds: Bounds,
-    answered: Answered,
-    upTo: bigint,
-  ): Promise<Read> {
-    const { part } = answered;
-    if (part === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "A page's run answered no part of its result.");
-    return {
-      ...(await this.answer(ctx, bounds, answered, upTo)),
-      ...part,
-      result: JSON.stringify(Value.convexJson(part.result)),
-    };
   }
 
   private static failed(
@@ -217,37 +199,26 @@ export class Page {
     };
   }
 
-  private static refused({ message, ...typed }: Refused) {
-    return { refused: message, ...typed };
+  private static refused({ message, ...typed }: Refused): string {
+    return Page.spelled({ refused: message, ...typed });
   }
 
-  /** {@link Fingerprint}, {@link Disclose}, {@link Caller}, {@link Capability} */
-  private async answer(ctx: Reader, bounds: Bounds, { changes, files }: Answered, upTo: bigint) {
-    if (!changes.some((row) => (row.merged?.length ?? 0) > 0))
-      return { changes: changes.map(({ merged: _none, ...rest }) => rest), files };
+  private static spelled(read: Read): string {
+    return JSON.stringify(Value.convexJson(read));
+  }
+
+  /** {@link Disclose}, {@link Caller}, {@link Capability} */
+  static async #sealed(
+    this: void,
+    ctx: Reader,
+    bounds: Bounds,
+    { changes }: Answered,
+    upTo: bigint,
+  ): Promise<Sealed | undefined> {
+    if (!changes.some(({ kind, row }) => kind === "whole" && row.merged.length > 0))
+      return undefined;
     const identity = await bounds.identity(ctx);
     const seal = await bounds.caps();
-    return {
-      changes: changes.map((row) => {
-        const sealing = seal.row(identity, row);
-        return Page.#wire(row, (field, digest) => sealing.tag(field, upTo, digest));
-      }),
-      files,
-      upTo,
-    };
-  }
-
-  /** {@link Lean} */
-  static #wire(
-    this: void,
-    change: Answered["changes"][number],
-    sealed: (field: string, digest: string) => string,
-  ) {
-    const { merged, ...rest } = change;
-    if (merged === undefined || merged.length === 0) return rest;
-    return {
-      ...rest,
-      caps: merged.map(({ field, digest }) => ({ field, tag: sealed(field, digest) })),
-    };
+    return { upTo, identity, seal };
   }
 }

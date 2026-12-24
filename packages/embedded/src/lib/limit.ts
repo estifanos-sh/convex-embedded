@@ -131,13 +131,13 @@ export class Limit {
   /** {@link Bounded} */
   static crossed(value: unknown): string | undefined {
     const size = new DocumentSize();
-    const held = Limit.#held(value, 0, size);
+    const held = Limit.held(value, 0, size);
     if (held !== undefined) return `invalid: ${held}`;
     return size.bytes > LIMITS.functionResultBytes ? Limit.#large(size.bytes) : undefined;
   }
 
   /** {@link Bounded} */
-  static #held(value: unknown, depth: number, size: DocumentSize): string | undefined {
+  static held(value: unknown, depth: number, size: DocumentSize): string | undefined {
     size.node(value);
     if (
       typeof value !== "object" ||
@@ -149,7 +149,7 @@ export class Limit {
     if (depth >= LIMITS.valueNesting) return DocumentSize.nested;
     if (Array.isArray(value)) {
       for (const entry of value) {
-        const inner = Limit.#held(entry, depth + 1, size);
+        const inner = Limit.held(entry, depth + 1, size);
         if (inner !== undefined) return inner;
       }
       return DocumentSize.items(value.length);
@@ -160,7 +160,7 @@ export class Limit {
       if (entry === undefined) continue;
       fields += 1;
       size.key(key);
-      const inner = Limit.#held(entry, depth + 1, size);
+      const inner = Limit.held(entry, depth + 1, size);
       if (inner !== undefined) return inner;
     }
     return DocumentSize.fields(fields);

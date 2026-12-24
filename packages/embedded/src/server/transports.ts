@@ -252,7 +252,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         const paging = transport === undefined ? undefined : ran.capture.paging;
         let answered: Chunk;
         try {
-          const value = ran.value === undefined ? null : ran.value;
+          const value = ran.walked.value ?? null;
           /** {@link Bounded} */
           const crossed = Limit.crossed(value);
           if (crossed !== undefined)
@@ -275,7 +275,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           const reserve =
             DocumentSize.value({ tape: tapeCrossing.encode(readings.tape), past: 0, asked: 0 }) -
             DocumentSize.value({});
-          answered = Chunks.encode(answer, chunk, reserve);
+          answered = Chunks.encode(JSON.stringify(Value.convexJson(answer)), chunk, reserve);
           const crossing =
             DocumentSize.value({ tape: tapeCrossing.encode(readings.tape) }) -
             DocumentSize.value({});

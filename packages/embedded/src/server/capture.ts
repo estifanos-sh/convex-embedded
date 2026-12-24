@@ -40,7 +40,9 @@ import { UnitRow } from "../component/unitrow";
 import { compare } from "../lib/compare";
 import { LIMITS } from "../lib/limits";
 import { record } from "../lib/record";
-import { Returned } from "../lib/returned";
+import { type Handed, Returned } from "../lib/returned";
+import { Intact } from "./intact";
+import { Walked } from "./walked";
 import { Value } from "../client/value";
 import { type Kind } from "../sequence/schema";
 import { Veiled } from "./veiled";
@@ -188,7 +190,12 @@ export class Capture implements HostedReader {
   /** {@link Unreturned} */
   readonly #objects = new WeakMap<
     object,
-    { readonly key: string; readonly tops: ReadonlySet<string>; readonly lent: Lent }
+    {
+      readonly key: string;
+      readonly tops: ReadonlySet<string>;
+      readonly lent: Lent;
+      readonly fields: GenericDocument;
+    }
   >();
   #sealed = false;
   readonly #rows = new Cached();
@@ -1327,14 +1334,18 @@ export class Capture implements HostedReader {
     declared: ReadonlyMap<string, unknown> | undefined,
     fields: GenericDocument,
   ): GenericDocument {
-    if (declared === undefined || this.#sealed)
-      return new Lent(undefined, table, fields, new Map(), fields).row;
-    const tops = new Set([...declared.keys()].map(root));
-    const lent = new Lent(undefined, table, fields, new Map(), fields, {
-      tops,
-      note: (top) => this.#note(key, top),
-    });
-    this.#objects.set(lent.row, { key, tops, lent });
+    if (this.#sealed) return new Lent(undefined, table, fields, new Map(), fields).row;
+    const tops = new Set([...(declared?.keys() ?? [])].map(root));
+    const noted = { tops, note: (top: string) => this.#note(key, top) };
+    const lent = new Lent(
+      undefined,
+      table,
+      fields,
+      new Map(),
+      fields,
+      declared === undefined ? undefined : noted,
+    );
+    this.#objects.set(lent.row, { key, tops, lent, fields });
     return lent.row;
   }
 
@@ -1343,17 +1354,22 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Wrote} */
-  answer(result: unknown): unknown {
+  answer(result: unknown, page: boolean): Walked {
     this.#sealed = true;
-    return this.#returned.wrote(result, (row) => {
+    return new Walked(result, this.#returned, (row) => {
       const tracked = this.#objects.get(row);
-      return (
-        tracked && {
-          name: tracked.key,
-          handed: (top: string) => tracked.tops.has(top) && tracked.lent.handed(top),
-          shown: tracked.lent.shown,
-        }
-      );
+      if (tracked === undefined) return undefined;
+      const { key, tops, lent, fields } = tracked;
+      const held = page ? this.#members.get(key) : undefined;
+      return {
+        name: key,
+        tops,
+        lent,
+        intact:
+          held?.kind === "read" && Capture.#fields(held.shown) === fields
+            ? new Intact(held.table, key, fields)
+            : undefined,
+      };
     });
   }
 
@@ -1438,26 +1454,38 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Unreturned} */
-  returned(result: unknown, rows: readonly Held[]): ReadonlySet<Held> {
-    const handed = rows.map((held) => {
-      const merged = [...Capture.#merged(held)];
-      if (held.kind === "read")
-        return {
-          name: held.rowId,
-          fields: record(Capture.#fields(held.shown)),
-          merged: [...merged, ...(held.shown.kind === "split" ? held.shown.lazy : [])].map(root),
-          row: held,
-        };
-      const { row } = held;
-      const revId = record(row.handed)?.revId;
+  returned({ value, intact }: Walked, rows: readonly Held[]): ReadonlySet<Held> {
+    const returned = new Set<Held>();
+    const handed = [];
+    for (const held of rows)
+      if (intact.has(Capture.#rowId(held))) returned.add(held);
+      else handed.push(Capture.#handed(held));
+    for (const { row } of this.#returned.returned(value, handed)) returned.add(row);
+    return returned;
+  }
+
+  static #rowId(this: void, held: Held): string {
+    return held.kind === "handed" ? held.row.rowId : held.rowId;
+  }
+
+  /** {@link Unreturned} */
+  static #handed(this: void, held: Held): Handed & { readonly row: Held } {
+    const merged = [...Capture.#merged(held)];
+    if (held.kind === "read")
       return {
-        name: typeof revId === "string" ? revId : row.rowId,
-        fields: record(row.handed ?? row.fields),
-        merged: [...merged, ...(row.lazy ?? [])].map(root),
+        name: held.rowId,
+        fields: record(Capture.#fields(held.shown)),
+        merged: [...merged, ...(held.shown.kind === "split" ? held.shown.lazy : [])].map(root),
         row: held,
       };
-    });
-    return new Set(this.#returned.returned(result, handed).map(({ row }) => row));
+    const { row } = held;
+    const revId = record(row.handed)?.revId;
+    return {
+      name: typeof revId === "string" ? revId : row.rowId,
+      fields: record(row.handed ?? row.fields),
+      merged: [...merged, ...(row.lazy ?? [])].map(root),
+      row: held,
+    };
   }
 
   static #fields(this: void, shown: Shown): GenericDocument {

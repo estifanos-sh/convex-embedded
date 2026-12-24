@@ -107,6 +107,7 @@ export class Lent implements ProxyHandler<GenericDocument> {
 
   deleteProperty(target: GenericDocument, key: string | symbol): boolean {
     const deleted = Reflect.deleteProperty(target, key);
+    if (deleted) this.#reached = true;
     if (deleted && typeof key === "string") {
       this.#noting?.handed.delete(key);
       this.#noting?.unread.delete(key);

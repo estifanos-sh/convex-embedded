@@ -1,8 +1,7 @@
-import { Value } from "../client/value";
 import { Matched } from "./matched";
 import { record } from "./record";
 import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
-import type { Lazy, Returned as Wrote } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Lazy } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Installed } from "../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Installed} */
@@ -19,13 +18,6 @@ export interface Handed {
   readonly merged: readonly string[];
 }
 
-/** {@link Wrote} */
-export interface Original {
-  readonly name: string;
-  handed(key: string): boolean;
-  readonly shown: ((key: string) => unknown) | undefined;
-}
-
 /** {@link Unreturned} {@link Installed} */
 export class Returned {
   readonly #read: Record<string, Record<string, true>> = CREATE(null);
@@ -36,35 +28,6 @@ export class Returned {
 
   has(name: string, root: string): boolean {
     return this.#read[name]?.[root] === true;
-  }
-
-  /** {@link Wrote} */
-  wrote(result: unknown, handed: (row: object) => Original | undefined): unknown {
-    if (typeof result !== "object") return result;
-    if (result instanceof ArrayBuffer) return new Uint8Array(result).slice().buffer;
-    if (Array.isArray(result)) {
-      const items: readonly unknown[] = result;
-      return items.map((item) => this.wrote(item, handed));
-    }
-    if (!Returned.#plain(result)) return result;
-    const fields: { readonly key: string; readonly value: unknown }[] = [];
-    const original = handed(result);
-    const shown = original?.shown;
-    let ordered = true;
-    for (const key of Reflect.ownKeys(result)) {
-      if (typeof key !== "string") continue;
-      if (shown === undefined && !Object.prototype.propertyIsEnumerable.call(result, key)) continue;
-      if (original?.handed(key) === true) this.read(original.name, key);
-      const value: unknown = shown === undefined ? Reflect.get(result, key) : shown(key);
-      const last = fields.at(-1);
-      if (last !== undefined && last.key > key) ordered = false;
-      fields.push({ key, value });
-    }
-    if (!ordered) fields.sort((a, b) => (a.key < b.key ? -1 : 1));
-    const copied: Record<string, unknown> = {};
-    for (const { key, value } of fields)
-      if (value !== undefined) Value.put(copied, key, this.wrote(value, handed));
-    return copied;
   }
 
   /** {@link Unreturned} {@link Lazy} */

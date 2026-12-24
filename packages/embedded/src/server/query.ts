@@ -42,10 +42,11 @@ import { Value } from "../client/value";
 import type { Readings } from "./readings";
 import { pinned } from "../runtime/context/scheduler";
 import { argued as given, limited, staled } from "../runtime/context/values";
-import { answeredValidator, type Answered, type Ask } from "./answer";
+import { type Answered, type Ask } from "./answer";
 import type { QueryTransport } from "./queried";
 import { Bounds } from "./bounds";
 import { Capture } from "./capture";
+import type { Walked } from "./walked";
 import { Declared } from "./declared";
 import { Evaluation, type Draw } from "./evaluation";
 import { Lineages } from "./lineage";
@@ -164,7 +165,6 @@ export const transportResultValidator = () =>
   v.union(
     v.object({
       embeddedResult: v.literal("answered"),
-      answered: v.optional(answeredValidator()),
       continueCursor: v.union(v.string(), v.null()),
       isDone: v.boolean(),
       paged: v.optional(v.literal(true)),
@@ -206,7 +206,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         authored,
       );
       if (ran.kind === "thrown") throw ran.error;
-      return ran.value;
+      return ran.walked.value;
     },
   });
   return Object.assign(registered, {
@@ -217,7 +217,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
 }
 
 export type Ran =
-  | { kind: "returned"; value: unknown; capture: Capture }
+  | { kind: "returned"; walked: Walked; capture: Capture }
   | { kind: "thrown"; error: unknown; capture: Capture | undefined };
 
 export class QueryRun {
@@ -354,14 +354,14 @@ export class QueryRun {
         validateJson(bound, this.declared.authored, worded.argument, capture.lineages);
       }
       const from = transport?.page === true ? await meter.used() : undefined;
-      const handled = async (): Promise<unknown> => {
+      const handled = async (): Promise<Walked> => {
         const answered: unknown = await this.handler(appCtx, bound);
         await turn.settle();
-        return capture.answer(answered);
+        return capture.answer(answered, transport?.ask !== undefined);
       };
-      const value = await (evaluation?.run(handled) ?? handled());
+      const walked = await (evaluation?.run(handled) ?? handled());
       if (from !== undefined) QueryRun.#held(from, await meter.used(), capture.paging?.usage ?? {});
-      return { kind: "returned", value, capture };
+      return { kind: "returned", walked, capture };
     } catch (thrown) {
       await turn.settle();
       /** {@link RefusalCodes} */

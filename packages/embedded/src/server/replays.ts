@@ -25,6 +25,7 @@ import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { worded, validateJson } from "../client/validate";
 import { Returned } from "../lib/returned";
+import { Walked } from "./walked";
 import { EMBEDDED } from "../schema/embedded";
 import { Roots } from "./roots";
 import { fieldValue } from "../schema/field";
@@ -336,7 +337,8 @@ export class Replays {
     await this.mutation.declaration.sealed.ensure(run.capture, authored);
     const handled = await run.handle(
       async (called, args) =>
-        new Returned().wrote(await this.mutation.handler(called, args), () => undefined),
+        new Walked(await this.mutation.handler(called, args), new Returned(), () => undefined)
+          .value,
       authored,
     );
     const value = handled === undefined ? null : handled;

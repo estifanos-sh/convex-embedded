@@ -1,6 +1,5 @@
 import { v, type Infer, type PropertyValidators } from "convex/values";
 
-import { Value } from "../client/value";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { inadmissible } from "../lib/error";
@@ -41,8 +40,7 @@ const UP_TO = "0".repeat(20);
 /** {@link Chunked} */
 export class Chunks {
   /** {@link Chunked} */
-  static encode(this: void, answer: unknown, chunk: number, reserve = 0): Chunk {
-    const text = JSON.stringify(Value.convexJson(answer));
+  static encode(this: void, text: string, chunk: number, reserve = 0): Chunk {
     const bytes = Chunks.#utf8.encode(text);
     const room =
       LIMITS.functionResultBytes -

@@ -81,6 +81,8 @@ import { Views } from "../../src/server/views";
 import { Lent } from "../../src/server/lent";
 import { record } from "../../src/lib/record";
 import { Returned } from "../../src/lib/returned";
+import { Intact } from "../../src/server/intact";
+import { Walked } from "../../src/server/walked";
 import { Clones } from "../../src/server/clones";
 import { Watched } from "../../src/server/watched";
 import { UnitRow } from "../../src/component/unitrow";
@@ -4008,6 +4010,31 @@ export class Growth {
     return { failed: red ? 1 : 0 };
   }
 
+  /** docs/spec/fields/disclosure.yaml, Returned: the copy an answer carries of `row`, a lent row it
+   * may hold intact as `stored`, or a plain object. */
+  static #carried(
+    this: void,
+    row: GenericDocument,
+    returned: Returned,
+    lent?: { readonly lent: Lent; readonly tops: readonly string[]; readonly stored: object },
+  ): string {
+    const { value } = new Walked(row, returned, (each) =>
+      lent === undefined || each !== lent.lent.row
+        ? undefined
+        : {
+            name: "notes:1",
+            tops: new Set(lent.tops),
+            lent: lent.lent,
+            intact: new Intact("notes", "notes:1", { ...lent.stored }),
+          },
+    );
+    const fields =
+      value instanceof Intact
+        ? Object.entries(value.fields).sort(([a], [b]) => (a < b ? -1 : 1))
+        : undefined;
+    return String(JSON.stringify(fields === undefined ? value : Object.fromEntries(fields)));
+  }
+
   /** docs/spec/fields/disclosure.yaml, Returned: handler code that runs as its row is copied, and
    * changes another field's value in place, shows in the copy as it does in the plain object's. */
   static #reentered(this: void): string[] {
@@ -4055,18 +4082,8 @@ export class Growth {
         });
         act(plain);
         act(lent.row);
-        const copied = JSON.stringify(
-          new Returned().wrote(lent.row, (each) =>
-            each === lent.row
-              ? {
-                  name: "notes:1",
-                  handed: (field) => lent.handed(field),
-                  shown: lent.shown,
-                }
-              : undefined,
-          ),
-        );
-        const copy = JSON.stringify(new Returned().wrote(plain, () => undefined));
+        const copied = Growth.#carried(lent.row, new Returned(), { lent, tops: [top], stored });
+        const copy = Growth.#carried(plain, new Returned());
         if (copied !== copy)
           failures.push(`a lent row, ${top} lent, with ${name} copied ${copied}, not ${copy}`);
         if (JSON.stringify(stored) !== JSON.stringify(row()))
@@ -4214,18 +4231,8 @@ export class Growth {
       if (lent.handed("body") !== handed)
         said.push(`handed ${String(!handed)}, not ${String(handed)}`);
       const returned = new Returned();
-      const copied = shown(
-        returned.wrote(lent.row, (row) =>
-          row === lent.row
-            ? {
-                name: "notes:1",
-                handed: (field) => lent.handed(field),
-                shown: lent.shown,
-              }
-            : undefined,
-        ),
-      );
-      const copy = shown(new Returned().wrote(plain, () => undefined));
+      const copied = Growth.#carried(lent.row, returned, { lent, tops: ["body"], stored });
+      const copy = Growth.#carried(plain, new Returned());
       if (copied !== copy) said.push(`copied ${copied}, not ${copy}`);
       const discloses =
         handed && Object.getOwnPropertyDescriptor(plain, "body")?.enumerable === true;

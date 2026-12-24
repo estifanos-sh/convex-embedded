@@ -104,10 +104,10 @@ export class Queried {
     let answered: Answered | undefined;
     if (ran.kind === "returned" && transport.ask !== undefined) {
       try {
-        const held = ran.capture.read(ran.value);
-        const returned = ran.capture.returned(ran.value, held);
+        const held = ran.capture.read(ran.walked.value);
+        const returned = ran.capture.returned(ran.walked, held);
         answered = await new Answer(ctx, installation).read(
-          ran.value,
+          ran.walked,
           ran.capture.derived(held.filter((row) => returned.has(row))),
           Capture.ranged(held.filter((row) => !returned.has(row))),
           ran.capture.minted,
@@ -135,7 +135,7 @@ export class Queried {
         };
       });
     }
-    const result = record(ran.value);
+    const result = record(ran.walked.value);
     return {
       embeddedResult: "answered",
       ...(answered === undefined ? {} : { answered }),

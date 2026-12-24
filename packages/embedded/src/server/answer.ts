@@ -22,6 +22,8 @@ import { pointerPart } from "../schema/id";
 import { Rows as Keyed } from "../lib/rows";
 import type { Installation } from "./installation";
 import { Position } from "./position";
+import { Intact } from "./intact";
+import type { Walked } from "./walked";
 import { type Minted, type QueryRow, type Ranged, rangedValidator } from "./query";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
@@ -55,6 +57,8 @@ const pageFileValidator = () =>
     ),
   });
 
+type PageFile = Infer<ReturnType<typeof pageFileValidator>>;
+
 /** {@link Lean} */
 const changedFields = () => ({
   table: v.string(),
@@ -65,11 +69,6 @@ const changedFields = () => ({
   files: v.optional(v.array(v.string())),
   /** {@link Snapshot} */
   units: v.optional(v.bytes()),
-});
-
-/** {@link Capability} */
-const mergedFields = () => ({
-  merged: v.optional(v.array(v.object({ field: v.string(), digest: v.string() }))),
 });
 
 /** {@link Known} */
@@ -128,19 +127,22 @@ export const askValidator = () =>
   });
 export type Ask = Infer<ReturnType<typeof askValidator>>;
 
+/** {@link Lean}, {@link Known} */
+export type Listed =
+  | {
+      readonly kind: "whole";
+      readonly row: QueryRow;
+      readonly files: string[];
+      readonly units: ArrayBuffer | undefined;
+    }
+  | { readonly kind: "alone"; readonly row: QueryRow; readonly print: ArrayBuffer };
+
 /** {@link Reduced}, {@link Tail} */
-export const answeredValidator = () =>
-  v.object({
-    changes: v.array(
-      v.union(
-        v.object({ ...changedFields(), ...mergedFields() }),
-        v.object({ ...knownValidator().fields, ...mergedFields() }),
-      ),
-    ),
-    files: v.array(pageFileValidator()),
-    part: v.optional(resultPartValidator()),
-  });
-export type Answered = Infer<ReturnType<typeof answeredValidator>>;
+export type Answered = {
+  readonly changes: readonly Listed[];
+  readonly files: readonly PageFile[];
+  readonly part: Infer<ReturnType<typeof resultPartValidator>>;
+};
 
 type StoredFile = {
   storageId: GenericId<"_storage">;
@@ -158,59 +160,57 @@ export class Answer {
 
   /** {@link Unreturned} */
   async read(
-    value: unknown,
+    { value, suspect }: Walked,
     rows: readonly QueryRow[],
     withheld: Ranged | undefined,
     minted: readonly Minted[],
     ask: Ask,
   ): Promise<Answered> {
-    const refused = refusal(value);
-    if (refused !== undefined) throw refused;
-    /** {@link Grown}, {@link Bounded} */
-    const crossed = Limit.crossed(value);
-    if (crossed !== undefined) {
-      const { name } = await this.ctx.meta.getFunctionMetadata();
-      throw inadmissible("limitExceeded", Limit.returned(name, crossed));
+    if (suspect !== undefined) {
+      const refused = refusal(suspect.value);
+      if (refused !== undefined) throw refused;
+      /** {@link Grown}, {@link Bounded} */
+      const crossed = Limit.crossed(suspect.value);
+      if (crossed !== undefined) {
+        const { name } = await this.ctx.meta.getFunctionMetadata();
+        throw inadmissible("limitExceeded", Limit.returned(name, crossed));
+      }
     }
     const stored = new Map<string, StoredFile | null>();
-    const sent: Sent[] = [];
+    const sent: Extract<Listed, { kind: "whole" }>[] = [];
     const scoped = new Keyed<true>();
     for (const { table, rowId } of ask.scoped ?? []) scoped.set(table, rowId, true);
-    const part = resultPart(value, rows, withheld, minted);
+    const placed = resultPart(value, rows, withheld, minted);
+    const part = Answer.#part(value, rows, placed);
     for (const row of rows)
-      sent.push({ row, files: await this.#stored(row, stored), units: this.#units(row, scoped) });
+      sent.push({
+        kind: "whole",
+        row,
+        files: await this.#stored(row, stored),
+        units: this.#units(row, scoped),
+      });
     const known = Answer.#known(ask.known);
-    const prints = new Prints();
-    const changes = sent.map((held) => Answer.#change(held));
     const files = await this.#files(sent, stored);
+    if (known.size === 0) return { changes: sent, files, part };
     const sha = new Map(files.map(({ storageId, file }) => [storageId, file?.sha256 ?? null]));
-    const answered =
-      known.size === 0
-        ? changes
-        : changes.map((change, at) => {
-            const held = sent[at];
-            if (held === undefined || "print" in change) return change;
-            const print = prints.member(
-              change.table,
-              change.rowId,
-              prints.plain(Answer.#plain(change)),
-              [],
-              held.files.map((id): [string, string | null] => [id, sha.get(id) ?? null]),
-              held.units,
-              Embedded.inline(held.row),
-            );
-            return known.has(Hex.encode(print))
-              ? { table: change.table, rowId: change.rowId, print: Answer.#buffer(print) }
-              : change;
-          });
-    const whole = new Set(
-      answered.flatMap((change, at) => ("print" in change ? [] : (sent[at]?.files ?? []))),
-    );
-    return {
-      changes: answered,
-      files: known.size === 0 ? files : files.filter(({ storageId }) => whole.has(storageId)),
-      part: Answer.#part(value, rows, part),
-    };
+    const prints = new Prints();
+    const changes = sent.map((held): Listed => {
+      const { table, rowId, fields, embedded } = held.row;
+      const print = prints.member(
+        table,
+        rowId,
+        prints.plain(embedded === undefined ? fields : { ...record(fields), embedded }),
+        [],
+        held.files.map((id): [string, string | null] => [id, sha.get(id) ?? null]),
+        held.units,
+        Embedded.inline(held.row),
+      );
+      return known.has(Hex.encode(print))
+        ? { kind: "alone", row: held.row, print: new Uint8Array(print).buffer }
+        : held;
+    });
+    const whole = new Set(changes.flatMap((each) => (each.kind === "alone" ? [] : each.files)));
+    return { changes, files: files.filter(({ storageId }) => whole.has(storageId)), part };
   }
 
   /** {@link Known} */
@@ -222,36 +222,11 @@ export class Answer {
     return held;
   }
 
-  /** {@link Known}, {@link Fingerprint} */
-  static #plain(this: void, change: Extract<Answered["changes"][number], { fields: unknown }>) {
-    const fields = record(change.fields) ?? {};
-    return change.embedded === undefined ? fields : { ...fields, embedded: change.embedded };
-  }
-
-  static #buffer(this: void, bytes: Uint8Array): ArrayBuffer {
-    return new Uint8Array(bytes).buffer;
-  }
-
   /** {@link Snapshot}, {@link Scope} */
   #units({ table, rowId, units }: QueryRow, scoped: Keyed<true>): ArrayBuffer | undefined {
     return units === undefined || (!this.installation.roomed(table) && !scoped.has(table, rowId))
       ? undefined
       : units;
-  }
-
-  static #change(this: void, { row, files, units }: Sent): Answered["changes"][number] {
-    const { table, rowId } = row;
-    const { _id: _named, ...body } = record(row.fields) ?? {};
-    return {
-      table,
-      rowId,
-      fields: body,
-      ...(row.embedded === undefined ? {} : { embedded: row.embedded }),
-      ...Embedded.inline(row),
-      ...(files.length === 0 ? {} : { files }),
-      ...(row.merged.length === 0 ? {} : { merged: row.merged }),
-      ...(units === undefined ? {} : { units }),
-    };
   }
 
   /** {@link Union} */
@@ -305,9 +280,9 @@ export class Answer {
 
   /** {@link Rows}, {@link Stated} */
   async #files(
-    sent: readonly Sent[],
+    sent: readonly { readonly files: readonly string[] }[],
     stored: ReadonlyMap<string, StoredFile | null>,
-  ): Promise<Answered["files"]> {
+  ): Promise<PageFile[]> {
     if (stored.size === 0) return [];
     const ids = [...new Set(sent.flatMap((row) => row.files))].sort();
     const hosted = ids.flatMap((id) => {
@@ -321,7 +296,7 @@ export class Answer {
             storageIds: hosted,
           }),
     );
-    const files: Answered["files"] = [];
+    const files: PageFile[] = [];
     for (const id of ids) {
       const held = stored.get(id) ?? null;
       const url = held === null ? null : await this.ctx.storage.getUrl(held.storageId);
@@ -352,8 +327,6 @@ export class Answer {
 }
 
 type Part = ReturnType<typeof resultPart>;
-
-type Sent = { row: QueryRow; files: string[]; units?: ArrayBuffer };
 
 /** {@link Unreturned} */
 function resultPart(
@@ -413,6 +386,10 @@ function matchResult(
   }
   const resultRows: ResultRow[] = [];
   const encode = (value: unknown, path: string): unknown => {
+    if (value instanceof Intact) {
+      resultRows.push({ path, table: value.table, rowId: value.rowId });
+      return null;
+    }
     if (Array.isArray(value)) return value.map((child, index) => encode(child, `${path}/${index}`));
     const fields = record(value);
     if (fields === undefined || value instanceof ArrayBuffer) return value;
