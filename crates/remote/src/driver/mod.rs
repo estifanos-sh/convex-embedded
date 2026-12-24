@@ -44,7 +44,6 @@ pub(crate) mod session;
 mod settle;
 mod subscription;
 mod tails;
-mod unlogged;
 pub(crate) mod uploads;
 
 use crate::sync::{Asked, Timestamp};
@@ -71,7 +70,6 @@ pub use scope::Unpinned;
 pub use session::AcceptedIdentity;
 use session::{Received, Session, Stands};
 use subscription::{PullLane, Written};
-use unlogged::Unlogged;
 use uploads::Uploads;
 
 /// docs/spec/sync/pages.yaml, Applied; docs/spec/sync/remote.yaml, Turn
@@ -555,7 +553,6 @@ pub struct RemoteDriver {
     downloads: Downloads,
     hosted: Hosted,
     owed: Owed,
-    unlogged: Unlogged,
     /// docs/spec/storage/outbox.md, Named
     directory: Directory,
     keyrings: keyrings::Keyrings,
@@ -606,7 +603,6 @@ impl RemoteDriver {
             downloads: Downloads::default(),
             hosted: Hosted::default(),
             owed: Owed::default(),
-            unlogged: Unlogged::default(),
             directory: Directory::default(),
             keyrings: keyrings::Keyrings::default(),
             carries: carried::Carries::default(),
@@ -3038,7 +3034,6 @@ impl RemoteDriver {
         if !self.replay.fenced() {
             self.pushes.dispatch(&mut self.session, &self.rows, tick)?;
         }
-        self.unlogged.turn(&mut self.session, tick)?;
         let reached = self.rows.reaches(&self.session);
         self.owed.turn(&mut self.session, reached)
     }

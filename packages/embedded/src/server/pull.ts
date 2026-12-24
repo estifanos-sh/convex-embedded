@@ -87,10 +87,6 @@ const pullRequestValidator = () =>
       kind: v.literal("owed"),
       rows: v.array(v.object({ field: v.string(), replica: v.string(), counter: v.number() })),
     }),
-    v.object({
-      kind: v.literal("unlogged"),
-      rows: v.array(v.object({ field: v.string(), writer: v.string(), counter: v.number() })),
-    }),
     /** {@link Follow} */
     v.object({
       kind: v.literal("follow"),
@@ -192,7 +188,6 @@ export const pullReturnsValidator = () =>
       owed: v.array(v.number()),
       wedged: v.optional(v.string()),
     }),
-    v.object({ unlogged: v.array(v.number()) }),
     /** {@link Tail} */
     v.object({ tails: tailsValidator() }),
     v.object({
@@ -356,15 +351,6 @@ export class Pull {
         release: RELEASE,
       };
     if (args.kind === "owed") return await this.owed(ctx, args.rows);
-    if (args.kind === "unlogged") {
-      const identity = (await Principal.open(ctx))?.key;
-      return {
-        unlogged: await ctx.runQuery(component.fields.unlogged, {
-          ...(identity === undefined ? {} : { identity }),
-          rows: args.rows,
-        }),
-      };
-    }
     if (args.kind === "follow") return await this.follow(ctx, args);
     if (args.kind === "tail") return await this.tail(ctx, args.follows);
     if (args.kind === "lookup") return await this.lookup(ctx, args.rows);

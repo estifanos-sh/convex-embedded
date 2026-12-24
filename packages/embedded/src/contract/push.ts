@@ -16,7 +16,7 @@ export const PUSH_DECLARATION = {
         row: "bytes",
         digest: "str",
         argument: "str?",
-        expected: "value?",
+        delta: "bytes?",
       },
     },
     HeldRow: {

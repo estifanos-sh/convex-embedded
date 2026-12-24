@@ -37,10 +37,8 @@ pub use contract::{
     WIRE_READ_ARGUMENT, WIRE_READ_MODULE, WIRE_REASON_CHARS, WIRE_RECORD_TAG,
 };
 pub use driver::Fence;
-#[cfg(feature = "counters")]
-pub use driver::asks_forgotten;
 pub use error::{StorageError, panic_message};
-pub use fields::{Asked, Cursor, Fed, Follow, Followed, Move, Stand, Tail, TailRow, Unshown};
+pub use fields::{Cursor, Fed, Follow, Followed, Move, Stand, Tail, TailRow, Unshown};
 pub use keyspace::book::{Addresses, Member};
 #[cfg(feature = "counters")]
 pub use keyspace::documents::keyed;

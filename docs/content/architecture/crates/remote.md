@@ -69,7 +69,7 @@ transitions and loses nothing (`docs/spec/sync/frames.yaml`, Browser).
 | Endpoint        | Kind            | What the driver asks                                                                                                                                                                                   |
 | --------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `embedded:push` | public mutation | a `batch` of records to replay; an upload's reservation (`upload`) and binding (`uploaded`); a held field's `open`; a deployment-decided mutation's `forward`; the device's `directory` row; a `reset` |
-| `embedded:pull` | public query    | `identity` (the contract check) and `contract`; a followed field's `tail`; a held field's `chunks`, `status` and `markers`; `resolve`, `owed` and `unlogged` rows; the `directory`                     |
+| `embedded:pull` | public query    | `identity` (the contract check) and `contract`; a followed field's `tail`; a held field's `chunks`, `status` and `markers`; `resolve`, `owed` rows; the `directory`                                    |
 
 They are built in `packages/embedded/src/server` (`push.ts`, `pull.ts`) and exported by
 the application. A page's open is one call of its query's public `_embedded/read` entry with the

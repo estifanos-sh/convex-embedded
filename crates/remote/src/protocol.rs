@@ -86,27 +86,6 @@ pub(crate) fn owed_args(rows: &[storage::Unshown]) -> RemoteResult<ConvexArgs> {
     Ok(::value::Object::from([("request".to_owned(), request)]))
 }
 
-/// docs/spec/fields/log.yaml, Spent
-pub(crate) fn unlogged_args(rows: &[storage::Asked]) -> RemoteResult<ConvexArgs> {
-    let rows = rows
-        .iter()
-        .map(|row| {
-            let counter = i64::try_from(row.counter)
-                .map_err(|_| RemoteError::protocol("an asked row's counter is past an i64"))?;
-            Ok(crate::codec::Object::default()
-                .text("field", &row.field)
-                .text("writer", &row.writer)
-                .number("counter", counter)
-                .finish())
-        })
-        .collect::<RemoteResult<Vec<_>>>()?;
-    let request = crate::codec::Object::default()
-        .text("kind", "unlogged")
-        .value("rows", Value::Array(rows))
-        .finish();
-    Ok(::value::Object::from([("request".to_owned(), request)]))
-}
-
 /// docs/spec/sync/reset.md, Refused
 pub(crate) fn reset_refusal(error: &ConvexError) -> bool {
     let Value::Object(data) = &error.data else {

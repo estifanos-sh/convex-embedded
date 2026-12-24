@@ -148,8 +148,7 @@ Claim:
     record is minted, from entropy each open takes from its host and no store holds, so a restored
     copy that mints another record at the same counter names another seed. So every send of a record
     carries one claim, whichever ids its device or a carrier bound (storage/ids.md, Bound;
-    sync/peers.yaml, Carried), whatever was inserted between them and however its store rewrote it
-    (fields/log.yaml, Lowered), a stub of it too (sync/push.yaml, Refused), and two records of one
+    sync/peers.yaml, Carried), whatever was inserted between them, a stub of it too (sync/push.yaml, Refused), and two records of one
     seed are one call (storage/outbox.md, Twice). The claim is the sender's word: the arguments sent
     beside it are not compared, for a filed counter runs none of them (Resend).
   from: [Verdict]
@@ -217,8 +216,7 @@ Asked:
     custody pushed for it the bytes of a counter and a seed, never the record again. The seed
     is the record's claim (Claim); and a record
     in a neighbour's custody is never rewritten, its device refusing the rewrite
-    `EMBEDDED_INVARIANT` (Lowered and Close rewrite only records standing on rows a session placed,
-    which custody never hands), so the record the carrier pushed is the one its author holds. A
+    `EMBEDDED_INVARIANT` (no store rewrites one), so the record the carrier pushed is the one its author holds. A
     list out of counter order, or naming a counter twice, is refused `EMBEDDED_INVALID_ARGUMENT`;
     each counter's receipt is read as Resend finds it, one read a document, and the answers stop
     at the push's result bound,

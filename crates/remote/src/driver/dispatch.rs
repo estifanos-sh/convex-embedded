@@ -2629,9 +2629,6 @@ pub(super) fn bind(ids: &mut Resolved<'_, '_>, envelope: &mut PushEnvelope) -> R
         if let Some(hosted) = ids.hosted(&row.table, &row.row_id)? {
             row.row_id = hosted;
         }
-        if let Some(expected) = &mut row.expected {
-            ids.bind(expected)?;
-        }
     }
     for (table, row_id) in &mut envelope.reads {
         if let Some(hosted) = ids.hosted(table, row_id)? {

@@ -24,11 +24,6 @@ use crate::keyspace::Keys;
 use crate::keyspace::names::Names;
 use crate::outbox::{Frame, Handoff, Items, Latest, Outbox, Pinned, RESERVE};
 
-#[cfg(feature = "counters")]
-mod asks;
-#[cfg(feature = "counters")]
-pub use asks::asks_forgotten;
-
 #[cold]
 #[optimize(size)]
 #[inline(never)]

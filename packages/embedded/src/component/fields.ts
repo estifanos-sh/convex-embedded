@@ -101,7 +101,6 @@ import type {
   Shown,
   Slice,
   Snapshot,
-  Spent as SpentLaw,
   Split,
   Stated,
   Wedged,
@@ -151,6 +150,8 @@ const seenValidator = () =>
     unstated: v.boolean(),
     lagged: v.boolean(),
     below: v.boolean(),
+    /** {@link Unplaced} */
+    unplaced: v.optional(v.literal(true)),
     rendered: v.optional(v.array(cutValidator())),
     read: v.optional(readValidator()),
     adopted: v.optional(stepValidator()),
@@ -278,7 +279,13 @@ export const viewed = async (
   };
   const answer = async (
     moved: Cut[],
-    more: { unstated?: true; below?: true; through?: Cut[]; rendered?: Cut[] } = {},
+    more: {
+      unstated?: true;
+      below?: true;
+      unplaced?: true;
+      through?: Cut[];
+      rendered?: Cut[];
+    } = {},
   ) => {
     const cuts = [...strays, ...moved];
     const rest = {
@@ -328,7 +335,7 @@ export const viewed = async (
   const past = view.copy;
   past.raise(pushed.writer.hex, pushed.counter);
   const through = await held.through(past, pushed);
-  if (through === undefined) return answer(cuts, { below: true });
+  if (through === undefined) return answer(cuts, { below: true, unplaced: true });
   if (!entered && at !== snapshot) return answer(cuts, { through });
   return answer(cuts, { through, rendered: through });
 };
@@ -1801,33 +1808,6 @@ const proving = async (
     ? { ...handed, opened, seeding: async () => value }
     : undefined;
 };
-
-/**
- * {@link SpentLaw}: the rows whose writer's record the deployment decided with no row of it logged,
- * by their indices; a record's rows and its replica's `readyThrough` move in one transaction. A
- * writer of another partition than `identity`'s answers nothing.
- */
-export const unlogged = query({
-  get args() {
-    return {
-      identity: v.optional(v.string()),
-      rows: v.array(v.object({ field: v.string(), writer: v.string(), counter: v.number() })),
-    };
-  },
-  get returns() {
-    return v.array(v.number());
-  },
-  handler: async (ctx, { identity, rows }) => {
-    const spent: number[] = [];
-    for (const [at, { field, writer, counter }] of rows.entries()) {
-      const replica = await Replicas.owned(ctx.db, writer, identity);
-      if (replica === undefined) continue;
-      const doc = await logDot(ctx.db, field, writer, counter);
-      if (doc === null && (replica.readyThrough ?? -1) >= counter - 1) spent.push(at);
-    }
-    return spent;
-  },
-});
 
 /** {@link Owed}, {@link Wedged} */
 export const owed = query({

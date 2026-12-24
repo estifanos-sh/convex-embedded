@@ -7,7 +7,7 @@ mod placed;
 pub(in crate::store) use placed::Roomed;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use sequence::fold::{Fold, Frontier, Op, PENDING, Pager, Row};
+use sequence::fold::{Fold, Frontier, Op, PENDING, Pager, Row, Second};
 use sequence::{Kind, SAFE, Step, Writer};
 use value::{Domain, Hasher, Hex, Object, Value};
 
@@ -548,7 +548,7 @@ impl Txn<'_> {
         let (mut parked, mut held) = (Parked::default(), Vec::new());
         self.driver.keys(&mut |keys| {
             keys.field_rows(at, &mut |logged| match each(logged) {
-                Some(logged @ Logged::Held(_)) => {
+                Some(logged @ Logged::Held(_, _)) => {
                     held.push(logged);
                     Ok(())
                 }
@@ -787,13 +787,13 @@ impl Txn<'_> {
                 }
                 None => None,
             };
-            let (row, based) = self.fields_landed_row(
+            let ((row, second), based) = self.fields_landed_row(
                 &place,
                 &kind,
                 (&writer, own, dot),
                 clock,
                 &value,
-                (handed, shown.as_ref()),
+                (&meta, handed, shown.as_ref()),
             )?;
             commands = counted(commands, row.ops.len())?;
             clock += row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
@@ -804,7 +804,12 @@ impl Txn<'_> {
             meta.shown = replica.landed;
             let bytes = row.encode();
             self.driver.keys(&mut |keys| {
-                keys.field_row_file(at, ordinal, replica.landed, &Logged::Held(row.clone()))?;
+                keys.field_row_file(
+                    at,
+                    ordinal,
+                    replica.landed,
+                    &Logged::Held(row.clone(), second.clone()),
+                )?;
                 keys.field_own_write(at, &writer, dot, ordinal)?;
                 keys.field_meta_write(at, &meta)
             })?;
@@ -829,7 +834,7 @@ impl Txn<'_> {
                 row: bytes,
                 digest,
                 argument,
-                expected: None,
+                delta: second.encode(&row),
             });
         }
         let (next, after) = minted(dot, first, clock)?;
@@ -1104,8 +1109,8 @@ impl Txn<'_> {
         (writer, own, dot): (&Writer, u64, u64),
         clock: u64,
         value: &Value,
-        (handed, rendered): (Option<u64>, Option<&Frontier>),
-    ) -> Result<(Row, bool), StorageError> {
+        (meta, handed, rendered): (&Meta, Option<u64>, Option<&Frontier>),
+    ) -> Result<((Row, Second), bool), StorageError> {
         let since = match handed {
             Some(handed) => self.fields_since(place, writer, handed)?,
             None => FxHashMap::default(),
@@ -1154,8 +1159,17 @@ impl Txn<'_> {
                 frontier,
                 ops,
             };
-            Ok((row, based))
+            let second = Self::fields_second(fold, meta, &row)?;
+            Ok(((row, second), based))
         })
+    }
+
+    /// docs/spec/fields/log.yaml, Second
+    fn fields_second(fold: &mut Fold, meta: &Meta, row: &Row) -> Result<Second, StorageError> {
+        fold.second(&row.writer, row.counter, &mut |writer, below| {
+            meta.below(writer, below)
+        })
+        .map_err(engine)
     }
 
     /// docs/spec/fields/log.yaml, Unrendered
@@ -1231,7 +1245,7 @@ impl Txn<'_> {
                 let before = if landed > handed {
                     open.remove(&by);
                     match &logged {
-                        Logged::Settled(row, _) | Logged::Held(row) => row.frontier.get(&by),
+                        Logged::Settled(row, _) | Logged::Held(row, _) => row.frontier.get(&by),
                         Logged::Spent(..) => {
                             open.insert(by);
                             0
@@ -1340,7 +1354,7 @@ impl Txn<'_> {
             digest,
         };
         self.driver.keys(&mut |keys| {
-            keys.field_row_write(there, ordinal, &Logged::Held(row.clone()))?;
+            keys.field_row_write(there, ordinal, &Logged::Held(row.clone(), Second::Same))?;
             keys.field_typed_write(there, ordinal, &typed)?;
             keys.field_meta_write(at, &meta)
         })?;
@@ -1447,7 +1461,7 @@ impl Txn<'_> {
                 let dot = push.counter + 1;
                 let mint = count(push.clock) + typed.offset;
                 let reserved = row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
-                let authored = self.fields_fold(place, kind, &mut |fold| {
+                let (authored, second) = self.fields_fold(place, kind, &mut |fold| {
                     let ops = fold
                         .rewrite(
                             Some(&frontier),
@@ -1457,13 +1471,15 @@ impl Txn<'_> {
                             &value,
                         )
                         .map_err(engine)?;
-                    Ok(Row {
+                    let authored = Row {
                         writer,
                         counter: dot,
                         stamp: PENDING,
                         frontier: frontier.clone(),
                         ops,
-                    })
+                    };
+                    let second = Self::fields_second(fold, meta, &authored)?;
+                    Ok((authored, second))
                 })?;
                 if authored
                     .ops
@@ -1480,7 +1496,11 @@ impl Txn<'_> {
                 meta.next += 1;
                 meta.known.raise(writer, dot);
                 self.driver.keys(&mut |keys| {
-                    keys.field_row_write(at, number, &Logged::Held(authored.clone()))?;
+                    keys.field_row_write(
+                        at,
+                        number,
+                        &Logged::Held(authored.clone(), second.clone()),
+                    )?;
                     keys.field_own_write(at, &writer, dot, number)
                 })?;
                 self.fields_flipped(place)?;
@@ -1492,7 +1512,7 @@ impl Txn<'_> {
                     row: authored.encode(),
                     digest: typed.digest,
                     argument,
-                    expected: None,
+                    delta: second.encode(&authored),
                 });
                 self.queued_push_held_write(&typed.mutation_id, &push)?;
                 Ok(true)
@@ -1555,7 +1575,7 @@ impl Txn<'_> {
         let there = at_place(&identity, &local);
         let mut rows = self.fields_local_rows(there)?;
         while let Some(last) = rows.len().checked_sub(1) {
-            if matches!(rows[last], Logged::Held(_))
+            if matches!(rows[last], Logged::Held(_, _))
                 && let Some(typed) = self
                     .driver
                     .keys(&mut |keys| keys.field_typed_read(there, last as u64))?
@@ -1585,7 +1605,7 @@ impl Txn<'_> {
 
     fn shadowed(shadow: &mut Fold, logged: Logged) -> Result<Option<Row>, StorageError> {
         match logged {
-            Logged::Held(row) => {
+            Logged::Held(row, _) => {
                 shadow.hold(&row).map_err(engine)?;
                 Ok(Some(row))
             }
@@ -3476,12 +3496,12 @@ impl Txn<'_> {
         };
         self.driver.keys(&mut |keys| {
             keys.field_row_file(at, ordinal, landed, logged)?;
-            if matches!(logged, Logged::Held(_)) {
+            if matches!(logged, Logged::Held(_, _)) {
                 keys.field_own_write(at, &writer, counter, ordinal)?;
             }
             Ok(())
         })?;
-        if matches!(logged, Logged::Held(_)) {
+        if matches!(logged, Logged::Held(_, _)) {
             self.fields_flipped(place)?;
         }
         if self.fields_resident(at)? {
@@ -3489,7 +3509,7 @@ impl Txn<'_> {
             self.fields_fold(place, kind, &mut |fold| {
                 match logged {
                     Logged::Settled(row, _) => fold.apply(row),
-                    Logged::Held(row) => fold.restore(row, &reader),
+                    Logged::Held(row, second) => fold.restore_either(row, second, &reader),
                     Logged::Spent(writer, counter) => fold.spend(writer, *counter),
                 }
                 .map_err(engine)
@@ -3527,10 +3547,10 @@ impl Txn<'_> {
             let held = self
                 .driver
                 .keys(&mut |keys| keys.field_row_read(at, *ordinal))?;
-            let Some(Logged::Held(row)) = held else {
+            let Some(held @ Logged::Held(..)) = held else {
                 return Err(corrupt("a held row's entry names no held row"));
             };
-            rows.push(Logged::Held(row));
+            rows.push(held);
             self.driver
                 .keys(&mut |keys| keys.field_row_delete(at, *ordinal))?;
         }
@@ -3596,7 +3616,7 @@ impl Txn<'_> {
             let (Some(ordinal), Some(deferred)) = (ordinal, deferred) else {
                 continue;
             };
-            let Some(Logged::Held(mine)) = self
+            let Some(Logged::Held(mine, _)) = self
                 .driver
                 .keys(&mut |keys| keys.field_row_read(at, ordinal))?
             else {
@@ -3640,19 +3660,11 @@ impl Txn<'_> {
         let held = self
             .driver
             .keys(&mut |keys| keys.field_row_read(at, ordinal))?;
-        let Some(Logged::Held(mine)) = held else {
+        let Some(Logged::Held(mine, second)) = held else {
             return Err(corrupt("a held row's entry names no held row"));
         };
         let (writer, counter) = (row.writer, row.counter);
         let same = mine.frontier == row.frontier && Op::bytes(&mine.ops) == Op::bytes(&row.ops);
-        if refused || Op::bytes(&mine.ops) != Op::bytes(&row.ops) {
-            self.fields_lowered(
-                place,
-                kind,
-                &FxHashMap::from_iter([(writer, counter)]),
-                false,
-            )?;
-        }
         let (mut listed, mut flipped) = (None, Vec::new());
         if let (Some(rejection), Some(deferred)) = (refusal, deferred) {
             listed =
@@ -3662,7 +3674,12 @@ impl Txn<'_> {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         if refused || !same {
-            self.fields_replaced(place, (writer, counter), false, Some(&Logged::Held(mine)))?;
+            self.fields_replaced(
+                place,
+                (writer, counter),
+                false,
+                Some(&Logged::Held(mine, second)),
+            )?;
         }
         let logged = if refused {
             Logged::Spent(writer, counter)
@@ -3674,7 +3691,6 @@ impl Txn<'_> {
             keys.field_own_delete(at, &writer, counter)?;
             keys.field_shown_delete(at, &writer, counter)?;
             keys.field_deferred_delete(at, &writer, counter)?;
-            keys.field_ask_delete(at, &writer, counter)?;
             keys.field_owed_delete(at, &writer, counter)
         })?;
         if changed {
@@ -3908,7 +3924,7 @@ impl Txn<'_> {
                 None => None,
             };
             match held {
-                Some(Logged::Held(last)) => {
+                Some(Logged::Held(last, _)) => {
                     let mut cover = last.frontier;
                     cover.raise(last.writer, last.counter);
                     cover
@@ -3929,7 +3945,7 @@ impl Txn<'_> {
             .filter(|((writer, counter), version)| {
                 *writer == own
                     && named(writer, *counter)
-                    && matches!(version, Some(Logged::Held(_)))
+                    && matches!(version, Some(Logged::Held(_, _)))
             })
             .map(|((_, counter), _)| *counter)
             .min();
@@ -3947,14 +3963,12 @@ impl Txn<'_> {
                     .remove(&(writer, counter))
                     .unwrap_or(Some(logged));
                 match logged {
-                    Some(Logged::Settled(row, _))
+                    Some(Logged::Settled(mut row, _))
                         if row.writer == own
                             && pending.is_some_and(|pending| row.counter > pending) =>
                     {
-                        Some(Logged::Held(Row {
-                            stamp: PENDING,
-                            ..row
-                        }))
+                        row.stamp = PENDING;
+                        Some(Logged::Held(row, Second::Same))
                     }
                     Some(Logged::Settled(row, after)) if !after.entries().is_empty() => Some(
                         Logged::Settled(row, Frontier::meet(&[after, cover.clone()])),
@@ -4385,9 +4399,10 @@ impl Txn<'_> {
                     let held = self
                         .driver
                         .keys(&mut |keys| keys.field_row_read(at, ordinal))?;
-                    let unlogged = held.as_ref().filter(|_| !reclaimed);
-                    self.fields_unlogged_own(&place, &kind, &mut meta, unlogged)?;
-                    if flipped && let Some(Logged::Held(mine)) = &held {
+                    if !reclaimed && let Some(Logged::Held(mine, _)) = &held {
+                        meta.unlog(mine.writer, mine.counter, mine.frontier.get(&mine.writer));
+                    }
+                    if flipped && let Some(Logged::Held(mine, _)) = &held {
                         moved.extend(self.fields_flip_archive(
                             &place,
                             &kind,
@@ -4439,25 +4454,6 @@ impl Txn<'_> {
             self.fields_unfollow(table, row)?;
         }
         Ok(moved)
-    }
-
-    /// docs/spec/fields/log.yaml, Spent, Lowered
-    fn fields_unlogged_own(
-        &self,
-        place: &FieldPlace,
-        kind: &Kind,
-        meta: &mut Meta,
-        held: Option<&Logged>,
-    ) -> Result<(), StorageError> {
-        let Some(Logged::Held(mine)) = held else {
-            return Ok(());
-        };
-        if Some(mine.writer) != self.fields_replica()?.writer {
-            let low = FxHashMap::from_iter([(mine.writer, mine.counter)]);
-            self.fields_lowered(place, kind, &low, false)?;
-        }
-        meta.unlog(mine.writer, mine.counter, mine.frontier.get(&mine.writer));
-        Ok(())
     }
 
     /// docs/spec/sync/reclaim.yaml, Reclaimed
@@ -4514,7 +4510,7 @@ impl Txn<'_> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         for (counter, ordinal) in above {
-            let Some(Logged::Held(row)) = self
+            let Some(Logged::Held(row, _)) = self
                 .driver
                 .keys(&mut |keys| keys.field_row_read(at, *ordinal))?
             else {
@@ -4561,7 +4557,7 @@ impl Txn<'_> {
             else {
                 continue;
             };
-            let Some(Logged::Held(authored)) = self
+            let Some(Logged::Held(authored, _)) = self
                 .driver
                 .keys(&mut |keys| keys.field_row_read(at_place(&identity, &place), ordinal))?
             else {
@@ -4797,7 +4793,7 @@ impl Txn<'_> {
                         !keys.field_was_after(at, at_least, 1)?.is_empty(),
                     ))
                 })?;
-                let Some(Logged::Held(row)) = logged else {
+                let Some(Logged::Held(row, _)) = logged else {
                     continue;
                 };
                 if !reaches || self.fields_kept(&place, &row)?.is_some() {
@@ -4864,7 +4860,7 @@ impl Txn<'_> {
                 let Some(ordinal) = ordinal else {
                     continue;
                 };
-                let mut moved = Row::decode(&wrote.row).map_err(|_| corrupt("a queued row"))?;
+                let moved = Row::decode(&wrote.row).map_err(|_| corrupt("a queued row"))?;
                 let bound = if let Some(bound) = settled.get(&place) {
                     *bound
                 } else {
@@ -4875,9 +4871,9 @@ impl Txn<'_> {
                     settled.insert(place.clone(), bound);
                     bound
                 };
-                renames.row(&mut moved, bound);
-                moved.counter = new;
-                wrote.row = moved.encode();
+                let (moved, second) = renames
+                    .queued(wrote, moved, (bound, new))
+                    .map_err(|_| corrupt("a queued row's second form"))?;
                 let retired = meta.retired.get_or_insert_with(Retired::default);
                 retired.through = new;
                 if !retired.writers.iter().any(|(by, _)| *by == from) {
@@ -4890,7 +4886,7 @@ impl Txn<'_> {
                     }
                     keys.field_own_delete(at, &from, old)?;
                     keys.field_own_write(at, &to, new, ordinal)?;
-                    keys.field_row_write(at, ordinal, &Logged::Held(moved.clone()))
+                    keys.field_row_write(at, ordinal, &Logged::Held(moved.clone(), second.clone()))
                 })?;
                 self.fields_flipped(&place)?;
                 meta.known.raise(to, new);
@@ -4945,15 +4941,20 @@ impl Txn<'_> {
                     wrote.field.clone(),
                 );
                 let at = at_place(&identity, &place);
-                let mut moved = Row::decode(&wrote.row).map_err(|_| corrupt("a queued row"))?;
-                renames.row(&mut moved, 0);
-                wrote.row = moved.encode();
+                let moved = Row::decode(&wrote.row).map_err(|_| corrupt("a queued row"))?;
+                let (moved, second) = renames
+                    .queued(wrote, moved, (0, dot))
+                    .map_err(|_| corrupt("a queued row's second form"))?;
                 if let Some(ordinal) = self
                     .driver
                     .keys(&mut |keys| keys.field_own_read(at, &writer, dot))?
                 {
                     self.driver.keys(&mut |keys| {
-                        keys.field_row_write(at, ordinal, &Logged::Held(moved.clone()))
+                        keys.field_row_write(
+                            at,
+                            ordinal,
+                            &Logged::Held(moved.clone(), second.clone()),
+                        )
                     })?;
                 }
             }
@@ -5011,7 +5012,7 @@ impl Parked {
         while let Some(logged) = next {
             let lacked = match &logged {
                 Logged::Settled(row, bound) => fold.lacks(row, bound),
-                Logged::Held(row) => fold.lacks(row, &Frontier::default()),
+                Logged::Held(row, _) => fold.lacks(row, &Frontier::default()),
                 Logged::Spent(..) => None,
             };
             if let Some((by, counter)) = lacked {
@@ -5022,7 +5023,7 @@ impl Parked {
             }
             match &logged {
                 Logged::Settled(row, _) => fold.apply(row),
-                Logged::Held(row) => fold.restore(row, reader),
+                Logged::Held(row, second) => fold.restore_either(row, second, reader),
                 Logged::Spent(by, counter) => fold.spend(by, *counter),
             }
             .map_err(engine)?;
@@ -5042,7 +5043,7 @@ impl Parked {
             self.walked += 1;
             for logged in entry.remove() {
                 match logged {
-                    Logged::Held(_) => self.held.push_back(logged),
+                    Logged::Held(_, _) => self.held.push_back(logged),
                     Logged::Settled(..) | Logged::Spent(..) => self.settled.push_back(logged),
                 }
             }

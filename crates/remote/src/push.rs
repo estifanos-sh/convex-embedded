@@ -144,7 +144,7 @@ impl PushEnvelope {
                     field: row.field,
                     row: row.row,
                     argument: row.argument,
-                    expected: row.expected,
+                    delta: row.delta,
                 })
             })
             .collect::<RemoteResult<Vec<_>>>()?;
@@ -534,7 +534,7 @@ fn counted(entry: &mut Vec<(&'static str, Json<'_>)>, key: &'static str, count: 
     }
 }
 
-/// docs/spec/fields/log.yaml, Faithful, Prepared, Lowered
+/// docs/spec/fields/log.yaml, Faithful, Prepared, Stated
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldRow {
     pub table: String,
@@ -543,7 +543,8 @@ pub struct FieldRow {
     pub row: Vec<u8>,
     pub grant: Option<(String, i64)>,
     pub argument: Option<String>,
-    pub expected: Option<Value>,
+    /// docs/spec/fields/log.yaml, Second
+    pub delta: Option<Vec<u8>>,
     /// docs/spec/fields/log.yaml, Born
     pub seed: Option<String>,
 }
@@ -557,8 +558,8 @@ impl FieldRow {
         if let Some((cap, _)) = &self.grant {
             entry.push(("cap", Json::Text(cap)));
         }
-        if let Some(expected) = &self.expected {
-            entry.push(("expected", Json::Value(expected)));
+        if let Some(delta) = &self.delta {
+            entry.push(("delta", Json::Owned(Value::Bytes(delta.clone()))));
         }
         entry.push(("field", Json::Text(&self.field)));
         entry.push(("row", Json::Owned(Value::Bytes(self.row.clone()))));

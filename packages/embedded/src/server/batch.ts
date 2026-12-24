@@ -57,7 +57,6 @@ import type {
   Faithful,
   Follow,
   Hold,
-  Lowered,
   Reads,
   Snapshot,
   Confirmed,
@@ -86,7 +85,7 @@ import type { CapabilityRefused, Reasked, Renewed } from "../../../../docs/spec/
  */
 export const contractValidator = () => v.string();
 
-/** {@link Faithful}, {@link Lowered} */
+/** {@link Faithful}, {@link Stated} */
 export const pushedFieldValidator = () =>
   v.object({
     table: v.string(),
@@ -96,7 +95,7 @@ export const pushedFieldValidator = () =>
     cap: v.optional(v.string()),
     upTo: v.optional(v.int64()),
     argument: v.optional(v.string()),
-    expected: v.optional(v.any()),
+    delta: v.optional(v.bytes()),
     /** {@link Digested}: the digest of the value its device seeded a field of a row it inserted
      * from, carried until the device holds the field's log. */
     seed: v.optional(v.string()),

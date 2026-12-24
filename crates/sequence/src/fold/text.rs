@@ -599,7 +599,7 @@ impl Text {
     }
 
     /// docs/spec/fields/merge.yaml, Seed
-    fn minted(&self, rows: &Rows, node: u32) -> Dot {
+    pub(super) fn minted(&self, rows: &Rows, node: u32) -> Dot {
         rows.minted(self.pos.row(node), node)
     }
 
@@ -610,6 +610,10 @@ impl Text {
     pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
         self.pos
             .reached(&|node| seen.knows(self.minted(rows, node)), work)
+    }
+
+    pub(super) const fn sequence(&self) -> &Positions {
+        &self.pos
     }
 
     pub(super) fn holds(&self, id: &Id) -> bool {

@@ -5,10 +5,9 @@ The model of `docs/spec/mutations/admission.yaml, Claim`. A device sends a recor
 lost, and it sends the record again. The deployment answers the second send from the first's
 receipt where both carry one claim. Between the two sends any device may insert a row the record
 names, a plain write may replace a row whole, the sender may learn a row's hosted id, which it then
-spells in the row's place (`docs/spec/storage/ids.md, Bound`), and the sender's store may lower the
-record's frontier, another writer's row it stood on having left the fold (`docs/spec/fields/log.yaml,
-Lowered`; `fields_lowered`, `crates/storage/src/store/fields/placed.rs`, asks of no record whether
-it was sent).
+spells in the row's place (`docs/spec/storage/ids.md, Bound`), and the sender's store may write the
+queued record again, as one that lowered its frontier once did. No store rewrites a record now
+(`docs/spec/fields/log.yaml, Second`), and the claim holds if one does.
 
 Four claims:
 

@@ -1,7 +1,7 @@
 use sequence::Writer;
 
 use super::scoped;
-use crate::fields::{Asked, Follow, Followed, Unshown};
+use crate::fields::{Follow, Followed, Unshown};
 use crate::keyspace::fields::FieldPlace;
 use crate::store::StorageError;
 use crate::types::{CommitResult, RetainedRevision};
@@ -9,7 +9,6 @@ use crate::types::{CommitResult, RetainedRevision};
 /// docs/spec/sync/pages.yaml, Rewritten
 type Unprinted = Vec<(String, [u8; 8])>;
 
-type Unlogged = (Vec<CommitResult>, Vec<RetainedRevision>);
 type RowGrant = (String, String, Vec<(String, String, i64)>);
 /// docs/spec/sync/reclaim.yaml, Ahead
 type Transitioned<T> = (T, crate::store::Passed);
@@ -122,22 +121,6 @@ impl Fields<'_> {
 
     pub fn disclosers(&self, table: &str, row: &str) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.fields_disclosers(table, row))
-    }
-
-    /// docs/spec/fields/log.yaml, Spent
-    pub fn asking(&self, limit: usize) -> Result<Vec<Asked>, StorageError> {
-        self.store.read(|txn| txn.fields_asking(limit))
-    }
-
-    /// docs/spec/fields/log.yaml, Spent
-    pub fn unlogged(&self, rows: &[Asked]) -> Result<Unlogged, StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                let mut flipped = Vec::new();
-                let committed = txn.fields_unlogged(rows, &mut flipped)?;
-                Ok((committed, flipped))
-            })
-        })
     }
 
     /// docs/spec/sync/reset.md, Denied

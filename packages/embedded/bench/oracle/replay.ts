@@ -744,6 +744,8 @@ interface LoggedSent {
   readonly rowId: string;
   readonly field: string;
   readonly row: ArrayBuffer;
+  /** docs/spec/fields/log.yaml, Second */
+  readonly delta?: ArrayBuffer;
   readonly argument?: string;
   /** docs/spec/fields/disclosure.yaml, Capability: what its field's open granted. */
   readonly cap?: string;
@@ -7466,6 +7468,123 @@ export class Replay {
           );
       }
     });
+  }
+
+  /** docs/spec/fields/log.yaml, Second, Stated: differences that lower a logged writer's entry as well
+   * as the missing one's, which no honest device sends, leave the row and the list a record stating
+   * those entries itself leaves, whether its ops add an item or insert again what the lowered entry
+   * hides. A record whose two peers were both unlogged when it was made, one of them logged since,
+   * lands beside that one's item. */
+  async lowered(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      for (const again of [false, true]) {
+        const stated = await new Replay(this.seed).#lowered("stated", again);
+        const forged = await new Replay(this.seed).#lowered("lowered", again);
+        if (forged !== stated || !stated.includes("mine"))
+          this.#red(
+            "refused",
+            `a record${again ? " that inserts a peer's logged items again" : ""} whose differences lower that peer's entry left ${forged}, where one stating the entry itself left ${stated}`,
+          );
+      }
+      const joined = await new Replay(this.seed).#lowered("joined", false);
+      if (!joined.includes("mine") || !joined.includes("b0"))
+        this.#red(
+          "lost",
+          `a record made above two peers' unlogged items, one of them logged before it arrived, left ${joined}`,
+        );
+    });
+  }
+
+  /** What a record adding "mine" leaves in the log and in its row's list, two of four logged items of
+   * another device hidden from it, by its own frontier (`stated`) or by its differences (`lowered`),
+   * or none hidden and one of two peers' items it stands above logged since (`joined`). */
+  async #lowered(way: "stated" | "lowered" | "joined", again: boolean): Promise<string> {
+    const { key, id, kind, granted } = await this.#disclosed();
+    const fold = new Fold(kind, Fold.TOP);
+    const items = (of: Fold): readonly Value[] => valueItems(of.value(undefined) ?? []);
+    const authored = ({ logged: [field] = [] }: Sent): [LoggedSent, Logged] =>
+      field === undefined
+        ? this.#fail("threw", "a laid record holds no logged field")
+        : [field, Logged.decode(new Uint8Array(field.row))];
+    let clock = 0;
+    let early = fold;
+    for (let at = 0; at < 4; at++) {
+      const texts = [...items(fold), { t: `c${at}` }];
+      const [sent, next] = this.#lay(key, id, fold, texts, clock, granted);
+      clock = next;
+      await this.#push([sent]);
+      fold.settle(Writer.replica(REPLICA), sent.counter + 1, 1 + at);
+      if (at === 1) early = Fold.decode(kind, Fold.TOP, fold.encode());
+    }
+    await this.#registry.drain(JOBS);
+    const laid = fold.encode();
+    const peers = ["b0", "b1"].map((peer) => {
+      const from = Fold.decode(kind, Fold.TOP, laid);
+      const [sent] = this.#lay(
+        key,
+        id,
+        from,
+        [...items(from), { t: peer }],
+        0,
+        granted,
+        peer.repeat(16),
+      );
+      return sent;
+    });
+    for (const [at, peer] of peers.entries()) {
+      const [, { writer, counter, frontier, ops }] = authored(peer);
+      fold.apply(new Logged(writer, counter, 5 + at, frontier, ops));
+    }
+    if (way === "joined") await this.#push(peers.slice(0, 1), "b0".repeat(16));
+    const shown = again ? [...items(early), ...["c2", "c3"].map((t) => ({ t }))] : [...items(fold)];
+    const writer = "e7".repeat(16);
+    const [low, above] = [early.frontier(), fold.frontier()];
+    const [mine] = this.#lay(
+      key,
+      id,
+      again ? early : fold,
+      [{ t: "mine" }, ...shown],
+      0,
+      granted,
+      writer,
+    );
+    const [field, { counter, stamp, ops }] = authored(mine);
+    const carol = Writer.replica(REPLICA);
+    const [, hidden] =
+      low.entries.find(([named]) => named.hex === carol.hex) ??
+      this.#fail("threw", "a device that wrote twice is named by no frontier");
+    const places = above.entries.flatMap(([named], at) =>
+      named.hex === carol.hex ? (way === "joined" ? [] : [[at, hidden]]) : [[at, 0]],
+    );
+    const bytes = [1, places.length];
+    let next = 0;
+    for (const [at = 0, to = 0] of places) {
+      bytes.push(at - next, to);
+      next = at + 1;
+    }
+    const row = new Logged(
+      Writer.replica(writer),
+      counter,
+      stamp,
+      way === "stated" ? low : above,
+      ops,
+    );
+    const sent = {
+      ...field,
+      row: arrayBuffer(row.encode()),
+      ...(way === "stated" ? {} : { delta: arrayBuffer(new Uint8Array([...bytes, 0])) }),
+    };
+    await this.#push([{ ...mine, asked: true, logged: [sent] }], writer);
+    const { failed } = await this.#registry.drain(JOBS);
+    if (failed.length > 0) this.#fail("threw", `a settle failed: ${failed.join("; ")}`);
+    const filed = this.#store
+      .docs("fieldLog")
+      .filter((doc) => doc.writer === Writer.replica(writer).hex)
+      .map(({ row: logged }) =>
+        logged instanceof ArrayBuffer ? Hex.encode(new Uint8Array(logged)) : "",
+      );
+    const doc = this.#store.docs(this.#store.scoped(App.TABLE)).find((each) => each.key === key);
+    return `${JSON.stringify(doc?.[REFS] ?? null, int64s)}, its row ${filed.join() || "none"}`;
   }
 
   /** What a pushed `oversending` was answered and spent, one plain patch deferred before its call

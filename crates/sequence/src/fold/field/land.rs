@@ -130,6 +130,7 @@ impl Fold {
         drop(std::mem::take(&mut self.knowers));
         drop(std::mem::take(&mut self.out));
         drop(std::mem::take(&mut self.liable));
+        drop(std::mem::take(&mut self.loose));
         each("held");
         drop(std::mem::take(&mut self.reach));
         each("reach");

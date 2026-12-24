@@ -42,6 +42,8 @@ const writeValidator = () =>
         written: v.optional(v.any()),
         heads: v.optional(v.array(positionsValidator())),
         ids: v.optional(v.array(positionsValidator())),
+        /** docs/spec/fields/log.yaml, Stated: the record is filed in its second form. */
+        second: v.optional(v.literal(true)),
       }),
     ),
     refused: v.optional(v.literal(true)),

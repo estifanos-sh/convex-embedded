@@ -643,8 +643,6 @@ The device's field logs (`crate::fields`), each under `[identity][table][row][fi
 - owed: `[FieldOwed]…[writer]` → a row the deployment may not show yet (docs/spec/fields/log.yaml, Owed);
 - window: `[FieldWindow]…[page][index]` → whether the deployment refused it and one row of a page
   the field took while its row waits, kept unfiled until the row renders (docs/spec/fields/log.yaml, Unrendered);
-- asks: `[FieldAsks]…[writer][counter]` → nothing: another writer's row held pending whose
-  record a verdict took back, asked of the deployment's log until it is answered (docs/spec/fields/log.yaml, Spent);
 
 and per identity, the replica, `[FieldReplica]`.
 

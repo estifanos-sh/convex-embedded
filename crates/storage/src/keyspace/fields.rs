@@ -967,7 +967,6 @@ impl Keys<'_> {
             Table::FieldDeferred,
             Table::FieldBases,
             Table::FieldKept,
-            Table::FieldAsks,
         ] {
             let prefix = id_field(
                 self.table_named(self.scoped(space, identity)?, table)?,
@@ -1001,73 +1000,5 @@ impl Keys<'_> {
         let key = self.scoped(Table::FieldReplica, identity)?;
         self.write(key, replica.encode());
         Ok(())
-    }
-}
-
-impl Keys<'_> {
-    fn ask_key(
-        &self,
-        place: Place<'_>,
-        writer: &Writer,
-        counter: u64,
-    ) -> Result<Vec<u8>, StorageError> {
-        Ok(self
-            .place(Table::FieldAsks, place)?
-            .fixed(&writer.0)
-            .fixed(&counter.to_be_bytes())
-            .into_bytes())
-    }
-
-    /// docs/spec/fields/log.yaml, Spent
-    pub(crate) fn field_ask_write(
-        &mut self,
-        place: Place<'_>,
-        writer: &Writer,
-        counter: u64,
-    ) -> Result<(), StorageError> {
-        let key = self.ask_key(place, writer, counter)?;
-        self.write(key, Vec::new());
-        Ok(())
-    }
-
-    pub(crate) fn field_ask_delete(
-        &mut self,
-        place: Place<'_>,
-        writer: &Writer,
-        counter: u64,
-    ) -> Result<(), StorageError> {
-        let key = self.ask_key(place, writer, counter)?;
-        self.delete(key);
-        Ok(())
-    }
-
-    pub(crate) fn field_asks(
-        &self,
-        identity: &str,
-    ) -> Result<Vec<(FieldPlace, Writer, u64)>, StorageError> {
-        let prefix = self.scoped(Table::FieldAsks, identity)?;
-        let mut out = Vec::new();
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut key, _| {
-                let table = self.named(Kind::Table, key.ordinal()?)?;
-                let id = read_id(&mut key, &table)?;
-                let field = self.named(Kind::Field, key.ordinal()?)?;
-                let writer = <[u8; sequence::WRITER]>::try_from(key.fixed(sequence::WRITER)?)
-                    .map_err(|_| truncated())?;
-                let counter = key
-                    .fixed(8)?
-                    .as_array::<8>()
-                    .copied()
-                    .map(u64::from_be_bytes)
-                    .ok_or_else(truncated)?;
-                out.push(((table, id, field), Writer(writer), counter));
-                Ok(true)
-            },
-        )?;
-        Ok(out)
     }
 }

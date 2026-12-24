@@ -54,7 +54,7 @@ pub struct FieldRow {
     pub row: Vec<u8>,
     pub digest: String,
     pub argument: Option<String>,
-    pub expected: Option<Value>,
+    pub delta: Option<Vec<u8>>,
 }
 
 impl FieldRow {
@@ -67,8 +67,8 @@ impl FieldRow {
         out.option(self.argument.as_ref(), &mut |out, v0| {
             out.str(v0);
         });
-        out.option(self.expected.as_ref(), &mut |out, v0| {
-            Value::write(v0, out);
+        out.option(self.delta.as_ref(), &mut |out, v0| {
+            out.bytes(v0);
         });
     }
 
@@ -80,7 +80,7 @@ impl FieldRow {
             row: input.bytes()?,
             digest: input.str()?,
             argument: input.option(&mut |input| input.str())?,
-            expected: input.option(&mut |input| Value::read(input))?,
+            delta: input.option(&mut |input| input.bytes())?,
         })
     }
 }
@@ -441,7 +441,7 @@ pub struct FieldRowView<'a> {
     pub row: &'a [u8],
     pub digest: &'a str,
     pub argument: Option<&'a str>,
-    pub expected: Option<&'a [u8]>,
+    pub delta: Option<&'a [u8]>,
 }
 
 impl<'a> FieldRowView<'a> {
@@ -453,7 +453,7 @@ impl<'a> FieldRowView<'a> {
             row: input.slice()?,
             digest: input.text()?,
             argument: input.option(&mut |input| input.text())?,
-            expected: input.option(&mut |input| Value::span(input))?,
+            delta: input.option(&mut |input| input.slice())?,
         })
     }
 }

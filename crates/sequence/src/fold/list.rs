@@ -327,6 +327,10 @@ impl List {
         Ok(out)
     }
 
+    pub(super) fn sequence(&self, parent: Option<&Id>) -> Option<&Positions> {
+        self.sequences.get(&parent.copied())
+    }
+
     pub(super) fn holds_key(&self, parent: Option<&Id>, key: &Id) -> bool {
         self.sequences
             .get(&parent.copied())

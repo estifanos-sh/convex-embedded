@@ -509,9 +509,16 @@ impl Fold {
         if held.at.is_some() {
             return Ok(());
         }
-        if !self.returns(dot, held.authored, &held.frontier) || self.gone(&held.ops) {
+        if held.first.is_some() {
+            self.turned(dot);
+        }
+        let stands = self.stands(dot) || (self.turned(dot) && self.stands(dot));
+        if !stands {
             return Ok(());
         }
+        let Some(held) = self.held.get(&dot) else {
+            return Ok(());
+        };
         let (stamp, frontier, ops) = (held.stamp, held.frontier.clone(), Arc::clone(&held.ops));
         let writer = *self.rows.named(dot.0);
         let Ok(at) = self.fold(writer, dot.1, stamp, &frontier, &ops, true)? else {
@@ -539,6 +546,12 @@ impl Fold {
             }
         }
         failed.map_or(Ok(()), Err)
+    }
+
+    fn stands(&self, dot: Dot) -> bool {
+        self.held.get(&dot).is_some_and(|held| {
+            self.returns(dot, held.authored, &held.frontier) && !self.gone(&held.ops)
+        })
     }
 
     /// docs/spec/fields/merge.yaml, Withheld

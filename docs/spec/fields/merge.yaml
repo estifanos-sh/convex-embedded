@@ -215,8 +215,9 @@ Replaced:
     what it stands on, its rows left where they are. Any other
     answer, or a refusal, drops what the row minted and moves whole rows: its dependents leave in
     reverse of the order they were held, each after what stands on it, the row is swapped or dropped,
-    and they return in that order. A row that cannot return, naming what is gone, stays held out of
-    the fold until what it names returns or its answer arrives, and a replacement passes over it,
+    and they return in that order. A row that cannot return, naming what is gone, returns in its second form
+    (fields/log.yaml, Second), and in its first again once what that names is back. One with none
+    stays held out of the fold until what it names returns or its answer arrives, and a replacement passes over it,
     so dropping a row costs the rows it takes out, not those already out. Until a row re-resolved beneath it
     is answered, a held row's origins stand on a view its answer corrects, so its seat among the
     replaced row's scalars and a range its ends now invert, which covers nothing, are its device's

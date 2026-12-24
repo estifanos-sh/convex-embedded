@@ -397,10 +397,8 @@ Queued:
     collaborative value diffed against its overlay under the replica's next counter, and judged at
     the base it was authored at: authored again only over a snapshot it installs, its ids minted
     again only for a `clock` answer or a reclaim. A
-    field row names the declared argument its write took as the field's whole value, and once a row
-    of another writer that its frontier names leaves the device's fold unanswered as written, its
-    frontier is lowered below that writer's held rows and `expected` holds the argument as that view
-    renders it (fields/log.yaml, Lowered). `held` names, by its record counter in the held store,
+    field row names the declared argument its write took as the field's whole value, and its
+    `delta` is what makes its second form of it, or that it has none (fields/log.yaml, Second). `held` names, by its record counter in the held store,
     each field of a kind the held store holds that the write wrote: the row its call sends is minted
     at send, so the record carries no keys. An image's `collaborative` names the fields the write
     wrote, and holds none of their values: the field log renders a refused write's after-image at
@@ -415,4 +413,4 @@ Queued:
     `runtimeAt` names by its place, and its strings are empty. Its `mutationId` is empty, the key
     the store holds it under naming it. Every read of a push rebuilds each image whole against its
     base and names its runtime's strings and its mutation id again, and `unset` is empty.
-  from: [mutations/nested.Framed, mutations/revisions.Named, fields/log.Lowered]
+  from: [mutations/nested.Framed, mutations/revisions.Named, fields/log.Second]

@@ -21,6 +21,7 @@ import { logRanged } from "../component/sequenced/log";
 import { samePresent } from "../component/sequenced/same";
 import type { Shows } from "../component/sequenced/shows";
 import { fieldValue } from "../schema/field";
+import { Delta } from "../sequence/fold/delta";
 import { Row } from "../sequence/fold/row";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
@@ -55,6 +56,8 @@ export interface RecordField {
   readonly ref: string;
   readonly row: ArrayBuffer;
   readonly ranged: boolean;
+  /** {@link Stated} */
+  readonly delta?: Delta | undefined;
   readonly tail?: Tailed | undefined;
   /** {@link Digested} */
   readonly seed?: string | undefined;
@@ -93,7 +96,8 @@ export interface Based {
 
 /** {@link Reads}, {@link Snapshot} */
 export class Bases {
-  readonly #fields = new Rows<RecordField[]>();
+  /** {@link Stated} */
+  #filed: { readonly form: "first" | "second"; readonly fields: Rows<RecordField[]> };
   readonly #beside = new Rows<Beside[]>();
   readonly #based = new Map<string, Promise<Based>>();
   /** {@link Patch} */
@@ -126,14 +130,20 @@ export class Bases {
     private readonly inserting: string[],
     private readonly snapped: Snapped,
   ) {
-    for (const one of fields) this.#fields.group(one.table, one.rowId, one);
+    this.#filed = { form: "first", fields: Bases.#grouped(fields) };
     for (const one of Bases.beside(installation, fields))
       this.#beside.group(one.table, one.rowId, one);
   }
 
-  static #decode(this: void, row: ArrayBuffer): Row {
+  static #grouped(this: void, fields: readonly RecordField[]): Rows<RecordField[]> {
+    const out = new Rows<RecordField[]>();
+    for (const one of fields) out.group(one.table, one.rowId, one);
+    return out;
+  }
+
+  static #decode<T>(this: void, bytes: ArrayBuffer, decode: (bytes: Uint8Array) => T): T {
     try {
-      return Row.decode(new Uint8Array(row));
+      return decode(new Uint8Array(bytes));
     } catch (error) {
       if (error instanceof EmbeddedError)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `a pushed field row: ${error.message}`);
@@ -148,12 +158,13 @@ export class Bases {
       rowId: string;
       field: string;
       row: ArrayBuffer;
+      delta?: ArrayBuffer | undefined;
       seed?: string | undefined;
     }[],
   ): RecordField[] {
-    return fields.map(({ table, rowId, field, row, seed }) => {
+    return fields.map(({ table, rowId, field, row, delta, seed }) => {
       const ref = Lineage.ref(table, rowId, field);
-      const decoded = Bases.#decode(row);
+      const decoded = Bases.#decode(row, (bytes) => Row.decode(bytes));
       return {
         table,
         rowId,
@@ -161,6 +172,9 @@ export class Bases {
         ref,
         row,
         ranged: logRanged(decoded),
+        ...(delta === undefined
+          ? {}
+          : { delta: Bases.#decode(delta, (bytes) => Delta.decode(bytes, decoded)) }),
         ...(seed === undefined ? {} : { seed }),
       };
     });
@@ -244,7 +258,7 @@ export class Bases {
   }
 
   get fields(): readonly RecordField[] {
-    return [...this.#fields.entries()].flatMap(([, , fields]) => fields);
+    return [...this.#filed.fields.entries()].flatMap(([, , fields]) => fields);
   }
 
   get #besides(): readonly Beside[] {
@@ -252,7 +266,7 @@ export class Bases {
   }
 
   get rows(): readonly { table: string; rowId: string }[] {
-    return [...this.#fields.entries()].map(([table, rowId]) => ({ table, rowId }));
+    return [...this.#filed.fields.entries()].map(([table, rowId]) => ({ table, rowId }));
   }
 
   /** {@link Snapshot} */
@@ -261,7 +275,7 @@ export class Bases {
   }
 
   names(table: string, rowId: string): boolean {
-    return this.#fields.has(table, rowId);
+    return this.#filed.fields.has(table, rowId);
   }
 
   /** {@link Snapshot} */
@@ -290,7 +304,7 @@ export class Bases {
     const out: Record<string, Value | undefined> = {};
     if (this.#seated) return out;
     for (const { field } of [
-      ...(this.#fields.get(table, rowId) ?? []),
+      ...(this.#filed.fields.get(table, rowId) ?? []),
       ...(this.#beside.get(table, rowId) ?? []),
     ])
       out[field] = (await this.based(table, rowId, field, row)).value;
@@ -309,7 +323,40 @@ export class Bases {
   }
 
   #named(table: string, rowId: string, field: string): RecordField | undefined {
-    return this.#fields.get(table, rowId)?.find((entry) => entry.field === field);
+    return this.#filed.fields.get(table, rowId)?.find((entry) => entry.field === field);
+  }
+
+  /** {@link Stated} */
+  async filed({
+    table,
+    rowId,
+    field,
+    row,
+  }: Pick<RecordField, "table" | "rowId" | "field" | "row">): Promise<{
+    row: ArrayBuffer;
+    second: boolean;
+  }> {
+    if (this.fields.some(({ delta }) => delta !== undefined)) await (this.#asked ??= this.#ask());
+    return {
+      row: this.#named(table, rowId, field)?.row ?? row,
+      second: this.#filed.form === "second",
+    };
+  }
+
+  /** {@link Stated} */
+  static #unlogged(this: void): Error {
+    return hostedError("EMBEDDED_INVALID_ARGUMENT", "a row's frontier names a row never logged");
+  }
+
+  /** {@link Stated} */
+  #lower(): void {
+    const fields = this.fields.map(({ delta, ...first }) => {
+      if (delta === undefined) return first;
+      const { derived } = delta;
+      if (derived === undefined) throw Bases.#unlogged();
+      return { ...first, row: arrayBuffer(derived.encode()), ranged: logRanged(derived) };
+    });
+    this.#filed = { form: "second", fields: Bases.#grouped(fields) };
   }
 
   /** {@link Reads} */
@@ -468,6 +515,7 @@ export class Bases {
       readonly row: GenericDocument | null;
     }[],
   ): Promise<void> {
+    if (this.fields.some(({ delta }) => delta !== undefined)) await (this.#asked ??= this.#ask());
     const framing: { named: RecordField; value: Value | undefined }[] = [];
     for (const { pushed, row } of asked) {
       const named = this.#named(pushed.table, pushed.rowId, pushed.field);
@@ -513,7 +561,8 @@ export class Bases {
   }
 
   /** {@link Stated}, {@link Adopted}, {@link Unplaced}, {@link Calls} */
-  async #views(asked: readonly { named: Asked; value: Value | undefined }[]): Promise<Based[]> {
+  async #views(first: readonly { named: Asked; value: Value | undefined }[]): Promise<Based[]> {
+    let asked = first;
     const ask = (entered: boolean, of: typeof asked) =>
       of.map(({ named, value }) => this.#asking(entered, named, value));
     const answered = new Map<(typeof asked)[number], Seen>();
@@ -522,14 +571,26 @@ export class Bases {
     while (pending.length > 0) {
       const views = await this.#read(entered, ask(entered, pending));
       const again: (typeof asked)[number][] = [];
+      const either = this.fields.some(({ delta }) => delta !== undefined);
+      let lacks = false;
       for (const [at, entry] of pending.entries()) {
         const view = views[at] ?? Bases.#missing();
         this.named(view.named ?? []);
         if (view.differs === true) this.#take(entry.named.ref, this.#kept(view).tail);
-        if (!entered && (view.differs === true || view.unstated || view.lagged)) again.push(entry);
+        const unheld = view.unstated || (either && view.unplaced === true);
+        if (!entered && (view.differs === true || unheld || view.lagged)) again.push(entry);
         else answered.set(entry, entered ? view : this.#kept(view));
+        lacks ||= entered && either && unheld;
       }
-      pending = again;
+      if (lacks) {
+        this.#lower();
+        asked = asked.map(({ named, value }) => ({
+          named: this.#named(named.table, named.rowId, named.field) ?? named,
+          value,
+        }));
+        answered.clear();
+        pending = asked;
+      } else pending = again;
       entered = true;
     }
     const out: Based[] = [];
@@ -570,7 +631,7 @@ export class Bases {
   get #dot(): { writer: ArrayBuffer; counter: number } | undefined {
     const first = this.fields[0];
     if (first === undefined) return undefined;
-    const { writer, counter } = Bases.#decode(first.row);
+    const { writer, counter } = Bases.#decode(first.row, (bytes) => Row.decode(bytes));
     return { writer: arrayBuffer(writer.bytes), counter };
   }
 
@@ -578,8 +639,7 @@ export class Bases {
   async #settled(named: Asked, value: Value | undefined, view: Seen): Promise<Based> {
     const { table, rowId, field, ref, ranged } = named;
     const kind = this.installation.kinds.get(table)?.get(field);
-    if (view.unstated)
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a row's frontier names a row never logged");
+    if (view.unstated) throw Bases.#unlogged();
     this.#take(ref, view.tail);
     if (view.adopted !== undefined)
       this.#adopted.push({ table, rowId, field, ref, kind, step: view.adopted });

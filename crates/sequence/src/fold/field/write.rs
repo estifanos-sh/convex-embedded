@@ -248,6 +248,8 @@ impl Fold {
                     order: first.0,
                     frontier: row.frontier.clone(),
                     ops: Arc::from(row.ops.as_slice()),
+                    second: super::super::delta::Second::Same,
+                    first: None,
                     at: None,
                 },
             ),

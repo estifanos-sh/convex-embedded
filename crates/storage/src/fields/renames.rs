@@ -1,4 +1,4 @@
-use sequence::fold::{Form, Frontier, Row};
+use sequence::fold::{Change, Form, Frontier, Row, Second};
 use sequence::{Id, Step, Writer};
 
 pub(crate) struct Renames {
@@ -71,7 +71,7 @@ impl Renames {
             .map_or(held, |(old, _)| held.min(old.saturating_sub(1)))
     }
 
-    pub(crate) fn row(&self, row: &mut Row, settled: u64) {
+    fn row(&self, row: &mut Row, settled: u64) {
         if self.from != self.to {
             let held = row.frontier.get(&self.from);
             if held > 0 {
@@ -84,6 +84,56 @@ impl Renames {
         for op in &mut row.ops {
             self.path(&mut op.path);
             self.form(&mut op.form);
+        }
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate; docs/spec/fields/log.yaml, Second
+    pub(crate) fn queued(
+        &self,
+        wrote: &mut crate::push::FieldRow,
+        mut row: Row,
+        (settled, counter): (u64, u64),
+    ) -> Result<(Row, Second), value::Refusal> {
+        let was = row.frontier.clone();
+        let mut second = Second::decode(wrote.delta.as_deref(), &row)?;
+        self.row(&mut row, settled);
+        row.counter = counter;
+        self.second(&mut second, &was, &row);
+        wrote.row = row.encode();
+        wrote.delta = second.encode(&row);
+        Ok((row, second))
+    }
+
+    /// docs/spec/fields/log.yaml, Second
+    fn second(&self, second: &mut Second, was: &Frontier, row: &Row) {
+        let Second::Either(delta) = second else {
+            return;
+        };
+        delta.lowered = std::mem::take(&mut delta.lowered)
+            .into_iter()
+            .filter_map(|(at, counter)| {
+                let (writer, _) = was.entries().get(at)?;
+                let at = row
+                    .frontier
+                    .entries()
+                    .iter()
+                    .position(|(by, _)| by == writer)?;
+                Some((at, counter))
+            })
+            .collect();
+        delta.lowered.sort_unstable();
+        for (_, change) in &mut delta.changes {
+            match change {
+                Change::Place { left, right, .. } => {
+                    self.parent(left);
+                    self.parent(right);
+                }
+                Change::Range { first, last } => {
+                    self.id(first);
+                    self.id(last);
+                }
+                Change::Items(_) | Change::Left => {}
+            }
         }
     }
 

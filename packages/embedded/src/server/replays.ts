@@ -76,7 +76,6 @@ import { emptyValue, unnamedValue } from "../sequence/schema";
 import type {
   Born,
   Hold,
-  Lowered,
   Prepared as Carried,
   Reads as Needed,
   Removed,
@@ -363,7 +362,7 @@ export class Replays {
   /**
    * The arguments a record's handler runs with: `authored` itself, or a copy with each declared
    * whole value its call hands again (`render(S + ops)`, {@link Carried}) or a field row applied at
-   * the head its run reads rewrote ({@link Needed}, {@link Lowered}), which the replay validates as
+   * the head its run reads rewrote ({@link Needed}, {@link Stated}), which the replay validates as
    * Convex validates a call's own.
    */
   handed(
@@ -536,6 +535,9 @@ export class Replays {
       }
       return hosted.get(table, rowId) ?? rowId;
     };
+    const filed = await Promise.all(
+      pushed.fields.map(async (field) => (await run.source?.filed(field)) ?? field),
+    );
     const verdicts = await author.verdicts(pushed.fields, names);
     const holding = new Set(
       (pushed.held ?? []).map(({ table, rowId, name }) =>
@@ -604,7 +606,7 @@ export class Replays {
       clock: pushed.clock,
       minted: pushed.minted,
       ...(step.moved === undefined ? {} : { moved: step.moved }),
-      rows: pushed.fields.map(({ row }) => row),
+      rows: filed.map(({ row }) => row),
       ...keptRows(pushed),
       acked: step.acked,
       epoch: step.epoch,
@@ -644,6 +646,7 @@ export class Replays {
             cuts,
             rendering ? await this.#held(capture, run.source, verdict, cuts, merged) : undefined,
             woken(verdict.ref),
+            filed.some((field) => "second" in field && field.second),
           );
         }),
       ),
@@ -1092,6 +1095,7 @@ export class Replays {
     rendered: Cut[] | undefined,
     held: { value?: Value } | { digest: string; unmoved: boolean } | undefined,
     wake: string | undefined,
+    second: boolean,
   ) {
     const { ref, kind, table, rowId, field } = verdict;
     const base = {
@@ -1121,6 +1125,7 @@ export class Replays {
             ...(hosting?.heads === undefined ? {} : { heads: hosting.heads }),
             ...(hosting?.written === undefined ? {} : { written: hosting.written }),
             ...(hosting?.ids === undefined ? {} : { ids: hosting.ids }),
+            ...(second ? { second } : {}),
           },
         };
     }

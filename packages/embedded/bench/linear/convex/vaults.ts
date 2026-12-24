@@ -582,7 +582,7 @@ export const reshelve = replicated.mutation({
 
 /** `n` added to `memo`'s `marks`, which only a member of its vault may, or `-n` once the deployment
  * flagged `run`: it then logs the mark's record with other ops than its device framed
- * (docs/spec/fields/log.yaml, Lowered). */
+ * (docs/spec/fields/log.yaml, Second). */
 export const mark = replicated.mutation({
   args: { memo: v.id("memos"), n: v.number(), run: v.string() },
   handler: async (ctx, { memo, n, run }) => {

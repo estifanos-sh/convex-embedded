@@ -409,7 +409,7 @@ fn pushed() -> crate::push::Push {
             row: vec![1, 2],
             digest: "digest".to_owned(),
             argument: Some("body".to_owned()),
-            expected: Some(value()),
+            delta: Some(vec![3, 4]),
         }],
         held: vec![crate::push::HeldRow {
             table: "notes".to_owned(),
@@ -1760,15 +1760,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             keys.held_replaced_write(place, 7, (&["page".to_owned()], Some(&value::Value::Null)))?;
             keys.held_replaced_write(place, 9, (&[], None))?;
         }
-        Table::FieldAsks => {
-            let place = crate::keyspace::fields::Place {
-                identity: IDENTITY,
-                table: TABLE,
-                row: ROW,
-                field: "body",
-            };
-            keys.field_ask_write(place, &sequence::Writer([1; sequence::WRITER]), 9)?;
-        }
         Table::RoomFrames => {
             for (turn, frame, verdicts) in [
                 (
@@ -2048,13 +2039,16 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     keys.field_row_write(
         place,
         2,
-        &crate::fields::Logged::Held(sequence::fold::Row {
-            writer,
-            counter: 4,
-            stamp: 3,
-            frontier: sequence::fold::Frontier::new(vec![(writer, 3)]),
-            ops: logged_ops(writer),
-        }),
+        &crate::fields::Logged::Held(
+            sequence::fold::Row {
+                writer,
+                counter: 4,
+                stamp: 3,
+                frontier: sequence::fold::Frontier::new(vec![(writer, 3)]),
+                ops: logged_ops(writer),
+            },
+            sequence::fold::Second::Sole,
+        ),
     )?;
     keys.field_row_file(
         place,

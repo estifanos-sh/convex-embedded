@@ -770,44 +770,6 @@ fn joined(dir: &Path, unread: Unread) -> Result<Told, String> {
     })
 }
 
-/// A co-member's row a verdict refused, asked of the log, which holds no such row: the row it
-/// was shown in reported changed, and the ask settled (docs/spec/fields/log.yaml, Spent).
-fn unlogged(dir: &Path, unread: Unread) -> Result<Told, String> {
-    let store = tails::settled(dir, "unlogged", 1)?;
-    let mut deployment = tails::held(Arc::clone(&store), 1, "A")?;
-    let row = crate::fixture::minted("notes", 0);
-    tails::placed(&mut deployment, &row, false)?;
-    tails::placed(&mut deployment, &row, true)?;
-    tails::woken(&mut deployment, 9)?;
-    let asked = store
-        .fields()
-        .asking(2)
-        .map_err(|error| error.to_string())?
-        .len();
-    let query = deployment
-        .held
-        .iter()
-        .find(|(_, request)| request["kind"] == "unlogged")
-        .map(|(query, _)| *query)
-        .ok_or_else(|| format!("nothing asked the log, {asked} asks kept"))?;
-    drop(events(&mut deployment));
-    let set = deployment.version.0;
-    let ran = unread.over(&mut deployment, &|| (), |deployment| {
-        deployment.transition(set, &[(query, r#"{"unlogged":[0]}"#.to_owned())]);
-    });
-    let heard = rows(&events(&mut deployment), "notes");
-    Ok(Told {
-        heard,
-        kept: asked
-            - store
-                .fields()
-                .asking(2)
-                .map_err(|error| error.to_string())?
-                .len(),
-        ran,
-    })
-}
-
 /// An identity read naming another epoch and a held record of this device it denies: the
 /// revisions kept of it (docs/spec/sync/reset.md, Denied).
 fn denied(dir: &Path, unread: Unread) -> Result<Told, String> {
@@ -1304,7 +1266,7 @@ type Case = (
     fn(&Path, Unread) -> Result<Told, String>,
 );
 
-const CASES: [Case; 33] = [
+const CASES: [Case; 32] = [
     (
         "a fold's answer waiting on a record, a push before the record's answered",
         (3, "answers waiting and records then let go"),
@@ -1450,12 +1412,6 @@ const CASES: [Case; 33] = [
         (1, "rows"),
         &[1, 2],
         joined,
-    ),
-    (
-        "a record the log never held",
-        (1, "rows"),
-        &[1, 2],
-        unlogged,
     ),
     ("a record a reset denied", (1, "refusals"), &[1, 2], denied),
 ];

@@ -12,6 +12,7 @@ use crate::schema::Kind;
 use crate::values::Values;
 
 use super::Work;
+use super::delta::Second;
 use super::keyed::{Count, Entry, Map, Register, Set};
 use super::list::{List, Move, Overlay};
 use super::reach::Reach;
@@ -23,6 +24,7 @@ mod admit;
 mod land;
 mod put;
 mod seat;
+mod second;
 mod wait;
 mod write;
 
@@ -121,6 +123,9 @@ struct Held {
     order: u64,
     frontier: Frontier,
     ops: Arc<[Op]>,
+    second: Second,
+    /// docs/spec/fields/merge.yaml, Replaced
+    first: Option<(Frontier, Arc<[Op]>)>,
     at: Option<u32>,
 }
 
@@ -135,6 +140,8 @@ pub struct Fold {
     knowers: BTreeSet<(u32, u64, u32, u64)>,
     out: BTreeSet<Dot>,
     liable: BTreeSet<Dot>,
+    loose: BTreeSet<Dot>,
+    turned: BTreeSet<Dot>,
     reach: Reach,
     lenses: Vec<Lens>,
     order: u64,
@@ -181,6 +188,8 @@ impl Fold {
             knowers: BTreeSet::new(),
             out: BTreeSet::new(),
             liable: BTreeSet::new(),
+            loose: BTreeSet::new(),
+            turned: BTreeSet::new(),
             reach: Reach::default(),
             lenses: Vec::new(),
             order: 0,
@@ -316,7 +325,8 @@ impl Fold {
 
     /// docs/spec/fields/ids.yaml, Mismatch
     pub fn apply(&mut self, row: &Row) -> Result<(), Error> {
-        self.admit(row, Admit::Apply)
+        self.admit(row, Admit::Apply)?;
+        self.upright()
     }
 
     pub fn hold(&mut self, row: &Row) -> Result<(), Error> {

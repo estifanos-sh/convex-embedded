@@ -72,6 +72,8 @@ impl Fold {
                     order: self.order,
                     frontier: row.frontier.clone(),
                     ops: Arc::from(row.ops.as_slice()),
+                    second: super::super::delta::Second::Same,
+                    first: None,
                     at,
                 },
             );
@@ -193,6 +195,8 @@ impl Fold {
         }
         self.out.remove(&dot);
         self.liable.remove(&dot);
+        self.loose.remove(&dot);
+        self.turned.remove(&dot);
         Some(held)
     }
 }

@@ -31,20 +31,19 @@
 //!   deployment refuses over the call's row (docs/spec/storage/outbox.md, Reconcile).
 //! - `core lost lowered`: Alice adds a mark to a memo above one of Bob's she heard over their link
 //!   alone, which the deployment then logs with other ops. Bob's row as logged lands on her device
-//!   while the deployment is still to run her push, so her device lowers her record's frontier
-//!   (docs/spec/fields/log.yaml, Lowered); the push runs, and her app ends before it hears so.
-//!   Opened again, it sends the record rewritten under its seed. The deployment answers it from its
-//!   receipt (docs/spec/mutations/admission.yaml, Claim), and her device keeps no
-//!   refusal of it and shows the marks the deployment holds.
+//!   while the deployment is still to run her push; the push runs, and her app ends before it hears
+//!   so. Opened again, it sends the record again under its seed, unchanged
+//!   (docs/spec/fields/log.yaml, Second). The deployment answers it from its receipt
+//!   (docs/spec/mutations/admission.yaml, Claim), and her device keeps no refusal of it and shows
+//!   the marks the deployment holds.
 //! - `core lost beneath`: Alice adds to a memo's marks, a list written by its log, or its lines, one
 //!   held in chunks, above Bob's edit, which she heard over their link alone, then labels another
 //!   memo. Bob's record leaves the field as it stands on the deployment, where a page returned him
 //!   the memo and where none did, is refused there, never reaches it, reaches it after hers, or
 //!   reaches it once she removed him from the vault. Hers lands whichever it is, for Convex applies
 //!   an honest member's mutation, and the deployment can run this one's handler at head
-//!   (docs/spec/principles.yaml, Convex). docs/spec/fields/log.yaml, Stated, asks the refusal
-//!   today, so the fix amends that rule. The label lands behind it, and online she reads what the
-//!   deployment holds (docs/spec/sync/peers.yaml, Switched).
+//!   (docs/spec/principles.yaml, Convex; docs/spec/fields/log.yaml, Stated). The label lands behind
+//!   it, and online she reads what the deployment holds (docs/spec/sync/peers.yaml, Switched).
 //!   She writes the marks through her handler's own read, or hands them whole, Bob's among them. In
 //!   one case her store is emptied before she returns, in one it changes its writer, and in one the
 //!   application adds a mark beside them. What she puts inside Bob's own mark lands only once his is logged, and is hers to see

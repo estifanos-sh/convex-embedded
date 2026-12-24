@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core lost answer",
-  "gate": "declared lists holding a peer's number not logged refused, or his doubled or lost",
-  "owner": "nested-inputs (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-  "cause": "the record names a row the log does not hold, and the deployment refuses it \"a row's frontier names a row never logged\" (packages/embedded/src/server/bases.ts; docs/spec/fields/log.yaml, Stated). The argument is declared, so the handler can be handed the list as her edit leaves the deployment's, and nothing of his would be written twice (docs/spec/fields/base.yaml, Declared)"
-}

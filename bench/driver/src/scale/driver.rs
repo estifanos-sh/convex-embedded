@@ -1466,7 +1466,7 @@ impl Deployment {
                             self.held.insert(query, request.clone());
                             updates.extend(self.markers.map(|answer| (query, answer.to_owned())));
                         }
-                        Some("follow" | "status" | "owed" | "tail" | "unlogged") => {
+                        Some("follow" | "status" | "owed" | "tail") => {
                             self.held.insert(query, request.clone());
                         }
                         _ if Self::failing(add) => failed.push(query),

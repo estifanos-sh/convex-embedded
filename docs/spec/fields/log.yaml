@@ -694,11 +694,39 @@ Faithful:
 
 Stated:
   rule: >-
-    A record's frontier names only rows logged: a record is refused (Prepared, Settled) whose
-    frontier names a counter of another writer the log does not hold at the record's place, for a
-    forged frontier hides rows from the fold and shows a handler a value no device saw, and the
-    push refuses one naming its own dot or a later one (Prepared).
-  from: [fields/merge.Row, Reads, principles.Typed]
+    A filed row names only rows logged, for a forged frontier hides rows from the fold and shows a
+    handler a value no device saw. A record is filed as written where the log holds, at its place,
+    every other writer's counter its frontiers name and every id its rows stand on, else every row
+    of it in its second form (Second). It is refused (Prepared, Settled) where a row then has none
+    or still names a counter the log lacks, and the push refuses one naming its own dot or a later
+    one (Prepared). Its answer and its receipt are the same bytes in either form.
+  from: [fields/merge.Row, Reads, Second, principles.Typed, principles.NoLoss]
+
+Second:
+  rule: >-
+    A row written while the device holds unanswered another writer's row its frontier names, or an
+    own row that may file without an id it minted, carries what makes it the same row without them,
+    worked out in the commit that makes the row and never changed after: each such writer's entry
+    falls to its highest row the log holds, below its first unanswered one and past every row the log
+    never holds (Spent); an op placed beside an id that may go takes the nearest place that stays;
+    a delete or a mark keeps the part of its range that stays; and an op that only removes, moves or
+    clears what may go is left out. A row that carries something into an item that may go, or marks
+    nothing else, has no second form, so where two members each wrote inside the other's new item,
+    the one whose record arrives first is refused what it wrote there. A retired writer of the
+    device is another writer here.
+  from: [fields/merge.Frontier, principles.Convex, principles.NoLoss, principles.Cost]
+
+Beside:
+  rule: >-
+    A record filed in its second form is refused where its handler, run at the head, adds more
+    characters or plain items to a text or a list its device's row did not make than that row adds,
+    or changes a count by another amount: it writes again what the row the log lacks will bring.
+    Declaring the argument (fields/base.Declared) hands the handler the row applied at the head
+    (Reads), so such a write adds its own change alone. An object item or a tree's node is judged by
+    its `_id` alone (fields/kinds.Opaque), so one a handler adds with none beside a missing row's is
+    not told apart from it, nor is an undeclared value that keeps a missing row's characters and has
+    dropped as many of its own row's.
+  from: [Stated, fields/kinds.Opaque, principles.Convex]
 
 Adopted:
   rule: >-
@@ -758,12 +786,9 @@ Raw:
 Spent:
   rule: >-
     A record the deployment refuses whole logs no field row, so another writer's row a member
-    placed from its frame (sync/peers.Placed) is answered by no feed. Once a verdict names that
-    record rejected, the member asks the log by the row's dot: a log row there is the feed's to
-    bring, and none with the writer's `readyThrough` at or past the record is final, the record's
-    rows and its replica's `readyThrough` moving in one transaction
-    (`packages/embedded/src/component/fields.ts`, the commit's append and settle), so the member
-    answers the row refused as a feed's refusal does, save that the log holds no row there: where
+    placed from its frame (sync/peers.Placed) is answered by no feed. Its author's signed verdict
+    withdrawing it, or its author's removal in the verified log, takes the row back as a feed's
+    refusal does, save that the log holds no row there: where
     it is its writer's last row the field holds, what the field knows and its document last
     rendered of that writer fall to the writer's row before it, as a dropped frame's do
     (sync/peers.Scope), so no later write names a row the log never holds (Stated, Unrendered);
@@ -778,39 +803,8 @@ Spent:
     deployment reads that writer as another's (Stated). A kept row goes once the feed passes a
     later row of its writer (sync/reclaim.Filed): every later fall of the writer lands at or above
     that row, so none passes the kept one again.
-    The question is kept in the store by the row's dot until the row is answered, so a
-    restart asks it again; and as a link opens, or an author whose frames the member holds leaves
-    the link set or reaches it only after leaving (sync/peers.Return), the member asks it of every
-    row of another writer it filed since the last ask, for a verdict may have gone round while it
-    was away (sync/peers.Offered), and an author that left, or reopened with no session, tells it
-    none: the deployment's answer alone ends the row, so no member keeps a row the log will never
-    land. Each row is kept asked until its answer, so an ask costs the rows filed since the one
-    before and nothing at rest. A verdict, a link's open or an author's leaving is only the event
-    that asks: a forged verdict opens one query the deployment answers, and moves nothing. The log
-    answers only rows whose writer's replica stands in the asking device's partition
-    (principles.Authorization); another's are answered nothing, so a device learns nothing of
-    another principal's writers.
     A row before a spent row is below it, whatever a malformed frontier names.
-  from:
-    [Feed, Owed, sync/peers.Placed, sync/peers.Link, mutations/admission.Verdict, principles.Events]
-
-Lowered:
-  rule: >-
-    When another writer's row a member holds pending leaves its fold as no row it was, refused or
-    answered with other ops, each own unanswered row whose frontier names it is lowered before it
-    leaves: every other writer with a row held pending, and a retired own writer whose row
-    leaves, falls below its first one, to the highest row of that writer the log holds: the first
-    one's row before it, past every row the log never holds (Spent), never the counter before it,
-    for a counter is its writer's record and may name no row of the field. So the frontier names
-    only rows logged and the member's current writer's (Stated), and the row's write, which took a
-    declared argument as the field's whole value (fields/base.Declared), sends `expected`, that argument as
-    the lowered view renders it with the row. The deployment runs the record with the argument
-    rewritten to the lowered row applied at the head its run reads (Reads), validated again as
-    Convex validates a call's own, so it writes the row's own change alone: the refused row's text
-    is in neither side, and a row of its writer that later lands in its place is not reverted. A row
-    already lowered keeps its `expected`. A record whose rewritten argument the argument's
-    validator refuses is refused as a call its validator refuses is, writing nothing.
-  from: [Stated, Unplaced, Reads, fields/base.Declared, principles.Convex, principles.NoLoss]
+  from: [Feed, sync/peers.Placed, sync/peers.Withdrawn, sync/peers.Link, principles.Events]
 
 Unplaced:
   rule: >-

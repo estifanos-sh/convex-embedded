@@ -1,6 +1,7 @@
 //! docs/spec/fields/merge.yaml, Fold
 
 mod covers;
+mod delta;
 mod field;
 mod handles;
 mod keyed;
@@ -16,6 +17,7 @@ mod text;
 mod touched;
 mod view;
 
+pub use delta::{Change, Delta, Second};
 pub use field::Fold;
 #[cfg(feature = "counters")]
 pub use positions::Placed;

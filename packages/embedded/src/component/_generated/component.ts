@@ -688,16 +688,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         >,
         Name
       >;
-      unlogged: FunctionReference<
-        "query",
-        "internal",
-        {
-          identity?: string;
-          rows: Array<{ counter: number; field: string; writer: string }>;
-        },
-        Array<number>,
-        Name
-      >;
       view: FunctionReference<
         "query",
         "internal",
@@ -993,6 +983,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   present: boolean;
                 }
             >;
+            unplaced?: true;
             unseeded?: true;
             unstated: boolean;
           }>;

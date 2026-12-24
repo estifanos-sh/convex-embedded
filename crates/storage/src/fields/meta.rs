@@ -1,4 +1,4 @@
-use sequence::fold::{Frontier, Row};
+use sequence::fold::{Frontier, Row, Second};
 use sequence::{WRITER, Writer};
 use value::{Reader, Refusal, Writer as Bytes};
 
@@ -514,7 +514,8 @@ const SPENT: u8 = 2;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Logged {
     Settled(Row, Frontier),
-    Held(Row),
+    /// docs/spec/fields/log.yaml, Second
+    Held(Row, Second),
     Spent(Writer, u64),
 }
 
@@ -571,7 +572,7 @@ impl Owed {
 impl Logged {
     pub(crate) const fn dot(&self) -> (Writer, u64) {
         match self {
-            Self::Settled(row, _) | Self::Held(row) => (row.writer, row.counter),
+            Self::Settled(row, _) | Self::Held(row, _) => (row.writer, row.counter),
             Self::Spent(writer, counter) => (*writer, *counter),
         }
     }
@@ -584,8 +585,11 @@ impl Logged {
                 write_frontier(&mut out, after);
                 out.raw(&row.encode());
             }
-            Self::Held(row) => {
+            Self::Held(row, second) => {
                 out.byte(HELD);
+                out.option(second.encode(row).as_ref(), &mut |out, bytes| {
+                    out.bytes(bytes);
+                });
                 out.raw(&row.encode());
             }
             Self::Spent(writer, counter) => {
@@ -604,7 +608,12 @@ impl Logged {
                 let after = read_frontier(&mut reader)?;
                 Ok(Self::Settled(Row::decode(reader.rest())?, after))
             }
-            1 => Ok(Self::Held(Row::decode(reader.rest())?)),
+            1 => {
+                let second = reader.option(&mut |reader| reader.slice())?;
+                let row = Row::decode(reader.rest())?;
+                let second = Second::decode(second, &row)?;
+                Ok(Self::Held(row, second))
+            }
             _ => {
                 let writer = Writer(reader.array::<WRITER>()?);
                 let counter = reader.u64()?;
@@ -724,16 +733,6 @@ pub struct Unshown {
     pub counter: u64,
     pub(crate) place: crate::keyspace::fields::FieldPlace,
     pub(crate) writer: Writer,
-}
-
-/// docs/spec/fields/log.yaml, Spent
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Asked {
-    pub field: String,
-    pub writer: String,
-    pub counter: u64,
-    pub(crate) place: crate::keyspace::fields::FieldPlace,
-    pub(crate) dot: Writer,
 }
 
 #[derive(Clone, Debug, PartialEq)]

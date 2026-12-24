@@ -600,8 +600,8 @@ Offered:
     has not filed: a row that cannot file yet kept by what it waits on, its field's landing or the
     one row it names, and offered again when that moves (a row of the same render filing, the cell's
     next render, or a feed of the field), and a row offered while its application row does not show
-    kept until a render shows it; a row a verdict took back leaves what is kept and is asked of the
-    deployment's log (fields/log.yaml, Spent); a held field's cell offers the held records placed
+    kept until a render shows it; a row a verdict took back leaves what is kept and the field
+    (fields/log.yaml, Spent); a held field's cell offers the held records placed
     there since its last render, the store keeping each it took among the field's own records, which
     its reopen reads back, and a render whose row the store files nowhere offering every record
     standing there again at the next, the room keeping no mirror of what the store filed: a write
@@ -777,8 +777,7 @@ Away:
     over that row's first answer; a row another member's delete stands on stays deleted while the
     deployment's answer carries it, mapped and with no document, as a pending write stands over its
     row, the answer its base. Another member's field-log row stays pending until the member's own
-    read answers its dot, the feed's row or the log's answer that none will land (fields/log.Spent),
-    or its author's session closes; what names its ids is held out until each row's own answer, as
+    read answers its dot or its author takes it back (fields/log.Spent); what names its ids is held out until each row's own answer, as
     an own chain's dependents are. Five limits follow, each accepted: offline, a rejected row stays
     shown until the member's own read answers it; a record of this member's rejected under it is a
     Head, kept as a `replaced` revision whose text the committed value holds; a dependent of a
@@ -1070,29 +1069,14 @@ Return:
     (sync/push.yaml, Batch): the member's own go in the calls its driver pushes with no session, held
     back from the first that waits, and one a neighbour pushes for it holds back every later one
     until the neighbour's admission is heard, so no record is pushed twice. A record that stands on
-    another member's record, its run having read a row that record inserted or its field rows
-    standing on a field-log row that record's frame placed here, is pushed once that record is
-    admitted, or once its author has left the link set with no record of it here; an own record
-    whose field rows stand on such a row waits too while the member holds the row unanswered, for
-    only the member's own answer lowers it (fields/log.Lowered). An own record written before its
-    field's log landed (fields/log.Unlanded) carries no row yet, and the landing makes its write a
-    row on the frontier its value stood on, which may name such a row: it waits on the landing,
-    and the landing, or the field let go, is the event that judges it again, by its rows as they
-    then stand. That wait holds whether or not the link machine runs, before its account log
-    names the device (Scope) and after a restart with no handle open again, for the store's
-    session and its placed rows outlive both: a restart, the member's or another's, is not
-    leaving and ends no wait. The driver pushes none of the member's records from the first
-    that waits so, and the
-    wait ends only on the store's answer to the row (the feed's row, the log's answer that none
-    will land, its writer sealed) or on the account scope's unseat, which lowers the record's rows
-    (Scope), never on a refusal of the record or on elapsed time. One rule judges
-    the wait, the link machine's and the driver's alike. An own held record waits as
+    another member's record, its run having read a row that record inserted, is pushed once that record is
+    admitted, or once its author has left the link set with no record of it here. One whose field
+    rows stand on a row the deployment may lack waits on nothing (fields/log.Stated). An own held record waits as
     Waited says, and every later own record with it. A record pushed past such an
     absent author lands what its run wrote, and that author's record, pushed by its author or by an
     end that holds it and reaches no member, is answered from its receipt beside it, writing nothing
     (mutations/admission.yaml, Resend): nothing is lost, and the duplicate push is the escape's one
-    cost; its field rows lowered at the close hold none of the absent author's text, which lands
-    once. Each end tells its links the admissions it heard once for all an input brought, each
+    cost; its field rows hold none of the absent author's text, which lands once. Each end tells its links the admissions it heard once for all an input brought, each
     author's greatest. An author is known
     by a link note (Tree) naming it or by its frames the session holds, which outlive a restart of
     every member; each member the link set reaches is named by its own note, so a known author no
@@ -1104,8 +1088,7 @@ Return:
       Tree,
       Waited,
       Scope,
-      fields/log.Lowered,
-      fields/log.Unlanded,
+      fields/log.Stated,
       mutations/admission.Carried,
       mutations/admission.Verdict,
       principles.Events,

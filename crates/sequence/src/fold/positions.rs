@@ -23,6 +23,15 @@ pub struct Placed {
     pub side: Side,
 }
 
+/// docs/spec/fields/log.yaml, Second
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Stays {
+    Yes,
+    Alone,
+    Row(u64),
+    Rest,
+}
+
 #[derive(Clone, Copy)]
 struct Chain {
     writer: u32,
@@ -922,6 +931,119 @@ impl Positions {
             Side::Left
         };
         (left, right, side)
+    }
+
+    /// docs/spec/fields/log.yaml, Second
+    fn stretch(&self, node: u32, work: &mut Work) -> (u32, u32) {
+        work.passed += 1;
+        let (Some(at), Some((first, chain))) = (self.at(node, work), self.chain(node)) else {
+            return (node, node);
+        };
+        let run = self.order.span(at);
+        (
+            run.first.max(first),
+            (run.first + run.len).min(first + chain.len) - 1,
+        )
+    }
+
+    /// docs/spec/fields/log.yaml, Second
+    fn bound(
+        (node, end): (u32, u32),
+        stays: &dyn Fn(u32) -> Stays,
+        going: Stays,
+        work: &mut Work,
+    ) -> u32 {
+        let (mut held, mut far) = (node, end);
+        while held != far {
+            work.steps += 1;
+            let middle = if held < far {
+                far - (far - held) / 2
+            } else {
+                far + (held - far) / 2
+            };
+            if stays(middle) == going {
+                held = middle;
+            } else if held < far {
+                far = middle - 1;
+            } else {
+                far = middle + 1;
+            }
+        }
+        held
+    }
+
+    /// docs/spec/fields/log.yaml, Second
+    fn onward(&self, mut node: u32, stays: &dyn Fn(u32) -> Stays, work: &mut Work) -> u32 {
+        while node != NONE {
+            let going = stays(node);
+            let last = match going {
+                Stays::Yes => break,
+                Stays::Alone => node,
+                Stays::Rest => self.stretch(node, work).1,
+                Stays::Row(_) => {
+                    let (_, last) = self.stretch(node, work);
+                    Self::bound((node, last), stays, going, work)
+                }
+            };
+            node = self.next(last, work);
+        }
+        node
+    }
+
+    /// docs/spec/fields/log.yaml, Second
+    fn backward(&self, mut node: u32, stays: &dyn Fn(u32) -> Stays, work: &mut Work) -> u32 {
+        while node != ROOT {
+            let going = stays(node);
+            let first = match going {
+                Stays::Yes => break,
+                Stays::Alone => node,
+                Stays::Rest | Stays::Row(_) => {
+                    let (first, _) = self.stretch(node, work);
+                    Self::bound((node, first), stays, going, work)
+                }
+            };
+            node = self.neighbours((first, 1), work).0;
+        }
+        node
+    }
+
+    /// docs/spec/fields/log.yaml, Second
+    pub(super) fn beside(
+        &self,
+        left: u32,
+        stays: &dyn Fn(u32) -> Stays,
+        own: &dyn Fn(u32) -> bool,
+        work: &mut Work,
+    ) -> (u32, u32, Side) {
+        let left = self.backward(left, stays, work);
+        let right = self.onward(self.next(left, work), stays, work);
+        let kid = self.kids(left, Side::Right, None).any(|(_, kid)| {
+            work.passed += 1;
+            stays(kid) == Stays::Yes
+        });
+        let side = if right != NONE && (kid || own(right)) {
+            Side::Left
+        } else {
+            Side::Right
+        };
+        (left, right, side)
+    }
+
+    /// docs/spec/fields/log.yaml, Second
+    pub(super) fn within(
+        &self,
+        from: u32,
+        to: u32,
+        stays: &dyn Fn(u32) -> Stays,
+        work: &mut Work,
+    ) -> Option<(u32, u32)> {
+        let (from, to) = (
+            self.onward(from, stays, work),
+            self.backward(to, stays, work),
+        );
+        let held =
+            from != NONE && to != ROOT && self.before(from, work).0 <= self.before(to, work).0;
+        held.then_some((from, to))
     }
 
     /// docs/spec/fields/merge.yaml, Replaced

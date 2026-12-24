@@ -492,10 +492,10 @@ Relayed:
 Metered:
   rule: >-
     A watch over the deployment's log names at most the rows Convex's index ranges a query reads
-    allow, less one, over what a row costs its `embedded:pull` read (two for `unlogged`, four for
-    `owed`), and answers which of them are spent or owed; an owed count moves pending only while a
+    allow, less one, over what a row costs its `embedded:pull` read (four), and
+    answers which of them are owed; an owed count moves pending only while a
     barrier holds.
-  from: [fields/log.Owed, fields/log.Spent, runtime/limits/transactions.Convex]
+  from: [fields/log.Owed, runtime/limits/transactions.Convex]
 
 Counted:
   rule: >-

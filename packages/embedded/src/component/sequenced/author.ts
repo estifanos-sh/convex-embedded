@@ -4,9 +4,9 @@ import { hostedError } from "../../lib/error";
 import { Domain } from "../../lib/domain";
 import { hashValue } from "../../lib/hash";
 import { LIMITS } from "../../lib/limits";
-import { Row, opMinted } from "../../sequence/fold/row";
+import { Row, opMinted, opRun } from "../../sequence/fold/row";
 import { Writer } from "../../sequence/writer";
-import type { Kind } from "../../sequence/schema";
+import { type Kind, itemKind, kindAt } from "../../sequence/schema";
 import { equalValues } from "../../sequence/values";
 import type { Id, MutationCtx, QueryCtx } from "../server";
 import { arrayBuffer } from "./bytes";
@@ -16,10 +16,12 @@ import { Field, type Owner } from "./field";
 import { Lineage, type Named as Pair, type Positions } from "./lineage";
 import { appendLog, logDots, logDot, logNamed, stamp } from "./log";
 import { Render } from "./render";
+import { pathSlot } from "./route";
 import type { Shows } from "./shows";
 import { Tail, type Tailed } from "./tail";
 import { View } from "./view";
 import type {
+  Beside,
   Adopted,
   Born,
   Bounded,
@@ -65,6 +67,8 @@ export interface Draft {
   readonly written?: Value | undefined;
   readonly heads?: readonly Positions[] | undefined;
   readonly ids?: readonly Positions[] | undefined;
+  /** {@link Stated} */
+  readonly second?: true | undefined;
 }
 
 export interface Berth {
@@ -300,7 +304,7 @@ export class Author {
   /** {@link Hosted}, {@link Seeded}, {@link Unplaced}, {@link Dead}, {@link Born} */
   async head(
     named: Named,
-    { digest: seen = NOTHING, ...hosted }: Draft,
+    { digest: seen = NOTHING, second, ...hosted }: Draft,
     dot: readonly [Writer, number],
     seq: number,
     tail: Tail,
@@ -339,6 +343,7 @@ export class Author {
     const stood = applyCuts(head, strays);
     const based = read === undefined ? stood : applyCuts(stood, read.cuts);
     const row = await Compile.row(field, based, written, dot, this.now, read?.view);
+    if (second === true && pushed !== undefined) Author.#beside(named.kind, row, pushed);
     const after = field.shown;
     after.raise(row.writer.hex, row.counter);
     const cuts = [...strays, ...(await field.view(after, row))];
@@ -348,6 +353,41 @@ export class Author {
     });
     tail.logged(row, seq, false, true);
     return { row, cuts, log, passed };
+  }
+
+  /** {@link Beside} */
+  static #beside(this: void, kind: Kind, row: Row, pushed: Row): void {
+    const adds = Author.#adds(kind, pushed);
+    for (const [slot, { counts, sum }] of Author.#adds(kind, row)) {
+      const own = adds.get(slot)?.sum ?? 0;
+      if (counts ? sum !== own : sum > own)
+        throw refused("a record writes again what a row the log does not hold will bring");
+    }
+  }
+
+  /** {@link Beside} */
+  static #adds(this: void, kind: Kind, row: Row): Map<string, { counts: boolean; sum: number }> {
+    const made = new Set<string>();
+    const out = new Map<string, { counts: boolean; sum: number }>();
+    for (const op of row.ops) {
+      const run = opRun(op);
+      const { form, path } = op;
+      if (form.kind === "place" && run !== undefined)
+        for (let at = 0; at < form.values.length; at++) made.add(run[0].add(at).key);
+      if (path.some((step) => "item" in step && made.has(step.item.key))) continue;
+      const of = kindAt(kind, path);
+      const plain =
+        form.kind === "insert" ||
+        (form.kind === "place" && of !== undefined && itemKind(of)?.kind === "value");
+      if (!plain && form.kind !== "count") continue;
+      const slot = pathSlot(path);
+      const held = out.get(slot)?.sum ?? 0;
+      out.set(slot, {
+        counts: form.kind === "count",
+        sum: held + (form.kind === "count" ? form.diff : opMinted(op)),
+      });
+    }
+    return out;
   }
 
   /** {@link Hosted}, {@link Snapshot}, {@link Adopted} */

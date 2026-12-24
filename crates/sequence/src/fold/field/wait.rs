@@ -336,6 +336,8 @@ impl Fold {
                 order: self.order,
                 frontier: named,
                 ops: Arc::from(ops.as_slice()),
+                second: super::super::delta::Second::Same,
+                first: None,
                 at: Some(at),
             },
         );

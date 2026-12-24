@@ -88,7 +88,6 @@ pub(crate) enum Table {
     Book = 116,
     FieldBases = 120,
     Keyrings = 121,
-    FieldAsks = 122,
     RoomFrames = 127,
     RoomFacts = 128,
     FieldWindow = 131,
@@ -109,7 +108,7 @@ impl Table {
         Self::FileHolds,
     ];
 
-    pub(crate) const GENERATION: [Self; 64] = [
+    pub(crate) const GENERATION: [Self; 63] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
@@ -167,7 +166,6 @@ impl Table {
         Self::FieldHeldRecords,
         Self::FieldReplaced,
         Self::Book,
-        Self::FieldAsks,
         Self::Keyrings,
         Self::RoomFrames,
         Self::RoomFacts,
@@ -177,7 +175,7 @@ impl Table {
     ];
 
     /// docs/spec/storage/migration.md, Carried
-    pub(crate) const CARRIED: [Self; 48] = [
+    pub(crate) const CARRIED: [Self; 47] = [
         Self::FieldMeta,
         Self::FieldWindow,
         Self::FieldBases,
@@ -217,7 +215,6 @@ impl Table {
         Self::ResultDigests,
         Self::ResultsLive,
         Self::Book,
-        Self::FieldAsks,
         Self::Keyrings,
         Self::RoomFrames,
         Self::RoomFacts,
