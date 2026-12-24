@@ -557,9 +557,10 @@ const EMPTIED = 80;
  * steps a scripted record draws from and the most records a sequence holds. */
 const PASSED = [1, 8, 100] as const;
 /** The rows, each edited by a record of its own that nests a query and inserts, one push of
- * {@link Replay.passed} files; and those of a push past what one pass files. */
+ * {@link Replay.passed} files; and those whose records only edit, the last more than one pass
+ * files. */
 const STOOD = [10, 100] as const;
-const SPREAD = 1_400;
+const SPREAD = [100, 1_400] as const;
 /** The rows, each holding a label of so many characters, a push edits behind records that write. */
 const LADEN = { rows: 25, label: 400_000 } as const;
 const SEQUENCES = 400;
@@ -5223,6 +5224,7 @@ export class Replay {
       paged: number;
     }[];
     stood: { records: number; read: number }[];
+    spreads: { filed: number; crossings: number; heads: number; bytes: number }[];
   }> {
     return await this.#quiet(async () => {
       const failed: string[] = [];
@@ -5374,11 +5376,17 @@ export class Replay {
           each: number,
         ) => { name: string; args: Record<string, Value> },
         label?: string,
-      ): Promise<number> => {
+      ): Promise<{
+        read: number;
+        filed: number;
+        crossings: number;
+        heads: number;
+        bytes: number;
+      }> => {
         const replicaId = replica();
         const rows: { key: string; id: string }[] = [];
         for (let each = 0; each < records; each += 1) rows.push(await row());
-        let read = 0;
+        const spent = { read: 0, filed: 0, crossings: 0, heads: 0, bytes: 0 };
         for (const [round, body] of ["a", "ab"].entries()) {
           if (round === 1 && label !== undefined)
             for (const { id } of rows)
@@ -5394,21 +5402,32 @@ export class Replay {
             sent.push(wired(name, args, counter, held));
           }
           for (let next = 0; next < records;) {
+            const crossings = (this.#registry.crossings = new Map());
             const said = await push(replicaId, sent.slice(next)).catch((error: unknown) => {
               failed.push(
                 `a push of ${records - next} rows' edits threw ${message(error).slice(0, 200)}`,
               );
               return [];
             });
-            if (round === 1) read += this.#registry.used?.documentsRead ?? 0;
-            if (said.length === 0) return read;
+            this.#registry.crossings = undefined;
+            if (said.length === 0) return spent;
+            if (round === 1) {
+              const crossed = crossings.get("fields:push");
+              spent.read += this.#registry.used?.documentsRead ?? 0;
+              spent.filed += said.length;
+              spent.crossings += crossed?.calls ?? 0;
+              spent.heads += this.#store.tabled.ranged["chunkHeads"] ?? 0;
+              spent.bytes += crossed?.args ?? 0;
+            }
             next += said.length;
           }
           await this.#registry.drain(JOBS);
         }
-        return read;
+        return spent;
       };
-      await spread(SPREAD, (id, body) => ({ name: "jot", args: { id, body } }));
+      const spreads: { filed: number; crossings: number; heads: number; bytes: number }[] = [];
+      for (const records of SPREAD)
+        spreads.push(await spread(records, (id, body) => ({ name: "jot", args: { id, body } })));
       const stood: { records: number; read: number }[] = [];
       const job = await this.#store.write(
         async (ctx) =>
@@ -5423,10 +5442,10 @@ export class Replay {
       for (const records of STOOD)
         stood.push({
           records,
-          read: await spread(records, (id, body) => ({
+          ...(await spread(records, (id, body) => ({
             name: "stride",
             args: { id, body, job, steps: ["echo", "insert"] },
-          })),
+          }))),
         });
 
       // In the first pass a record that writes comes first; in a later one, behind one that ends its pass.
@@ -5567,7 +5586,7 @@ export class Replay {
           failed.push(`${said}: threw ${message(error).slice(0, 300)}`);
         }
       }
-      return { failed, costs, stood };
+      return { failed, costs, stood, spreads };
     });
   }
 

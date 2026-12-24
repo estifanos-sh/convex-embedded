@@ -1686,7 +1686,7 @@ export class Growth {
 
   /** docs/spec/sync/push.yaml, Batch, Refused: {@link Replay.passed}. */
   static async passed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const { failed, costs, stood } = await new Replay(SEED).passed();
+    const { failed, costs, stood, spreads } = await new Replay(SEED).passed();
     let red = 0;
     for (const { what, records, crossings, runs, read, written, paged } of costs) {
       const first = costs.find((each) => each.what === what);
@@ -1700,6 +1700,20 @@ export class Growth {
         `growth: ${over ? "RED deployment" : "deployment"} one push of ${records} ${what}${records === 1 ? "" : "s"}: ${runs} nested calls, ${crossings} crossings, ${read} documents read and ${written} written, ${lone} and ${wrote + inserted + paged} where its records share one`,
       );
     }
+    for (const { filed, crossings, heads } of spreads) {
+      if (heads > filed) red += 1;
+      print(
+        `growth: ${heads > filed ? "RED deployment" : "deployment"} ${filed} rows' held edits, filed in ${crossings} crossings, ranged ${heads} heads, one a row where each crossing reads those of the records it takes`,
+      );
+    }
+    const [narrow, wide] = spreads;
+    if (narrow === undefined || wide === undefined) throw new TypeError("two sizes were not run");
+    // What a crossing carries whatever it takes is less than one record's bytes.
+    const most = Math.ceil((narrow.bytes / narrow.filed) * (wide.filed + wide.crossings));
+    if (wide.bytes > most) red += 1;
+    print(
+      `growth: ${wide.bytes > most ? "RED deployment" : "deployment"} ${wide.filed} rows' held edits, filed in ${wide.crossings} crossings, handed them ${wide.bytes} bytes, at most ${most} where each is handed the rows of the records it takes`,
+    );
     const [few, many] = stood;
     if (few === undefined || many === undefined) throw new TypeError("two sizes were not run");
     const grew = many.read * few.records > 2 * few.read * many.records;
