@@ -5,7 +5,7 @@ The model of the crossing of a record that holds no collaborative field (`compon
 `Cross.run`), against `docs/spec/sync/push.yaml, Behind` and `docs/spec/fields/log.yaml, Hold`.
 Today such a push makes ten index ranges in its crossing and writes `2 + 2n` documents for `n`
 inserts; plain Convex writes `n`. This model is the design that takes it to `4 + r` ranges for `r`
-runs of minted ids and `2 + n + r` documents, and proves each read it skips could only have come
+runs of minted ids and `1 + n + r` documents, and proves each read it skips could only have come
 back empty.
 
 - **Counters** (`Log`), for normal contiguous admission. A writer's admission row files counter
@@ -18,11 +18,14 @@ back empty.
   replay's first record admitted past counters a rotation lost (admission.yaml, Gap) leaves those
   counters unfiled; the filing theorems do not cover it, and the read skips below hold for it
   (`admit`, `admit_fence`).
-- **Room frames** (`docs/spec/sync/peers.yaml, Filed`). A `roomRecords` row is written only in the
-  transaction that files its counter, and a refusal rolls it back, so a counter not yet filed has
-  none, at any admission at or past `ready` (`Fence`, `frames_unfiled`): the `by_record` read
-  before filing is dropped, and a record's frames
-  are told apart by digest within the call.
+- **Room frames** (`docs/spec/sync/peers.yaml, Filed`). A held field's fold ranks the one record
+  its crossing carries by the reference in that record's room frame. A row a frame (`Framed`), read
+  back by the record's counter, answers every fold of every run of pushes what the crossing's own
+  frames answer (`carried_exact`): a counter is filed once, so the read finds the rows its own
+  transaction wrote and no other (`tabled_reads_own`). The rows are one a frame for ever
+  (`tabled_grows`) and no later push reads one, so none is kept: a push of `f` frames reads and
+  writes `f` documents less (`frame_cost`). A fold that ranked an earlier record would need them
+  (`earlier_needs_row`).
 - **Claims** (`docs/spec/sync/peers.yaml, Superseded`). A `superseded` or `passed` row naming the
   writer's counter is written by another writer's push, which raises a mark on the claimed
   writer's own admission row past the counter. Every path that creates the row primes the mark
@@ -58,8 +61,8 @@ back empty.
   counter cannot replace the read; this keeps the read.
 - **Cost** (`Cost`). With every skip taken, a pure push of `n` inserts in `r` mints documents
   (one a run of at most 32) makes `4 + r`
-  ranges, reads `3 + r` documents and writes `2 + n + r` (`gated_cost`), against `9 + r`,
-  `4 + n` and `2 + 2n` today (`today`, measured on main 4ccd464d): five ranges, `n - r` writes and
+  ranges, reads `3 + r` documents and writes `1 + n + r` (`gated_cost`), against `9 + r`,
+  `4 + n` and `2 + 2n` today (`today`, measured on main 4ccd464d): five ranges, `n + 1 - r` writes and
   `n + 1 - r` reads fewer (`saved`).
 -/
 
@@ -249,6 +252,118 @@ theorem frames_unfiled (s : Log) (h : Fence s) (c : Nat) (hc : s.ready ≤ c) : 
   intro m
   have := h.1 c m
   omega
+
+/-! ## Room frames: a fold reads its own crossing's -/
+
+/-- One writer's admission with a row a frame: `ready` as `Log` has it, and each frame filed under
+its record's counter, oldest first. -/
+structure Framed (F : Type) where
+  ready : Nat
+  table : List (Nat × F)
+
+/-- What a crossing carries: its record's counter, that record's verified frames and the held fields
+of a room row it wrote. A refusal carries neither frames nor fields. -/
+structure Call (F : Type) where
+  counter : Nat
+  frames : List F
+  fields : Nat
+
+/-- The `by_record` read: the frames filed under a counter. -/
+def framesAt {F : Type} (t : List (Nat × F)) (c : Nat) : List F :=
+  (t.filter (·.1 = c)).map (·.2)
+
+/-- A crossing that files a row a frame, and what each held field's fold reads back. A counter below
+`ready` is answered from its receipt and folds nothing. -/
+def tabled {F : Type} (s : Framed F) (x : Call F) : Framed F × List (List F) :=
+  if x.counter < s.ready then (s, [])
+  else
+    let t := s.table ++ x.frames.map (x.counter, ·)
+    (⟨x.counter + 1, t⟩, List.replicate x.fields (framesAt t x.counter))
+
+/-- The same crossing filing no row, each fold handed the crossing's own frames. -/
+def carried {F : Type} (ready : Nat) (x : Call F) : Nat × List (List F) :=
+  if x.counter < ready then (ready, []) else (x.counter + 1, List.replicate x.fields x.frames)
+
+def Framed.Fence {F : Type} (s : Framed F) : Prop := ∀ r ∈ s.table, r.1 < s.ready
+
+theorem framesAt_unfiled {F : Type} (t : List (Nat × F)) (c : Nat) (h : ∀ r ∈ t, r.1 < c) :
+    framesAt t c = [] := by
+  have : t.filter (·.1 = c) = [] := by
+    rw [List.filter_eq_nil_iff]
+    intro r hr
+    have := h r hr
+    simp only [decide_eq_true_eq]
+    omega
+  simp [framesAt, this]
+
+theorem framesAt_own {F : Type} (c : Nat) (fs : List F) : framesAt (fs.map (c, ·)) c = fs := by
+  induction fs with
+  | nil => rfl
+  | cons f fs ih => simpa [framesAt] using ih
+
+/-- The read a fold makes finds its own transaction's rows and no other's. -/
+theorem tabled_reads_own {F : Type} (s : Framed F) (h : s.Fence) (c : Nat) (hc : s.ready ≤ c)
+    (fs : List F) : framesAt (s.table ++ fs.map (c, ·)) c = fs := by
+  have := framesAt_unfiled s.table c fun r hr => Nat.lt_of_lt_of_le (h r hr) hc
+  have own := framesAt_own c fs
+  simp only [framesAt] at this own ⊢
+  rw [List.filter_append, List.map_append, this, own, List.nil_append]
+
+theorem tabled_fence {F : Type} (s : Framed F) (x : Call F) (h : s.Fence) :
+    (tabled s x).1.Fence := by
+  unfold tabled
+  by_cases l : x.counter < s.ready
+  · simpa [l] using h
+  · simp only [l, ite_false]
+    intro r hr
+    rcases List.mem_append.mp hr with hr | hr
+    · have := h r hr
+      show r.1 < x.counter + 1
+      omega
+    · obtain ⟨f, _, rfl⟩ := List.mem_map.mp hr
+      exact Nat.lt_succ_self _
+
+/-- What the folds of a run of pushes read, in order, with a row a frame. -/
+def tabledRun {F : Type} (s : Framed F) : List (Call F) → List (List (List F))
+  | [] => []
+  | x :: xs => (tabled s x).2 :: tabledRun (tabled s x).1 xs
+
+/-- What they are handed with none. -/
+def carriedRun {F : Type} (ready : Nat) : List (Call F) → List (List (List F))
+  | [] => []
+  | x :: xs => (carried ready x).2 :: carriedRun (carried ready x).1 xs
+
+/-- Every fold of every run, resends, refusals and Gap admissions among its pushes, is handed what
+it read back, for records that carry one frame a room, sent once or repeated: a record carrying two
+that differ is refused (`docs/spec/sync/peers.yaml, Verified`), and is no call here. -/
+theorem carried_exact {F : Type} (s : Framed F) (h : s.Fence) (xs : List (Call F)) :
+    tabledRun s xs = carriedRun s.ready xs := by
+  induction xs generalizing s with
+  | nil => rfl
+  | cons x xs ih =>
+    have same : (tabled s x).2 = (carried s.ready x).2 ∧
+        (tabled s x).1.ready = (carried s.ready x).1 := by
+      unfold tabled carried
+      by_cases l : x.counter < s.ready
+      · simp [l]
+      · simp only [l, ite_false, and_true]
+        rw [tabled_reads_own s h x.counter (by omega) x.frames]
+    simp only [tabledRun, carriedRun]
+    rw [ih _ (tabled_fence s x h), same.1, same.2]
+
+/-- Each filed push leaves its frames' rows for ever. -/
+theorem tabled_grows {F : Type} (s : Framed F) (x : Call F) (h : s.ready ≤ x.counter) :
+    (tabled s x).1.table.length = s.table.length + x.frames.length := by
+  have : ¬x.counter < s.ready := by omega
+  simp [tabled, this]
+
+/-- A fold that ranked a record of an earlier crossing could not be handed its frames: the rule
+stands on a crossing folding the one record it carries (`docs/spec/sync/push.yaml, Batch`), and the
+component refuses any other as an invariant broken, never ranking it unframed. -/
+theorem earlier_needs_row :
+    let s := (tabled (tabled ⟨0, []⟩ ⟨0, ["a"], 1⟩).1 ⟨1, ["b"], 1⟩).1
+    framesAt s.table 0 = ["a"] ∧ (carried 1 ⟨1, ["b"], 1⟩).2 = [["b"]] := by
+  decide
 
 /-! ## Marks: a maximum on the writer's own row -/
 
@@ -953,20 +1068,28 @@ def ranges (u : Up) (r : Nat) : List Range :=
     ++ (if u.passed then [.passed] else []) ++ (if u.pages then [.pages] else [])
     ++ List.replicate r .mint
 
-/-- The gated push with every skip taken: the session, admission and contracts documents and the
-run before each of its runs; its rows, one `mints` document a run, `roomRecords` and the
-admission. -/
-def gated (n r : Nat) : Cost := ⟨(ranges ⟨false, false, false⟩ r).length, 3 + r, 2 + n + r⟩
+/-- What a crossing of `f` room frames and `h` held fields of room rows spends on the frames' rows:
+one range and `f` documents read back where a fold ranks by them, once a crossing however many
+fields it folds, and `f` written. -/
+def frameRows (f h : Nat) : Cost := ⟨min h 1, f * min h 1, f⟩
 
-theorem gated_cost (n r : Nat) : gated n r = ⟨4 + r, 3 + r, 2 + n + r⟩ := by
+/-- A keystroke into one held text of a room row: one range, one document read and one written, none
+of which a push carrying its own frames makes. -/
+theorem frame_cost : frameRows 1 1 = ⟨1, 1, 1⟩ := by decide
+
+/-- The gated push with every skip taken: the session, admission and contracts documents and the
+run before each of its runs; its rows, one `mints` document a run and the admission. -/
+def gated (n r : Nat) : Cost := ⟨(ranges ⟨false, false, false⟩ r).length, 3 + r, 1 + n + r⟩
+
+theorem gated_cost (n r : Nat) : gated n r = ⟨4 + r, 3 + r, 1 + n + r⟩ := by
   simp [gated, ranges]
   omega
 
-/-- Against today, with at least one insert a run (`r ≤ n`): five ranges, `n - r` writes and
+/-- Against today: five ranges, `n + 1 - r` writes and
 `n + 1 - r` reads fewer. -/
-theorem saved (n r : Nat) (hn : r ≤ n) :
+theorem saved (n r : Nat) :
     (today n r).ranges = (gated n r).ranges + 5 ∧
-      (today n r).written = (gated n r).written + (n - r) ∧
+      (today n r).written + r = (gated n r).written + n + 1 ∧
       (today n r).read + r = (gated n r).read + n + 1 := by
   simp only [today, gated_cost]
   omega
