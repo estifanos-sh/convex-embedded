@@ -44,9 +44,9 @@
 //!   both, whose partition is cleared: a schema change and an emptying each bring back none, another
 //!   partition's rows stand, and a power cut that tears the clear's commit loses none (`Kept`;
 //!   `docs/spec/sync/auth/partitions.yaml`, Clear). Alone as `forgotten`.
-//! - F81: `n` and `10n` files waiting to upload in a store emptied while a compaction is due, with
-//!   local rows for it to move and no kept run named: the restore writes every file back whole
-//!   (`Kept`, `Compact`). Alone as `amid`.
+//! - F81: `n` and `10n` files waiting to upload, and as many id pairs, in a store emptied while a
+//!   compaction is due, with local rows for it to move and no kept run named: the restore writes
+//!   every file back whole and every pair (`Kept`, `Compact`). Alone as `amid`.
 //! - F56: a restore of `n` kept rows over several batches, `n` revisions and `n` kept files, each of its
 //!   transactions failed once, a fresh store each, every failed step read again once as the
 //!   carry owes it: the store stands, holds every row and file, and the restore reports each
@@ -1381,13 +1381,22 @@ fn forgotten(n: usize) -> Result<bool, String> {
 fn amid(n: usize) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let fail = |error: storage::StorageError| error.to_string();
+    let small = super::store::amid(&dir, n).map_err(fail)?;
+    let large = super::store::amid(&dir, 10 * n).map_err(fail)?;
     Ok(super::none(
         "F81",
         "outbox a store emptied while a compaction is due: files waiting to upload lost",
         "files",
         n as u64,
-        super::store::amid(&dir, n).map_err(fail)?,
-        super::store::amid(&dir, 10 * n).map_err(fail)?,
+        small.files,
+        large.files,
+    ) & super::none(
+        "F81",
+        "outbox a store emptied while a compaction is due: id pairs lost",
+        "pairs",
+        n as u64,
+        small.pairs,
+        large.pairs,
     ))
 }
 

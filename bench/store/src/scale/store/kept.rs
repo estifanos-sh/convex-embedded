@@ -4,9 +4,9 @@ use crate::HEAP;
 use crate::fixture::fresh;
 use std::path::Path;
 use storage::{
-    EmbeddedStore, FileStoreInput, Rejection, RemoteRowTarget, RemoteSettlementOutcome, RunEffects,
-    RunFinish, RunPush, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
-    Value,
+    EmbeddedStore, FileStoreInput, Rejection, RemoteIdMap, RemoteRowTarget,
+    RemoteSettlementOutcome, RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError,
+    StoreSchema, TableDef, TablePlacement, Value,
 };
 use value::Object;
 
@@ -312,12 +312,28 @@ pub fn emptied(dir: &Path, held: usize) -> Result<Emptied, StorageError> {
     })
 }
 
-/// docs/spec/storage/outbox.md, Kept, Compact: the files waiting to upload that an emptying loses,
+/// What a store emptied by a keep that began amid a due compaction lacks once restored ([`amid`]).
+pub struct Amid {
+    /// Files waiting to upload.
+    pub files: u64,
+    /// Hosted ids that no longer name the device id they were paired with.
+    pub pairs: u64,
+}
+
+/// docs/spec/storage/outbox.md, Kept, Compact: the waiting files and id pairs that an emptying loses,
 /// its keep beginning with a compaction due, local rows for it to move, no kept run named and the
 /// outbox's rows held, as an account's carry leaves them.
-pub fn amid(dir: &Path, held: usize) -> Result<u64, StorageError> {
+pub fn amid(dir: &Path, held: usize) -> Result<Amid, StorageError> {
     const DRAFTED: usize = 40;
     let (path, store, digests) = keeper(dir, &format!("scale-amid-{held}"), held)?;
+    let named: Vec<RemoteIdMap> = (held..2 * held)
+        .map(|at| RemoteIdMap {
+            table: NOTES.to_owned(),
+            server_document_id: super::convex_id(at),
+            local_document_id: note(at),
+        })
+        .collect();
+    store.id().name(&named)?;
     for rank in 0..DRAFTED {
         drafted(&store, 1, false, rank, &noise(storage::STEP))?;
     }
@@ -339,14 +355,19 @@ pub fn amid(dir: &Path, held: usize) -> Result<u64, StorageError> {
     let store = reopen(&path, true)?;
     store.migration().prepare(&keeping())?;
     store.outbox().restore_all()?;
-    let mut lost = 0;
+    let mut lost = Amid { files: 0, pairs: 0 };
     for (at, digest) in digests.iter().enumerate() {
         let id = crate::fixture::minted("_storage", at);
         let whole = store
             .file()
             .read(&id)?
             .is_some_and(|metadata| metadata.sha256 == *digest);
-        lost += u64::from(!whole || store.upload().read(&id)?.is_none());
+        lost.files += u64::from(!whole || store.upload().read(&id)?.is_none());
+    }
+    for pair in &named {
+        let hosted = value::RowId::decode(&pair.server_document_id)
+            .ok_or_else(|| StorageError::Invariant("the probe's hosted id is none".to_owned()))?;
+        lost.pairs += u64::from(store.id().lineage(NOTES, hosted)? != pair.local_document_id);
     }
     store.close()?;
     Ok(lost)
