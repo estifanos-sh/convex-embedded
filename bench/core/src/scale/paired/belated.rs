@@ -22,6 +22,7 @@ use std::process::ExitCode;
 use binding::{CallKind, CoreAnswer};
 use value::Value;
 
+use super::carried::unprovided;
 use super::parked::{booted, drive, text};
 use super::{Peer, World, object, token};
 
@@ -51,20 +52,37 @@ const EARLY: &str = "forwards sent while the answer of a record before them is s
 const BEHIND: &str =
     "runs of a forwarded call the answer of the record before it was lost ahead of";
 const REFUSED: &str = "runs of a forwarded call the application refused whose frame arrives again";
-/// What a call its device first sends after a reset gates: its case, what its store went through,
-/// the writes about it the deployment never took, and its runs.
-const UNRUN: [(&str, Between, &str, &str); 2] = [
+/// What a call its device first sends after a reset gates: its case, whether its app sets an auth
+/// provider, what its store went through, the writes about it the deployment never took, and its
+/// runs.
+const UNRUN: [(&str, bool, Between, &str, &str); 4] = [
     (
         "unrun",
+        true,
         Between::Emptied,
         "writes about a forwarded call never sent once a reset emptied their store",
         "runs of a forwarded call first sent once a reset emptied its store",
     ),
     (
         "unrun-away",
+        true,
         Between::Away,
         "writes about a forwarded call never sent once their app relaunched on a reset",
         "runs of a forwarded call first sent once its app relaunched on a reset",
+    ),
+    (
+        "unrun-unprovided",
+        false,
+        Between::Emptied,
+        "writes about a forwarded call never sent once a reset emptied their store, its app with no auth",
+        "runs of a forwarded call first sent once a reset emptied its store, its app with no auth",
+    ),
+    (
+        "unrun-unprovided-away",
+        false,
+        Between::Away,
+        "writes about a forwarded call never sent once their app, with no auth, relaunched on a reset",
+        "runs of a forwarded call first sent once its app, with no auth, relaunched on a reset",
     ),
 ];
 const COPIED: &str =
@@ -639,10 +657,17 @@ fn refused(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
 }
 
 /// Bob calls [`STRAYED`] offline between two writes and the component resets, so his store, emptied
-/// signed out through `between`, sends the call for the first time: the writes the deployment never
-/// took, and the rows the call stands as (docs/spec/sync/auth/switch.yaml, `PartitionedLane`).
-fn unrun(pack: &str, program: &str, dir: &Path, between: Between) -> Result<(u64, u64), String> {
-    let mut world = booted(pack, program, dir)?;
+/// signed out through `between`, sends the call for the first time, his app setting an auth
+/// provider where `provided`: the writes the deployment never took, and the rows the call stands
+/// as (docs/spec/sync/auth/switch.yaml, `PartitionedLane`).
+fn unrun(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (provided, between): (bool, Between),
+) -> Result<(u64, u64), String> {
+    let open = if provided { booted } else { unprovided };
+    let mut world = open(pack, program, dir)?;
     let ran = (|| -> Result<(u64, u64), String> {
         let (later, call) = strayed(&mut world)?;
         world.network(1, false)?;
@@ -652,8 +677,13 @@ fn unrun(pack: &str, program: &str, dir: &Path, between: Between) -> Result<(u64
         world.settle()?;
         let emptied = world.peer_mut(1)?.emptied.len();
         world.socket.rotate()?;
-        if between == Between::Away {
+        if between == Between::Away && provided {
             world.restart(1, true, &mut |driven| driven.relaunch_crashed(true))?;
+        } else if between == Between::Away {
+            let mut bob = world.peers.remove(1);
+            bob.driven = bob.driven.relaunch_crashed(true)?;
+            bob.arrive()?;
+            world.peers.insert(1, bob);
         }
         world.network(1, true)?;
         if world.peer_mut(1)?.emptied.len() == emptied {
@@ -748,9 +778,9 @@ fn ordered(pack: &str, program: &str, dir: &Path) -> bool {
             Err(error) => failed(name, error),
         };
     }
-    for (name, between, unsent, runs) in UNRUN {
+    for (name, provided, between, unsent, runs) in UNRUN {
         let at = dir.join(name);
-        let measured = unrun(pack, program, &at, between);
+        let measured = unrun(pack, program, &at, (provided, between));
         std::fs::remove_dir_all(&at).ok();
         passed &= match measured {
             Ok((left, ran)) => {

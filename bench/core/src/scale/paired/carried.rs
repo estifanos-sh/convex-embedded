@@ -44,7 +44,7 @@ enum Way {
     /// to the field as his call left it.
     Ran,
     /// Sent and unanswered when the reset lands that empties his store in place.
-    Flying,
+    InFlight,
     /// Made offline, his app closed and opened with its store whole.
     Whole,
 }
@@ -54,7 +54,7 @@ impl Way {
     const fn in_place(self) -> bool {
         matches!(
             self,
-            Self::Corrupt | Self::Reset | Self::Sent | Self::Ran | Self::Flying
+            Self::Corrupt | Self::Reset | Self::Sent | Self::Ran | Self::InFlight
         )
     }
 }
@@ -192,7 +192,7 @@ fn carried(
     match way {
         Way::Sent => calls.push(severed(world, sent()?, Dies::Unsent)?),
         Way::Ran => calls.push(severed(world, sent()?, Dies::Ran { first: None })?),
-        Way::Flying => calls.push(flying(world, sent()?)?),
+        Way::InFlight => calls.push(flying(world, sent()?)?),
         _ => {
             world.network(1, false)?;
             if way == Way::Reset {
@@ -213,7 +213,7 @@ fn carried(
             ));
         }
     }
-    if way == Way::Flying
+    if way == Way::InFlight
         && let Some(theirs) = theirs
     {
         world.socket.write(PUT, theirs)?;
@@ -229,16 +229,16 @@ fn carried(
             emptied(world)?;
         }
         Way::Corrupt | Way::Sent | Way::Ran => corrupted(world)?,
-        Way::Reset | Way::Flying => world.socket.rotate()?,
+        Way::Reset | Way::InFlight => world.socket.rotate()?,
         Way::Whole => world.restart_between(1, false, &|_| Ok(()))?,
     }
-    if way != Way::Flying
+    if way != Way::InFlight
         && let Some(theirs) = theirs
     {
         world.socket.write(PUT, theirs)?;
     }
     // The reset reaches a device still online, its call unanswered on the socket that brings it.
-    if way != Way::Flying {
+    if way != Way::InFlight {
         world.network(1, true)?;
     }
     world.settle()?;
@@ -410,7 +410,7 @@ fn marked(
 
 /// [`booted`] with Bob's app never handing its core a token provider's source, as one with no auth
 /// does not.
-fn unprovided(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
+pub(super) fn unprovided(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
     let mut world = World::open(program)?;
     for (user, name) in [(1, "alice"), (2, "bob")] {
         let mut peer = Peer::new(name, user, Driven::apart(pack, &dir.join(name))?);
@@ -554,7 +554,7 @@ fn fielded(pack: &str, program: &str, dir: &Path) -> bool {
         ),
         (
             1,
-            Way::Flying,
+            Way::InFlight,
             "flying: the same of a call sent and unanswered when a deployment's reset emptied its store",
         ),
         (
@@ -607,7 +607,7 @@ fn plain(pack: &str, program: &str, dir: &Path) -> bool {
             "ran, plain: a call the deployment ran before the emptying runs once, sent again under its request number",
         ),
         (
-            Way::Flying,
+            Way::InFlight,
             true,
             &["a"],
             "flying, plain: a call unanswered when a reset emptied its store runs once",
