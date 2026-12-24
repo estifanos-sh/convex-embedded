@@ -8790,7 +8790,7 @@ export class Replay {
    * handler keeps. */
   async #wrote(
     key: string,
-    name: "body" | "rich" | typeof TASKS,
+    name: "body" | "rich" | "items" | typeof TASKS,
     value: Value,
     byte: string,
     { made, past }: { readonly made?: HeldSent; readonly past?: string } = {},
@@ -8831,7 +8831,7 @@ export class Replay {
   /** The record of `writer`'s device typing `value` over the note `key`'s `name` as it stands. */
   async #made(
     key: string,
-    name: "body" | "rich" | typeof TASKS,
+    name: "body" | "rich" | "items" | typeof TASKS,
     value: Value,
     writer: string,
     counter = 0,
@@ -8947,6 +8947,30 @@ export class Replay {
     return async () => {
       await this.#wrote(key, "body", `${base}${kept}${gone}`, byte, { made: typed });
     };
+  }
+
+  /** The kind a follow of a held list or tree of 40 items answers a device one write behind it, that
+   * write leaving it as `edited` (docs/spec/fields/log.yaml, Follow). */
+  async #itemed(name: "items" | typeof TASKS, edited: (items: Value[]) => void): Promise<string> {
+    const { key, id } = await this.#inserted();
+    const wrote = async (items: Value[], byte: string): Promise<void> => {
+      await this.#wrote(key, name, items, byte);
+      await this.#registry.drain(JOBS);
+    };
+    const follow = async (version?: Value): Promise<Value> =>
+      await this.#follow(id, await this.#disclosing(id, "admitted", { id }), name, version);
+    await wrote(
+      Array.from({ length: 40 }, (_, at) => ({
+        [name === TASKS ? "t" : "k"]: `item ${at} of the list, a line of text`,
+      })),
+      "e1",
+    );
+    const version = valueField(await follow(), "control");
+    if (version === undefined) this.#fail("read", "a follow of a list named no version");
+    const items = [...valueItems(this.#rowValue(key, name))];
+    edited(items);
+    await wrote(items, "e2");
+    return valueText(valueField(await follow(version), "kind"));
   }
 
   /** What a follow of a note's `name` tells a reader who holds it as it stood once his page showed it
@@ -9675,6 +9699,27 @@ export class Replay {
               ],
             );
           }
+          // docs/spec/fields/log.yaml, Follow; principles.Cost
+          const edits: [string, "items" | typeof TASKS, (items: Value[]) => void][] = [
+            ["put", "items", (items) => items.splice(7, 0, { k: "added" })],
+            [
+              "changed",
+              "items",
+              (items) => items.splice(7, 1, { ...record(items[7] ?? null), k: "changed" }),
+            ],
+            ["dropped", "items", (items) => items.splice(7, 1)],
+            [
+              "typed in",
+              TASKS,
+              (items) => items.splice(7, 1, { ...record(items[7] ?? null), t: "item 7, typed in" }),
+            ],
+          ];
+          for (const [way, name, edited] of edits)
+            this.#alike(
+              `listed ${way}`,
+              `a follow of ${name} one write behind, an item of it ${way},`,
+              [await new Replay(this.seed).#itemed(name, edited), "followed"],
+            );
           const unreached = await new Replay(this.seed).#restoredBeside("shown", "retyped");
           this.#say(`restored beside, unreached: ${JSON.stringify(unreached)}`);
           if (unreached.verdict !== "replaced")

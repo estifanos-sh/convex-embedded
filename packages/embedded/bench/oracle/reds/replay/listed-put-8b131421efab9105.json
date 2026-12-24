@@ -1,0 +1,6 @@
+{
+  "side": "replay",
+  "check": "listed put",
+  "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+  "cause": "a follow hands no fold of a list, a tree or a keyed field, so an open page is answered the chunks an edit touched: of 40 short items, one item put is 3,172 bytes where its fold is 391 (docs/spec/fields/log.yaml, Follow; packages/embedded/src/component/chunked/answer.ts, chunks)"
+}

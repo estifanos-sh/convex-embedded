@@ -1,0 +1,6 @@
+{
+  "side": "replay",
+  "check": "listed typed in",
+  "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+  "cause": "as listed put, one character typed into an item's text: 2,913 bytes where its fold is 358 (docs/spec/fields/log.yaml, Follow; packages/embedded/src/component/chunked/answer.ts, chunks)"
+}
