@@ -21,7 +21,7 @@ import { ConvexReads } from "../../src/component/chunked/reads";
 import { ConvexStore } from "../../src/component/chunked/store";
 import { Admissions } from "../../src/component/sequenced/admissions";
 import type { Frame } from "../../src/component/viewed";
-import { writerTie } from "../../src/component/chunked/records";
+import { Records, writerTie } from "../../src/component/chunked/records";
 import { digest } from "../../src/component/chunked/version";
 import { Meter } from "../../src/component/meter";
 import { Lineage } from "../../src/component/sequenced/lineage";
@@ -3963,6 +3963,65 @@ export class Replay {
           await imported(false);
           if ((await caps()) === rotated)
             this.#fail("refused", `an imported stamp holding no secret kept the caps`);
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/sync/reset.md, Folded, Denied: a record a push of an earlier release logged in a held
+   * field's `chunkRows`, never folded, neither holds the reset of its deployment nor vanishes: the
+   * reset ends, and its writer reads the record denied. */
+  async leftover(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const { id } = await this.#grown();
+          const field = Lineage.ref(App.TABLE, id, "body");
+          const named = this.#store.docs("chunkNames").find((doc) => doc.field === field);
+          const writer = String(named?.writer);
+          const counter = 1_000_000;
+          await this.#store.write(async (ctx) => {
+            await ctx.db.insert("chunkRows", {
+              field,
+              rowId: id,
+              name: "body",
+              ts: commitTsPlaceholder,
+              seq: counter + 1,
+              writer,
+              records: new Uint8Array(
+                new Records([{ counter, record: counter, ops: [] }]).encode(writer),
+              ).buffer,
+            });
+            const stamp = await ctx.db.query("contracts").first();
+            if (stamp === null)
+              await ctx.db.insert("contracts", {
+                wire: "another contract",
+                status: { kind: "unbegun" },
+              });
+            else await ctx.db.patch("contracts", stamp._id, { wire: "another contract" });
+          });
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          const { failed } = await this.#registry.drain(JOBS);
+          if (failed.length > 0) this.#fail("threw", `the reset failed: ${failed.join("; ")}`);
+          const [stamp] = this.#store.docs("contracts");
+          const [slice] = this.#store.docs("slices");
+          if (stamp?.wire !== CURRENT_WIRE_CONTRACT_ID || record(stamp.status)?.kind !== "begun")
+            this.#fail(
+              "threw",
+              `a reset over a logged row nothing folds stands ${JSON.stringify(stamp?.status)}, its slice ${JSON.stringify(slice?.status)}`,
+            );
+          const denied = this.#store.docs("denials").some((doc) => doc.writer === writer);
+          if (!denied)
+            this.#fail(
+              "refused",
+              "the reset cleared a logged record its writer never reads denied",
+            );
         });
         return undefined;
       } catch (error) {
