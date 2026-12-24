@@ -3784,8 +3784,10 @@ interface Shape {
   read?: "page" | "rerun" | "get";
   /** Its handler reads its caller's user first, on every arm: the shapes a report of an app's cost quotes. */
   checked?: true;
-  /** `writers` writers each typing its own mark into its own paragraph of one text at once. */
-  typed?: { writers: number };
+  /** `writers` writers each typing its own mark into its own paragraph of one text, at once or
+   * each `gap` ms after the one before it, on the text its own client showed it last. The gap that
+   * meets a landing moves with the machine's speed; `core raced writer` meets it at every speed. */
+  typed?: { writers: number; gap?: number };
   /**
    * One writer typing into one text every `every` ms, waiting on no answer, each keystroke the
    * text its own client shows with one mark more, as a controlled input writes it; `lag`: its
@@ -3834,6 +3836,11 @@ const SHAPES: readonly Shape[] = [
     name: "two writers typing into different paragraphs of one text at once",
     typed: { writers: 2 },
   },
+  ...[25, 35, 50, 75].map((gap) => ({
+    key: `typeTwo${gap}`,
+    name: `two writers typing into different paragraphs of one text, ${gap} ms apart`,
+    typed: { writers: 2, gap },
+  })),
   { key: "typeLone20", name: "one writer typing into one text every 50 ms", typing: { every: 50 } },
   {
     key: "typeLag5",
@@ -4039,7 +4046,7 @@ const shapesAxis = async (size: number): Promise<void> => {
         // Each writer types its mark into its own paragraph of the text its client shows, through
         // `type`, as an editor writes after a keystroke; a round keeps the deployment's text where
         // it is the round's text with every mark in its paragraph and nothing else changed.
-        const count = shape.typed.writers;
+        const { writers: count, gap = 0 } = shape.typed;
         const paragraphs = 2 * count;
         const seed = paragraphed(paragraphs);
         // A base each writer can mark: every paragraph there, each with a space past column 40.
@@ -4054,6 +4061,8 @@ const shapesAxis = async (size: number): Promise<void> => {
           id: string;
           /** `guard` ends a wait that would never end: the owner's `rounds`, its STUCK. */
           shown(base: string, guard: Promise<number>): Promise<string>;
+          /** The text it shows now, none while it waits for one. */
+          current(): Promise<string | undefined>;
           stop(): Promise<void>;
         }
         const views = await timed(`${window} seed`, async (): Promise<View[]> => {
@@ -4088,6 +4097,7 @@ const shapesAxis = async (size: number): Promise<void> => {
                     await each.until("typed", `"f0":${JSON.stringify(base)}`);
                     return text(record(await each.ask("read", { tag: "typed" }))?.f0) ?? "";
                   },
+                  current: async () => text(record(await each.ask("read", { tag: "typed" }))?.f0),
                   stop: async () => {
                     await each.ask("drop", { tag: "typed" });
                   },
@@ -4131,6 +4141,7 @@ const shapesAxis = async (size: number): Promise<void> => {
                     );
                   return seen;
                 },
+                current: async () => last,
                 stop: async () => unwatch(),
               };
             }),
@@ -4154,11 +4165,16 @@ const shapesAxis = async (size: number): Promise<void> => {
               if (value !== base) throw new Error(`${window}: writer ${by} shows another text`);
             const began = performance.now();
             const answered = await Promise.all(
-              calling.map((writer, by) =>
-                writer.call([{ id: views[by]?.id ?? "", f0: marked(base, by, at) }]),
-              ),
+              calling.map(async (writer, by) => {
+                if (by === 0 || gap === 0)
+                  return await writer.call([{ id: views[by]?.id ?? "", f0: marked(base, by, at) }]);
+                await new Promise((resolve) => setTimeout(resolve, by * gap));
+                const seen = (await views[by]?.current()) ?? base;
+                return await writer.call([{ id: views[by]?.id ?? "", f0: marked(seen, by, at) }]);
+              }),
             );
-            ms.push(performance.now() - began);
+            // From the last writer's call, so a gapped round reads beside one typed at once.
+            ms.push(performance.now() - began - (count - 1) * gap);
             const called = answered[0]?.local;
             if (called !== undefined) local.push(called);
             await settled();
@@ -4177,6 +4193,9 @@ const shapesAxis = async (size: number): Promise<void> => {
           size,
           operation: `${arm}: ${shape.name}, rounds keeping every mark whole and the rest unchanged`,
           counted: { rounds: samples, kept: passed },
+          ...(arm !== "device" || passed === samples
+            ? {}
+            : { red: `${samples - passed} of ${samples} rounds lost a writer's mark` }),
         });
         if (miss !== undefined) console.log(`typed ${arm} first miss: ${JSON.stringify(miss)}`);
       }
