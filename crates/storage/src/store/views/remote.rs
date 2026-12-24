@@ -282,20 +282,12 @@ impl Envelope<'_> {
         &self,
         from: Bound<i64>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
-        let barrier = self.store.barrier.read();
-        Ok(self
-            .store
-            .read(|txn| txn.push_whole_after(from))?
-            .filter(|queued| barrier.is_none_or(|barrier| queued.push.commit_seq <= barrier)))
+        self.store.read(|txn| txn.push_whole_after(from))
     }
 
     /// docs/spec/sync/keys.yaml, Borne
     pub fn borne(&self, from: Bound<i64>) -> Result<Option<crate::types::Borne>, StorageError> {
-        let barrier = self.store.barrier.read();
-        Ok(self
-            .store
-            .read(|txn| txn.push_borne_after(from))?
-            .filter(|borne| barrier.is_none_or(|barrier| borne.seq <= barrier)))
+        self.store.read(|txn| txn.push_borne_after(from))
     }
 
     pub fn push(&self, mutation_id: &str) -> Result<Option<crate::push::Push>, StorageError> {

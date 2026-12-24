@@ -1284,7 +1284,7 @@ Borne:
     run's sealed writes have it; one for an audience row whose membership of this device's user its
     run inserted is carried by that membership's insert. While this device's account can sign, the push holding the carrier, and every push
     queued after it, waits until the root is signed, a local event, whichever writer it goes under,
-    a writer a reopen retired included; the push then carries the root's own call alone (`g`), its
+    a writer a reopen retired included, and behind a barrier (runtime/kernel.yaml, Barred) as before one; the push then carries the root's own call alone (`g`), its
     root and a successor's `Succeeds`, which the deployment appends through the component as the
     pushing device's principal in the transaction that replays the insert, so no transaction ever
     sees a device's row without its root (fields/sealed.yaml, Rooted). Its pages through its first

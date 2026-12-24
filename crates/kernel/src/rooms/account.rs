@@ -101,10 +101,15 @@ impl super::Rooms {
             // docs/spec/sync/reclaim.yaml, Fresh, Owners
             let retired = store.replica().retired()?;
             let envelope = store.remote().envelope();
+            let barrier = store.barrier().read();
             while let Some(queued) =
                 envelope.whole(self.custodied.map_or(Bound::Unbounded, Bound::Excluded))?
             {
                 let push = queued.push;
+                // docs/spec/runtime/kernel.yaml, Barred
+                if barrier.is_some_and(|barrier| push.commit_seq > barrier) {
+                    break;
+                }
                 let writer = retired
                     .iter()
                     .find(|(_, through)| push.commit_seq <= *through)
