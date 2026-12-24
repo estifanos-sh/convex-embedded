@@ -1068,6 +1068,22 @@ export class Growth {
     return { failed };
   }
 
+  /** docs/spec/sync/peers.yaml, Ranked; principles.Cost ({@link Replay.unitised}): a hosted read
+   * answers a room's row with the units bytes it stores, decoding and encoding none, at 100 and
+   * 1,000 rows. */
+  static async unitised(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    let failed = 0;
+    for (const size of [DERIVED, 10 * DERIVED]) {
+      const { rows, decoded, encoded, held, other } = await new Replay(SEED).unitised(size);
+      const red = decoded + encoded > 0 || held !== rows || other > 0;
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED deployment" : "deployment"} a hosted page of ${rows} rows of one room: ${decoded} units decoded and ${encoded} encoded, ${((decoded + encoded) / rows).toFixed(2)} a row (want none); ${held} rows answered with units, ${other} not as stored${red ? "; replay: sweep unitised" : ""}`,
+      );
+    }
+    return { failed };
+  }
+
   /** docs/spec/fields/disclosure.yaml, Capability; principles.Cost ({@link Replay.identified}): a
    * hosted read absorbs its reader's identity into its seals once a page, not once a row, at 100
    * and 1,000 rows, and each capability is the one the seal made before, byte for byte: signed out,
@@ -5264,6 +5280,7 @@ export class Growth {
       reds += (await Growth.derived(print)).failed;
       reds += (await Growth.filed(print)).failed;
       reds += (await Growth.identified(print)).failed;
+      reds += (await Growth.unitised(print)).failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);

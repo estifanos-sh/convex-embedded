@@ -2429,6 +2429,66 @@ export class Replay {
     });
   }
 
+  /** docs/spec/sync/peers.yaml, Ranked; principles.Cost: a hosted read of `rows` tallies of one
+   * room: the times it decodes a row's stored units and encodes units, the rows it answers with
+   * units, and those whose units are not the bytes their row stores. */
+  async unitised(
+    rows: number,
+  ): Promise<{ rows: number; decoded: number; encoded: number; held: number; other: number }> {
+    return await this.#quiet(async () => {
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      await this.#registry.drain(JOBS);
+      const room = await this.#registry.mutation("notes:seated", { count: rows });
+      await this.#registry.drain(JOBS);
+      const units = Object.getOwnPropertyDescriptor(Embedded.prototype, "units");
+      // oxlint-disable-next-line typescript/unbound-method -- called on its row below
+      const read = units?.get;
+      if (units === undefined || read === undefined) throw new TypeError("Embedded.units is gone");
+      const encode = Embedded.encode;
+      let [decoded, encoded] = [0, 0];
+      Object.defineProperty(Embedded.prototype, "units", {
+        ...units,
+        get(this: Embedded) {
+          if (this.held !== undefined) decoded += 1;
+          return Reflect.apply(read, this, []);
+        },
+      });
+      Embedded.encode = (held) => {
+        encoded += 1;
+        return encode(held);
+      };
+      let page: Value;
+      try {
+        page = await this.#landed(`${Transport.READS}/notes:housed`, {
+          [Transport.READ]: { kind: "open" },
+          [Transport.ARGS]: { room },
+        });
+      } finally {
+        Object.defineProperty(Embedded.prototype, "units", units);
+        Embedded.encode = encode;
+      }
+      const stored = await this.#store.read(this.#store.now, async (ctx) => {
+        const kept = new Map<string, string>();
+        for (const tally of await ctx.app.query(App.TALLIES).collect()) {
+          const { held } = Embedded.decode(tally);
+          if (held !== undefined) kept.set(String(tally._id), Hex.encode(new Uint8Array(held)));
+        }
+        return kept;
+      });
+      let [held, other] = [0, 0];
+      for (const change of valueItems(valueField(page, "changes") ?? [])) {
+        const bytes = valueField(change, "units");
+        if (bytes instanceof ArrayBuffer) held += 1;
+        const want = stored.get(valueText(valueField(change, "rowId")));
+        const got = bytes instanceof ArrayBuffer ? Hex.encode(new Uint8Array(bytes)) : undefined;
+        if (got !== want) other += 1;
+      }
+      return { rows, decoded, encoded, held, other };
+    });
+  }
+
   /** docs/spec/principles.yaml, Cost: a hosted run patching only the plain `n` of each of `size`
    * roomed tallies its run did not insert: the refs and room checks it runs, a row; and `moved`,
    * the moves between rooms named by a minted lineage and by their own ids that such a patch of a
