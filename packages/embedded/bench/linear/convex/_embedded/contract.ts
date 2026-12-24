@@ -679,6 +679,7 @@ const entries = {
     called: { kind: "query", placement: "replicated", visibility: "public" },
     caught: { kind: "mutation", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
+    createFlagged: { kind: "mutation", placement: "replicated", visibility: "public" },
     discard: { kind: "mutation", placement: "replicated", visibility: "public" },
     divulged: { kind: "mutation", placement: "replicated", visibility: "public" },
     edit: {
@@ -773,13 +774,16 @@ const entries = {
       audiences: { vault: "vaults" },
     },
     racked: { kind: "query", placement: "replicated", visibility: "public" },
+    raze: { kind: "mutation", placement: "replicated", visibility: "public" },
     referenced: { kind: "mutation", placement: "replicated", visibility: "public" },
     refused: { kind: "query", placement: "replicated", visibility: "public" },
+    refusedPays: { kind: "query", placement: "replicated", visibility: "public" },
     rehome: { kind: "mutation", placement: "replicated", visibility: "public" },
     relabel: { kind: "mutation", placement: "replicated", visibility: "public" },
     reline: { kind: "mutation", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
     rename: { kind: "mutation", placement: "replicated", visibility: "public" },
+    renumber: { kind: "mutation", placement: "replicated", visibility: "public" },
     repad: { kind: "mutation", placement: "replicated", visibility: "public" },
     repay: {
       kind: "mutation",
@@ -865,7 +869,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "52b6dc0b1e900ad2b2e982ab9704aab996c4d47e2b22e9ea19fb0d9fa9335175";
+export const moduleGraphHash = "7bc1f8e17ba5f922dbc8d29c946c073a61f5b4c2b6e7081a2f8e6e3651875e7a";
 
 export const schemaHash = "0ecef13402613afcf6935f2911828b3f55db2cc1d74f1ccd6ed41ebfd2ea2717";
 

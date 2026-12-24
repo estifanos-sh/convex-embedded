@@ -4,8 +4,8 @@ use super::chain;
 use super::{
     Account, Anchor, Audience, BTreeMap, BTreeSet, Chain, Counted, Digest, Entropy, Found, Held,
     Holder, Holdings, KEY_ID, Key, KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member,
-    Name, Need, Op, Recipient, Resend, Resolve, Ring, Seated, Successor, Tended, eras, ordinal,
-    room, wrap_of,
+    Name, Op, Recipient, Resend, Resolve, Ring, Seated, Successor, Tended, eras, ordinal, room,
+    wrap_of,
 };
 
 /// docs/spec/sync/keys.yaml, Reappended
@@ -1103,9 +1103,7 @@ impl Keys {
         }
         audience.prior = Some(Box::new(prior));
         // docs/spec/sync/sealer.yaml, Needed
-        if audience.need == Need::Read {
-            audience.need = Need::Asked;
-        }
+        audience.restart();
         self.counted.succeeded += 1;
         let members: Vec<Digest> = audience.ring.named.union(&left).copied().collect();
         audience.left = left;

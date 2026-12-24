@@ -1,10 +1,10 @@
 //! docs/spec/sync/sealer.yaml, Asked
 
 use super::{
-    Audience, BTreeMap, BTreeSet, Digest, ENTRIES, FIND, Found, HANDLE, Hex, KEY_ID, KeyringUnsent,
-    Keys, Log, Need, Object, PAGE, RECIPIENTS, RING, Ring, SENDERS, Signed, StorageError, Tended,
-    Value, WRAP, Wrapped, Wraps, args, fixed, float, number, ordinal, read, refused, roots_of,
-    text,
+    Asker, Audience, BTreeMap, BTreeSet, Digest, ENTRIES, FIND, Found, HANDLE, Hex, KEY_ID,
+    KeyringUnsent, Keys, Log, Need, Object, PAGE, RECIPIENTS, RING, Ring, SENDERS, Signed,
+    StorageError, Tended, Value, WRAP, Wrapped, Wraps, args, fixed, float, number, ordinal, read,
+    refused, roots_of, text,
 };
 use remote::KeyringSource as Source;
 
@@ -420,9 +420,23 @@ impl Keys {
         if self.audiences.get(name).is_some_and(Tended::asked) {
             return false;
         }
-        self.audiences.hold(name, Tended::kept).need = Need::Asked;
+        self.audiences.hold(name, Tended::kept).need = Need::Asked(Asker::Act);
         self.seats.touch(name);
         true
+    }
+
+    /// docs/spec/sync/sealer.yaml, Needed; docs/spec/sync/keys.yaml, Hosted
+    pub(super) fn need_opened(&mut self, name: &(String, String)) {
+        if self.audiences.get(name).is_some_and(Tended::valued) {
+            return;
+        }
+        self.need(name);
+        if let Some(held) = self.audiences.get_mut(name) {
+            held.need = match held.need {
+                Need::Read(_) => Need::Read(Asker::Value),
+                Need::Kept | Need::Seated | Need::Asked(_) => Need::Asked(Asker::Value),
+            };
+        }
     }
 
     /// docs/spec/sync/sealer.yaml, Needed
@@ -437,9 +451,7 @@ impl Keys {
 
     /// docs/spec/sync/sealer.yaml, Needed
     pub(super) fn current(&self, name: &(String, String)) -> bool {
-        self.audiences
-            .get(name)
-            .is_some_and(|seated| seated.need == Need::Read)
+        self.audiences.get(name).is_some_and(Tended::read)
             || self
                 .audiences
                 .get(name)
@@ -453,7 +465,7 @@ impl Keys {
             .audiences
             .iter()
             .filter(|(_, held)| {
-                held.need == Need::Read
+                held.read()
                     || held.ring.stood()
                     || held.next.held().is_some_and(|next| next.ring.stood())
             })
@@ -463,9 +475,7 @@ impl Keys {
             let Some(held) = self.audiences.get_mut(&name) else {
                 continue;
             };
-            if held.need == Need::Read {
-                held.need = Need::Asked;
-            }
+            held.restart();
             held.ring.named(true, None);
             if let Some(next) = held.next.held_mut() {
                 next.ring.named(true, None);
@@ -482,7 +492,7 @@ impl Keys {
                 .is_some_and(|held| held.asked() && held.root() == Some(*root))
             && let Some(seated) = self.audiences.get_mut(name)
         {
-            return std::mem::replace(&mut seated.need, Need::Read) != Need::Read;
+            return seated.answer();
         }
         false
     }
@@ -1216,15 +1226,13 @@ impl Keys {
                     None if audience.found == Found::Refused => Found::Refused,
                     None => Found::Unrooted,
                 };
-                let moved = audience.found != found;
+                let changed = audience.found != found;
                 audience.found = found;
                 // docs/spec/sync/sealer.yaml, Needed
-                if matches!(found, Found::Unrooted | Found::Refused)
+                let moved = matches!(found, Found::Unrooted | Found::Refused)
                     && audience.ring.log.is_none()
-                    && audience.asked()
-                {
-                    audience.need = Need::Read;
-                }
+                    && audience.answer()
+                    || changed;
                 if found == Found::Unrooted {
                     self.unrooted_rows
                         .insert((table.to_owned(), row.to_owned()));

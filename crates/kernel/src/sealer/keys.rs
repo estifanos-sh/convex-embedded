@@ -915,8 +915,15 @@ type Grantee = (Digest, [u8; 32]);
 enum Need {
     Kept,
     Seated,
-    Asked,
-    Read,
+    Asked(Asker),
+    Read(Asker),
+}
+
+/// docs/spec/sync/sealer.yaml, Needed; docs/spec/sync/keys.yaml, Hosted
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asker {
+    Act,
+    Value,
 }
 
 /// docs/spec/sync/sealer.yaml, Needed
@@ -944,7 +951,36 @@ impl Tended {
 
     /// docs/spec/sync/sealer.yaml, Needed, Asked
     fn asked(&self) -> bool {
-        matches!(self.need, Need::Asked | Need::Read)
+        matches!(self.need, Need::Asked(_) | Need::Read(_))
+    }
+
+    /// docs/spec/sync/sealer.yaml, Needed, Asked
+    const fn read(&self) -> bool {
+        matches!(self.need, Need::Read(_))
+    }
+
+    /// docs/spec/sync/keys.yaml, Hosted
+    const fn valued(&self) -> bool {
+        matches!(
+            self.need,
+            Need::Asked(Asker::Value) | Need::Read(Asker::Value)
+        )
+    }
+
+    /// docs/spec/sync/sealer.yaml, Needed
+    fn answer(&mut self) -> bool {
+        let Need::Asked(asker) = self.need else {
+            return false;
+        };
+        self.need = Need::Read(asker);
+        true
+    }
+
+    /// docs/spec/sync/sealer.yaml, Needed
+    fn restart(&mut self) {
+        if let Need::Read(asker) = self.need {
+            self.need = Need::Asked(asker);
+        }
     }
 }
 

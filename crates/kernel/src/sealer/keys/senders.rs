@@ -376,7 +376,7 @@ impl Keys {
                 wait("account key of this device")
             });
         }
-        self.need(&name);
+        self.need_opened(&name);
         let row = self.audiences.hold(&name, Tended::kept);
         // docs/spec/sync/sealer.yaml, Asked
         let seated = under.generation >= row.succession().1;
@@ -519,12 +519,13 @@ impl Keys {
             return Ok(());
         }
         held.missing.entry(at).or_default().insert(handle);
-        let exhausted = held.exhausted.contains(&(at, handle));
+        // docs/spec/sync/sealer.yaml, Asked
+        let ended = held.failed || held.exhausted.contains(&(at, handle));
         if let Some(log) = uncovered {
             return Err(self.uncovered(audience, log, &root, asking));
         }
         // docs/spec/sync/keys.yaml, Sender
-        Err(if exhausted {
+        Err(if ended {
             Unopened::Unheld("sender record")
         } else {
             wait("sender record")

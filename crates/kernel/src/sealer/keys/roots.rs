@@ -749,6 +749,7 @@ impl Keys {
             };
             if audience.root().is_some()
                 || audience.found != Found::Unrooted
+                || audience.valued()
                 || value::Minted::decode(&name.1).is_none()
             {
                 continue;
