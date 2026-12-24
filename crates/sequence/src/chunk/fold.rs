@@ -1321,12 +1321,7 @@ impl<'a> Inner<'a> {
                 None => listed(each, &|_| true)?
                     .ok_or_else(|| Error::mismatch("a held item written without its _id"))?,
             };
-            if fresh.is_none()
-                && self
-                    .contained
-                    .first()
-                    .is_some_and(|path| views.unmoved(&self.at(id, path)))
-            {
+            if fresh.is_none() && views.unmoved(&self.at(id, &[])) {
                 continue;
             }
             for path in &self.contained {

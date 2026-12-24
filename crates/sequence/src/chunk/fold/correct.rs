@@ -322,21 +322,33 @@ pub(crate) fn correct(kind: &Kind, reader: &mut Reader<'_>, out: &mut Bytes) -> 
     let mut views = Vec::with_capacity(count.min(1024));
     for _ in 0..count {
         let address = address(reader)?;
-        views.push((
-            address,
-            Base::read(reader)?,
-            Documents::read(reader, false)?,
-        ));
+        let held = reader
+            .bool()?
+            .then(|| Ok::<_, Error>((Base::read(reader)?, Documents::read(reader, false)?)))
+            .transpose()?;
+        views.push((address, held));
     }
     let lent: Vec<_> = views
         .iter()
-        .map(|(address, base, documents)| (address, Lent::new(base, documents)))
+        .map(|(address, held)| {
+            (
+                address,
+                held.as_ref()
+                    .map(|(base, documents)| Lent::new(base, documents)),
+            )
+        })
         .collect();
-    let views = Addressed(
-        lent.iter()
-            .map(|(address, lent)| (address.as_slice(), lent.view()))
-            .collect(),
-    );
+    let mut views = Addressed(Chosen::default());
+    for (address, lent) in &lent {
+        match lent {
+            Some(lent) => {
+                views.0.insert(address.as_slice(), Some(lent.view()));
+            }
+            None => {
+                views.0.entry(address.as_slice()).or_insert(None);
+            }
+        }
+    }
     let mut edited = Vec::new();
     for part in &parts {
         part.edit(
@@ -360,17 +372,18 @@ pub(crate) fn correct(kind: &Kind, reader: &mut Reader<'_>, out: &mut Bytes) -> 
 }
 
 /// docs/spec/principles.yaml, Cost
-struct Addressed<'a>(Chosen<&'a [String], View<'a>>);
+struct Addressed<'a>(Chosen<&'a [String], Option<View<'a>>>);
 
 impl Views for Addressed<'_> {
     fn unmoved(&self, address: &[String]) -> bool {
-        !self.0.contains_key(address)
+        matches!(self.0.get(address), Some(None))
     }
 
     fn view(&self, address: &[String]) -> Result<View<'_>, Error> {
         self.0
             .get(address)
             .copied()
+            .flatten()
             .ok_or_else(|| Error::mismatch("a container its views do not hold"))
     }
 }

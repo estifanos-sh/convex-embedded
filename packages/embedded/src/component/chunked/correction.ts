@@ -36,10 +36,10 @@ export interface Sought {
   readonly takes: readonly Take[];
 }
 
-export interface Lent {
-  readonly address: Address;
-  readonly view: View;
-}
+/** {@link Composed} */
+export type Lent =
+  | { readonly kind: "view"; readonly address: Address; readonly view: View }
+  | { readonly kind: "unmoved"; readonly address: Address };
 
 const TAGS = { whole: 0, items: 1, written: 2, stood: 3 } as const satisfies Record<
   Take["kind"],
@@ -143,15 +143,16 @@ export class Correction {
     const held = new Map(
       Array.isArray(shown) ? shown.map((each) => [valueField(each, "_id"), each]) : [],
     );
-    return written.flatMap((each) => {
+    return written.flatMap((each): Lent[] => {
       const name = valueField(each, "_id");
-      const was = held.get(name);
-      if (was !== undefined && equalValues(was, each)) return [];
       const id = typeof name === "string" ? ItemId.decode(name) : undefined;
       if (id === undefined) return [];
+      const item = [...address, Fold.segment(id)];
+      const was = held.get(name);
+      if (was !== undefined && equalValues(was, each)) return [{ kind: "unmoved", address: item }];
       return contained.map((path) => {
-        const at = [...address, Fold.segment(id), ...path];
-        return { address: at, view: views.view(at) };
+        const at = [...item, ...path];
+        return { kind: "view", address: at, view: views.view(at) };
       });
     });
   }
@@ -184,6 +185,8 @@ export class Correction {
       out.count(lent.length);
       for (const each of lent) {
         writeAddress(out, each.address);
+        out.bool(each.kind === "view");
+        if (each.kind !== "view") continue;
         writeBase(out, each.view);
         writeDocuments(out, each.view);
       }
