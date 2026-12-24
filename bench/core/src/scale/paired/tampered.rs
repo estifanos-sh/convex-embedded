@@ -58,6 +58,8 @@ const FORGIVEN: u32 = 9_119;
 const UNORDERED: [u32; 2] = [9_120, 9_121];
 /// Bob's watch of the list of file rows that catches a refusal and then throws.
 const RACKED: u32 = 9_122;
+/// Bob's watch of the list that catches a refusal and returns each row it reads beside its URL.
+const WHOLE: u32 = 9_123;
 
 /// Where a sealed file's header names its sender's handle.
 const HANDLE: usize = 2;
@@ -302,6 +304,7 @@ fn listed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     let opts = object(&[("numItems", Value::Float64(10.0)), ("cursor", Value::Null)]);
     let paged = object(&[("vault", vault.hosted.clone()), ("paginationOpts", opts)]);
     watch(&mut world, 1, PAGED, "vaults:leafed", &paged)?;
+    watch(&mut world, 1, WHOLE, "vaults:racked", &caught)?;
     let files = alone(&mut world, &vault)?;
     eprintln!(
         "tampered: {:?}, alone {files:?}",
@@ -325,8 +328,6 @@ fn listed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         left(&world, &files),
         0,
     );
-    // his next push carries the rows his lists now read and return none of, so his own write
-    // answers them offline (docs/spec/sync/pages.yaml, Unreturned)
     swap(&mut world, 1, &vault, 0)?;
     world.settle()?;
     world.network(1, false)?;
@@ -405,28 +406,61 @@ fn failures(world: &World, before: usize, watches: &[u32]) -> Vec<String> {
         .collect()
 }
 
+/// The URLs [`WHOLE`] shows, in order.
+fn whole(world: &World) -> Vec<Option<Value>> {
+    match shown(world, WHOLE) {
+        Shown::Returned(Value::Array(items)) => {
+            items.iter().map(|item| item.get("url").cloned()).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Bob, offline, names the vault's first file in its last row, whose lists still catch the refusal
-/// of the second, and reconnects: what they answer over his own write, at each step.
+/// of the second, and reconnects. The three that return no row keep the answer they showed whole,
+/// each file's own URL in it, until the deployment answers the write; the one that returns every row
+/// it reads shows the write at once (docs/spec/queries/watches.yaml, Unreturned, Holds;
+/// docs/spec/fields/sealed.yaml, Served).
 fn own(world: &mut World, vault: &Vault, files: &[Value]) -> Result<bool, String> {
     let [first, refused, _] = files else {
         return Err(format!("the vault lists {} files", files.len()));
     };
     let files = [first.clone(), refused.clone(), first.clone()];
+    let written: Vec<_> = files.iter().cloned().map(Some).collect();
+    let lists = |world: &World| [CAUGHT, LATE, PAGED].map(|watch| shown(world, watch));
+    let before = lists(world);
     swap(world, 1, vault, 2)?;
-    let mut lists = vec![left(world, &files)];
-    world.network(1, true)?;
-    lists.push(left(world, &files));
-    world.settle()?;
-    lists.push(left(world, &files));
-    eprintln!(
-        "tampered: own {lists:?} {:?}",
-        [CAUGHT, LATE, PAGED].map(|watch| shown(world, watch))
-    );
-    let own = exact(
+    let offline = lists(world);
+    let own = whole(world);
+    eprintln!("tampered: own write, before {before:?}, offline {offline:?}, by rows {own:?}");
+    let moved = before.iter().zip(&offline).filter(|(was, now)| was != now);
+    let kept = exact(
         ITEM,
-        "the same lists over the device's own write to a row of theirs, offline, as it reconnects and once it settles",
+        "the same lists, which return no row, keep their answer whole over the device's own offline write to a row of theirs, each file's own URL in it",
+        "lists moved",
+        moved.count() as u64,
+        0,
+    );
+    let covered = exact(
+        ITEM,
+        "a list that returns each row beside its file's URL shows that write at once, the newly named file's own URL in it",
         "lists left",
-        lists.iter().sum(),
+        u64::from(own != written),
+        0,
+    );
+    world.network(1, true)?;
+    let mut late = left(world, &files);
+    world.settle()?;
+    late += left(world, &files) + u64::from(whole(world) != written);
+    eprintln!(
+        "tampered: own write landed, {late} left, {:?}",
+        lists(world)
+    );
+    let landed = exact(
+        ITEM,
+        "each of those lists shows the write as the device reconnects and once it settles",
+        "lists left",
+        late,
         0,
     );
     let before = heard(world);
@@ -448,13 +482,12 @@ fn own(world: &mut World, vault: &Vault, files: &[Value]) -> Result<bool, String
         failed.len() as u64 + lists + u64::from(files.len() != 4),
         0,
     );
-    Ok(own & added)
+    Ok(kept & covered & landed & added)
 }
 
-/// Bob, offline, names the vault's first file in its last row before any push of his carried the rows
-/// his list that catches the refusal now reads and returns none of: the list keeps the deployment's
-/// copy, its last file the old one, until the write lands (docs/spec/queries/watches.yaml,
-/// Unreturned).
+/// Bob, offline, names the vault's first file in its last row: his list that catches the refusal
+/// keeps the deployment's copy, its last file the old one, until the write lands
+/// (docs/spec/queries/watches.yaml, Unreturned).
 fn unpushed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     let (mut world, vault, _) = world(pack, program, dir, Tamper::Suite)?;
     let files = alone(&mut world, &vault)?;
@@ -475,7 +508,7 @@ fn unpushed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     );
     let copied = exact(
         ITEM,
-        "a list that catches a refusal keeps the deployment's copy over the device's own offline write while no push has carried what it reads and does not return",
+        "a list that catches a refusal keeps the deployment's copy over the device's own offline write until the write lands",
         "lists showing the write",
         u64::from(!copied),
         0,
@@ -624,9 +657,9 @@ fn partial(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     ))
 }
 
-/// Bob, offline, names the vault's first file in its last row before a push carried what his list
-/// reads, so the list keeps the deployment's copy, and no run of his opens the last file it names,
-/// which his device holds: how many of its URLs are the deployment's, of an envelope.
+/// Bob, offline, names the vault's first file in its last row, so his list keeps the deployment's
+/// copy, and no run of his opens the last file it names, which his device holds: how many of its URLs
+/// are the deployment's, of an envelope.
 fn unopened(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     let (mut world, vault) = shelved(pack, program, dir)?;
     let list = object(&[
@@ -1064,6 +1097,14 @@ fn read(world: &mut World, kind: CallKind, name: &str, args: &Value) -> (u64, Op
     (tried, answered.ok().flatten())
 }
 
+/// How many items of the list `answer` hold `value` at `field`. Each list returns every row it reads,
+/// so its device's own run answers it (docs/spec/queries/watches.yaml, Unreturned).
+fn counted(answer: Option<&Value>, field: &str, value: &Value) -> usize {
+    (answer.and_then(Value::as_array).unwrap_or_default().iter())
+        .filter(|item| item.get(field) == Some(value))
+        .count()
+}
+
 /// An altered envelope `rows` rows of the vault name: what one query that reads its URL costs, what
 /// one that reads it for each of those rows does, and a device action that awaits after each.
 fn shared(pack: &str, program: &str, dir: &Path, rows: u32) -> Result<[u64; 3], String> {
@@ -1088,7 +1129,8 @@ fn shared(pack: &str, program: &str, dir: &Path, rows: u32) -> Result<[u64; 3], 
         return Err(format!("an altered envelope answered {url:?}"));
     }
     let every = object(&[("vault", vault.hosted)]);
-    let (each, count) = read(&mut world, CallKind::Query, "vaults:refused", &every);
+    let (each, listed) = read(&mut world, CallKind::Query, "vaults:refused", &every);
+    let refused = counted(listed.as_ref(), "refused", &Value::Boolean(true));
     let reads = Value::Float64(f64::from(rows));
     let polling = object(&[("id", Value::String(file)), ("reads", reads.clone())]);
     let (polled, polls) = read(
@@ -1097,9 +1139,9 @@ fn shared(pack: &str, program: &str, dir: &Path, rows: u32) -> Result<[u64; 3], 
         "local/files:filePolled",
         &polling,
     );
-    if [&count, &polls] != [&Some(reads.clone()), &Some(reads)] {
+    if refused != rows as usize || polls != Some(reads) {
         return Err(format!(
-            "{rows} rows' reads are refused {count:?} and {polls:?} times"
+            "{rows} rows' reads are refused {refused} and {polls:?} times"
         ));
     }
     world.socket.close();
@@ -1126,12 +1168,10 @@ fn loading(pack: &str, program: &str, dir: &Path, rows: u32) -> Result<u64, Stri
         ("caught", Value::Boolean(true)),
         ("count", Value::Float64(f64::from(rows + 10))),
     ]);
-    let (first, answer) = read(&mut world, CallKind::Query, "vaults:linked", &every);
-    let (again, _) = read(&mut world, CallKind::Query, "vaults:linked", &every);
+    let (first, answer) = read(&mut world, CallKind::Query, "vaults:racked", &every);
+    let (again, _) = read(&mut world, CallKind::Query, "vaults:racked", &every);
     world.socket.close();
-    let refused = answer.as_ref().and_then(Value::as_array).map_or(0, |urls| {
-        urls.iter().filter(|url| **url == Value::Null).count()
-    });
+    let refused = counted(answer.as_ref(), "url", &Value::Null);
     if refused != rows as usize || first <= again {
         return Err(format!(
             "{first} tries, then {again} once the record is read, {refused} of {rows} refused"

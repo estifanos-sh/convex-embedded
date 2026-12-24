@@ -1494,8 +1494,8 @@ export const attached = replicated.query({
       .take(count ?? 10),
 });
 
-/** How many of `vault`'s file rows name in `also` a file whose URL is refused, each row's read by
- * this one run (docs/spec/fields/sealed.yaml, Served). */
+/** Each of `vault`'s file rows beside whether the URL of the file its `also` names is refused, each
+ * read by this one run (docs/spec/fields/sealed.yaml, Served). */
 export const refused = replicated.query({
   args: { vault: v.id("vaults") },
   handler: async (ctx, { vault }) => {
@@ -1503,14 +1503,15 @@ export const refused = replicated.query({
       .query("sealedFiles")
       .withIndex("by_vault", (q) => q.eq("vault", vault))
       .collect();
-    let count = 0;
-    for (const { also } of rows)
+    const read = [];
+    for (const row of rows)
       try {
-        if (also !== undefined) await ctx.storage.getUrl(also);
+        if (row.also !== undefined) await ctx.storage.getUrl(row.also);
+        read.push({ row, refused: false });
       } catch {
-        count += 1;
+        read.push({ row, refused: true });
       }
-    return count;
+    return read;
   },
 });
 
@@ -1536,20 +1537,26 @@ export const linked = replicated.query({
   },
 });
 
-/** `linked`'s list, each file's row whole beside its URL, a refused file caught and an error of its
- * own thrown, which the deployment's run, opening no file, never throws. */
+/** `linked`'s list, each file's row whole beside its URL, a refused file caught: `null` in its URL's
+ * place where `caught`, and otherwise an error of its own thrown, which the deployment's run, opening
+ * no file, never throws. */
 export const racked = replicated.query({
-  args: { vault: v.id("vaults") },
-  handler: async (ctx, { vault }) => {
+  args: {
+    vault: v.id("vaults"),
+    caught: v.optional(v.boolean()),
+    count: v.optional(v.number()),
+  },
+  handler: async (ctx, { vault, caught, count }) => {
     const rows = await ctx.db
       .query("sealedFiles")
       .withIndex("by_vault", (q) => q.eq("vault", vault))
-      .take(10);
+      .take(count ?? 10);
     return await Promise.all(
       rows.map(async (row) => {
         try {
           return { row, url: row.file === undefined ? null : await ctx.storage.getUrl(row.file) };
         } catch {
+          if (caught === true) return { row, url: null };
           throw new ConvexError({ code: "UNOPENED" });
         }
       }),
