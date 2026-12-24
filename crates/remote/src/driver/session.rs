@@ -1479,10 +1479,12 @@ impl Session {
             named: named.clone(),
             owed: false,
         };
-        self.query_args(
+        // docs/spec/sync/auth/switch.yaml, InPlace
+        self.read_args(
             waiter,
             protocol::pull_function()?.into_udf_path(),
             protocol::identity_args(&[CURRENT_WIRE_CONTRACT_ID], named),
+            None,
         )?;
         Ok(())
     }

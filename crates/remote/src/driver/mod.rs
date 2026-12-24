@@ -1830,8 +1830,18 @@ impl RemoteDriver {
 
     /// docs/spec/sync/auth/switch.yaml, `InPlace`
     fn identify(&mut self) -> RemoteResult<()> {
-        if !self.session.ops.identifying() {
-            self.session.identity_read(self.reader)?;
+        if self.session.ops.asking() {
+            return Ok(());
+        }
+        let waiting = self.session.ops.calls();
+        if waiting.is_empty() {
+            return self.session.identity_read(self.reader);
+        }
+        for (call, query) in waiting {
+            if let Some(query) = query {
+                self.session.base.unsubscribe(query);
+            }
+            self.session.identity_read(call)?;
         }
         Ok(())
     }

@@ -4,11 +4,12 @@ InPlace:
   rule: >-
     A session authenticates one way, at its start, at a new holder or source of its provider and at
     a token read again (Refreshed): it sends `Authenticate` with the token on its socket, nothing for
-    a session that names no one, and reads the identity the deployment accepts; connection, queries
-    and reconnect state carry on, counting no connection or failure, and a socket still opening
-    reopens under the new token. An identity that keeps the store's partition keeps what each page's
-    watch follows, so a field's tail that watch answers lands the writes waiting on it
-    (fields/feeds.yaml, Tail).
+    a session that names no one, and reads the identity the deployment accepts, in a query of its
+    own asked after that `Authenticate`, so no answer to an earlier read settles the session;
+    connection, queries and reconnect state carry on, counting no connection or failure, and a
+    socket still opening reopens under the new token. An identity that keeps the store's partition
+    keeps what each page's watch follows, so a field's tail that watch answers lands the writes
+    waiting on it (fields/feeds.yaml, Tail).
   from: [principles.Convex, fields/feeds.Tail, principles.NoLoss, principles.Authorization]
 
 Paused:

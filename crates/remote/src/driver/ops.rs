@@ -546,18 +546,6 @@ impl Operations {
             .any(|host| matches!(host, Host::Identity { .. }))
     }
 
-    /// docs/spec/sync/remote.yaml, Identified
-    pub(crate) fn identifying(&self) -> bool {
-        self.host
-            .values()
-            .any(|host| matches!(host, Host::Identity { .. }))
-            || self
-                .queries
-                .values()
-                .chain(self.parked.iter().map(|(_, waiter, _)| waiter))
-                .any(|waiter| matches!(waiter, Waiter::Identity { .. }))
-    }
-
     pub(crate) fn watching(&self) -> bool {
         self.parked
             .iter()
