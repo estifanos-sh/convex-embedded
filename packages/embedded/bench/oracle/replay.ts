@@ -93,6 +93,7 @@ import { Nested } from "../walker/nested";
 import {
   App,
   EMPTY,
+  OUTLINE,
   REFS,
   FORGED,
   HELD,
@@ -102,7 +103,6 @@ import {
   GLOSSES,
   column,
   typed,
-  OUTLINE,
   TASKS,
   ending,
   optioned,
@@ -8413,6 +8413,71 @@ export class Replay {
     return [await told(version), await told()];
   }
 
+  /** What the tail of a logged `field` hands a reader who was shown it as `shown`, once other
+   * devices wrote it `written` and then `shown` again, `barred` meanwhile or not: whether his read
+   * past the cursor he holds, and one holding none of it, is handed `secret`. */
+  async #tailed(
+    field: string,
+    shown: { t: string },
+    written: (item: Value) => Value,
+    secret: string,
+    barred: boolean,
+  ): Promise<[string, string]> {
+    const { key, id } = await this.#inserted();
+    const writers = ["e1", "e2", "e3"].map((byte) => byte.repeat(16)).values();
+    const lay = async (value: Value): Promise<Value> => {
+      const writer = writers.next().value;
+      if (writer === undefined) this.#fail("threw", "a write past the writers");
+      const args = { id, field, value };
+      const sent = this.#sent("lay", args, 0, key, false, [], undefined, () => undefined);
+      await this.#push([{ ...sent, asked: true }], writer);
+      await this.#registry.drain(JOBS);
+      const row = this.#store.docs(this.#store.scoped(App.TABLE)).find((doc) => doc._id === id);
+      return Registry.value(row?.[field] ?? null);
+    };
+    const tail = async (cursor: Value): Promise<Value> => {
+      const granted = (await this.#disclosing(id, "admitted", { id })).get(field);
+      if (granted === undefined) this.#fail("read", `the page disclosed no ${field}`);
+      const answer = Registry.value(
+        await this.#registry.query("embedded:pull", {
+          request: {
+            kind: "tail",
+            follows: [
+              {
+                table: App.TABLE,
+                rowId: id,
+                name: field,
+                field: Lineage.ref(App.TABLE, id, field),
+                ...granted,
+                cursor,
+              },
+            ],
+          },
+        }),
+      );
+      const [tailed = null] = valueItems(valueField(answer, "tails"));
+      if (valueField(tailed, "refusal") !== undefined)
+        this.#fail("read", `a reader's tail of ${field} was refused`);
+      if (valueField(tailed, "cursor") === undefined)
+        this.#fail("read", `a reader's tail of ${field} named no cursor`);
+      return tailed;
+    };
+    const first = await lay([shown]);
+    const [item] = valueItems(first);
+    if (item === undefined) this.#fail("threw", `the write left no item in ${field}`);
+    const cursor = valueField(await tail(null), "cursor") ?? null;
+    if (cursor === null) this.#fail("read", `a first tail of ${field} moved no cursor`);
+    if (barred) await this.#registry.mutation("notes:label", { id, label: "barred" });
+    if (!Replay.#spells(await lay(written(item)), secret))
+      this.#fail("threw", `the write of ${field} left no ${secret}`);
+    if (!equalValues(await lay(first), first))
+      this.#fail("threw", `the write that took ${secret} back left ${field} otherwise`);
+    if (barred) await this.#registry.mutation("notes:label", { id, label: "readmitted" });
+    const told = async (held: Value) =>
+      Replay.#spells(await tail(held), secret) ? "handed" : "untold";
+    return [await told(cursor), await told(null)];
+  }
+
   /** Whether any text or bytes of `value` spell `text`. */
   static #spells(this: void, value: Value, text: string): boolean {
     if (typeof value === "string") return value.includes(text);
@@ -8883,6 +8948,29 @@ export class Replay {
               [told[0].endsWith("handed") ? `spells ${secret}` : "none of it", "none of it"],
             );
           }
+          // docs/spec/fields/log.yaml, Feed; principles.Authorization
+          const lists: [string, (item: Value) => Value][] = [
+            [REFS, (item) => [item, { t: secret }]],
+            [REFS, (item) => [{ ...record(item), t: `shown${secret}` }]],
+            [OUTLINE, (item) => [item, { t: secret, parent: valueText(valueField(item, "_id")) }]],
+          ];
+          const tails: [string, string][] = [];
+          for (const [field, written] of lists)
+            for (const barred of [true, false]) {
+              const reader = new Replay(this.seed);
+              const told = await reader.#tailed(field, { t: "shown" }, written, secret, barred);
+              // One never barred might have been shown it, so only that he is served is asked.
+              if (barred) tails.push(told);
+            }
+          for (const [at, check, said] of [
+            [0, "barred tailed", "past the cursor he holds"],
+            [1, "barred tailed first", "holding none of it"],
+          ] as const)
+            this.#alike(
+              check,
+              `a reader's tail of a list's item, an item's text and a tree's child written and taken back, read ${said},`,
+              [tails.map((told) => told[at]).join(), tails.map(() => "untold").join()],
+            );
         });
         return undefined;
       } catch (error) {
