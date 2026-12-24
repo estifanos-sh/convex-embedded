@@ -92,6 +92,7 @@ struct Apart {
     missed: Vec<String>,
     kept: Vec<String>,
     lineaged: Vec<String>,
+    disagreed: Vec<String>,
     strayed: Vec<String>,
     early: Vec<String>,
     hidden: Vec<String>,
@@ -174,6 +175,7 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Apart, String> {
     found.missed = missed(pack, program, &dir.join("missed"))?;
     found.kept = kept(pack, program, &dir.join("kept"))?;
     found.lineaged = lineaged(pack, program, &dir.join("lineaged"))?;
+    found.disagreed = disagreed(pack, program, &dir.join("disagreed"))?;
     [found.strayed, found.early, found.hidden] =
         unanswered(pack, program, &dir.join("unanswered"))?;
     found
@@ -346,6 +348,48 @@ fn lineaged(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String
         }
     }
     Ok(found)
+}
+
+/// The rows Alice's device and Bob's read under different ids, where plain code wrote a row stating
+/// her row's lineage as its own and his device lands that row's page before hers
+/// (docs/spec/storage/ids.md, First).
+fn disagreed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut world, ids) = seeded(pack, program, dir)?;
+    let id = named(&mut world, &ids)?;
+    let Value::String(lineage) = &id else {
+        return Err(format!("alice's row is {id:?}"));
+    };
+    planted(&mut world, &ids, lineage)?;
+    let [_, two] = &ids;
+    let naming = object(&[("one", two.clone())]);
+    watch(&mut world, 1, STATED, "joined:naming", &naming)?;
+    world.settle()?;
+    let everything = object(&[]);
+    let mut reads = Vec::new();
+    for at in 0..2 {
+        let Value::Array(rows) = world.call(at, CallKind::Query, "joined:pairs", &everything)?
+        else {
+            return Err(format!("device {at} lists no pairs"));
+        };
+        if rows.len() != 2 {
+            return Err(format!("device {at} lists {rows:?}"));
+        }
+        reads.push(rows);
+    }
+    world.socket.close();
+    let own = |rows: &[Value], kind: Option<&Value>| {
+        (rows.iter())
+            .find(|row| row.get("kind") == kind)
+            .and_then(|row| row.get("_id"))
+            .cloned()
+    };
+    let [alice, bob] = reads.as_slice() else {
+        return Err("two devices read".to_owned());
+    };
+    Ok((alice.iter())
+        .filter(|row| own(bob, row.get("kind")).as_ref() != row.get("_id"))
+        .map(|row| format!("alice {row:?}, bob {:?}", own(bob, row.get("kind"))))
+        .collect())
 }
 
 /// Bob's plain code writes a row stating `lineage` as its own.
@@ -532,6 +576,11 @@ impl Apart {
                 &self.lineaged,
             ),
             (
+                "rows two devices read under different ids, where one lands a row stating another's lineage first",
+                "rows",
+                &self.disagreed,
+            ),
+            (
                 "rows a write to a device's own unanswered insert left other than it wrote them, beside one stating its lineage",
                 "rows",
                 &self.strayed,
@@ -577,7 +626,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         "{RUN} {}",
         serde_json::json!({
             "unlanded": found.unlanded, "refused": found.refused, "watched": found.watched, "online": found.online,
-            "offline": found.offline, "restored": found.restored, "missed": found.missed, "kept": found.kept, "lineaged": found.lineaged,
+            "offline": found.offline, "restored": found.restored, "missed": found.missed, "kept": found.kept, "lineaged": found.lineaged, "disagreed": found.disagreed,
             "strayed": found.strayed, "early": found.early, "hidden": found.hidden,
         })
     );

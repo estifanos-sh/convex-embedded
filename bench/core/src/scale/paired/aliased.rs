@@ -6,7 +6,9 @@
 //! by the `_id` he was shown: each write that reached the copy or missed her row, and each list
 //! that shows her memo other than once (docs/spec/storage/ids.md, First;
 //! docs/spec/sync/peers.yaml, Placed, Housed). Last, plain code leaves her row stating no lineage, and
-//! he edits her memo before his device lands it or after.
+//! he edits her memo before his device lands it or after; or plain code deletes her row before his device
+//! lands it. Each list is asked as his device watches it, in reach and out of it, and as one it never
+//! asked before, which runs over its store, where the watched one shows the deployment's answer.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -42,6 +44,8 @@ struct Found {
     /// Edits that missed her row, and lists that show it other than once, where it states no lineage.
     lost: Vec<String>,
     doubled: Vec<String>,
+    /// Lists that show a memo whose row plain code deleted.
+    undeleted: Vec<String>,
 }
 
 fn text(value: &str) -> Value {
@@ -137,6 +141,21 @@ fn back(world: &mut World) -> Result<(), String> {
     world.settle()
 }
 
+/// Bob's lists of the vault's memos: the one his device watches, then, out of the deployment's reach,
+/// that one again and one it never asked before, which runs over his store.
+fn lists(world: &mut World, listed: &Value) -> Result<[(&'static str, Option<Value>); 3], String> {
+    let vault = listed.get("vault").ok_or("the list names no vault")?;
+    let another = object(&[("vault", vault.clone()), ("view", Value::Float64(1.0))]);
+    let online = world.loaded(1, CallKind::Query, "vaults:memos", listed)?;
+    world.network(1, false)?;
+    let mut list = |args: &Value| world.loaded(1, CallKind::Query, "vaults:memos", args);
+    Ok([
+        ("online", online),
+        ("offline", list(listed)?),
+        ("offline, first asked there", list(&another)?),
+    ])
+}
+
 fn copied(
     at: (&str, &str, &Path),
     (met, n, alone): (&str, f64, bool),
@@ -175,9 +194,12 @@ fn copied(
     if stored(&mut world, HERS)?["memo"] == honest["memo"] {
         strayed.push(format!("{run}: his edit missed her memo, {answered:?}"));
     }
-    match world.loaded(1, CallKind::Query, "vaults:memos", &listed)? {
-        Some(read) if shows(&read) == 1 && read.as_array().is_some_and(|rows| rows.len() == 2) => {}
-        read => found.misread.push(format!("{run}: {read:?}")),
+    for (when, read) in lists(&mut world, &listed)? {
+        match read {
+            Some(read)
+                if shows(&read) == 1 && read.as_array().is_some_and(|rows| rows.len() == 2) => {}
+            read => found.misread.push(format!("{run}, {when}: {read:?}")),
+        }
     }
     world.socket.close();
     Ok(())
@@ -215,9 +237,30 @@ fn bared(
     if stored(&mut world, HERS)?["memo"] == honest["memo"] {
         found.lost.push(format!("{run}: {answered:?}"));
     }
-    match world.loaded(1, CallKind::Query, "vaults:memos", &listed)? {
-        Some(read) if read.as_array().is_some_and(|rows| rows.len() == 1) => {}
-        read => found.doubled.push(format!("{run}: {read:?}")),
+    for (when, read) in lists(&mut world, &listed)? {
+        if !matches!(&read, Some(Value::Array(rows)) if rows.len() == 1) {
+            found.doubled.push(format!("{run}, {when}: {read:?}"));
+        }
+    }
+    world.socket.close();
+    Ok(())
+}
+
+/// Bob holds Alice's memo by her room frame alone, when plain code deletes her row: each list that
+/// still shows it once he was back in the deployment's reach.
+fn deleted(at: (&str, &str, &Path), found: &mut Found) -> Result<(), String> {
+    let Framed {
+        mut world, listed, ..
+    } = framed(at, true)?;
+    let honest = stored(&mut world, HERS)?;
+    world
+        .socket
+        .write("raw:remove", &serde_json::json!({ "id": honest["_id"] }))?;
+    back(&mut world)?;
+    for (when, read) in lists(&mut world, &listed)? {
+        if !matches!(&read, Some(Value::Array(rows)) if rows.is_empty()) {
+            found.undeleted.push(format!("{when}: {read:?}"));
+        }
     }
     world.socket.close();
     Ok(())
@@ -237,6 +280,7 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Found, String> {
             bared((pack, program, &dir), (whole, away), &mut found)?;
         }
     }
+    deleted((pack, program, &dir.join("deleted")), &mut found)?;
     Ok(found)
 }
 
@@ -262,7 +306,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     };
     println!(
         "{RUN} {}",
-        serde_json::json!({ "stated": found.stated, "sourced": found.sourced, "misread": found.misread, "lost": found.lost, "doubled": found.doubled })
+        serde_json::json!({ "stated": found.stated, "sourced": found.sourced, "misread": found.misread, "lost": found.lost, "doubled": found.doubled, "undeleted": found.undeleted })
     );
     let passes = [
         (
@@ -289,6 +333,11 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             "lists that show a memo a room frame placed other than once where plain code left its row stating no lineage",
             "lists",
             &found.doubled,
+        ),
+        (
+            "lists that show a memo a room frame placed once plain code deleted its row before the device landed it",
+            "lists",
+            &found.undeleted,
         ),
     ]
     .map(|(name, unit, found)| bench_trace::exact("", name, unit, found.len() as u64, 0));
