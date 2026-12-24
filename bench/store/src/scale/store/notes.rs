@@ -182,6 +182,112 @@ pub(crate) fn open_with(
     Ok(store)
 }
 
+/// What the open of a store another build's layout holds brought back ([`relaid`]).
+pub struct Relaid {
+    pub emptied: bool,
+    pub calls: u64,
+    pub writes: u64,
+}
+
+/// docs/spec/storage/layout.md, Emptied; docs/spec/sync/upgrade.yaml, Carried: `n` rows inserted,
+/// then one field of each patched, then every other one deleted, each by its own push none of which
+/// was sent, in a store of another layout. Whether its open emptied it, the calls its carry lacks,
+/// adds or holds out of order, and the calls it queues again under another counter, or with other
+/// arguments, inserts or images.
+pub fn relaid(dir: &Path, n: usize) -> Result<Relaid, StorageError> {
+    let (path, store, _) = super::damage::unanswered(dir, &format!("scale-relaid-{n}"), 0)?;
+    let text = |text: String| {
+        let mut row = Object::new();
+        row.insert("text", Value::String(text));
+        row
+    };
+    let mut calls = Vec::new();
+    let mut push = |write: RunWrite, row: Option<Object>| {
+        let call = format!("held{}", calls.len());
+        begin(&store, &call, false)?;
+        calls.push(call);
+        let row = row.map_or(Value::Null, Value::Object);
+        store.run().write(&write, super::ROOM, &row.encode())?;
+        finish(&store).map(drop)
+    };
+    let (table, root) = (|| NOTES.to_owned(), true);
+    for at in 0..n {
+        let mut row = text(format!("inserted {at}"));
+        row.insert("tag", Value::String(format!("tag {at}")));
+        push(
+            RunWrite::Insert {
+                table: table(),
+                id: note(at),
+                root,
+            },
+            Some(row),
+        )?;
+    }
+    for at in 0..n {
+        let write = RunWrite::Patch {
+            table: table(),
+            id: note(at),
+            unset: Vec::new(),
+            root,
+        };
+        push(write, Some(text(format!("patched {at}"))))?;
+    }
+    for at in (0..n).step_by(2) {
+        push(
+            RunWrite::Delete {
+                table: table(),
+                id: note(at),
+                root,
+            },
+            None,
+        )?;
+    }
+    let queued = |store: &EmbeddedStore| {
+        calls
+            .iter()
+            .map(|call| {
+                let push = store.remote().envelope().push(call)?;
+                Ok(push.map(|push| {
+                    (
+                        (push.function_name, push.args, push.counter),
+                        (push.inserts, push.after_images),
+                    )
+                }))
+            })
+            .collect::<Result<Vec<_>, StorageError>>()
+    };
+    let before = queued(&store)?;
+    store.relaid()?;
+    store.close()?;
+    drop(store);
+    let store = super::damage::reopen(&path, false)?;
+    let emptied = store.emptied();
+    store.migration().prepare(&notes())?;
+    let carried: Vec<String> = store
+        .outbox()
+        .carry(&[], &[])?
+        .replays
+        .into_iter()
+        .map(|call| call.id)
+        .collect();
+    super::damage::carrying(&store)?;
+    let after = queued(&store)?;
+    store.close()?;
+    let moved = (0..calls.len().max(carried.len()))
+        .filter(|&at| calls.get(at) != carried.get(at))
+        .count() as u64;
+    let writes = before
+        .iter()
+        .zip(&after)
+        .filter(|(was, is)| was.is_none() || was != is)
+        .count() as u64;
+    Ok(Relaid {
+        emptied,
+        calls: moved,
+        writes,
+    })
+}
+
 /// docs/spec/principles.yaml, Cost: the bytes the store files for the commit of a
 /// push that inserts or patches a row with a `text` of `chars` characters.
 pub fn filed_once(dir: &Path, chars: usize, wrote: Wrote) -> Result<u64, StorageError> {

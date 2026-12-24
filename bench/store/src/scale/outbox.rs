@@ -113,6 +113,9 @@
 //!   the store files each character of an inserted row twice, in the row and in its push's image
 //!   (`principles.yaml`, Cost), and of a patched one three times, its field in the set beside them
 //!   (`sync/peers.yaml`, Effects). Alone as `once`.
+//! - F79: `n` and `10n` rows inserted, patched and every other one deleted, each by an unsent push
+//!   of its own, in a store of another layout: its open empties it, and its outbox gives back every
+//!   call in order, its rows' images with it (`storage/layout.md`, Emptied). Alone as `relaid`.
 //! - `corrupt`: a store found corrupt serves again after one emptied open, and one whose outbox
 //!   is of another format opens emptied with nothing replayed (`Frozen`; `corrupt.rs`).
 //! - `packed` (F51): `n` and `10n` batches of growing size, from empty to past a block's bound,
@@ -136,6 +139,38 @@ use super::store::{
     unkept as probe_unkept, unpaid as probe_unpaid, unwritten as probe_unwritten,
     wiped as probe_wiped,
 };
+
+/// docs/spec/storage/layout.md, Emptied; docs/spec/sync/upgrade.yaml, Carried
+fn relaid(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        super::store::relaid(&dir, n).map_err(fail)?,
+        super::store::relaid(&dir, 10 * n).map_err(fail)?,
+    );
+    let mut pass = each(
+        "F79",
+        "outbox beside a store of another layout: the open serves, the store emptied",
+        (small.emptied, large.emptied),
+    );
+    pass &= super::none(
+        "F79",
+        "outbox beside a store of another layout, emptied: unsent calls lost, extra or out of order",
+        "calls",
+        n as u64,
+        small.calls,
+        large.calls,
+    );
+    pass &= super::none(
+        "F79",
+        "outbox beside a store of another layout, emptied and replayed: pushes queued again otherwise than their commits queued them",
+        "calls",
+        n as u64,
+        small.writes,
+        large.writes,
+    );
+    Ok(pass)
+}
 
 /// docs/spec/principles.yaml, Cost; docs/spec/sync/peers.yaml, Effects
 fn once() -> Result<bool, String> {
@@ -2617,6 +2652,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("unclosed") => Some(unclosed(10)),
         Some("unpaid") => Some(unpaid(1)),
         Some("once") => Some(once()),
+        Some("relaid") => Some(relaid(10)),
         Some("unheaded") => Some(unheaded(10)),
         Some("filled") => Some(filled(n)),
         Some("reopened") => Some(reopened(10_000, 7)),
@@ -2654,6 +2690,7 @@ pub fn run(args: &[String]) -> ExitCode {
         unpaid(1),
         unheaded(10),
         once(),
+        relaid(10),
         unclosed(n),
         reopened(100, 0),
         store(n),

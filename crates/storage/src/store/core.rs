@@ -435,6 +435,23 @@ impl EmbeddedStore {
         txn.atomic(|| txn.bootstrap_delete(crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY))
     }
 
+    /// docs/spec/storage/layout.md, Emptied
+    #[cfg(feature = "counters")]
+    pub fn relaid(&self) -> Result<(), StorageError> {
+        let txn = self.lock();
+        let contract = StoreContract {
+            generation_layout_hash: "0".repeat(64),
+            origin_writer_hash: "0".repeat(64),
+            ..txn.active_contract()?
+        };
+        txn.atomic(|| {
+            txn.write_bootstrap(
+                crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY,
+                &contract.encode(),
+            )
+        })
+    }
+
     /// docs/spec/storage/outbox.md, Rot
     #[cfg(feature = "counters")]
     pub fn rotted(&self) -> Result<bool, StorageError> {
