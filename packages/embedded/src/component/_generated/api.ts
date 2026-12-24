@@ -47,7 +47,6 @@ import type * as chunked_stale from "../chunked/stale.js";
 import type * as chunked_state from "../chunked/state.js";
 import type * as chunked_store from "../chunked/store.js";
 import type * as chunked_subtrees from "../chunked/subtrees.js";
-import type * as chunked_unpushed from "../chunked/unpushed.js";
 import type * as chunked_version from "../chunked/version.js";
 import type * as chunks from "../chunks.js";
 import type * as contract from "../contract.js";
@@ -197,7 +196,6 @@ const fullApi: ApiFromModules<{
   "chunked/state": typeof chunked_state;
   "chunked/store": typeof chunked_store;
   "chunked/subtrees": typeof chunked_subtrees;
-  "chunked/unpushed": typeof chunked_unpushed;
   "chunked/version": typeof chunked_version;
   chunks: typeof chunks;
   contract: typeof contract;

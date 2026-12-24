@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core trailed close",
+  "gate": "rows created after an edit of a row no query reads that an open, online device never sends",
+  "owner": "recorded writes (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
+  "cause": "a device that reopened runs an edit of a collaborative text no query of it reads, answers its caller, and then waits for a page to hand the field's capability before it keys the edit (docs/spec/sync/remote.yaml, Keyless), which no page will, and the push lane waits there, so every later write of the device stays queued behind it"
+}

@@ -12,6 +12,10 @@
 //! it stays the deployment's to run (docs/spec/fields/base.yaml, Trailed). Gated: the second device
 //! types into it with the query closed, and both devices then read one text holding every edit once.
 //!
+//! Then a device edits a row no query of it reads ([`unread`]): an accepted write is sent whether or
+//! not anything on screen reads its row, and a clean close and a reopening leave it queued
+//! (docs/spec/principles.yaml, `NoLoss`).
+//!
 //! Not gated: an answered edit of the device's own on a row a watched page lists that stands
 //! unfollowed holds `queued` until the page lands it (docs/spec/fields/sequencer.yaml, Lag). No
 //! schedule here reaches it, for a push folds its own record.
@@ -172,6 +176,67 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Measured, String> {
     })
 }
 
+/// Edits of a row no query of the device reads, as each step left them.
+struct Unread {
+    /// Those the deployment lacks with the device open and online, nothing left to answer.
+    unsent: u64,
+    /// Rows created after them that the deployment lacks meanwhile.
+    behind: u64,
+    /// Those it lacks once the device closed clean and reopened online.
+    lost: u64,
+    /// The codes of the `rejected` revisions the device then keeps of the row.
+    rejected: Vec<String>,
+}
+
+/// Alice creates a row, and each time her device reopens online she edits its text with no query
+/// reading the row: the first edit follows the create the store still holds, the second an edit
+/// the deployment answered. She creates another row, and the device closes clean and reopens once
+/// more.
+fn unread(pack: &str, program: &str, dir: &Path) -> Result<Unread, String> {
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
+    let text = |text: &str| Value::String(text.to_owned());
+    let born = |run: &str| {
+        object(&[
+            ("run", text(run)),
+            ("how", text("alone")),
+            ("field", text("text")),
+            ("last", text("born")),
+        ])
+    };
+    let id = world.call(0, CallKind::Mutation, "borns:insert", &born("unread"))?;
+    world.settle()?;
+    let lacks = |world: &mut World, run: &str, edit: &str| {
+        let rows = world.socket.rows("borns")?;
+        let lands = |row: &serde_json::Value| row["run"] == run && row["text"] == edit;
+        Ok::<_, String>(u64::from(!rows.iter().any(lands)))
+    };
+    let mut unsent = 0;
+    for edit in ["first", "second"] {
+        world.restart_between(0, true, &|_| Ok(()))?;
+        let args = object(&[("id", id.clone()), ("value", text(edit))]);
+        world.call(0, CallKind::Mutation, "borns:typed", &args)?;
+        world.settle()?;
+        unsent += lacks(&mut world, "unread", edit)?;
+    }
+    world.call(0, CallKind::Mutation, "borns:insert", &born("after"))?;
+    world.settle()?;
+    let behind = lacks(&mut world, "after", "born")?;
+    world.restart_between(0, true, &|_| Ok(()))?;
+    let lost = lacks(&mut world, "unread", "second")?;
+    let history = world.call(0, CallKind::Query, "borns:history", &object(&[("id", id)]))?;
+    world.socket.close();
+    let page = history.get("page").and_then(Value::as_array);
+    Ok(Unread {
+        unsent,
+        behind,
+        lost,
+        rejected: (page.into_iter().flatten())
+            .filter_map(super::oracle::rejected)
+            .collect(),
+    })
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale trailed <pack> <socket> [dir]");
@@ -181,16 +246,22 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let measured = std::fs::create_dir_all(&dir)
         .map_err(|error| format!("{}: {error}", dir.display()))
         .and_then(|()| {
-            let measured = measured(pack, program, &dir);
+            let measured = measured(pack, program, &dir).and_then(|closed| {
+                let unread = unread(pack, program, &dir.join("unread"))?;
+                Ok((closed, unread))
+            });
             std::fs::remove_dir_all(&dir).ok();
             measured
         });
-    let Measured {
-        queued,
-        resolved,
-        merged,
-        texts,
-    } = match measured {
+    let (
+        Measured {
+            queued,
+            resolved,
+            merged,
+            texts,
+        },
+        unread,
+    ) = match measured {
         Ok(measured) => measured,
         Err(error) => {
             eprintln!("trailed: {error}");
@@ -201,7 +272,27 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         "trailed {}",
         serde_json::json!({ "queued": queued, "resolved": resolved, "merged": merged, "texts": texts })
     );
+    println!(
+        "unread {}",
+        serde_json::json!({ "unsent": unread.unsent, "behind": unread.behind, "lost": unread.lost, "rejected": unread.rejected })
+    );
     let passes = [
+        (
+            "edits of a row no query reads that an open, online device never sends",
+            unread.unsent,
+        ),
+        (
+            "rows created after an edit of a row no query reads that an open, online device never sends",
+            unread.behind,
+        ),
+        (
+            "edits of a row no query reads that the deployment lacks once the device reopened",
+            unread.lost,
+        ),
+        (
+            "rejected revisions no run decided of a row no query reads, once the device reopened",
+            unread.rejected.len() as u64,
+        ),
         (
             "devices that never read idle once a query closed with a row's chunks unread",
             u64::from(queued),

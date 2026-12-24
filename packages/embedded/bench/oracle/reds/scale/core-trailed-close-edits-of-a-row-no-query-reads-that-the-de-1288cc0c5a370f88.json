@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core trailed close",
+  "gate": "edits of a row no query reads that the deployment lacks once the device reopened",
+  "owner": "recorded writes (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
+  "cause": "a device that reopened runs an edit of a collaborative text no query of it reads, answers its caller, and then waits for a page to hand the field's capability before it keys the edit (docs/spec/sync/remote.yaml, Keyless), which no page will; at its next reopening the device refuses the edit itself (docs/spec/fields/log.yaml, Unshown) and pushes a stub, so an accepted write never reaches the deployment"
+}
