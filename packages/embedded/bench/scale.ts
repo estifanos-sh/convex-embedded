@@ -515,6 +515,8 @@ writeFileSync(
   plainShaped: defineTable({ ${shapedFields("v.string()")} }).index("by_group", ["group"]),`,
   ),
 );
+// Each module, and its `Checked` twin whose handlers read their caller's user first, as an application's
+// access check begins: a module of its own, so the import costs the others nothing.
 for (const [module, table, imported, [mutation, query], typed] of [
   [
     "shapes",
@@ -541,12 +543,27 @@ export const experimental_reuseContext = true;`,
     "v.string()",
   ],
 ] as const)
-  writeFileSync(
-    join(demo, `${module}.ts`),
-    `import { paginationOptsValidator } from "convex/server";
-import { v } from "convex/values";
-${imported}
+  for (const [suffix, check, open, close] of [
+    ["", "", "", ""],
+    [
+      "Checked",
+      `import { getAuthUserId } from "@convex-dev/auth/server";
 
+const checked = (handler) => async (ctx, args) => {
+  if ((await getAuthUserId(ctx)) === null) throw new Error("UNAUTHENTICATED");
+  return await handler(ctx, args);
+};
+`,
+      "checked(",
+      ")",
+    ],
+  ] as const)
+    writeFileSync(
+      join(demo, `${module}${suffix}.ts`),
+      `import { paginationOptsValidator } from "convex/server";
+import { v } from "convex/values";
+${imported.replace("_embedded/shapes", `_embedded/shapes${suffix}`)}
+${check}
 // Reads \`reads\` rows of \`group\`, patches \`edit\`'s field to \`body\`, then inserts \`inserts\` rows of
 // \`body\` with \`fields\` collaborative texts of it.
 export const write = ${mutation}({
@@ -558,7 +575,7 @@ export const write = ${mutation}({
     body: v.string(),
     edit: v.optional(v.object({ id: v.id("${table}"), field: v.string() })),
   },
-  handler: async (ctx, { group, reads, inserts, fields, body, edit }) => {
+  handler: ${open}async (ctx, { group, reads, inserts, fields, body, edit }) => {
     if (reads > 0)
       await ctx.db.query("${table}").withIndex("by_group", (q) => q.eq("group", group)).take(reads);
     if (edit !== undefined) {
@@ -572,7 +589,7 @@ export const write = ${mutation}({
       ids.push(await ctx.db.insert("${table}", row));
     }
     return ids;
-  },
+  }${close},
 });
 
 // An editor's write of \`f0\` as it shows it after a keystroke: a held field's declared argument, which
@@ -580,37 +597,37 @@ export const write = ${mutation}({
 // plain column's whole value.
 export const type = ${mutation}({
   args: { id: v.id("${table}"), f0: ${typed} },
-  handler: async (ctx, { id, f0 }) => {
+  handler: ${open}async (ctx, { id, f0 }) => {
     if ((await ctx.db.get(id)) === null) throw new Error("NOT_FOUND");
     await ctx.db.patch(id, { f0 });
-  },
+  }${close},
 });
 
 export const page = ${query}({
   args: { group: v.string(), paginationOpts: paginationOptsValidator },
-  handler: async (ctx, { group, paginationOpts }) =>
+  handler: ${open}async (ctx, { group, paginationOpts }) =>
     await ctx.db
       .query("${table}")
       .withIndex("by_group", (q) => q.eq("group", group))
-      .paginate(paginationOpts),
+      .paginate(paginationOpts)${close},
 });
 
 export const get = ${query}({
   args: { id: v.id("${table}") },
-  handler: async (ctx, { id }) => await ctx.db.get(id),
+  handler: ${open}async (ctx, { id }) => await ctx.db.get(id)${close},
 });
 
 export const latest = ${query}({
   args: { group: v.string() },
-  handler: async (ctx, { group }) =>
+  handler: ${open}async (ctx, { group }) =>
     await ctx.db
       .query("${table}")
       .withIndex("by_group", (q) => q.eq("group", group))
       .order("desc")
-      .first(),
+      .first()${close},
 });
 `,
-  );
+    );
 const platform = join(
   ROOT,
   "node_modules/@estifanos-sh/convex-embedded/dist/internal/platform.mjs",
@@ -1387,7 +1404,7 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
     const documents: Record<string, number> = {};
     const runs: Record<string, number> = {};
     const [unread, unstamped, over, busy]: string[][] = [[], [], [], []];
-    for (const { name, write } of shapes) {
+    for (const { name, write, checked } of shapes) {
       if (write === undefined) continue;
       const calls = SAMPLES * (write.records ?? 1) * (write.writers ?? 1);
       const side = (identifier: string, arm: string) => {
@@ -1418,7 +1435,7 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
       // Shown a call, rounded; compared as totals, so one document more in all the calls is red.
       const per = (value: number): number => Math.round((value / calls) * 10) / 10;
       const push = side("embedded:push", "device");
-      const plain = side("twins:write", "plain");
+      const plain = side(checked === true ? "twinsChecked:write" : "twins:write", "plain");
       const own = 1 + (write.inserts ?? 0);
       const stamped = rows.find(
         (row) =>
@@ -3765,6 +3782,8 @@ interface Shape {
     idle?: boolean;
   };
   read?: "page" | "rerun" | "get";
+  /** Its handler reads its caller's user first, on every arm: the shapes a report of an app's cost quotes. */
+  checked?: true;
   /** `writers` writers each typing its own mark into its own paragraph of one text at once. */
   typed?: { writers: number };
   /**
@@ -3776,6 +3795,12 @@ interface Shape {
 }
 const SHAPES: readonly Shape[] = [
   { key: "insert", name: "one insert", write: { inserts: 1 } },
+  {
+    key: "insertChecked",
+    name: "one insert, its handler checking its user",
+    write: { inserts: 1 },
+    checked: true,
+  },
   { key: "inserts4", name: "4 inserts", write: { inserts: 4 } },
   { key: "inserts20", name: "20 inserts", write: { inserts: 20 } },
   { key: "calls8", name: "8 one-insert calls at once", write: { inserts: 1, records: 8 } },
@@ -3812,6 +3837,18 @@ const SHAPES: readonly Shape[] = [
   { key: "pageOpen", name: "100-row page opened", read: "page" },
   { key: "pageRerun", name: "100-row page rerun after a one-row change", read: "rerun" },
   { key: "get", name: "point read by id", read: "get" },
+  {
+    key: "pageOpenChecked",
+    name: "100-row page opened, its handler checking its user",
+    read: "page",
+    checked: true,
+  },
+  {
+    key: "getChecked",
+    name: "point read by id, its handler checking its user",
+    read: "get",
+    checked: true,
+  },
 ];
 const shapes =
   values.shapes === undefined
@@ -3852,19 +3889,34 @@ const shapesAxis = async (size: number): Promise<void> => {
   await owner.ask("drop", { tag: "keys" });
   const plain = new ConvexClient(backend.url, { logger: false });
   const plainOther = new ConvexClient(backend.url, { logger: false });
+  /** The plain client of the shapes that check their user, signed in as the devices are. */
+  const plainSigned = new ConvexClient(backend.url, { logger: false });
+  let signed = await passkey.signIn(backend.url, USER);
+  plainSigned.setAuth(async ({ forceRefreshToken }) => {
+    if (forceRefreshToken)
+      signed = (await Passkey.refreshed(backend.url, signed.refresh)) ?? signed;
+    return signed.access;
+  });
   /** The relays of the devices some way from the deployment. */
   const relays: Lag[] = [];
   try {
     let other: Device | undefined;
     const twin = { device: "shapes", plain: "twins", unreused: "colds" } as const;
     type Arm = keyof typeof twin;
-    const writers = async (arm: Arm, count: number, called = "write"): Promise<ShapeWriter[]> => {
-      const name = `${twin[arm]}:${called}`;
+    /** The function `name` of the module an arm's shape calls: its `Checked` twin where it checks its user. */
+    const calledBy = (arm: Arm, { checked }: Shape, name: string): string =>
+      `${twin[arm]}${checked === true ? "Checked" : ""}:${name}`;
+    const writers = async (
+      arm: Arm,
+      count: number,
+      called = `${twin[arm]}:write`,
+      clients: readonly ConvexClient[] = [plain, plainOther],
+    ): Promise<ShapeWriter[]> => {
       if (arm !== "device")
-        return [plain, plainOther].slice(0, count).map((client) => ({
+        return clients.slice(0, count).map((client) => ({
           call: async (list) => {
             await Promise.all(
-              list.map((args) => client.mutation(makeFunctionReference<"mutation">(name), args)),
+              list.map((args) => client.mutation(makeFunctionReference<"mutation">(called), args)),
             );
             return {};
           },
@@ -3877,7 +3929,7 @@ const shapesAxis = async (size: number): Promise<void> => {
       return [owner, other].slice(0, count).map((each) => ({
         call: async (list) => {
           if (each === undefined) throw new Error("no second device");
-          return await each.ask<{ local: number }>("burst", { name, list });
+          return await each.ask<{ local: number }>("burst", { name: called, list });
         },
       }));
     };
@@ -3904,12 +3956,17 @@ const shapesAxis = async (size: number): Promise<void> => {
       name: string,
       args: Record<string, Value>,
       answered: (answer: unknown) => void = () => undefined,
+      client = plain,
     ): { first: Promise<unknown>; stop: () => void } => {
       const first = Promise.withResolvers<unknown>();
-      const stop = plain.onUpdate(makeFunctionReference<"query">(name), args, (answer: unknown) => {
-        first.resolve(answer);
-        answered(answer);
-      });
+      const stop = client.onUpdate(
+        makeFunctionReference<"query">(name),
+        args,
+        (answer: unknown) => {
+          first.resolve(answer);
+          answered(answer);
+        },
+      );
       return { first: first.promise, stop };
     };
     /** A text of `paragraphs` paragraphs, two a writer, each with a space past column 40. */
@@ -3952,6 +4009,7 @@ const shapesAxis = async (size: number): Promise<void> => {
     ): Promise<{ ms: number[]; local: number[]; shown: number[]; offline: number[] }> => {
       const group = window.replaceAll(" ", "-");
       const showing = pass === "shown";
+      const client = shape.checked === true ? plainSigned : plain;
       const ms: number[] = [];
       const local: number[] = [];
       const shown: number[] = [];
@@ -3971,7 +4029,7 @@ const shapesAxis = async (size: number): Promise<void> => {
           const split = value.split("\n\n");
           return split.length === paragraphs && split.every((one) => one.indexOf(" ", 40) > 0);
         };
-        const calling = await writers(arm, count, "type");
+        const calling = await writers(arm, count, `${twin[arm]}:type`);
         const table = arm === "device" ? "shaped" : "plainShaped";
         /** A writer's client: the row's id as it names it, and its text once it shows `base`. */
         interface View {
@@ -4106,7 +4164,12 @@ const shapesAxis = async (size: number): Promise<void> => {
       }
       if (shape.write !== undefined) {
         const { reads = 0, inserts = 0, fields = 0, bytes = 100, edit, records = 1 } = shape.write;
-        const calling = await writers(arm, shape.write.writers ?? 1);
+        const calling = await writers(
+          arm,
+          shape.write.writers ?? 1,
+          calledBy(arm, shape, "write"),
+          shape.checked === true ? [plainSigned] : undefined,
+        );
         // Each writer's id of the seeded row it edits: the second device's from the page it holds.
         const targets = await timed(`${window} seed`, async () => {
           const [first = ""] =
@@ -4230,13 +4293,14 @@ const shapesAxis = async (size: number): Promise<void> => {
         await timed(window, async () => {
           for (let at = 0; at < samples; at++) {
             const args = page(`${group}-${at}`);
+            const name = calledBy(arm, shape, "page");
             if (arm === "device") {
-              ms.push((await owner.hold(`shaped#${at}`, `${twin[arm]}:page`, args)).ms);
+              ms.push((await owner.hold(`shaped#${at}`, name, args)).ms);
               await owner.ask("drop", { tag: `shaped#${at}` });
               continue;
             }
             const began = performance.now();
-            const opened = watched(`${twin[arm]}:page`, args);
+            const opened = watched(name, args, undefined, client);
             await opened.first;
             ms.push(performance.now() - began);
             opened.stop();
@@ -4252,7 +4316,7 @@ const shapesAxis = async (size: number): Promise<void> => {
             for (let at = 0; at < samples; at++) {
               const opened = await owner.hold(
                 `offline#${at}`,
-                `${twin[arm]}:page`,
+                calledBy(arm, shape, "page"),
                 page(`${group}-${at}`),
               );
               offline.push(opened.ms);
@@ -4266,6 +4330,7 @@ const shapesAxis = async (size: number): Promise<void> => {
         }
       }
       if (shape.read === "rerun" || shape.read === "get") {
+        const getting = calledBy(arm, shape, "get");
         let last = "";
         const waiting: (() => void)[] = [];
         const { rows, held, stop } = await timed(`${window} seed`, async () => {
@@ -4306,10 +4371,10 @@ const shapesAxis = async (size: number): Promise<void> => {
               ]);
             } else if (arm === "device") {
               // The device's own time to the first answer; dropping the watch after it is no read's.
-              ms.push((await owner.hold(`got#${at}`, `${twin[arm]}:get`, { id })).ms);
+              ms.push((await owner.hold(`got#${at}`, getting, { id })).ms);
               await owner.ask("drop", { tag: `got#${at}` });
               continue;
-            } else await plain.query(makeFunctionReference<"query">(`${twin[arm]}:get`), { id });
+            } else await client.query(makeFunctionReference<"query">(getting), { id });
             ms.push(performance.now() - began);
           }
         });
@@ -4319,7 +4384,7 @@ const shapesAxis = async (size: number): Promise<void> => {
           await timed(`${window} offline`, async () => {
             for (let at = 0; at < samples; at++) {
               const id = held[at % held.length] ?? "";
-              offline.push((await owner.hold(`offline#${at}`, `${twin[arm]}:get`, { id })).ms);
+              offline.push((await owner.hold(`offline#${at}`, getting, { id })).ms);
               if (text(record(await owner.ask("read", { tag: `offline#${at}` }))?._id) !== id)
                 missed.push(id);
               await owner.ask("drop", { tag: `offline#${at}` });
@@ -4514,6 +4579,7 @@ const shapesAxis = async (size: number): Promise<void> => {
   } finally {
     await plain.close();
     await plainOther.close();
+    await plainSigned.close();
     for (const relay of relays) relay.close();
   }
 };
