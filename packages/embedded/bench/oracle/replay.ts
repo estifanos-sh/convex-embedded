@@ -7783,7 +7783,7 @@ export class Replay {
           for (const [name, args, refused] of cases) {
             const plain =
               refused === undefined
-                ? `"result":${await this.#answer(`${App.PLAIN}:${name}`, args)},`
+                ? `"result":${await this.#answer(`${App.PLAIN}:${name}`, args)}`
                 : `"refused":${JSON.stringify(refused)}`;
             const read = await this.#answer(`${Transport.READS}/notes:${name}`, {
               [Transport.READ]: { kind: "open" },
@@ -7821,7 +7821,7 @@ export class Replay {
           }
           for (const args of [[], null, "x", [1, "b"]]) {
             const taken = await open("echoed", args);
-            if (!taken.includes(`"result":${JSON.stringify(args)},`))
+            if (!taken.includes(`"result":${JSON.stringify(args)}`))
               this.#fail(
                 "refused",
                 `notes:echoed, which declares no arguments, handed ${JSON.stringify(args)} read ${taken.slice(0, 300)}, where Convex hands its handler that value`,
@@ -7834,7 +7834,7 @@ export class Replay {
             [Transport.READ]: { kind: "open" },
             [Transport.ARGS]: authored,
           });
-          if (!read.includes(`"result":${plain},`))
+          if (!read.includes(`"result":${plain}`))
             this.#fail(
               "refused",
               `notes:echoed read ${read.slice(0, 300)} handed embeddedRead apart, plain Convex's ${plain}`,
