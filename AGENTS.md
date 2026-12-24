@@ -32,7 +32,7 @@ Claude Code under `.claude/skills`); load the ones your task touches:
 
 1. Find what already does it: load `primitives` and search the area (`rg`, `fallow dupes --near
    <path>`, `fallow inspect --file <path>`), then reuse or extend that primitive or receiver.
-   Write new code only when nothing fits. The per-edit hook reports a copy as you write it.
+   Write new code only when nothing fits.
 2. Read the code your task names and the spec rule it cites. A change that adds or changes a
    protocol message, a durable row, or a state or wait that two processes share is designed first,
    modelled second and coded last (owner, 2026-12-23): one page comparing designs by their states,
@@ -44,14 +44,15 @@ Claude Code under `.claude/skills`); load the ones your task touches:
    stops, its failing traces become the new design's cases, and no fifth patch is written.
    Anything else: write the change.
 3. Compile once, at the end: `cargo fmt`, `vp fmt`, `cargo clippy -p <touched crate>
-   --all-features`, `vp check`. A failing build is fixed and built once more.
-4. Red first, green after: the oracle's seeds (`node packages/embedded/bench/run.ts --race oracle`).
-   Beyond that, run only the exact rows your task names, each once before and once after, and at
-   most your own domain's `--race gates --rows <group>`. A red row is reported, not chased.
-5. Never run another race, a parity or fold sweep, `vp run checks`, `node tools/generate.ts`, a
-   platform build, a simulator, a live run on cloud previews (the release audit's alone) or a deploy: the landing gate runs the checks and generate, and the
-   integrator runs the scale gates and audits once on main (`lanes-and-landing`).
-   A lane that changes a spec `machine` runs `node tools/spec/emit.ts` (the Lean it generates).
+   --all-features`, `vp check`. A failing build is fixed and built once more. A check that passed is
+   not run again on code that hasn't changed.
+4. Red first, green after: the lane's own row, once before the change and once after. Beyond it, only
+   the rows your task names, likewise, and at most your domain's `--race gates --rows <group>`. A red
+   row is reported, not chased. The oracle's seeds run behind `main`.
+5. Never run the oracle or another race, a sweep, `vp run checks`, `node tools/generate.ts`, a
+   platform build, a simulator, a live run on cloud previews (the release audit's alone) or a deploy,
+   and leave generated files out, `node tools/spec/emit.ts`'s Lean among them: the landing
+   regenerates and checks (`lanes-and-landing`, Land).
 6. Report what changed, the primitive or receiver it reused (or why nothing fit), what ran and its
    numbers, and what was not measured.
 
@@ -267,12 +268,11 @@ service or credential, or shared infrastructure goes to the owner.
 
 ## Lanes
 
-- A lane is a jj workspace at `~/dev/.rifts/convex-embedded/w-<name>` started from `main`,
-  described `rift: <name>`, finished with its bookmark `rift/<name>`. Agents never move `main`
-  unless landing was the task. jj is the interface; raw `git` only where jj has none.
-- A workspace others build on gets a fresh `jj new` before anything rewrites tracked files.
-- Only the integration workspace deploys, and nothing is pushed unless asked.
-- Temporary artifacts (hand-offs, notes, logs) never go in the tree: `.rifts/` or `/tmp`.
+- A lane works in its own orb from `main@origin`, pushes `rift/<name>` to `origin` and sends the
+  coordinator the hash. Only the coordinator moves `main` (`lanes-and-landing`).
+- jj is the interface; raw `git` only where jj has none.
+- Commits carry no co-author trailers.
+- Temporary artifacts (hand-offs, notes, logs) never go in the tree: `/tmp`.
 
 ## Conventions
 
@@ -285,9 +285,8 @@ saved: fix it, never work around it. The skills show each rule in real code.
   `Signal<T>`; lifecycle is `open`/`close`; no module state or side tables.
 - **Decoders, not predicates**: `X.decode(input)` returns the value or `undefined`; no `is*`,
   `normalize*`, `to*`, `from*`. **No casts**: no `any`, `!` or value `as`.
-- **Reuse, never copy** (enforced): before writing a behaviour, find the component that already
-  does it and reuse or extend it; the per-edit hook reports a copy, and the duplication gate
-  (`vp run dupes`, in the checks) refuses a clone its baselines in `tools/dupes` do not hold.
+- **Reuse, never copy** (principle 2; enforced): the per-edit hook reports a copy, and `vp run dupes`
+  refuses a clone its baselines in `tools/dupes` do not hold.
 - **Fewer, more general**: a change to the spec or `docs/engineering` leaves them fewer and more general,
   never longer for the same behaviour. Rules that are cases of one cause become the one rule that
   says why; examples, histories and numbers the code or another rule states are deleted; a rule
@@ -311,11 +310,9 @@ saved: fix it, never work around it. The skills show each rule in real code.
   a spec rule is cited by its id (`{@link Held}` in TypeScript, `docs/spec/sync/pages.yaml, Held`
   in Rust).
 - **Lexicon**: verbs and receivers in `docs/engineering/lexicon.yaml`.
-- **Dependencies**: a range in the pnpm catalog or `[workspace.dependencies]`; `vp`, `vp exec`,
-  `vpx`, never `npx`. Shipped artifacts build only through `tools/build.ts`; never change
-  `[profile.release]`.
-
-Convex code: read `demos/notes/convex/_generated/ai/guidelines.md` first.
+- **Dependencies**: a range in the pnpm catalog or `[workspace.dependencies]`, a named catalog only
+  where a platform pins a version apart; `vp`, `vp exec`, `vpx`, never `npx`. Shipped artifacts build
+  only through `tools/build.ts`; never change `[profile.release]`.
 
 The notes demo is documentation: the example people copy to build a scalable Embedded app. It uses
 idiomatic Convex and works within Convex's limits by design (every list paginated or provably

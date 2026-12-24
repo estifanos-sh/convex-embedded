@@ -1,6 +1,6 @@
 ---
 name: spike-method
-description: How Convex Embedded measures and decides -- spikes and probes over debate, in-process interleaved A/B runs, counted work (allocations, documents read, store work units, bytes) over wall time on a loaded machine, no predictions and no warnings imported from other projects, a proven pattern that measures slow needs a named mechanism or the verdict is inconclusive, Codex reviews the result, and spike code on the measured path must be production-shaped, a rule's semantics modelled in Lean first (never a Python prototype) -- plus the design decisions already closed (no wasm engine inside Convex, no example suites (one seeded whole-system oracle), no SQLite, no compatibility shims, no per-host or threshold-switched second path, no design input from other local-first databases). Use before benchmarking, profiling, comparing two implementations, claiming a speed, size or memory win, answering "should we use X", or reopening an architecture question.
+description: How Convex Embedded measures and decides -- spikes and probes over debate, in-process interleaved A/B runs, counted work (allocations, documents read, store work units, bytes) over wall time on a loaded machine, no predictions and no warnings imported from other projects, a proven pattern that measures slow needs a named mechanism or the verdict is inconclusive, another model family reviews the result, and spike code on the measured path must be production-shaped, a rule's semantics modelled in Lean first (never a Python prototype) -- plus the design decisions already closed (no wasm engine inside Convex, no example suites (one seeded whole-system oracle), no SQLite, no compatibility shims, no per-host or threshold-switched second path, no design input from other local-first databases). Use before benchmarking, profiling, comparing two implementations, claiming a speed, size or memory win, answering "should we use X", or reopening an architecture question.
 ---
 
 # Spike method
@@ -50,8 +50,8 @@ first").
    alternate them (A, B, A, B, ...) for many rounds, so drift, thermal state and other work on the
    machine fall on both alike. Report the median of each and the ratio, with the round count and
    the spread. Two separate runs, minutes apart, are two different machines.
-2. **Count work; do not time it on a loaded machine.** Other lanes build beside you. Where a
-   counter exists, it is the evidence and wall time the footnote:
+2. **Count work; do not time it on a loaded machine.** Where a counter exists, it is the evidence and
+   wall time the footnote:
    - allocations, live and peak bytes: the counting allocator (`bench/heap`, a `--heap` build;
      `node tools/build.ts wasm --heap` or `native --heap`);
    - documents read and written, calls, conflicts, limits approached: the enterprise-scale run on
@@ -62,11 +62,9 @@ first").
    - size: brotli bytes of the shipped artifact (`node tools/build.ts wasm`, `--names` to
      attribute them).
    A scaling claim is counted at N and 10N: linear work grows 10x, a quadratic 100x. The quadratic
-   gate is the oracle's growth sweep (`--race oracle`, `packages/embedded/bench/oracle/growth.ts` and
-   `bench/store/src/twin/growth.rs`), which grows each size axis tenfold alone under every
-   operation the oracle drives; a known red is a row of
-   `packages/embedded/bench/oracle/reds/`, debt its owner's fix deletes and only the integrator
-   adds. `--race gates` keeps the hand-made rows.
+   gate is the oracle's growth sweep (AGENTS.md, principle 8;
+   `packages/embedded/bench/oracle/growth.ts`, `bench/store/src/twin/growth.rs`); its known reds are
+   listed reds (`lanes-and-landing`, Land). `--race gates` keeps the hand-made rows.
 3. **Wall time only where it is the product's number**, through the bench, which runs each subject
    in a fresh process, repeats trials in a seeded order, and marks a run invalid when heavy work
    ran beside it (`packages/embedded/bench/SPEC.md`). A run it marks invalid is not evidence.
@@ -88,17 +86,17 @@ first").
   `rust-patterns` skill and the shipped profiles (built through `tools/build.ts`), or its
   numbers say nothing about the product. Scaffolding around it (drivers, data generators) may be
   rough; the measured code may not.
-- **Codex reviews the result.** Hand the spike's code, raw numbers and conclusion to Codex (the
-  `codex:rescue` agent or `codex exec`), and have it check the method against this page and the
-  claims against the numbers before the verdict is acted on. One pass; it never blocks other work.
+- **Another model family reviews the result.** Hand the spike's code, raw numbers and conclusion to
+  a model from a family other than the author's, and have it check the method against this page and
+  the claims against the numbers before the verdict is acted on. One pass; it never blocks other
+  work.
 - **Bars.** The simplest design that performs; no more work per operation than what it replaces;
   speed never bought with size without a measurement; a quadratic is a bug, never a trade-off.
 
 ## Report
 
-Write the spike's notes and scripts outside the tree (`~/dev/.rifts/` or `/tmp`). The report
-states: the question; both variants and where they live; the machine and what else ran; rounds,
-medians, ratio and spread; the counters and their values at N and 10N; the verdict (adopt,
+The spike's notes and scripts stay outside the tree. The report states: the question; both variants
+and where they live; the machine and what else ran; rounds, medians, ratio and spread; the counters and their values at N and 10N; the verdict (adopt,
 reject, inconclusive) and its mechanism; what was not measured. Then delete the spike or turn it
 into the product change; never land a spike beside the product path.
 
@@ -118,11 +116,7 @@ Do not reopen these without new evidence of the kind above and the owner's word.
   Single-engine models keep their Lean theorems and have no trace parity.
 - **No SQLite.** The store is our LSM engine (`crates/lsm`) under typed keyspaces on every host;
   the SQLite and Turso store paths were deleted.
-- **No compatibility shims.** Nothing ships for compatibility before release: a protocol or layout
-  change rotates its contract and deletes the old path; an incompatible store is refused and reset.
-- **No per-host or threshold-switched second path.** One implementation per behaviour on every
-  host; no algorithm chosen by a size threshold, no fallback, no "fast path" beside the real one.
-  A bound exists only where Convex or an approved protocol law imposes it.
+- **No compatibility shims and no second path** (AGENTS.md, principles 9 and 2).
 - **No design input from other local-first databases or sync engines.** Convex is the
   specification. No other database or merge engine is a design we borrow, an argument for ours, or
   a bench subject: the bench measures only our own layers (owner, 2026-11-25).

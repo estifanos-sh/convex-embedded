@@ -7,8 +7,8 @@ The bench holds the product to what only a count, a byte or a second port can fa
 one seeded whole-system oracle (`docs/engineering/shape.yaml`, Gates), and the gates the oracle cannot catch (two-port parity, frozen
 formats, disk damage and wrong keys, crypto attacks, tenfold growth and cost sweeps, Convex limits,
 real transport, panics across the FFI, V8 compatibility). There are no example suites.
-`node packages/embedded/bench/run.ts --help` runs it (the `lanes-and-landing` skill, "Integrator
-commands"); the code is `run.ts` and `runner/*`, each report lands under `target/bench`.
+`node packages/embedded/bench/run.ts --help` runs it (the `lanes-and-landing` skill, "Commands");
+the code is `run.ts` and `runner/*`, each report lands under `target/bench`.
 
 ## `--race oracle`
 
