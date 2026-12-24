@@ -57,6 +57,7 @@ import {
 import { type Ended, Unfiled } from "../component/unfiled";
 import { Digests } from "./digests";
 import { Folds } from "./folds";
+import { Handed } from "./handed";
 import { HeldKind } from "./held";
 import { Inserts } from "./inserts";
 import type { Installation } from "./installation";
@@ -407,10 +408,10 @@ export class Call {
   async #file(records: readonly Crossable[], run?: Run): Promise<Passed> {
     // docs/spec/fields/log.yaml, Prepared
     const pushes = run?.kind === "thrown" ? this.request.records.slice(0, 1) : [];
-    const crossing = await this.#imaged(await this.#crossing(), pushes);
+    const handed = await this.#imaged(await this.#crossing(), pushes);
     const again = run?.kind === "judged" && run.judgment.kind === "again";
     const crossed = await this.#cross({
-      ...crossing,
+      ...this.#take(handed, pushes).args,
       records: records
         .slice(0, again ? records.length : 1)
         .map((record) => (run === undefined ? record : { ...record, run })),
@@ -447,9 +448,9 @@ export class Call {
       ({ pushed }) => pushed,
     );
     const asked = await this.#crossing();
-    let imaged: Promise<CrossingArgs> | undefined;
+    let imaged: Promise<Handed> | undefined;
     const image = async () => await (imaged ??= this.#imaged(asked, pushes));
-    let crossing = asked;
+    let handed = new Handed(asked);
     let sized = 0;
     const meter = new Meter(ctx);
     const standing = await ctx.meta.getTransactionMetrics();
@@ -489,36 +490,35 @@ export class Call {
       }).catch(async (error: unknown) => {
         const judged = Unfiled.decode(error);
         if (at === 0 || judged?.kind !== "judged") throw error;
-        return await this.#cut(crossing, ran, record, judged);
+        return await this.#cut(handed, ran, record, judged);
       });
       if (at === 0) {
-        crossing = await image();
-        sized = DocumentSize.value([{ request: crossing }]);
+        handed = await image();
         entering = await this.#entering(pushed, named);
       }
+      if (stepped.kind !== "before") this.#take(handed, [pushed]);
       if (laid.written > written) Call.#lay(held, ran);
       const limited =
         stepped.kind === "thrown" && stepped.thrown.error.code === "EMBEDDED_INADMISSIBLE";
       if (stepped.kind === "before" || (limited && at > 0)) {
-        if (stepped.wrote) await this.#cut(crossing, ran, record);
+        if (stepped.wrote) await this.#cut(handed, ran, record);
         break;
       }
       if (stepped.kind === "thrown" && (stepped.wrote || limited))
-        await this.#cut(crossing, ran, record, { kind: "thrown", thrown: stepped.thrown });
+        await this.#cut(handed, ran, record, { kind: "thrown", thrown: stepped.thrown });
       const run: Run =
         stepped.kind === "thrown"
           ? { kind: "thrown", thrown: stepped.thrown }
           : await this.#submitted(fielded, stepped.ran, stepped.wrote);
       sized += DocumentSize.value([{ ...record, run }]);
-      if (sized > LIMITS.functionArgumentBytes) {
-        if (at > 0 && stepped.kind === "ran" && stepped.wrote)
-          await this.#cut(crossing, ran, record);
+      if (handed.bytes + sized > LIMITS.functionArgumentBytes) {
+        if (at > 0 && stepped.kind === "ran" && stepped.wrote) await this.#cut(handed, ran, record);
         if (at > 0) break;
         throw Unfiled.encode({
           kind: "judged",
           judgment: {
             kind: "refused",
-            error: Runs.limited(Limit.arguments(pushed.functionName, sized)),
+            error: Runs.limited(Limit.arguments(pushed.functionName, handed.bytes + sized)),
           },
         });
       }
@@ -534,8 +534,9 @@ export class Call {
       if (stepped.ran.ends) break;
     }
     if (ended !== undefined && ran.length < records.length) throw Call.#unfit();
+    if (ended?.run?.kind === "thrown") this.#take(handed, [ended.pushed]);
     const crossed = await this.#cross({
-      ...crossing,
+      ...handed.args,
       records: ended === undefined ? ran : [...ran, ended],
     });
     const { filed } = crossed.final;
@@ -576,7 +577,7 @@ export class Call {
 
   /** {@link RefusedLaw} */
   async #cut(
-    crossing: CrossingArgs,
+    handed: Handed,
     ran: readonly Crossable[],
     record: Crossable,
     run?: Ended,
@@ -585,7 +586,7 @@ export class Call {
     if (stood === 0) throw Unfiled.encode({ kind: "short", stood, ended: run });
     const ended = Call.#limited(run) ? undefined : run;
     const records = ended === undefined ? [...ran] : [...ran, { ...record, run: ended }];
-    const { filed } = await this.#cross({ ...crossing, records }).then(
+    const { filed } = await this.#cross({ ...handed.args, records }).then(
       ({ final }) => final,
       (error: unknown) => {
         const judged = Unfiled.decode(error);
@@ -600,7 +601,7 @@ export class Call {
   /** {@link Hold}, {@link ResentLaw} */
   async #step(
     crossing: CrossingArgs,
-    image: () => Promise<CrossingArgs>,
+    image: () => Promise<Handed>,
     record: Crossable,
     runs: Runs,
     passing: InPass,
@@ -615,8 +616,8 @@ export class Call {
     }
     let prepared: Step["prepared"];
     try {
-      const imaged = await image();
-      await this.#cross({ ...imaged, records: [{ ...record, run: { kind: "prepare" } }] });
+      const { args } = this.#take(await image(), [pushed]);
+      await this.#cross({ ...args, records: [{ ...record, run: { kind: "prepare" } }] });
     } catch (error) {
       const first = Unfiled.decode(error);
       if (first?.kind !== "prepared") throw error;
@@ -796,15 +797,23 @@ export class Call {
   }
 
   /** {@link Snapshot} */
-  async #imaged(crossing: CrossingArgs, pushes: readonly Pushed[]): Promise<CrossingArgs> {
-    if (pushes.length === 0) return crossing;
+  async #imaged(crossing: CrossingArgs, pushes: readonly Pushed[]): Promise<Handed> {
+    if (pushes.length === 0) return new Handed(crossing);
     await this.#snapped.stand();
     const rows: HandedRow[] = this.#existing(pushes).map(({ table, rowId }) => ({
       table,
       rowId,
       row: this.#snapped.get(table, rowId) ?? null,
     }));
-    return { ...crossing, places: Paged.encode(this.#places(pushes)), rows: Paged.encode(rows) };
+    return new Handed(crossing, this.#places(pushes), rows);
+  }
+
+  /** {@link Snapshot} */
+  #take(handed: Handed, pushes: readonly Pushed[]): Handed {
+    return handed.take(
+      pushes.flatMap((pushed) => this.#fields(pushed)),
+      this.#existing(pushes),
+    );
   }
 
   /** {@link Snapshot} */
