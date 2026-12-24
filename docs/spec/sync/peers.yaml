@@ -1837,7 +1837,9 @@ Enrolled:
     folded over the landed chunks as a session member's record is (Placed): a sibling's session
     frame reaching the end first places it for the session, and its room frame then takes it over, a
     session frame of a record the field holds from a room frame placing nothing, so the record is
-    held once, ranked by the room, whichever frame came first. No status or marker holds such a
+    held once, ranked by the room, whichever frame came first. An edit of a text field (`e.text()`)
+    is no such record: its frame carries none of it, so every other device, its own account's among
+    them, hears it from the deployment alone. No status or marker holds such a
     record out, and it leaves only when the room decides its write at the field's cell (a landing's
     marks, a verdict, a `Remove` or a cut) or a switched row shows this end's own writes alone
     (Switched). Each room record so filed registers with the replication driver's held state as a

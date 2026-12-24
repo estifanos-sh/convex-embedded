@@ -28,8 +28,10 @@ way: `client.peers()` on the browser, Node, Bun and React Native, `watchPeers()`
 
 A device shares effects, never calls. The device that makes a write runs its mutation once, as
 it does offline, and sends its peers the rows and collaborative field changes the run wrote, with
-the plain values of only the fields it changed. No other device runs the handler, and every query
-stays a run over each device's own store, so a peer's write shows in your queries as it lands.
+the plain values of only the fields it changed. An edit of an `e.text()` field is the exception:
+peers receive it from the deployment, never over the link. No other device runs the handler, and
+every query stays a run over each device's own store, so a peer's write shows in your queries as it
+lands.
 
 - **The deployment still decides.** A peer's write is advisory until the deployment answers it:
   the deployment runs each write's mutation as it runs any device's
