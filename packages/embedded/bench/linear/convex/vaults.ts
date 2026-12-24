@@ -1040,7 +1040,7 @@ export const rooted = replicated.mutation({
 });
 
 /** A secret of `vault` paid `pay`, the `ordered` check's first seal in a vault {@link rooted} rooted
- * (docs/spec/sync/keys.yaml, Ordered). */
+ * (docs/spec/sync/keys.yaml, Withheld). */
 export const entrust = replicated.mutation({
   args: { vault: v.id("vaults"), pay: sealedPay },
   handler: async (ctx, { vault, pay }) => await ctx.db.insert("secrets", { vault, n: 0, pay }),

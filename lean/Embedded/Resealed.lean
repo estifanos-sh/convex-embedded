@@ -1,7 +1,7 @@
 /-!
 # A push answered `reseal` seals again under the newest generation its device holds
 
-The executable model of `docs/spec/sync/keys.yaml, Ordered` for a push whose sealed values name a
+The executable model of `docs/spec/sync/keys.yaml, Resealed` for a push whose sealed values name a
 sender handle no record under the keyring's newest generation names. The deployment decides, in the
 transaction serving the push, from one read of whether its newest generation seats the account:
 seated, it answers `reseal` naming that generation and files nothing, as it answers `stale`

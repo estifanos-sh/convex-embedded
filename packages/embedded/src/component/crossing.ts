@@ -883,7 +883,7 @@ export class Cross {
     return undefined;
   }
 
-  /** {@link Audience}; docs/spec/sync/keys.yaml, Ordered, Resealed */
+  /** {@link Audience}; docs/spec/sync/keys.yaml, Withheld, Resealed */
   async #sealed(
     {
       senders = [],

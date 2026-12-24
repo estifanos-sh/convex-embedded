@@ -1126,7 +1126,7 @@ export const joinedValidator = () =>
     files: v.optional(v.array(claimValidator())),
     /** docs/spec/fields/lineage.yaml, Inline */
     refiled: v.optional(refiledValidator()),
-    /** docs/spec/sync/keys.yaml, Ordered; docs/spec/mutations/nested.yaml, Seated */
+    /** docs/spec/sync/keys.yaml, Withheld; docs/spec/mutations/nested.yaml, Seated */
     enveloped: v.optional(v.array(envelopedValidator())),
     value: v.any(),
     refused: v.optional(v.string()),

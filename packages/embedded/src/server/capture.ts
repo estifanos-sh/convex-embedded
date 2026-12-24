@@ -1133,7 +1133,7 @@ export class Capture implements HostedReader {
     return this.#cells;
   }
 
-  /** docs/spec/sync/keys.yaml, Ordered; docs/spec/fields/sealed.yaml, Audience */
+  /** docs/spec/sync/keys.yaml, Withheld; docs/spec/fields/sealed.yaml, Audience */
   async senders(): Promise<AudienceHandle[]> {
     const handles = new Map<string, AudienceHandle>();
     for (const { sealed } of await this.enveloped())
@@ -1142,7 +1142,7 @@ export class Capture implements HostedReader {
     return [...handles.values()];
   }
 
-  /** docs/spec/sync/keys.yaml, Ordered; docs/spec/mutations/nested.yaml, Seated */
+  /** docs/spec/sync/keys.yaml, Withheld; docs/spec/mutations/nested.yaml, Seated */
   async enveloped(): Promise<Enveloped[]> {
     for (const [table, rowId, fields] of this.#enveloped.entries()) {
       if ([...fields.keys()].some((field) => this.#found(table, rowId, field) !== undefined))

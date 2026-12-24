@@ -12,10 +12,10 @@ import type { Doc, QueryCtx } from "./server";
 import type { Audience, Image, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type {
   Borne,
-  Ordered,
   Resealed,
   Sender,
   Succeeded,
+  Withheld,
 } from "../../../../docs/spec/sync/keys.yaml";
 
 /** {@link Audience}; docs/spec/fields/sealed.yaml, Envelope */
@@ -43,7 +43,7 @@ export const envelopedValidator = () =>
   });
 export type Enveloped = Infer<ReturnType<typeof envelopedValidator>>;
 
-/** {@link Ordered}, {@link Audience} */
+/** {@link Withheld}, {@link Audience} */
 export const sendersValidator = () => v.optional(v.array(audienceHandleValidator()));
 
 /** {@link Audience} */
@@ -66,13 +66,13 @@ interface Asked {
   readonly rooted?: Rows<true> | undefined;
 }
 
-/** {@link Sender}, {@link Audience}, {@link Ordered}, {@link Resealed} */
+/** {@link Sender}, {@link Audience}, {@link Withheld}, {@link Resealed} */
 export class Senders {
   readonly #filed = new Map<string, Doc<"senders">[]>();
 
   constructor(private readonly ctx: QueryCtx) {}
 
-  /** {@link Audience}, {@link Ordered} */
+  /** {@link Audience}, {@link Withheld} */
   async hold(units: readonly RoomUnit[]): Promise<boolean> {
     const seen = new Cells();
     for (const { cells, room, sealed = [] } of units) {

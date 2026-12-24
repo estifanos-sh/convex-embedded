@@ -114,7 +114,7 @@ export const pushedValidator = () =>
     starts: v.optional(v.array(startValidator())),
     /** docs/spec/sync/peers.yaml, Headed */
     room: v.optional(roomPushValidator()),
-    /** docs/spec/sync/keys.yaml, Ordered; docs/spec/fields/sealed.yaml, Audience */
+    /** docs/spec/sync/keys.yaml, Withheld; docs/spec/fields/sealed.yaml, Audience */
     senders: sendersValidator(),
     /** docs/spec/sync/keys.yaml, Resealed */
     principal: v.optional(v.string()),

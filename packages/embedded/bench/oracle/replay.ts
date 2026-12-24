@@ -7767,7 +7767,7 @@ export class Replay {
     });
   }
 
-  /** docs/spec/fields/sealed.yaml, Audience; docs/spec/sync/keys.yaml, Ordered, Borne, Succeeded: a
+  /** docs/spec/fields/sealed.yaml, Audience; docs/spec/sync/keys.yaml, Withheld, Borne, Succeeded: a
    * pushed record leaving a tally of room B holding an envelope whose sender records are all of
    * another keyring than a keyed or succeeded one of B is refused `moved` and changes nothing, whichever run wrote it,
    * as is one whose sender handle names no record, `moved` where B's newest key does not seat its

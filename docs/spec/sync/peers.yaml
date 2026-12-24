@@ -1149,7 +1149,7 @@ Carried:
     deployment is down, each record it queued, in counter order up to the first with files,
     uploads, held fields or sealed after-images (fields/sealed.yaml, Image) or naming a file still
     uploading, which only its author can send (files/upload.yaml, Order), or sealed under a sender
-    record the deployment has not filed (sync/keys.yaml, Ordered), whose call and fence are
+    record the deployment has not filed (sync/keys.yaml, Withheld), whose call and fence are
     its author's device's (mutations/admission.yaml, Carried), goes once to one linked device of
     its account that takes records, the one it already hands them to or else the least author. An
     end takes them while its own lane is up, its session open and attached and not held by the

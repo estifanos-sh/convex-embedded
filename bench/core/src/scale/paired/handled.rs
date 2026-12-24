@@ -1,6 +1,6 @@
 //! `handled <bench pack> <socket> [dir]`: a removed member's sealed write that the application's
 //! authorization still admits, over the bench application's deployment in process as `paired.rs`
-//! plays it (docs/spec/sync/keys.yaml, Ordered, Appended, Sender). Alice creates a sealed vault and
+//! plays it (docs/spec/sync/keys.yaml, Withheld, Appended, Sender). Alice creates a sealed vault and
 //! invites Bob by link; Bob unlocks it and seats himself. Offline, Bob sets the vault's secret's pay
 //! (`vaults:repay`, which checks no membership), his first write under its generation, so its
 //! sender record is drawn unfiled; Alice removes him from the vault. Back online, his record's
@@ -550,7 +550,7 @@ struct Copied {
 }
 
 /// Bob's phone, offline and linked to his online laptop, seals under a sender record the deployment
-/// has filed (`filed`) or has not (docs/spec/sync/peers.yaml, Carried; docs/spec/sync/keys.yaml, Ordered).
+/// has filed (`filed`) or has not (docs/spec/sync/peers.yaml, Carried; docs/spec/sync/keys.yaml, Withheld).
 fn copied(pack: &str, program: &str, dir: &Path, filed: bool) -> Result<Copied, String> {
     let mut world = booted(pack, program, dir, &["bob"])?;
     let vault = opened(&mut world, 1, RUN)?;
@@ -1227,7 +1227,7 @@ fn reseals(frames: &[String]) -> usize {
 /// Alice, offline, makes a vault, by a call that seals a value under its root (`sealing`) or one that
 /// roots it alone, and pays two secrets in it by calls behind that one. Back online every write lands
 /// as she sealed it, though her first push's answer is lost and it goes again (`resent`)
-/// (docs/spec/sync/keys.yaml, Borne, Ordered; docs/spec/sync/push.yaml, Batch).
+/// (docs/spec/sync/keys.yaml, Borne, Withheld; docs/spec/sync/push.yaml, Batch).
 fn begun(world: &mut World, sealing: bool, resent: bool) -> Result<Fact, String> {
     world.network(0, false)?;
     let mut paid = Vec::new();

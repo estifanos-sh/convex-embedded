@@ -849,7 +849,7 @@ export const hosted = mutation({
       handles: v.optional(handlesValidator()),
       /** {@link Collected} */
       dropped: v.optional(v.bytes()),
-      /** docs/spec/sync/keys.yaml, Ordered; docs/spec/fields/sealed.yaml, Audience */
+      /** docs/spec/sync/keys.yaml, Withheld; docs/spec/fields/sealed.yaml, Audience */
       senders: sendersValidator(),
       /** docs/spec/sync/keys.yaml, Resealed */
       principal: v.optional(v.string()),
