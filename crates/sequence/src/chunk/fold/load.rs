@@ -6,7 +6,7 @@ use super::super::values::Entry;
 use crate::error::Error;
 use value::Value;
 
-use super::{Content, Doc, Fold, Seen, inc_of};
+use super::{Applied, Content, Doc, Fold, Seen, inc_of};
 
 impl Fold<'_> {
     /// docs/spec/runtime/limits/fields.yaml, Depth
@@ -164,15 +164,16 @@ impl Fold<'_> {
 
     pub fn record(&mut self, ops: &[Op], names: &[u32]) -> Result<Option<Error>, Error> {
         self.owned.clear();
-        if let Some(applied) = &mut self.applied {
-            applied.clear();
-        }
         let text = matches!(self.content, Content::Text | Content::Marks);
+        if let Some(applied) = &mut self.applied {
+            applied.ops.clear();
+            applied.whole = text;
+        }
         for (at, op) in ops.iter().enumerate() {
             self.op = u32::try_from(at).unwrap_or(u32::MAX);
             self.step(op, names)?;
             if !text && let Some(applied) = &mut self.applied {
-                applied.push(op.clone());
+                applied.ops.push(op.clone());
             }
         }
         Ok(None)
@@ -180,7 +181,7 @@ impl Fold<'_> {
 
     /// docs/spec/fields/log.yaml, Follow
     #[must_use]
-    pub fn applied(&self) -> &[Op] {
-        self.applied.as_deref().unwrap_or(&[])
+    pub const fn applied(&self) -> Option<&Applied> {
+        self.applied.as_ref()
     }
 }

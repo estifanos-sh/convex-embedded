@@ -229,6 +229,8 @@ struct Container {
     next: Inc,
     version: u32,
     refused: usize,
+    /// Records an op of which did not take effect whole (docs/spec/fields/log.yaml, Follow).
+    partial: usize,
 }
 
 /// A container's chunks, index chunks and keyed chunks as its view reads them.
@@ -265,6 +267,7 @@ impl Container {
             next: 1,
             version: 1,
             refused: 0,
+            partial: 0,
         };
         match content {
             Content::Text => {
@@ -351,12 +354,14 @@ impl Container {
             .indexed(self.index.clone())
             .keyed(self.directory.clone(), &self.kind)
             .valued(self.valued.clone());
-        let mut refused = 0;
+        fold.following();
+        let (mut refused, mut partial) = (0, 0);
         let mut last = None;
         for (own, ops) in records {
             if fold.record(ops, &[*own]).map_err(fault)?.is_some() {
                 refused += 1;
             }
+            partial += usize::from(fold.applied().is_some_and(|applied| !applied.whole));
             let seen = fold.view().map_err(fault)?;
             last = Some(shown(seen.view())?);
         }
@@ -392,6 +397,7 @@ impl Container {
         }
         self.valued = folded.valued;
         self.refused += refused;
+        self.partial += partial;
         for chunk in folded.chunks {
             self.store.chunks.insert(chunk.inc, chunk);
         }
@@ -1232,7 +1238,7 @@ fn search(name: Name, writers: usize, count: usize, seeds: u32) -> serde_json::V
         hash: 0x811c_9dc5,
         ..Tally::default()
     };
-    let (mut failures, mut refused, mut chunks) = (0, 0, 0);
+    let (mut failures, mut refused, mut partial, mut chunks) = (0, 0, 0, 0);
     let mut first: Option<String> = None;
     for seed in 1..=seeds {
         let writers32 = u32::try_from(writers).unwrap_or(u32::MAX);
@@ -1266,6 +1272,7 @@ fn search(name: Name, writers: usize, count: usize, seeds: u32) -> serde_json::V
                 }
             }
             refused += container.refused;
+            partial += container.partial;
         }
     }
     json!({
@@ -1276,6 +1283,7 @@ fn search(name: Name, writers: usize, count: usize, seeds: u32) -> serde_json::V
         "edits": tally.edits,
         "ops": tally.ops,
         "refused": refused,
+        "partial": partial,
         "rowBytes": tally.rows,
         "renderBytes": tally.rendered,
         "chunkBytes": chunks,

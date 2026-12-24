@@ -95,6 +95,8 @@ struct Field {
     bound: Bound,
     kept: usize,
     met: usize,
+    /// Whether each record took effect whole (docs/spec/fields/log.yaml, Follow).
+    whole: Vec<bool>,
 }
 
 impl Field {
@@ -160,6 +162,7 @@ impl Field {
             bound,
             kept: 0,
             met: 0,
+            whole: Vec::new(),
         })
     }
 
@@ -171,10 +174,13 @@ impl Field {
             &mut self.store,
         )
         .indexed(self.index.clone());
+        fold.following();
         for (names, ops) in records {
             if let Some(refused) = fold.record(ops, names).map_err(fault)? {
                 return Err(refused.to_string());
             }
+            self.whole
+                .push(fold.applied().is_some_and(|applied| applied.whole));
         }
         let folded = fold
             .finish(&self.bound, &mut self.next, self.version)
@@ -262,6 +268,7 @@ impl Field {
                 "view": view,
                 "kept": self.kept,
                 "met": self.met,
+                "whole": self.whole,
                 "digest": format!("{:08x}", self.hash()?),
                 "expected": right,
             })

@@ -38,7 +38,7 @@ impl Fold<'_> {
                     rest = tail;
                     let mut from = head;
                     pieces.clear();
-                    self.current(span, names, pieces)?;
+                    self.sent(span, names, pieces)?;
                     for piece in pieces.drain(..) {
                         let cut = super::super::text::byte(from, piece.len);
                         let (part, after) = from.split_at(cut);
@@ -48,18 +48,20 @@ impl Fold<'_> {
                         let seg = Seg::new(piece.run, piece.off, part.to_owned());
                         if let Some(chunk) = chunk {
                             let ahead = chunk.ahead.chars();
+                            let stood = chunk.text.chars();
                             let consumed = chunk.place(&self.router, seg)?;
-                            if self.applied.is_some() {
-                                met.extend(consumed);
-                            }
                             self.met += ahead - chunk.ahead.chars();
+                            if let Some(applied) = &mut self.applied {
+                                met.extend(consumed);
+                                applied.whole &= chunk.text.chars() - stood == piece.len;
+                            }
                         }
                     }
                 }
                 if let Some(applied) = &mut self.applied {
-                    applied.push(op.clone());
+                    applied.ops.push(op.clone());
                     if !met.is_empty() {
-                        applied.push(Op::Delete { spans: met });
+                        applied.ops.push(Op::Delete { spans: met });
                     }
                 }
                 Ok(())
@@ -67,16 +69,20 @@ impl Fold<'_> {
             Op::Delete { spans } => {
                 for span in spans {
                     pieces.clear();
-                    self.current(span, names, pieces)?;
+                    self.sent(span, names, pieces)?;
                     for piece in pieces.drain(..) {
                         self.held(&piece.run)?;
                         if let Some(chunk) = self.held.get_mut(inc_of(&piece.run)?) {
+                            let stood = chunk.text.chars();
                             self.walked += chunk.strike(&self.router, &piece)?;
+                            if let Some(applied) = &mut self.applied {
+                                applied.whole &= stood - chunk.text.chars() == piece.len;
+                            }
                         }
                     }
                 }
                 if let Some(applied) = &mut self.applied {
-                    applied.push(op.clone());
+                    applied.ops.push(op.clone());
                 }
                 Ok(())
             }
@@ -86,7 +92,7 @@ impl Fold<'_> {
                 }
                 pieces.clear();
                 for span in spans {
-                    self.current(span, names, pieces)?;
+                    self.sent(span, names, pieces)?;
                 }
                 let id = match value {
                     Some(value) => Some(self.painted(key, value, pieces)?),
@@ -95,11 +101,15 @@ impl Fold<'_> {
                 for piece in pieces.drain(..) {
                     self.held(&piece.run)?;
                     if let Some(chunk) = self.held.get_mut(inc_of(&piece.run)?) {
-                        self.walked += chunk.paint(&self.router, &piece, key, id)?;
+                        let (walked, met) = chunk.paint(&self.router, &piece, key, id)?;
+                        self.walked += walked;
+                        if let Some(applied) = &mut self.applied {
+                            applied.whole &= met == piece.len;
+                        }
                     }
                 }
                 if let Some(applied) = &mut self.applied {
-                    applied.push(op.clone());
+                    applied.ops.push(op.clone());
                 }
                 Ok(())
             }
@@ -119,6 +129,20 @@ impl Fold<'_> {
         }
     }
 
+    /// docs/spec/fields/log.yaml, Follow
+    fn sent(&mut self, span: &Span, names: &[u32], pieces: &mut Vec<Span>) -> Result<(), Error> {
+        let from = pieces.len();
+        self.current(span, names, pieces)?;
+        if let Some(applied) = &mut self.applied {
+            let run = resolve(&span.run, names)?;
+            applied.whole &= matches!(
+                pieces.get(from..),
+                Some([piece]) if piece.run == run && piece.off == span.off && piece.len == span.len
+            );
+        }
+        Ok(())
+    }
+
     /// docs/spec/sync/peers.yaml, Ahead
     fn ahead(
         &mut self,
@@ -129,23 +153,27 @@ impl Fold<'_> {
         for span in spans {
             let writer = author(&resolve(&span.run, names)?);
             pieces.clear();
-            self.current(span, names, pieces)?;
+            self.sent(span, names, pieces)?;
             for piece in pieces.drain(..) {
                 self.held(&piece.run)?;
                 let Some(chunk) = self.held.get_mut(inc_of(&piece.run)?) else {
                     continue;
                 };
+                let stood = chunk.text.chars();
                 if writer.is_none() || author(&piece.run) != writer {
                     self.walked += chunk.strike(&self.router, &piece)?;
-                    continue;
+                } else {
+                    let (walked, kept) = chunk.defer(&self.router, &piece)?;
+                    self.walked += walked;
+                    self.kept += kept;
                 }
-                let (walked, kept) = chunk.defer(&self.router, &piece)?;
-                self.walked += walked;
-                self.kept += kept;
+                if let Some(applied) = &mut self.applied {
+                    applied.whole &= stood - chunk.text.chars() == piece.len;
+                }
             }
         }
         if let Some(applied) = &mut self.applied {
-            applied.push(Op::Delete {
+            applied.ops.push(Op::Delete {
                 spans: spans.to_vec(),
             });
         }

@@ -588,7 +588,7 @@ impl Chunk {
         span: &Span,
         key: &str,
         id: Option<u32>,
-    ) -> Result<usize, crate::Error> {
+    ) -> Result<(usize, usize), crate::Error> {
         let held = self.text.held(router, span)?;
         let ranges: Vec<(usize, usize)> = held
             .pieces
@@ -596,7 +596,7 @@ impl Chunk {
             .map(|piece| (piece.at, piece.len))
             .collect();
         self.marks.paint(&ranges, key, id);
-        Ok(held.walked)
+        Ok((held.walked, ranges.iter().map(|(_, len)| len).sum()))
     }
 
     pub fn touching(

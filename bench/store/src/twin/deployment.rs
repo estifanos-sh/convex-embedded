@@ -48,6 +48,7 @@ use storage::held::{Containers, Docs, Head, Mutation, Written};
 use value::{Value, Writer as Bytes};
 
 use super::Out;
+use super::later::Later;
 
 /// A pushed record: its field, its counter and its ops.
 type Pushed = (String, i64, Vec<Edited>);
@@ -177,8 +178,9 @@ pub(super) enum Judge {
     Flipped,
 }
 
-/// A version's fold as a follower takes it: kept, or not, for it numbered a document or the
-/// version folded more than once (docs/spec/fields/merge.yaml, Floor).
+/// A version's fold as a follower takes it: kept, or not, for it numbered a document, the version
+/// folded more than once (docs/spec/fields/merge.yaml, Floor) or an op did not take effect whole
+/// (docs/spec/fields/log.yaml, Follow).
 #[derive(Clone)]
 enum Folded {
     Kept(Kept),
@@ -426,7 +428,7 @@ impl Deployment {
                 value: None,
             });
         }
-        if let Some(folds) = self.reached(since) {
+        if let Some(folds) = self.reached(since)? {
             super::growth::carry(
                 folds
                     .iter()
@@ -539,9 +541,31 @@ impl Deployment {
     }
 
     /// docs/spec/fields/log.yaml, Follow: the folds that take version `since` to the field's, one
-    /// a version, while the field stands of its kind; none where they do not reach it.
-    fn reached(&self, since: Option<u32>) -> Option<Vec<Kept>> {
-        let since = since.filter(|since| *since < self.version && self.raw.is_none())?;
+    /// a version, while a text or a rich text stands of its kind; none where they do not reach it,
+    /// or where one of them put what it or a later one took away.
+    fn reached(&self, since: Option<u32>) -> Out<Option<Vec<Kept>>> {
+        let Some(folds) = self.chained(since) else {
+            return Ok(None);
+        };
+        let mut later = Later::default();
+        for landed in folds
+            .iter()
+            .rev()
+            .flat_map(|kept| kept.followed.records.iter().rev())
+        {
+            if !later.leaves(landed).map_err(|e| e.to_string())? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(folds))
+    }
+
+    fn chained(&self, since: Option<u32>) -> Option<Vec<Kept>> {
+        let since = since.filter(|since| {
+            matches!(self.kind, Kind::Text | Kind::Rich)
+                && *since < self.version
+                && self.raw.is_none()
+        })?;
         let from = self.kept.iter().position(|(at, _)| *at > since)?;
         let mut folds = Vec::new();
         let mut at = since;
@@ -1044,6 +1068,7 @@ impl Deployment {
         let next = self.next;
         self.hold_items(records)?;
         let mut applied: BTreeMap<(usize, usize), Vec<Op>> = BTreeMap::new();
+        let mut whole = true;
         let mut entries = Vec::new();
         for (at, address) in self.addresses.iter().enumerate() {
             let mut ops: Vec<Edit<'_>> = Vec::new();
@@ -1082,7 +1107,10 @@ impl Deployment {
                             refused = Some(why);
                             return Err(storage::StorageError::Invariant(String::new()));
                         }
-                        applied.insert(*at, fold.applied().to_vec());
+                        if let Some(followed) = fold.applied() {
+                            applied.insert(*at, followed.ops.clone());
+                            whole &= followed.whole;
+                        }
                         *folded += 1;
                     }
                     Ok(())
@@ -1128,6 +1156,7 @@ impl Deployment {
                 self.kept.clear();
                 self.kept.push((version, Folded::Unkept));
             }
+            _ if !whole => self.kept.push((version, Folded::Unkept)),
             _ => {
                 let kept = self.kept_fold(records, applied, (entries, next, version))?;
                 self.kept.push((version, Folded::Kept(kept)));

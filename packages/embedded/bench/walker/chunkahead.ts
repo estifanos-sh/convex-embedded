@@ -20,6 +20,7 @@ import { Tie } from "../../src/sequence/chunk/tie";
 import { type Span, Text } from "../../src/sequence/chunk/text";
 import { Seg, textSeg } from "../../src/sequence/chunk/seg";
 import { renderTree } from "../../src/sequence/chunk/tree";
+import type { Follow } from "../../../../docs/spec/fields/log.yaml";
 import type { Ahead } from "../../../../docs/spec/sync/peers.yaml";
 import { fnv, hex, Store } from "./chunklists";
 
@@ -66,6 +67,8 @@ class Field {
   readonly bound: Bound;
   kept = 0;
   met = 0;
+  /** Whether each record took effect whole ({@link Follow}). */
+  readonly whole: boolean[] = [];
 
   constructor(
     readonly content: Content,
@@ -108,6 +111,7 @@ class Field {
     for (const [names, ops] of records) {
       const refused = fold.record(ops, names);
       if (refused !== undefined) throw refused;
+      this.whole.push(fold.whole);
     }
     const folded = fold.finish(this.bound, this.next, this.version);
     this.kept += folded.kept;
@@ -171,6 +175,7 @@ class Field {
         view,
         kept: this.kept,
         met: this.met,
+        whole: this.whole,
         digest: hex(this.hash()),
         expected: right,
       })}\n`,

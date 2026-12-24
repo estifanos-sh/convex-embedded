@@ -54,6 +54,7 @@ import { Random, TIE } from "./chunk";
 import { Tie } from "../../src/sequence/chunk/tie";
 import { DEPLOYMENT, fnv, hex } from "./chunklists";
 import { Nested } from "./nested";
+import type { Follow } from "../../../../docs/spec/fields/log.yaml";
 
 /** Small, so chunks re-key and split and keyed chunks split. */
 const BOUND: Bound = { bytes: 160, chars: 24, runs: Fold.RUNS };
@@ -224,6 +225,8 @@ class Container {
   readonly next: Next = { inc: 1 };
   version = 1;
   refused = 0;
+  /** Records an op of which did not take effect whole ({@link Follow}). */
+  partial = 0;
 
   constructor(readonly kind: Kind) {
     const content = Fold.content(kind);
@@ -273,6 +276,7 @@ class Container {
     let last: Uint8Array | undefined;
     for (const [own, ops] of records) {
       if (fold.record(ops, [own]) !== undefined) this.refused += 1;
+      if (!fold.whole) this.partial += 1;
       last = shown(fold.view());
     }
     const folded = fold.finish(BOUND, this.next, this.version);
@@ -709,7 +713,7 @@ const shown = (kind: Kind, value: Value | undefined): Value | undefined => {
 const search = (config: Config, seeds: number): Record<string, unknown> => {
   const kind = kindOf(config.name);
   const hash = { value: 0x811c9dc5 };
-  let [failures, refused, edits, ops, rows, chunks, rendered] = [0, 0, 0, 0, 0, 0, 0];
+  let [failures, refused, partial, edits, ops, rows, chunks, rendered] = [0, 0, 0, 0, 0, 0, 0, 0];
   let first: string | null = null;
   for (let seed = 1; seed <= seeds; seed++) {
     const random = new Random(seed * 7919 + config.writers);
@@ -787,6 +791,7 @@ const search = (config: Config, seeds: number): Record<string, unknown> => {
     for (const [, container] of field.containers.values()) {
       chunks += container.digest(hash);
       refused += container.refused;
+      partial += container.partial;
     }
   }
   return {
@@ -797,6 +802,7 @@ const search = (config: Config, seeds: number): Record<string, unknown> => {
     edits,
     ops,
     refused,
+    partial,
     rowBytes: rows,
     renderBytes: rendered,
     chunkBytes: chunks,
