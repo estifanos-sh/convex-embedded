@@ -1704,7 +1704,8 @@ Ordered:
     pushes behind it go on. An account seated again has lost the writes refused while it was out,
     and seals its next under a key of its own. A sealed value names its key by its handle alone
     (sync/seal.yaml, Enveloped), so a draw takes no key whose handle a key the store holds a record
-    of has or a value or file of a queued push names, and a refused record takes none of the writes
+    of has, nor one a value or file names of the pushes queued as its keys load or a reopen queues
+    them again, and a refused record takes none of the writes
     this device sealed under another key. A push carrying another member's value under a refused
     handle goes as a stub too: a member who learns a refused handle can have a push that copies his
     value refused, told and kept as any other. The component files a sender record sent again with

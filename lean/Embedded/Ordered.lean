@@ -32,8 +32,8 @@ removed from one space of two is a sequence of them and needs no state here.
 A sealed value names its key by a handle, `h`, alone (`docs/spec/sync/seal.yaml, Enveloped`). A draw
 takes no key whose handle another key of the device has, among those it keeps a record of and those
 the deployment filed, so a handle names one key of the device's. An emptying, which the model leaves
-out, drops records its replayed pushes still name, so the device's draw passes over the handles of its
-queued pushes too. The limit: a member who learns a refused handle can seal a value
+out, drops records its replayed pushes still name, so the device's draw passes over the handles of the
+pushes a reopen queues again too. The limit: a member who learns a refused handle can seal a value
 under a key of that handle, and a push of the device's that copies his value is refused as a stub.
 
 What is proved, for any handle `h`:
