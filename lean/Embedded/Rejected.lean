@@ -24,9 +24,10 @@ frames (sync/keys.yaml, Slot), for no log entry names whom a device succeeded.
 * **The author signs, no other** (`signed_at_place`, `forged_nothing`, `sibling_cannot_squat`,
   `siblings_ordered`, `rejected_kept`): every verdict held was signed by the key seated at its
   author's place when it was heard, so a later removal voids none.
-* **A departure decides** (`gone_decides`, `restore_decides`): a frame whose device its account's
-  log removed, or whose account place the audience's log removed, shows only as a landed row
-  decides it, and every debt of that author ends.
+* **A departure decides** (`gone_decides`, `restore_decides`, `account_gone`), in a room and in the
+  account's own scope alike: a frame whose device its account's log removed, or whose account place
+  the audience's log removed, shows only as a landed row decides it, and every debt of that author
+  ends.
 * **A hostile member changes nothing of another author's** (`hostile_agree_run`, `hostile_shows`,
   `hostile_debt`): a seated device that signs any `Rejected` it can and any entry of its own account's
   log, at any time, leaves every other author's frames shown, and its debts, as without it.
@@ -923,6 +924,24 @@ theorem gone_landed (d : Dev) (l : List Entry) (f : Header) (hg : goneIn l f.aut
   unfold Dev.shows
   rw [hr]
   cases d.row f u <;> simp [hg]
+
+/-- A device's author in its account's own scope (sync/peers.yaml, Scope): its place in the account's
+log, where every device is alone at its place. -/
+def inAccount (place : Nat) : Author := ⟨place, 1⟩
+
+/-- **One rule in every scope.** Once an account's log removes the device at `p`, its frames in the
+account's own scope show as the landed rows alone decide them, as they do in a room, and no other
+device's frames move. -/
+theorem account_gone (d : Dev) (p : Nat) :
+    (∀ f : Header, f.author = inAccount p →
+      ({ d with log := append d.log (.drop (inAccount p)) } : Dev).shows f =
+        fun u => (d.row f u).getD false) ∧
+      ∀ q, q ≠ p → goneIn (append d.log (.drop (inAccount p))) (inAccount q) =
+        goneIn d.log (inAccount q) := by
+  refine ⟨fun f hf => gone_landed d _ f ?_, fun q hq => ?_⟩
+  · rw [hf]; simp only [append, gone_snoc, Entry.ends]; simp
+  · simp only [append, gone_snoc, Entry.ends, inAccount]
+    simp [Ne.symm hq]
 
 /-- A device that reads the author's `Remove` before a verdict on its frame shows the frame as one
 that reads it after, though the first holds no key to check the verdict by. -/

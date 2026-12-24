@@ -215,8 +215,8 @@ Members:
     links to the device `identity` and refuses its dials, holds no note naming it, so it leaves
     every tree, and from then places none of its frames and sends none on, drops the records of it
     it held to push, which the deployment refuses as a retired replica's, and counts a barrier
-    naming one of its frames as met; its cells placed before stay as a vanished member's do
-    (Scope). No directory row verifies a room frame: the component verifies each against the key
+    naming one of its frames as met; its undecided frames leave the account scope as they leave a
+    room (Room). No directory row verifies a room frame: the component verifies each against the key
     the room's logs give its author (Verified), so a device whose row a new key replaced or a
     `Remove` deleted still has the records it framed admitted. The directory itself needs no pin: a frame carries only rows and fields the
     deployment may read, so a device the deployment adds learns nothing it could not, and the
@@ -1385,15 +1385,14 @@ Room:
     receive every row of every table that names the audience, and the audience row, whole, whatever the application's
     queries return to that member (Projected), so finer access is another room or a table naming no
     audience; online the deployment's answers still rule what a query returns. A device
-    its account's `Remove` or an account its audience's `Remove` drops leaves the room
+    its account's `Remove` drops leaves every scope it was seated in, its account's among them
+    (Scope), and an account its audience's `Remove` drops leaves the room
     (`removed_dropped`): the ordered `Remove` decides its undecided frames, which leave every end's
     offline view in the commit that takes it, whatever verdict of them came before or comes after
     (`lean/Embedded/Rejected.lean`, `gone_landed`, `remove_either`), its committed writes standing
-    in the answer (Overlaid), where a principal session's member keeps its placed cells (Members).
-    So a restored device's frames that have not landed, whose records its successor is about to
-    push, leave every other member's offline view at the predecessor's `Remove` and come back only
-    as their rows land. A removed
-    member's own device learns it from its next read of the audience's log, which the deployment
+    in the answer (Overlaid). So a restored device's frames that have not landed, whose records its
+    successor is about to push, leave every other member's offline view at the predecessor's
+    `Remove` and come back only as their rows land. A removed member's own device learns it from its next read of the audience's log, which the deployment
     refuses carrying the log through the `Remove` (sync/keys.yaml, Appended): its keys verify the
     entry, its room leaves in the turn that takes it and dials the removed-from members no more,
     its unsent writes stay in its outbox and are pushed with the frames their commits built,

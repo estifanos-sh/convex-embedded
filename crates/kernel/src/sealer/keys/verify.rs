@@ -349,13 +349,16 @@ impl Keys {
                 Some((member.key, u32::try_from(place).ok()?))
             })
             .collect();
-        let removed = log.removers().map(|(member, _, _)| *member).collect();
+        let vacated: Vec<u32> = log
+            .vacated()
+            .filter_map(|at| u32::try_from(at.saturating_add(1)).ok())
+            .collect();
         let read = log.length() >= ring.length().max(ring.behind);
         Some(crate::rooms::Approval::seat(
             root,
-            &devices,
+            (&devices, &vacated),
             device,
-            (chain(ring, log, 0), removed, read),
+            (chain(ring, log, 0), read),
             own,
         ))
     }

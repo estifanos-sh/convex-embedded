@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core removed device",
-  "gate": "a removed device's unlanded rows stay gone once that device opens again",
-  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-  "cause": "the account scope is seated with no removed device (crates/kernel/src/rooms/account.rs, seat), so a reopened store places the removed device's kept frames again"
-}

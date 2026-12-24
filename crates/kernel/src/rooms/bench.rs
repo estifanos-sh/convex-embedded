@@ -7,7 +7,7 @@ use super::{
 use crate::sealer::Sealer;
 use std::sync::Arc;
 
-type Logged<'a> = (Digest, &'a [([u8; 32], u32)], Vec<Digest>);
+type Logged<'a> = (Digest, &'a [([u8; 32], u32)], &'a [u32]);
 
 /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Homes, Dialed
 #[cfg(feature = "counters")]
@@ -171,14 +171,14 @@ impl Bench {
     pub fn account(
         &mut self,
         store: &Arc<EmbeddedStore>,
-        (root, devices, removed): Logged<'_>,
+        (root, devices, vacated): Logged<'_>,
         (key, secret): (&[u8; 32], &[u8; 32]),
     ) -> Result<Option<usize>, StorageError> {
         let approval = Approval::seat(
             root,
-            devices,
+            (devices, vacated),
             key,
-            (Vec::new(), removed, false),
+            (Vec::new(), false),
             self.outbox.sealer.own(),
         );
         match approval {

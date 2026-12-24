@@ -22,9 +22,9 @@ impl Approval {
     /// docs/spec/sync/peers.yaml, Scope, Room
     pub(crate) fn seat(
         root: Digest,
-        devices: &[([u8; 32], u32)],
+        (devices, vacated): (&[([u8; 32], u32)], &[u32]),
         device: &[u8; 32],
-        (log, removed, read): (Vec<(Digest, Era)>, Vec<Digest>, bool),
+        (log, read): (Vec<(Digest, Era)>, bool),
         (tables, rule): (Tables, Rule),
     ) -> Self {
         let author = |place: u32| Author {
@@ -53,7 +53,12 @@ impl Approval {
                     key: *key,
                     author: author(*place),
                 }],
-                removed: Vec::new(),
+                // docs/spec/sync/peers.yaml, Room
+                removed: vacated
+                    .iter()
+                    .filter(|_| key == device)
+                    .map(|place| author(*place))
+                    .collect(),
             })
             .collect();
         Self::Approved(Box::new(Seated {
@@ -63,7 +68,7 @@ impl Approval {
             members,
             users: BTreeMap::new(),
             withheld: Vec::new(),
-            removed,
+            removed: Vec::new(),
             log,
             before: Vec::new(),
             read,
