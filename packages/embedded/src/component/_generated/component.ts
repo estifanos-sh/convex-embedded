@@ -39,53 +39,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     chunks: {
-      admitted: FunctionReference<
-        "query",
-        "internal",
-        { writer: string },
-        null | number,
-        Name
-      >;
-      bodies: FunctionReference<
-        "query",
-        "internal",
-        {
-          address?: Array<string>;
-          field: string;
-          incs: Array<number>;
-          version: { counter: number; nonce: string };
-        },
-        null | Array<any>,
-        Name
-      >;
-      check: FunctionReference<
-        "query",
-        "internal",
-        {
-          digest: string;
-          field: string;
-          kind: any;
-          ops: Array<ArrayBuffer>;
-          whole?: boolean;
-          writer: string;
-        },
-        {
-          admissions: Array<any>;
-          asked: Array<string>;
-          behind?: true;
-          bodies: Array<any>;
-          counters?: Array<any>;
-          floor?: number;
-          heads: Array<any>;
-          kept?: true;
-          maps: Array<any>;
-          markers: Array<any>;
-          names: Array<any>;
-          rows: Array<any>;
-          snapshot: bigint;
-        },
-        Name
-      >;
       follow: FunctionReference<
         "query",
         "internal",
@@ -247,17 +200,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 row: { index: number; records: ArrayBuffer; writer: string };
               }
           >,
-        Name
-      >;
-      kept: FunctionReference<
-        "query",
-        "internal",
-        {
-          field: string;
-          seed?: string;
-          version: { counter: number; nonce: string };
-        },
-        null | Array<ArrayBuffer>,
         Name
       >;
       markers: FunctionReference<
@@ -1042,6 +984,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       };
                     }
                   | {
+                      admission?: any;
                       judgment:
                         | { kind: "stale" }
                         | {
