@@ -23,10 +23,16 @@ carries its index beside its watermark, and a displaced writer's name document c
   database reads as it replaces it (`convex-backend`, `transaction.rs`, `patch_inner` and
   `replace_inner` call `get_inner`), where one was filed before.
 
-Not modelled: the chunks that spell the indexes, a dead field's pass, which deletes every name
-(`Law.lean`, `names_collected`), and a slice that folds several writers in one transaction, which
-is these steps in turn with only the documents that end changed written. An outside write's author
-is indexed by `adopt`, and is taken never to push.
+* **An author the deployment makes is never the last writer.** Two fold beside a device's own
+  records: the author an outside write is adopted under, and the field's hoster, which writes what
+  a handler's run left other than its record spells (`component/chunked/authors.ts`). Each has its
+  name filed as its index is given and keeps no watermark, for nothing reads one (`adopt`). So
+  neither displaces a device (`beside`, `last_replica`): one costs a range and one document read,
+  and one write the first time (`adopted`). Stepped as a device is, the hoster takes the field and
+  gives it back on every record (`hoster_turns`).
+
+Not modelled: the chunks that spell the indexes, and a dead field's pass, which deletes every name
+(`Law.lean`, `names_collected`).
 -/
 
 namespace Embedded.Indexes
@@ -86,8 +92,9 @@ def step (f : Field) (w : Writer) (n : Nat) : Field :=
     else taken f w n
   | none => taken f w n
 
-/-- What that fold reads and writes of the names. The fold that starts a field reads none: no
-name stands before the head does. -/
+/-- What that fold reads and writes of the names. A device's fold of a field with no last writer
+reads none: a name may stand there, but only an author's the deployment made, never a device's
+(`unfiled`). -/
 def cost (f : Field) (w : Writer) : Cost :=
   match f.last with
   | some l =>
@@ -109,12 +116,16 @@ def watermark (f : Field) (w : Writer) : Option Nat :=
   | some l => if l.writer = w then some l.entry.through else (f.names w).map (·.through)
   | none => (f.names w).map (·.through)
 
-/-- The author an outside write is adopted under, which never becomes the last writer: its name is
-filed as its index is given (`component/chunked/fold.ts`, `#index`). -/
+/-- A fold by an author the deployment makes, an outside write's or the field's hoster, which never
+becomes the last writer: its name is filed as its index is given, with no watermark. -/
 def adopt (f : Field) (a : Writer) : Field :=
   match index f a with
   | some _ => f
   | none => { f with next := f.next + 1, names := set f.names a ⟨f.next, 0⟩ }
+
+/-- What that fold reads and writes of the names. -/
+def adoptCost (f : Field) (a : Writer) : Cost :=
+  ⟨1, (f.names a).isSome.toNat, (index f a).isNone.toNat⟩
 
 structure Wf (f : Field) : Prop where
   /-- The head says whether its writer's name stands. -/
@@ -398,7 +409,140 @@ theorem name_taken (f : Field) (w v : Writer) (n : Nat) (h : (step f w n).names 
         cases hn : f.names w <;> simp [e]
       · cases hn : f.names w <;> simp [hl, hn, e, displaced, set, ev] at h
 
+/-! ## The deployment's own authors -/
+
+/-- One fold of a field: a device's, or an author's the deployment makes. -/
+inductive Fold where
+  | device (w : Writer) (n : Nat)
+  | outside (a : Writer)
+deriving DecidableEq, Repr
+
+def Fold.on (f : Field) : Fold → Field
+  | .device w n => step f w n
+  | .outside a => adopt f a
+
+def Fold.cost (f : Field) : Fold → Cost
+  | .device w _ => Indexes.cost f w
+  | .outside a => adoptCost f a
+
+/-- The two kinds are told apart by the writer's tag, `03` a replica's and `02` an author's the
+deployment made: `replica` says which. -/
+def Fold.told (replica : Writer → Bool) : Fold → Prop
+  | .device w _ => replica w = true
+  | .outside a => replica a = false
+
+/-- What every fold keeps: a field well formed, its last writer a device, and no device's name
+filed while it has none. -/
+structure Sound (replica : Writer → Bool) (f : Field) : Prop where
+  wf : Wf f
+  last : ∀ l, f.last = some l → replica l.writer = true
+  unfiled : f.last = none → ∀ w, replica w = true → f.names w = none
+
+theorem sound_born (replica : Writer → Bool) (n : Nat) : Sound replica (born n) :=
+  ⟨wf_born n, by simp [born], by simp [born]⟩
+
+theorem step_last (f : Field) (w : Writer) (n : Nat) :
+    (step f w n).last.map (·.writer) = some w := by
+  unfold step taken
+  cases h : f.last with
+  | none => cases hn : f.names w <;> simp
+  | some l =>
+    by_cases e : l.writer = w
+    · simp [e]
+    · cases hn : f.names w <;> simp [e]
+
+theorem adopt_last (f : Field) (a : Writer) : (adopt f a).last = f.last := by
+  unfold adopt
+  split <;> rfl
+
+/-- Such a fold touches no other writer's name. -/
+theorem adopt_names (f : Field) (a v : Writer) (h : v ≠ a) : (adopt f a).names v = f.names v := by
+  unfold adopt
+  split
+  · rfl
+  · simp [set, h]
+
+theorem sound_on (replica : Writer → Bool) (f : Field) (s : Sound replica f) (x : Fold)
+    (t : x.told replica) : Sound replica (x.on f) := by
+  cases x with
+  | device w n =>
+    have e := step_last f w n
+    refine ⟨wf_step f s.wf w n, ?_, ?_⟩
+    · intro l hl
+      simp only [Fold.on] at hl
+      simp only [hl, Option.map_some, Option.some.injEq] at e
+      exact e ▸ t
+    · intro hl
+      simp only [Fold.on] at hl
+      simp [hl] at e
+  | outside a =>
+    have ne : ∀ w, replica w = true → w ≠ a := by
+      intro w hw e
+      subst e
+      simp [Fold.told, hw] at t
+    refine ⟨wf_adopt f s.wf a fun l hl => ne _ (s.last l hl), ?_, ?_⟩
+    · intro l hl
+      exact s.last l (adopt_last f a ▸ hl)
+    · intro hl w hw
+      simp only [Fold.on] at hl ⊢
+      rw [adopt_names f a w (ne w hw)]
+      exact s.unfiled (adopt_last f a ▸ hl) w hw
+
+/-- **The last writer is always a device**, and every field stays sound, whatever folds it. -/
+theorem last_replica (replica : Writer → Bool) (n : Nat) (xs : List Fold)
+    (t : ∀ x ∈ xs, x.told replica) : Sound replica (xs.foldl Fold.on (born n)) := by
+  suffices h : ∀ f, Sound replica f → Sound replica (xs.foldl Fold.on f) from h _ (sound_born _ n)
+  induction xs with
+  | nil => exact fun _ s => s
+  | cons x xs ih =>
+    exact fun f s => ih (fun y hy => t y (List.mem_cons_of_mem _ hy)) _
+      (sound_on replica f s x (t x List.mem_cons_self))
+
+/-- A device's fold of a field with no last writer has no name of its own to read, so `cost` is
+right to count none. -/
+theorem unfiled (replica : Writer → Bool) (f : Field) (s : Sound replica f) (w : Writer)
+    (hw : replica w = true) (h : f.last = none) : f.names w = none ∧ index f w = none := by
+  have := s.unfiled h w hw
+  simp [index, this, h]
+
+/-- **A device keeps the field beside any number of the deployment's own folds**: its next fold
+touches no name. -/
+theorem beside (f : Field) (w : Writer) (n : Nat) (as : List Writer) :
+    cost (as.foldl adopt (step f w n)) w = ⟨0, 0, 0⟩ := by
+  have keep : ∀ (as : List Writer) (g : Field), (as.foldl adopt g).last = g.last := by
+    intro as
+    induction as with
+    | nil => exact fun _ => rfl
+    | cons a as ih => exact fun g => (ih _).trans (adopt_last g a)
+  have e := step_last f w n
+  cases h : (step f w n).last with
+  | none => simp [h] at e
+  | some l =>
+    simp only [h, Option.map_some, Option.some.injEq] at e
+    simp [cost, keep, h, e]
+
+/-- One of the deployment's own folds costs a range and at most a document, and writes a name only
+where it gives the index. -/
+theorem adopted (f : Field) (a : Writer) :
+    (adoptCost f a).ranges = 1 ∧ (adoptCost f a).reads ≤ 1 ∧
+      ((index f a).isSome → (adoptCost f a).writes = 0) := by
+  refine ⟨rfl, Bool.toNat_le _, ?_⟩
+  intro h
+  cases hi : index f a <;> simp [adoptCost, hi] at h ⊢
+
 /-! ## Histories -/
+
+/-- Each fold's cost of the names. -/
+def costs (f : Field) : List Fold → List Cost
+  | [] => []
+  | x :: xs => x.cost f :: costs (x.on f) xs
+
+/-- **One person whose handler rewrites what they type**, writer 9 the field's hoster. Beside it
+the device keeps the field, and each correction reads the hoster's name; the first files it. -/
+theorem corrected :
+    costs (born 5) [.device 1 1, .outside 9, .device 1 2, .outside 9, .device 1 3] =
+      [⟨0, 0, 0⟩, ⟨1, 0, 1⟩, ⟨0, 0, 0⟩, ⟨1, 1, 0⟩, ⟨0, 0, 0⟩] := by
+  decide
 
 /-- A field run through folds, each a writer and its counter: each writer's index after its own
 fold, and the fold's cost of the names. -/
@@ -413,6 +557,21 @@ theorem returns :
     history (born 5) [(1, 1), (1, 2), (2, 1), (1, 3), (2, 2), (1, 4)] =
       [(some 5, ⟨0, 0, 0⟩), (some 5, ⟨0, 0, 0⟩), (some 6, ⟨1, 0, 1⟩), (some 5, ⟨1, 1, 1⟩),
         (some 6, ⟨1, 2, 1⟩), (some 5, ⟨1, 2, 1⟩)] := by
+  decide
+
+/-- **The hoster stepped as a device is** (review, round 1): one person who shares the field with
+nobody takes it back on every record, and the hoster takes it from them. -/
+theorem hoster_turns :
+    ((history (born 5) [(1, 1), (9, 1), (1, 2), (9, 2), (1, 3), (9, 3), (1, 4)]).drop 4).map (·.2) =
+      [⟨1, 2, 1⟩, ⟨1, 2, 1⟩, ⟨1, 2, 1⟩] := by
+  decide
+
+/-- **A returned writer's name holds a stale watermark** (review, round 1): after A, B, A its name
+says 1 where the head says 9, and its index is right in both. So a reader takes a watermark from
+`watermark` and never from the name. -/
+theorem stale :
+    let f := step (step (step (born 5) 1 1) 2 1) 1 9
+    f.names 1 = some ⟨5, 1⟩ ∧ watermark f 1 = some 9 ∧ index f 1 = some 5 := by
   decide
 
 /-- The law's own port, read literally: a taker reads no name of its own, so one the head does not
