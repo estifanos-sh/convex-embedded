@@ -5529,9 +5529,11 @@ export class Replay {
     }[];
     stood: { records: number; read: number }[];
     spreads: { filed: number; crossings: number; heads: number; bytes: number }[];
+    shaped: string[];
   }> {
     return await this.#quiet(async () => {
       const failed: string[] = [];
+      const shaped = new Set<string>();
       const costs: {
         what: string;
         records: number;
@@ -5658,7 +5660,11 @@ export class Replay {
           await this.#registry.drain(JOBS);
           const crossed = () => this.#registry.entered.get("fields:push") ?? 0;
           const [before, ran] = [crossed(), this.#registry.stepped.calls];
+          const calls = new Map(this.#registry.entered);
           const answers = await push(replicaId, sent);
+          for (const [called, count] of this.#registry.entered)
+            if (count > (calls.get(called) ?? 0) && this.#registry.shaped.has(called))
+              shaped.add(called);
           costs.push({
             what,
             records,
@@ -6088,7 +6094,7 @@ export class Replay {
           failed.push(`${said}: threw ${message(error).slice(0, 300)}`);
         }
       }
-      return { failed, costs, stood, spreads };
+      return { failed, costs, stood, spreads, shaped: [...shaped] };
     });
   }
 

@@ -78,6 +78,13 @@ export class Validator {
     }
   }
 
+  /** Whether it holds nothing to a shape, so Convex parses none of its size on each call. */
+  get shapeless(): boolean {
+    const shape = this.#shape;
+    if (shape?.type !== "object") return shape === null || shape.type === "any";
+    return Object.values(shape.value).every(({ fieldType }) => fieldType.type === "any");
+  }
+
   /** Convex's `ValidationError` of `value`, or nothing where Convex admits it (convex-backend
    * `common/src/schemas/validator.rs`, `check_value_internal`). */
   refusal(value: unknown): string | undefined {

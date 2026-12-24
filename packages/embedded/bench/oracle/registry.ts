@@ -211,6 +211,9 @@ export class Registry {
   /** Where the deployment's files read and its uploads post: a host the World answers itself. */
   static readonly FILES = "https://oracle.invalid/files";
   readonly #handlers = new Map<string, Registered>();
+  /** The functions whose arguments or answer their validators hold to a shape, which Convex parses
+   * from its JSON on each call (convex-backend `model/src/modules/module_versions.rs`). */
+  readonly shaped = new Set<string>();
   /** The jobs {@link drain} ran, by name. */
   readonly ran = new Map<string, number>();
   /** Each writer a retire step ran for while another of its writer waited: two collection passes
@@ -422,6 +425,7 @@ export class Registry {
           inside ? undefined : this.store.refusals?.owner,
         ),
     );
+    if (validator?.shapeless !== true || returns?.shapeless !== true) this.shaped.add(name);
     const run: Handler = async (ctx, args) => {
       const refused = validator?.refusal(args);
       if (refused !== undefined) throw new Unrun(`ArgumentValidationError: ${refused}`);

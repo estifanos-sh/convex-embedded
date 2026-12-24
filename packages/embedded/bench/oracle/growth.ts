@@ -1690,8 +1690,11 @@ export class Growth {
 
   /** docs/spec/sync/push.yaml, Batch, Refused: {@link Replay.passed}. */
   static async passed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const { failed, costs, stood, spreads } = await new Replay(SEED).passed();
-    let red = 0;
+    const { failed, costs, stood, spreads, shaped } = await new Replay(SEED).passed();
+    let red = shaped.length;
+    print(
+      `growth: ${red > 0 ? "RED deployment" : "deployment"} a push's crossing holds ${shaped.length === 0 ? "nothing" : shaped.join(", ")} to a validator Convex parses on each call`,
+    );
     for (const { what, records, crossings, runs, read, written, paged } of costs) {
       const first = costs.find((each) => each.what === what);
       const lone = first?.read ?? read;
