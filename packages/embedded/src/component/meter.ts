@@ -367,19 +367,18 @@ export class Meter {
     const out = { ...metrics };
     for (const metric of Limit.METRICS) {
       const { used, remaining } = metrics[metric];
-      const left = Math.max(0, remaining - (reserve[metric] ?? 0));
-      out[metric] = { used: used + remaining - left, remaining: left };
+      const held = reserve[metric] ?? 0;
+      out[metric] = { used: used + held, remaining: Math.max(0, remaining - held) };
     }
     return out;
   }
 
   /** {@link Snapshot} */
   static spent(this: void, metrics: TransactionMetrics, read: Read): TransactionMetrics {
-    const spend = (metric: keyof Read) => {
-      const { used, remaining } = metrics[metric];
-      const left = Math.max(0, remaining - read[metric]);
-      return { used: used + remaining - left, remaining: left };
-    };
+    const spend = (metric: keyof Read) => ({
+      used: metrics[metric].used + read[metric],
+      remaining: Math.max(0, metrics[metric].remaining - read[metric]),
+    });
     return {
       ...metrics,
       databaseQueries: spend("databaseQueries"),

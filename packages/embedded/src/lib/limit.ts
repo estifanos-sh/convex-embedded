@@ -105,7 +105,7 @@ export class Limit {
 
   /** {@link Text} */
   static text(metric: Metric, limit: number = Limit.OF[metric]): string {
-    return new Limit(metric, limit).text;
+    return new Limit(metric, Math.min(limit, Limit.OF[metric])).text;
   }
 
   /** {@link Text} */
