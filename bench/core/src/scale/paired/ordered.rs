@@ -14,7 +14,9 @@
 //! vault, made behind it, lands; once she seats him again his next write lands; and seated again
 //! before he reconnects, the waiting write itself lands. An append that fails untyped decides
 //! nothing: the write waits, and lands once the append is answered. Neither does a reset
-//! (docs/spec/sync/reset.md, Refused), beside a write whose record was filed before it.
+//! (docs/spec/sync/reset.md, Refused), beside a write whose record was filed before it. Nor does
+//! an answer lost: a record filed whose device never heard so is sent again, and the write behind it
+//! ends as one whose device heard does, its author removed since.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -652,6 +654,66 @@ fn undecided(pack: &str, program: &str, dir: &Path) -> Result<Told, String> {
     told(&mut world, &vault)
 }
 
+/// What Bob's device knows of his filed record as it reconnects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filed {
+    /// It heard the record answered.
+    Heard,
+    /// The answer was lost with its socket.
+    Lost,
+    /// It heard the answer, and its store was emptied since.
+    Emptied,
+}
+
+/// What became of Bob's first sealed write, its record filed before Alice removes him and its push
+/// sent after, his device knowing of it what `filed` says.
+fn outlasted(pack: &str, program: &str, dir: &Path, filed: Filed) -> Result<Told, String> {
+    const APPEND: &str = "_embedded/keyrings:append";
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let vault = opened(&mut world, 1, "ordered")?;
+    let bob = member(&mut world, &vault.local, "bob")?;
+    world.socket.withhold(if filed == Filed::Lost {
+        APPEND
+    } else {
+        "embedded:push"
+    });
+    repay(&mut world, 1, &vault, "ordered", LAST)?;
+    world.settle()?;
+    if world.socket.withholds() != 1 {
+        return Err(format!(
+            "{} frames withheld, not one",
+            world.socket.withholds()
+        ));
+    }
+    if filed == Filed::Lost {
+        world.socket.unheard()?;
+    } else {
+        world.socket.unread();
+    }
+    world.network(1, false)?;
+    if filed == Filed::Emptied {
+        world.peer(1)?.driven.unlaid()?;
+        world.restart_between(1, false, &|_| Ok(()))?;
+    }
+    let gone = object(&[("vault", vault.local.clone()), ("user", Value::String(bob))]);
+    world.call(0, CallKind::Mutation, "vaults:remove", &gone)?;
+    world.settle()?;
+    world.network(1, true)?;
+    world.settle()?;
+    told(&mut world, &vault)
+}
+
+/// Whether Bob's write ends with `filed` as one whose device heard its record answered does
+/// ([`outlasted`]), and both.
+fn alike(pack: &str, program: &str, dir: &Path, filed: Filed) -> Result<(bool, String), String> {
+    let heard = apart(dir, "heard", |dir| {
+        outlasted(pack, program, dir, Filed::Heard)
+    })?;
+    let other = apart(dir, "other", |dir| outlasted(pack, program, dir, filed))?;
+    let bound = format!("heard {heard:?}, else {other:?}");
+    Ok((heard == other && heard.queued == 0, bound))
+}
+
 /// Plays `scenario` in a directory of its own under `dir`, removed after.
 pub(super) fn apart<T>(
     dir: &Path,
@@ -782,6 +844,25 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         );
     }
     pass &= refusals(pack, program, &dir);
+    for (row, filed) in [
+        (
+            "a sealed write whose filed record's answer was lost, its author removed since, ends as one whose answer was heard",
+            Filed::Lost,
+        ),
+        (
+            "a sealed write whose record was filed, its author removed and his store emptied since, ends as one whose store stands",
+            Filed::Emptied,
+        ),
+    ] {
+        let (held, bound) =
+            alike(pack, program, &dir, filed).unwrap_or_else(|error| (false, error));
+        pass &= held;
+        let at = u64::from(!held);
+        println!(
+            "{}",
+            gate(ITEM, row, "writers misled", (1, 1), (at, at), &bound, held)
+        );
+    }
     let row = "a push sealing nothing reads no sender record to decide its order";
     let (at, bound, held) = match apart(&dir, "plain", |dir| plain(pack, program, dir)) {
         Ok((plain, sealed)) => (

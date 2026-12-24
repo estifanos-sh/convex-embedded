@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core ordered record",
+  "gate": "a sealed write whose filed record's answer was lost, its author removed since, ends as one whose answer was heard",
+  "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "the component checks the caller's seat before it looks for the record it holds, so a filed record sent again by a removed member is refused, and the write behind it with it, where the same write lands if the device heard the first answer (docs/spec/sync/keys.yaml, Ordered)"
+}
