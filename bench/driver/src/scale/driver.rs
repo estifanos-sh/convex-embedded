@@ -3051,22 +3051,7 @@ fn dispatches(dir: &Path) -> Result<bool, String> {
         "<= 1.6 a byte of row data a carried record adds (floor: 1 copy)",
         5 * large.saturating_sub(small) <= 8 * added,
     );
-    for (name, answer, failing) in [
-        ("unbound", "an unbound answer", Failure::Unbound),
-        ("untyped", "an untyped failure", Failure::Untyped),
-        ("limited", "a close naming a Convex limit", Failure::Limited),
-    ] {
-        let (again, ended) = unsealed(dir, name, failing)?;
-        held &= report(
-            &format!("sealed: a call naming a retired writer after {answer}"),
-            "calls, endings of replication",
-            1,
-            as_i64(again),
-            as_i64(ended),
-            ">= 1, 0",
-            again >= 1 && ended == 0,
-        );
-    }
+    held &= blamed(dir)?;
     let (idle, queued) = (reopened(dir, false)?, reopened(dir, true)?);
     held &= report(
         "a placed record's writer read by a driver opened with nothing queued and with a push queued",
@@ -3497,6 +3482,97 @@ fn rejecting(dir: &Path, data: usize) -> Result<u64, String> {
     Ok(usage.allocated)
 }
 
+/// The gates of an untyped failure's blame: a call with no record is sent again however often it
+/// fails, and a record is refused only once it failed alone (docs/spec/sync/push.yaml, Resent,
+/// Untyped).
+fn blamed(dir: &Path) -> Result<bool, String> {
+    let mut held = true;
+    for (name, answer, failing) in [
+        ("unbound", "an unbound answer", Failure::Unbound),
+        ("untyped", "an untyped failure", Failure::Untyped),
+        ("limited", "a close naming a Convex limit", Failure::Limited),
+    ] {
+        let once = unsealed(dir, name, failing, 1)?;
+        held &= report(
+            &format!("sealed: a call naming a retired writer after {answer}"),
+            "calls, endings of replication",
+            1,
+            as_i64(once.calls),
+            as_i64(once.ended),
+            ">= 1, 0",
+            once.calls >= 1 && once.ended == 0,
+        );
+    }
+    for (name, answer, failing) in [
+        ("untyped", "untyped failures", Failure::Untyped),
+        ("limited", "closes naming a Convex limit", Failure::Limited),
+    ] {
+        let (few, many) = (
+            unsealed(dir, &format!("{name}-few"), failing, FAILURES)?,
+            unsealed(dir, &format!("{name}-many"), failing, 10 * FAILURES)?,
+        );
+        held &= report(
+            &format!("sealed: a call naming a retired writer again after each of n {answer}"),
+            "calls",
+            FAILURES,
+            as_i64(few.calls),
+            as_i64(many.calls),
+            "n, no ending",
+            few.calls == FAILURES && many.calls == 10 * FAILURES && few.ended + many.ended == 0,
+        );
+        let strays = |run: &Unsealed| run.strays() + usize::from(!backed(0, run.after));
+        held &= report(
+            &format!("sealed: the waits after {answer} in a row, and after an answer"),
+            "waits off Convex's backoff",
+            FAILURES,
+            as_i64(strays(&few)),
+            as_i64(strays(&many)),
+            "0",
+            strays(&few) + strays(&many) == 0,
+        );
+    }
+    let kept = unsealed(dir, "untyped-kept", Failure::Untyped, FAILURES)?;
+    held &= report(
+        "sealed: a held page's queries once the sealing call failed untyped 8 times on their session",
+        "queries subscribed again, calls sent again",
+        1,
+        as_i64(kept.queries),
+        as_i64(kept.calls),
+        "0, 8",
+        kept.queries == 0 && kept.calls == FAILURES,
+    );
+    let (lone, after) = accompanied(dir)?;
+    held &= report(
+        "resent: a record failed untyped beside a retired writer to seal, then sent alone and answered",
+        "retired writers named by its lone call, then after its answer",
+        1,
+        as_i64(lone),
+        as_i64(after),
+        "0, 1",
+        lone == 0 && after == 1,
+    );
+    let again = restaled(dir)?;
+    held &= report(
+        "resent: a record prepared again after `stale`, its session closed naming a Convex limit",
+        "refusals it is sent as, before it fails alone and after",
+        1,
+        as_i64(again.shared),
+        as_i64(again.alone),
+        "0, 1",
+        again.shared == 0 && again.alone == 1,
+    );
+    held &= report(
+        "resent: a record prepared again after `stale`, sent alone once its session closed",
+        "calls prepared, queries beside it",
+        1,
+        as_i64(again.prepared),
+        as_i64(again.queries),
+        "1, 0",
+        again.prepared == 1 && again.queries == 0,
+    );
+    Ok(held)
+}
+
 /// How the deployment fails the call that seals a retired writer and carries no record.
 #[derive(Clone, Copy)]
 enum Failure {
@@ -3525,38 +3601,118 @@ fn naming(effects: &[Effect]) -> usize {
         .count()
 }
 
-/// The calls naming a writer the store retired unsealed with nothing queued, after the call that
-/// sealed it alone failed as `failing` says and the driver dialed again, and the times replication
-/// ended (docs/spec/sync/reclaim.yaml, Sealed; docs/spec/mutations/admission.yaml, Partitioned;
+/// The failures in a row of `dispatches`' sealing calls, past the last wait that doubles.
+const FAILURES: usize = 8;
+
+/// Whether `wait`, in milliseconds, is one Convex's client draws after `failures` in a row: a
+/// second doubled for each, at most 16, by up to half either way (docs/spec/sync/remote.yaml,
+/// Clocked).
+fn backed(failures: usize, wait: f64) -> bool {
+    let mut middle = 1_000.0_f64;
+    for _ in 0..failures.min(4) {
+        middle *= 2.0;
+    }
+    (middle / 2.0..=middle * 1.5).contains(&wait)
+}
+
+/// What a driver did while the call that seals its retired writer failed.
+struct Unsealed {
+    /// The calls naming the retired writer after a failure.
+    calls: usize,
+    /// The times replication ended.
+    ended: usize,
+    /// The queries subscribed again after a failure.
+    queries: usize,
+    /// The wait after each failure, in milliseconds.
+    waits: Vec<f64>,
+    /// The wait after a socket lost once a later call was answered.
+    after: f64,
+}
+
+impl Unsealed {
+    fn strays(&self) -> usize {
+        let waits = self.waits.iter().enumerate();
+        waits.filter(|(at, wait)| !backed(*at, **wait)).count()
+    }
+}
+
+/// The queries the query sets among `effects` add.
+fn readded(effects: &[Effect]) -> usize {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Send { frame, .. } => serde_json::from_str::<serde_json::Value>(frame).ok(),
+            _ => None,
+        })
+        .filter(|frame| frame["type"] == "ModifyQuerySet")
+        .filter_map(|frame| frame["modifications"].as_array().cloned())
+        .flatten()
+        .filter(|modification| modification["type"] == "Add")
+        .count()
+}
+
+/// The driver once the wait it is in ended, on `socket` or on the one it then dialed, its identity
+/// read answered: its socket, the wait and what it did since.
+fn redialed(
+    driver: &mut Driven,
+    now: &mut value::Time,
+    socket: u32,
+) -> Option<(u32, f64, Vec<Effect>)> {
+    let at = driver
+        .wake()
+        .and_then(|wake| value::Time::decode(wake.at, wake.at))?;
+    let wait = at.mono_ms() - now.mono_ms();
+    *now = at;
+    driver.due(at);
+    let fired = driver.effects();
+    let Some(socket) = connected(&fired) else {
+        return Some((socket, wait, fired));
+    };
+    driver.input(
+        at,
+        Input::Connected {
+            socket,
+            result: Ok(()),
+        },
+    );
+    let mut effects = driver.effects();
+    if let Some((query, version)) = identity_read(&effects) {
+        driver.input(
+            at,
+            Input::Frame {
+                socket,
+                text: &moved_identity(query, version, false),
+            },
+        );
+        effects.extend(driver.effects());
+    }
+    Some((socket, wait, effects))
+}
+
+/// What a driver does whose store retired a writer unsealed with nothing queued, the call that
+/// seals it alone failing `times` in a row as `failing` says and then answered
+/// (docs/spec/sync/reclaim.yaml, Sealed; docs/spec/mutations/admission.yaml, Partitioned;
 /// docs/spec/sync/push.yaml, Resent, Untyped).
-fn unsealed(dir: &Path, name: &str, failing: Failure) -> Result<(usize, usize), String> {
+fn unsealed(dir: &Path, name: &str, failing: Failure, times: usize) -> Result<Unsealed, String> {
     let (store, entropy) = laid(dir, name)?;
     store.replica().id().map_err(|error| error.to_string())?;
     store.replica().fresh().map_err(|error| error.to_string())?;
-    let (mut driver, socket, flight) = linked(store, entropy)?;
+    let (mut driver, mut socket, mut flight) = scoped(store, entropy, vec![listed()])?;
     if naming(&flight) == 0 {
         return Err("no call named the retired writer".to_owned());
     }
-    let request = requested(&flight).ok_or("the driver sent no push")?;
-    let now = value::Time::ZERO;
-    let answer = match failing {
-        Failure::Unbound => Some(format!(
-            r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[],"unbound":true,{TRACE}}}}}"#
-        )),
-        Failure::Untyped => Some(format!(
-            r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"Too many reads in a single function execution"}}"#
-        )),
-        Failure::Limited => None,
+    let mut run = Unsealed {
+        calls: 0,
+        ended: 0,
+        queries: 0,
+        waits: Vec::new(),
+        after: 0.0,
     };
-    let (reason, code) = if let Some(text) = &answer {
-        driver.input(now, Input::Frame { socket, text });
-        ("lost", None)
-    } else {
-        ("TooManyReads", Some(1011))
+    let ends = |effects: &[Effect]| {
+        let ended = |effect: &&Effect| matches!(effect, Effect::Ended(Err(_)));
+        effects.iter().filter(ended).count()
     };
-    let mut effects = driver.effects();
-    let mut dialed = connected(&effects);
-    if dialed.is_none() {
+    let lose = |driver: &mut Driven, now, socket, reason: &str, code| {
         driver.input(
             now,
             Input::Closed {
@@ -3565,49 +3721,207 @@ fn unsealed(dir: &Path, name: &str, failing: Failure) -> Result<(usize, usize), 
                 code,
             },
         );
-        if let Some(now) = driver
-            .wake()
-            .and_then(|wake| value::Time::decode(wake.at, wake.at))
-        {
-            driver.due(now);
+    };
+    let mut now = value::Time::ZERO;
+    for _ in 0..times {
+        let Some(request) = requested(&flight) else {
+            return Ok(run);
+        };
+        let answer = match failing {
+            Failure::Unbound => Some(format!(
+                r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[],"unbound":true,{TRACE}}}}}"#
+            )),
+            Failure::Untyped => Some(format!(
+                r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"Too many reads in a single function execution"}}"#
+            )),
+            Failure::Limited => None,
+        };
+        match &answer {
+            Some(text) => driver.input(now, Input::Frame { socket, text }),
+            None => lose(&mut driver, now, socket, "TooManyReads", Some(1011)),
         }
-        effects.extend(driver.effects());
-        dialed = connected(&effects);
+        if let Failure::Unbound = failing {
+            lose(&mut driver, now, socket, "lost", None);
+        }
+        run.ended += ends(&driver.effects());
+        let Some((dialed, wait, effects)) = redialed(&mut driver, &mut now, socket) else {
+            return Ok(run);
+        };
+        run.waits.push(wait);
+        run.calls += naming(&effects);
+        run.queries += readded(&effects);
+        run.ended += ends(&effects);
+        (socket, flight) = (dialed, effects);
     }
-    let mut calls = 0;
-    // A call sent alone leaves the session, so the driver dials once more.
-    for _ in 0..2 {
-        let Some(socket) = dialed else { break };
+    let Some(request) = requested(&flight) else {
+        return Ok(run);
+    };
+    let text = format!(
+        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[],{TRACE}}}}}"#
+    );
+    driver.input(
+        now,
+        Input::Frame {
+            socket,
+            text: &text,
+        },
+    );
+    lose(&mut driver, now, socket, "lost", None);
+    run.ended += ends(&driver.effects());
+    if let Some((_, wait, effects)) = redialed(&mut driver, &mut now, socket) {
+        run.after = wait;
+        if naming(&effects) > 0 {
+            return Err("a sealed writer was named again".to_owned());
+        }
+    }
+    Ok(run)
+}
+
+/// The calls naming a retired writer while a record that failed untyped beside it goes alone, and
+/// once that record is answered (docs/spec/sync/push.yaml, Resent; docs/spec/sync/reclaim.yaml,
+/// Sealed).
+fn accompanied(dir: &Path) -> Result<(usize, usize), String> {
+    let (store, entropy) = laid(dir, "accompanied")?;
+    store.replica().id().map_err(|error| error.to_string())?;
+    store.replica().fresh().map_err(|error| error.to_string())?;
+    queue(&store, "beside", None).map_err(|error| error.to_string())?;
+    let (mut driver, socket, flight) = linked(store, entropy)?;
+    if naming(&flight) != 1 || records(&flight).len() != 1 {
+        return Err("no one call carried the record and named the retired writer".to_owned());
+    }
+    let now = value::Time::ZERO;
+    let request = requested(&flight).ok_or("the driver sent no push")?;
+    let text = format!(
+        r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"Too many reads in a single function execution"}}"#
+    );
+    driver.input(
+        now,
+        Input::Frame {
+            socket,
+            text: &text,
+        },
+    );
+    let socket = connected(&driver.effects()).ok_or("the driver left no session")?;
+    driver.input(
+        now,
+        Input::Connected {
+            socket,
+            result: Ok(()),
+        },
+    );
+    let lone = driver.effects();
+    if records(&lone).len() != 1 {
+        return Err("the record did not go alone".to_owned());
+    }
+    let request = requested(&lone).ok_or("the driver sent no push")?;
+    let text = format!(
+        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{{"outcome":"none","readyThrough":0,"effects":{{"inserts":[["hosted0"]]}}}}],{TRACE}}}}}"#
+    );
+    driver.input(
+        now,
+        Input::Frame {
+            socket,
+            text: &text,
+        },
+    );
+    Ok((naming(&lone), naming(&driver.effects())))
+}
+
+/// How a record prepared again after `stale` goes once a socket closed under it.
+struct Restaled {
+    /// The refusals it is sent as after its shared session closed.
+    shared: usize,
+    /// Its prepared calls on the session after that.
+    prepared: usize,
+    /// The query sets sent on that session.
+    queries: usize,
+    /// The refusals it is sent as after the session it was alone on closed too.
+    alone: usize,
+}
+
+/// The records the calls among `effects` carry.
+fn records(effects: &[Effect]) -> Vec<serde_json::Value> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Send { frame, .. } => serde_json::from_str::<serde_json::Value>(frame).ok(),
+            _ => None,
+        })
+        .filter(|frame| frame["type"] == "Mutation")
+        .map(|mut frame| frame["args"][0]["request"]["record"].take())
+        .filter(|record| !record.is_null())
+        .collect()
+}
+
+/// A held page's device whose record the deployment answered `stale`: the record prepared again, its
+/// socket closed 1011 naming a limit, as the page's query past it closes one, and closed so again
+/// (docs/spec/sync/push.yaml, Resent).
+fn restaled(dir: &Path) -> Result<Restaled, String> {
+    let (store, entropy) = laid(dir, "restaled")?;
+    queue(&store, "stale", None).map_err(|error| error.to_string())?;
+    let (mut driver, socket, flight) = scoped(store, entropy, vec![listed()])?;
+    let request = requested(&flight).ok_or("the driver sent no push")?;
+    let mut now = value::Time::ZERO;
+    let text = format!(
+        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{{"outcome":"stale"}}],{TRACE}}}}}"#
+    );
+    driver.input(
+        now,
+        Input::Frame {
+            socket,
+            text: &text,
+        },
+    );
+    let refusals = |effects: &[Effect]| {
+        let sent = records(effects);
+        sent.iter().filter(|sent| !sent["x"].is_null()).count()
+    };
+    let prepared = |effects: &[Effect]| {
+        let sent = records(effects);
+        sent.iter().filter(|sent| sent["v"] == true).count()
+    };
+    if prepared(&driver.effects()) != 1 {
+        return Err("the record did not go again prepared".to_owned());
+    }
+    let mut close = |driver: &mut Driven, socket| {
+        driver.input(
+            now,
+            Input::Closed {
+                socket,
+                reason: "TooManyReads".to_owned(),
+                code: Some(1011),
+            },
+        );
+        let mut effects = driver.effects();
+        let (socket, _, opened) =
+            redialed(driver, &mut now, socket).ok_or("the driver ended on the close")?;
+        effects.extend(opened);
+        // A record that goes alone leaves the session that dialed.
+        let Some(dialed) = connected(&effects).filter(|dialed| *dialed != socket) else {
+            return Ok((socket, effects));
+        };
         driver.input(
             now,
             Input::Connected {
-                socket,
+                socket: dialed,
                 result: Ok(()),
             },
         );
-        let opened = driver.effects();
-        calls += naming(&opened);
-        dialed = connected(&opened);
-        if let Some((query, version)) = identity_read(&opened) {
-            driver.input(
-                now,
-                Input::Frame {
-                    socket,
-                    text: &moved_identity(query, version, false),
-                },
-            );
-            let answered = driver.effects();
-            calls += naming(&answered);
-            dialed = dialed.or_else(|| connected(&answered));
-            effects.extend(answered);
-        }
-        effects.extend(opened);
-    }
-    let ended = effects
-        .iter()
-        .filter(|effect| matches!(effect, Effect::Ended(Err(_))))
-        .count();
-    Ok((calls, ended))
+        effects.extend(driver.effects());
+        Ok::<_, String>((dialed, effects))
+    };
+    let (socket, first) = close(&mut driver, socket)?;
+    let (_, second) = close(&mut driver, socket)?;
+    let sets = |effect: &&Effect| {
+        matches!(effect, Effect::Send { socket: on, frame }
+            if *on == socket && frame.contains(r#""type":"ModifyQuerySet""#))
+    };
+    Ok(Restaled {
+        shared: refusals(&first),
+        prepared: prepared(&first),
+        queries: first.iter().filter(sets).count(),
+        alone: refusals(&second),
+    })
 }
 
 fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
