@@ -39,6 +39,8 @@ import {
   JUMBLED,
   NAMES,
   FILLED,
+  OVERWRITES,
+  TYPED,
   type Jotted,
   LENGTHY,
   Replay,
@@ -2295,6 +2297,31 @@ export class Growth {
     print(
       `growth: ${wedged ? (wedges ? "listed" : "RED") : wedges ? "RED no longer: delete its row in bench/oracle/reds/, " : ""} deployment ${NAMES}, ${NAMED} devices: the row ${known.link}${known.failure === undefined ? "" : `, ${known.failure.message}`}`,
     );
+    return { failed };
+  }
+
+  /** docs/spec/fields/log.yaml, Root, Dead: a writer's first record, typed into a text a pass buries,
+   * keeps what it typed and what others typed since, whenever it is pushed ({@link Replay.under}). */
+  static async under(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    let failed = 0;
+    let overwrote = false;
+    for (const pushed of TYPED) {
+      const { failure, link, text } = await new Replay(SEED).under(pushed);
+      const after = pushed === "after";
+      const kept = text.includes("b") && text.includes("c") === after;
+      const right = failure === undefined && link === "linked";
+      const overwrites = right && after && !text.includes("c");
+      if (!right || (!overwrites && (!kept || text.length !== (after ? 2 : 1)))) failed += 1;
+      overwrote ||= overwrites;
+      print(
+        `growth: deployment a first record typed into a text a pass buries, pushed ${pushed}: the row ${link}, its text ${text.length} long, ${text.includes("b") ? "with" : "without"} what it typed${after ? ` and ${text.includes("c") ? "with" : "without"} what was typed since` : ""}${failure === undefined ? "" : `, ${failure.message}`}`,
+      );
+    }
+    const listed = Replay.listed(OVERWRITES) !== undefined;
+    if (overwrote !== listed) failed += 1;
+    if (overwrote) print(`growth: ${listed ? "listed" : "RED"} deployment ${OVERWRITES}`);
+    else if (listed)
+      print(`growth: RED deployment ${OVERWRITES} no longer: delete its row in bench/oracle/reds/`);
     return { failed };
   }
 

@@ -340,6 +340,10 @@ const STARTING = 100;
 /** {@link Replay.buried}'s row in `reds/`. */
 export const BURIES = "a settle that buries a deleted text reads each device that typed in it";
 export const NAMES = "a settle that buries a text whose devices each read the last";
+/** When a device's first record is pushed beside a pass ({@link Replay.under}). */
+export const TYPED = ["early", "before", "within", "after"] as const;
+/** {@link Replay.under}'s row in `reds/`. */
+export const OVERWRITES = "a first write under a floor deletes what others typed since";
 /** {@link Replay.filled}'s row in `reds/`. */
 export const FILLED = "a settle that adds a writer a full root cannot hold";
 /** {@link Replay.unowned}'s rows in `reds/`, by when the write comes that a plain write's ids stop. */
@@ -1704,6 +1708,80 @@ export class Replay {
             .docs(this.#store.scoped(App.TABLE))
             .find((doc) => doc.key === key);
           out.text = text(Registry.value(row?.folio));
+        });
+        return out;
+      } catch (error) {
+        if (error instanceof Stop) return { ...out, failure: error.failure };
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/fields/log.yaml, Root, Dead: a device that never wrote a {@link FOLIO} types into the
+   * middle of its text, not having seen the deletion of all of it that a pass buries: its push commits
+   * before the deletion settles, before the pass's step, while the step runs, or after it, once the
+   * device that deleted typed a "c" more. Answers what the row's link is and the text it holds. */
+  async under(
+    pushed: (typeof TYPED)[number],
+  ): Promise<{ failure?: Failure; link: string; text: string }> {
+    return await this.#quiet(async () => {
+      const out = { link: "", text: "" };
+      try {
+        await this.#guard(async () => {
+          const { key, id, kind, granted } = await this.#disclosed(FOLIO, { text: "", parts: [] });
+          const settled = async (): Promise<void> => {
+            const { failed } = await this.#registry.drain(JOBS);
+            if (failed.length > 0) this.#fail("threw", `a settle failed: ${failed.join("; ")}`);
+          };
+          const step = async (at?: number): Promise<void> => {
+            const failed = await this.#registry.step(at);
+            if (failed !== undefined) this.#fail("threw", `a settle failed: ${failed}`);
+          };
+          const floored = (): boolean =>
+            this.#store
+              .docs("fieldRoots")
+              .some(({ floor }) => floor instanceof ArrayBuffer && floor.byteLength > 0);
+          const fold = new Fold(kind, Fold.TOP);
+          const lay = (from: Fold, text: string, clock: number, replica = REPLICA) =>
+            this.#lay(key, id, from, { text, parts: [] }, clock, granted, replica, FOLIO);
+          const [placed, next] = lay(fold, "a".repeat(BURIED), 0);
+          await this.#push([placed]);
+          await settled();
+          fold.settle(Writer.replica(REPLICA), placed.counter + 1, 1);
+          const theirs = Fold.decode(kind, Fold.TOP, fold.encode());
+          const other = "e".repeat(32);
+          const half = "a".repeat(BURIED / 2);
+          const type = async (): Promise<void> => {
+            const [sent] = lay(theirs, `${half}b${half}`, 0, other);
+            await this.#push([sent], other);
+          };
+          const [emptied, then] = lay(fold, "", next);
+          await this.#push([emptied]);
+          if (pushed === "early") await type();
+          await step();
+          if (floored() || !this.#registry.pending)
+            this.#fail("threw", "the settle of the deletion left its pass no step");
+          if (pushed === "before") await type();
+          const at = this.#store.now;
+          if (pushed === "within") await type();
+          await step(at);
+          if (floored() !== (pushed !== "early"))
+            this.#fail("threw", "the pass's step raised a floor it was to leave, or none");
+          if (pushed === "after") {
+            fold.settle(Writer.replica(REPLICA), emptied.counter + 1, 2);
+            await this.#push([lay(fold, "c", then)[0]]);
+            await settled();
+            await type();
+          }
+          await settled();
+          const control = this.#store.docs("rowControls").find((doc) => doc.rowId === id);
+          const link = Registry.value(control?.link);
+          out.link =
+            `${valueText(valueField(link, "kind"))} ${valueText(valueField(link, "message"))}`.trim();
+          const row = this.#store
+            .docs(this.#store.scoped(App.TABLE))
+            .find((doc) => doc.key === key);
+          out.text = valueText(valueField(Registry.value(row?.folio) ?? null, "text"));
         });
         return out;
       } catch (error) {
