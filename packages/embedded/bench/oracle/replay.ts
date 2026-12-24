@@ -8093,6 +8093,12 @@ export class Replay {
 
   /** The kind a follow of the row `id`'s field `name` answers under `caps`. */
   async #following(id: string, caps: Capped, name: string): Promise<string> {
+    return valueText(valueField(await this.#follow(id, caps, name), "kind"));
+  }
+
+  /** What a follow of the row `id`'s field `name` answers under `caps` a device holding it at
+   * `version`, or holding none of it. */
+  async #follow(id: string, caps: Capped, name: string, version?: Value): Promise<Value> {
     const handed = caps.get(name);
     if (handed === undefined) this.#fail("read", `the page disclosed no ${name}`);
     const answer = Registry.value(
@@ -8104,7 +8110,14 @@ export class Replay {
             {
               table: App.TABLE,
               rowId: id,
-              fields: [{ name, field: Lineage.ref(App.TABLE, id, name), ...handed }],
+              fields: [
+                {
+                  name,
+                  field: Lineage.ref(App.TABLE, id, name),
+                  ...handed,
+                  ...(version === undefined ? {} : { version }),
+                },
+              ],
             },
           ],
         },
@@ -8112,7 +8125,59 @@ export class Replay {
     );
     const [row] = valueItems(valueField(answer, "follow"));
     const [field] = valueItems(row ?? null);
-    return valueText(valueField(field ?? null, "kind"));
+    return field ?? null;
+  }
+
+  /** What a follow of a note's `name` tells a reader who holds it as his page showed it at `shown`,
+   * once others wrote it `written` and then `shown` again, `barred` meanwhile or not: whether a
+   * device holding that version, and one holding none of it, is handed `secret`. */
+  async #taken(
+    name: "body" | "rich",
+    shown: Value,
+    written: Value,
+    secret: string,
+    barred: boolean,
+  ): Promise<[string, string]> {
+    const { key, id } = await this.#inserted();
+    const writers = ["e1", "e2", "e3"].map((byte) => byte.repeat(16)).values();
+    const write = async (value: Value): Promise<void> => {
+      const writer = writers.next().value;
+      if (writer === undefined) this.#fail("threw", "a write past the writers");
+      const view = await this.#view(key, name, new Map(), new Map(), writer);
+      const held = [{ ...(await this.#held(view, name, value, 0)), argument: "value" }];
+      const args = { key, field: name, value };
+      const sent = this.#sent("edit", args, 0, key, false, held, undefined, () => undefined);
+      await this.#push([{ ...sent, asked: true }], writer);
+      if (this.#answers.get(0) === "stale")
+        await this.#push([{ ...sent, asked: true, prepared: true }], writer);
+      await this.#registry.drain(JOBS);
+      if (this.#answers.get(0) !== "merge")
+        this.#fail("threw", `a write of ${name} answered ${this.#answers.get(0)}`);
+    };
+    await write(shown);
+    const caps = await this.#disclosing(id, "admitted", { id });
+    const version = valueField(await this.#follow(id, caps, name), "control");
+    if (version === undefined) this.#fail("read", `a first follow of ${name} named no version`);
+    if (barred) await this.#registry.mutation("notes:label", { id, label: "barred" });
+    for (const value of [written, shown]) await write(value);
+    if (barred) await this.#registry.mutation("notes:label", { id, label: "readmitted" });
+    const again = await this.#disclosing(id, "admitted", { id });
+    const told = async (held?: Value): Promise<string> => {
+      const answer = await this.#follow(id, again, name, held);
+      const kind = valueText(valueField(answer, "kind"));
+      if (kind === "renew") this.#fail("read", `a reader's follow of ${name} was not served`);
+      return `${kind}, ${Replay.#spells(answer, secret) ? "handed" : "untold"}`;
+    };
+    return [await told(version), await told()];
+  }
+
+  /** Whether any text or bytes of `value` spell `text`. */
+  static #spells(this: void, value: Value, text: string): boolean {
+    if (typeof value === "string") return value.includes(text);
+    if (value instanceof ArrayBuffer) return Buffer.from(value).includes(text);
+    if (Array.isArray(value)) return value.some((each) => Replay.#spells(each, text));
+    if (value === null || typeof value !== "object") return false;
+    return Object.values(value).some((each) => each !== undefined && Replay.#spells(each, text));
   }
 
   /** What {@link barred}'s record is answered, and sent again, and what a follow under the
@@ -8552,6 +8617,30 @@ export class Replay {
             [told.join(), told.map(() => named).join()],
           );
           await new Replay(this.seed).#namedAdmitted();
+          // docs/spec/fields/log.yaml, Follow; principles.Authorization
+          const secret = "SECRETTEXT";
+          // Past the weight a kept fold's records may reach (docs/spec/fields/merge.yaml, Floor).
+          const page = "shown ".repeat(500);
+          const linked = (value: string) => ({
+            text: page,
+            marks: [{ from: 0, to: 6, key: "link", value }],
+          });
+          const takes: [string, "body" | "rich", Value, Value, boolean][] = [
+            ["text, its reader barred between,", "body", page, `${page}${secret}`, true],
+            ["text", "body", page, `${page}${secret}`, false],
+            ["mark's value", "rich", linked("shown"), linked(secret), false],
+          ];
+          for (const [said, name, shown, written, barred] of takes) {
+            const told = await new Replay(this.seed).#taken(name, shown, written, secret, barred);
+            this.#say(`barred taken ${name}: ${told.join("; ")}`);
+            if (!told[0].startsWith("followed") || told[1] !== "started, untold")
+              this.#fail("read", `a follow of ${name} was ${told[0]}, and a first one ${told[1]}`);
+            this.#alike(
+              `barred taken ${name}${barred ? " readmitted" : ""}`,
+              `a follow of a ${said} written and taken back since the version its reader holds`,
+              [told[0].endsWith("handed") ? `spells ${secret}` : "none of it", "none of it"],
+            );
+          }
         });
         return undefined;
       } catch (error) {
