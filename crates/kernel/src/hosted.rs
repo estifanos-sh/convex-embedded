@@ -86,6 +86,14 @@ impl Asked {
         self.forward.is_none() || self.fence.is_some_and(|fence| fence <= fences)
     }
 
+    /// docs/spec/storage/durability.md, Sent
+    fn unfenced(self) -> Self {
+        Self {
+            fence: None,
+            ..self
+        }
+    }
+
     /// docs/spec/sync/auth/partitions.yaml, Unpushed
     fn stays(&self, partition: &str, left: &mut Vec<CallId>) -> bool {
         let leaves = self
@@ -771,18 +779,16 @@ impl Hosted {
     pub(crate) fn carry(&mut self, ended: &mut Self) {
         self.barred
             .extend(ended.placing.iter().map(|(_, placing)| placing.call()));
-        self.placing.append(&mut ended.placing);
         // docs/spec/storage/durability.md, Sent
+        let placing = ended.placing.drain(..);
+        self.placing
+            .extend(placing.map(|(anchor, placing)| match placing {
+                Anchored::Deferred(asked) => (anchor, Anchored::Deferred(asked.unfenced())),
+                sent @ Anchored::Sent { .. } => (anchor, sent),
+            }));
         let deferred = ended.deferred.drain(..);
-        self.deferred.extend(deferred.map(|(asked, at)| {
-            (
-                Asked {
-                    fence: None,
-                    ..asked
-                },
-                at,
-            )
-        }));
+        self.deferred
+            .extend(deferred.map(|(asked, at)| (asked.unfenced(), at)));
         self.rejoining.append(&mut ended.rejoining);
         for parked in ended.awaiting.drain() {
             match parked {
