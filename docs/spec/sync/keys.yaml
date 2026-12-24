@@ -705,14 +705,17 @@ Invited:
     only once its join is admitted (`escrow_gated`); before then it answers a caller naming the
     token, while the invite is open or holds that caller's join, the keyring's root, the `Invite`'s
     digest and the audience row alone, so the joiner reads and admits the log before it files, and
-    a spent or voided invite, or one holding another account's join, refused; a token no `Invite`
+    an invite whose `Invited` is ordered answers its joiner, while an account of theirs is a member,
+    that the join was admitted, with no escrow, so another device of theirs opening the link is told
+    the audience admits it already; any other spent or voided invite, or one holding another account's join, is refused; a token no `Invite`
     registers yet answers `null`, and the order of its `Invite`, which registers the token in the
     same commit, answers that held read again, so a join of a link opened before its `Invite` is
     ordered waits on that event; a caller naming the
-    token in that state reads the audience's entries, its `Key`s' recipients and its members'
+    token while the invite is open, or holds that caller's join and its `Invited` is not ordered,
+    reads the audience's entries, its `Key`s' recipients and its members'
     account logs through it, which no other non-member reads, so a joiner no member yet verifies
-    the log it files into, and a read naming a token in no such state is answered as one naming
-    none, so the removal that voided a member's own token still reaches its device (Appended). It decides the join only once it verifies that log through every entry
+    the log it files into, and a read naming any other token is answered as one naming
+    none, so a member reads by its seat and one removed reads the log through its `Remove` (Appended). It decides the join only once it verifies that log through every entry
     it holds and every length the deployment answered of it, an escrow naming an `Invite` its held
     log lacks being such an answer: a device that left the audience holds its log through its own
     `Remove`, read no further, and reads it again under the token, so a link to an audience its

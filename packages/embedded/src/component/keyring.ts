@@ -716,18 +716,21 @@ export class Keyrings {
     if (!TOKEN.test(token)) throw refused(`no invite ${token}`);
     const invite = await this.#registered(token);
     if (invite === null) return null;
-    const own = invite.user === principal;
-    if (invite.state === "void" || (invite.state !== "open" && !own))
-      throw refused(`invite ${token} is spent, voided or holds another account's join`);
     const head = await this.ctx.db.get("keyrings", invite.keyring);
     if (head === null) throw refused(`no keyring of invite ${token}`);
-    const admitted = own && (invite.state === "admitted" || invite.state === "joined");
+    const joined =
+      invite.state === "joined" &&
+      invite.user === principal &&
+      (await this.#joined(principal, head));
+    if (!joined && !Keyrings.#live(principal, invite))
+      throw refused(`invite ${token} is spent, voided or holds another account's join`);
+    const admitted = invite.state === "admitted";
     return {
       root: head.root,
       invite: invite.invite,
       ...(head.table === undefined ? {} : { table: head.table }),
       ...(head.row === undefined ? {} : { row: head.row }),
-      ...(admitted ? { admitted } : {}),
+      ...(joined || admitted ? { admitted: true } : {}),
       ...(admitted && invite.escrow !== undefined ? { escrow: invite.escrow } : {}),
     };
   }
@@ -1496,8 +1499,21 @@ export class Keyrings {
   async #opens(principal: string, head: Head, token: string | undefined): Promise<boolean> {
     if (token === undefined || !TOKEN.test(token)) return false;
     const invite = await this.#registered(token);
-    if (invite === null || invite.keyring !== head._id) return false;
-    return invite.state === "open" || (invite.state !== "void" && invite.user === principal);
+    return invite !== null && invite.keyring === head._id && Keyrings.#live(principal, invite);
+  }
+
+  /** {@link Invited} */
+  static #live(principal: string, invite: Doc<"invites">): boolean {
+    switch (invite.state) {
+      case "open":
+        return true;
+      case "filed":
+      case "admitted":
+        return invite.user === principal;
+      case "joined":
+      case "void":
+        return false;
+    }
   }
 
   async #joined(principal: string, head: Head): Promise<boolean> {
