@@ -276,11 +276,6 @@ impl Txn<'_> {
             RemoteSettlementOutcome::Applied { committed_at, .. } => *committed_at,
             RemoteSettlementOutcome::Rejected { .. } => None,
         };
-        let inserted: FxHashSet<(&str, &str)> = envelope
-            .inserts
-            .iter()
-            .map(|insert| (insert.table, insert.local_id.as_str()))
-            .collect();
         let written = std::cell::OnceCell::new();
         let patched = std::cell::OnceCell::new();
         let unwritten = value::Object::new();
@@ -311,7 +306,7 @@ impl Txn<'_> {
                 }
                 let created = (*creation_time, inserts);
                 // docs/spec/sync/peers.yaml, Effects
-                let accepted = if inserted.contains(&(table, row_id)) {
+                let accepted = if inserts {
                     self.origin_base_inserted(table, row_id, value, created)?
                 } else {
                     let written: &crate::types::Writes = if let Some(written) = written.get() {
