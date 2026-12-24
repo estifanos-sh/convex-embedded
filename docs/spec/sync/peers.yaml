@@ -210,8 +210,8 @@ Members:
     once, and again when the home relay changes, never on a reopen that changed neither, and a refusal
     holds only for the listing it answered; `replicas:retire` deletes it, and so does the
     transaction that appends the account log's `Remove` of the device (Admitted). The account log's `Remove`
-    of a device (sync/keys.yaml, Keyring), which only the account's own devices sign, removes it from
-    every session too, whatever the directory still lists: each member that reads it closes its
+    of a device (sync/keys.yaml, Keyring), which only the account's own devices sign, or its reset
+    that keeps another alone (sync/keys.yaml, Recovery), removes it from every session too, whatever the directory still lists: each member that reads it closes its
     links to the device `identity` and refuses its dials, holds no note naming it, so it leaves
     every tree, and from then places none of its frames and sends none on, drops the records of it
     it held to push, which the deployment refuses as a retired replica's, and counts a barrier
@@ -1385,9 +1385,9 @@ Room:
     receive every row of every table that names the audience, and the audience row, whole, whatever the application's
     queries return to that member (Projected), so finer access is another room or a table naming no
     audience; online the deployment's answers still rule what a query returns. A device
-    its account's `Remove` drops leaves every scope it was seated in, its account's among them
+    its account's `Remove` or reset drops leaves every scope it was seated in, its account's among them
     (Scope), and an account its audience's `Remove` drops leaves the room
-    (`removed_dropped`): the ordered `Remove` decides its undecided frames, which leave every end's
+    (`removed_dropped`): the ordered entry decides its undecided frames, which leave every end's
     offline view in the commit that takes it, whatever verdict of them came before or comes after
     (`lean/Embedded/Rejected.lean`, `gone_landed`, `remove_either`), its committed writes standing
     in the answer (Overlaid). So a restored device's frames that have not landed, whose records its

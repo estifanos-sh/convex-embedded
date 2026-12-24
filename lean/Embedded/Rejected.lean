@@ -926,7 +926,8 @@ theorem gone_landed (d : Dev) (l : List Entry) (f : Header) (hg : goneIn l f.aut
   cases d.row f u <;> simp [hg]
 
 /-- A device's author in its account's own scope (sync/peers.yaml, Scope): its place in the account's
-log, where every device is alone at its place. -/
+log, where every device is alone at its place. It assumes what the log keeps: an entry seats at most
+one device, and a place is never seated twice, a device added again taking a new one. -/
 def inAccount (place : Nat) : Author := ⟨place, 1⟩
 
 /-- **One rule in every scope.** Once an account's log removes the device at `p`, its frames in the
