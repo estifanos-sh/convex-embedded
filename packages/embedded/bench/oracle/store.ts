@@ -1630,9 +1630,9 @@ export class Versions implements HostedIds {
     );
   }
 
-  /** Each value past Convex's 8,192 items an array, and each document past its 1 MiB, that a
-   * call would fail on untyped, by what held it, the most items or bytes it held: counted, never
-   * thrown, so every row still counts. */
+  /** Each argument or answer past Convex's 8,192 items an array, and each document a longest `_id`
+   * would take past its 1 MiB, that a call would fail on untyped, by what held it, the most items or
+   * bytes it held: counted, never thrown, so every row still counts. */
   readonly past = new Map<string, number>();
 
   bounded(what: string, value: unknown): void {
@@ -1640,8 +1640,10 @@ export class Versions implements HostedIds {
     if (most > LIMITS.arrayItems) this.past.set(what, Math.max(most, this.past.get(what) ?? 0));
   }
 
-  /** {@link bounded}, and the document's bytes as Convex measures them, at the longest `_id`; a
-   * document of a component table its schema refuses throws, as Convex refuses the write. */
+  /** Throws as Convex refuses the write: a document of a component table its schema refuses, and one
+   * of any table past the bytes or the items an array a document may hold. A component's document is
+   * measured at the longest `_id`, for the `_id` it has here is shorter than any of Convex's; an
+   * application's at its own, and one a longest `_id` would take past is counted ({@link past}). */
   stored(table: string, doc: Doc): void {
     const declared = DECLARED.get(table);
     if (declared !== undefined) {
@@ -1661,12 +1663,13 @@ export class Versions implements HostedIds {
           validator,
           Value.object(resolved(doc, 2n ** 63n - 1n)),
         );
-      const refused = DocumentSize.refusal(DocumentSize.value(doc));
-      if (refused !== undefined) throw new ApplicationError(refused);
     }
+    const bytes = DocumentSize.measure({ ...doc, _id: undefined }, LIMITS.longestId);
+    const refused =
+      DocumentSize.refusal(declared === undefined ? DocumentSize.value(doc) : bytes) ??
+      DocumentSize.items(Versions.most(doc));
+    if (refused !== undefined) throw new ApplicationError(refused);
     const what = `a ${table} document`;
-    this.bounded(what, doc);
-    const bytes = DocumentSize.measure(doc, LIMITS.longestId);
     if (bytes > LIMITS.documentBytes)
       this.past.set(`${what}'s bytes`, Math.max(bytes, this.past.get(`${what}'s bytes`) ?? 0));
   }
