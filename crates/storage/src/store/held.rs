@@ -1999,11 +1999,10 @@ impl Txn<'_> {
                 held.stands(),
             )
         } else {
-            if let Some(mut shown) = self.doc_before(table, row)? {
-                let was = shown.remove(field);
-                if was.as_ref() != value {
-                    self.held_replace(&mut holds, (table, row, field), was.as_ref())?;
-                }
+            if let Some(was) = self.doc_at(table, row, field)?
+                && was.as_ref() != value
+            {
+                self.held_replace(&mut holds, (table, row, field), was.as_ref())?;
             }
             (Basis::Seed, Shows::Head)
         };

@@ -1,6 +1,7 @@
 use sequence::Kind;
 
 use super::batch::BatchRows;
+use super::fields::entry_at;
 use super::revision::REVISIONS;
 use super::walk::Walk;
 use super::{
@@ -8,7 +9,7 @@ use super::{
     EmbeddedStore, FxHashMap, FxHashSet, Ident, Page, READ_CAP, ReadSpec, StorageError, TableDef,
     Txn, WriteBatch, resolve_pending_commit_ts,
 };
-use crate::data::{Records, Sink};
+use crate::data::{Records, Sink, unread};
 use crate::fields::Kinds;
 use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan};
 use crate::objects::Objects;
@@ -356,6 +357,8 @@ fn name(images: &mut [crate::push::Image], named: &FxHashMap<(&str, &str), Vec<S
     }
 }
 
+type StoredRead<'a, T> = dyn FnMut(f64, &[u8]) -> Result<T, StorageError> + 'a;
+
 impl Txn<'_> {
     pub(super) fn read_page(
         &self,
@@ -451,6 +454,40 @@ impl Txn<'_> {
         self.documents(&table, |documents| documents.has(id))
     }
 
+    fn doc_stored<T>(
+        &self,
+        table: &TableRuntime,
+        id: &str,
+        read: &mut StoredRead<'_, T>,
+    ) -> Result<Option<T>, StorageError> {
+        let mut out = None;
+        self.documents(table, |documents| {
+            documents.visit(&mut std::iter::once(id), &mut |_, time, stored| {
+                out = Some(read(time, stored)?);
+                Ok(())
+            })
+        })?;
+        Ok(out)
+    }
+
+    /// docs/spec/fields/base.yaml, Unwritten
+    #[expect(
+        clippy::option_option,
+        reason = "a row that holds no value at the path and no row differ"
+    )]
+    pub(super) fn doc_at(
+        &self,
+        table: &str,
+        id: &str,
+        path: &str,
+    ) -> Result<Option<Option<value::Value>>, StorageError> {
+        let table = self.store().runtime(table)?;
+        let data = &table.layout.data;
+        self.doc_stored(&table, id, &mut |_, stored| {
+            entry_at(data.entries(stored)?, path).map_err(unread)
+        })
+    }
+
     pub(super) fn doc_read(
         &self,
         table: &str,
@@ -458,12 +495,8 @@ impl Txn<'_> {
     ) -> Result<Option<value::Value>, StorageError> {
         let table = self.store().runtime(table)?;
         let data = &table.layout.data;
-        let mut read = None;
-        self.documents(&table, |documents| {
-            documents.visit(&mut std::iter::once(id), &mut |_, time, stored| {
-                read = Some((time, data.decode(stored)?));
-                Ok(())
-            })
+        let read = self.doc_stored(&table, id, &mut |time, stored| {
+            Ok((time, data.decode(stored)?))
         })?;
         let Some((time, mut fields)) = read else {
             return Ok(None);
@@ -486,12 +519,8 @@ impl Txn<'_> {
     ) -> Result<Option<Option<DocWrite<'static>>>, StorageError> {
         let data = &table.layout.data;
         let mut value = value;
-        let mut read = None;
-        self.documents(table, |documents| {
-            documents.visit(&mut std::iter::once(id), &mut |_, time, stored| {
-                read = Some((time, data.patched(stored, path, value.take())?));
-                Ok(())
-            })
+        let read = self.doc_stored(table, id, &mut |time, stored| {
+            Ok((time, data.patched(stored, path, value.take())?))
         })?;
         Ok(read.map(|(creation_time, patched)| {
             patched.map(|data| DocWrite {

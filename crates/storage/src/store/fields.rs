@@ -233,17 +233,22 @@ fn wire(value: u64) -> i64 {
 }
 
 fn paged(row: &value::Shared, path: &str) -> Result<Option<Value>, StorageError> {
+    let refused =
+        |refusal: value::Refusal| StorageError::undecoded("a pulled row", refusal.to_string());
+    entry_at(value::Entries::new(row.bytes()).map_err(refused)?, path).map_err(refused)
+}
+
+pub(super) fn entry_at<'a>(
+    mut entries: impl Iterator<Item = (&'a str, &'a [u8])>,
+    path: &str,
+) -> Result<Option<Value>, value::Refusal> {
     let (top, rest) = path
         .split_once('.')
         .map_or((path, None), |(top, rest)| (top, Some(rest)));
-    let Some((_, bytes)) = value::Entries::new(row.bytes())
-        .map_err(|refusal| StorageError::undecoded("a pulled row", refusal.to_string()))?
-        .find(|(name, _)| *name == top)
-    else {
+    let Some((_, bytes)) = entries.find(|(name, _)| *name == top) else {
         return Ok(None);
     };
-    let value = Value::decode(bytes)
-        .map_err(|refusal| StorageError::undecoded("a pulled row", refusal.to_string()))?;
+    let value = Value::decode(bytes)?;
     Ok(match (rest, value) {
         (None, value) => Some(value),
         (Some(rest), Value::Object(inner)) => at_path(&inner, rest).cloned(),
