@@ -4081,8 +4081,8 @@ fn stepped(world: &mut World, at: usize) -> Result<bool, String> {
     Ok(true)
 }
 
-/// The text of each `rejected` revision of `note` device `at` keeps, read offline, where its store
-/// is the whole truth (docs/spec/mutations/revisions.yaml, Archive, `AfterImage`, Own).
+/// The text of each revision of `note` a write of device `at` left, refused or saved as another, read
+/// offline, where its store is the whole truth (docs/spec/mutations/revisions.yaml, Archive, Origin).
 fn refusals(world: &mut World, at: usize, note: &Value) -> Result<Vec<String>, String> {
     world.network(at, false)?;
     let listed = world.loaded(
@@ -4096,7 +4096,12 @@ fn refusals(world: &mut World, at: usize, note: &Value) -> Result<Vec<String>, S
     };
     Ok(revisions
         .iter()
-        .filter(|revision| revision.get("origin").and_then(Value::as_str) == Some("rejected"))
+        .filter(|revision| {
+            matches!(
+                revision.get("origin").and_then(Value::as_str),
+                Some("rejected" | "replaced")
+            )
+        })
         .map(|revision| {
             revision
                 .get("value")

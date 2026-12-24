@@ -22,8 +22,8 @@ use std::collections::BTreeMap;
 pub(crate) struct Token(());
 
 /// docs/spec/mutations/revisions.yaml, Kept
-fn rejected(origin: Option<&value::Value>) -> bool {
-    matches!(origin, Some(value::Value::String(origin)) if origin == "rejected")
+fn alone(origin: Option<&value::Value>) -> bool {
+    matches!(origin, Some(value::Value::String(origin)) if matches!(origin.as_str(), "rejected" | "replaced"))
 }
 
 /// docs/spec/storage/outbox.md, Kept
@@ -936,13 +936,13 @@ impl Txn<'_> {
                 .map(|(_, origin)| value::Value::decode(origin))
                 .transpose()
                 .map_err(unread)?;
-            if rejected(origin.as_ref()) {
+            if alone(origin.as_ref()) {
                 items.insert(
                     ("", &write.id),
                     Carry::Rejected(write.creation_time, &write.data),
                 );
             } else if !write.insert
-                && rejected(
+                && alone(
                     self.doc_before(REVISIONS, &write.id)?
                         .as_ref()
                         .and_then(|fields| fields.get("origin")),
@@ -953,7 +953,7 @@ impl Txn<'_> {
         }
         for delete in &batch.deletes {
             if delete.table == REVISIONS {
-                if rejected(
+                if alone(
                     self.doc_before(REVISIONS, &delete.id)?
                         .as_ref()
                         .and_then(|fields| fields.get("origin")),

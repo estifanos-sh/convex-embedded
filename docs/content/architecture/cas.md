@@ -48,7 +48,7 @@ the same shape to a whole mutation:
 | the expectation  | what the device's run wrote, against the base it read                                                                                                |
 | the comparison   | the deployment runs the same handler, with the same arguments, time and random seed, on what it holds; does it write the same thing?                 |
 | the swap         | the device's write becomes canonical as authored                                                                                                     |
-| the failure      | the deployment's run stands, as plain Convex; the device's version is kept as a `rejected` revision, or, if the handler threw, refused with its code |
+| the failure      | the deployment's run stands, as plain Convex; the device's version is kept as a `replaced` revision, or, if the handler threw, refused with its code |
 
 The comparison is not of version numbers or stored bytes but of decisions: the deployment's run
 of the application's own handler is the judge. That is why the rule needs no new API. An
@@ -81,7 +81,7 @@ the device read it, while its plain reads answer the deployment's current state
   not carry, the record's edits become canonical as authored, merged with every other writer's
   entries since `S` (`docs/spec/fields/merge.yaml`, Merged).
 - **Head.** Otherwise the run's writes stand: they are placed as an entry of the deployment's
-  making, and the device archives the version it showed as a `rejected` revision once that entry
+  making, and the device archives the version it showed as a `replaced` revision once that entry
   lands (`docs/spec/fields/merge.yaml`, Head).
 - **None.** A run that writes nothing the field does not already hold settles `none`: its plain
   writes apply, and the device archives the same way (`docs/spec/fields/merge.yaml`, None;

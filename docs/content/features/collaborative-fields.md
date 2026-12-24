@@ -82,7 +82,7 @@ tree node; a plain key beside them is replaced whole, the last write standing. O
 and its change merges when it reaches the deployment; a scheduled or internal mutation writes the
 same way on the deployment. When the deployment's run of the mutation writes the field differently
 from the device's run, the deployment's write stands and the device keeps what it showed as a
-`rejected` revision ([the CAS model](../architecture/cas.md)).
+`replaced` revision ([the CAS model](../architecture/cas.md)).
 
 ### A save that waits must send the text it started from
 

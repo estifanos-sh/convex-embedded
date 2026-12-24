@@ -490,9 +490,14 @@ private struct Card: View {
   var body: some View {
     VStack(alignment: .leading, spacing: Theme.spaceMd) {
       VStack(alignment: .leading, spacing: 2) {
-        Text(revision.refused ? "Your edit from \(when(revision.createdAt))" : "Saved \(when(revision.createdAt))")
+        Text(revision.refused || revision.replaced ? "Your edit from \(when(revision.createdAt))" : "Saved \(when(revision.createdAt))")
           .font(.body.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
-        Text(revision.refused ? "Not saved. \(revision.why)" : "Restoring puts back its title and every block it saved.")
+        Text(
+          revision.refused
+            ? "Not saved. \(revision.why)"
+            : revision.replaced
+              ? "Saved, but not as you typed it, since the page had changed."
+              : "Restoring puts back its title and every block it saved.")
           .font(.subheadline).foregroundStyle(revision.refused ? Theme.contentError : Theme.contentSecondary)
         if revision.refused, let code = revision.unexplained { Details(code: code) }
       }

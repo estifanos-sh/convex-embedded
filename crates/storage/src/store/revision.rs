@@ -356,7 +356,11 @@ impl Txn<'_> {
         let data = archive.refused.and_then(Refused::data);
         for revision in retained {
             let rev_id = revision.archived_rev_id.as_str();
-            let mut row = self.rev_listing(archive, images, revision, rev_id, "rejected")?;
+            let origin = match archive.refused {
+                Some(_) => "rejected",
+                None => "replaced",
+            };
+            let mut row = self.rev_listing(archive, images, revision, rev_id, origin)?;
             // docs/spec/mutations/revisions.yaml, Refused
             if archive.refused.is_some() {
                 let place = match row.get("scope") {

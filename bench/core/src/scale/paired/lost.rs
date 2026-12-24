@@ -503,11 +503,7 @@ fn lowered(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
     if held != MARKS {
         return Err(format!("the deployment holds the marks {held}"));
     }
-    // docs/spec/mutations/revisions.yaml, Sequenced: a write applied as Head keeps one of no code.
-    let kept = refusals(&mut world, 0, &memo)?
-        .iter()
-        .filter(|code| !code.is_empty())
-        .count() as u64;
+    let kept = refusals(&mut world, 0, &memo)?.len() as u64;
     let online = marks(&mut world, 0)?;
     world.network(0, false)?;
     world.restart_between(0, false, &|_| Ok(()))?;
@@ -813,10 +809,7 @@ fn beneath(at: (&str, &str, &Path), shared: Shared, beneath: Beneath) -> Result<
     }
     let labelled = |row: &serde_json::Value| row["n"] == 1.0 && row["label"] == RUN;
     stood.unlabelled = u64::from(!world.socket.rows("memos")?.iter().any(labelled));
-    stood.missing += refusals(&mut world, 0, &memo)?
-        .iter()
-        .filter(|code| !code.is_empty())
-        .count() as u64;
+    stood.missing += refusals(&mut world, 0, &memo)?.len() as u64;
     world.socket.close();
     Ok(stood)
 }

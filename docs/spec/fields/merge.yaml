@@ -46,7 +46,7 @@ Head:
     (`0x02 ‖ H(author, lp("head") ‖ lp(writer) ‖ u64be(counter))`) from clock 0, never renamed, is
     placed on the writer's branch as that writer's own, an entry carrying `headOf` (writer, counter),
     one per written field (empty where `B` stands), the answer naming those the record did not
-    carry, and the device archives what it showed as a `rejected` revision once the entry lands.
+    carry, and the device archives what it showed as a `replaced` revision once the entry lands.
   from: [Reads, principles.Convex, principles.NoLoss]
 
 None:

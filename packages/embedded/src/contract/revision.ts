@@ -7,6 +7,7 @@ import { EMBEDDED_ERROR_CODES } from "./codes";
 export const revisionOriginValidator = v.union(
   v.literal("savepoint"),
   v.literal("rejected"),
+  v.literal("replaced"),
   v.literal("displaced"),
   v.literal("delete"),
 );

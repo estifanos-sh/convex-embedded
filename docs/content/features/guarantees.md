@@ -82,8 +82,8 @@ leaves. This holds for any verdict, any interleaving of plain and collaborative 
 pushes, and any subsets of the rows the devices hold.
 
 A refused write, and an applied one whose collaborative write did not merge (a `head` or `none`,
-below), keeps on its device one revision per row it wrote, with origin `rejected` and its
-`mutationId` the write's: the row's whole after-image, its plain values and each collaborative
+below), keeps on its device one revision per row it wrote, with origin `rejected`,
+or `replaced` for an applied one, and its `mutationId` the write's: the row's whole after-image, its plain values and each collaborative
 value the write changed as the write's own view rendered it, and every other collaborative value as
 the device holds it when the write is archived. A refused write's revision also says why: `code` is
 its closed code and `data` the `ConvexError` data the deployment's handler threw, or

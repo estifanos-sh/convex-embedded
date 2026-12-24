@@ -216,7 +216,8 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   async restore(this: Revisions<MutationCtx>, table: string, rowId: string, revId: string) {
     const target = await this.#read(table, rowId, revId);
     if (!target) throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision not found.");
-    if (target.status === "active" || target.origin === "rejected") return Revisions.#value(target);
+    if (target.status === "active" || target.origin === "rejected" || target.origin === "replaced")
+      return Revisions.#value(target);
     const active = await this.ctx.db
       .query("revisions")
       .withIndex("by_table_and_rowid_and_status", (q) =>

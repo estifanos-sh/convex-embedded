@@ -906,7 +906,7 @@ private fun Versions(
         Column(Modifier.padding(horizontal = 24.dp).padding(top = 18.dp)) {
             Text(
                 when (shown.origin) {
-                    "rejected" -> "Edit from ${relative(shown.createdAt).replaceFirstChar { it.lowercase() }}"
+                    "rejected", "replaced" -> "Edit from ${relative(shown.createdAt).replaceFirstChar { it.lowercase() }}"
                     "savepoint" -> "Savepoint, ${TIME.format(Date(shown.createdAt.toLong()))}"
                     "delete" -> "Before deletion"
                     else -> "Version from ${TIME.format(Date(shown.createdAt.toLong()))}"
@@ -916,10 +916,10 @@ private fun Versions(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                if (shown.origin == "rejected") {
-                    "Not saved. ${shown.reason()}"
-                } else {
-                    "${counted(versions.size, "version")} · slide to inspect"
+                when (shown.origin) {
+                    "rejected" -> "Not saved. ${shown.reason()}"
+                    "replaced" -> "Saved, but not as you typed it, since the page had changed."
+                    else -> "${counted(versions.size, "version")} · slide to inspect"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

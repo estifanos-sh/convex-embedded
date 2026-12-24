@@ -214,7 +214,8 @@ export class Context {
       const restoring = Reflect.get(fields, "restore") === true;
       if (restoring) await this.displace(checked, depth + 1);
       result = await registered.handler(this.for(registered, depth), checked);
-      if (restoring && Reflect.get(Object(result), "origin") === "rejected")
+      const origin: unknown = Reflect.get(Object(result), "origin");
+      if (restoring && (origin === "rejected" || origin === "replaced"))
         result = this.port.sync(Op.revision, { step: "refused", revision: captured(result) });
     } catch (error) {
       this.port.sync(Op.rewind, {});

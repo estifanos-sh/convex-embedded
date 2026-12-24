@@ -63,7 +63,8 @@ Every helper takes `ctx` first and the row's `Id<table>`:
 
 `list` and `get` include every write the deployment did not apply as the device made it. A device
 keeps one revision per row such a write touched: the row's whole after-image as the device showed
-it, with origin `rejected` and the write's `mutationId`.
+it, with the write's `mutationId` and origin `rejected`, or `replaced` where the deployment applied
+the write but not as its device showed it.
 
 - A write the deployment refused also carries its `code` (`EMBEDDED_REJECTED`,
   `EMBEDDED_INADMISSIBLE` or `EMBEDDED_REPLAY_RECLAIMED`) and the `ConvexError` `data` the handler
@@ -71,7 +72,7 @@ it, with origin `rejected` and the write's `mutationId`.
   never stored on the deployment, which would then hold what it denied. One with
   `EMBEDDED_REPLAY_RECLAIMED` may have been applied: the deployment no longer holds its answer.
 - A write whose collaborative part the deployment's run wrote differently (a Head, or a `none`) is
-  kept the same way, with no code ([the CAS model](../architecture/cas.md)).
+  kept with origin `replaced` and no code: it was saved, so it is no refusal ([the CAS model](../architecture/cas.md)).
 - A call the deployment decides, refused after its app relaunched with no caller left to hear it,
   wrote no row, so it is kept as a revision of the call itself (`subject: "call"`): its function
   `path`, its `mutationId`, its typed `code`, and `data` holding its `args` and `failure`.

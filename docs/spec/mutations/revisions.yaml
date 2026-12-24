@@ -91,7 +91,9 @@ Origin:
   rule: >-
     A refused write's revision has origin `rejected`, its `mutationId`, and from the receipt, in the
     settling transaction, `code` and `data`: the thrown `ConvexError` data, or
-    `{ refusal: "limitExceeded" }` when inadmissible.
+    `{ refusal: "limitExceeded" }` when inadmissible. One an applied write keeps (Archive) has
+    origin `replaced`: the deployment's value stands in place of the one its device showed, so it
+    is no refusal.
   from: [Archive, principles.Typed]
 
 Sequenced:
@@ -223,8 +225,8 @@ Restore:
   rule: >-
     `restore` is a write of the calling replicated mutation over a standing row: it marks the revision
     `active`, the previous `retained`, and keeps the row as it stands as `displaced` when it differs
-    (unless a retained revision already holds it), so every restore is undoable; restoring a refused
-    write's revision, held only by its device, changes no revision's status, and restoring onto a
+    (unless a retained revision already holds it), so every restore is undoable; restoring a
+    revision only its device holds (Kept) changes no revision's status, and restoring onto a
     deleted row is `EMBEDDED_INVALID_ARGUMENT`, its revisions staying readable.
   from: [principles.NoLoss, principles.Convex, principles.Typed]
 
@@ -286,8 +288,8 @@ Items:
 
 Replayed:
   rule: >-
-    A refused write's replay carries its revision, so the deployment replays a restore of a write it
-    never held; an id in the value names the restoring replica's row on the device and the hosted row
+    A restore of a revision only its device holds (Kept) carries it, so the deployment replays the
+    restore of one it never held; an id in the value names the restoring replica's row on the device and the hosted row
     on replay.
   from: [Denial, mutations/replay.Truth]
 
@@ -330,8 +332,8 @@ Scope:
 Kept:
   rule: >-
     A revision is kept until the application `remove`s it; nothing collects one, the active one is
-    never removed, a deleted row's are kept, and a `rejected` one, which its device alone holds, is
-    kept in the outbox by the commit that writes it, as a `rejected` item of its own kind and never
+    never removed, a deleted row's are kept, and a `rejected` or `replaced` one, which its device
+    alone holds, is kept in the outbox by the commit that writes it, as a `rejected` item of its own kind and never
     as a row of the store's revisions table, whose name and fields stay the store's layout, and
     carried across every emptying (storage/outbox.md, Items, Kept).
   from: [principles.NoLoss]
@@ -377,8 +379,8 @@ Called:
 
 Refused:
   rule: >-
-    A refusal is a `rejected` revision holding the `code` it was refused with; one a replay applied
-    as Head left (Archive) holds none, for its write stands. A device keeps, beside its refusals,
+    A refusal is a `rejected` revision, never a `replaced` one, whose write stands (Origin). A
+    device keeps, beside its refusals,
     one notice for each place where its maker has some they have not dismissed: a refused row's place is its scope (Scope), else its row, and
     a refused call's is the place of its row where the call kept that row's refusal too (Called), so
     one refusal shows one card, the call's, which holds what was typed, and else its own `revId`,

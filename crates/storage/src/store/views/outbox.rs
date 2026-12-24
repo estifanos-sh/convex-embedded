@@ -1051,7 +1051,6 @@ impl Txn<'_> {
         if remote
             && let Some(value::Value::String(origin)) = fields.get("origin")
             && origin == "rejected"
-            && fields.contains_key("code")
             && let Some(value::Value::String(rev_id)) = fields.get("revId")
             && let Some(value::Value::Float64(created)) = fields.get("createdAt")
             && let Some(value::Value::String(place)) = fields.get("place")

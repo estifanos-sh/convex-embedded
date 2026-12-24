@@ -781,7 +781,7 @@ Away:
     or its author's session closes; what names its ids is held out until each row's own answer, as
     an own chain's dependents are. Five limits follow, each accepted: offline, a rejected row stays
     shown until the member's own read answers it; a record of this member's rejected under it is a
-    Head, kept as a `rejected` revision whose text the committed value holds; a dependent of a
+    Head, kept as a `replaced` revision whose text the committed value holds; a dependent of a
     refused row of another member is held out until its own answer, two renders, as an own chain's;
     deletes and marks on a refused or re-minted row of another member do not carry over to what
     lands in its place; and the escape's duplicate (Return) stays for inserts alone.

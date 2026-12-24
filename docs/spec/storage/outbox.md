@@ -332,8 +332,8 @@ name and fields stay the store's layout (mutations/revisions.yaml, Kept).
 | `{"file":ID,"identity":KEY,"meta":[TYPE,URL,CREATED],"size":N}` | a kept file (Kept): its content type and the deployment URL it was last served at or `null`, `sealed` for a sealed file (fields/sealed.yaml, Stated), its creation time, and its `N` bytes as the chunk frames after it |
 | `{"pair":[TABLE,FROM,TO],"identity":KEY}`                       | a kept pair (Kept): a device id `FROM` of `TABLE` and the hosted id its row is filed under, or the id a replay minted again for it                                                                                      |
 | `{"gone":[TABLE,ID],"identity":KEY}`                            | a kept row's deletion (Kept)                                                                                                                                                                                            |
-| `{"rejected":[ID,VALUE],"identity":KEY}`                        | a `rejected` revision (Kept), `ID` its row of the revisions table and `VALUE` its fields and `_creationTime` as Convex JSON                                                                                             |
-| `{"retracted":ID,"identity":KEY}`                               | a revision moved out of `rejected` or removed (Kept)                                                                                                                                                                    |
+| `{"rejected":[ID,VALUE],"identity":KEY}`                        | a `rejected` or `replaced` revision (Kept), `ID` its row of the revisions table and `VALUE` its fields and `_creationTime` as Convex JSON                                                                               |
+| `{"retracted":ID,"identity":KEY}`                               | a revision moved out of `rejected` and `replaced`, or removed (Kept)                                                                                                                                                    |
 | `{"job":[ID,VALUE],"identity":KEY}`                             | a job its device ended (Kept), `ID` its row of `_scheduled_functions` and `VALUE` its kind, path, arguments, due time, state, creation and update times, error and scheduling call                                      |
 
 In a commit's record an item is a byte, its kind (`0x00` a row, `0x01` a `gone`, `0x02` a
@@ -716,8 +716,8 @@ the device whose upload waits and each pair keyed by a device id (storage/ids.md
 from a keep before an emptying of a store this build reads.
 
 A commit that writes a local table's row carries the row's item, its values as the commit left
-them, one that leaves a revision `rejected` its `rejected` item, one that deletes such a row its
-`gone`, one that moves a revision out of `rejected` or removes it its `retracted`, one that cancels,
+them, one that leaves a revision `rejected` or `replaced` its `rejected` item, one that deletes such a row
+its `gone`, one that moves a revision out of both or removes it its `retracted`, one that cancels,
 completes or fails a job whose scheduling call the outbox holds or the commit queues its `job`,
 the job as it ended and the call it names, and the settlement of that call the `gone` of each job
 it scheduled whose row ended or expired, each a record

@@ -222,6 +222,9 @@ struct Revision: Decodable, Equatable, Identifiable, Hashable {
 
   var refused: Bool { origin == "rejected" }
 
+  /// Whether it keeps an edit as its person typed it, which was saved as another.
+  var replaced: Bool { origin == "replaced" }
+
   func hash(into hasher: inout Hasher) { hasher.combine(revId) }
 }
 
