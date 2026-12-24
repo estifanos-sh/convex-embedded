@@ -1660,34 +1660,39 @@ fn beside(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
     ran
 }
 
+/// What came before the save of [`rehanded`] waits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Before {
+    Nothing,
+    /// It ran, and waits as its replay.
+    Ended,
+    /// Bob's partition was cleared.
+    Cleared,
+}
+
 /// The page of `who` dies with a save waiting while Alice's tab holds Bob's device, and `who`'s other
 /// page signs out: the save is refused, its page's key still staged. Signed in again, the next page
 /// hands the key over. What is wrong with where the refusal is kept, Bob's own partition or, for a
 /// person the store never held, the signed-out one, and with what the key handed over again does:
 /// it hears the refusal and never runs, or, where the save had `ended` in a run before and waited
-/// as its replay, the run's answer, no refusal of it kept (docs/spec/mutations/revisions.yaml, Called;
+/// as its replay, the run's answer, no refusal of it kept. A clear of his partition `before` the save
+/// changes nothing of it (docs/spec/sync/auth/partitions.yaml, Clear; docs/spec/mutations/revisions.yaml, Called;
 /// docs/spec/runtime/tabs.yaml, Receipt, Carried; docs/spec/runtime/kernel.yaml, Gated).
 fn rehanded(
     (pack, program): (&str, &str),
     dir: &Path,
-    (who, ended): (&str, bool),
+    (who, before): (&str, Before),
 ) -> Result<Vec<String>, String> {
+    let ended = before == Before::Ended;
     let mut world = booted(pack, program, dir)?;
     let ran = (|| -> Result<Vec<String>, String> {
-        let page = |world: &mut World, worker: &str, at: i64, keys: &[String]| {
-            let provider = super::rejoined::attached(world, worker, at, keys)?;
-            let peer = world.peers.get_mut(1).ok_or("no bob")?;
-            peer.tab = Some((provider, token(who)));
-            signs(peer, provider, true)?;
-            Ok::<_, String>(provider)
-        };
         let key = "m00000000".to_owned();
         let bobs = world.peers.get(1).ok_or("no bob")?.driven.core.standing();
         let peer = world.peers.get_mut(1).ok_or("no bob")?;
         let own = peer.provider;
         peer.token = token(who);
         signs(peer, own, true)?;
-        let mut first = page(&mut world, "first", 1, &[])?;
+        let mut first = paged(&mut world, who, "first", 1, &[])?;
         if ended {
             let peer = world.peers.get_mut(1).ok_or("no bob")?;
             let call = peer.driven.next_call();
@@ -1698,7 +1703,10 @@ fn rehanded(
             peer.driven.drive(vec![CoreInput::Gone {
                 worker: "first".to_owned(),
             }])?;
-            first = page(&mut world, "again", 2, std::slice::from_ref(&key))?;
+            first = paged(&mut world, who, "again", 2, std::slice::from_ref(&key))?;
+        }
+        if before == Before::Cleared {
+            emptied(&mut world)?;
         }
         let flag = object(&[("run", text(RUN))]);
         gated(&mut world, (1, Tab::Signed("alice")), FLAG, &flag)?;
@@ -1748,7 +1756,7 @@ fn rehanded(
         }
         peer.driven
             .drive(vec![CoreInput::Retire { provider: alice }])?;
-        let second = page(&mut world, "second", 3, std::slice::from_ref(&key))?;
+        let second = paged(&mut world, who, "second", 3, std::slice::from_ref(&key))?;
         world.settle()?;
         let peer = world.peers.get_mut(1).ok_or("no bob")?;
         let call = peer.driven.next_call();
@@ -1774,23 +1782,124 @@ fn rehanded(
     ran
 }
 
+/// Bob's page dies with a save on its way to the deployment, which refuses it: no caller is left to
+/// hear it, so his device keeps the refusal, and his next page, handed the key, hears it too
+/// (docs/spec/mutations/revisions.yaml, Called; docs/spec/runtime/tabs.yaml, Receipt).
+fn unheard(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let claim = |refuse: bool| {
+            object(&[
+                ("run", text(RUN)),
+                ("n", Value::Float64(0.0)),
+                ("body", text("held")),
+                ("refuse", Value::Boolean(refuse)),
+            ])
+        };
+        let path = "reads:claim";
+        let key = "m00000000".to_owned();
+        world.call(1, CallKind::Mutation, path, &claim(false))?;
+        world.settle()?;
+        let page = |world: &mut World, worker: &str, at: i64, keys: &[String]| {
+            let provider = paged(world, "bob", worker, at, keys)?;
+            world.settle()?;
+            let peer = world.peers.get_mut(1).ok_or("no bob")?;
+            let call = peer.driven.next_call();
+            let request = CallRequest {
+                name: path.to_owned(),
+                args: claim(true).encode(),
+                ..super::rejoined::seed(0, &key, provider)
+            };
+            peer.driven.drive(vec![CoreInput::Call { call, request }])?;
+            Ok::<_, String>(call)
+        };
+        let call = page(&mut world, "first", 1, &[])?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        if let Some(heard) = peer.driven.settled(call) {
+            return Err(format!("the claim was not forwarded: {heard:?}"));
+        }
+        let durable = peer
+            .driven
+            .core
+            .durable_of(call)
+            .ok_or("the forwarded claim is not laid")?
+            .to_owned();
+        peer.driven.drive(vec![CoreInput::Gone {
+            worker: "first".to_owned(),
+        }])?;
+        world.settle()?;
+        let core = &world.peers.get(1).ok_or("no bob")?.driven.core;
+        let kept = core
+            .called_in(&core.standing(), &durable, path)
+            .map_err(|error| error.to_string())?;
+        let live = core.live().map_err(|error| error.to_string())?;
+        let mut faults = Vec::new();
+        if kept.is_none() || live != 0 {
+            faults.push(format!(
+                "the refused claim is kept as {kept:?}, {live} calls left laid"
+            ));
+        }
+        let call = page(&mut world, "second", 2, std::slice::from_ref(&key))?;
+        world.settle()?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let heard = format!("{:?}", peer.driven.settled(call));
+        if !heard.contains("taken") {
+            faults.push(format!("handed over again, the claim heard {heard}"));
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The page `worker` of Bob's device, attached and signed in as `who`: its provider.
+fn paged(
+    world: &mut World,
+    who: &str,
+    worker: &str,
+    at: i64,
+    keys: &[String],
+) -> Result<u32, String> {
+    let provider = super::rejoined::attached(world, worker, at, keys)?;
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    peer.tab = Some((provider, token(who)));
+    signs(peer, provider, true)?;
+    Ok(provider)
+}
+
+/// The partition Bob's store stands in, cleared.
+fn emptied(world: &mut World) -> Result<(), String> {
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    let call = peer.driven.next_call();
+    peer.driven.drive(vec![CoreInput::Reset { call }])?;
+    if !matches!(peer.driven.settled(call), Some(CoreAnswer::Done)) {
+        return Err("the clear was not answered".to_owned());
+    }
+    world.settle()
+}
+
 /// The gates of [`rehanded`].
-fn rehands(pack: &str, program: &str, dir: &Path) -> [bool; 3] {
+fn rehands(pack: &str, program: &str, dir: &Path) -> [bool; 4] {
     [
         (
             "rehanded",
             "a save refused under another account is kept as its maker's and never runs again",
-            ("bob", false),
+            ("bob", Before::Nothing),
         ),
         (
             "rehanded-unheld",
             "one of a person the store never held is kept signed out and never runs again",
-            ("carol", false),
+            ("carol", Before::Nothing),
         ),
         (
             "rehanded-ended",
             "a save that ran is kept refused nowhere once its waiting replay is refused",
-            ("bob", true),
+            ("bob", Before::Ended),
+        ),
+        (
+            "rehanded-cleared",
+            "a save refused after its maker cleared his partition is kept for him and no one else",
+            ("bob", Before::Cleared),
         ),
     ]
     .map(|(name, gate, case)| row(dir, name, gate, &|at| rehanded((pack, program), at, case)))
@@ -2410,6 +2519,12 @@ fn signouts(pack: &str, program: &str, dir: &Path) -> bool {
         .chain(withheld)
         .chain([cleared, beside, kept])
         .chain(rehands(pack, program, dir))
+        .chain([row(
+            dir,
+            "unheard",
+            "a save the deployment refuses once its page died is kept refused",
+            &|at| unheard(pack, program, at),
+        )])
         .all(|pass| pass)
 }
 

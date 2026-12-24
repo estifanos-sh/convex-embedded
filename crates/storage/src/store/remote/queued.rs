@@ -427,17 +427,26 @@ impl Txn<'_> {
         };
         if let Some((mutation, owner)) = call.outcome.waiting() {
             // docs/spec/runtime/tabs.yaml, Receipt
-            if self.mutation_record(owner, mutation)?.is_some() {
-                return Ok(None);
+            let forwarded = matches!(call.outcome, crate::outbox::Outcome::Forwarded(_));
+            match self
+                .mutation_record(owner, mutation)?
+                .map(|held| held.status)
+            {
+                Some(MutationStatus::Committed) => return Ok(None),
+                Some(MutationStatus::Failed) if !forwarded => return Ok(None),
+                Some(MutationStatus::Failed) => {}
+                Some(MutationStatus::Sent) | None => {
+                    let selector = &self.store().selector_key;
+                    let failed = MutationRow {
+                        status: MutationStatus::Failed,
+                        result: None,
+                        error: Some(error),
+                    };
+                    self.driver.keys(&mut |keys| {
+                        keys.mutation_write(selector, owner, mutation, &failed)
+                    })?;
+                }
             }
-            let selector = &self.store().selector_key;
-            let failed = MutationRow {
-                status: MutationStatus::Failed,
-                result: None,
-                error: Some(error),
-            };
-            self.driver
-                .keys(&mut |keys| keys.mutation_write(selector, owner, mutation, &failed))?;
         }
         let Some(refused) = refused else {
             return Ok(None);
