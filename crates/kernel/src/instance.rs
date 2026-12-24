@@ -166,6 +166,7 @@ impl Core {
         fresh.next_wait = self.next_wait;
         fresh.next_first = self.next_first;
         fresh.identity.follow(&self.identity);
+        fresh.reports.follow(&self.reports);
         std::mem::swap(&mut fresh.slot, &mut self.slot);
         std::mem::swap(&mut fresh.sealing, &mut self.sealing);
         fresh.scope = std::mem::take(&mut self.scope);
@@ -227,11 +228,7 @@ impl Core {
         for routed in self.outbox.fan.reopened() {
             self.open_watch(routed);
         }
-        for (call, request, account) in deferred {
-            let replicated = self.replicated(&request);
-            self.calls.carried(call, request, (account, replicated));
-        }
-        self.reseat(reloaded);
+        self.reseat(deferred, reloaded);
         for input in carried {
             if let CoreInput::Call { call, .. } = &input {
                 self.outbox.cross(CallId::Made(*call));
@@ -362,7 +359,11 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened, Gated; docs/spec/sync/reset.md, Carried
-    fn reseat(&mut self, reloaded: Vec<crate::calls::Bound>) {
+    fn reseat(&mut self, deferred: Vec<crate::calls::Bound>, reloaded: Vec<crate::calls::Bound>) {
+        for (call, request, account) in deferred {
+            let replicated = self.replicated(&request);
+            self.calls.carried(call, request, (account, replicated));
+        }
         // docs/spec/storage/outbox.md, Crossed; docs/spec/sync/reset.md, Carried
         for (call, ..) in &reloaded {
             self.outbox.cross(*call);

@@ -614,9 +614,11 @@ Reopened:
     reconnect clock does not start afresh; the host's answer to a POST stays with the POST among
     the operations until a store takes its receipt, whatever ended the store while it settled, so a
     POST the ended instance left, answered or not, is settled by the reopened store, and the reopen,
-    unlike a close (Freed), waits on no POST (files/upload.yaml, Answer); the watches' commit sequence carries on, so no answer
-    stands below one the host took, and each watch its last answer, which it holds while its first
-    run on the reopened store loads (queries/watches.yaml, Holds), save over an emptied store, which
+    unlike a close (Freed), waits on no POST (files/upload.yaml, Answer); the reports the host
+    observes (Reported) are observed still, the first of each whole, for no host is told of a
+    reopen; the watches' commit sequence carries on, so no answer stands below one the host took,
+    and each watch its last answer, which it holds while its first run on the reopened store loads
+    (queries/watches.yaml, Holds), save over an emptied store, which
     holds none of the rows those answers read; the outbox carries the settlements the ended watches held
     (storage/end.md, Watches). A reopen that carries calls closes the old instance in one unit, so no
     host call meets it closing (sync/reset.md, Epoch); a scheduled job's run is not carried, its row
@@ -632,6 +634,7 @@ Reopened:
       sync/reset.Carried,
       queries/watches.Holds,
       files/upload.Answer,
+      Reported,
     ]
 
 Freed:

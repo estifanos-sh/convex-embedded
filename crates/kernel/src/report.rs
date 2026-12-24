@@ -52,6 +52,11 @@ impl Reports {
         self.keys.set(keys);
     }
 
+    /// docs/spec/runtime/kernel.yaml, Reopened
+    pub(crate) fn follow(&mut self, ended: &Self) {
+        self.observe(ended.peers.on(), ended.keys.on());
+    }
+
     /// docs/spec/runtime/kernel.yaml, Reported
     #[inline(never)]
     pub(crate) fn turn(
