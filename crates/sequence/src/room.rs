@@ -179,8 +179,7 @@ impl Header {
         BOUND < self.depth()
             || self.references.len() > REFERENCES
             || self.references.iter().any(|reference| {
-                (reference.author == self.author
-                    && reference.turn.checked_add(1) != Some(self.turn))
+                (reference.author == self.author && reference.turn >= self.turn)
                     || self.era < reference.era
             })
     }

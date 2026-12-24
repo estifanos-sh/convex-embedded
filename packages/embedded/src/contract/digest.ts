@@ -288,7 +288,7 @@ export const DIGEST_DECLARATION = {
     hash: "sha256",
     link: true,
     about:
-      "What a device key signs for each room frame it authors: the room and the frame's header.",
+      "What a device key signs for each room frame it authors: the room and the frame's header, whose own reference names any earlier turn.",
   },
   roomChain: {
     path: "sync/room-chain",

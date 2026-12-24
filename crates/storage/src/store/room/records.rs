@@ -368,6 +368,7 @@ impl Order<'_, '_> {
                 verdicts.push((key, units));
             }
         }
+        self.room.floor(self.facts.floor());
         self.room.proved();
         Ok((proofs, verdicts))
     }

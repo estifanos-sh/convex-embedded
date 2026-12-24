@@ -128,6 +128,13 @@ impl Facts<'_, '_> {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Forked
+    #[must_use]
+    pub fn floor(&self) -> u32 {
+        let done = self.txn.driver.keys(&mut |keys| keys.floor());
+        self.held(done).unwrap_or(0)
+    }
+
     /// docs/spec/storage/durability.md, Marker
     pub fn framed(&self) {
         let done = self.txn.driver.keys(&mut |keys| keys.sends_add().map(drop));

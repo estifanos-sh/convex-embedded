@@ -694,6 +694,11 @@ impl Room {
         self.cells.len() + self.units.len()
     }
 
+    /// docs/spec/sync/peers.yaml, Forked
+    pub(super) fn floor(&mut self, floor: u32) {
+        self.turn = self.turn.max(floor);
+    }
+
     #[must_use]
     pub const fn turn(&self) -> u32 {
         self.turn
@@ -1649,10 +1654,10 @@ impl Room {
             || self.deletes.values().any(|(held, _)| *held == account)
     }
 
-    /// docs/spec/sync/keys.yaml, Slot
-    pub fn restore(&mut self, author: Author) {
+    /// docs/spec/sync/keys.yaml, Slot; docs/spec/sync/peers.yaml, Forked
+    pub fn restore(&mut self, author: Author, floor: u32) {
         self.me = author;
-        self.turn = 0;
+        self.turn = floor;
         self.chain = [0; 32];
         self.fenced = 0;
         self.principals.clear();

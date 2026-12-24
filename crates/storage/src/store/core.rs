@@ -3,8 +3,9 @@ use super::OwnerLease;
 use super::documents::{TableRuntime, Tables};
 use super::{
     Arc, Clock, CommitResult, Driver, EmbeddedStore, FxHashMap, Guarded, IDENTITY_STATE_META,
-    SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY, StorageError, StoreContract,
-    StoreSchema, TableDef, TablePlacement, Txn, Weak, contract_matches_current_layout,
+    SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY, Sent, StorageError,
+    StoreContract, StoreSchema, TableDef, TablePlacement, Txn, Weak,
+    contract_matches_current_layout,
 };
 use crate::driver::{End, Life};
 use crate::keyspace::bootstrap::Layout;
@@ -142,10 +143,10 @@ impl EmbeddedStore {
         let mut emptied = None;
         if empty {
             let _guard = operation_lock.lock();
-            let sends = Driver::open(path, &lsm::Key::new(key, value::Entropy::new(seed).read()))
+            let carried = Driver::open(path, &lsm::Key::new(key, value::Entropy::new(seed).read()))
                 .map_or_default(|driver| Self::counted(&driver));
             Driver::wipe(path)?;
-            emptied = Some(sends);
+            emptied = Some(carried);
         }
         let mut salts = value::Entropy::new(seed);
         loop {
@@ -193,25 +194,32 @@ impl EmbeddedStore {
                 shapes: Guarded::new(FxHashMap::default()),
                 barrier: Guarded::new(None),
             });
-            let (error, sends) = match store {
+            let (error, carried) = match store {
                 Ok(store) => match store.admitted(selector_key) {
                     Ok(()) => return Ok(store),
                     Err(error) => (error, Self::counted(&store.driver)),
                 },
-                Err(error) => (error, 0),
+                Err(error) => (error, Sent::default()),
             };
             if emptied.is_some() || !unreadable(&error) {
                 return Err(error);
             }
             let _guard = operation_lock.lock();
             Driver::wipe(path)?;
-            emptied = Some(sends);
+            emptied = Some(carried);
         }
     }
 
     /// docs/spec/storage/durability.md, Marker
-    fn counted(driver: &Driver) -> u32 {
-        driver.keys(&mut |keys| keys.sends()).unwrap_or(0)
+    fn counted(driver: &Driver) -> Sent {
+        driver
+            .keys(&mut |keys| {
+                Ok(Sent {
+                    sends: keys.sends().unwrap_or(0),
+                    lift: keys.lift().unwrap_or(0),
+                })
+            })
+            .unwrap_or_default()
     }
 
     fn admitted(&self, selector_key: &str) -> Result<(), StorageError> {
@@ -911,11 +919,21 @@ impl Txn<'_> {
             let contract = StoreContract::for_schema(schema).encode();
             self.write_bootstrap(crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY, &contract)?;
             // docs/spec/storage/durability.md, Marker
-            if let Some(sends) = self.store().emptied {
-                self.write_bootstrap(
-                    crate::keyspace::bootstrap::SENT_KEY,
-                    &crate::keyspace::bootstrap::number(i64::from(sends)),
-                )?;
+            if let Some(Sent { sends, lift }) = self.store().emptied {
+                let lift = lift.saturating_add(2);
+                for (key, number) in [
+                    (crate::keyspace::bootstrap::SENT_KEY, sends),
+                    (crate::keyspace::bootstrap::LIFT_KEY, lift),
+                    (
+                        crate::keyspace::bootstrap::FLOOR_KEY,
+                        sends.saturating_add(lift),
+                    ),
+                ] {
+                    self.write_bootstrap(
+                        key,
+                        &crate::keyspace::bootstrap::number(i64::from(number)),
+                    )?;
+                }
             }
             self.restores_owe()
         })();

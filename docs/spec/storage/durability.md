@@ -100,7 +100,13 @@ frame's write, every partition's together, and no clear takes it back, nor the c
 of the store (storage/outbox.md, Recovery; sync/reset.md, Epoch), whose open reads the count of
 the store it empties and lays it into the fresh store's bootstrap, so only a restore, which carries
 nothing of the store it replaces, or a store whose count itself rotted, counts fewer than its marker; a send fenced before the
-store held its device key is written into the marker once it does. A push goes beside its write,
+store held its device key is written into the marker once it does. An emptying also lays a lift
+two past the old store's beside the count, and starts every room's turns at or past their sum
+(sync/peers.yaml, Forked), which every turn signed is below, each frame having added one to the
+count. The count takes no lift, so the marker is compared with it alone. A count that cannot be
+read reads as none, and a host with no marker then signs its rooms again from the lift. A process
+that ends between the emptying and its setup's commit loses the count and the lift, and such a host
+then signs its rooms again at turns it signed before. A push goes beside its write,
 asked before it, never waiting for its answer. Every link message of the turn whose burst writes
 the marker or asks a fence, and of each turn after it until both returned, waits for the write's
 answer and the fence's return, in its order, so a record's custody never leaves ahead of its frame

@@ -20,11 +20,11 @@ turns do not rest on the items: the store's count of sends already outlives an e
 to a second number it carries beside the count, the lift, and starts every room at their sum, so no
 turn it signs after is one it signed before or follows one. The count itself takes no lift: the
 platform's marker is compared with it (`docs/spec/sync/keys.yaml`, Slot), and a lift in it would
-pass a backup rolled back by as many sends. A header may then name an own frame at any earlier turn,
-where `Header::malformed` in `crates/sequence/src/room.rs` takes the previous turn alone; an own
-reference at its turn or past it stays refused, and a lying author may branch at turns that are not
-adjacent with no proof. Ranking is not modelled, and neither is a count that cannot be read, which
-a corrupt store reads as none: with its items also lost, a host with no marker signs again from 0.
+pass a backup rolled back by as many sends. A header may then name an own frame at any earlier turn
+(`docs/spec/sync/peers.yaml`, Checked); an own reference at its turn or past it stays refused, and a
+lying author may branch at turns that are not adjacent with no proof. Ranking is not modelled, and
+neither is a count that cannot be read, which a corrupt store reads as none: with its items also
+lost, a host with no marker signs again from 0.
 
 Four designs over the same histories:
 

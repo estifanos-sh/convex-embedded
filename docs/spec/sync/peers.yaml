@@ -1966,7 +1966,7 @@ Checked:
     inserting a row under an id prefix not its header writer's (fields/ids.yaml, Prefix); a header
     naming a record whose writer is not the one its commitment derives under its author's key
     (fields/ids.yaml, Owner), which the deployment refuses too; and a header that refutes itself, a depth past 2^62, more than two references, a reference to its own
-    author other than the previous turn's, a reference of a later era than its own, a header stating
+    author at its own turn or past it, a reference of a later era than its own, a header stating
     its record is not whole over a body that writes a collaborative field or a count, or an era the
     audience log refutes at the frame's anchor where that log's chain digest there is the header's (`lie_convicts`, `malformed_convicts`, `unwhole_convicts`, `honest_count_unrefuted`); a digest
     that differs is a split (sync/keys.yaml, Split), the deployment's word against the author's,
@@ -2035,8 +2035,9 @@ Checked:
 
 Forked:
   rule: >-
-    A room chain is one room author's frames: each frame states its room turn, one past its
-    author's previous frame's,
+    A room chain is one room author's frames: each frame states its room turn, past its
+    author's previous frame's, by one save where its store was emptied
+    (storage/durability.md, Marker),
     and the 32-byte chain before it, `sha256(previous chain, previous digest)` under the domain
     `sync/room-chain` over the previous frame's stated chain and its header's digest, zero before
     an author's first frame, which its signature covers (`sync/room-frame`, Room). A relayer streams a
@@ -2070,7 +2071,9 @@ Forked:
     difference with its header at that turn; and as a reference names a digest at a turn the end
     holds another frame of that chain at, the end asking the link that brought it for the named
     header, which, signed, is the proof; nothing waits on the answer, and an unsigned or absent one
-    is the namer's word (Checked). The two ends of a link whose chains differ at `hello` each send
+    is the namer's word (Checked). Turns that are not adjacent convict nobody, so an emptied
+    store's gap does not, and neither does a lying author's branch at turns apart: members on its
+    branches differ offline until the deployment answers. The two ends of a link whose chains differ at `hello` each send
     the other the chain's signed headers it holds below the compared turn, a page of Convex's array
     bound a message, and each checks every one against the frames it holds at that turn and beside
     it, so each finds the first turn at which the two signed chains split, holding none of the

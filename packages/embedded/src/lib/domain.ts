@@ -100,7 +100,7 @@ export class Domain {
   static readonly ROOM_WEIGHT = new Domain("convex-embedded/sync/room-weight");
   /** An account's place in a device's witness order: the device's secret and the account's root. */
   static readonly ROOM_WITNESS = new Domain("convex-embedded/sync/room-witness");
-  /** What a device key signs for each room frame it authors: the room and the frame's header. */
+  /** What a device key signs for each room frame it authors: the room and the frame's header, whose own reference names any earlier turn. */
   static readonly ROOM_FRAME = new Domain("convex-embedded/sync/room-frame");
   /** A room author's chain through its frames: the chain before a frame, then its digest. */
   static readonly ROOM_CHAIN = new Domain("convex-embedded/sync/room-chain");

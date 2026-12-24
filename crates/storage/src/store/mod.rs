@@ -167,6 +167,13 @@ impl std::ops::Deref for Step<'_> {
     }
 }
 
+/// docs/spec/storage/durability.md, Marker
+#[derive(Clone, Copy, Default)]
+struct Sent {
+    sends: u32,
+    lift: u32,
+}
+
 pub struct EmbeddedStore {
     entropy: Guarded<value::Entropy>,
     lease: Guarded<[u8; 16]>,
@@ -180,7 +187,7 @@ pub struct EmbeddedStore {
     path_key: String,
     operation_lock: Arc<Guarded<core::Found>>,
     /// docs/spec/storage/durability.md, Marker
-    emptied: Option<u32>,
+    emptied: Option<Sent>,
     #[cfg(not(target_arch = "wasm32"))]
     owner_lease: Guarded<Option<Arc<OwnerLease>>>,
     tables: Guarded<documents::Tables>,

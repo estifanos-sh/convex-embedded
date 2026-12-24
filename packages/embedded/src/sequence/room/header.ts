@@ -89,7 +89,7 @@ export class Header {
       this.references.length > REFERENCES ||
       this.references.some(
         (reference) =>
-          (Rank.authors(reference.author, this.author) === 0 && reference.turn + 1 !== this.turn) ||
+          (Rank.authors(reference.author, this.author) === 0 && reference.turn >= this.turn) ||
           Rank.eras(this.era, reference.era) < 0,
       )
     );

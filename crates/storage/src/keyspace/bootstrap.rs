@@ -27,6 +27,10 @@ pub(crate) const DEPLOYMENT_KEY: &str = "deployment";
 pub(crate) const EPOCH_KEY: &str = "epoch";
 /// docs/spec/storage/durability.md, Marker
 pub(crate) const SENT_KEY: &str = "sends";
+/// docs/spec/storage/durability.md, Marker
+pub(crate) const LIFT_KEY: &str = "lift";
+/// docs/spec/sync/peers.yaml, Forked
+pub(crate) const FLOOR_KEY: &str = "floor";
 
 macro_rules! states {
     ($(#[$doc:meta])* $name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
@@ -167,13 +171,27 @@ impl Keys<'_> {
 
     /// docs/spec/storage/durability.md, Marker
     pub(crate) fn sends(&mut self) -> Result<u32, StorageError> {
+        self.counted(SENT_KEY)
+    }
+
+    /// docs/spec/storage/durability.md, Marker
+    pub(crate) fn lift(&mut self) -> Result<u32, StorageError> {
+        self.counted(LIFT_KEY)
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked
+    pub(crate) fn floor(&mut self) -> Result<u32, StorageError> {
+        self.counted(FLOOR_KEY)
+    }
+
+    fn counted(&mut self, name: &'static str) -> Result<u32, StorageError> {
         Ok(self
-            .kept_decoded(self.table(Table::Bootstrap).text(SENT_KEY), |bytes| {
+            .kept_decoded(self.table(Table::Bootstrap).text(name), |bytes| {
                 std::str::from_utf8(bytes)
                     .ok()
                     .and_then(|text| text.parse::<i64>().ok())
-                    .and_then(|sends| u32::try_from(sends).ok())
-                    .ok_or_else(|| unnumbered(SENT_KEY))
+                    .and_then(|number| u32::try_from(number).ok())
+                    .ok_or_else(|| unnumbered(name))
             })?
             .unwrap_or(0))
     }

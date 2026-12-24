@@ -91,7 +91,7 @@ impl Domain {
     pub const ROOM_WEIGHT: Self = Self::new(b"convex-embedded/sync/room-weight\0");
     /// An account's place in a device's witness order: the device's secret and the account's root.
     pub const ROOM_WITNESS: Self = Self::new(b"convex-embedded/sync/room-witness\0");
-    /// What a device key signs for each room frame it authors: the room and the frame's header.
+    /// What a device key signs for each room frame it authors: the room and the frame's header, whose own reference names any earlier turn.
     pub const ROOM_FRAME: Self = Self::new(b"convex-embedded/sync/room-frame\0");
     /// A room author's chain through its frames: the chain before a frame, then its digest.
     pub const ROOM_CHAIN: Self = Self::new(b"convex-embedded/sync/room-chain\0");

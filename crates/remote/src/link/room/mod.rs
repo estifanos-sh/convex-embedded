@@ -340,7 +340,8 @@ impl Stream {
             Ok(reading
                 .lend_in(event, |stream, order| {
                     if order.room.me() != me {
-                        order.room.restore(me);
+                        let floor = order.facts.floor();
+                        order.room.restore(me, floor);
                     }
                     stream.depart(order);
                     let verdicts: Vec<_> = stream.told.iter().map(|(key, _)| *key).collect();
