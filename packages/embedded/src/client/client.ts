@@ -1006,6 +1006,8 @@ export class EmbeddedClient implements QuerySource {
               const { authenticated } = reported;
               if (!authenticated && this.installed?.source === source) this.held = undefined;
               if (this.reporting !== source) return;
+              if (!authenticated && this.installed?.source === source)
+                this.install(undefined, undefined);
               try {
                 change?.(authenticated);
               } catch (error) {

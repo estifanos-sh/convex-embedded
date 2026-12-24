@@ -297,6 +297,22 @@ impl Outbox<'_> {
             .read(|txn| txn.forward_next(mutation_id, replica))
     }
 
+    /// docs/spec/sync/auth/switch.yaml, Refused; docs/spec/mutations/revisions.yaml, Called
+    pub fn refused(
+        &self,
+        (partition, unread): (&str, bool),
+        (mutation_id, path, args): (&str, &str, &value::Value),
+        refused: (&str, &value::Value),
+    ) -> Result<Vec<crate::types::RowKey>, StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                let call = (path, args.clone());
+                txn.called_under(partition, (mutation_id, call), refused, (None, unread))
+                    .map(|kept| kept.rows)
+            })
+        })
+    }
+
     /// docs/spec/mutations/online.yaml, Offline; docs/spec/mutations/revisions.yaml, Called
     pub fn forwarded(
         &self,

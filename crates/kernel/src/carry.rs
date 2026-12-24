@@ -162,17 +162,19 @@ impl Core {
             }
             _ => None,
         };
+        let replicated = match &input {
+            CoreInput::Call { request, .. } => self.replicated(request),
+            _ => false,
+        };
         // docs/spec/sync/auth/switch.yaml, Refused; docs/spec/runtime/kernel.yaml, Gated
         if refused.is_none()
+            && replicated
             && let CoreInput::Call { request, .. } = &input
             && request.kind == binding::CallKind::Mutation
-            && let Some(provider) = crate::provider_of(&request.stand)
-            && self
-                .identity
-                .ends(provider, self.calls.gates(&request.stand, made.as_ref()))
-            && self.replicated(request)
+            && let Some(maker) = crate::provider_of(&request.stand)
+                .and_then(|provider| self.identity.given(provider).cloned())
         {
-            refused = Some(crate::calls::signed_out());
+            refused = Some(self.keep_given(request, &maker));
         }
         // docs/spec/runtime/kernel.yaml, Gated, Admitted; docs/spec/storage/outbox.md, Parked
         if refused.is_none()
@@ -193,13 +195,13 @@ impl Core {
                 return self.entered(before);
             }
             if self.outbox.waited(call).is_some() {
-                bound = made;
+                bound.clone_from(&made);
             }
         }
-        let replicated = match &input {
-            CoreInput::Call { request, .. } => self.replicated(request),
-            _ => false,
-        };
+        // docs/spec/runtime/kernel.yaml, Gated
+        if replicated && matches!(made, Some(crate::calls::Account::Nobody)) {
+            bound = made;
+        }
         self.calls.take(
             input,
             (bound, replicated),
@@ -208,6 +210,44 @@ impl Core {
             &mut self.outbox,
         );
         self.entered(before);
+    }
+
+    /// docs/spec/sync/auth/switch.yaml, Refused; docs/spec/mutations/revisions.yaml, Called
+    #[inline(never)]
+    fn keep_given(
+        &mut self,
+        request: &binding::CallRequest,
+        maker: &crate::identity::Maker,
+    ) -> binding::CoreAnswer {
+        let answer = crate::calls::signed_out();
+        let told = crate::quoted::Told::of(answer.clone(), self.quotes(request));
+        let Some(handlers) = self.handlers.as_mut().filter(|_| request.job.is_none()) else {
+            return answer;
+        };
+        let (Some((durable, _)), Ok(mut args @ value::Value::Object(_)), Some(recorded)) = (
+            handlers.push(&request.name),
+            value::Value::decode(&request.args),
+            told.recorded(),
+        ) else {
+            return answer;
+        };
+        let (code, failure) = recorded.kept();
+        let (partition, unread) = match maker {
+            crate::identity::Maker::Held(partition) => (partition.as_str(), false),
+            crate::identity::Maker::Unread => (self.identity.signed_out(), true),
+        };
+        let partition = partition.to_owned();
+        let mut kept = Vec::new();
+        let stored = self.seal_stored(&request.name, &mut args, &mut |step, args| {
+            kept = step.outbox().refused(
+                (&partition, unread),
+                (&durable, &request.name, args),
+                (code, &failure),
+            )?;
+            Ok(())
+        });
+        self.rows_kept(kept);
+        stored.map_or_else(|failure| failed(&failure), |()| answer)
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/reset.md, Epoch

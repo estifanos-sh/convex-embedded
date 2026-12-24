@@ -85,7 +85,14 @@ enum Read {
     Failed,
     Named(Option<Subject>),
     /// docs/spec/sync/auth/switch.yaml, Refused
-    Given,
+    Given(Maker),
+}
+
+/// docs/spec/sync/auth/switch.yaml, Refused; docs/spec/mutations/revisions.yaml, Called
+#[derive(Clone)]
+pub(crate) enum Maker {
+    Held(String),
+    Unread,
 }
 
 impl Named {
@@ -254,9 +261,11 @@ impl Identity {
         let generation = entry.source.generation;
         self.claims.set(provider, fresh);
         gate(&mut self.claims, provider, Gate::Awaited, stage);
-        stage
-            .calls
-            .end_unread(provider, (stage.store, &mut *stage.broken), stage.outbox);
+        stage.calls.end_unread(
+            (provider, source),
+            (stage.store, &mut *stage.broken),
+            stage.outbox,
+        );
         if !source {
             stage.calls.named(
                 (provider, generation),
@@ -330,24 +339,24 @@ impl Identity {
                     generation,
                     subject,
                 }),
-            _ => unread,
+            Named::Unnamed
+            | Named::Named {
+                read: Read::Named(None),
+                ..
+            } => crate::calls::Account::Nobody,
+            Named::Named { .. } => unread,
         })
     }
 
     /// docs/spec/sync/auth/switch.yaml, Refused
-    pub(crate) fn ends(&self, provider: u32, waits: bool) -> bool {
-        self.providers
-            .get(&provider)
-            .is_some_and(|entry| match entry.source.named {
-                Named::Named {
-                    read: Read::Given, ..
-                } => true,
-                Named::Named {
-                    read: Read::Named(None),
-                    ..
-                } => waits,
-                _ => false,
-            })
+    pub(crate) fn given(&self, provider: u32) -> Option<&Maker> {
+        match &self.providers.get(&provider)?.source.named {
+            Named::Named {
+                read: Read::Given(maker),
+                ..
+            } => Some(maker),
+            _ => None,
+        }
     }
 
     /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`; docs/spec/sync/reset.md, Carried
@@ -607,23 +616,26 @@ impl Identity {
             return;
         };
         let held = stage.calls.identity();
+        let partition = stage.calls.partition().to_owned();
         let Some(entry) = self.providers.get_mut(&provider) else {
             return;
         };
         self.reports.moved.insert(provider);
         entry.source.accepted = None;
         let admitted = entry.state == State::Admitted;
-        let given = entry.source.named.read().and_then(|read| match read {
-            Read::Named(Some(subject)) => {
-                let subject = subject.clone();
-                *read = Read::Given;
-                Some(subject)
-            }
-            _ => None,
-        });
+        let given = entry.source.named.subject().cloned();
         let own = given
             .as_ref()
             .is_some_and(|subject| held.as_ref().is_some_and(|held| subject.names(held)));
+        if given.is_some()
+            && let Some(read) = entry.source.named.read()
+        {
+            *read = Read::Given(if own {
+                Maker::Held(partition)
+            } else {
+                Maker::Unread
+            });
+        }
         stage.calls.given_up(
             provider,
             given.as_ref(),
@@ -740,9 +752,11 @@ impl Identity {
             return;
         };
         if !authenticated {
-            stage
-                .calls
-                .end_unread(provider, (stage.store, &mut *stage.broken), stage.outbox);
+            stage.calls.end_unread(
+                (provider, false),
+                (stage.store, &mut *stage.broken),
+                stage.outbox,
+            );
         }
         let was = entry.state == State::Admitted;
         entry.state = State::Admitted;

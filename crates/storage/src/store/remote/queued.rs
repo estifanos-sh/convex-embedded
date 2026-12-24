@@ -430,7 +430,12 @@ impl Txn<'_> {
             crate::outbox::Outcome::Gated { account: None, .. }
         ) {
             return self
-                .called_under(signed_out, (mutation_id, call), refused, (None, true))
+                .called_under(
+                    signed_out,
+                    (mutation_id, (&call.path, call.args)),
+                    refused,
+                    (None, true),
+                )
                 .map(Some);
         }
         self.called_bound((mutation_id, call), refused, None)
@@ -464,23 +469,28 @@ impl Txn<'_> {
             .outbox_read(&mut |outbox| outbox.identity(mutation_id))?
         {
             Some(identity) => self
-                .called_under(&identity, (mutation_id, call), refused, (place, false))
+                .called_under(
+                    &identity,
+                    (mutation_id, (&call.path, call.args)),
+                    refused,
+                    (place, false),
+                )
                 .map(Some),
             None => Ok(None),
         }
     }
 
     /// docs/spec/mutations/revisions.yaml, Called
-    fn called_under(
+    pub(in super::super) fn called_under(
         &self,
         partition: &str,
-        (mutation_id, call): (&str, crate::outbox::Carried),
+        (mutation_id, call): (&str, (&str, value::Value)),
         refused: (&str, &value::Value),
         placed: (Option<String>, bool),
     ) -> Result<CommitResult, StorageError> {
         let standing = self.identity_key.read();
         self.identity_key.write(partition.into());
-        let called = self.rev_called(mutation_id, (&call.path, call.args), refused, placed);
+        let called = self.rev_called(mutation_id, call, refused, placed);
         self.identity_key.write(standing);
         called
     }

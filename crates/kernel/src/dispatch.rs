@@ -311,6 +311,36 @@ impl Core {
         ran.crossed();
     }
 
+    /// docs/spec/fields/sealed.yaml, Laid
+    pub(super) fn seal_stored(
+        &mut self,
+        name: &str,
+        args: &mut Value,
+        work: &mut dyn FnMut(&storage::Step<'_>, &Value) -> Result<(), StorageError>,
+    ) -> Result<(), binding::Failure> {
+        let (handlers, sealer, entropy) = (
+            self.handlers.as_ref(),
+            &mut self.outbox.sealer,
+            &mut self.sealing,
+        );
+        let mut stored = Err(binding::Failure::from(StorageError::Ended));
+        crate::broken::Broken::held(self.broken.own(
+            &self.store,
+            crate::broken::Asked::Somebody,
+            &mut self.budgets.stored,
+            |step| {
+                stored = handlers
+                    .map_or(Ok(()), |handlers| {
+                        handlers.seal_laid((step, sealer, entropy), name, args)
+                    })
+                    .and_then(|()| work(step, args).map_err(binding::Failure::from));
+                Ok(())
+            },
+        ))
+        .map_err(|error| binding::Failure::from(error.unwrap_or(StorageError::Ended)))
+        .and(stored)
+    }
+
     /// docs/spec/storage/outbox.md, Parked; docs/spec/runtime/kernel.yaml, Gated
     fn lay_under(
         &mut self,
@@ -326,35 +356,10 @@ impl Core {
             witness: self.outbox.witness(call),
             landed: request.landed,
         };
-        let store = std::sync::Arc::clone(&self.store);
-        let (handlers, sealer, entropy) = (
-            self.handlers.as_ref(),
-            &mut self.outbox.sealer,
-            &mut self.sealing,
-        );
-        let mut laid = Err(binding::Failure::from(StorageError::Ended));
-        let took = crate::broken::Broken::held(self.broken.own(
-            &store,
-            crate::broken::Asked::Somebody,
-            &mut self.budgets.stored,
-            |step| {
-                laid = handlers
-                    .map_or(Ok(()), |handlers| {
-                        handlers.seal_laid((step, sealer, entropy), &request.name, &mut args)
-                    })
-                    .and_then(|()| {
-                        step.outbox()
-                            .wait(&durable, (&request.name, &args), (parked, waited))
-                            .map_err(binding::Failure::from)
-                    });
-                Ok(())
-            },
-        ));
-        // docs/spec/fields/sealed.yaml, Laid
-        if let Err(failure) = took
-            .map_err(|error| binding::Failure::from(error.unwrap_or(StorageError::Ended)))
-            .and(laid)
-        {
+        if let Err(failure) = self.seal_stored(&request.name, &mut args, &mut |step, args| {
+            step.outbox()
+                .wait(&durable, (&request.name, args), (parked, waited))
+        }) {
             self.outbox.settle(
                 (&self.store, &mut self.broken),
                 call,

@@ -72,7 +72,9 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   /// docs/spec/fields/base.yaml, Device; docs/spec/runtime/swift.yaml, Handed
   let taken: Taken
   /// docs/spec/runtime/swift.yaml, Authed
-  private var source: TokenSource?
+  private var source: Installed?
+  /// docs/spec/sync/auth/switch.yaml, Refused
+  private var reporting: Installed?
   /// docs/spec/runtime/calls.yaml, Install
   private var key: String?
   private var cache: String?
@@ -449,10 +451,34 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
 
   /// docs/spec/runtime/swift.yaml, Authed
   func install(_ source: TokenSource?) async throws {
-    _ = try await ask { call in
-      self.source = source
-      return .auth(call: call, provider: self.provider ?? 0, source: source != nil, fresh: true)
+    let installed = source.map(Installed.init)
+    _ = try await withCheckedThrowingContinuation { continuation in
+      queue.async {
+        self.source = installed
+        self.reporting = nil
+        self.open(self.auth) { answer in
+          if case .success = answer, self.source === installed { self.reporting = installed }
+          continuation.resume(with: answer)
+        }
+      }
     }
+  }
+
+  private func auth(_ call: UInt32) -> Wire.CoreInput {
+    .auth(call: call, provider: provider ?? 0, source: source != nil, fresh: true)
+  }
+
+  /// docs/spec/sync/auth/switch.yaml, Refused
+  private func signedOut() {
+    guard let reporting, reporting === source else { return }
+    source = nil
+    self.reporting = nil
+    open(auth) { _ in }
+  }
+
+  private final class Installed {
+    let token: TokenSource
+    init(_ token: @escaping TokenSource) { self.token = token }
   }
 
   /// docs/spec/storage/close.md, Flush, Inputs
@@ -688,6 +714,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
       if let next = reported.take(report), peers.value != next { peers.send(next) }
     case .identity(_, let reported):
       switch reported {
+      case .signed(authenticated: false): signedOut()
       case .signed, .account(waits: false): return
       // docs/spec/storage/owner.yaml, Lease
       case .account(waits: true):
@@ -764,7 +791,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     Task {
       let input: Wire.CoreInput
       do {
-        input = .token(op: op, token: try await source?(refresh))
+        input = .token(op: op, token: try await source?.token(refresh))
       } catch {
         input = .token(op: op, failure: Wire.HostFailure(kind: .provider, message: error.localizedDescription))
       }

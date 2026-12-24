@@ -369,7 +369,7 @@ internal class Device private constructor(
       is CoreEffect.Taken -> Unit
       is CoreEffect.Identity ->
         when (val reported = effect.reported) {
-          is Reported.Signed -> Unit
+          is Reported.Signed -> if (!reported.authenticated) identity.signedOut()
           // docs/spec/storage/owner.yaml, Lease
           is Reported.Account ->
             if (reported.waits) {

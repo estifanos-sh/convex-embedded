@@ -3,7 +3,8 @@
  * session (docs/spec/runtime/kernel.yaml, Admitted; docs/spec/sync/status.yaml, Paused): `paused`
  * reads `account` until the wait ends, and none once its source is cleared, while its held token
  * and `onChange` stay as the provider's sign-in left them, which a refusal after the wait still
- * changes.
+ * changes, clearing the source the refusal names and no later one before `onChange` hears it
+ * (docs/spec/sync/auth/switch.yaml, Refused).
  */
 import type { EmbeddedClient } from "../../src/client/client";
 import type { AuthSource } from "../../src/storage/types";
@@ -13,10 +14,12 @@ export class Waited {
   readonly #failures: string[] = [];
   readonly #heard: boolean[] = [];
   #sources: (source: AuthSource) => void = () => {};
+  #handed: AuthSource | undefined;
   readonly #client: EmbeddedClient = Hosts.client(
     false,
     () => {},
     (source) => {
+      this.#handed = source;
       if (source !== undefined) this.#sources(source);
     },
   );
@@ -27,7 +30,11 @@ export class Waited {
     this.#sources = resolve;
     this.#client.setAuth(
       async () => await Promise.resolve("token"),
-      (authenticated) => this.#heard.push(authenticated),
+      (authenticated) => {
+        this.#heard.push(authenticated);
+        if (!authenticated && this.#handed !== undefined)
+          this.#failures.push("a refused source is still the core's as onChange hears of it");
+      },
     );
     const source = await promise;
     source.take(await source.token(false));
@@ -59,6 +66,10 @@ export class Waited {
     const second = await this.#signed();
     second.change({ kind: "account", waits: true });
     second.change({ kind: "account", waits: false });
+    first.change({ kind: "signed", authenticated: false });
+    this.#expect("a late refusal of the source before", null, true, [true, true]);
+    if (this.#handed !== second)
+      this.#failures.push("a late refusal of the source before clears the one set since");
     second.change({ kind: "signed", authenticated: false });
     this.#expect("a refusal once the account wait ended", null, false, [true, true, false]);
     await this.#client.close();

@@ -5,7 +5,9 @@ import sh.estifanos.convex.embedded.wire.CoreInput
 import sh.estifanos.convex.embedded.wire.HostFailure
 import sh.estifanos.convex.embedded.wire.HostFailureKind
 import sh.estifanos.convex.embedded.wire.Stand
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /// docs/spec/runtime/kotlin.yaml, Signed; docs/spec/runtime/calls.yaml, Providers
 internal fun interface TokenSource {
@@ -15,6 +17,9 @@ internal fun interface TokenSource {
 /// docs/spec/runtime/kotlin.yaml, Signed; docs/spec/runtime/calls.yaml, Providers
 internal class Identity(private val device: Device) {
   private var source: TokenSource? = null
+
+  /// docs/spec/sync/auth/switch.yaml, Refused
+  private var reporting: TokenSource? = null
 
   /// docs/spec/runtime/kotlin.yaml, Signed; docs/spec/runtime/calls.yaml, Providers
   var current: Long? = null
@@ -30,10 +35,30 @@ internal class Identity(private val device: Device) {
   }
 
   suspend fun install(source: TokenSource?) {
-    device.ask {
-      this.source = source
-      CoreInput.Auth(it, provider = current ?: 0, source = source != null, fresh = true)
+    val (call, answered) = withContext(device.host) {
+      this@Identity.source = source
+      reporting = null
+      device.open(build = ::auth).also { (_, answered) ->
+        answered.invokeOnCompletion { error ->
+          if (error == null && this@Identity.source === source) reporting = source
+        }
+      }
     }
+    try {
+      answered.await()
+    } finally {
+      withContext(NonCancellable + device.host) { device.settled(call) }
+    }
+  }
+
+  private fun auth(call: Long) = CoreInput.Auth(call, provider = current ?: 0, source = source != null, fresh = true)
+
+  /// docs/spec/sync/auth/switch.yaml, Refused
+  fun signedOut() {
+    if (reporting == null || reporting !== source) return
+    source = null
+    reporting = null
+    device.settled(device.open(build = ::auth).first)
   }
 
   fun token(op: Long, refresh: Boolean) {

@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core parked action",
-  "gate": "a save made before its host hears of the give-up never runs and is kept",
-  "owner": "call binding (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-  "cause": "the core refuses a save it takes between the link's give-up and the host hearing of it before laying it, so the device keeps no revision of what was typed (crates/kernel/src/carry.rs, order; docs/spec/mutations/revisions.yaml, Called)"
-}

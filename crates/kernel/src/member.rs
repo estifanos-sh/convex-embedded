@@ -129,6 +129,16 @@ impl Core {
         self.receipts.write(&self.store, &mut self.broken);
     }
 
+    /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/mutations/revisions.yaml, Called
+    pub(super) fn rows_kept(&mut self, kept: Vec<storage::RowKey>) {
+        let kept: Vec<(String, String)> = kept
+            .into_iter()
+            .map(|row| (row.table, row.document_id))
+            .collect();
+        self.watches
+            .placed(&kept, &mut self.outbox, &mut self.broken);
+    }
+
     pub(super) fn coordinate(&mut self) {
         for ended in self.outbox.ended() {
             let call = match ended {
@@ -179,13 +189,7 @@ impl Core {
                             continue;
                         }
                     };
-                    // docs/spec/runtime/kernel.yaml, Watched
-                    let kept: Vec<(String, String)> = kept
-                        .into_iter()
-                        .map(|row| (row.table, row.document_id))
-                        .collect();
-                    self.watches
-                        .placed(&kept, &mut self.outbox, &mut self.broken);
+                    self.rows_kept(kept);
                     self.outbox.forwarded(call, told, reopened);
                     call
                 }

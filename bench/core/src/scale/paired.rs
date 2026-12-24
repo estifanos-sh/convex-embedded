@@ -1009,6 +1009,14 @@ impl World {
         }
         if peer.driven.given_up(peer.provider) {
             inputs.extend(peer.crossing.take());
+            // The host clears a source reported signed out, as Convex's client does
+            // (docs/spec/sync/auth/switch.yaml, Refused).
+            inputs.push(CoreInput::Auth {
+                call: peer.driven.next_call(),
+                provider: peer.provider,
+                source: false,
+                fresh: true,
+            });
         }
         for effect in peer
             .driven
