@@ -57,6 +57,8 @@
 //!   grows from 1,000 to 100,000 rows under the same watches (`bounded.rs`).
 //! - `sign <pack> [dir]`: the core's install of a signed pack, its refusals of a changed, unsigned
 //!   or foreign one, and what verifying costs (`sign.rs`, the `device` feature).
+//! - `repacked <pack> [dir]`: the writes a store lacks once a second pack, its schema changed, serves
+//!   the instance the first served (`repacked.rs`).
 //! - `sealer`: the device's keys against what a deployment answers it (`sealer/attacks.rs`), and
 //!   `layouts <path>`: every frozen layout the sealer holds (`sealer/layouts.rs`).
 //! - `urls`: the core's lease accounting over seeded random histories of subscribers.
@@ -79,6 +81,7 @@ mod landed;
 mod paired;
 mod pushed;
 mod queried;
+mod repacked;
 mod revised;
 mod rewound;
 mod sealer;
@@ -205,6 +208,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rejoins") => rejoins(),
         Some("auth") => auth::auth(&args[1..]),
         Some("sign") => sign::run(&args[1..]),
+        Some("repacked") => repacked::run(&args[1..]),
         Some("keystrokes") => keystrokes::run(&args[1..]),
         Some("bounded") => bounded::run(&args[1..]),
         Some("inserts") => bounded::inserts(&args[1..]),
@@ -294,7 +298,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | keystrokes | bounded | inserts | exhausted | grown | spaced | downed | devices | reserved | known | created | followed | scrolled | oracle | answers | left | parked | keyed | lost | stored | laid | quoted | closed | mismatched | naming | mistaken | dormant | carried | crossed | reopened | audiences | borne | ordered | authored | tampered | reseated | stale | refenced | reached | looked | recovered | restored | pushed | queried | answered | searched | sized | foreseen | handed | watched | withheld | revised | walked | undone | unseated | belated | tick | host"
+                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | repacked | keystrokes | bounded | inserts | exhausted | grown | spaced | downed | devices | reserved | known | created | followed | scrolled | oracle | answers | left | parked | keyed | lost | stored | laid | quoted | closed | mismatched | naming | mistaken | dormant | carried | crossed | reopened | audiences | borne | ordered | authored | tampered | reseated | stale | refenced | reached | looked | recovered | restored | pushed | queried | answered | searched | sized | foreseen | handed | watched | withheld | revised | walked | undone | unseated | belated | tick | host"
             );
             ExitCode::FAILURE
         }

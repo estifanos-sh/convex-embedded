@@ -545,6 +545,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["seal scale", store, ["scale", "seal"], "crypto"],
     ["core sealer", core, ["scale", "sealer"], "crypto"],
     ["core pack signatures", core, ["scale", "sign", pack, dir("sign")], "crypto"],
+    ["core second pack", core, ["scale", "repacked", pack, dir("repacked")], "store"],
     ["core frozen layouts", core, ["scale", "layouts", dir("layouts.jsonl")], "crypto"],
     [
       "walker layouts",

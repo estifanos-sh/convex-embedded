@@ -188,6 +188,8 @@ pub(super) struct Driven {
     /// The host's answers the core's next turn takes: its slot reads, fills, empties and marker
     /// writes.
     owed: Vec<CoreInput<'static>>,
+    /// An input the host hands the core once it ran that many more turns.
+    pub(super) later: Option<(u32, CoreInput<'static>)>,
 }
 
 /// A host's secret slots, each by name, which outlive every core it opens over a store: a core
@@ -603,6 +605,7 @@ impl Driven {
             root: None,
             host,
             owed: Vec::new(),
+            later: None,
         })
     }
 
@@ -683,6 +686,11 @@ impl Driven {
                 self.listened = self.step;
             }
             inputs.extend(std::mem::take(&mut self.owed));
+            match &mut self.later {
+                Some((0, _)) => inputs.extend(self.later.take().map(|(_, input)| input)),
+                Some((turns, _)) => *turns -= 1,
+                None => {}
+            }
             for input in &inputs {
                 match input {
                     CoreInput::Auth {

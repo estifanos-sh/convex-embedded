@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core second pack",
+  "gate": "a store of an earlier pack's rows whose upgrade a close cut short, reset before it is installed again: rows that stand",
+  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+  "cause": "a reset before any install clears only the tables a schema has loaded, which are none, and leaves the candidate an ended upgrade left, which the next install resumes (crates/storage/src/store/views/identity.rs, clear)"
+}
