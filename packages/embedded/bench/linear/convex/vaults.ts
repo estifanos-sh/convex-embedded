@@ -676,13 +676,49 @@ export const memos = replicated.query({
  */
 export const create = replicated.mutation({
   args: { run: v.string(), pay: sealedPay },
+  handler: async (ctx, { run, pay }) => await created(ctx, run, pay),
+});
+
+/** {@link create}, refused once the deployment flagged `run`: the `authored` row's refused creation. */
+export const createFlagged = replicated.mutation({
+  args: { run: v.string(), pay: sealedPay },
   handler: async (ctx, { run, pay }) => {
-    const caller = await getAuthUserId(ctx);
-    if (caller === null) throw new ConvexError({ code: "SIGNED_OUT" });
-    const vault = await ctx.db.insert("vaults", { run, kind: "sealed" });
-    await ctx.db.insert("vaultMembers", { vault, user: caller });
-    const secret = await ctx.db.insert("secrets", { vault, n: 0, pay });
-    return { vault, secret };
+    if (await flagged(ctx, run)) throw new ConvexError({ code: "REFUSED", run });
+    return await created(ctx, run, pay);
+  },
+});
+
+async function created(
+  ctx: MutationCtx,
+  run: string,
+  pay: Infer<typeof sealedPay>,
+): Promise<{ vault: GenericId<"vaults">; secret: GenericId<"secrets"> }> {
+  const caller = await getAuthUserId(ctx);
+  if (caller === null) throw new ConvexError({ code: "SIGNED_OUT" });
+  const vault = await ctx.db.insert("vaults", { run, kind: "sealed" });
+  await ctx.db.insert("vaultMembers", { vault, user: caller });
+  const secret = await ctx.db.insert("secrets", { vault, n: 0, pay });
+  return { vault, secret };
+}
+
+/** `secret`'s `n` written, its pay as it stood, refused once the deployment flagged `run`: a refused
+ * write whose row holds another member's sealed value. */
+export const renumber = replicated.mutation({
+  args: { secret: v.id("secrets"), n: v.number(), run: v.string() },
+  handler: async (ctx, { secret, n, run }) => {
+    if (await flagged(ctx, run)) throw new ConvexError({ code: "REFUSED", run });
+    await ctx.db.patch("secrets", secret, { n });
+    return null;
+  },
+});
+
+/** `vault` deleted, its secrets left: the `authored` row's space gone after a refused write. */
+export const raze = replicated.mutation({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) => {
+    await member(ctx, vault);
+    await ctx.db.delete(vault);
+    return null;
   },
 });
 
@@ -1237,6 +1273,21 @@ export const called = replicated.query({
   handler: async (ctx) => {
     const cards = await revisions.refused.list(ctx, { numItems: 10, cursor: null });
     return { ...cards, page: cards.page.map(({ place, refusal }) => ({ ...refusal, place })) };
+  },
+});
+
+/** Each refused write's code and what its author wrote, newest first: a secret as the document it
+ * was, which its device opens (docs/spec/fields/sealed.yaml, Delivered), or a call's arguments. */
+export const refusedPays = replicated.query({
+  args: {},
+  handler: async (ctx) => {
+    const cards = await revisions.refused.list(ctx, { numItems: 10, cursor: null });
+    return cards.page.flatMap(({ refusal }) => {
+      if (!("rowId" in refusal)) return [{ code: refusal.code, call: refusal.data }];
+      return refusal.table === "secrets"
+        ? [{ code: refusal.code, row: { ...refusal.value, _id: refusal.rowId } }]
+        : [];
+    });
   },
 });
 

@@ -124,40 +124,7 @@ pub(super) fn opened(world: &mut World, invited: usize, run: &str) -> Result<Vau
     let vault = Value::String(text(&created, "vault")?);
     let secret = Value::String(text(&created, "secret")?);
     for at in 1..=invited {
-        world.call(
-            0,
-            CallKind::Mutation,
-            "_embedded/keys:invite",
-            &object(&[
-                ("audience", vault.clone()),
-                ("url", Value::String(URL.to_owned())),
-            ]),
-        )?;
-        let link = world
-            .peers
-            .first()
-            .and_then(|alice| alice.shares.last())
-            .and_then(|link| link.split_once('#'))
-            .map(|(_, link)| link.to_owned())
-            .ok_or("no invite link")?;
-        world.call(
-            at,
-            CallKind::Mutation,
-            "_embedded/keys:unlock",
-            &object(&[("value", Value::String(link))]),
-        )?;
-        world.settle()?;
-        world.call(
-            at,
-            CallKind::Mutation,
-            "vaults:seat",
-            &object(&[
-                ("vault", vault.clone()),
-                ("seats", Value::Float64(1.0)),
-                ("count", Value::Float64(0.0)),
-            ]),
-        )?;
-        world.settle()?;
+        seated(world, at, &vault)?;
     }
     let lineage = |rows: Vec<serde_json::Value>, of: &Value, what: &str| {
         rows.into_iter()
@@ -195,6 +162,44 @@ pub(super) fn opened(world: &mut World, invited: usize, run: &str) -> Result<Vau
         hosted,
         secret,
     })
+}
+
+/// Alice invites device `at` to her vault by link, and it unlocks the vault and seats itself.
+pub(super) fn seated(world: &mut World, at: usize, vault: &Value) -> Result<(), String> {
+    world.call(
+        0,
+        CallKind::Mutation,
+        "_embedded/keys:invite",
+        &object(&[
+            ("audience", vault.clone()),
+            ("url", Value::String(URL.to_owned())),
+        ]),
+    )?;
+    let link = world
+        .peers
+        .first()
+        .and_then(|alice| alice.shares.last())
+        .and_then(|link| link.split_once('#'))
+        .map(|(_, link)| link.to_owned())
+        .ok_or("no invite link")?;
+    world.call(
+        at,
+        CallKind::Mutation,
+        "_embedded/keys:unlock",
+        &object(&[("value", Value::String(link))]),
+    )?;
+    world.settle()?;
+    world.call(
+        at,
+        CallKind::Mutation,
+        "vaults:seat",
+        &object(&[
+            ("vault", vault.clone()),
+            ("seats", Value::Float64(1.0)),
+            ("count", Value::Float64(0.0)),
+        ]),
+    )?;
+    world.settle()
 }
 
 pub(super) fn member(world: &mut World, vault: &Value, name: &str) -> Result<String, String> {
