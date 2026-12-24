@@ -7,13 +7,13 @@ import { Meter } from "../meter";
 import type { Chunked, Reads } from "./store";
 import type { Address } from "../../sequence/chunk/fold";
 import { type Cursor, UNFOLDED } from "./version";
-import type { Hold, Slice } from "../../../../../docs/spec/fields/log.yaml";
+import type { Hold, Slice, Snapshot } from "../../../../../docs/spec/fields/log.yaml";
 import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Ranged } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ranges<T> = Rows<Promise<Map<string, T[]>>>;
 
-interface Span {
+export interface Span {
   readonly rowId: string;
   first: string;
   last: string;
@@ -53,11 +53,10 @@ export class ConvexReads implements Reads {
     field: string,
     key: string,
     read: (span: Span) => Promise<T[]>,
+    span = this.#span(field),
   ): Promise<T[] | undefined> {
-    const rowId = this.rowIds.get(field);
-    const span = rowId === undefined ? undefined : this.#rows.get(rowId);
     if (span === undefined || this.#written.has(table, field, key)) return undefined;
-    let held = ranges.get(key, span.rowId);
+    let held = ranges.get(key, span.first);
     if (held === undefined) {
       held = read(span).then((docs) => {
         const out = new Map<string, T[]>();
@@ -69,9 +68,19 @@ export class ConvexReads implements Reads {
         }
         return out;
       });
-      ranges.set(key, span.rowId, held);
+      ranges.set(key, span.first, held);
     }
     return (await held).get(field) ?? [];
+  }
+
+  #span(field: string): Span | undefined {
+    const rowId = this.rowIds.get(field);
+    return rowId === undefined ? undefined : this.#rows.get(rowId);
+  }
+
+  /** {@link Snapshot} */
+  protected headed(span: Span, _field: string): Span {
+    return span;
   }
 
   protected wrote(table: Chunked, field: string | undefined, writer: string, id?: string): void {
@@ -88,6 +97,7 @@ export class ConvexReads implements Reads {
   static readonly #keyed: ReadonlySet<Chunked> = new Set(["chunkNames", "chunkRows"]);
 
   async head(field: string): Promise<Doc<"chunkHeads"> | null> {
+    const span = this.#span(field);
     const rowed = await this.#rowed(
       this.#heads,
       "chunkHeads",
@@ -98,6 +108,7 @@ export class ConvexReads implements Reads {
           .query("chunkHeads")
           .withIndex("by_row", (q) => q.eq("rowId", rowId).gte("field", first).lte("field", last))
           .collect(),
+      span === undefined ? undefined : this.headed(span, field),
     );
     if (rowed !== undefined) return rowed[0] ?? null;
     return await this.ctx.db
@@ -295,10 +306,9 @@ export class ConvexReads implements Reads {
 
   /** {@link Hold} */
   async #held(field: string, writer: string): Promise<Doc<"chunkRows">[] | undefined> {
-    const rowId = this.rowIds.get(field);
-    const span = rowId === undefined ? undefined : this.#rows.get(rowId);
+    const span = this.#span(field);
     if (span === undefined || this.#written.has("chunkRows", field, writer)) return undefined;
-    const held = this.#own.get(writer, span.rowId);
+    const held = this.#own.get(writer, span.first);
     return held === undefined ? undefined : ((await held).get(field) ?? []);
   }
 

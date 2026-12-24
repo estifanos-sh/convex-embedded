@@ -80,9 +80,14 @@ export class Admissions implements Admitted<Logged> {
   }
 
   /** {@link SnapshotLaw}, {@link Hold} */
-  static async view(this: void, ctx: MutationCtx, writer: string): Promise<Viewed> {
+  static async view(
+    this: void,
+    ctx: MutationCtx,
+    writer: string,
+    carried?: Doc<"admissions">,
+  ): Promise<Viewed> {
     return {
-      admission: await Replicas.row(ctx.db, writer),
+      admission: carried ?? (await Replicas.row(ctx.db, writer)),
       stood: (await Contract.open(ctx.db)).row,
     };
   }

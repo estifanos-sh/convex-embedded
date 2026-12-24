@@ -860,7 +860,7 @@ export const crossingValidator = () =>
         v.object({
           kind: v.literal("judged"),
           judgment: judgmentValidator(),
-          viewed: v.optional(v.any()),
+          admission: v.optional(v.any()),
         }),
       ),
     ),

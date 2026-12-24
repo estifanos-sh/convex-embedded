@@ -10,7 +10,7 @@ import type { Hold, Prepared } from "../../../../docs/spec/fields/log.yaml";
 export type Unfile =
   | { readonly kind: "prepared"; readonly step: Value }
   | { readonly kind: "thrown"; readonly thrown: Thrown }
-  | { readonly kind: "judged"; readonly judgment: Judgment; readonly viewed?: Value };
+  | { readonly kind: "judged"; readonly judgment: Judgment; readonly admission?: Value };
 
 /** {@link Unfile} */
 export class Unfiled {
@@ -45,7 +45,7 @@ export class Unfiled {
           embeddedUnfiled: {
             kind: unfile.kind,
             judgment: Unfiled.#judgment(unfile.judgment),
-            ...(unfile.viewed === undefined ? {} : { viewed: unfile.viewed }),
+            ...(unfile.admission === undefined ? {} : { admission: unfile.admission }),
           },
         });
     }
@@ -72,10 +72,10 @@ export class Unfiled {
       }
       case "judged": {
         const judgment = Unfiled.#judged(data.judgment);
-        const viewed = decodeValue(data.viewed);
+        const admission = decodeValue(data.admission);
         return judgment === undefined
           ? undefined
-          : { kind: data.kind, judgment, ...(viewed === undefined ? {} : { viewed }) };
+          : { kind: data.kind, judgment, ...(admission === undefined ? {} : { admission }) };
       }
       default:
         return undefined;

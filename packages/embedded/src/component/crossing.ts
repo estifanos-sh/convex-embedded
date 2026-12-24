@@ -486,20 +486,19 @@ export class Cross {
   /** {@link Hold} */
   async run(): Promise<CrossAnswer> {
     const { run } = this.args;
-    if (run === undefined || run.kind === "judged") {
-      this.#viewed = run?.viewed;
-      return await this.#run();
-    }
+    if (run === undefined || run.kind === "judged") return await this.#run();
     try {
       return await this.#run();
     } catch (error) {
       const judgment = await this.#thrown(error);
       if (judgment === undefined) throw error;
-      const viewed = decodeValue(this.#viewed);
+      // docs/spec/sync/retention.yaml, Retired
+      const read = this.#viewed?.admission;
+      const admission = read?.ended === undefined ? decodeValue(read) : undefined;
       throw Unfiled.encode({
         kind: "judged",
         judgment,
-        ...(viewed === undefined ? {} : { viewed }),
+        ...(admission === undefined ? {} : { admission }),
       });
     }
   }
@@ -547,9 +546,10 @@ export class Cross {
       let named;
       if (record === undefined) named = await Replicas.named(this.ctx.db, args.replicaId);
       else {
-        this.#viewed ??=
-          this.#heads === undefined
-            ? await Admissions.view(this.ctx, new Writer(new Uint8Array(this.#writer)).hex)
+        const carried = args.run?.kind === "judged" ? args.run.admission : undefined;
+        this.#viewed =
+          this.#heads === undefined || carried !== undefined
+            ? await Admissions.view(this.ctx, new Writer(new Uint8Array(this.#writer)).hex, carried)
             : await this.#heads.view();
         named = this.#viewed.admission;
       }

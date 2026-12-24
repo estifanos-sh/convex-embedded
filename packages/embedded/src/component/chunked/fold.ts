@@ -30,6 +30,7 @@ import type {
   Repointed,
   Reseeded,
   Settled,
+  Started,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Born, Floor, Last, Versioned, Cut } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Ranged } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
@@ -152,6 +153,8 @@ export class Folder {
   readonly #fed = new Map<string, number>();
   readonly #named = new Map<string, number | undefined>();
   readonly #names = new Map<string, Id<"chunkNames">>();
+  /** {@link Started} */
+  readonly #fresh: Fields<"chunkNames">[] = [];
   readonly #landed: Landed[] = [];
   /** {@link Floor} */
   #mapped: { weight: number; least: number } | undefined;
@@ -205,14 +208,8 @@ export class Folder {
       given.floored = true;
     }
     const index = given.n++;
-    const id = await this.store.insert("chunkNames", {
-      field: field.field,
-      rowId: field.control.rowId,
-      writer,
-      index,
-    });
+    this.#fresh.push({ field: field.field, rowId: field.control.rowId, writer, index });
     this.#named.set(writer, index);
-    this.#names.set(writer, id);
     return index;
   }
 
@@ -220,8 +217,17 @@ export class Folder {
     this.#fed.set(writer, Math.max(this.#fed.get(writer) ?? counter, counter));
   }
 
-  /** {@link Placed} */
+  /** {@link Placed}, {@link Started} */
   async #fold(field: string): Promise<void> {
+    for (const name of this.#fresh.splice(0)) {
+      const folded = this.#fed.get(name.writer);
+      this.#fed.delete(name.writer);
+      const id = await this.store.insert("chunkNames", {
+        ...name,
+        ...(folded === undefined ? {} : { folded }),
+      });
+      this.#names.set(name.writer, id);
+    }
     for (const [writer, folded] of this.#fed) {
       const id = this.#names.get(writer) ?? (await this.store.name(field, writer))?._id;
       if (id === undefined) throw new EmbeddedInvariantError("chunked: a folded writer unnamed");
@@ -545,6 +551,7 @@ export class Folder {
     }
     const outside = !sameVersion(asked.entry, control.row);
     if (!changed && !outside) {
+      await this.#fold(asked.field);
       if (stored === null)
         await this.store.insert("chunkHeads", {
           ...control,

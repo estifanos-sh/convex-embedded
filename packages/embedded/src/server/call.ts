@@ -101,7 +101,7 @@ type Filed = { readonly crossed: CrossAnswer; readonly stepped?: Stepped };
 /** {@link Hold} */
 export type Ran =
   | { readonly kind: "run"; readonly runs: Runs }
-  | { readonly kind: "judged"; readonly judgment: Judgment; readonly viewed?: Value };
+  | { readonly kind: "judged"; readonly judgment: Judgment; readonly admission?: Value };
 
 /** {@link Run}, {@link Hold}, {@link BatchLaw}, {@link Prepared} */
 export class Call {
@@ -285,7 +285,7 @@ export class Call {
           };
         }
       case "judged": {
-        const { viewed, ...run } = ran;
+        const { admission: _admission, ...run } = ran;
         const size = sized + DocumentSize.value({ run: ran }) - DocumentSize.value({});
         return {
           crossed: await this.#cross({

@@ -542,7 +542,7 @@ Hold:
     after the run judges every other record and throws that judgment, one of `stale` (an argument it prepares is not the one the run was handed, carrying no value it prepared), refused (its audit's error and its held fields' verdicts, or a limit the crossing met) or again
     (the record already filed or reclaimed, or its view unread, which the filing crossing answers as
     it finds it), a run that threw crossing once to be judged; the nested call rolls back, and the push runs the same
-    body outside it on the session and facts it resolved, reading no row and no field state, and crosses once to file that judgment, on the admission and contracts document the judgment carries from the crossing that read them, refused `limitExceeded` where the nested call crossed its
+    body outside it on the session and facts it resolved, reading no row and no field state, and crosses once to file that judgment, on the admission row the crossing that judged it read, which stays in the transaction's read set past the rollback (convex-backend `crates/database/src/transaction.rs`, `rollback_subtransaction`), and on a row it reads itself where that one was ended, since a run may retire its own device (sync/retention.yaml, Retired) and its rollback takes the retirement back, refused `limitExceeded` where the nested call crossed its
     limits, its run having spent what the crossing after it needs (runtime/limits/transactions.yaml,
     Replay). A record answered
     `stale` is sent again in a fresh call, the same counter and seed, prepared first: its push

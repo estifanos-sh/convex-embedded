@@ -5,7 +5,7 @@ import type { CommitTsPlaceholder } from "convex/values";
 import type { DataModel, Doc, Id, MutationCtx } from "../server";
 import { Receipts } from "../sequenced/receipts";
 import type { Admitted } from "./log";
-import { ConvexReads } from "./reads";
+import { ConvexReads, type Span } from "./reads";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Usage } from "../../lib/limit";
 import type { Cursor } from "./version";
@@ -85,6 +85,11 @@ export class ConvexStore extends ConvexReads implements Store, Admitted<Doc<"adm
     rowIds?: ReadonlyMap<string, string>,
   ) {
     super(writer, rowIds);
+  }
+
+  /** docs/spec/fields/log.yaml, Snapshot */
+  protected override headed({ rowId }: Span, field: string): Span {
+    return { rowId, first: field, last: field, fields: [field] };
   }
 
   admitted(writer: string): Promise<Doc<"admissions"> | null> {
