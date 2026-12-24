@@ -738,7 +738,10 @@ pub(super) fn assigned(
             Err(unobject())
         };
     };
-    let mut was = was.iter().peekable();
+    let mut was = was
+        .iter()
+        .filter(|(key, _)| declared.field(key).is_none())
+        .peekable();
     let mut now = now
         .iter()
         .filter(|(key, _)| !ignored.contains(key) && declared.field(key).is_none())

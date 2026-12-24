@@ -606,6 +606,10 @@ const sequence = (): string => {
   const artifact = join(PACKAGE, "dist/wasm/sequence.wasm");
   place(join(target, "wasm32-unknown-unknown/release-wasm/sequence.wasm"), artifact);
   wasmOpt(artifact);
+  writeFileSync(
+    join(PACKAGE, "dist/wasm/sequence.js"),
+    `export default "${readFileSync(artifact).toString("base64")}";\n`,
+  );
   return artifact;
 };
 

@@ -49,11 +49,6 @@ export function offElement(off: number): El {
   return { kind: "off", off };
 }
 
-export function elementPosition(element: El | undefined): number | undefined {
-  if (element?.kind === "at") return element.position;
-  return element?.kind === "escape" ? -1 : undefined;
-}
-
 export function elementOrder(a: El, b: El): number {
   if (a.kind === "off" && b.kind === "off") return compare(a.off, b.off);
   if ((a.kind === "inc" && b.kind === "inc") || (a.kind === "escape" && b.kind === "escape"))
@@ -73,26 +68,6 @@ export function elementNames(a: El, b: El): number {
 
 export function sameElement(a: El, b: El): boolean {
   return a.kind === b.kind && elementOrder(a, b) === 0 && elementNames(a, b) === 0;
-}
-
-export function rawOrder(a: readonly (El | undefined)[], b: readonly (El | undefined)[]): number {
-  const n = Math.min(a.length, b.length);
-  for (let index = 0; index < n; index++) {
-    const x = a[index];
-    const y = b[index];
-    if (x === undefined || y === undefined) break;
-    const order = elementOrder(x, y);
-    if (order !== 0) return order;
-  }
-  if (a.length !== b.length) return compare(a.length, b.length);
-  for (let index = 0; index < n; index++) {
-    const x = a[index];
-    const y = b[index];
-    if (x === undefined || y === undefined) break;
-    const order = elementNames(x, y);
-    if (order !== 0) return order;
-  }
-  return 0;
 }
 
 export class Key {
@@ -155,11 +130,6 @@ export function sameRun(a: Run, b: Run): boolean {
 export function runAuthor(run: Run): Author | undefined {
   const last = run[run.length - 1];
   return last?.kind === "at" && run.length >= 3 ? last.author : undefined;
-}
-
-export function runTie(run: Run): Tie | undefined {
-  const last = run[run.length - 1];
-  return last?.kind === "at" && run.length >= 3 ? last.tie : undefined;
 }
 
 export function runLevels(run: Run): number {

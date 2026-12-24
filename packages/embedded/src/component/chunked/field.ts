@@ -16,7 +16,6 @@ import {
 } from "../../sequence/chunk/fold";
 import { type Item, ItemId } from "../../sequence/chunk/items";
 import { Keyeds } from "../../sequence/chunk/keyed";
-import { correctedTree } from "../../sequence/chunk/tree";
 import { type Applied as Wrote, Valued } from "../../sequence/chunk/valued";
 import { type El, type Inc, Key, OWN, type Run, sameRun } from "../../sequence/chunk/key";
 import { Author } from "../../sequence/chunk/author";
@@ -31,11 +30,12 @@ import { type Span, Text } from "../../sequence/chunk/text";
 import { textSeg } from "../../sequence/chunk/seg";
 import type { Tie } from "../../sequence/chunk/tie";
 import { type Kind, emptyValue, fieldKind, unnamedValue } from "../../sequence/schema";
-import { Values, equalValues, valueField, valueItems, valueObject } from "../../sequence/values";
+import { Values, equalValues, valueField, valueObject } from "../../sequence/values";
 import { Writer } from "../../sequence/writer";
 import type { Kept, Moved } from "./applied";
 import { Asks, type Asked } from "./asks";
 import { Authors } from "./authors";
+import { Correction, type Lent, type Sought, type Take } from "./correction";
 import { BOUND, Container, type Payload } from "./container";
 import { Dictionary } from "./dictionary";
 import type { Id } from "../server";
@@ -182,11 +182,6 @@ interface Ran {
   readonly ops: readonly Edited[];
   readonly whole: boolean;
   readonly floored: boolean;
-}
-
-interface Items {
-  news: [ItemId, Value][];
-  written: readonly Value[];
 }
 
 export interface Written {
@@ -791,7 +786,7 @@ export class Field {
     counter: { next: number },
     kept = false,
   ): Edited[] {
-    return Fold.diff(this.kind, this.#views, written, author, tie, counter, kept);
+    return new Correction(this.kind, author, tie, kept).written(this.#views, written, counter);
   }
 
   /** {@link Raw} */
@@ -1237,79 +1232,55 @@ export class Field {
     const value = await Field.named(this.kind, opened, this.control.adopted);
     const composed = this.#composed;
     if (composed) await this.all();
-    const out: Edited[] = [];
+    const correction = new Correction(this.kind, author, tie);
+    const sought: Sought[] = [];
+    const lent: Lent[] = [];
     for (const address of Fold.addresses(this.kind)) {
       const part = this.#part(address);
       const kind = part.container.kind;
       const empty = emptyValue(kind) ?? null;
       const row = address.length === 0 ? value : (Fold.reached(value, address) ?? empty);
       const now = address.length === 0 ? written : (Fold.reached(written, address) ?? empty);
-      const items: Items = { news: [], written: [] };
-      const ops = await this.#corrected(part, row, now, author, tie, counter, composed, items);
-      if (ops.length > 0) out.push({ address, ops });
-      if (composed && (kind.kind === "list" || kind.kind === "tree")) {
-        await this.#loaded(() =>
-          Fold.items(
-            kind.item,
-            address,
-            items.written,
-            items.news,
-            this.#views,
-            author,
-            tie,
-            counter,
-            out,
-          ),
+      const each = await this.#sought(part, row, now, composed);
+      sought.push(each);
+      if (composed)
+        lent.push(
+          ...(await this.#loaded(() => correction.lent(this.#views, kind, address, each.written))),
         );
-      }
     }
-    return out;
+    return correction.edits(sought, lent, counter, composed);
   }
 
-  async #corrected(
-    part: Part,
-    row: Value,
-    now: Value,
-    author: Author,
-    tie: Tie,
-    counter: { next: number },
-    composed: boolean,
-    items: Items,
-  ): Promise<Op[]> {
+  /** {@link Diff} */
+  async #sought(part: Part, row: Value, now: Value, composed: boolean): Promise<Sought> {
     const container = part.container;
     const kind = container.kind;
+    const address = part.address;
     const old = await this.#loaded(() =>
       composed
-        ? Fold.value(kind, part.view, [part.address, this.#views])
+        ? Fold.value(kind, part.view, [address, this.#views])
         : this.#adopted
           ? Fold.value(kind, part.view)
           : part.spliced(row),
     );
     if (old === undefined) throw new EmbeddedInvariantError("chunked: a container unspliced");
+    const router = part.fold.router;
+    const maps = part.maps;
     if (container.content === "keyed") {
-      const keyeds = new Keyeds(kind);
-      return keyeds.diff(keyeds.held(old), now);
+      const slots = new Keyeds(kind).held(old);
+      const view = { router, maps, chunks: [], ids: [], slots, values: [] };
+      return { address, written: now, takes: [{ kind: "whole", view }] };
     }
     if (container.content === "tree") {
       const subtrees = new Subtrees(old, now);
-      const standing = await this.#loaded(() => subtrees.standing(part.fold));
+      const nodes = await this.#loaded(() => subtrees.standing(part.fold));
       const wanted = new Map<Inc, Payload>();
-      for (const node of standing) wanted.set(incOf(node.key.run), "chunk");
+      for (const node of nodes) wanted.set(incOf(node.key.run), "chunk");
       await this.#read(part, wanted);
-      items.written = subtrees.written;
-      return correctedTree(
-        standing,
-        items.written,
-        author,
-        tie,
-        counter,
-        part.fold.router,
-        kind.kind === "tree" ? kind.item : undefined,
-        items.news,
-      );
+      return { address, written: subtrees.written, takes: [{ kind: "stood", router, nodes }] };
     }
-    if (equalValues(old, now)) return [];
-    if (container.content === "list") items.written = valueItems(now);
+    const listed = container.content === "list";
+    if (equalValues(old, now)) return { address, written: listed ? [] : null, takes: [] };
     const units = Field.#units(container.content, old, now);
     const runs = new Runs(units.old, units.now, units.same);
     const hunks =
@@ -1342,7 +1313,7 @@ export class Field {
       for (const entry of window.entries)
         if (!container.holds(entry.inc, "chunk")) wanted.set(entry.inc, "chunk");
     await this.#read(part, wanted);
-    const ops: Op[] = [];
+    const takes: Take[] = [];
     for (const window of windows) {
       const chunks = window.entries.map((entry) => part.fold.chunk(entry.inc));
       const start = window.entries[0]?.at ?? window.past;
@@ -1353,36 +1324,33 @@ export class Field {
       const final = window.hunks[window.hunks.length - 1];
       if (first === undefined || final === undefined) continue;
       const view = {
-        router: part.fold.router,
+        router,
         maps: part.fold.maps,
         chunks,
         ids: [],
         slots: [],
-        values: part.container.named(chunks),
+        values: container.named(chunks),
       };
-      const at = start + first.now[0] - first.old[0];
-      ops.push(
-        ...Fold.ops(
-          kind,
+      const from = start + first.now[0] - first.old[0];
+      const to = Math.min(units.now, end + final.now[1] - final.old[1]);
+      if (listed) takes.push({ kind: "items", view, from, to });
+      else
+        takes.push({
+          kind: "written",
           view,
-          units.part(at, end + final.now[1] - final.old[1]),
-          author,
-          tie,
-          counter,
-          false,
-          items.news,
-          typeof now === "string"
-            ? window.hunks.map((hunk) => ({
-                from: hunk.old[0] - start,
-                to: hunk.old[1] - start,
-                at: hunk.now[0] - at,
-                len: hunk.now[1] - hunk.now[0],
-              }))
-            : undefined,
-        ),
-      );
+          written: units.part(from, to),
+          cut:
+            typeof now === "string"
+              ? window.hunks.map((hunk) => ({
+                  from: hunk.old[0] - start,
+                  to: hunk.old[1] - start,
+                  at: hunk.now[0] - from,
+                  len: hunk.now[1] - hunk.now[0],
+                }))
+              : undefined,
+        });
     }
-    return ops;
+    return { address, written: listed ? now : null, takes };
   }
 
   /** {@link Intervals} */

@@ -129,8 +129,35 @@ pub fn diff<'w>(
     born: bool,
     news: &mut Vec<(ItemId, &'w Value)>,
 ) -> Result<Vec<Op>, Error> {
-    let router = view.router;
-    let mut view = Viewed::new(view)?;
+    diff_over(
+        Viewed::new(view)?,
+        view.router,
+        (written, declared),
+        ((author, tie), born),
+        (counter, news),
+    )
+}
+
+pub(super) trait Standings<'a> {
+    type Entry: Copy;
+    fn len(&self) -> usize;
+    fn find(&self, id: &ItemId) -> Option<Self::Entry>;
+    fn index(entry: Self::Entry) -> usize;
+    fn stands(&mut self, entry: Self::Entry) -> Option<(u32, &'a Item)>;
+    fn sits(&self, entry: Self::Entry, under: Under) -> bool;
+    fn stays(&self, node: &Value, under: Under) -> Option<u32>;
+    fn key(&self, place: u32) -> Option<Span>;
+    fn drops(&self, marked: &Bits, ops: &mut Vec<Op>);
+}
+
+/// docs/spec/fields/kinds.yaml, Diff
+pub(super) fn diff_over<'a, 'w, S: Standings<'a>>(
+    mut view: S,
+    router: &Router,
+    (written, declared): (&'w [Value], &Kind),
+    ((author, tie), born): ((Author, Tie), bool),
+    (counter, news): (&mut i64, &mut Vec<(ItemId, &'w Value)>),
+) -> Result<Vec<Op>, Error> {
     let order = match Order::checked(written) {
         Some(order) => order,
         None => Order::Sorted(crate::flat::preorder(written)?),
@@ -177,13 +204,13 @@ struct Matched {
     kept: ChosenSet<ItemId>,
 }
 
-fn matched(
+fn matched<'a, S: Standings<'a>>(
     order: &Order<'_>,
-    view: &mut Viewed<'_>,
+    view: &mut S,
     born: Option<Author>,
     declared: &Kind,
 ) -> Result<Matched, Error> {
-    let mut marked = Bits::new(view.entries.len());
+    let mut marked = Bits::new(view.len());
     let mut kept = ChosenSet::default();
     let mut twice = None;
     let mut dirty = Vec::new();
@@ -193,7 +220,7 @@ fn matched(
         let found = match super::fold::listed(node, &|_| true)? {
             None => None,
             Some(id) => {
-                let found = view.entries.find(&id);
+                let found = view.find(&id);
                 if found.is_none() && born.is_some_and(|author| keeps(id, author)) {
                     if !kept.insert(id) && twice.is_none() {
                         twice = Some(id);
@@ -207,17 +234,17 @@ fn matched(
                             .err()
                             .unwrap_or_else(|| unheld(&id)));
                     };
-                    if marked.set(found.0) && twice.is_none() {
+                    if marked.set(S::index(found)) && twice.is_none() {
                         twice = Some(id);
                     }
-                    Some((found.1, stood))
+                    Some((id, found, stood))
                 }
             }
         };
         let slot = parent.map_or_default(|parent| parent + 1);
         let stays = found
-            .filter(|(placed, _)| sits(placed, walk.frame().under))
-            .map(|(_, (place, _))| place);
+            .filter(|(_, entry, _)| view.sits(*entry, walk.frame().under))
+            .map(|(_, _, (place, _))| place);
         let array = walk.frame();
         match stays {
             Some(place) if array.last.is_none_or(|last| last < place) => {
@@ -236,14 +263,14 @@ fn matched(
         if let Some(((_, ends), place)) = array.dirty.and_then(|at| dirty.get_mut(at)).zip(stays) {
             ends.stay(place);
         }
-        if let Some((_, (_, item))) = found
+        if let Some((_, _, (_, item))) = found
             && let Ok(out) = &mut sets
             && let Err(error) = assigned(item, node, (NODE, declared), out)
         {
             sets = Err(error);
         }
         walk.push(Array {
-            under: found.map_or(Under::New, |(placed, _)| Under::Held(placed.id)),
+            under: found.map_or(Under::New, |(id, _, _)| Under::Held(id)),
             ..Array::default()
         });
     }
@@ -262,9 +289,9 @@ fn matched(
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn refused(
+fn refused<'a, S: Standings<'a>>(
     written: &[Value],
-    view: &mut Viewed<'_>,
+    view: &mut S,
     born: Option<Author>,
     declared: &Kind,
 ) -> Option<Error> {
@@ -275,7 +302,7 @@ fn refused(
     matched(&order, view, born, declared).err()
 }
 
-fn named(node: &Value) -> Option<ItemId> {
+pub(super) fn named(node: &Value) -> Option<ItemId> {
     match node.get("_id") {
         Some(Value::String(named)) => ItemId::decode(named),
         _ => None,
@@ -283,9 +310,9 @@ fn named(node: &Value) -> Option<ItemId> {
 }
 
 /// docs/spec/principles.yaml, Cost
-fn arrays(
+fn arrays<'a, S: Standings<'a>>(
     order: &Order<'_>,
-    view: &Viewed<'_>,
+    view: &S,
     dirty: &[(usize, Ends)],
 ) -> Result<Vec<Member>, Error> {
     let changed = |slot: usize| dirty.binary_search_by_key(&slot, |(slot, _)| *slot).ok();
@@ -405,7 +432,7 @@ struct Array {
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
-enum Under {
+pub(super) enum Under {
     #[default]
     Root,
     Held(ItemId),
@@ -495,6 +522,26 @@ impl<'a> Viewed<'a> {
             .partition_point(|start| *start <= place)
             .checked_sub(1)?;
         Some((self.chunks.get(chunk)?, place - self.starts.get(chunk)?))
+    }
+}
+
+impl<'a> Standings<'a> for Viewed<'a> {
+    type Entry = Held<'a>;
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn find(&self, id: &ItemId) -> Option<Held<'a>> {
+        self.entries.find(id)
+    }
+
+    fn index((entry, _): Held<'a>) -> usize {
+        entry
+    }
+
+    fn sits(&self, (_, placed): Held<'a>, under: Under) -> bool {
+        sits(placed, under)
     }
 
     fn key(&self, place: u32) -> Option<Span> {
@@ -791,8 +838,8 @@ impl<'o, 'a, F> Walk<'o, 'a, F> {
     }
 }
 
-struct Placer<'v, 'o, 'a, 'w> {
-    view: &'v Viewed<'a>,
+struct Placer<'v, 'o, 'w, S> {
+    view: &'v S,
     order: &'o Order<'w>,
     author: Author,
     tie: Tie,
@@ -851,7 +898,7 @@ impl Ends {
     }
 }
 
-impl Placer<'_, '_, '_, '_> {
+impl<'a, S: Standings<'a>> Placer<'_, '_, '_, S> {
     fn under(&self, slot: usize) -> Result<Option<ItemId>, Error> {
         let Some(at) = slot.checked_sub(1) else {
             return Ok(None);

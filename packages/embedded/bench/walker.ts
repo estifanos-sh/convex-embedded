@@ -2,12 +2,9 @@
  * The TypeScript half of the engines' parity harness, run on Node by `run.ts --race gates`
  * (`bench/walker.config.ts` bundles it):
  *
- * - `chunk search <seeds>`, `chunk marks <seeds>`, `chunk hostile`, `chunk codec`,
- *   `chunk lists <seeds>` and the rest of the chunk core's searches run the chunk core's
- *   adversarial search, with and without marks, its hostile span, its codec fixtures, the lists,
- *   trees, keyed values and kinds, as `bench/merge/src/merge/chunk.rs` does (`walker/chunk.ts`
- *   and its ports): every line must match; `chunk oracle` folds the keyed register's traces for
- *   the Lean oracle (`walker/chunkoracle.ts`);
+ * - `chunk <search> <seeds>` runs the chunk core's searches as `bench/merge/src/merge/chunk.rs`
+ *   does (`walker/chunk.ts` and its ports): every line must match; `chunk oracle` folds the keyed
+ *   register's traces for the Lean oracle (`walker/chunkoracle.ts`);
  * - `layouts <path>` reads the frozen sealed vectors `bench-core scale layouts <path>` wrote
  *   through the TypeScript port of their layout, each as the Rust port read it
  *   (`walker/layouts.ts`);

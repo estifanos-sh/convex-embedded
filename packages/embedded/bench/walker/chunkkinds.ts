@@ -15,6 +15,7 @@ import type { Value } from "convex/values";
 
 import { EmbeddedInvariantError, errorMessage } from "../../src/lib/error";
 import { Writer as Bytes } from "../../src/lib/writer";
+import { Correction } from "../../src/component/chunked/correction";
 import { Chunk } from "../../src/sequence/chunk/codec";
 import {
   type Address,
@@ -730,7 +731,7 @@ const search = (config: Config, seeds: number): Record<string, unknown> => {
           const author = Author.device(writer + 1);
           const tie = new Tie(TIE.hi, (TIE.lo ^ (writer + 1)) >>> 0);
           const counter = counters[writer] ?? { next: 0 };
-          const edited = Fold.diff(kind, field, written, author, tie, counter);
+          const edited = new Correction(kind, author, tie).written(field, written, counter);
           edits += 1;
           records.push([writer + 1, edited, written]);
         }

@@ -22,11 +22,14 @@ use super::text::{Chars, Seg, Span, Text, count};
 use super::tree;
 use super::values::{Counts, Valued, Values};
 use crate::schema::Kind;
+use crate::windows::Window;
 use hold::Hold;
 
 mod keyed;
 mod nodes;
 
+#[cfg(feature = "component")]
+pub(crate) mod correct;
 mod hold;
 mod load;
 mod put;
@@ -1430,12 +1433,12 @@ fn ops_of<'w>(
             let Value::String(written) = written else {
                 return Err(unstrung());
             };
-            Ok(text_diff(&joined(view), written, author, counter, view.router)?.0)
+            Ok(text_diff(&joined(view), (written, None), author, counter, view.router)?.0)
         }
         Kind::Rich => {
             let (text, marks) = marks::written(written)?;
             let joined = joined(view);
-            let (mut ops, frame) = text_diff(&joined, text, author, counter, view.router)?;
+            let (mut ops, frame) = text_diff(&joined, (text, None), author, counter, view.router)?;
             ops.extend(marks::diff(
                 &joined,
                 view.chunks,
@@ -1497,7 +1500,7 @@ pub(super) fn listed(
 /// docs/spec/fields/kinds.yaml, Diff
 fn text_diff(
     view: &Text,
-    written: &str,
+    (written, cut): (&str, Option<Vec<Window>>),
     author: (super::key::Author, super::key::Tie),
     counter: &mut i64,
     router: &Router,
@@ -1505,7 +1508,10 @@ fn text_diff(
     let base = || -> Box<dyn Iterator<Item = char> + '_> {
         Box::new(view.segs.iter().flat_map(|seg| seg.text.chars()))
     };
-    let (windows, old, new) = crate::windows::streamed(&base, written);
+    let (windows, old, new) = match cut {
+        Some(windows) => (windows, base().count(), written.chars().count()),
+        None => crate::windows::streamed(&base, written),
+    };
     let texts = crate::windows::texts(written, &windows);
     let (mut spans, mut inserts, mut cuts) = (Vec::new(), Vec::new(), Vec::new());
     for (window, text) in windows.into_iter().zip(texts) {

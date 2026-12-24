@@ -9,7 +9,6 @@ import { type Kind, emptyValue, fieldKind } from "../schema";
 import { compareStrings, equalValues, pendingValue, valueObject } from "../values";
 import { Bits } from "./bits";
 import type { Edit } from "./edits";
-import type { Op } from "./op";
 import { type Slot, Slots } from "./slots";
 import type { Exact, Keyed } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Diff, Composed, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
@@ -240,16 +239,6 @@ export class Keyeds {
     if (kind.kind === "count" && name.length === 0) return Keyeds.#counted(value);
     if (kind.kind === "cell" && name.length === 0) return value;
     return unkeyed("entry its kind does not hold");
-  }
-
-  /** {@link Diff} */
-  diff(slots: readonly Slots[], written: Value): Op[] {
-    return this.edits(slots, written).map(([path, edit]) => ({
-      kind: "keyed",
-      path,
-      edit,
-      spans: [],
-    }));
   }
 
   edits(slots: readonly Slots[], written: Value): [string[], Edit][] {

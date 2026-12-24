@@ -25,15 +25,16 @@ import { type Bound, Fold, type Next } from "../../src/sequence/chunk/fold";
 import { type Item, ItemId, type Placed } from "../../src/sequence/chunk/items";
 import { Index } from "../../src/sequence/chunk/index";
 import { Ids } from "../../src/sequence/chunk/ids";
+import { Correction } from "../../src/component/chunked/correction";
 import { Node } from "../../src/sequence/chunk/node";
 import { type Run, incElement, resolveRun, sameRun } from "../../src/sequence/chunk/key";
 import { Author } from "../../src/sequence/chunk/author";
-import { listIndex } from "../../src/sequence/chunk/list";
+import { PLAIN, listIndex } from "../../src/sequence/chunk/list";
 import { KeyMaps } from "../../src/sequence/chunk/keymaps";
 import type { Counter } from "../../src/sequence/chunk/mint";
 import { type Op, Row } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
-import { type Vertex, diffTree, renderTree } from "../../src/sequence/chunk/tree";
+import { type Vertex, renderTree } from "../../src/sequence/chunk/tree";
 import { Writers } from "../../src/sequence/chunk/writers";
 import { type Span, Text } from "../../src/sequence/chunk/text";
 import { Seg } from "../../src/sequence/chunk/seg";
@@ -692,20 +693,22 @@ class Dev {
     world.writes += 1;
     let ops: Op[];
     try {
-      ops = diffTree(
-        {
-          router: view.router,
-          maps: view.maps,
-          chunks: view.chunks(),
-          ids: view.shelves(),
-          slots: [],
-          values: [],
-        },
-        drawn.written(),
+      const held = {
+        router: view.router,
+        maps: view.maps,
+        chunks: view.chunks(),
+        ids: view.shelves(),
+        slots: [],
+        values: [],
+      };
+      const tree = new Correction(
+        { kind: "tree", item: PLAIN },
         Author.device(this.own),
         this.writer.tie,
-        this.counter,
       );
+      ops = tree
+        .written({ view: () => held }, drawn.written(), this.counter)
+        .flatMap((each) => each.ops);
     } catch (error) {
       if (!(error instanceof EmbeddedInadmissibleError)) throw error;
       world.refused += 1;

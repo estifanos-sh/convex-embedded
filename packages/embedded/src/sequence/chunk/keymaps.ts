@@ -10,6 +10,10 @@ export class KeyMaps {
     this.#maps.set(map.inc, map);
   }
 
+  get all(): KeyMap[] {
+    return [...this.#maps.values()];
+  }
+
   /** {@link Floor} */
   below(floor: Inc): Inc[] {
     return [...this.#maps.keys()].filter((inc) => inc < floor);

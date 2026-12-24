@@ -1,11 +1,7 @@
 /** {@link Cycle} {@link Retracted} */
 import type { Value } from "convex/values";
 
-import {
-  type EmbeddedInadmissibleError,
-  EmbeddedInvalidArgumentError,
-  EmbeddedInvariantError,
-} from "../../lib/error";
+import { type EmbeddedInadmissibleError, EmbeddedInvariantError } from "../../lib/error";
 import { type Kind, emptyValue, fieldKind, keyedItem } from "../schema";
 import { Values, compareBytes, equalValues, valueField, valueObject } from "../values";
 import { Chunk } from "./codec";
@@ -13,19 +9,8 @@ import { type Hung, type Item, ItemId, type Kept, type Placed, type Then } from 
 import { Index } from "./index";
 import { Ids } from "./ids";
 import { Node } from "./node";
-import { type Identity, diffList, renderList } from "./list";
-import {
-  DICTIONARY,
-  type Inc,
-  Key,
-  type Run,
-  incElement,
-  resolveRun,
-  runAuthor,
-  sameRun,
-} from "./key";
-import { type Author } from "./author";
-import type { Tie } from "./tie";
+import { type Identity, renderList } from "./list";
+import { DICTIONARY, type Inc, type Run, incElement, resolveRun, runAuthor, sameRun } from "./key";
 import type { Edit } from "./edits";
 import { Keyeds, type Plan } from "./keyed";
 import type { Rank } from "./rank";
@@ -33,16 +18,14 @@ import { Directory } from "./shelves";
 import { Slots } from "./slots";
 import { KeyMap, type Moved } from "./map";
 import { KeyMaps } from "./keymaps";
-import { type Frame, Marks, type Stretch } from "./marks";
-import { type Counter, mintRun } from "./mint";
-import { type Window, Windows, windows } from "../windows";
+import { Marks, type Stretch } from "./marks";
 import type { Op } from "./op";
 import { type Entry, Router } from "./router";
 import { Seats } from "./seats";
 import { type Span, Text } from "./text";
 import { scalarUnit } from "./scalars";
 import { Seg, textSeg } from "./seg";
-import { diffTree, renderTree } from "./tree";
+import { renderTree } from "./tree";
 import { Counts } from "./counts";
 import { Valued } from "./valued";
 import { Hold } from "./hold";
@@ -51,7 +34,6 @@ import type { Values as MarkValues } from "./values";
 import type { Cycle, Framed, Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Born, Holds, Last } from "../../../../../docs/spec/fields/merge.yaml";
 import type {
-  Diff,
   Composed,
   Omitted,
   Opaque,
@@ -1450,22 +1432,6 @@ export class Fold {
   }
 
   /** {@link Composed} */
-  static items(
-    this: void,
-    declared: Kind,
-    address: Address,
-    written: readonly Value[],
-    news: readonly (readonly [ItemId, Value])[],
-    views: Views,
-    author: Author,
-    tie: Tie,
-    counter: Counter,
-    out: Edited[],
-  ): void {
-    new Inner(declared, address).diff(written, news, views, author, tie, counter, out);
-  }
-
-  /** {@link Composed} */
   static segment(this: void, id: ItemId): string {
     return `$${id.text}`;
   }
@@ -1679,144 +1645,6 @@ export class Fold {
     }
     return index;
   }
-
-  /** {@link Born} */
-  static diff(
-    this: void,
-    kind: Kind,
-    views: Views,
-    written: Value,
-    author: Author,
-    tie: Tie,
-    counter: Counter,
-    born = false,
-  ): Edited[] {
-    const out: Edited[] = [];
-    for (const address of Fold.addresses(kind)) {
-      const inner = Fold.at(kind, address);
-      const now =
-        address.length === 0
-          ? written
-          : (Fold.reached(written, address) ?? emptyValue(inner) ?? null);
-      const view = views.view(address);
-      const news: [ItemId, Value][] = [];
-      const ops = Fold.ops(inner, view, now, author, tie, counter, born, news);
-      if (ops.length > 0) out.push({ address, ops });
-      if ((inner.kind === "list" || inner.kind === "tree") && Array.isArray(now))
-        new Inner(inner.item, address).diff(now, news, views, author, tie, counter, out);
-    }
-    return out;
-  }
-
-  /** {@link Diff} */
-  static ops(
-    kind: Kind,
-    view: View,
-    written: Value,
-    author: Author,
-    tie: Tie,
-    counter: Counter,
-    born = false,
-    news: [ItemId, Value][] = [],
-    cut?: readonly Window[],
-  ): Op[] {
-    switch (kind.kind) {
-      case "text": {
-        if (typeof written !== "string")
-          throw new EmbeddedInvalidArgumentError("a text's value is a string");
-        return Fold.#text(Fold.#joined(view), written, author, tie, counter, view.router, cut)[0];
-      }
-      case "rich": {
-        const [text, marks] = Marks.written(written);
-        const joined = Fold.#joined(view);
-        const [ops, frame] = Fold.#text(joined, text, author, tie, counter, view.router);
-        return [...ops, ...Marks.diff(joined, view.chunks, view.values, frame, marks)];
-      }
-      case "list": {
-        const identity = Fold.#identity(kind.item);
-        const items = Fold.#items(written, "a list's value is an array");
-        return diffList(
-          view.chunks,
-          items,
-          identity,
-          author,
-          tie,
-          counter,
-          view.router,
-          born,
-          kind.item,
-          news,
-        );
-      }
-      case "tree": {
-        Fold.#identity(kind.item);
-        const items = Fold.#items(written, "a tree's value is an array");
-        return diffTree(view, items, author, tie, counter, born, kind.item, news);
-      }
-      case "map":
-      case "set":
-      case "count":
-      case "cell": {
-        return new Keyeds(kind).diff(view.slots, written);
-      }
-      case "value":
-        throw new EmbeddedInvariantError("sequence: a plain value is no container");
-    }
-  }
-
-  static #joined(view: View): Text {
-    return new Text(view.chunks.flatMap((chunk) => chunk.text.segs));
-  }
-
-  static #items(written: Value, refusal: string): readonly Value[] {
-    if (!Array.isArray(written)) throw new EmbeddedInvalidArgumentError(refusal);
-    return written;
-  }
-
-  /** {@link Diff} */
-  static #text(
-    view: Text,
-    written: string,
-    author: Author,
-    tie: Tie,
-    counter: Counter,
-    router: Router,
-    cut?: readonly Window[],
-  ): [Op[], Frame] {
-    const base = view.segs.flatMap((seg) => Array.from(seg.text));
-    const now = Array.from(written);
-    const [spans, inserts, cuts]: [Span[], Op[], (readonly [Window, Span | undefined])[]] = [
-      [],
-      [],
-      [],
-    ];
-    for (const window of cut ?? windows(base, now)) {
-      spans.push(...view.spans(window.from, window.to));
-      let inserted: Span | undefined;
-      if (window.len > 0) {
-        const left = window.from > 0 ? view.at(window.from - 1) : undefined;
-        const right = view.at(window.to);
-        const { run, off } = mintRun(
-          left === undefined ? undefined : Key.char(left.run, left.off),
-          right === undefined ? undefined : Key.char(right.run, right.off),
-          window.len,
-          author,
-          tie,
-          counter,
-          router,
-        );
-        inserted = { run, off, len: window.len };
-        inserts.push({
-          kind: "insert",
-          spans: [inserted],
-          text: now.slice(window.at, window.at + window.len).join(""),
-        });
-      }
-      cuts.push([window, inserted]);
-    }
-    const ops: Op[] = spans.length > 0 ? [{ kind: "delete", spans }, ...inserts] : inserts;
-    return [ops, new Windows(base.length, now.length, cuts)];
-  }
 }
 
 /** {@link Composed} */
@@ -1844,35 +1672,5 @@ class Inner {
       out = Fold.lodged(out, path, value, true);
     }
     return out;
-  }
-
-  /** {@link Composed} */
-  diff(
-    written: readonly Value[],
-    news: readonly (readonly [ItemId, Value])[],
-    views: Views,
-    author: Author,
-    tie: Tie,
-    counter: Counter,
-    out: Edited[],
-  ): void {
-    if (this.#contained.length === 0) return;
-    const placed = new Map<Value, ItemId>();
-    for (const [id, value] of news) if (!placed.has(value)) placed.set(value, id);
-    for (const each of written) {
-      const fresh = placed.get(each);
-      const named = valueField(each, "_id");
-      const id = fresh ?? (typeof named === "string" ? ItemId.decode(named) : undefined);
-      if (id === undefined)
-        throw new EmbeddedInvariantError("sequence: a held item written without its _id");
-      for (const path of this.#contained) {
-        const inner = Fold.at(this.declared, path);
-        const now = Fold.reached(each, path) ?? emptyValue(inner) ?? null;
-        const address = this.at(id, path);
-        const view = fresh === undefined ? views.view(address) : Fold.empty();
-        const ops = Fold.ops(inner, view, now, author, tie, counter);
-        if (ops.length > 0) out.push({ address, ops });
-      }
-    }
   }
 }

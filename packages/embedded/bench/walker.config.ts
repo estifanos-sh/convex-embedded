@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite-plus";
+import { engine } from "../engine.ts";
 
 /**
  * The walker's TypeScript parity runner (`bench/walker.ts`), bundled for
@@ -10,6 +11,7 @@ export default defineConfig({
   logLevel: "warn",
   ssr: { noExternal: true },
   plugins: [
+    engine,
     {
       name: "stub-react-native",
       enforce: "pre",

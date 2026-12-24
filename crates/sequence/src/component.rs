@@ -4,6 +4,7 @@ use std::cell::RefCell;
 
 use value::{Reader, Value, Writer as Bytes};
 
+use crate::chunk::fold::correct::correct;
 use crate::fold::{Fold, Frontier, Row};
 use crate::id::{WRITER, Writer};
 use crate::{Error, Kind};
@@ -16,10 +17,12 @@ const VALUE: u8 = 4;
 const ENCODE: u8 = 5;
 const WRITE: u8 = 6;
 const SETTLE: u8 = 7;
+const CORRECT: u8 = 8;
 
 const ANSWERED: u8 = 0;
 const INVARIANT: u8 = 1;
 const LIMITED: u8 = 2;
+const INVALID: u8 = 3;
 
 #[derive(Default)]
 struct Instance {
@@ -46,7 +49,7 @@ pub extern "C" fn call() -> *const u8 {
         let input = std::mem::take(&mut instance.buffer);
         let mut answer = match answered(&mut instance.fold, &input) {
             Ok(answer) => answer,
-            Err(error) => failed(&error),
+            Err(error) => failed(&error, input.first() == Some(&CORRECT)),
         };
         let length = u32::try_from(answer.len()).unwrap_or(u32::MAX);
         answer.splice(0..0, length.to_le_bytes());
@@ -58,12 +61,12 @@ pub extern "C" fn call() -> *const u8 {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn failed(error: &Error) -> Vec<u8> {
+fn failed(error: &Error, corrected: bool) -> Vec<u8> {
     let mut out = Bytes::new();
-    out.byte(if matches!(error, Error::Limit(_)) {
-        LIMITED
-    } else {
-        INVARIANT
+    out.byte(match error {
+        Error::Limit(_) => LIMITED,
+        Error::Invalid(_) if corrected => INVALID,
+        _ => INVARIANT,
     });
     out.str(&error.to_string());
     out.finish()
@@ -89,6 +92,10 @@ fn answered(held: &mut Option<Fold>, input: &[u8]) -> Result<Vec<u8>, Error> {
         } else {
             Fold::new(kind, level)
         });
+        return Ok(out.finish());
+    }
+    if verb == CORRECT {
+        correct(&kind(&mut reader)?, &mut reader, &mut out)?;
         return Ok(out.finish());
     }
     let fold = held.as_mut().ok_or_else(unknown)?;

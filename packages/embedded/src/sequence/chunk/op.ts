@@ -58,11 +58,6 @@ export type Op =
   /** {@link Ahead} */
   | { readonly kind: "ahead"; readonly op: Op; readonly spans: readonly Span[] };
 
-export interface Logged {
-  readonly counter: number;
-  readonly ops: readonly Op[];
-}
-
 const writeParent = (out: Bytes, parent: ItemId | undefined, names: Names): void => {
   out.bool(parent !== undefined);
   parent?.write(out, names);

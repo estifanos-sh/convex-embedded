@@ -188,7 +188,8 @@ const main = defineConfig({
   // tsdown cleans once for every config in this file, before any builds: each script output under
   // `dist`, so a chunk an earlier build hashed differently never ships. The Rust artifacts
   // `tools/build.ts` writes beside them (`.node`, `.wasm`, `pack`, `icu.dat`) carry no script
-  // extension and survive.
+  // extension and survive; the engine's module, `wasm/sequence.js`, is written anew by the build that
+  // imports it.
   clean: ["dist/**/*.{js,mjs,cjs,ts,mts,cts,map}"],
   // A component's modules ship as `.js`, the names Convex deploys its functions from.
   outputOptions: {
@@ -197,7 +198,7 @@ const main = defineConfig({
       // Apart from `table`, or every chunk that throws an error pulls in `convex/server`.
       groups: [
         // Its own chunk, so only the component modules that fold the field log load its bytes.
-        { name: "engine", test: /sequence\.wasm$/, priority: 1 },
+        { name: "engine", test: /wasm[\\/]sequence\.js$/, priority: 1 },
         { name: "error", test: /src[\\/]lib[\\/](error|refusal)\.ts$/, priority: 1 },
         { name: "table", test: /src[\\/]schema[\\/](table|meta|shape)\.ts$/ },
         { name: "crossing", test: (id: string) => crossing.has(id) && !client.has(id) },

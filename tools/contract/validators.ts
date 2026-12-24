@@ -35,9 +35,20 @@ interface Chunks {
   chunkValidator: () => { json: unknown };
 }
 
+// The endpoints' modules import the component's engine, which `tools/generate.ts` may not have
+// built yet. No validator runs it, so it loads empty.
+const unbuilt = {
+  name: "unbuilt-engine",
+  enforce: "pre" as const,
+  resolveId: (source: string): string | undefined =>
+    source.endsWith("/dist/wasm/sequence.js") ? "\0engine" : undefined,
+  load: (id: string): string | undefined => (id === "\0engine" ? 'export default "";' : undefined),
+};
+
 const load = async <T>(path: string): Promise<T> =>
   (
     await runnerImport<T>(resolve(packageRoot, path), {
+      plugins: [unbuilt],
       configFile: false,
       logLevel: "silent",
       root: packageRoot,

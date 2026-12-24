@@ -19,7 +19,9 @@ import type { Inc } from "../../src/sequence/chunk/key";
 import { type Edit, Edits } from "../../src/sequence/chunk/edits";
 import { Keyeds } from "../../src/sequence/chunk/keyed";
 import { KeyMaps } from "../../src/sequence/chunk/keymaps";
-import { Row } from "../../src/sequence/chunk/op";
+import { type Op, Row } from "../../src/sequence/chunk/op";
+import { Author as Minter } from "../../src/sequence/chunk/author";
+import { Correction } from "../../src/component/chunked/correction";
 import { Router } from "../../src/sequence/chunk/router";
 import { Directory } from "../../src/sequence/chunk/shelves";
 import { Slots } from "../../src/sequence/chunk/slots";
@@ -30,6 +32,14 @@ import { Random, TIE } from "./chunk";
 import { fnv, hex } from "./chunklists";
 
 type Root = "object" | "count" | "set" | "cell";
+
+const authored = (kind: Kind, slots: Slots[], value: Value): Op[] => {
+  const router = new Router([]);
+  const view = { router, maps: new KeyMaps(), chunks: [], ids: [], slots, values: [] };
+  return new Correction(kind, Minter.device(1), TIE)
+    .written({ view: () => view }, value, { next: 0 })
+    .flatMap((each) => each.ops);
+};
 
 const kindOf = (root: Root): Kind => {
   switch (root) {
@@ -446,7 +456,7 @@ const run = (config: Config, seed: number): Run => {
       const lag = Math.min(random.below(config.stale + 1), heads.length - 1);
       const [view, slots] = heads[heads.length - 1 - lag] ?? [null, []];
       const [value, meant] = new Author(random, fresh).write(config.root, view);
-      const row = new Row(new Keyeds(container.kind).diff(slots, value));
+      const row = new Row(authored(container.kind, slots, value));
       if (
         !same(
           Row.decode(row.encode(Row.OWN, TIE), Row.OWN, TIE).encode(Row.OWN, TIE),
@@ -628,7 +638,7 @@ const hostile = (): Record<string, unknown> => {
     [0x0b, 0x00, 0x00, 0x00, 0x05],
   ].every((bytes) => decodeKey(new Uint8Array(bytes)) === undefined);
   const pendingRefused = [commitTsPlaceholder, named([["a", [commitTsPlaceholder]]])].every(
-    (member) => refuses(() => new Keyeds({ kind: "set" }).diff([], [member])),
+    (member) => refuses(() => authored({ kind: "set" }, [], [member])),
   );
   return {
     hostile: "keyed",

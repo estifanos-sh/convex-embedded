@@ -287,8 +287,8 @@ const foldTyping = async (prefix: string, say: string[]): Promise<string[]> => {
  * `bench/walker/chunk.ts`): the adversarial search, the marks search, the hostile span, a mark's
  * documents a check, typing's and the containers' documents a check and a fold, the lists search,
  * the trees' and the keyed values' searches and documents an op, every kind's render and diff
- * through its field's containers, then the searches, the hostile span, the codec's fixtures and
- * the lists, trees, keyed and kinds searches in both ports, line for line, and the keyed register
+ * through its field's containers, then a return by hand and the trees, keyed and kinds searches in
+ * both ports, line for line, and the keyed register
  * of the Lean oracle (`lean/Oracle/Register.lean`) against both. Answers each red gate and each
  * line the ports part on.
  */
@@ -313,12 +313,7 @@ const chunkParity = async (runner: string, prefix: string, say: string[]): Promi
     ["kinds", "100"],
   ];
   const parities = [
-    ["search", "100"],
-    ["marks", "100"],
-    ["hostile"],
     ["ahead"],
-    ["codec"],
-    ["lists", "100"],
     ["trees", "100"],
     ["keyed", "100"],
     ["keyedhostile"],

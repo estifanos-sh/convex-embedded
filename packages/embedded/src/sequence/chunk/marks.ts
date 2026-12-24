@@ -7,13 +7,9 @@ import type { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { valueField, valueObject } from "../values";
 import type { Chunk } from "./codec";
-import type { Op } from "./op";
-import { type Span, type Text } from "./text";
 import { compareScalars, countScalars } from "./scalars";
 import { Valued } from "./valued";
-import type { Windows } from "../windows";
 import type { Values as MarkValues } from "./values";
-import type { Marks as Covered } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Diff, Rich } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Valued as Held } from "../../../../../docs/spec/fields/log.yaml";
 import { point } from "../point";
@@ -50,7 +46,6 @@ export interface Shown {
 }
 
 /** {@link Diff} */
-export type Frame = Windows<Span | undefined>;
 
 export type Stretches = (readonly [number, number, Value])[];
 
@@ -66,16 +61,6 @@ const equal = (a: Value | undefined, b: Value | undefined): boolean =>
   a === undefined || b === undefined ? a === b : bytes(spelled(a), spelled(b)) === 0;
 
 /** {@link Diff} */
-interface Track {
-  readonly key: string;
-  has: readonly [number, Value] | undefined;
-  want: (readonly [number, number, Value])[];
-  run: readonly [number, Value | undefined] | undefined;
-  readonly ops: Op[];
-}
-
-type End = readonly [number, Track];
-
 interface Merged {
   start: number;
   len: number;
@@ -143,167 +128,6 @@ export class Marks {
       out.push({ from, key, to, value: valueField(mark, "value") ?? null });
     }
     return [text, out];
-  }
-
-  /** {@link Diff} {@link Covered} */
-  static diff(
-    this: void,
-    view: Text,
-    chunks: readonly Chunk[],
-    values: readonly MarkValues[],
-    frame: Frame,
-    written: readonly Shown[],
-  ): Op[] {
-    const held = Marks.#held(chunks, values, frame);
-    const marks = Marks.#ordered(written);
-    let [nextHeld, nextWritten] = [held.next(), marks.next()];
-    const named = new Map<string, Track>();
-    const ends: End[] = [];
-    const dirty = new Set<Track>();
-    const track = (key: string): Track => {
-      let found = named.get(key);
-      if (found === undefined)
-        named.set(key, (found = { key, has: undefined, want: [], run: undefined, ops: [] }));
-      dirty.add(found);
-      return found;
-    };
-    for (;;) {
-      const at = Math.min(
-        nextHeld.done === true ? Number.POSITIVE_INFINITY : nextHeld.value[0],
-        nextWritten.done === true ? Number.POSITIVE_INFINITY : nextWritten.value[1].from,
-        ends[0]?.[0] ?? Number.POSITIVE_INFINITY,
-      );
-      if (at === Number.POSITIVE_INFINITY) break;
-      for (let end = ends[0]; end !== undefined && end[0] === at; end = ends[0]) {
-        const ended = Marks.#pop(ends);
-        if (ended === undefined) break;
-        if (ended.has?.[0] === at) ended.has = undefined;
-        ended.want = ended.want.filter((open) => open[1] !== at);
-        dirty.add(ended);
-      }
-      while (nextHeld.done !== true && nextHeld.value[0] === at) {
-        const [from, to, key, value] = nextHeld.value;
-        if (from < to) {
-          const found = track(key);
-          found.has = [to, value];
-          Marks.#push(ends, [to, found]);
-        }
-        nextHeld = held.next();
-      }
-      while (nextWritten.done !== true && nextWritten.value[1].from === at) {
-        const [index, mark] = nextWritten.value;
-        if (mark.from < mark.to) {
-          const found = track(mark.key);
-          found.want.push([index, mark.to, mark.value]);
-          Marks.#push(ends, [mark.to, found]);
-        }
-        nextWritten = marks.next();
-      }
-      for (const found of dirty) Marks.#settle(found, at, view, frame);
-      dirty.clear();
-    }
-    return [...named.values()]
-      .sort((a, b) => compareScalars(a.key, b.key))
-      .flatMap((found) => found.ops);
-  }
-
-  /** {@link Diff} */
-  static *#held(
-    chunks: readonly Chunk[],
-    values: readonly MarkValues[],
-    frame: Frame,
-  ): Generator<readonly [number, number, string, Value]> {
-    let base = 0;
-    for (const chunk of chunks) {
-      const pieces: (readonly [number, number, Stretch])[] = [];
-      for (const stretch of chunk.marks.stretches)
-        if (stretch.len > 0)
-          for (const [from, to] of frame.kept(
-            base + stretch.start,
-            base + stretch.start + stretch.len,
-          ))
-            pieces.push([from, to, stretch]);
-      pieces.sort((a, b) => a[0] - b[0]);
-      for (const [from, to, stretch] of pieces)
-        yield [from, to, stretch.key, Valued.lookup(values, stretch.id)];
-      base += chunk.text.chars;
-    }
-  }
-
-  /** {@link Diff} */
-  static *#ordered(marks: readonly Shown[]): Generator<readonly [number, Shown]> {
-    let order: number[] | undefined;
-    let last = 0;
-    for (const mark of marks) {
-      if (mark.from < last) {
-        order = marks
-          .map((_, at) => at)
-          .sort((a, b) => (marks[a]?.from ?? 0) - (marks[b]?.from ?? 0));
-        break;
-      }
-      last = mark.from;
-    }
-    for (let next = 0; next < marks.length; next++) {
-      const at = order === undefined ? next : (order[next] ?? marks.length);
-      const mark = marks[at];
-      if (mark !== undefined) yield [at, mark];
-    }
-  }
-
-  static #settle(track: Track, at: number, view: Text, frame: Frame): void {
-    let top: readonly [number, number, Value] | undefined;
-    for (const open of track.want) if (top === undefined || open[0] > top[0]) top = open;
-    const want = top?.[2];
-    const differs = !equal(want, track.has?.[1]);
-    if (track.run !== undefined) {
-      if (differs && equal(track.run[1], want)) return;
-      track.ops.push({
-        kind: "mark",
-        key: track.key,
-        value: track.run[1],
-        spans: Marks.#keys(view, frame, [track.run[0], at, undefined]),
-      });
-      track.run = undefined;
-    }
-    if (differs) track.run = [at, want];
-  }
-
-  static #push(heap: End[], end: End): void {
-    heap.push(end);
-    for (let at = heap.length - 1; at > 0;) {
-      const up = (at - 1) >> 1;
-      const [parent, child] = [heap[up], heap[at]];
-      if (parent === undefined || child === undefined || parent[0] <= child[0]) break;
-      [heap[up], heap[at]] = [child, parent];
-      at = up;
-    }
-  }
-
-  static #pop(heap: End[]): Track | undefined {
-    const top = heap[0];
-    const last = heap.pop();
-    if (last === undefined || heap.length === 0) return top?.[1];
-    heap[0] = last;
-    for (let at = 0; ;) {
-      const left = 2 * at + 1;
-      let low = at;
-      if ((heap[left]?.[0] ?? Number.POSITIVE_INFINITY) < (heap[low]?.[0] ?? 0)) low = left;
-      if ((heap[left + 1]?.[0] ?? Number.POSITIVE_INFINITY) < (heap[low]?.[0] ?? 0)) low = left + 1;
-      const [here, below] = [heap[at], heap[low]];
-      if (low === at || here === undefined || below === undefined) break;
-      [heap[at], heap[low]] = [below, here];
-      at = low;
-    }
-    return top?.[1];
-  }
-
-  static #keys(view: Text, frame: Frame, [from, to]: readonly [number, number, unknown]): Span[] {
-    return frame.shown(from, to).flatMap((piece): Span[] => {
-      if (piece.kind === "kept") return view.spans(piece.from, piece.to);
-      return piece.cut === undefined
-        ? []
-        : [{ run: piece.cut.run, off: piece.cut.off + piece.off, len: piece.len }];
-    });
   }
 
   open(at: number, n: number): Marks {
