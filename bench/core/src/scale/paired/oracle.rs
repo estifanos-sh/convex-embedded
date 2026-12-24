@@ -9571,7 +9571,10 @@ impl Rooms {
                     .as_ref()
                     .and_then(|card| card.get("revision"))
                     .and_then(rejected);
-                if held.as_deref() != Some(asked) && kept.is_none() {
+                // A role asked before a second tab's sign-in moved the store waits in the partition
+                // it left (docs/spec/sync/auth/partitions.yaml, Unpushed).
+                let parted = self.ousted(at) && self.queued(at, Some("members:update"));
+                if held.as_deref() != Some(asked) && kept.is_none() && !parted {
                     self.failed.push((
                         "refused",
                         format!(
