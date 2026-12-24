@@ -3034,7 +3034,7 @@ impl RemoteDriver {
         if indeterminate {
             self.replay = self.replay.unchecked();
         }
-        let (result, tail) = match written {
+        let (result, mut tail) = match written {
             Written::Other(result) => (result, None),
             Written::Tail {
                 page_id,
@@ -3050,6 +3050,9 @@ impl RemoteDriver {
                 return Ok(false);
             }
         };
+        if let Some((_, again)) = &mut tail {
+            self.rows.tails.stops(&written.fed, again);
+        }
         let moved = self.written(names, written, (0, true), tick);
         match tail {
             None => self.rows_fence_release(),

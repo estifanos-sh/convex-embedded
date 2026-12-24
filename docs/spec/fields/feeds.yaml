@@ -54,8 +54,9 @@ Tail:
     modification: the device adds the read naming the new cursor and removes the one it replaces in
     one `ModifyQuerySet` message, as Convex's client does; a tail stopping at the device's own row
     whose push has not answered files nothing and is read again when a push answers; a tail stopping
-    before a row naming a counter of another writer the field lacks files what preceded it and
-    leaves the field `behind`; a follow that changes what the device names of its field (followed
+    before a row naming a counter of another writer the field lacks files what preceded it, keeps
+    its cursor and leaves the field `behind`, its read standing until the log it read changes; a
+    follow that changes what the device names of its field (followed
     anew, under a fresh capability, under a bound handed anew while a write of it waits unlanded,
     fields/log.yaml, Seeded, or with its waiting writes landed or let go) reads its tail again,
     except that a read still unanswered that names what the device holds stays on the wire and the

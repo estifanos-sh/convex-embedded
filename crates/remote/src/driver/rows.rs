@@ -4025,7 +4025,7 @@ impl RowsLane {
         page_id: Arc<str>,
         again: &BTreeSet<String>,
     ) -> RemoteResult<()> {
-        if again.iter().any(|field| !self.tails.waits(field)) {
+        if !again.is_empty() {
             self.tails.close(session, &page_id);
             self.retails.insert(page_id);
         }

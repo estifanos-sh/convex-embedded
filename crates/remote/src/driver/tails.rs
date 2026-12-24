@@ -418,8 +418,16 @@ impl Tails {
     }
 
     /// docs/spec/fields/feeds.yaml, Tail
-    pub(crate) fn waits(&self, field: &str) -> bool {
-        self.parked.contains(field)
+    pub(crate) fn stops(&self, fed: &[(Place, storage::Fed)], again: &mut BTreeSet<String>) {
+        for (place, fed) in fed {
+            let stopped = matches!(
+                fed,
+                storage::Fed::Wait(_) | storage::Fed::Applied { stalled: true, .. }
+            );
+            if stopped && let Some(reference) = self.references.get(place) {
+                again.remove(reference);
+            }
+        }
     }
 
     pub(crate) fn unpark(&mut self) -> BTreeSet<Arc<str>> {
