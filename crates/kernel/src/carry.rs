@@ -217,7 +217,7 @@ impl Core {
     fn keep_given(
         &mut self,
         request: &binding::CallRequest,
-        maker: &crate::identity::Maker,
+        maker: &storage::Maker,
     ) -> binding::CoreAnswer {
         match self.receipted(request) {
             Ok(Some(answer)) => return answer,
@@ -238,23 +238,16 @@ impl Core {
         };
         let (code, failure) = recorded.kept();
         let receipt = crate::handlers::record(&recorded.clone().failure());
-        let (partition, unread) = match maker {
-            crate::identity::Maker::Held(partition) => (partition.as_str(), false),
-            crate::identity::Maker::Unread => (self.identity.signed_out(), true),
-        };
-        let partition = partition.to_owned();
         let mut kept = Vec::new();
-        let author = if unread {
-            crate::calls::Author::Elsewhere
-        } else {
-            crate::calls::Author::Stands(partition.clone())
+        let author = match maker {
+            storage::Maker::Held(partition) => crate::calls::Author::Stands(partition.clone()),
+            storage::Maker::Unheld { .. } => crate::calls::Author::Elsewhere,
+            storage::Maker::Unnamed(_) => crate::calls::Author::Unnamed,
         };
         let stored = self.seal_stored((&request.name, &author), &mut args, &mut |step, args| {
-            kept = step.outbox().refused(
-                (&partition, unread),
-                (&durable, &request.name, args),
-                (code, &failure),
-            )?;
+            kept =
+                step.outbox()
+                    .refused(maker, (&durable, &request.name, args), (code, &failure))?;
             // docs/spec/runtime/tabs.yaml, Receipt
             request.replay.as_ref().map_or(Ok(()), |replay| {
                 step.mutation()
@@ -585,6 +578,7 @@ impl Core {
     fn carry_landed(&mut self, carry: Carry, landed: Landed) -> Option<Carry> {
         Some(match (carry, landed) {
             (Carry::Requeue, Landed::Carried(requeued)) => {
+                self.rows_kept(requeued.filed);
                 for durable in &requeued.gone {
                     self.outbox.ungive(durable);
                 }

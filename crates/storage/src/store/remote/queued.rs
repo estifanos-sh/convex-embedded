@@ -4,7 +4,7 @@ use super::super::{
 };
 use crate::keyspace::ledger::MutationRow;
 use crate::push::{Image, Push};
-use crate::store::views::outbox::{Held, Waited, Witness};
+use crate::store::views::outbox::{Held, Maker, Waited, Witness};
 use value::Value;
 
 impl Txn<'_> {
@@ -155,7 +155,8 @@ impl Txn<'_> {
             }
             crate::outbox::Outcome::Forwarded(_)
             | crate::outbox::Outcome::Parked(_)
-            | crate::outbox::Outcome::Gated { .. } => return Ok(()),
+            | crate::outbox::Outcome::Gated { .. }
+            | crate::outbox::Outcome::Refused { .. } => return Ok(()),
         };
         self.outbox_relaid(id, &call)
     }
@@ -427,10 +428,22 @@ impl Txn<'_> {
         (path, args): (&str, &value::Value),
         outcome: &crate::outbox::Outcome,
     ) -> Result<(), StorageError> {
+        let partition = self.identity_key.read();
+        self.waiting_queue(&partition, mutation_id, (path, args), outcome)
+    }
+
+    /// docs/spec/storage/outbox.md, Coded, Refused
+    fn waiting_queue(
+        &self,
+        partition: &str,
+        mutation_id: &str,
+        (path, args): (&str, &value::Value),
+        outcome: &crate::outbox::Outcome,
+    ) -> Result<(), StorageError> {
         let args = self.hosted_value(args)?;
         self.driver.outbox_stage(crate::outbox::Frame::patched(
             mutation_id.to_owned(),
-            self.identity_key.read().as_ref().to_owned(),
+            partition.to_owned(),
             path,
             &args,
             &[],
@@ -489,13 +502,96 @@ impl Txn<'_> {
         })
     }
 
+    /// docs/spec/storage/outbox.md, Reconcile
+    pub(in super::super) fn queued_laid(&self, queued: &[String]) -> Result<(), StorageError> {
+        for id in queued {
+            if self.driver.outbox_read(&mut |outbox| outbox.holds(id))? {
+                continue;
+            }
+            if let Some(push) = self.queued_push(id)? {
+                self.driver.outbox_stage(self.carried(
+                    &push,
+                    (&crate::types::CommitMutation::None, None),
+                    false,
+                    (&self.queued_sealed(id)?, &self.queued_seals(id)?),
+                )?)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Called; docs/spec/storage/outbox.md, Refused
+    pub(in super::super) fn made_refused(
+        &self,
+        maker: &Maker,
+        (mutation_id, (path, args)): (&str, (&str, value::Value)),
+        (code, failure): (&str, &value::Value),
+    ) -> Result<Vec<crate::types::RowKey>, StorageError> {
+        let (partition, args, unread) = match maker {
+            Maker::Held(partition) => (partition, args, false),
+            Maker::Unnamed(partition) => (partition, args, true),
+            // docs/spec/storage/outbox.md, Refused
+            Maker::Unheld {
+                account,
+                signed_out,
+            } => {
+                self.waiting_queue(
+                    &crate::outbox::signed_in(account),
+                    mutation_id,
+                    (path, &args),
+                    &crate::outbox::Outcome::Refused {
+                        code: code.to_owned(),
+                        failure: failure.clone(),
+                    },
+                )?;
+                (signed_out, value::Value::Null, true)
+            }
+        };
+        let call = (mutation_id, (path, args));
+        self.called_under(partition, call, (code, failure), unread)
+            .map(|kept| kept.rows)
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Called; docs/spec/storage/outbox.md, Refused
+    pub(in super::super) fn refused_file(&self) -> Result<Vec<crate::types::RowKey>, StorageError> {
+        let mut kept = Vec::new();
+        let (standing, state) = crate::store::views::identity::state(self)?;
+        let Some(account) = state.and_then(|state| state.account()) else {
+            return Ok(kept);
+        };
+        for id in self
+            .driver
+            .outbox_read(&mut |outbox| outbox.ids(&crate::outbox::signed_in(&account)))?
+        {
+            let Some(call) = self.driver.outbox_read(&mut |outbox| outbox.read(&id))? else {
+                continue;
+            };
+            let crate::outbox::Outcome::Refused { code, failure } = &call.outcome else {
+                return Err(StorageError::corrupt(
+                    "a refused call",
+                    format!("call {id} lies under a sign-in but is not refused"),
+                ));
+            };
+            let filed = self.called_under(
+                &standing,
+                (&id, (&call.path, call.args)),
+                (code, failure),
+                false,
+            )?;
+            kept.extend(filed.rows);
+            self.driver
+                .outbox_stage(crate::outbox::Frame::Settled(id))?;
+        }
+        Ok(kept)
+    }
+
     /// docs/spec/mutations/revisions.yaml, Called; docs/spec/runtime/tabs.yaml, Receipt
     pub(in super::super) fn forward_refused(
         &self,
         mutation_id: &str,
-        (error, refused): (&str, Option<(&str, &value::Value)>),
+        error: &str,
         (held, signed_out): (&Held, &str),
-    ) -> Result<Option<CommitResult>, StorageError> {
+    ) -> Result<Option<(Maker, crate::outbox::Carried)>, StorageError> {
         let Some(call) = self
             .driver
             .outbox_read(&mut |outbox| outbox.read(mutation_id))?
@@ -525,22 +621,27 @@ impl Txn<'_> {
                 }
             }
         }
-        let Some(refused) = refused else {
-            return Ok(None);
-        };
         // docs/spec/mutations/revisions.yaml, Called
-        if let crate::outbox::Outcome::Gated { account, .. } = &call.outcome {
-            let held = account.as_ref().and_then(|account| held.get(account));
-            return self
-                .called_under(
-                    held.map_or(signed_out, String::as_str),
-                    (mutation_id, (&call.path, call.args)),
-                    refused,
-                    held.is_none(),
-                )
-                .map(Some);
-        }
-        self.called_bound((mutation_id, call), refused)
+        let maker = match &call.outcome {
+            crate::outbox::Outcome::Gated { account: None, .. } => {
+                Some(Maker::Unnamed(signed_out.to_owned()))
+            }
+            crate::outbox::Outcome::Gated {
+                account: Some(account),
+                ..
+            } => Some(held.get(account).map_or_else(
+                || Maker::Unheld {
+                    account: account.clone(),
+                    signed_out: signed_out.to_owned(),
+                },
+                |partition| Maker::Held(partition.clone()),
+            )),
+            _ => self
+                .driver
+                .outbox_read(&mut |outbox| outbox.identity(mutation_id))?
+                .map(Maker::Held),
+        };
+        Ok(maker.map(|maker| (maker, call)))
     }
 
     /// docs/spec/storage/outbox.md, Rejected; docs/spec/mutations/revisions.yaml, Called

@@ -137,6 +137,22 @@ account nor its original unread source survives. A surviving source resumes its 
 account waits on a provider naming it, and a run, a throw, a refusal or its account's signout
 settles it.
 
+## Refused
+
+A call refused as its account was given up (sync/auth/switch.yaml, Refused), whose account a read
+named but the store has not stood as since its core opened, has no partition the device can name.
+The commit that refuses it files its revision signed out, holding no arguments
+(mutations/revisions.yaml, Called), and keeps the call refused in the outbox (Coded), with its
+arguments as they were laid (fields/sealed.yaml, Typed), under its sign-in in place of a partition:
+the issuer's length in bytes, `|`, the issuer, `|` and the subject, which no partition's key spells
+(sync/auth/partitions.yaml, Principal). That copy never runs, no partition lists it and no clear
+takes it. The turn that finds the store standing as that issuer and subject, as it puts back a
+partition's calls or as its standing partition takes that name, files it there as the refusal it is
+and settles it in one commit, so a process ended before that files it at its next open. A sign-in is
+a token's issuer and subject, and Convex Auth's subject is its session: a session the deployment
+gave up is not accepted again, so what was typed in its call is then never shown and stays until the
+store is reset.
+
 ## Crossed
 
 An emptying (storage/layout.md, Emptied; sync/reset.md, Epoch) crosses every call the outbox
@@ -280,7 +296,8 @@ bytes of its replica and its key as an option of 32 bytes (Named), or `3` with t
 receipt's mutation id and client (Forwarded), and
 for a call that waits to run on its device `4`, or `5` with its receipt's mutation id and client,
 and for one that waits for its provider's admission `6`, or `7` with them, then its account as
-an option of the issuer and subject (Parked). An
+an option of the issuer and subject (Parked), and for one refused under its sign-in `8`,
+then the refusal's code and its failure as a value (Refused). An
 image of a row the call inserts, or of a row the store holds no base of, is whole; any other is
 `2` or `3`, so k writes of one d-byte row hold its d bytes once and each write what it changed. A
 compaction or a rejoin lays every live call coded; one no rename reaches is copied as it lies.

@@ -479,13 +479,18 @@ Typed:
     device cannot seal it: no deployment answered that account here, the keys held are another
     account's, the deployment has not filed the audience row, one the call itself creates among
     them, or the device holds no generation, wrap or sender key of it. It lies in the outbox under
-    the store's key, which the host keeps as it keeps a device key (storage/cipher.md, Key), and
-    nothing rewrites it: a kill, an emptying, a clear, the call's refusal or another account's stay
-    leaves it, so with no answer ever it stays until that person removes its refusal or the store is
-    reset (`lean/Embedded/Typed.lean`, `kept`, `stays`). Only the call's own run, as the account the
-    deployment accepted and never a token's claims, and the refusals listed in that account's
-    partition (mutations/revisions.yaml, Called) read it; no other account's call or list, trace,
-    devtools entry, error, forward, push or peer's frame holds it (`own`).
+    the store's key, which the host keeps as it keeps a device key (storage/cipher.md, Key). Until
+    its run takes it, nothing rewrites it: a kill, an emptying, the call's refusal, that refusal's
+    dismissal and another account's stay or clear leave it, so a call that never runs keeps it until
+    that person clears the partition listing its refusal or the store is reset, on a device since
+    removed from the account too (`lean/Embedded/Typed.lean`, `kept`, `stays`). Only the call's own
+    run, as the account the deployment accepted and never a token's claims, and the refusals listed
+    in that account's partition (mutations/revisions.yaml, Called) read it; no other account's call
+    or list, trace, devtools entry, error, forward, push or peer's frame holds it (`own`). While the
+    device cannot name that account's partition, the refused call waits under its sign-in, read by
+    no one, until the store stands as that sign-in (storage/outbox.md, Refused; `unfiled`, `filed`),
+    and where that sign-in is never accepted again, as a Convex Auth session the deployment gave up
+    is not, what was typed is never shown and stays until the store is reset.
   from: [Laid, runtime/kernel.Gated, principles.NoLoss, principles.Authorization]
 
 Relaid:

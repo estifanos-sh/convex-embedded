@@ -38,9 +38,9 @@ it takes back a sent call too, and whether a call the record names outlives its 
 Assumed: a carrier's frames reach the core in the order they were posted and behind the dead page's
 (tabs.yaml, Superseded), so an answer to a hand comes once no earlier post of the call is left. The
 record keeps a pair while a waiting call names its subject, through a clear too, so `known` never
-goes back. A call's text is not modelled: a run that finds a sealed argument was never saved is the
-call's one end like any other, and an unnamed call, its maker unknown, is refused unrun, so nothing
-here needs that call's text saved (`unrun`). Another live provider naming the account is not
+goes back. A call's text is not modelled here: a named call's is kept until its run takes it
+(`Embedded.Typed`), and an unnamed call, its maker unknown, is refused unrun, so nothing needs that
+call's text saved (`unrun`). Another live provider naming the account is not
 modelled, nor is a power cut.
 -/
 
@@ -255,7 +255,8 @@ theorem waits {w : World} (h : Reach good w) (n : w.runs + w.refusals = 0) (l : 
     w.serves w.stands = false ∧ w.made ≠ .unset ∧ w.made ≠ .unnamed :=
   (reach_inv h).2.2.2.2.2.2.2.2.2 n l p o
 
-/-- An unnamed call is never laid and never runs, so nothing needs its text kept for a run. -/
+/-- An unnamed call is never laid and never runs, so nothing needs its text kept for a run. Of a call
+a read named, this says nothing: `Embedded.Typed` keeps its text. -/
 theorem unrun {w : World} (h : Reach good w) (m : w.made = .unnamed) :
     w.laid = false ∧ w.sent = false ∧ w.runs = 0 := by
   induction h with

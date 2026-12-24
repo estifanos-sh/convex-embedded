@@ -993,7 +993,7 @@ impl Called {
             })
             .collect();
         let stance = match self.outcome {
-            Outcome::Parked(_) | Outcome::Gated { .. } => Stance::Parked,
+            Outcome::Parked(_) | Outcome::Gated { .. } | Outcome::Refused { .. } => Stance::Parked,
             _ => Stance::Named,
         };
         (stands, stance)
@@ -1043,7 +1043,7 @@ impl Called {
         let sealed = sealed_read(input)?;
         let allocated = Allocated::read(input)?;
         let seals = Seals::read(input)?;
-        let outcome = match input.tag(8)? {
+        let outcome = match input.tag(9)? {
             0 => Outcome::Run(Claim::read(input)?),
             1 => {
                 let claim = Claim::read(input)?;
@@ -1065,6 +1065,10 @@ impl Called {
                     None
                 },
                 account: input.option(&mut |input| Ok((input.str()?, input.str()?)))?,
+            },
+            8 => Outcome::Refused {
+                code: input.str()?,
+                failure: Value::read(input)?,
             },
             kept => Outcome::Forwarded(Forward {
                 replica: crate::Replica {
@@ -6745,6 +6749,14 @@ pub enum Outcome {
         /// docs/spec/runtime/kernel.yaml, Gated
         account: Option<(String, String)>,
     },
+    /// docs/spec/storage/outbox.md, Refused
+    Refused { code: String, failure: Value },
+}
+
+/// docs/spec/storage/outbox.md, Refused
+#[must_use]
+pub fn signed_in((issuer, subject): &(String, String)) -> String {
+    format!("{}|{issuer}|{subject}", issuer.len())
 }
 
 /// docs/spec/storage/outbox.md, Claim
@@ -6834,7 +6846,7 @@ impl Outcome {
             Outcome::Parked(receipt)
             | Outcome::Gated { receipt, .. }
             | Outcome::Forwarded(Forward { receipt, .. }) => receipt.as_ref(),
-            Outcome::Run(_) | Outcome::Answered(..) => None,
+            Outcome::Run(_) | Outcome::Answered(..) | Outcome::Refused { .. } => None,
         }
     }
 
@@ -6869,6 +6881,11 @@ impl Outcome {
                         out.str(subject);
                     });
                 }
+            }
+            Outcome::Refused { code, failure } => {
+                out.u64(8);
+                out.str(code);
+                failure.write(out);
             }
             Outcome::Forwarded(forward) => {
                 out.u64(if forward.receipt.is_some() { 3 } else { 2 });

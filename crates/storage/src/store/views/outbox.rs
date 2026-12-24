@@ -26,6 +26,18 @@ scoped! {
 /// docs/spec/mutations/revisions.yaml, Called
 pub type Held = std::collections::BTreeMap<(String, String), String>;
 
+/// docs/spec/mutations/revisions.yaml, Called
+#[derive(Debug, Clone)]
+pub enum Maker {
+    Held(String),
+    /// docs/spec/storage/outbox.md, Refused
+    Unheld {
+        account: (String, String),
+        signed_out: String,
+    },
+    Unnamed(String),
+}
+
 /// docs/spec/storage/outbox.md, Reconcile
 /// docs/spec/storage/outbox.md, Crossed
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -82,6 +94,8 @@ pub struct Requeued {
     pub gone: Vec<String>,
     /// docs/spec/runtime/kernel.yaml, Acked
     pub named: Vec<(u64, Vec<String>)>,
+    /// docs/spec/storage/outbox.md, Refused
+    pub filed: Vec<crate::types::RowKey>,
 }
 
 pub struct Replayed {
@@ -312,15 +326,14 @@ impl Outbox<'_> {
     /// docs/spec/sync/auth/switch.yaml, Refused; docs/spec/mutations/revisions.yaml, Called
     pub fn refused(
         &self,
-        (partition, unread): (&str, bool),
+        maker: &Maker,
         (mutation_id, path, args): (&str, &str, &value::Value),
         refused: (&str, &value::Value),
     ) -> Result<Vec<crate::types::RowKey>, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let call = (path, args.clone());
-                txn.called_under(partition, (mutation_id, call), refused, unread)
-                    .map(|kept| kept.rows)
+                txn.made_refused(maker, (mutation_id, call), refused)
             })
         })
     }
@@ -335,16 +348,24 @@ impl Outbox<'_> {
     ) -> Result<Vec<crate::types::RowKey>, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
-                let kept = match refused {
-                    Some(refused) => txn
-                        .forward_refused(mutation_id, refused, makers)?
-                        .map_or_else(Vec::new, |kept| kept.rows),
-                    None => Vec::new(),
+                let made = match refused {
+                    Some((error, kept)) => {
+                        txn.forward_refused(mutation_id, error, makers)?.zip(kept)
+                    }
+                    None => None,
                 };
                 txn.forward_settle(mutation_id)?;
-                Ok(kept)
+                let Some(((maker, call), refused)) = made else {
+                    return Ok(Vec::new());
+                };
+                txn.made_refused(&maker, (mutation_id, (&call.path, call.args)), refused)
             })
         })
+    }
+
+    /// docs/spec/storage/outbox.md, Refused
+    pub fn file_refused(&self) -> Result<Vec<crate::types::RowKey>, StorageError> {
+        self.store.read(|txn| txn.atomic(|| txn.refused_file()))
     }
 
     /// docs/spec/storage/outbox.md, Reconcile; docs/spec/mutations/online.yaml, Offline
@@ -360,19 +381,7 @@ impl Outbox<'_> {
                     .into_iter()
                     .map(|(_, id)| id)
                     .collect();
-                for id in &queued {
-                    if txn.driver.outbox_read(&mut |outbox| outbox.holds(id))? {
-                        continue;
-                    }
-                    if let Some(push) = txn.queued_push(id)? {
-                        txn.driver.outbox_stage(txn.carried(
-                            &push,
-                            (&CommitMutation::None, None),
-                            false,
-                            (&txn.queued_sealed(id)?, &txn.queued_seals(id)?),
-                        )?)?;
-                    }
-                }
+                txn.queued_laid(&queued)?;
                 let held: FxHashSet<&str> = queued.iter().map(String::as_str).collect();
                 let generation = txn.driver.generation();
                 let (mut cut, mut replays, mut waiting) = (Vec::new(), Vec::new(), Vec::new());
@@ -443,6 +452,7 @@ impl Outbox<'_> {
                     Ok((requeued, loading))
                 })?;
                 requeued.named = txn.held_awaited()?;
+                requeued.filed = txn.refused_file()?;
                 // docs/spec/storage/outbox.md, Crossed
                 for call in loading {
                     let waited = txn.laid_carry(&identity, &call.id)?;
@@ -579,9 +589,12 @@ impl Outbox<'_> {
 fn replayed_claim(outcome: &Outcome) -> Result<crate::Claim, StorageError> {
     match outcome {
         Outcome::Run(claim) | Outcome::Answered(_, claim) => Ok(*claim),
-        Outcome::Forwarded(_) | Outcome::Parked(_) | Outcome::Gated { .. } => Err(
-            StorageError::Invariant("a replayed call carries its claim".to_owned()),
-        ),
+        Outcome::Forwarded(_)
+        | Outcome::Parked(_)
+        | Outcome::Gated { .. }
+        | Outcome::Refused { .. } => Err(StorageError::Invariant(
+            "a replayed call carries its claim".to_owned(),
+        )),
     }
 }
 

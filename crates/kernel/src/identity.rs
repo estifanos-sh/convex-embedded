@@ -85,14 +85,7 @@ enum Read {
     Failed,
     Named(Option<Subject>),
     /// docs/spec/sync/auth/switch.yaml, Refused
-    Given(Maker),
-}
-
-/// docs/spec/sync/auth/switch.yaml, Refused; docs/spec/mutations/revisions.yaml, Called
-#[derive(Clone)]
-pub(crate) enum Maker {
-    Held(String),
-    Unread,
+    Given(storage::Maker),
 }
 
 impl Named {
@@ -349,7 +342,7 @@ impl Identity {
     }
 
     /// docs/spec/sync/auth/switch.yaml, Refused
-    pub(crate) fn given(&self, provider: u32) -> Option<&Maker> {
+    pub(crate) fn given(&self, provider: u32) -> Option<&storage::Maker> {
         match &self.providers.get(&provider)?.source.named {
             Named::Named {
                 read: Read::Given(maker),
@@ -623,16 +616,20 @@ impl Identity {
         entry.source.accepted = None;
         let admitted = entry.state == State::Admitted;
         let given = entry.source.named.subject().cloned();
-        let partition = given
-            .as_ref()
-            .and_then(|subject| stage.calls.held().get(&subject.record()).cloned());
         let own = given
             .as_ref()
             .is_some_and(|subject| held.as_ref().is_some_and(|held| subject.names(held)));
-        if given.is_some()
+        if let Some(account) = given.as_ref().map(Subject::record)
             && let Some(read) = entry.source.named.read()
         {
-            *read = Read::Given(partition.map_or(Maker::Unread, Maker::Held));
+            // docs/spec/mutations/revisions.yaml, Called
+            *read = Read::Given(match stage.calls.held().get(&account) {
+                Some(partition) => storage::Maker::Held(partition.clone()),
+                None => storage::Maker::Unheld {
+                    account,
+                    signed_out: self.signed_out.clone(),
+                },
+            });
         }
         stage.calls.given_up(
             provider,
@@ -663,6 +660,14 @@ impl Identity {
         }
         // docs/spec/storage/lifecycle.yaml, Stepped
         let (key, identity) = step.identity().read()?;
+        // docs/spec/storage/outbox.md, Refused
+        let standing = stage.calls.standing();
+        if standing.key == key && standing.identity != identity {
+            let filed: Vec<(String, String)> = (step.outbox().file_refused()?.into_iter())
+                .map(|row| (row.table, row.document_id))
+                .collect();
+            stage.watches.placed(&filed, stage.outbox, stage.broken);
+        }
         let moved = stage.calls.stood(
             Tenure {
                 key: key.clone(),

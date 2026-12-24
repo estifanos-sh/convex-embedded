@@ -30,29 +30,7 @@ impl Identity<'_> {
     }
 
     fn state(&self) -> Result<(String, Option<IdentityState>), StorageError> {
-        self.store.read(|txn| {
-            let identity_key = txn.identity_key.read();
-            if txn.store().layout()? != Layout::Bootstrapped {
-                return Ok((identity_key.as_ref().to_owned(), None));
-            }
-            let state = txn
-                .read_meta_for_identity(&txn.store().selector_key, IDENTITY_STATE_META)?
-                .map(|state| {
-                    IdentityState::decode(&state)
-                        .map_err(|error| StorageError::corrupt("identity state", error.to_string()))
-                })
-                .transpose()?;
-            match state {
-                Some(state) if *state.identity_key == *identity_key => {
-                    Ok((identity_key.as_ref().to_owned(), Some(state)))
-                }
-                Some(_) => Err(StorageError::corrupt(
-                    "identity state",
-                    "names another partition than the active one".to_owned(),
-                )),
-                None => Ok((identity_key.as_ref().to_owned(), None)),
-            }
-        })
+        self.store.read(state)
     }
 
     pub fn write(
@@ -192,5 +170,31 @@ impl Identity<'_> {
             }
             Ok(kept)
         })
+    }
+}
+
+pub(in super::super) fn state(
+    txn: &Txn<'_>,
+) -> Result<(String, Option<IdentityState>), StorageError> {
+    let identity_key = txn.identity_key.read();
+    if txn.store().layout()? != Layout::Bootstrapped {
+        return Ok((identity_key.as_ref().to_owned(), None));
+    }
+    let state = txn
+        .read_meta_for_identity(&txn.store().selector_key, IDENTITY_STATE_META)?
+        .map(|state| {
+            IdentityState::decode(&state)
+                .map_err(|error| StorageError::corrupt("identity state", error.to_string()))
+        })
+        .transpose()?;
+    match state {
+        Some(state) if *state.identity_key == *identity_key => {
+            Ok((identity_key.as_ref().to_owned(), Some(state)))
+        }
+        Some(_) => Err(StorageError::corrupt(
+            "identity state",
+            "names another partition than the active one".to_owned(),
+        )),
+        None => Ok((identity_key.as_ref().to_owned(), None)),
     }
 }

@@ -14,6 +14,13 @@ pub(crate) struct IdentityState {
 }
 
 impl IdentityState {
+    /// docs/spec/storage/outbox.md, Parked, Refused
+    pub(crate) fn account(&self) -> Option<(String, String)> {
+        let identity = self.identity.as_ref()?;
+        let claim = |name| Some(identity.get(name)?.as_str()?.to_owned());
+        Some((claim("issuer")?, claim("subject")?))
+    }
+
     #[must_use]
     pub(crate) fn encode(&self) -> Vec<u8> {
         Record::default()
