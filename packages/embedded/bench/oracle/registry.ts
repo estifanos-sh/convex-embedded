@@ -256,6 +256,7 @@ export class Registry {
   /** The component calls the running root operation's application made, by function. */
   #crossed: string[] = [];
   /** The most bytes one job {@link step} ran wrote in its transaction. */
+  jobRanges = 0;
   jobBytes = 0;
 
   readonly #components = new Set<string>();
@@ -919,6 +920,7 @@ export class Registry {
         );
         await ctx.db.patch(JOBS, next._id, { state: { kind: "success" } });
         this.jobBytes = Math.max(this.jobBytes, ctx.used.bytesWritten);
+        this.jobRanges = Math.max(this.jobRanges, ctx.used.databaseQueries);
       }, snapshot);
       this.#took(
         name,

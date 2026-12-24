@@ -167,6 +167,8 @@ export const BLOCKS = "blocks";
  * row, which no draw writes and only the `pins` shape does. */
 export const REFS = "refs";
 export const OUTLINE = "outline";
+/** A map whose text the log pages, its list one no chunk holds (docs/spec/fields/merge.yaml, Holds). */
+export const FOLIO = "folio";
 /** A held tree of items nesting a text, which no draw writes and only the `outlined` shape does
  * (docs/spec/fields/kinds.yaml, Composed). */
 export const TASKS = "tasks";
@@ -224,6 +226,16 @@ const schema = defineEmbeddedSchema({
           t: e.text(),
           ref: v.optional(v.id("blocks")),
           tags: v.optional(e.list(v.string())),
+        }),
+      ),
+    ),
+    folio: v.optional(
+      e.object(
+        v.object({
+          text: v.optional(e.text()),
+          parts: v.optional(
+            e.list(v.object({ t: e.text(), tags: v.optional(e.list(v.string())) })),
+          ),
         }),
       ),
     ),
@@ -3379,7 +3391,8 @@ const notes = {
     args: { id: v.id("notes"), field: v.string(), value: v.any() },
     handler: async (ctx, { id, field, value }) => {
       await ctx.db.patch("notes", id, {
-        [field === OUTLINE ? OUTLINE : field === TASKS ? TASKS : REFS]: value,
+        [field === FOLIO ? FOLIO : field === OUTLINE ? OUTLINE : field === TASKS ? TASKS : REFS]:
+          value,
       });
       return null;
     },

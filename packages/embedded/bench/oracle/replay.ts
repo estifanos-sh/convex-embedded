@@ -93,6 +93,7 @@ import { Nested } from "../walker/nested";
 import {
   App,
   EMPTY,
+  FOLIO,
   OUTLINE,
   REFS,
   FORGED,
@@ -335,6 +336,8 @@ const SHARED: ReadonlySet<string> = new Set([
 ]);
 /** {@link Replay.strewn}'s rows one record starts, few enough that every limit holds it. */
 const STARTING = 100;
+/** {@link Replay.buried}'s row in `reds/`. */
+export const BURIES = "a settle that buries a deleted text reads each device that typed in it";
 /** {@link Replay.unowned}'s rows in `reds/`, by when the write comes that a plain write's ids stop. */
 export const UNOWNED = {
   hosted: "a replicated write after a plain write's ids",
@@ -454,6 +457,8 @@ const ARGUED = "argued mutation no object";
 /** Arguments a query declaring none never named. */
 const ECHOED = { extra: "x", n: 1 };
 /** The writer the replica's held rows go under. */
+/** {@link Replay.buried}: a text whose deletion starts a pass. */
+const BURIED = 20_000;
 const WRITER = Hex.encode(Writer.replica(REPLICA).bytes);
 /** The `pair` shape's text once a hosted write grew it, and what the other device's record adds
  * over it: together past a document's 1 MiB, each alone within it. */
@@ -1154,8 +1159,11 @@ export class Replay {
     });
   }
 
-  /** A row whose logged `refs` stands empty, an open having granted its capability. */
-  async #disclosed(): Promise<{
+  /** A row whose logged `field` stands `empty`, an open having granted its capability. */
+  async #disclosed(
+    field = REFS,
+    empty: Value = [],
+  ): Promise<{
     key: string;
     id: string;
     kind: Kind;
@@ -1171,13 +1179,13 @@ export class Replay {
     await this.#settle();
     const id = this.#ids.get(key);
     if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
-    const kind = this.#app.installation.kinds.get(App.TABLE)?.get(REFS);
-    if (kind === undefined) this.#fail("threw", "the app declares no refs kind");
+    const kind = this.#app.installation.kinds.get(App.TABLE)?.get(field);
+    if (kind === undefined) this.#fail("threw", `the app declares no ${field} kind`);
     this.#counter += 1;
     await this.#push([
       this.#sent(
         "lay",
-        { id, field: REFS, value: [] },
+        { id, field, value: empty },
         this.#counter,
         key,
         false,
@@ -1185,7 +1193,7 @@ export class Replay {
         undefined,
         (rows) => {
           const held = rows.get(key);
-          if (held !== undefined) rows.set(key, { ...held, refs: [] });
+          if (held !== undefined && field === REFS) rows.set(key, { ...held, refs: [] });
         },
       ),
     ]);
@@ -1199,22 +1207,20 @@ export class Replay {
       (each) => valueField(each, "rowId") === id,
     );
     const capped = valueItems(valueField(change ?? null, "caps") ?? []).find(
-      (each) => valueText(valueField(each, "field")) === REFS,
+      (each) => valueText(valueField(each, "field")) === field,
     );
     if (capped === undefined || typeof pageUpTo !== "bigint")
       this.#fail(
         "read",
-        `the page disclosed no refs capability: ${valueItems(
+        `the page disclosed no ${field} capability: ${valueItems(
           valueField(change ?? null, "caps") ?? [],
         )
           .map((each) => valueText(valueField(each, "field")))
           .join(",")}`,
       );
+    const held = fieldValue(valueField(change ?? null, "fields"), field) ?? null;
     const handed = {
-      cap: Seal.held(
-        valueText(valueField(capped, "tag")),
-        fieldValue(valueField(change ?? null, "fields"), REFS) ?? null,
-      ),
+      cap: Seal.held(valueText(valueField(capped, "tag")), held),
       upTo: pageUpTo,
     };
     const opened = Registry.value(
@@ -1227,8 +1233,8 @@ export class Replay {
             {
               table: App.TABLE,
               rowId: id,
-              field: REFS,
-              digest: hashValue(Domain.PLAIN, []),
+              field,
+              digest: hashValue(Domain.PLAIN, held),
               ...handed,
             },
           ],
@@ -1239,7 +1245,10 @@ export class Replay {
     const cap = valueField(granted ?? null, "cap");
     const upTo = valueField(granted ?? null, "upTo");
     if (typeof cap !== "string" || typeof upTo !== "bigint")
-      this.#fail("threw", `the open of refs granted ${JSON.stringify(granted ?? null, int64s)}`);
+      this.#fail(
+        "threw",
+        `the open of ${field} granted ${JSON.stringify(opened, int64s).slice(0, 400)}, held ${JSON.stringify(held)}`,
+      );
     await this.#settle();
     return { key, id, kind, granted: { cap, upTo } };
   }
@@ -1305,6 +1314,72 @@ export class Replay {
         throw error;
       } finally {
         Object.defineProperty(LogField.prototype, "fold", folds);
+      }
+    });
+  }
+
+  /** docs/spec/fields/log.yaml, Dead: `devices` devices each type once in the text of a row's logged
+   * {@link FOLIO}, all from the state its insert left, and the device that placed the text deletes it, so
+   * the settle that folds the deletion buries what it deleted. Then that device types again. Answers
+   * the most index ranges a settle read, what the row's link is and the text it holds. */
+  async buried(
+    devices: number,
+  ): Promise<{ failure?: Failure; ranges: number; link: string; text: string }> {
+    return await this.#quiet(async () => {
+      const out = { ranges: 0, link: "", text: "" };
+      try {
+        await this.#guard(async () => {
+          const { key, id, kind, granted } = await this.#disclosed(FOLIO, { text: "", parts: [] });
+          const settled = async (): Promise<void> => {
+            const { failed } = await this.#registry.drain(JOBS);
+            if (failed.length > 0) this.#fail("threw", `a settle failed: ${failed.join("; ")}`);
+          };
+          const fold = new Fold(kind, Fold.TOP);
+          const text = (value: Value | undefined): string =>
+            valueText(valueField(value ?? null, "text"));
+          const lay = (
+            from: Fold,
+            written: string,
+            clock: number,
+            replica = REPLICA,
+          ): [Sent, number] =>
+            this.#lay(key, id, from, { text: written, parts: [] }, clock, granted, replica, FOLIO);
+          const linked = (): string => {
+            const control = this.#store.docs("rowControls").find((doc) => doc.rowId === id);
+            const link = Registry.value(control?.link);
+            return `${valueText(valueField(link, "kind"))} ${valueText(valueField(link, "message"))}`.trim();
+          };
+          const [placed, placing] = lay(fold, "a".repeat(BURIED), 0);
+          await this.#push([placed]);
+          await settled();
+          fold.settle(Writer.replica(REPLICA), placed.counter + 1, 1);
+          const base = fold.encode();
+          for (let at = 0; at < devices; at += 1) {
+            const replica = `e${at.toString(16).padStart(31, "0")}`;
+            const theirs = Fold.decode(kind, Fold.TOP, base);
+            const [sent] = lay(theirs, `${text(theirs.value(undefined))}b`, 0, replica);
+            await this.#push([sent], replica);
+            if (at % 100 === 99) await settled();
+          }
+          await settled();
+          const [emptied, next] = lay(fold, "", placing);
+          await this.#push([emptied]);
+          this.#registry.jobRanges = 0;
+          await settled();
+          out.ranges = this.#registry.jobRanges;
+          out.link = linked();
+          const [after] = lay(fold, "c", next);
+          await this.#push([after]);
+          await settled();
+          const row = this.#store
+            .docs(this.#store.scoped(App.TABLE))
+            .find((doc) => doc.key === key);
+          out.text = text(Registry.value(row?.folio));
+        });
+        return out;
+      } catch (error) {
+        if (error instanceof Stop) return { ...out, failure: error.failure };
+        throw error;
       }
     });
   }
@@ -9446,36 +9521,30 @@ export class Replay {
     value: Value,
     clock: number,
     granted: { cap: string; upTo: bigint },
+    /** Another device, whose first record this is. */
+    replica = REPLICA,
+    field = REFS,
   ): [Sent, number] {
-    this.#counter += 1;
-    const counter = this.#counter;
-    const writer = Writer.replica(REPLICA);
+    if (replica === REPLICA) this.#counter += 1;
+    const counter = replica === REPLICA ? this.#counter : 0;
+    const writer = Writer.replica(replica);
     const frontier = fold.frontier();
     const from = Math.max(clock, counter);
     const ops = fold.write(frontier, [writer, counter + 1], [writer, from], value);
     const minted = ops.reduce((sum, op) => sum + opMinted(op), 0);
     const row = new Logged(writer, counter + 1, UNSETTLED, frontier, ops);
     const sent: Sent = {
-      ...this.#sent(
-        "lay",
-        { id, field: REFS, value },
-        counter,
-        key,
-        false,
-        [],
-        undefined,
-        (rows) => {
-          const held = rows.get(key);
-          if (held !== undefined) rows.set(key, { ...held, refs: value });
-        },
-      ),
+      ...this.#sent("lay", { id, field, value }, counter, key, false, [], undefined, (rows) => {
+        const held = rows.get(key);
+        if (held !== undefined && field === REFS) rows.set(key, { ...held, refs: value });
+      }),
       clock: from,
       minted,
       logged: [
         {
           table: App.TABLE,
           rowId: id,
-          field: REFS,
+          field,
           row: arrayBuffer(row.encode()),
           argument: "value",
           ...granted,

@@ -1,0 +1,6 @@
+{
+  "side": "replay",
+  "check": "a settle that buries a deleted text reads each device that typed in it",
+  "owner": "push rebuild (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+  "cause": "the pass that buries a deleted text first meets the frontier of every device that ever wrote the field, one index range each (packages/embedded/src/component/sequenced/field.ts, #meet): 96 ranges at 30 devices, 216 at 150, 467 at 400. Run with 4,100 devices (`BURIED=4100`), the settle passes the 3,970 ranges its nested call is left, holds no log row to narrow to, and wedges the row on Convex's untyped `Too many reads in a single function execution`; the next write is taken and never shown. A keyring of 5,000 users with 3 devices each is past it. It takes a text kept in a field's log, one an `e.object` holds beside a list whose items hold a nested collaborative list. The pass is to read what it buries, never the field's writers, and a limit it meets is to be refused EMBEDDED_INADMISSIBLE limitExceeded (docs/spec/fields/log.yaml, Dead, Wedged; docs/spec/principles.yaml, Cost)"
+}

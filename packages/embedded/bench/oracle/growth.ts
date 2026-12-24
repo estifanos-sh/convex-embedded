@@ -33,7 +33,7 @@ import type { Json } from "../runner/json";
 import { Reds } from "./reds";
 import { Told } from "./told";
 import { Waited } from "./waited";
-import { type Jotted, Replay, type Trailed, UNOWNED } from "./replay";
+import { BURIES, type Jotted, Replay, type Trailed, UNOWNED } from "./replay";
 import { MASK } from "./app";
 import { Builders } from "./builders";
 import { Transport } from "../../src/server/transport";
@@ -2037,6 +2037,36 @@ export class Growth {
         `growth: ${wrong ? "RED " : ""}deployment ${n} logged records, ${most} a fold, ${poison === undefined ? "none refused" : `#${poison} refused by every fold`}: ${settles} settles, refused ${JSON.stringify(refused)}${failure === undefined ? "" : `, ${failure.message}`}`,
       );
     }
+    return { failed };
+  }
+
+  /** docs/spec/fields/log.yaml, Dead; docs/spec/principles.yaml, Cost: the settle that buries a
+   * deleted text reads no more for every device that ever typed in it ({@link Replay.buried}), and
+   * the row takes the next write. `BURIED` names other counts of devices: at 4,100 the settle
+   * passes Convex's reads and wedges the row. */
+  static async buried(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const listed = Replay.listed(BURIES) !== undefined;
+    let failed = 0;
+    let first: number | undefined;
+    let grew = false;
+    for (const devices of (process.env.BURIED ?? "30,150").split(",").map(Number)) {
+      const { failure, ranges, link, text } = await new Replay(SEED).buried(devices);
+      first ??= ranges;
+      grew ||= ranges > first;
+      const wrong = failure !== undefined || link !== "linked" || text.length !== devices + 1;
+      if (wrong) failed += 1;
+      print(
+        `growth: ${wrong ? "RED " : ""}deployment ${devices} devices typed in a text one deleted: ${ranges} index ranges a settle, the row ${link}, its text ${text.length} long${failure === undefined ? "" : `, ${failure.message}`}`,
+      );
+    }
+    if (grew !== listed) {
+      failed += 1;
+      print(
+        grew
+          ? `growth: RED deployment ${BURIES}`
+          : `growth: RED deployment ${BURIES} no longer: delete its row in bench/oracle/reds/`,
+      );
+    } else if (grew) print(`growth: listed deployment ${BURIES}`);
     return { failed };
   }
 
