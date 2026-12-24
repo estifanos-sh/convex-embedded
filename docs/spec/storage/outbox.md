@@ -112,7 +112,7 @@ states.
 A replicated mutation that waits to run on its device (runtime/kernel.yaml, Loaded) is a call in
 the outbox: the transaction that parks it lays its call under a mutation id of its own, marked
 waiting with its client's receipt key (Coded), in the order the calls arrived, each sealed
-argument sealed or a stand-in (fields/sealed.yaml, Laid). Its run is that
+argument a mark (fields/sealed.yaml, Laid). Its run is that
 mutation id's: the run names the waiting call it runs, so its commit reads no index of the outbox
 to find it, and that commit queues its push under the id and, in the same transaction, settles the
 waiting call before it lays any base, then lays the run's call whole under the same id, its

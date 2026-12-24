@@ -456,10 +456,9 @@ Laid:
     an object whose one field is `$laid`, a name Convex refuses from an application
     (runtime/value.yaml, Names): the bytes of the envelope its commit would seal from the generation
     the device holds, never asking the deployment; a one-item array of the plaintext for a verified
-    keyless audience (Audience); or null, a stand-in, where the deployment has not filed the
-    audience row, the device holds no generation, wrap or sender key of it, or no read named the
-    call's account as the one whose keys the device holds (runtime/kernel.yaml, Gated), since no
-    account seals or reads another's call. While its process lives, a call runs with the arguments
+    keyless audience (Audience); null and the argument as it was typed, a two-item array, where the
+    device cannot seal it (Typed); or null alone, a stand-in, where no read named the call's account
+    (runtime/kernel.yaml, Gated), since no one is known to have made it. While its process lives, a call runs with the arguments
     it was called with, whatever it was laid as. A file's sealed
     argument is laid as given, a storage id whose bytes were sealed at upload. A call whose sealed
     declaration names no sealed field of the schema or no audience is refused as it is laid,
@@ -474,13 +473,28 @@ Laid:
   from:
     [Call, Unkeyed, Audience, errors/codes.Unheld, runtime/value.Names, principles.Authorization]
 
+Typed:
+  rule: >-
+    A laid call keeps a sealed argument as it was typed where a read named its account and the
+    device cannot seal it: no deployment answered that account here, the keys held are another
+    account's, the deployment has not filed the audience row, one the call itself creates among
+    them, or the device holds no generation, wrap or sender key of it. It lies in the outbox under
+    the store's key, which the host keeps as it keeps a device key (storage/cipher.md, Key), and
+    nothing rewrites it: a kill, an emptying, a clear, the call's refusal or another account's stay
+    leaves it, so with no answer ever it stays until that person removes its refusal or the store is
+    reset (`lean/Embedded/Typed.lean`, `kept`, `stays`). Only the call's own run, as the account the
+    deployment accepted and never a token's claims, and the refusals listed in that account's
+    partition (mutations/revisions.yaml, Called) read it; no other account's call or list, trace,
+    devtools entry, error, forward, push or peer's frame holds it (`own`).
+  from: [Laid, runtime/kernel.Gated, principles.NoLoss, principles.Authorization]
+
 Relaid:
   rule: >-
     Laying a call is the one write of its sealed arguments, save a stand-in's: a later rewrite of
     the laid call (its gate, its partition or the account it names) changes only its outcome and
     keeps the arguments as laid, never the plaintext the device was called with, but a rewrite that
-    finds the call's account to be the one whose keys the device holds, while the process that was
-    called lives, lays a call holding a stand-in again whole, as Laid states.
+    finds a read has named the call's account, while the process that was called lives, lays a call
+    holding a stand-in again whole, as Laid states.
   from: [Laid, principles.OnePath, principles.Authorization]
 
 Looked:
@@ -578,8 +592,8 @@ Quoted:
     knows no value its run opened, and that revision keeps the `data` the deployment answered. Its caller hears it as thrown, and its receipt
     (runtime/tabs.yaml, Receipt), the caller's own channel, answers the caller's replay whole until
     the receipt goes. The `rejected` revision of a row the deployment refused keeps the `data` it
-    answered too, one that holds a replayed call among them, whose sealed arguments it holds as their
-    envelopes (mutations/revisions.yaml, Origin, Called): in both, that text is what the deployment itself
+    answered too, one that holds a replayed call among them, whose sealed arguments it holds as they
+    were laid (mutations/revisions.yaml, Origin, Called): in both, that text is what the deployment itself
     returned, not a value the device unsealed, since a handler there holds a keyed audience's value
     only as its envelope and a keyless one's as the plaintext it already stores. Of the device's
     records only those revisions hold it, in its encrypted files (storage/cipher.md), and no frame

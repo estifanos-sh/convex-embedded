@@ -352,11 +352,10 @@ Called:
     code alone where fields/sealed.yaml, Quoted, keeps no more, each sealed
     argument laid as a mark (fields/sealed.yaml, Laid) held as what it holds: its envelope's bytes,
     as an answer carries a sealed value apart from its document (fields/sealed.yaml, Delivered), a
-    keyless audience's plaintext, or null for a stand-in, so no mark reaches the application. A call
-    refused as its account was given up is sealed only with its maker's own keys: where the device
-    holds another account's, or none, each sealed argument is a stand-in, neither sealed as that
-    account nor laid plain by its view of the audience, and what was typed is lost, a known limit
-    until a call carries its author's key. The transaction
+    keyless audience's plaintext, what was typed where the device could not seal it
+    (fields/sealed.yaml, Typed), or null for a stand-in, so no mark reaches the application. A call
+    refused as its account was given up is sealed only with its maker's own keys, never as another
+    account or by its view of the audience. The transaction
     that settles the call writes it, and no row state of its own, since no row is restored from it,
     in its maker's partition, whichever the store stands in then or stood in when the call was laid
     (storage/outbox.md, Parked): the bound account's once a read named it, so whoever made the call
