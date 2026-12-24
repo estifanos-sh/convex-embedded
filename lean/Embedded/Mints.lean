@@ -15,11 +15,10 @@ entries in blocks of 32 consecutive counters (`Embedded.Insert`, `blocks`).
   claiming one key file it once (`shared_prefix`). A filed row reads the same after every later
   claim (`claim_lookup`), and the claimed key reads its own hosted id (`claim_reads`).
 - A settled counter's ordinary push files nothing, whatever it claims (`settled_files_nothing`):
-  its kept receipt answers it under the same seed and claim digest, `reclaimed` under the same
-  seed and another digest (`sequenced/replicas.ts`), `taken` under another seed
-  (`docs/spec/sync/reclaim.yaml, Taken`), and a dropped receipt `acked`. A resend of the claim a
-  counter settled, under its seed, answers what the first run took, whatever ids the retry's run
-  would take (`push_resend`). A `replayed` push's seed-only match is left out. A retired writer files nothing
+  its kept receipt answers it under the same seed, `taken` under another
+  (`docs/spec/sync/reclaim.yaml, Taken`), and a dropped receipt `acked`. A resend of the record a
+  counter settled answers what the first run took, whatever ids the retry's run would take
+  (`push_resend`). A retired writer files nothing
   (`retired_files_nothing`).
 - Two devices naming each other's new rows: before the other's insert files, the lookup reads what
   it read before (`docs/spec/storage/ids.md, Behind` binds an id naming no row), and after both
@@ -195,65 +194,62 @@ theorem cross_resolves {oa ob : Owner} {s : State} {a b : Claim}
     ⟨cb, lookup_other (Ne.symm hk), ca', claim_reads ca', claim_lookup ca' (claim_reads cb)⟩⟩
 
 /-- A writer's admission: the last counter it settled, if any (`readyThrough`), whether it is
-retired, and each settled counter's receipt while it is kept: the seed it ran under, the digest of
-the claim it ran (`sequenced/claim.ts`, `claimDigest`, over the record's inputs and none of its
-run's outputs), and the hosted ids it took (none for a refused record). -/
+retired, and each settled counter's receipt while it is kept: the seed it ran under, its claim
+(`docs/spec/mutations/admission.yaml, Claim`), and the hosted ids it took (none for a refused
+record). -/
 structure Writer where
   last : Option Nat
   retired : Bool
-  receipts : Nat → Option (Nat × Nat × List Nat)
+  receipts : Nat → Option (Nat × List Nat)
 
 def next (w : Writer) : Nat := match w.last with | none => 0 | some l => l + 1
 
 inductive Answer where
   | receipt (taken : List Nat)
-  | reclaimed
   | taken
   | acked
   | refused
   | outOfOrder
 
-/-- An ordinary push (not `replayed`) of counter `n` under seed `seed`, whose claim digests to `d`,
-with claims `xs` (`docs/spec/mutations/admission.yaml, Resend, Counter`;
-`docs/spec/sync/reclaim.yaml, Taken`). A settled counter files nothing: its kept receipt answers
-it under the same seed and digest, `reclaimed` under the same seed and another digest, `taken`
-under another seed, and a dropped receipt answers `acked`. A retired writer files nothing. The
+/-- An ordinary push (not `replayed`) of counter `n` under seed `seed` with claims `xs`
+(`docs/spec/mutations/admission.yaml, Resend, Counter`; `docs/spec/sync/reclaim.yaml, Taken`). A
+settled counter files nothing: its kept receipt answers it under the same seed, `taken` under
+another, and a dropped receipt answers `acked`. A retired writer files nothing. The
 next counter runs its claims, and a refused claim files a receipt alone. -/
-def push (o : Owner) (w : Writer) (s : State) (n seed d : Nat) (xs : List Claim) :
+def push (o : Owner) (w : Writer) (s : State) (n seed : Nat) (xs : List Claim) :
     Writer × State × Answer :=
   if n < next w then
     match w.receipts n with
-    | some (sd, dg, a) =>
-      (w, s, if sd = seed then (if dg = d then .receipt a else .reclaimed) else .taken)
+    | some (sd, a) => (w, s, if sd = seed then .receipt a else .taken)
     | none => (w, s, .acked)
   else if w.retired = true then (w, s, .refused)
   else if n = next w then
     let taken := match record o s xs with | some _ => xs.map (·.hosted) | none => []
     ({ w with last := some n,
-               receipts := fun m => if m = n then some (seed, d, taken) else w.receipts m },
+               receipts := fun m => if m = n then some (seed, taken) else w.receipts m },
       (record o s xs).getD s, .receipt taken)
   else (w, s, .outOfOrder)
 
 /-- A settled counter's push files nothing, whatever it claims. -/
-theorem settled_files_nothing {o : Owner} {w : Writer} {s : State} {n seed d : Nat}
-    {xs : List Claim} (hlt : n < next w) : (push o w s n seed d xs).2.1 = s := by
+theorem settled_files_nothing {o : Owner} {w : Writer} {s : State} {n seed : Nat}
+    {xs : List Claim} (hlt : n < next w) : (push o w s n seed xs).2.1 = s := by
   simp only [push, hlt, ite_true]
   cases w.receipts n with
   | none => rfl
   | some p => rfl
 
-/-- A resend of the claim a counter settled, under its seed, answers what the first run took,
+/-- A resend of the record a counter settled answers what the first run took,
 whatever hosted ids the retry's run would take (`ys`), and files nothing. -/
-theorem push_resend {o : Owner} {w : Writer} {s : State} {n seed d : Nat} {xs ys : List Claim}
+theorem push_resend {o : Owner} {w : Writer} {s : State} {n seed : Nat} {xs ys : List Claim}
     (hge : ¬ n < next w) (hr : w.retired = false) (he : n = next w) :
-    let r := push o w s n seed d xs
-    push o r.1 r.2.1 n seed d ys = (r.1, r.2.1, r.2.2) := by
+    let r := push o w s n seed xs
+    push o r.1 r.2.1 n seed ys = (r.1, r.2.1, r.2.2) := by
   subst he
   simp [push, hr, next]
 
 /-- A retired writer's push files nothing. -/
-theorem retired_files_nothing {o : Owner} {w : Writer} {s : State} {n seed d : Nat}
-    {xs : List Claim} (hr : w.retired = true) : (push o w s n seed d xs).2.1 = s := by
+theorem retired_files_nothing {o : Owner} {w : Writer} {s : State} {n seed : Nat}
+    {xs : List Claim} (hr : w.retired = true) : (push o w s n seed xs).2.1 = s := by
   by_cases hlt : n < next w
   · exact settled_files_nothing hlt
   · simp [push, hlt, hr]

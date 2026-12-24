@@ -750,7 +750,7 @@ Spent:
 Lowered:
   rule: >-
     When another writer's row a member holds pending leaves its fold as no row it was, refused or
-    answered with other ops, each own unsent row whose frontier names it is lowered before it
+    answered with other ops, each own unanswered row whose frontier names it is lowered before it
     leaves: every other writer with a row held pending, and a retired own writer whose row
     leaves, falls below its first one, to the highest row of that writer the log holds: the first
     one's row before it, past every row the log never holds (Spent), never the counter before it,

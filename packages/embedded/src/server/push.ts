@@ -192,7 +192,7 @@ export class Push {
 
   /** {@link CarriedLaw} */
   private async push(ctx: Ctx, sent: SentPush): Promise<PushAnswer> {
-    const contractId = wireContractId(sent.contract);
+    wireContractId(sent.contract);
     const request = decodeSentPush(sent);
     if (
       ReplicaName.decode(request.replicaId) === undefined ||
@@ -202,7 +202,7 @@ export class Push {
       throw replicaRefused();
     if (request.carried === true) Push.#carried(request);
     const { asks, ...pushed } = request;
-    const { answer, root } = await Call.push(ctx, pushed, this.installation, contractId);
+    const { answer, root } = await Call.push(ctx, pushed, this.installation);
     if (asks === undefined) return answer;
     const identity = Principal.token(await ctx.auth.getUserIdentity());
     return { ...answer, asks: await this.#asked(ctx, root, identity, asks) };

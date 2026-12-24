@@ -33,7 +33,7 @@ import {
   type Committed,
   type Refused,
 } from "./sequenced/answers";
-import { claimedEnvelope, claimedMints, claimedRows, keptRows } from "./sequenced/claim";
+import { keptRows } from "./sequenced/claim";
 import { Collect, type Dropped } from "./sequenced/collect";
 import { type Cut, applyCuts, cutValidator } from "./sequenced/cut";
 import { Field } from "./sequenced/field";
@@ -71,7 +71,7 @@ import { type Deferral, type HandedRow, type HeldAnswer, type Judgment } from ".
 import {
   type CrossAnswer,
   type CrossingArgs,
-  Envelopes,
+  enveloped,
   type Landed,
   type Patch,
   type Pushed as Sent,
@@ -92,13 +92,7 @@ import type {
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Admitted, Held, Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
-import type {
-  Bound,
-  Claim as ClaimLaw,
-  Gap,
-  Resend,
-} from "../../../../docs/spec/mutations/admission.yaml";
-import type { Lost } from "../../../../docs/spec/sync/push.yaml";
+import type { Bound, Gap, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import type {
   Superseded as SupersededLaw,
@@ -877,14 +871,8 @@ export class Cross {
     const admissions = this.#admissions;
     let answered: Awaited<ReturnType<typeof logged>> | undefined;
     if (pending !== undefined) {
-      const { tails: sent, hosted, ...unclaimed } = pending.ran.push;
-      const record = {
-        ...unclaimed,
-        envelope: claimedEnvelope(
-          new Envelopes(this.args.replicaId, this.args.contractId).encode(pending.pushed),
-          new Map(hosted.map(({ lineage, id }) => [lineage, id])),
-        ),
-      };
+      const { tails: sent, ...unclaimed } = pending.ran.push;
+      const record = { ...unclaimed, envelope: enveloped(this.args.replicaId, pending.pushed) };
       const handed = new Map<string, Handed>();
       for (const { field, tail } of sent)
         handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));
@@ -1112,39 +1100,28 @@ export class Cross {
     return { from, succeeds };
   }
 
-  /** {@link ClaimLaw} {@link Lost} */
   async #claimed(pushed: Sent) {
     const { args } = this;
-    const envelope = new Envelopes(args.replicaId, args.contractId).encode(pushed);
-    const minted = [...claimedMints(envelope)].map(([lineage, table]) => ({ table, lineage }));
-    const found = minted.length === 0 ? [] : await new Lineage(this.ctx.db).hosted(minted);
-    const hosted = new Map<string, string>();
-    for (const [at, { lineage }] of minted.entries()) {
-      const named = found[at];
-      if (typeof named === "string") hosted.set(lineage, named);
-    }
     const moved = await this.#moved(pushed);
     return {
       writer: this.#writer,
       ...(args.identity === undefined ? {} : { identity: args.identity }),
       root: args.replicaRoot,
-      envelope: claimedEnvelope(envelope, hosted),
+      envelope: enveloped(args.replicaId, pushed),
       clock: pushed.clock,
       minted: pushed.minted,
       ...(moved === undefined ? {} : { moved }),
-      rows: claimedRows(pushed),
       ...keptRows(pushed),
       acked: args.acked,
       epoch: args.epoch,
-      ...(args.replayed === undefined ? {} : { replayed: args.replayed }),
       ...this.#gap,
     };
   }
 
   /** {@link Gap} */
-  get #gap(): { replayed?: true; first?: true } {
+  get #gap(): { gap?: true } {
     const { replayed, asked = [] } = this.args;
-    return replayed === true && asked.length === 0 ? { replayed, first: true } : {};
+    return replayed === true && asked.length === 0 ? { gap: true } : {};
   }
 
   /** {@link Resend}, {@link Born} */

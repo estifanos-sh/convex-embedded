@@ -224,12 +224,6 @@ export const DIGEST_DECLARATION = {
     link: true,
     about: "The level a key draws in a visible digest tree.",
   },
-  recordClaim: {
-    path: "ledger/record-claim",
-    hash: "sha256",
-    link: false,
-    about: "A ledger record's claim.",
-  },
   basePage: {
     path: "ledger/base-page",
     hash: "sha256",

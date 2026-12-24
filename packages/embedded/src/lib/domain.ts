@@ -86,8 +86,6 @@ export class Domain {
   static readonly VISIBLE_VIEW = new Domain("convex-embedded/visible/view");
   /** The level a key draws in a visible digest tree. */
   static readonly VISIBLE_LEVEL = new Domain("convex-embedded/visible/level");
-  /** A ledger record's claim. */
-  static readonly RECORD_CLAIM = new Domain("convex-embedded/ledger/record-claim");
   /** A page a sealed base's frame carries, which its token names by this digest. */
   static readonly BASE_PAGE = new Domain("convex-embedded/ledger/base-page");
   /** An author's id. */
@@ -170,7 +168,6 @@ export class Domain {
     ["VISIBLE_ROOT", Domain.VISIBLE_ROOT],
     ["VISIBLE_VIEW", Domain.VISIBLE_VIEW],
     ["VISIBLE_LEVEL", Domain.VISIBLE_LEVEL],
-    ["RECORD_CLAIM", Domain.RECORD_CLAIM],
     ["BASE_PAGE", Domain.BASE_PAGE],
     ["AUTHOR", Domain.AUTHOR],
     ["ID_PREFIX", Domain.ID_PREFIX],

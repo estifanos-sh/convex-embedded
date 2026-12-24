@@ -23,7 +23,6 @@ import { Value } from "../client/value";
 import { Embedded } from "../schema/embedded";
 import { type Pair, Pairs } from "../schema/pairs";
 import { Mentions } from "../component/sequenced/mentions";
-import { claimedMints, type Envelope } from "../component/sequenced/claim";
 import type {
   Filed,
   Lineage,
@@ -33,7 +32,6 @@ import type {
   Unhosted,
 } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Behind, Spelled } from "../../../../docs/spec/storage/ids.md";
-import type { Claim as ClaimLaw } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Addressed, Calls, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Reads as Needed } from "../../../../docs/spec/fields/log.yaml";
 import type {
@@ -246,26 +244,6 @@ export class Lineages {
       if (named !== undefined) hosted.set(id, named);
     }
     return record(new Mentions(args).respell(hosted)) ?? args;
-  }
-
-  /** {@link ClaimLaw}, {@link Behind} */
-  async claims(envelope: Envelope): Promise<Map<string, string>> {
-    const minted = [...claimedMints(envelope)].map(([lineage, table]) => ({ table, lineage }));
-    const unseen = minted.filter(
-      ({ table, lineage }) =>
-        this.#hosted(table, lineage) === undefined &&
-        this.#minted.get(lineage)?.kind !== "inserted",
-    );
-    if (unseen.length > 0) await this.#look(unseen);
-    const hosted = new Map<string, string>();
-    for (const { table, lineage } of minted) {
-      const found = this.#hosted(table, lineage);
-      const held = this.#minted.get(lineage);
-      const named =
-        typeof found === "string" ? found : held?.kind === "inserted" ? held.id : undefined;
-      if (named !== undefined) hosted.set(lineage, named);
-    }
-    return hosted;
   }
 
   /** {@link Unhosted} */

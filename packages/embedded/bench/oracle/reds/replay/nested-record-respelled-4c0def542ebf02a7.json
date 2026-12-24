@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "nested record respelled",
-  "owner": "nested inputs (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-  "cause": "claimedEnvelope (packages/embedded/src/component/sequenced/claim.ts) spells each minted id of a record's arguments and checkpoints as the hosted id of the row it names, once an insert filed that row, so a record first sent before the row was there and sent again after it has another claim (docs/spec/mutations/admission.yaml, Claim) and is answered reclaimed, not from its receipt (docs/spec/sync/push.yaml, Lost): its device never hears the refusal, and settles as rejected a write the deployment applied"
-}

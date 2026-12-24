@@ -112,7 +112,6 @@ export const receiptValidator = () =>
   v.object({
     counter: v.number(),
     at: v.commitTs(),
-    claim: v.string(),
     seed: v.bytes(),
     outcome: settledValidator(),
     effects: v.optional(effectsValidator()),

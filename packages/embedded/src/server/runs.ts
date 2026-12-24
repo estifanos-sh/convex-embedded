@@ -46,7 +46,6 @@ export class Runs {
       replicaId: crossing.replicaId,
       replicaRoot: crossing.replicaRoot,
       ...(crossing.identity === undefined ? {} : { identity: crossing.identity }),
-      contractId: crossing.contractId,
       epoch: crossing.epoch,
       acked: crossing.acked,
       ...(from === undefined || succeeds === undefined ? {} : { moved: { from, succeeds } }),
@@ -86,7 +85,7 @@ export class Runs {
     const reserve = Runs.#reserve(step, target.installation);
     // docs/spec/mutations/replay.yaml, Budget
     try {
-      const ran = await target.replay(guarded, step.functionName, step.args, step, opened);
+      const ran = await target.replay(guarded, step.args, step, opened);
       await Runs.#held(ctx, standing, reserve);
       return { kind: "ran", ran };
     } catch (error) {

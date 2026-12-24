@@ -191,7 +191,7 @@ A device pushes its records over one session, one call at a time, oldest first, 
 mutation authored it at commit. The deployment admits a replica's records only in its counter's
 order: one past the next is answered `out-of-order` and sent again; one minting below the replica's
 clock is answered `clock` and authored again past it. A resend of a settled counter with the same
-claim is answered its receipt, never applied twice. A record pushed under another identity than the
+seed is answered its receipt, never applied twice. A record pushed under another identity than the
 one its replica was first admitted under is answered `unbound`: it settles nothing and stays queued
 until a session of its own identity pushes it. A call whose answer the network lost goes again as it
 was. A call that fails untyped, or whose socket Convex closes with an internal error, blames no
@@ -354,12 +354,12 @@ feed page whose ids do not hold writes nothing and installs a snapshot of the fi
   a replay with the call's result, and the id never commits again.
 - The replica identity persists before any write is acknowledged, and a commit sequence is never
   reissued across reopen.
-- A settled record is recognized by its replica's counter and its claim: a resend with the same
-  claim is answered its receipt, never applied again. A record whose answer was lost goes again byte
-  for byte and is answered from its receipt.
+- A settled record is recognized by its replica's counter and its seed, a random id its device drew
+  for it: a resend with the same seed is answered its receipt, never applied again, whatever else
+  its device rewrote in it since.
 - A replica restored from an older copy of its store, whose counters the copy pushed, is answered
   each such record's receipt where the copy pushed the same record, its true outcome;
-  `EMBEDDED_REPLAY_RECLAIMED`, settled rejected and archived, where it pushed another claim or the
+  `EMBEDDED_REPLAY_RECLAIMED`, settled rejected and archived, where the
   receipt retired; and `taken` where the deployment holds another record at that counter. Then it
   moves every unresolved record to a fresh writer and pushes the rest. It never retries into the
   refusal, and none of its records runs twice (`docs/spec/sync/reclaim.yaml, Settled`).

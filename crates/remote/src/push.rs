@@ -74,8 +74,6 @@ pub struct RuntimeWireIdentity {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PushEnvelope {
     pub mutation_id: String,
-    /// docs/spec/sync/push.yaml, Sent
-    pub logical_fingerprint: [u8; 8],
     pub commit_seq: i64,
     pub runtime: RuntimeWireIdentity,
     pub function: String,
@@ -165,12 +163,6 @@ impl PushEnvelope {
             })
             .collect::<Vec<_>>();
         let unfolded = unnamed(queued.unfolded, &held);
-        let logical_fingerprint = push
-            .logical_fingerprint
-            .get(..16)
-            .and_then(|digits| u64::from_str_radix(digits, 16).ok())
-            .ok_or_else(|| RemoteError::protocol("push envelope names no logical fingerprint"))?
-            .to_be_bytes();
         let uploads = usize::try_from(push.uploads)
             .map_err(|_| RemoteError::protocol("push names more uploads than it can hold"))?;
         Ok(Self {
@@ -215,7 +207,6 @@ impl PushEnvelope {
             sealed: queued.sealed,
             roots: Vec::new(),
             mutation_id: push.mutation_id,
-            logical_fingerprint,
             commit_seq: push.commit_seq,
             runtime: RuntimeWireIdentity {
                 schema_hash: push.runtime.schema_hash,
@@ -450,12 +441,10 @@ impl PushEnvelope {
             entry.push(("m", Json::Owned(count(self.minted))));
         }
         entry.push((SENT_FUNCTION, Json::Text(&self.function)));
-        let mut prints = Vec::with_capacity(8 * (1 + if rows { self.rows.len() } else { 0 }));
-        prints.extend(self.logical_fingerprint);
-        if rows {
-            prints.extend(self.rows.iter().flat_map(|row| row.print));
+        if rows && !self.rows.is_empty() {
+            let prints = self.rows.iter().flat_map(|row| row.print).collect();
+            entry.push(("p", Json::Owned(Value::Bytes(prints))));
         }
-        entry.push(("p", Json::Owned(Value::Bytes(prints))));
     }
 
     /// docs/spec/mutations/admission.yaml, Asked

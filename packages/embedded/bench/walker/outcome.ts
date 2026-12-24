@@ -41,7 +41,6 @@ const decodeAdmit = (name: string): Admit => {
     case "unbound":
     case "after":
     case "retired":
-    case "other":
     case "taken":
     case "past":
     case "behind":

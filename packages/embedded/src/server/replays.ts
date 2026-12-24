@@ -14,10 +14,9 @@ import { Meter, type Opened } from "../component/meter";
 import { Hex } from "../lib/digest";
 import { Reader } from "../lib/reader";
 import type { Beyond } from "../component/pushed";
-import { claimedRows, keptRows } from "../component/sequenced/claim";
+import { keptRows } from "../component/sequenced/claim";
 import { type Cut } from "../component/sequenced/cut";
 import { Tail, type Tailed } from "../component/sequenced/tail";
-import { wireContractId } from "../contract/wire";
 import { Domain } from "../lib/domain";
 import { hostedError, inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
@@ -33,7 +32,6 @@ import { fieldValue } from "../schema/field";
 import { ReplicaName } from "../component/replicaname";
 import { equalValues } from "../sequence/values";
 import {
-  Envelopes,
   type Forwarded,
   type Join,
   type Joined,
@@ -478,17 +476,10 @@ export class Replays {
 
   /** {@link Admitted}, {@link Hold}, {@link Rendered}, {@link Born},
    * {@link Unnamed} */
-  async replay(
-    ctx: Ctx,
-    functionName: string,
-    sent: unknown,
-    step: Step,
-    opened: Opened,
-  ): Promise<Ran> {
+  async replay(ctx: Ctx, sent: unknown, step: Step, opened: Opened): Promise<Ran> {
     const { installation } = this.mutation;
     const authored = this.mutation.declaration.argued(sent);
     const { pushed, identity } = step;
-    const contractId = wireContractId(step.contractId);
     const writer = ReplicaName.held(step.replicaId).writer.bytes.slice().buffer;
     const { prepared } = step;
     const files = pushed.files.map(({ ordinal, frame, storageId }, at) => ({
@@ -613,19 +604,10 @@ export class Replays {
       writer,
       ...(identity === undefined ? {} : { identity }),
       root: step.replicaRoot,
-      hosted: [
-        ...(await capture.lineages.claims(
-          new Envelopes(step.replicaId, contractId).encode({
-            ...pushed,
-            args: authored,
-            functionName,
-          } satisfies Pushed),
-        )),
-      ].map(([lineage, id]) => ({ lineage, id })),
       clock: pushed.clock,
       minted: pushed.minted,
       ...(step.moved === undefined ? {} : { moved: step.moved }),
-      rows: claimedRows(pushed),
+      rows: pushed.fields.map(({ row }) => row),
       ...keptRows(pushed),
       acked: step.acked,
       epoch: step.epoch,

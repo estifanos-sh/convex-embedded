@@ -81,7 +81,7 @@ Sent:
     after a reset (sync/reset.md, Pushed); never the deployment's address, for a deployment answers
     only its own pushes. Its record goes as compactly: each key one letter, an absent list for
     one empty, an insert as the id the device minted for it, schedules and uploads as counts, the
-    logical fingerprint's first eight bytes, then the digest of each row it wrote (Answered), and
+    digest of each row it wrote (Answered), and
     each collaborative field it wrote as its ops and the digest of the value its argument was handed
     (fields/log.yaml, Prepared). Any list that grows with the rows, fields or items a record writes
     goes in pages of at most Convex's 8,192 array items, so a record writing up to Convex's 16,000
@@ -164,7 +164,7 @@ Resent:
     Isolated for one it had prepared first), on a session of its own that holds no query subscription and carries no other
     call, names no writer to seal (sync/reclaim.yaml, Sealed), its `upload` and `forward` calls held until that record is answered. Only a record that
     fails untyped again there, the one call of a session nothing else shares, goes as a stub
-    (Stubbed), which carries the record's seed, so a counter the deployment already filed answers its receipt, matched by that seed alone (mutations/admission.yaml, Claim) and only a counter never filed is filed
+    (Stubbed), which carries the record's seed, so a counter the deployment already filed answers its receipt (mutations/admission.yaml, Claim) and only a counter never filed is filed
     refused in the deployment's words (Refused): a record that committed is never stubbed, a 1011 from a query or another call refuses no valid write, a record whose failure is deterministic is
     refused the first time it fails alone, and none is retried forever. A stub that fails untyped ends replication (Ended; Untyped). A record answered `stale` (fields/log.yaml, Prepared) is sent again once (Prepared), as its answer arrives, the same counter and seed, prepared first: a fresh call whose first crossing prepares it from the deployment's head and whose transaction runs its handler once on what it prepared, so it is never answered `stale` again and no wait follows it: its filing crossing that still finds an argument other than the one it prepared, which only a fault can cause, files the record refused `EMBEDDED_REJECTED`, the invariant its error's data (Refused), so its counter is spent in order and the device keeps it as a `rejected` revision from that receipt, its handler run no third time; one that fails untyped goes again alone, still prepared first (Isolated). Every record then queued behind it that names a field it names was made without what others wrote there too, so one `stale` speaks for all of them: each goes prepared first from its first call, in whatever state it is sent, until the last record then queued is answered. So a backlog of n records behind another writer files in n + 1 calls, and one more for each `stale` answer lost before it is heard; the device keeps none of this in its store, and a restart hears `stale` once more (`lean/Embedded/Law.lean` decides one history of three records, `backlog_linear`, and the same with a `stale` answer lost, `backlog_lost`). Once the record is answered the device pipelines again on its
     session. A close Convex marks as load (1013: a full queue, a conflict past Convex's retries) or
@@ -217,9 +217,8 @@ Lost:
     no failure on a record for one alone (Resent). A call whose answer was lost goes again on the
     next socket as it was, its ids bound as its sender holds them (storage/ids.md, Bound), and a
     committed record is answered from its receipt, the one its writer's admission row holds or a
-    page it moved to, an own or a carried record's alike (mutations/admission.yaml, Resend), whose
-    claim no spelling of its ids changes (mutations/admission.yaml, Claim), or reclaimed once the
-    receipt retired (sync/reclaim.yaml,
+    page it moved to, an own or a carried record's alike (mutations/admission.yaml, Resend), or
+    reclaimed once the receipt retired (sync/reclaim.yaml,
     Settled). A receipt keeps the commit timestamp of the call that settled its record, and an
     answer from it names that timestamp (`at`), which the device settles the record at in place of
     the resend's own: the rows that record wrote are the deployment's from that commit, so a page

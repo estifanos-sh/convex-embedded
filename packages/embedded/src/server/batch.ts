@@ -2,7 +2,6 @@ import { type Infer, type Value, v } from "convex/values";
 import { budgetValidator } from "./nest";
 import { cellValidator } from "./watched";
 
-import { Hex } from "../lib/digest";
 import { hostedError } from "../lib/error";
 import { Minted } from "../lib/minted";
 import { Inserts } from "./inserts";
@@ -200,7 +199,6 @@ export const pushedValidator = () =>
     minted: v.number(),
     fields: v.array(pushedFieldValidator()),
     held: v.optional(v.array(heldFieldValidator())),
-    logicalFingerprint: v.string(),
     idPaths: v.optional(v.any()),
     mutationTime: v.number(),
     randomSeed: v.string(),
@@ -247,7 +245,7 @@ export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
 /**
  * A record as its device sends it ({@link Sent}), each key one letter: `n` its function, `a` its
  * arguments, `c` its counter, `k` its clock, `m` the ids it minted (absent for none), `s` its seed,
- * `t` its time, `p` its logical fingerprint's eight bytes then each row's print, `i` the id it
+ * `t` its time, `p` the eight-byte print of each row it wrote, `i` the id it
  * minted for each row it inserted, which names the row's table, joined by `,`, `w` its fields' rows
  * and `h` its held fields, each {@link Paged}, a held field's rows too, `d` its id paths, `e` and `u` how many functions it scheduled and upload URLs it made,
  * `f` its files, `q` the rows its run read ({@link Reads}) as one {@link Packed} string, `b` the
@@ -267,7 +265,7 @@ export const sentValidator = () => {
     m: v.optional(v.number()),
     s: pushed.randomSeed,
     t: pushed.mutationTime,
-    p: v.bytes(),
+    p: v.optional(v.bytes()),
     i: v.optional(v.string()),
     w: v.optional(pagedValidator(pushedFieldValidator())),
     h: v.optional(
@@ -300,12 +298,8 @@ export type SentRecord = Infer<ReturnType<typeof sentValidator>>;
 export function decodeSent(sent: SentRecord): Pushed {
   const ordinals = (count: number | undefined) =>
     Array.from({ length: count ?? 0 }, (_, ordinal) => ({ ordinal }));
-  const prints = new Uint8Array(sent.p);
-  if (prints.length < 8 || prints.length % 8 !== 0)
-    throw hostedError(
-      "EMBEDDED_INVALID_ARGUMENT",
-      "A record's prints are its fingerprint's eight bytes and eight bytes a row.",
-    );
+  if (sent.p !== undefined && (sent.p.byteLength === 0 || sent.p.byteLength % 8 !== 0))
+    throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A record's prints are eight bytes a row.");
   const inserts = sent.i ?? "";
   for (const localId of new Inserts(inserts).minted)
     if (Minted.decode(localId) === undefined)
@@ -318,8 +312,7 @@ export function decodeSent(sent: SentRecord): Pushed {
     minted: sent.m ?? 0,
     randomSeed: sent.s,
     mutationTime: sent.t,
-    logicalFingerprint: Hex.encode(prints.subarray(0, 8)),
-    ...(prints.length > 8 ? { rows: prints.slice(8).buffer } : {}),
+    ...(sent.p === undefined ? {} : { rows: sent.p }),
     inserts,
     fields: sent.w === undefined ? [] : Paged.decode(sent.w),
     ...(sent.h === undefined
@@ -614,7 +607,6 @@ export const routedAnswerCrossing = new Crossed(routedAnswerValidator);
 export const routedCrossing = new Crossed(() =>
   v.object({
     push: pushValidator().omit("record"),
-    contractId: v.string(),
     record: crossedValidator(),
     session: v.optional(sessionValidator()),
   }),
@@ -629,7 +621,6 @@ export const replayValidator = () =>
     replicaId: v.string(),
     replicaRoot: v.string(),
     identity: v.optional(v.string()),
-    contractId: v.string(),
     epoch: epochValidator(),
     acked: v.number(),
     /** {@link Moved} */
@@ -729,7 +720,6 @@ export const steppedValidator = () =>
     /** {@link Hold} */
     push: v.object({
       ...loggingValidator().omit("envelope").fields,
-      hosted: v.array(v.object({ lineage: v.string(), id: v.string() })),
       tails: tailsValidator(),
     }),
     kinds: v.array(v.object({ field: v.string(), kind: v.any() })),
@@ -846,7 +836,6 @@ export const crossingValidator = () =>
   v.object({
     ...pushValidator().omit("kind", "record", "held").fields,
     identity: v.optional(v.string()),
-    contractId: v.string(),
     held: v.optional(heldCallValidator()),
     record: v.optional(crossedValidator()),
     /** {@link Hold}, docs/spec/sync/push.yaml, Resent */
@@ -1125,27 +1114,9 @@ export const mutationTransportValidator = () =>
 export const mutationTransportCrossing = new Crossed(mutationTransportValidator);
 
 /** {@link Claim} */
-export class Envelopes {
-  constructor(
-    private readonly replicaId: string,
-    private readonly contractId: string,
-  ) {}
-
-  encode(pushed: Pushed): Envelope {
-    return {
-      replicaId: this.replicaId,
-      mutationId: pushed.counter,
-      logicalFingerprint: pushed.logicalFingerprint,
-      runtime: this.contractId,
-      functionName: pushed.functionName,
-      args: pushed.args,
-      idPaths: pushed.idPaths ?? null,
-      mutationTime: pushed.mutationTime,
-      randomSeed: new TextEncoder().encode(pushed.randomSeed).slice().buffer,
-      localSchedules: pushed.schedules,
-      uploads: pushed.uploads,
-      revisionCheckpoints: pushed.revisionCheckpoints,
-      inserts: pushed.inserts,
-    };
-  }
-}
+export const enveloped = (replicaId: string, pushed: Pushed): Envelope => ({
+  replicaId,
+  mutationId: pushed.counter,
+  randomSeed: new TextEncoder().encode(pushed.randomSeed).slice().buffer,
+  inserts: pushed.inserts,
+});

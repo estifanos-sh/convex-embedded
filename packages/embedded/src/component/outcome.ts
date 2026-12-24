@@ -55,7 +55,6 @@ export type Admit<R extends Receipted = Receipted> =
         | "unbound"
         | "after"
         | "retired"
-        | "other"
         | "taken"
         | "past"
         | "behind"
@@ -379,8 +378,6 @@ export class Outcome {
         return Outcome.#told(entry, "out-of-order");
       case "retired":
         return Outcome.#told(entry, "acked");
-      case "other":
-        return Outcome.#told(entry, "reclaimed");
       case "taken":
         return Outcome.#told(entry, "taken");
       case "receipted":

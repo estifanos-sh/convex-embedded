@@ -652,7 +652,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 };
                 caps?: true;
                 carried?: true;
-                contractId: string;
                 epoch: string | null;
                 from?: number;
                 held?: {
@@ -774,7 +773,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     }>;
                     idPaths?: any;
                     inserts: string;
-                    logicalFingerprint: string;
                     minted: number;
                     mutationTime: number;
                     oversize?: number;

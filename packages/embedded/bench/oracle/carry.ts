@@ -356,7 +356,6 @@ export class Carry {
             receipts.file({
               counter,
               at: ctx.db.vars.commitTs,
-              claim: "c".repeat(64),
               seed: new ArrayBuffer(32),
               outcome: "merge",
               effects: {

@@ -10,8 +10,8 @@ Refused:
 Settled:
   rule: >-
     At or below `readyThrough` a record goes under the old writer until answered: by its receipt if
-    the copy pushed it (its true outcome), `taken` where the deployment holds another record of
-    another seed there (Taken), else `reclaimed`, settled rejected and archived, never sent again.
+    the copy pushed it (its true outcome), `taken` where the deployment holds another record
+    there (Taken), else `reclaimed`, settled rejected and archived, never sent again.
     No record past it goes under the old writer once one was answered so, so the rotation moves
     none the deployment admitted, whatever a crash takes of a settle.
   from: [Refused, principles.NoLoss]

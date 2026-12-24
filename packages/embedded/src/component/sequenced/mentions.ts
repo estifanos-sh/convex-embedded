@@ -1,9 +1,8 @@
 import { Minted } from "../../lib/minted";
 import { record } from "../../lib/record";
-import type { Claim } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Behind } from "../../../../../docs/spec/storage/ids.md";
 
-/** {@link Behind} {@link Claim} */
+/** {@link Behind} */
 export class Mentions {
   constructor(private readonly value: unknown) {}
 
@@ -27,7 +26,7 @@ export class Mentions {
     return out;
   }
 
-  /** {@link Claim} */
+  /** {@link Behind} */
   respell(hosted: ReadonlyMap<string, string>): unknown {
     if (hosted.size === 0) return this.value;
     const rewrite = (held: unknown): unknown => {

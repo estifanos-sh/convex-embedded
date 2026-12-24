@@ -323,8 +323,6 @@ const SHARED: ReadonlySet<string> = new Set([
 ]);
 /** {@link Replay.strewn}'s rows one record starts, few enough that every limit holds it. */
 const STARTING = 100;
-/** {@link Replay.respelled}'s row in `reds/`: a resend whose claim an insert respelled. */
-const RESPELLED = "nested record respelled";
 /** {@link Replay.argued}'s row in `reds/`: a mutation handed arguments that are no object. */
 const ARGUED = "argued mutation no object";
 /** Arguments a query declaring none never named. */
@@ -3074,7 +3072,7 @@ export class Replay {
                     k: record.k ?? record.c,
                     s: record.s ?? "0".repeat(32),
                     t: EPOCH + record.c,
-                    p: printed(record.s ?? "0".repeat(32), record.inserts ?? []),
+                    ...printed(record.s ?? "0".repeat(32), record.inserts ?? []),
                     ...(record.i === undefined
                       ? {}
                       : { i: record.i, m: record.i.split(",").length }),
@@ -3096,16 +3094,19 @@ export class Replay {
                 (answer) => JSON.stringify(valueField(Registry.value(answer), "answers"), int64s),
                 (error: unknown) => `threw ${message(error)}`,
               );
-          // docs/spec/sync/push.yaml, Answered: after the record's own eight bytes, the device
-          // prints each row its run inserts by its place among the record's inserts, as the run
-          // leaves it, before its id binds.
-          const printed = (seed: string, rows: readonly Record<string, Value>[]): ArrayBuffer => {
+          // docs/spec/sync/push.yaml, Answered: the device prints each row its run inserts by its
+          // place among the record's inserts, as the run leaves it, before its id binds.
+          const printed = (
+            seed: string,
+            rows: readonly Record<string, Value>[],
+          ): { p?: ArrayBuffer } => {
+            if (rows.length === 0) return {};
             const [prints, sip] = [new Prints(), new Sip(seed)];
-            const out = new Uint8Array((rows.length + 1) * 8);
+            const out = new Uint8Array(rows.length * 8);
             rows.forEach((row, place) =>
-              out.set(prints.wrote(sip, place, row, [], new Map()), (place + 1) * 8),
+              out.set(prints.wrote(sip, place, row, [], new Map()), place * 8),
             );
-            return out.buffer;
+            return { p: out.buffer };
           };
           const resent = { c: 0, n: "parent", a: { key: "resent" } };
           const first = await send(resent);
@@ -3285,13 +3286,54 @@ export class Replay {
             inserts: [{ room, user: principal }],
           };
           await send(seat);
-          const changed = await send({ ...seat, a: { room, user: "oracle|eve" }, replayed: true }, [
-            keyless(room, App.ROOMS),
+          // docs/spec/sync/keys.yaml, Borne; docs/spec/mutations/admission.yaml, Claim: a resend of
+          // one seed is the record whatever arguments go beside it, and what it roots is judged by
+          // the receipt's inserts over the committed rows alone.
+          const [shared, elsewhere, secret] = await this.#store.write(async (ctx) => [
+            await ctx.app.insert(App.ROOMS, { kind: "shared" }),
+            await ctx.app.insert(App.ROOMS, { kind: "shared" }),
+            await ctx.app.insert(App.ROOMS, { kind: "private" }),
           ]);
-          if (keyrooted(App.ROOMS, room))
+          const resender = { principal, replica: "e3".repeat(16), anchor };
+          const seatOf = (c: number, room: string, low: number) => ({
+            c,
+            n: "seat",
+            a: { room, user: principal },
+            i: Replay.#minted(App.SEATS, resender.replica, low),
+            inserts: [{ room, user: principal }],
+          });
+          const [opened, closed] = [seatOf(0, shared, 0), seatOf(1, secret, 1)];
+          for (const each of [opened, closed]) await send(each, undefined, resender);
+          const swapped = { room: elsewhere, user: principal };
+          const strange = await send(
+            { ...opened, a: swapped, i: Replay.#minted(App.SEATS, resender.replica, 9) },
+            [keyless(elsewhere, App.ROOMS)],
+            resender,
+          );
+          if (keyrooted(App.ROOMS, elsewhere))
             return this.#fail(
               "refused",
-              `a replayed resend of the seating record with other arguments rooted ${room}: ${changed}`,
+              `a resend whose arguments seat its caller in ${elsewhere}, which its receipt's run did not, rooted it: ${strange}`,
+            );
+          const unkeyed = await send(
+            { ...closed, a: swapped },
+            [keyless(secret, App.ROOMS)],
+            resender,
+          );
+          if (keyrooted(App.ROOMS, secret))
+            return this.#fail(
+              "refused",
+              `a resend with other arguments rooted ${secret}, whose committed row states it keyed, keyless: ${unkeyed}`,
+            );
+          const changed = await send(
+            { ...opened, a: swapped },
+            [keyless(shared, App.ROOMS)],
+            resender,
+          );
+          if (!keyrooted(App.ROOMS, shared))
+            this.#fail(
+              "refused",
+              `a resend with other arguments did not root ${shared}, which its receipt's run seated its caller in: ${changed}`,
             );
           const forged = await send({ ...resent, i: joined, replayed: true }, [
             keyless(room, App.ROOMS),
@@ -4473,7 +4515,6 @@ export class Replay {
             k: 0,
             s: "0".repeat(32),
             t: EPOCH,
-            p: new ArrayBuffer(8),
           },
           asks: {
             written: [...asks(earlier, room, "c"), ...asks(current, room, "c")],
@@ -4495,7 +4536,6 @@ export class Replay {
             k: 0,
             s: "0".repeat(32),
             t: EPOCH,
-            p: new ArrayBuffer(8),
           },
           asks: { written: asks(current, room, "d"), released: [], sweep: current },
         });
@@ -5466,8 +5506,8 @@ export class Replay {
   /** docs/spec/sync/push.yaml, Lost; docs/spec/mutations/admission.yaml, Claim: a record naming a
    * row by the id another device minted, first sent before the deployment held that row, refused
    * (`label`) or applied (`parent`), is answered from its receipt when it goes again once the row
-   * is there, as first spelled and with the hosted id its device has since learned; one whose
-   * arguments differ, and so its fingerprint, is another record. */
+   * is there, as first spelled and with the hosted id its device has since learned; one of another
+   * seed is another record. */
   async respelled(): Promise<Failure[]> {
     return await this.#judged(async () => {
       const [ours, theirs] = ["c4".repeat(16), "c5".repeat(16)];
@@ -5476,7 +5516,7 @@ export class Replay {
         c: number,
         n: string,
         a: Record<string, Value>,
-        print: number,
+        s: string,
         i?: string,
       ): Promise<Record<string, unknown>> => {
         const answer = await this.#registry.mutation(App.PUSH, {
@@ -5490,9 +5530,8 @@ export class Replay {
               a,
               c,
               k: c,
-              s: "0".repeat(32),
+              s,
               t: EPOCH + c,
-              p: new Uint8Array(8).fill(print).buffer,
               ...(i === undefined ? {} : { i, m: 1 }),
             },
           },
@@ -5504,40 +5543,33 @@ export class Replay {
         const { outcome, error, effects } = told;
         return JSON.stringify({ outcome, error, effects }, int64s);
       };
-      let lost = 0;
       for (const [at, name] of ["label", "parent"].entries()) {
         const minted = Replay.#minted(App.TABLE, theirs, at);
+        const seed = `${at}`.repeat(32);
         const args = (id: string): Record<string, Value> =>
           name === "label" ? { id, label: "ours" } : { key: id };
-        const first = await send(ours, at, name, args(minted), at);
+        const first = await send(ours, at, name, args(minted), seed);
         const key = this.#key();
-        await send(theirs, at, "insert", { key }, at, minted);
+        await send(theirs, at, "insert", { key }, seed, minted);
         const hosted = this.#row(key)._id;
         for (const [how, id] of [
           ["as it first went", minted],
           ["under the row's hosted id", hosted],
         ] as const) {
-          const again = await send(ours, at, name, args(id), at);
-          if (Replay.listed(RESPELLED) !== undefined && spelled(again).includes("reclaimed"))
-            lost += 1;
-          else if (spelled(again) !== spelled(first))
+          const again = await send(ours, at, name, args(id), seed);
+          if (spelled(again) !== spelled(first))
             this.#red(
               "refused",
               `a ${name} naming a row the deployment did not hold was answered ${spelled(first)}, and sent again ${how} once the row was inserted ${spelled(again)}`,
             );
         }
-        const other = await send(ours, at, name, args(`${minted.slice(0, -1)}f`), at + 100);
-        if (!spelled(other).includes("reclaimed"))
+        const other = await send(ours, at, name, args(minted), "f".repeat(32));
+        if (!spelled(other).includes("taken"))
           this.#red(
             "refused",
-            `another ${name} at a filed counter was answered ${spelled(other)}, where its arguments are not the receipt's`,
+            `another record's ${name} at a filed counter was answered ${spelled(other)}, where its seed is not the receipt's`,
           );
       }
-      if (Replay.listed(RESPELLED) !== undefined && lost === 0)
-        this.#red(
-          "refused",
-          `every record sent again was answered from its receipt: delete its row ${RESPELLED} in bench/oracle/reds/`,
-        );
     });
   }
 
@@ -6748,7 +6780,6 @@ export class Replay {
                           k: 0,
                           s: "0".repeat(32),
                           t: EPOCH + counter,
-                          p: new ArrayBuffer(8),
                         },
                       }),
                   asks,
@@ -7976,7 +8007,6 @@ export class Replay {
                   k: 0,
                   s: "0".repeat(32),
                   t: EPOCH,
-                  p: new ArrayBuffer(8),
                 },
               },
             });
@@ -9402,7 +9432,6 @@ export class Replay {
         k: record.clock ?? record.counter,
         s: "0".repeat(32),
         t: EPOCH + record.counter,
-        p: new ArrayBuffer(8),
         ...(inserts.length > 0
           ? { i: inserts.join(","), m: record.minted ?? inserts.length }
           : record.minted === undefined
@@ -9668,7 +9697,6 @@ export class Replay {
           k: at,
           s: "0".repeat(32),
           t: EPOCH + at,
-          p: new ArrayBuffer(8),
         },
       });
       const [answer] = valueItems(valueField(pushed, "answers"));

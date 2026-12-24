@@ -24,7 +24,7 @@ import { LETTER } from "./judged";
 import { Paged } from "../../server/paged";
 import { Hex } from "../../lib/digest";
 import { Ancestry, type Move } from "./ancestry";
-import { type Envelope, claimDigest } from "./claim";
+import type { Envelope } from "./claim";
 import { Receipts } from "./receipts";
 import { Secret } from "./secret";
 import type { Admissions, Settled as SettledRow, Viewed } from "./admissions";
@@ -65,13 +65,10 @@ export interface Claimed {
   readonly minted: number;
   /** {@link Moved} */
   readonly moved?: Move | undefined;
-  readonly rows: readonly ArrayBuffer[];
   /** {@link Reminted} */
   readonly keyed?: Keyed | undefined;
-  /** {@link Resend} */
-  readonly replayed?: true | undefined;
   /** {@link Gap} */
-  readonly first?: true | undefined;
+  readonly gap?: true | undefined;
 }
 
 /** {@link Retired} */
@@ -228,10 +225,7 @@ export class Replicas {
         counter,
         readyThrough,
         receipt,
-        (held) =>
-          Hex.encode(new Uint8Array(held.seed)) === Hex.encode(new TextEncoder().encode(seed))
-            ? "receipted"
-            : "taken",
+        new TextEncoder().encode(seed),
         { sealed: row?.ended !== undefined },
       );
       return (
@@ -377,15 +371,19 @@ export class Replicas {
     counter: number,
     readyThrough: number,
     receipt: Receipt | null | undefined,
-    held: (receipt: Receipt) => "receipted" | "other" | "taken",
+    seed: Uint8Array,
     { behind = false, sealed = false, settled = false } = {},
   ): Admit<Receipt> {
     if (counter > readyThrough && sealed) return { kind: "sealed" };
     if (counter > readyThrough + 1 && !settled) return { kind: "past" };
     if (counter > readyThrough) return { kind: behind ? "behind" : "next" };
     if (receipt === null || receipt === undefined) return { kind: "retired" };
-    const kind = held(receipt);
-    return kind === "receipted" ? { kind, receipt } : { kind };
+    return Replicas.#claims(receipt, seed) ? { kind: "receipted", receipt } : { kind: "taken" };
+  }
+
+  /** {@link Claim} */
+  static #claims(this: void, receipt: Receipt, seed: Uint8Array): boolean {
+    return Hex.encode(new Uint8Array(receipt.seed)) === Hex.encode(seed);
   }
 
   static #answered(
@@ -477,22 +475,17 @@ export class Replicas {
   answer(): Answered | undefined {
     if (this.unbound) return Replicas.unbound();
     const readyThrough = this.row?.readyThrough ?? -1;
-    const { envelope, clock, rows, replayed, first } = this.claimed;
+    const { envelope, clock, gap } = this.claimed;
     const held = this.row?.clock ?? 0;
     const admit = Replicas.#admit(
       envelope.mutationId,
       readyThrough,
       this.receipt,
-      (receipt) =>
-        Hex.encode(new Uint8Array(receipt.seed)) !== Hex.encode(new Uint8Array(envelope.randomSeed))
-          ? "taken"
-          : replayed === true || receipt.claim === claimDigest(envelope, rows)
-            ? "receipted"
-            : "other",
+      new Uint8Array(envelope.randomSeed),
       {
         behind: clock < held,
         sealed: this.row?.ended !== undefined,
-        settled: replayed === true && first === true,
+        settled: gap === true,
       },
     );
     return Replicas.#answered(
@@ -506,13 +499,11 @@ export class Replicas {
   /** docs/spec/sync/keys.yaml, Borne */
   get exact(): Receipt | undefined {
     const { receipt, unbound } = this;
-    const { envelope, rows } = this.claimed;
+    const { randomSeed } = this.claimed.envelope;
     return unbound ||
       receipt === null ||
       receipt === undefined ||
-      Hex.encode(new Uint8Array(receipt.seed)) !==
-        Hex.encode(new Uint8Array(envelope.randomSeed)) ||
-      receipt.claim !== claimDigest(envelope, rows)
+      !Replicas.#claims(receipt, new Uint8Array(randomSeed))
       ? undefined
       : receipt;
   }
@@ -591,12 +582,11 @@ export class Replicas {
     fields: readonly Committed[] = [],
     verdicts?: HeldVerdicts,
   ): Promise<Answered> {
-    const { envelope, rows, keyed, clock, minted, acked, identity, root } = this.claimed;
+    const { envelope, keyed, clock, minted, acked, identity, root } = this.claimed;
     const counter = envelope.mutationId;
     const receipt: Receipt = {
       counter,
       at: this.db.vars.commitTs,
-      claim: claimDigest(envelope, rows),
       seed: envelope.randomSeed,
       outcome,
       ...(effects === undefined ? {} : { effects }),

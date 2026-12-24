@@ -144,21 +144,15 @@ Clock:
 
 Claim:
   rule: >-
-    A record's claim is one digest (`record-claim`) over the record and its envelope: replica,
-    mutation id, logical fingerprint (as its record sends it, sync/push.yaml, Sent),
-    runtime, function, arguments, id paths, time, seed, schedules, uploads, revisions and inserts,
-    so two sends are one record only when every input of its run agrees. A stub (sync/push.yaml, Refused) carries the seed of the record it stands for and no claim, for its device cannot spell the claim the receipt holds (an id a peer minted that the deployment resolved first spells it otherwise), so a stub of a counter already filed is matched by its seed alone, as Asked matches, and answered from its receipt. Its inserts go as the
-    record sends them, one string of the ids its device minted joined by `,` (sync/push.yaml,
-    Sent), so no count of rows a record inserts fails a call carrying its envelope untyped past
-    Convex's 8,192 items an array where plain Convex applies the record. Its arguments and revision
-    checkpoints are spelled as the deployment holds their ids, not as its sender bound them
-    (storage/ids.md, Bound): each minted id an earlier call's replay inserted, as the row it
-    inserted, and every other id as
-    the record sends it, whether the record is settled, refused or resent. Its field rows go as
-    written, for their values hold lineage ids, which no sender binds (storage/ids.md, Named). So a
-    resend meets the claim its receipt holds whichever spelling its device or a carrier bound
-    (sync/push.yaml, Lost; sync/peers.yaml, Carried), and its claim reads no table number of the
-    application's.
+    A record's claim is its seed, the mutation id its device drew for it: 16 bytes, sent whole and
+    compared whole, never the 32 bits its run's random numbers start from. It is drawn once, as the
+    record is minted, from entropy each open takes from its host and no store holds, so a restored
+    copy that mints another record at the same counter names another seed. So every send of a record
+    carries one claim, whichever ids its device or a carrier bound (storage/ids.md, Bound;
+    sync/peers.yaml, Carried), whatever was inserted between them and however its store rewrote it
+    (fields/log.yaml, Lowered), a stub of it too (sync/push.yaml, Refused), and two records of one
+    seed are one call (storage/outbox.md, Twice). The claim is the sender's word: the arguments sent
+    beside it are not compared, for a filed counter runs none of them (Resend).
   from: [Verdict]
 
 Resend:
@@ -169,16 +163,15 @@ Resend:
     error, each field its record left bare with the index the judge gave its pusher:
     sync/reclaim.yaml, Resent), and nothing its handler does on the resend commits: the push's one
     crossing finds the counter filed and throws its receipt's answer, which rolls back the handler's
-    nested call (sync/push.yaml, Refused); one resent with another claim of its seed is
-    answered `reclaimed` (`EMBEDDED_REPLAY_RECLAIMED`), unless the call marks its record `replayed`,
-    the record of a writer its store retired (sync/reclaim.yaml, Fresh), which its store may hold
-    only as its outbox kept the call (storage/outbox.md, Reconcile) and so cannot spell as first
-    sent: a replay is answered from the receipt its seed holds, as a stub and Asked are, and one at
-    an unfiled counter runs as any record, one whose receipt holds another seed,
-    another record, `taken` (sync/reclaim.yaml, Taken), and one at or below the acknowledged
-    counter `acked`, which retired its receipt, `acked`. The deployment takes the `replayed` mark
-    as the push states it (Bound), for no push names which of its root's writers its store retired
-    (a recovered store's newest writer may have pushed nothing yet). A held field's minted rows are no part
+    nested call (sync/push.yaml, Refused); one whose receipt holds another seed,
+    another record, is answered `taken` (sync/reclaim.yaml, Taken), and one at or below the
+    acknowledged counter, which retired its receipt, `acked`. A call marks its record `replayed`
+    where its writer is one its store retired (sync/reclaim.yaml, Fresh), which Gap alone reads, and
+    the deployment takes the mark as the push states it (Bound), for no push names which of its
+    root's writers its store retired (a recovered store's newest writer may have pushed nothing
+    yet). A record sends its inserts as one string of the ids its device minted joined by `,`
+    (sync/push.yaml, Sent), so no count of rows a record inserts fails its call untyped past
+    Convex's 8,192 items an array where plain Convex applies the record. A held field's minted rows are no part
     of the claim; one resent with rows minted again is answered as Reminted says. A writer keeps its receipts on its admission row (Slot) and, past what the row holds, in pages by counter range, each within Convex's 1,024 fields and 1 MiB a document. A resend of a filed counter is answered from the row's receipt or its page with every amend of it applied (Amended), so a writer's documents grow only with the receipts `acked` has not covered, which leave as it covers them (Retired), never with the records it pushed (principles.Cost). A receipt keeps its
     inserted rows as one string, each insert's hosted id at its ordinal's place joined by `,`, and
     no verdict of a collaborative field, which the settle decides and the push never answers
@@ -215,11 +208,9 @@ Asked:
     admitted, each named by its counter and its seed and no body, in counter order: the call's one
     crossing (runtime/limits/transactions.yaml, Replay) answers them all from their receipts, under the replica's Bound as its records run, each as Resend
     answers it, a seed its receipt does not hold answered `taken`, a counter past the replica's
-    `readyThrough` `out-of-order`; its receipt holds the seed for this. So an author pays for what
+    `readyThrough` `out-of-order`. So an author pays for what
     custody pushed for it the bytes of a counter and a seed, never the record again. The seed
-    stands in for Resend's claim: it is the record's own, drawn fresh at the record's mint from the
-    device's entropy, which every open seeds anew from its host, so a restored copy that mints
-    another record at the same counter names another seed and is answered `taken`; and a record
+    is the record's claim (Claim); and a record
     in a neighbour's custody is never rewritten, its device refusing the rewrite
     `EMBEDDED_INVARIANT` (Lowered and Close rewrite only records standing on rows a session placed,
     which custody never hands), so the record the carrier pushed is the one its author holds. A

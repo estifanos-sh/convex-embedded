@@ -80,15 +80,13 @@ deriving DecidableEq, Repr
 /-- What the deployment admits a record on, in the order its facts decide (admission.yaml): its push
 under another identity than its replica's (Bound); a record of its call answered past it before it
 (sync/reclaim.yaml, Settled); its counter retired (at or below `acked`), its receipt holding another
-claim of its seed, another record's seed (sync/reclaim.yaml, Taken), its receipt, or past the
-next; at the next counter, minting below its replica's clock (Clock), its writer sealed (sync/reclaim.yaml, Sealed), or
+record's seed (sync/reclaim.yaml, Taken), its receipt, or past the next; at the next counter, minting below its replica's clock (Clock), its writer sealed (sync/reclaim.yaml, Sealed), or
 neither. Each
 is one variant, so no combination that cannot happen is written. -/
 inductive Admit where
   | unbound
   | after
   | retired
-  | other
   | taken
   | receipted (r : Receipt)
   | past
@@ -230,7 +228,6 @@ def admitted : Entry → Admit → State × List Effect
   | e, .unbound => (.wire e (.answered .unbound), [.answer .unbound])
   | e, .after | e, .past => (.wire e (.answered .outOfOrder), [.answer .outOfOrder])
   | e, .retired => (.wire e (.answered .acked), [.answer .acked])
-  | e, .other => (.wire e (.answered (.refused .reclaimed)), [.answer (.refused .reclaimed)])
   | e, .taken => (.wire e (.answered .taken), [.answer .taken])
   | e, .receipted r => (.wire e (.answered r.answer), [.receipted])
   | .asked, .behind | .asked, .sealed | .asked, .next =>

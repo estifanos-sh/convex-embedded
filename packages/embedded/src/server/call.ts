@@ -16,7 +16,6 @@ import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import { digest } from "../component/chunked/version";
 import type { Place } from "../component/chunked/heads";
 import { Taken } from "../component/sequenced/taken";
-import { type WireContractId, wireContractId } from "../contract/wire";
 import { Hex } from "../lib/digest";
 import { Reader } from "../lib/reader";
 import { readEntry } from "../lib/sealed";
@@ -119,7 +118,6 @@ export class Call {
     private readonly ctx: Ctx,
     private readonly request: Push,
     private readonly installation: Installation,
-    private readonly contractId: WireContractId,
   ) {
     this.#lineages = new Lineages(ctx, installation, {
       get: async (table, id) => {
@@ -137,15 +135,10 @@ export class Call {
   }
 
   /** {@link Hold} */
-  static async push(
-    ctx: Ctx,
-    request: Push,
-    installation: Installation,
-    contractId: WireContractId,
-  ): Promise<Routed> {
+  static async push(ctx: Ctx, request: Push, installation: Installation): Promise<Routed> {
     const opened = await Session.open(ctx);
     const session = opened.read;
-    const call = new Call(opened.served(ctx), request, installation, contractId);
+    const call = new Call(opened.served(ctx), request, installation);
     const { record: pushed, ...push } = request;
     const record =
       pushed === undefined ? undefined : await call.#record(pushed, await call.#principal());
@@ -159,7 +152,6 @@ export class Call {
     const carried = {
       [Transport.FIELD]: routedCrossing.encode({
         push,
-        contractId,
         record,
         ...(session === undefined ? {} : { session }),
       }),
@@ -198,17 +190,12 @@ export class Call {
     carried: unknown,
     replaying: ReadonlyMap<string, Replays>,
   ): Promise<Routed> {
-    const { push, contractId, record, session } = routedCrossing.decode(carried);
+    const { push, record, session } = routedCrossing.decode(carried);
     const served = new Session(session).served(ctx);
     const target = replaying.get(record.pushed.functionName);
     if (target === undefined)
       throw hostedError("EMBEDDED_INVARIANT", `a push routed ${record.pushed.functionName} unrun`);
-    const call = new Call(
-      served,
-      { ...push, record: record.pushed },
-      target.installation,
-      wireContractId(contractId),
-    );
+    const call = new Call(served, { ...push, record: record.pushed }, target.installation);
     return {
       answer: await call.run(record, { kind: "run", runs: new Runs(served, replaying) }),
       ...(call.root === undefined ? {} : { root: call.root }),
@@ -237,7 +224,6 @@ export class Call {
     const crossing: CrossingArgs = {
       ...rest,
       ...(this.#identity === undefined ? {} : { identity: this.#identity }),
-      contractId: this.contractId,
       ...(request.held === undefined ? {} : { held: request.held }),
       ...(record === undefined ? {} : { record }),
       places: Paged.encode(imaged === undefined ? [] : await this.#places(imaged)),

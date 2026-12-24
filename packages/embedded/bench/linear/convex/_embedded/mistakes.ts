@@ -617,6 +617,8 @@ export const { replicated, revisions } = new Module<typeof schema>({
       lines: "query",
       link: "query",
       linked: "query",
+      mark: "mutation",
+      marks: "query",
       members: "query",
       memo: "mutation",
       memoAt: "query",

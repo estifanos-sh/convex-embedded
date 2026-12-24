@@ -2065,7 +2065,6 @@ export class Growth {
     const receipt = (counter: number): Receipt => ({
       counter,
       at: 1n,
-      claim: "c".repeat(64),
       seed: new ArrayBuffer(32),
       outcome: "merge",
       effects: { inserts: "", schedules: [], uploads: [], revisions: [] },
@@ -2241,7 +2240,6 @@ export class Growth {
     const receipt: Receipt = {
       counter: 5,
       at: 1n,
-      claim: "c".repeat(64),
       seed: new ArrayBuffer(32),
       outcome: "merge",
       effects: { inserts: "", schedules: [], uploads: [], revisions: [] },
@@ -2610,7 +2608,6 @@ export class Growth {
     const receipt: Receipt = {
       counter: 0,
       at: 1n,
-      claim: "c".repeat(64),
       seed: new ArrayBuffer(32),
       outcome: "merge",
       effects: { inserts: "", schedules: [], uploads: [], revisions: [] },
