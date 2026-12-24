@@ -2999,10 +2999,19 @@ impl Held {
         self.lagged.len()
     }
 
+    /// docs/spec/sync/driver.yaml, Follow
+    pub(crate) fn turned(&mut self, name: String) {
+        if let Some(moved) = self.moved.as_mut() {
+            moved.insert(name);
+        }
+    }
+
     /// docs/spec/sync/hosted.yaml, Resolved; docs/spec/fields/base.yaml, Trailed
     #[must_use]
-    pub fn trailing(&self) -> bool {
-        self.lagged.iter().any(|name| self.trails(name))
+    pub fn trailing(&self, followed: &dyn Fn(&str) -> bool) -> bool {
+        self.lagged
+            .iter()
+            .any(|name| self.trails(name) && followed(name))
     }
 
     /// docs/spec/sync/link.yaml, Folded

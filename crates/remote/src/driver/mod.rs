@@ -2828,7 +2828,7 @@ impl RemoteDriver {
             .store
             .step(Partition, |store| Ok(store.remote().pending().read()?))?;
         let (waiting, refused) = self.rows.pending();
-        let lagging = self.pushes.lagging(&self.session)?;
+        let lagging = self.pushes.lagging(&self.session, &self.rows.seats)?;
         Ok(RemoteWork {
             inflight: self.pushes.inflight() + self.pulls.feeds.owing(),
             mutations: durable.mutations,

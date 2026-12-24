@@ -979,7 +979,8 @@ pub(crate) type Seat = Arc<(String, String)>;
 pub(crate) struct Seats {
     pages: BTreeMap<Arc<str>, Vec<Seat>>,
     rows: BTreeMap<Seat, BTreeSet<Arc<str>>>,
-    released: Vec<Seat>,
+    /// docs/spec/fields/sequencer.yaml, Lag
+    turned: Vec<Seat>,
 }
 
 impl Seats {
@@ -988,10 +989,11 @@ impl Seats {
         rows.sort_unstable();
         rows.dedup();
         for row in &rows {
-            self.rows
-                .entry(Arc::clone(row))
-                .or_default()
-                .insert(Arc::clone(page_id));
+            let pages = self.rows.entry(Arc::clone(row)).or_default();
+            if pages.is_empty() {
+                self.turned.push(Arc::clone(row));
+            }
+            pages.insert(Arc::clone(page_id));
         }
         let was = if rows.is_empty() {
             self.pages.remove(page_id)
@@ -1021,7 +1023,7 @@ impl Seats {
             pages.remove(page_id);
             if pages.is_empty() {
                 self.rows.remove(&row);
-                self.released.push(row);
+                self.turned.push(row);
             }
         }
     }
@@ -1046,8 +1048,8 @@ impl Seats {
     }
 
     /// docs/spec/sync/driver.yaml, Follow
-    pub(crate) fn released(&mut self) -> Vec<Seat> {
-        std::mem::take(&mut self.released)
+    pub(crate) fn turned(&mut self) -> Vec<Seat> {
+        std::mem::take(&mut self.turned)
     }
 }
 

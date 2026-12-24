@@ -611,6 +611,17 @@ impl Watch {
             .map_or(&Follow::Unasked, |followed| &followed.follow)
     }
 
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/fields/base.yaml, Trailed
+    pub(crate) fn followed(&self, name: &str) -> bool {
+        Name::decode(name).is_ok_and(|name| !matches!(self.follow(name), Follow::Unasked))
+    }
+
+    /// docs/spec/fields/sequencer.yaml, Lag
+    pub(crate) fn listed(&self, name: &str, seats: &super::rows::Seats) -> bool {
+        Name::decode(name)
+            .is_ok_and(|name| self.rows.get(&name).is_some_and(|row| seats.holds(row)))
+    }
+
     /// docs/spec/sync/driver.yaml, Follow
     fn standing(&self, name: Name, asks: &mut [Want]) {
         if !matches!(self.follow(name), Follow::Current { .. }) {
@@ -1443,10 +1454,15 @@ impl Watch {
             }
         }
         // docs/spec/sync/driver.yaml, Follow
-        for row in seats.released() {
-            if let Some((row, followed)) = self.follows.get_key_value(&row)
-                && followed.names.is_empty()
-            {
+        for row in seats.turned() {
+            let Some((row, followed)) = self.follows.get_key_value(&row) else {
+                continue;
+            };
+            // docs/spec/fields/sequencer.yaml, Lag
+            for name in &followed.names {
+                held.turned(name.owned());
+            }
+            if followed.names.is_empty() && !seats.holds(row) {
                 self.reasked.insert(std::sync::Arc::clone(row));
             }
         }
@@ -1623,6 +1639,10 @@ impl Watch {
         // docs/spec/sync/driver.yaml, Follow
         let mut disclosed: BTreeMap<(Option<String>, bool), Vec<Ask>> = BTreeMap::new();
         while let Some(row) = self.reasked.first().map(std::sync::Arc::clone) {
+            // docs/spec/fields/base.yaml, Trailed
+            for name in self.names(&row) {
+                held.turned(name.owned());
+            }
             let unreached = self.unreached.remove(&row);
             if let Some(asking) = self.refollow(
                 session,

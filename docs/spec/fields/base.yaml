@@ -73,9 +73,12 @@ Trailed:
     as the device showed it or later, so every `_id` a device's read disclosed is writable, as
     Convex's are; out of reach the call waits for it (mutations/online.yaml, Offline), and with no
     deployment to answer it is refused `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld), as a field
-    held only as a manifest is. While chunks the device asked are owed for such a row, replication reads
-    `queued` (sync/status.yaml, Idle), so a write after `idle` meets no trailing head but that of
-    a field a reopen holds no record of (Device).
+    held only as a manifest is. While such a row is followed, its chunks are owed and
+    replication reads `queued` (sync/status.yaml, Idle). A row that leaves its follow
+    (sync/driver.yaml, Follow) is owed none and trails nothing: it keeps the value it shows, and
+    a write of it is still the deployment's to run, until a page returns the row and its chunks
+    land. So a write after `idle` meets the head of such a row, or of a field a reopen holds no
+    record of (Device), and no other trailing head.
   from: [Device, principles.Convex, principles.NoLoss, principles.Deterministic]
 
 Landed:

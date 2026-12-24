@@ -864,8 +864,12 @@ impl PushLane {
     }
 
     /// docs/spec/fields/sequencer.yaml, Lag; docs/spec/sync/status.yaml, Idle
-    pub(crate) fn lagging(&mut self, session: &Session) -> RemoteResult<usize> {
-        let lagging = self.lags(session);
+    pub(crate) fn lagging(
+        &mut self,
+        session: &Session,
+        seats: &super::rows::Seats,
+    ) -> RemoteResult<usize> {
+        let lagging = self.lags(session, seats);
         // docs/spec/storage/end.md, Failed
         if lagging.is_err()
             && let Some(held) = self.held.as_mut()
@@ -876,7 +880,7 @@ impl PushLane {
     }
 
     /// docs/spec/fields/sequencer.yaml, Lag
-    fn lags(&mut self, session: &Session) -> RemoteResult<usize> {
+    fn lags(&mut self, session: &Session, seats: &super::rows::Seats) -> RemoteResult<usize> {
         let Some(held) = self.held.as_mut() else {
             return Ok(0);
         };
@@ -895,7 +899,10 @@ impl PushLane {
         moved.dedup();
         let mut lags = Vec::new();
         for name in moved {
-            if held.lags(&name) || held.trails(&name) {
+            let followed = self.watch.followed(&name);
+            if held.trails(&name) && followed
+                || held.lags(&name) && (followed || self.watch.listed(&name, seats))
+            {
                 lags.push(name);
             } else {
                 held.lag(&name, false);
@@ -920,7 +927,7 @@ impl PushLane {
 
     /// docs/spec/sync/hosted.yaml, Resolved
     pub(crate) fn trailing(&self) -> bool {
-        self.held.as_ref().is_some_and(Held::trailing)
+        (self.held.as_ref()).is_some_and(|held| held.trailing(&|name| self.watch.followed(name)))
     }
 
     #[cfg(feature = "counters")]
