@@ -159,6 +159,18 @@ export const answerValidator = () =>
   });
 export type Answered = Infer<ReturnType<typeof answerValidator>>;
 
+/** docs/spec/mutations/admission.yaml, Session */
+export const callerValidator = () =>
+  v.union(
+    v.object({
+      kind: v.literal("read"),
+      identity: v.optional(v.string()),
+      session: v.optional(v.string()),
+    }),
+    v.object({ kind: v.literal("unread"), session: v.string() }),
+  );
+export type Caller = Infer<ReturnType<typeof callerValidator>>;
+
 /** {@link Held} */
 export const admissionValidator = () => v.union(v.null(), admissionRowValidator());
 
@@ -186,6 +198,8 @@ export const admittedValidator = () =>
     retiredAmends: v.optional(retiredAmendsValidator()),
     /** docs/spec/mutations/admission.yaml, Retired */
     retireAt: v.optional(retireAtValidator()),
+    /** docs/spec/mutations/admission.yaml, Session */
+    session: v.optional(v.string()),
   });
 
 /** docs/spec/storage/outbox.md, Twice */

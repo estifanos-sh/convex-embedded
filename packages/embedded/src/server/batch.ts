@@ -16,6 +16,7 @@ import {
   errorValidator,
   heldAnswerValidator,
   resealValidator,
+  callerValidator,
 } from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
 import { Judged } from "../component/sequenced/judged";
@@ -611,7 +612,6 @@ export const replayValidator = () =>
   v.object({
     replicaId: v.string(),
     replicaRoot: v.string(),
-    identity: v.optional(v.string()),
     epoch: epochValidator(),
     acked: v.number(),
     /** {@link Moved} */
@@ -881,7 +881,7 @@ export type Crossable = Infer<ReturnType<typeof crossedRunValidator>>;
 export const crossingValidator = () =>
   v.object({
     ...pushValidator().omit("kind", "records", "held").fields,
-    identity: v.optional(v.string()),
+    caller: callerValidator(),
     held: v.optional(heldCallValidator()),
     records: v.array(crossedRunValidator()),
     places: pagedValidator(placeValidator()),
@@ -914,6 +914,8 @@ export const crossAnswerValidator = () =>
     final: finalValidator(),
     caps: v.optional(v.bytes()),
     unbound: v.optional(v.literal(true)),
+    /** docs/spec/mutations/admission.yaml, Session */
+    identity: v.optional(v.string()),
   });
 export type CrossAnswer = Infer<ReturnType<typeof crossAnswerValidator>>;
 

@@ -19,7 +19,7 @@ catalogs:
       specifier: ^6.9.8
       version: 6.9.8
     '@convex-dev/auth':
-      specifier: ^2.1.0
+      specifier: 2.1.0
       version: 2.1.0
     '@convex-dev/bundle-analyzer':
       specifier: ^0.1.1

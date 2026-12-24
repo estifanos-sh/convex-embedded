@@ -225,6 +225,11 @@ for (const file of tracked) {
   for (const comment of source.comments) if (comment.marker === undefined) lines += comment.lines;
   prose.set(area, lines);
 }
+// The one version of Convex Auth the workspace installs. A rule that credits Convex Auth states
+// what that version's source does, so an upgrade fails here until the rule is read against it.
+const AUTH = /^ {2}"@convex-dev\/auth": (\S+)$/m.exec(
+  readFileSync("pnpm-workspace.yaml", "utf8"),
+)?.[1];
 // A rule's key in the graph of `from`: its file under `docs/` and its id, `spec/sync/pages.yaml#Held`.
 const graph = new Map<string, string[]>();
 for (const file of tracked.filter(
@@ -242,6 +247,13 @@ for (const file of tracked.filter(
       else found.push(`${file}: ${rule.id} follows from ${source.name}, which ${problem}`);
     }
     graph.set(`${file.slice("docs/".length)}#${rule.id}`, edges);
+    for (const { name } of rule.source) {
+      const version = /^Convex Auth (\S+)$/.exec(name)?.[1];
+      if (version !== undefined && version !== AUTH)
+        found.push(
+          `${file}: ${rule.id} credits Convex Auth ${version}, and the workspace installs ${AUTH ?? "none"}`,
+        );
+    }
   }
 }
 const done = new Set<string>();

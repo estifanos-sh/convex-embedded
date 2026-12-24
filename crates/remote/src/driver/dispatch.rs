@@ -66,6 +66,17 @@ struct Call {
     sealing: Vec<storage::Replica>,
     /// docs/spec/sync/reclaim.yaml, Reclaimed
     reclaimed: Option<u64>,
+    /// docs/spec/mutations/admission.yaml, Unbound
+    unbound: Lane,
+}
+
+/// docs/spec/mutations/admission.yaml, Partitioned, Unbound
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Lane {
+    #[default]
+    Row,
+    Named,
+    Stopped,
 }
 
 /// docs/spec/sync/push.yaml, Batch; docs/spec/mutations/admission.yaml, Asked
@@ -184,6 +195,7 @@ impl Call {
         sent_at: u64,
         held: Option<&HeldCall>,
         (retired, sealing): (bool, Vec<storage::Replica>),
+        unbound: Lane,
     ) -> Self {
         let sent = Sent {
             asked: asked.into_iter().map(|ready| ready.envelope).collect(),
@@ -208,6 +220,7 @@ impl Call {
             retired,
             sealing,
             reclaimed: None,
+            unbound,
         }
     }
 }
@@ -956,8 +969,8 @@ pub(crate) struct PushLane {
     bound: Bound,
     /// docs/spec/sync/remote.yaml, Batched
     batch: Option<ReplicaId>,
-    /// docs/spec/mutations/admission.yaml, Unbound
-    unbound: bool,
+    /// docs/spec/mutations/admission.yaml, Partitioned, Unbound
+    lane: Lane,
     /// docs/spec/sync/remote.yaml, Batched
     dropped: Vec<SessionRequestSeqNumber>,
     /// docs/spec/fields/feeds.yaml, Tail
@@ -1180,15 +1193,15 @@ impl PushLane {
             },
         );
         format!(
-            "call[{call}] reclaimed={} unbound={}",
+            "call[{call}] reclaimed={} lane={:?}",
             self.reclaimed.is_some(),
-            self.unbound
+            self.lane
         )
     }
 
     /// docs/spec/mutations/admission.yaml, Unbound
     pub(crate) fn rebind(&mut self) {
-        self.unbound = false;
+        self.lane = Lane::Row;
         self.keys = Keys::Free;
     }
 
@@ -1731,7 +1744,7 @@ impl PushLane {
                         continue;
                     }
                     Effect::Unbind => {
-                        self.unbound = true;
+                        self.lane = call.unbound;
                         continue;
                     }
                     Effect::Reclock => {
@@ -1886,7 +1899,7 @@ impl PushLane {
         // docs/spec/sync/reclaim.yaml, Sealed; docs/spec/mutations/admission.yaml, Unbound
         if let Some(call) = &self.call
             && !call.sealing.is_empty()
-            && !self.unbound
+            && self.lane == Lane::Row
         {
             let sealing: Vec<[u8; 16]> = call.sealing.iter().map(|replica| replica.id).collect();
             session
@@ -2012,7 +2025,12 @@ impl PushLane {
             trace,
         } = RecordAnswer::decode_push(&value, call.sent.iter())?;
         tick.hosted.push(trace);
-        self.unbound |= unbound;
+        // docs/spec/mutations/admission.yaml, Partitioned
+        if unbound {
+            self.lane = call.unbound;
+        } else if call.unbound == Lane::Stopped && self.lane == Lane::Named {
+            self.lane = Lane::Row;
+        }
         call.landed = landed;
         call.grants = grants;
         call.reply = Reply::Read {
@@ -2239,7 +2257,7 @@ impl PushLane {
         }
         self.synced.take(session)?;
         if self.syncing()
-            || self.unbound
+            || self.lane == Lane::Stopped
             || session.refused()
             || self.resealing().is_some()
             || matches!(self.keys, Keys::Keyless { .. })
@@ -2266,8 +2284,7 @@ impl PushLane {
         sealing.extend_from_slice(&self.smuggled);
         let acknowledged = if retired { None } else { self.acked };
         // docs/spec/mutations/admission.yaml, Partitioned
-        let partition = acknowledged
-            .is_none()
+        let partition = (acknowledged.is_none() || self.lane == Lane::Named)
             .then(|| session.store.partition())
             .transpose()?;
         let failed = self.resent.clone();
@@ -2375,6 +2392,11 @@ impl PushLane {
             session.clock.monotonic_ms(),
             member.as_ref(),
             (retired, sealing),
+            if partition.is_some() {
+                Lane::Stopped
+            } else {
+                Lane::Named
+            },
         );
         let sent = call.sent.through();
         self.call = Some(call);

@@ -1,28 +1,28 @@
 /-!
 # Signed: a push bound by its admission row, without reading its session
 
-PROPOSED, for review: changes no rule yet. `docs/spec/mutations/admission.yaml, Bound, Partitioned,
-Unbound`, `docs/spec/sync/auth/partitions.yaml, Principal`, `docs/spec/principles.yaml,
-Authorization`.
+`docs/spec/mutations/admission.yaml, Session, Bound, Partitioned, Unbound`,
+`docs/spec/sync/auth/partitions.yaml, Principal`, `docs/spec/principles.yaml, Authorization`.
 
-Today every push reads its session in the auth component to learn its account. Here the writer's
-admission row keeps the session it was last bound under, and a push naming no partition is bound by
-that row: its token's session must be the row's. A session's user never changes (`user` is a
-function: Convex Auth inserts and deletes sessions, and never patches one), so the same session is
-the same account. That is a premise of this model, read in Convex Auth 2.1.0: its token names the
-session alone, so no stored user could be compared with it without the read. A push that names its
-partition reads the session, as today, and stamps it.
+The writer's admission row keeps the session it was last bound under, and a push naming no
+partition is bound by that row: its token's session must be the row's. A session's user never
+changes (`user` is a function: Convex Auth inserts and deletes sessions, and never patches one), so
+the same session is the same account. That is a premise of this model, read in Convex Auth 2.1.0:
+its token names the session alone, so no stored user could be compared with it without the read. A
+push that names its partition reads the session, and stamps it.
 
 A handler runs before the crossing learns whose record it ran, so what an unbound run wrote must be
 undone. `Undo` holds the three ways a push can end one: the nested call throws and the push answers
 (`nested`), the whole push throws (`whole`, a push with no nested call), or the crossing only
-answers (`kept`, the fault on main, rift/unbound-run).
+answers (`kept`, which keeps what the handlers wrote).
 
 - `foreign_none`: a push whose account is not the record's leaves the database as it was, whichever
   token it arrives under, whatever it names and however many records it holds. So changing account
   while a push is on the wire writes nothing.
 - `device_own`: every write of a device's own push is under the account its record was made in.
 - `plain_writes`: what a revoked session still writes, plain Convex writes too with that handler.
+- `asked_live`: a push whose handler read its session settles a record only for a live session of
+  the row's account, so a handler that finds its user gone, throwing or returning, consumes none.
 - `told_live`: an answer carries a value, a receipt's and an error's too, and a push seals or moves
   a writer, only for a live session of the row's account.
 - `ended_none`: a removed device writes nothing, its session live or not.
@@ -71,8 +71,10 @@ structure Db where
   wrote : List Write := []
   deriving DecidableEq, Repr
 
-/-- `named`: the partition it names. `checks`: its handlers ask for the signed-in user and throw
-without one. `tells`: its answer would hold more than an outcome, a stamp, ids and seals, be it a
+/-- `named`: the partition it names. `checks`: its handlers ask for the signed-in user, reading the
+session themselves or in a function they call, and throw without one, or where `quiet` return and
+write as a guest; a push cannot see into a function its handler calls, so it holds every handler
+that calls one of the application's or the auth component's as one that asked. `tells`: its answer would hold more than an outcome, a stamp, ids and seals, be it a
 filed record's, a receipt's or a thrown handler's error, or it does what no handler asked: seals or
 moves a writer, or files a keyring's roots. -/
 structure Push where
@@ -81,6 +83,7 @@ structure Push where
   count : Nat := 1
   carried : Bool := false
   checks : Bool := false
+  quiet : Bool := false
   tells : Bool := false
   deriving DecidableEq, Repr
 
@@ -96,10 +99,13 @@ structure Rule where
   gates : Bool := true
   /-- A carried push leaves the row's session alone. -/
   keeps : Bool := true
+  /-- A push whose handler read the session is held to that read. -/
+  holds : Bool := true
   deriving DecidableEq, Repr
 
 /-- The rules that undo an unbound run. -/
-def Rule.sound (r : Rule) : Prop := r.undo ≠ .kept ∧ r.compares = true ∧ r.gates = true
+def Rule.sound (r : Rule) : Prop :=
+  r.undo ≠ .kept ∧ r.compares = true ∧ r.gates = true ∧ r.holds = true
 
 inductive Answer where
   | unbound
@@ -138,7 +144,7 @@ def ran (t : Token) (p : Push) : List Write :=
 
 /-- The handlers write, where they do not throw. -/
 def handled (user : Nat → Nat) (db : Db) (t : Token) (p : Push) : List Write :=
-  if p.checks ∧ principal user db t = none then [] else ran t p
+  if p.checks ∧ ¬p.quiet ∧ principal user db t = none then [] else ran t p
 
 /-- What stands once a push is not filed. -/
 def undone (r : Rule) (user : Nat → Nat) (db : Db) (t : Token) (p : Push) : Db :=
@@ -159,10 +165,10 @@ def serve (r : Rule) (user : Nat → Nat) (db : Db) (t : Token) (p : Push) : Ser
   | some k =>
     let row := stamped r db t p k
     if row.ended then { answer := .ended, db, reads }
-    else if p.tells ∧ r.gates ∧ principal user db t ≠ k then
+    else if (p.tells ∧ r.gates ∨ p.checks ∧ r.holds) ∧ principal user db t ≠ k then
       { answer := .unbound, db := undone r user db t p, reads }
     else if row.through ≠ p.first then { answer := .resent, db, reads, told := p.tells }
-    else if p.checks ∧ principal user db t = none then
+    else if p.checks ∧ ¬p.quiet ∧ principal user db t = none then
       { answer := .refused, reads, told := p.tells,
         db := { db with row := some { row with through := p.first + p.count } } }
     else
@@ -379,7 +385,8 @@ theorem plain_writes {r : Rule} {user : Nat → Nat} {db : Db} {t : Token} {p : 
         · split
           · exact .inl rfl
           · rename_i hc
-            right; simp [plain, handled, hc]
+            right
+            simp only [plain, handled, hc, reduceIte]
 
 /-- An answer carries a value only to a caller the auth component names as the row's account now. -/
 theorem told_live {r : Rule} {user : Nat → Nat} {db : Db} {t : Token} {p : Push} {row : Row}
@@ -391,7 +398,24 @@ theorem told_live {r : Rule} {user : Nat → Nat} {db : Db} {t : Token} {p : Pus
   | some k =>
     simp only [hb] at h
     have := bind_row hrow hb
-    have hg := hr.2.2
+    have hg := hr.2.2.1
+    repeat' split at h
+    all_goals simp_all
+
+/-- A push whose handler read its session settles a record, filed or refused, only for a live
+session of the row's account: a handler that finds its user gone, throwing or not, leaves the
+record queued. -/
+theorem asked_live {r : Rule} {user : Nat → Nat} {db : Db} {t : Token} {p : Push} {row : Row}
+    (hr : r.sound) (hrow : db.row = some row) (hc : p.checks = true)
+    (h : (serve r user db t p).answer = .filed ∨ (serve r user db t p).answer = .refused) :
+    principal user db t = row.identity := by
+  unfold serve at h
+  cases hb : bind r user db t p with
+  | none => simp [hb] at h
+  | some k =>
+    simp only [hb] at h
+    have := bind_row hrow hb
+    have hh := hr.2.2.2
     repeat' split at h
     all_goals simp_all
 
@@ -497,6 +521,17 @@ theorem new_revoked :
     (go {} [ada, .revoke 10, .push (.session 10) { first := 1, tells := true }]).wrote.length = 1 ∧
     (go {} [ada, .revoke 10, .push (.session 11) { first := 1, named := some (some 1) },
       .push (.session 10) { first := 2 }]).wrote.length = 2 := by decide
+
+/-- A handler that finds no user and returns, writing as a guest: a push not held to the session
+its handler read settles the record under a session that is gone; held to it, nothing moves. -/
+theorem old_quiet :
+    (go { holds := false } [ada, .revoke 10,
+      .push (.session 10) { first := 1, checks := true, quiet := true }]).wrote.length = 2 := by
+  decide
+
+theorem new_quiet :
+    go {} [ada, .revoke 10, .push (.session 10) { first := 1, checks := true, quiet := true }] =
+      go {} [ada, .revoke 10] := by decide
 
 /-- Ada's push, sent again under her revoked session: the receipt is answered only where it holds no
 value. -/

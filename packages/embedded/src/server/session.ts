@@ -6,15 +6,18 @@ import {
   type FunctionReference_future,
   type FunctionReturnType,
   type GenericDataModel,
+  type GenericMutationCtx,
   type GenericQueryCtx,
   type UserIdentity,
 } from "convex/server";
 import { type Infer, v } from "convex/values";
 
 import { Value } from "../client/value";
-import { referencePath } from "./hosted";
+import { applicationName, componentPath, installedPath, referencePath } from "./hosted";
+import { Settles } from "./settles";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
+import type { Session as Bound } from "../../../../docs/spec/mutations/admission.yaml";
 
 /** {@link Principal} */
 export const GET_SESSION: FunctionReference<"query", "internal"> =
@@ -26,11 +29,24 @@ export type Read = Infer<ReturnType<typeof sessionValidator>>;
 
 /** {@link Principal} */
 export class Session {
+  static readonly #AUTH = `${installedPath(GET_SESSION)?.split("/")[0] ?? ""}/`;
   /** {@link Hold} */
-  readonly read: Read | undefined;
+  #read: Read | undefined;
+  /** {@link Bound} */
+  #called = false;
 
   constructor(read: Read | undefined) {
-    this.read = read;
+    this.#read = read;
+  }
+
+  /** {@link Hold} */
+  get read(): Read | undefined {
+    return this.#read;
+  }
+
+  /** {@link Bound} */
+  get asked(): boolean {
+    return this.#read !== undefined || this.#called;
   }
 
   /** {@link Principal} */
@@ -58,24 +74,56 @@ export class Session {
     );
   }
 
-  /** {@link Hold} */
-  served<Ctx extends Pick<GenericQueryCtx<GenericDataModel>, "runQuery">>(ctx: Ctx): Ctx {
-    const { read } = this;
-    if (read === undefined) return ctx;
+  /** {@link Hold}, {@link Bound} */
+  served<
+    Ctx extends Pick<GenericMutationCtx<GenericDataModel>, "auth" | "runQuery" | "runMutation">,
+  >(ctx: Ctx): Ctx {
     const named = referencePath(GET_SESSION);
-    const { answer }: { answer: FunctionReturnType<typeof GET_SESSION> } = read;
-    const runQuery = <
+    const runQuery = async <
       Query extends
         | FunctionReference<"query", "public" | "internal">
         | FunctionReference_future<"query", "public" | "internal">,
     >(
       query: Query,
       ...args: ArgsAndOptions<Query, AdvancedRunQueryOptions>
-    ): Promise<FunctionReturnType<Query>> =>
-      referencePath(query) === named && Session.same(args, read.session)
-        ? Promise.resolve(Value.clone(answer))
-        : ctx.runQuery(query, ...args);
-    return { ...ctx, runQuery };
+    ): Promise<FunctionReturnType<Query>> => {
+      if (referencePath(query) === named) {
+        const read = this.#read ?? (await this.#take(ctx, args));
+        if (read !== undefined && Session.same(args, read.session)) {
+          const { answer }: { answer: FunctionReturnType<typeof GET_SESSION> } = read;
+          return Value.clone(answer);
+        }
+      }
+      this.#call(query);
+      return await ctx.runQuery(query, ...args);
+    };
+    const runMutation: Ctx["runMutation"] = async (mutation, ...args) => {
+      this.#call(mutation);
+      return await ctx.runMutation(mutation, ...args);
+    };
+    return { ...ctx, runQuery, runMutation };
+  }
+
+  /** {@link Bound} */
+  #call(reference: unknown): void {
+    const installed = installedPath(reference);
+    const own =
+      componentPath(reference) !== undefined ||
+      applicationName(reference)?.startsWith(`${Settles.MODULE}:`) === true;
+    if (!own && (installed === undefined || installed.startsWith(Session.#AUTH)))
+      this.#called = true;
+  }
+
+  /** {@link Bound} */
+  async #take(
+    ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth" | "runQuery">,
+    args: readonly unknown[],
+  ): Promise<Read | undefined> {
+    const identity = await ctx.auth.getUserIdentity();
+    const session = identity === null ? undefined : Session.decode(identity);
+    if (session === undefined || !Session.same(args, session)) return undefined;
+    this.#read = { session, answer: await ctx.runQuery(GET_SESSION, { sessionId: session }) };
+    return this.#read;
   }
 
   /** {@link Hold} */

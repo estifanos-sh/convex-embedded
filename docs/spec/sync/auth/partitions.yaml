@@ -13,9 +13,10 @@ Principal:
     An identity's partition, capabilities and uploads are keyed on its principal: where its token is
     one the deployment's own Convex Auth core minted, its issuer that core's path under the
     deployment, the user its session belongs to, as the core's `getSession` answers it at each pull
-    and push; otherwise its `tokenIdentifier`, which Convex defines as stable per identity. A
+    and at each push that reads it (mutations/admission.yaml, Session); otherwise its
+    `tokenIdentifier`, which Convex defines as stable per identity. A
     session `getSession` answers gone has no principal: the deployment answers that identity as
-    signed out, and its pushes are answered `unbound` (mutations/admission.yaml, Partitioned). The
+    signed out, and a push that reads it is answered `unbound` (mutations/admission.yaml, Session). The
     identity read names the user beside the identity, and the device answers its own session's
     `getSession` with it, whatever the call's options, so `getAuthUserId` runs on the device
     unchanged; it answers no other session. The device refuses arguments Convex Auth's own validator
@@ -26,13 +27,13 @@ Principal:
     reconnect), the device answers the user it holds; offline, until then.
   from: [principles.Convex, principles.Authorization, principles.Cost]
   source:
-    - name: Convex Auth 2.0.0
+    - name: Convex Auth 2.1.0
       what: >-
         the access token's claims are `{ sub: sessionId, aud }`, its issuer
         `${CONVEX_CLOUD_URL}/components/auth`, so a `tokenIdentifier` names a session; and
         `getAuthUserId` answers the user by one `getSession` component query, `null` once the
         session is gone
-      url: https://github.com/get-convex/convex-auth/blob/v2.0.0/packages/core/src/server/userId.ts
+      url: https://github.com/get-convex/convex-auth/blob/v2.1.0/packages/core/src/server/userId.ts
 
 Unpushed:
   rule: >-

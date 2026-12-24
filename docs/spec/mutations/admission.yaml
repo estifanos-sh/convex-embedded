@@ -73,24 +73,51 @@ Partitioned:
     A push is held to the partition guard (sync/auth/switch.yaml, PartitionedLane): it names the
     partition its store stands in until it names an answer of the replica (`acked`
     at 0 or more), which only an admitted record earns and only a fence lets it name (sync/push.yaml,
-    Durable), and from then on the replica's admission row binds the identity (Bound), a call that
-    asks no answer too, so it seals no writer for another identity (sync/reclaim.yaml, Sealed); one
-    that names a partition its caller's identity is not, or names neither, or an answer of a replica
-    not bound to its caller, is answered `unbound` for every record and as a whole, a call of no
-    records too, and takes no pin and seals nothing, so no root is bound to an identity, or to signed
-    out, its device's records were not written under. A carried push names its pusher's partition,
-    which is its author's (Carried).
+    Durable), and from then on the replica's admission row binds its caller (Bound, Session), a call
+    that asks no answer too, so it seals no writer for another identity (sync/reclaim.yaml, Sealed);
+    one that names a partition its caller's identity is not, or names neither, or an answer of a
+    replica whose row does not bind its caller, is answered `unbound` for every record and as a
+    whole, a call of no records too, and takes no pin and seals nothing, so no root is bound to an
+    identity, or to signed out, its device's records were not written under. A carried push names
+    its pusher's partition, which is its author's (Carried).
   from: [Bound, sync/push.Durable, sync/auth/partitions.Partition, sync/auth/switch.PartitionedLane]
+
+Session:
+  rule: >-
+    A replica's admission row keeps the session of its device's last push that named its partition,
+    a carried push leaving it (Carried). A push that names none, under a token the deployment's
+    Convex Auth core minted (sync/auth/partitions.yaml, Principal), is bound as the row's identity
+    where its token names the row's session, and answered `unbound` where it names another, reading
+    no session: a session's user never changes. Such a push is held to its session wherever it reads
+    it, and answered `unbound` where the session is gone: before it seals or moves a writer or files
+    a keyring's roots; before it answers more than outcomes, stamps, the ids its records' inserts
+    took and those rows' seals, a receipt's values and a refusal's data too; and where a handler it
+    ran read it, or called a function of the application or of the auth component, which may have,
+    so a handler that finds its user signed out settles no record. So a revoked session writes
+    through its device's row only what a handler that neither reads its session nor calls such a
+    function writes, as plain Convex runs it under that token, until the token expires or a push
+    stamps the row again, and learns no value; `stale` tells it that another writer wrote a field
+    its record wrote.
+  from:
+    [Bound, Partitioned, sync/auth/partitions.Principal, principles.Authorization, principles.Cost]
+  source:
+    - name: Convex Auth 2.1.0
+      what: >-
+        the component inserts a session row at sign-in and deletes it at sign-out, and patches or
+        replaces none, so a session id names one user for as long as it names any
+      url: https://github.com/get-convex/convex-auth/blob/v2.1.0/packages/core/src/component/sessions.ts
 
 Unbound:
   rule: >-
     An `unbound` answer settles nothing on the device: the record and every one after it stay
-    queued, no reset follows, and the replica's push lane stops as the partition guard says
-    (sync/auth/switch.yaml, PartitionedLane), the identity of the partition its store leaves for
-    then pushing them.
+    queued and no reset follows. Answered to a push that named no partition, the replica's pushes
+    name it from then until one's answer is bound (Session); answered to one that named it, the
+    replica's push lane stops as the partition guard says (sync/auth/switch.yaml, PartitionedLane),
+    the identity of the partition its store leaves for then pushing them.
   from:
     [
       Bound,
+      Session,
       sync/auth/switch.PartitionedLane,
       sync/auth/switch.Ends,
       principles.NoLoss,

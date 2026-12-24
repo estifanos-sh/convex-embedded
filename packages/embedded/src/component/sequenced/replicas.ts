@@ -19,6 +19,7 @@ import type {
   Receipt,
   Refused,
   Settled,
+  Caller,
 } from "./answers";
 import { LETTER } from "./judged";
 import { Paged } from "../../server/paged";
@@ -76,7 +77,7 @@ export interface Claimed {
 const RETIRE = Reference.encode<typeof internal.steps.retire>("steps:retire");
 
 /** {@link AdmissionLaw}, {@link WriterLaw} */
-type Filed = Pick<Doc<"admissions">, "root" | "identity" | "readyThrough" | "ended">;
+type Filed = Pick<Doc<"admissions">, "root" | "identity" | "session" | "readyThrough" | "ended">;
 
 export class Replicas {
   private constructor(
@@ -158,16 +159,17 @@ export class Replicas {
     db: QueryCtx["db"],
     row: Doc<"admissions"> | null,
     root: string,
-    identity: string | undefined,
+    caller: Caller,
   ): Promise<boolean> {
-    const held = Replicas.#bound(row, root, identity);
+    const held = Replicas.#bound(row, root, caller);
     if (held !== undefined) return held;
+    if (caller.kind === "unread") return false;
     const last = await db
       .query("ancestry")
       .withIndex("by_root", (q) => q.eq("root", root))
       .order("desc")
       .first();
-    return last === null || last.identity === identity;
+    return last === null || last.identity === caller.identity;
   }
 
   /** {@link AdmissionLaw} {@link Asked} */
@@ -176,7 +178,7 @@ export class Replicas {
     ctx: MutationCtx,
     asked: {
       replicaId: string;
-      identity?: string | undefined;
+      caller: Caller;
       root: string;
       epoch: string | null;
       records: readonly { counter: number; seed: string }[];
@@ -195,7 +197,7 @@ export class Replicas {
       Replicas.row(db, writer.hex),
     ]);
     const admission = row === null ? null : Replicas.#held(row);
-    if (!(await Replicas.binds(db, row, asked.root, asked.identity)))
+    if (!(await Replicas.binds(db, row, asked.root, asked.caller)))
       return { bound: false, answers: asked.records.map(() => Replicas.unbound()), admission };
     let previous = -1;
     for (const { counter } of asked.records) {
@@ -299,15 +301,12 @@ export class Replicas {
   }
 
   /** {@link Bound} */
-  static #bound(
-    this: void,
-    row: Filed | null,
-    root: string,
-    identity: string | undefined,
-  ): boolean | undefined {
+  static #bound(this: void, row: Filed | null, root: string, caller: Caller): boolean | undefined {
     // docs/spec/sync/retention.yaml, Retired
     if (row === null || (row.ended === "retired" && row.root === undefined)) return undefined;
-    return row.identity === identity && row.root === root;
+    if (row.root !== root || (caller.session !== undefined && row.session !== caller.session))
+      return false;
+    return caller.kind === "unread" || row.identity === caller.identity;
   }
 
   /** {@link Held} */
@@ -416,7 +415,10 @@ export class Replicas {
       ]);
       row = found === null ? null : Replicas.#held(found);
       if (found !== null) owner.found(found);
-      bound = await Replicas.binds(db, found, claimed.root, claimed.identity);
+      bound = await Replicas.binds(db, found, claimed.root, {
+        kind: "read",
+        identity: claimed.identity,
+      });
     }
     if (row !== null && row.writer !== writer.hex)
       throw new ConvexError({

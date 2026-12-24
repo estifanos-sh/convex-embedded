@@ -111,7 +111,6 @@ export class Deployment {
           writer: heads.writer,
           members: [],
           whole: heads.whole,
-          ...(heads.identity === undefined ? {} : { identity: heads.identity }),
         },
         Paged.decode(heads.places),
         record?.held.map((entry) => ({ ...entry, seed: record.seed })) ?? [],
@@ -170,7 +169,7 @@ export class Deployment {
           collection: "idle",
           ...Skips.NONE,
         });
-      const { landed, entered } = await holds.log(admissions);
+      const { landed, entered } = await holds.log(admissions, heads.identity);
       await admissions.close();
       return {
         ...(answered === undefined ? {} : { record: answered }),

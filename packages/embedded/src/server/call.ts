@@ -102,6 +102,7 @@ import type { Hosted } from "../../../../docs/spec/sync/status.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Started } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Borne } from "../../../../docs/spec/sync/keys.yaml";
+import type { Session as SessionLaw } from "../../../../docs/spec/mutations/admission.yaml";
 
 const PUSH = "embedded:push";
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -112,6 +113,10 @@ type Ran =
   | { readonly kind: "failed"; readonly error: unknown }
   | { readonly kind: "short"; readonly stood: number; readonly ended?: Ended }
   | { readonly kind: "judged"; readonly judgment: Judgment; readonly admission?: Value };
+/** {@link SessionLaw} */
+type Caller =
+  | { readonly kind: "unread" }
+  | { readonly kind: "read"; readonly principal: Principal | undefined };
 /** {@link BatchLaw} */
 interface Held {
   readonly ran: Stepped;
@@ -132,10 +137,12 @@ export class Call {
   /** {@link Prepared} */
   readonly #entered = new Rows<GenericDocument>();
   readonly #lineages: Lineages;
-  #identity: string | undefined;
+  /** {@link SessionLaw} */
+  #caller: Caller = { kind: "unread" };
 
   constructor(
     private readonly ctx: Ctx,
+    private readonly session: Session,
     private readonly request: Push,
     private readonly installation: Installation,
     behind = false,
@@ -254,12 +261,25 @@ export class Call {
     readonly records: readonly Crossable[];
     readonly ran?: Ran;
   }> {
-    const opened = await Session.open(ctx);
-    const session = opened.read;
     const { records: sent, ...push } = request;
     const taken = sent.slice(0, Call.#takes(sent, most));
-    const call = new Call(opened.served(ctx), { ...push, records: taken }, installation, behind);
-    const principal = taken.length === 0 ? undefined : await call.#principal();
+    // docs/spec/mutations/admission.yaml, Session
+    const reads =
+      request.partition !== undefined ||
+      (request.retired ?? []).length > 0 ||
+      request.from !== undefined ||
+      request.succeeds !== undefined ||
+      taken.some(({ roots }) => roots !== undefined);
+    const opened = reads ? await Session.open(ctx) : new Session(undefined);
+    const session = opened.read;
+    const call = new Call(
+      opened.served(ctx),
+      opened,
+      { ...push, records: taken },
+      installation,
+      behind,
+    );
+    const principal = reads ? await call.#principal() : undefined;
     const records: Crossable[] = [];
     for (const pushed of taken) {
       const record = await call.#record(pushed, principal);
@@ -358,7 +378,8 @@ export class Call {
     replaying: ReadonlyMap<string, Replays>,
   ): Promise<Passed> {
     const { push, records, ended, behind, session, token } = routedCrossing.decode(carried);
-    const served = new Session(session).served(ctx);
+    const opened = new Session(session);
+    const served = opened.served(ctx);
     const [first] = records;
     const target = first === undefined ? undefined : replaying.get(first.pushed.functionName);
     if (target === undefined)
@@ -366,10 +387,12 @@ export class Call {
     const all = ended === undefined ? records : [...records, ended];
     const call = new Call(
       served,
+      opened,
       { ...push, records: all.map(({ pushed }) => pushed) },
       target.installation,
       behind,
     );
+    if (session !== undefined) await call.#principal();
     return await call
       .#pass(records, ended, new Runs(served, replaying))
       .catch(async (error: unknown) => {
@@ -384,16 +407,31 @@ export class Call {
       });
   }
 
+  /** {@link SessionLaw} */
   async #principal(): Promise<Principal | undefined> {
+    if (this.#caller.kind === "read") return this.#caller.principal;
     const principal = await Principal.open(this.ctx);
-    this.#identity = principal?.key;
+    this.#caller = { kind: "read", principal };
     return principal;
+  }
+
+  /** {@link SessionLaw} */
+  async #bound(): Promise<CrossingArgs["caller"]> {
+    const token = await this.ctx.auth.getUserIdentity();
+    const session = token === null ? undefined : Session.decode(token);
+    if (this.#caller.kind === "unread" && session !== undefined) return { kind: "unread", session };
+    const principal = await this.#principal();
+    return {
+      kind: "read",
+      ...(principal === undefined ? {} : { identity: principal.key }),
+      ...(session === undefined ? {} : { session }),
+    };
   }
 
   /** {@link Hold} */
   async #crossing(): Promise<CrossingArgs> {
     const { request } = this;
-    await this.#principal();
+    const caller = await this.#bound();
     if (request.held !== undefined) {
       const writer = ReplicaName.held(request.replicaId).writer.bytes.slice().buffer;
       if (request.held.writer !== Hex.encode(new Uint8Array(writer)))
@@ -403,7 +441,7 @@ export class Call {
     const { kind: _kind, records: _records, held: _held, ...rest } = request;
     return {
       ...rest,
-      ...(this.#identity === undefined ? {} : { identity: this.#identity }),
+      caller,
       ...(request.held === undefined ? {} : { held: request.held }),
       records: [],
       places: Paged.encode([]),
@@ -414,6 +452,8 @@ export class Call {
 
   /** {@link Hold}, {@link ResentLaw} */
   async #file(records: readonly Crossable[], run?: Run): Promise<Passed> {
+    // docs/spec/mutations/admission.yaml, Session
+    await this.#principal();
     // docs/spec/fields/log.yaml, Prepared
     const pushes = run?.kind === "thrown" ? this.request.records.slice(0, 1) : [];
     const handed = await this.#imaged(await this.#crossing(), pushes);
@@ -739,7 +779,7 @@ export class Call {
     principal: Principal | undefined,
   ): Promise<Pick<Crossable, "resent" | "stood">> {
     const { ctx, installation, request } = this;
-    if (pushed.roots === undefined || request.partition !== undefined || principal === undefined)
+    if (pushed.roots === undefined || request.carried === true || principal === undefined)
       return {};
     const lineages = this.#lineages;
     const minted = Inserts.decode(pushed.inserts);
@@ -1009,6 +1049,13 @@ export class Call {
   /** {@link Hosted} */
   async #answers(crossed: CrossAnswer): Promise<PushAnswer> {
     const { request } = this;
+    // docs/spec/mutations/admission.yaml, Session
+    if (
+      this.#caller.kind === "unread" &&
+      (this.session.asked || Call.#tells(crossed)) &&
+      (await this.#principal())?.key !== crossed.identity
+    )
+      throw Unfiled.encode({ kind: "judged", judgment: { kind: "again" } });
     const asked = request.asked ?? [];
     const mints: Map<string, string>[] = [];
     const born: { table: string; rowId: string }[] = [];
@@ -1031,7 +1078,9 @@ export class Call {
       }
     }
     const grants =
-      request.carried === true ? [] : await this.#grants(crossed.caps, Rows.distinct(born));
+      request.carried === true
+        ? []
+        : await this.#grants(crossed.caps, crossed.identity, Rows.distinct(born));
     const metrics = await new Meter(this.ctx).metrics();
     const trace: PushAnswer["trace"] = {
       segments: crossed.segments,
@@ -1065,9 +1114,29 @@ export class Call {
     };
   }
 
+  /** {@link SessionLaw} */
+  static #tells(this: void, { answers, chunks }: CrossAnswer): boolean {
+    return (
+      chunks !== undefined ||
+      answers.some(
+        ({ error, rows, fields = [], held, bare, reseal = [], effects = {} }) =>
+          error !== undefined ||
+          rows.length > 0 ||
+          fields.length > 0 ||
+          held !== undefined ||
+          bare !== undefined ||
+          reseal.length > 0 ||
+          (effects.schedules ?? []).length > 0 ||
+          (effects.uploads ?? []).length > 0 ||
+          (effects.revisions ?? []).length > 0,
+      )
+    );
+  }
+
   /** {@link Reasked} */
   async #grants(
     caps: ArrayBuffer | undefined,
+    identity: string | undefined,
     born: Iterable<{ table: string; rowId: string }>,
   ): Promise<Granted[]> {
     if (caps === undefined) return [];
@@ -1077,7 +1146,7 @@ export class Call {
     for (const { table, rowId } of born) {
       const fields = this.installation.kinds.get(table);
       if (fields === undefined || fields.size === 0) continue;
-      const sealing = seal.row(this.#identity, { table, rowId });
+      const sealing = seal.row(identity, { table, rowId });
       const id = this.ctx.db.normalizeId(table, rowId);
       const row =
         this.#entered.get(table, rowId) ?? (id === null ? null : await this.ctx.db.get(table, id));

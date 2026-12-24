@@ -123,7 +123,7 @@ export class Heads {
 
   constructor(
     ctx: MutationCtx,
-    private readonly call: HeldCall & { identity?: string },
+    call: HeldCall,
     places: readonly Place[],
     held: readonly SeededField[],
     private readonly born: Rows<true>,
@@ -310,9 +310,10 @@ export class Heads {
   /** {@link Hold} */
   async log(
     admissions: Admissions,
+    identity: string | undefined,
     owed: Partial<Usage> = {},
   ): Promise<Infer<ReturnType<typeof headsAnswerValidator>> & { owed: Partial<Usage> }> {
-    const { landed, entered } = await this.#push.log(admissions, this.call.identity, owed);
+    const { landed, entered } = await this.#push.log(admissions, identity, owed);
     return {
       landed: Paged.encode(landed),
       entered: Paged.encode([...entered]),

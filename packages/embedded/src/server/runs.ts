@@ -52,7 +52,6 @@ export class Runs {
     return {
       replicaId: crossing.replicaId,
       replicaRoot: crossing.replicaRoot,
-      ...(crossing.identity === undefined ? {} : { identity: crossing.identity }),
       epoch: crossing.epoch,
       acked: crossing.acked,
       ...(from === undefined || succeeds === undefined || !first

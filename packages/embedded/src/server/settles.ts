@@ -28,6 +28,7 @@ export type Wake = { readonly table: string; readonly rowId: string };
 
 /** {@link Deployment} */
 export class Settles {
+  static readonly MODULE = MODULE;
   static readonly ROWS = makeFunctionReference<
     "query",
     { rows: { table: string; id: string }[]; standing?: true },

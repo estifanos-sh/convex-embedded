@@ -615,6 +615,7 @@ const PLAIN: Record<string, readonly string[]> = {
   admissions: [
     "writer",
     "identity",
+    "session",
     "root",
     "prefix",
     "slot.effects.schedules.id",

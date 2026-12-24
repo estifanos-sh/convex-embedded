@@ -34,6 +34,7 @@ import {
   answerValidator,
   type Committed,
   type Refused,
+  type Caller,
 } from "./sequenced/answers";
 import { keptRows } from "./sequenced/claim";
 import { Collect, type Dropped } from "./sequenced/collect";
@@ -100,7 +101,7 @@ import type {
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Admitted, Held, Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Bound, Gap, Resend } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Bound, Gap, Resend, Session } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import type {
   Superseded as SupersededLaw,
@@ -481,11 +482,18 @@ export class Cross {
   readonly #spelled = new Map<string, string>();
   /** {@link Hold} */
   #viewed: Viewed | undefined;
+  /** {@link Session} */
+  #caller: Caller;
 
   constructor(
     private readonly ctx: MutationCtx,
     private readonly args: CrossingArgs,
   ) {
+    const { caller } = args;
+    this.#caller =
+      args.partition === undefined || caller.kind === "unread"
+        ? caller
+        : { kind: "read", identity: caller.identity };
     this.#writer = ReplicaName.held(args.replicaId).writer.bytes.slice().buffer;
     for (const row of Paged.decode(args.rows)) this.#snapped.set(row.table, row.rowId, row);
     this.#room = new Rooms(ctx);
@@ -539,7 +547,6 @@ export class Cross {
   async #run(): Promise<CrossAnswer> {
     const { args } = this;
     const [first] = args.records;
-    const partition = args.identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
     // docs/spec/sync/peers.yaml, Moved
     if (
       (args.from !== undefined || args.succeeds !== undefined) &&
@@ -547,7 +554,9 @@ export class Cross {
     )
       throw unmoved();
     if (
-      (args.partition === undefined ? args.acked < 0 : args.partition !== partition) ||
+      (args.partition === undefined
+        ? args.acked < 0
+        : args.partition !== (this.#identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY)) ||
       !(await this.#admit())
     )
       return await this.#unbind();
@@ -560,10 +569,7 @@ export class Cross {
     if (held !== undefined && first !== undefined) {
       this.#heads = new Heads(
         this.ctx,
-        {
-          ...held,
-          ...(args.identity === undefined ? {} : { identity: args.identity }),
-        },
+        held,
         places,
         args.records.flatMap(({ pushed: { held: entries = [], randomSeed } }) =>
           entries.map((entry) => ({ ...entry, seed: randomSeed })),
@@ -583,11 +589,7 @@ export class Cross {
             : await this.#heads.view();
         named = this.#viewed.admission;
       }
-      if (
-        args.partition === undefined &&
-        !(await Replicas.binds(this.ctx.db, named, args.replicaRoot, args.identity))
-      )
-        return await this.#unbind();
+      if (args.partition === undefined && !(await this.#binds(named))) return await this.#unbind();
       if (this.#viewed !== undefined)
         this.#admitted = {
           kind: "viewed",
@@ -605,14 +607,16 @@ export class Cross {
           this.ctx.db,
           await Replicas.named(this.ctx.db, args.replicaId),
           args.replicaRoot,
-          args.identity,
+          this.#caller,
         )))
-    )
+    ) {
+      const identity = this.#identity;
       await Replicas.seal(this.ctx, {
-        ...(args.identity === undefined ? {} : { identity: args.identity }),
+        ...(identity === undefined ? {} : { identity }),
         root: args.replicaRoot,
         retired: args.retired ?? [],
       });
+    }
     for (const [at, entry] of args.records.entries()) {
       this.#at = at;
       if ((await this.#record(entry)) === "next") continue;
@@ -636,13 +640,14 @@ export class Cross {
     const admitting = this.#spent.now();
     const { bound, answers, admission } = await Replicas.admit(this.ctx, {
       replicaId: args.replicaId,
-      ...(args.identity === undefined ? {} : { identity: args.identity }),
+      caller: this.#caller,
       root: args.replicaRoot,
       epoch: args.epoch,
       records: args.asked ?? [],
     });
     this.#spent.add("admit", admitting);
     if (!bound) return false;
+    this.#bind(admission);
     this.#admitted = { kind: "asked", admissions: new Admissions(this.ctx, admission) };
     for (const told of answers) {
       this.#answer({ ...told, rows: [] });
@@ -650,6 +655,37 @@ export class Cross {
         this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
     }
     return true;
+  }
+
+  /** {@link Session} */
+  async #binds(row: Viewed["admission"]): Promise<boolean> {
+    if (!(await Replicas.binds(this.ctx.db, row, this.args.replicaRoot, this.#caller)))
+      return false;
+    this.#bind(row);
+    return true;
+  }
+
+  /** {@link Session} */
+  #bind(row: { readonly identity?: string | undefined } | null): void {
+    const caller = this.#caller;
+    if (caller.kind === "unread")
+      this.#caller = { kind: "read", identity: row?.identity, session: caller.session };
+  }
+
+  /** {@link Session} */
+  get #identity(): string | undefined {
+    if (this.#caller.kind === "unread")
+      throw hostedError("EMBEDDED_INVARIANT", "a caller no admission row bound");
+    return this.#caller.identity;
+  }
+
+  /** {@link Session} */
+  #stamp(admissions: Admissions): void {
+    const { partition, carried, caller } = this.args;
+    if (partition === undefined || carried === true || caller.session === undefined) return;
+    const row = admissions.admission;
+    if (row !== null && row.identity === this.#identity && row.session !== caller.session)
+      admissions.settle({ session: caller.session });
   }
 
   /** {@link Bound} */
@@ -913,7 +949,7 @@ export class Cross {
     return await Uploads.carried(
       this.ctx.db,
       {
-        ...(this.args.identity === undefined ? {} : { identity: this.args.identity }),
+        ...(this.#identity === undefined ? {} : { identity: this.#identity }),
         replicaId: ReplicaName.held(this.args.replicaId).id,
       },
       stored.map(({ storageId }) => storageId),
@@ -938,7 +974,12 @@ export class Cross {
     const logging = this.#spent.now();
     const admissions = this.#admissions;
     const { tails: sent, ...unclaimed } = pending.ran.push;
-    const record = { ...unclaimed, envelope: enveloped(this.args.replicaId, pending.pushed) };
+    const identity = this.#identity;
+    const record = {
+      ...unclaimed,
+      ...(identity === undefined ? {} : { identity }),
+      envelope: enveloped(this.args.replicaId, pending.pushed),
+    };
     // docs/spec/sync/keys.yaml, Borne
     const decided =
       record.roots === undefined
@@ -1000,7 +1041,11 @@ export class Cross {
     const admissions = this.#admissions;
     if (this.#born.size > 0) await this.#birth();
     const owed = this.#flushed.length === 0 ? {} : this.#owed();
-    const folded = this.#heads === undefined ? { owed } : await this.#heads.log(admissions, owed);
+    const folded =
+      this.#heads === undefined
+        ? { owed }
+        : await this.#heads.log(admissions, this.#identity, owed);
+    this.#stamp(admissions);
     await admissions.file();
     await admissions.close();
     await new Meter(this.ctx).hold(folded.owed);
@@ -1182,7 +1227,7 @@ export class Cross {
     if (
       row?.readyThrough === undefined ||
       row.root !== this.args.replicaRoot ||
-      row.identity !== this.args.identity ||
+      row.identity !== this.#identity ||
       (next !== undefined && next.writer.hex !== writer)
     )
       throw hostedError(
@@ -1195,9 +1240,10 @@ export class Cross {
   async #claimed(pushed: Sent) {
     const { args } = this;
     const moved = this.#at === 0 ? await this.#moved(pushed) : undefined;
+    const identity = this.#identity;
     return {
       writer: this.#writer,
-      ...(args.identity === undefined ? {} : { identity: args.identity }),
+      ...(identity === undefined ? {} : { identity }),
       root: args.replicaRoot,
       envelope: enveloped(args.replicaId, pushed),
       clock: pushed.clock,
@@ -1303,6 +1349,9 @@ export class Cross {
       answers: this.#answers,
       ...(landed.length === 0 ? {} : { chunks: Paged.encode(landed) }),
       ...(caps === undefined ? {} : { caps }),
+      ...(this.#caller.kind === "unread" || this.#caller.identity === undefined
+        ? {}
+        : { identity: this.#caller.identity }),
       contexts: this.#flushed.reduce(
         (sum, { contexts }) => sum + contexts,
         this.#flushed.length > 0 ? 1 : 0,

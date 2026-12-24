@@ -469,7 +469,7 @@ export class Replays {
   async replay(ctx: Ctx, sent: unknown, step: Step, opened: Opened, passing: InPass): Promise<Ran> {
     const { installation } = this.mutation;
     const authored = this.mutation.declaration.argued(sent);
-    const { pushed, identity } = step;
+    const { pushed } = step;
     const writer = ReplicaName.held(step.replicaId).writer.bytes.slice().buffer;
     const { prepared } = step;
     const files = pushed.files.map(({ ordinal, frame, storageId }, at) => ({
@@ -597,7 +597,6 @@ export class Replays {
     const woken = (ref: string): string | undefined => fresh.get(ref);
     const args: LogEntry = {
       writer,
-      ...(identity === undefined ? {} : { identity }),
       root: step.replicaRoot,
       clock: pushed.clock,
       minted: pushed.minted,
