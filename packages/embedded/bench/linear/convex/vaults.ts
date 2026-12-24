@@ -235,6 +235,33 @@ export const moveEach = replicated.mutation({
   },
 });
 
+/** `memo` given the sealed text of `like`, then moved into its vault: a run that holds no key and
+ * writes text sealed to the vault it moves to (docs/spec/fields/sealed.yaml, Audience). */
+export const moveLike = replicated.mutation({
+  args: { memo: v.id("memos"), like: v.id("memos") },
+  handler: async (ctx, { memo, like }) => {
+    const [row, held] = [await ctx.db.get(memo), await ctx.db.get(like)];
+    if (row === null || held === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    await member(ctx, held.vault);
+    await ctx.db.patch(memo, { memo: held.memo });
+    await ctx.db.patch(memo, { vault: held.vault });
+    return null;
+  },
+});
+
+/** A vault of `run` that seals nothing, its caller its one member. */
+export const keyless = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const caller = await getAuthUserId(ctx);
+    if (caller === null) throw new ConvexError({ code: "SIGNED_OUT" });
+    const vault = await ctx.db.insert("vaults", { run, kind: "open" });
+    await ctx.db.insert("vaultMembers", { vault, user: caller });
+    return vault;
+  },
+});
+
 /** Inserts row `n` of `vault`'s ledger, naming vault `also` beside a `pad` of `length`. */
 export const ledger = replicated.mutation({
   args: { vault: v.id("vaults"), n: v.number(), length: v.number(), also: v.array(v.id("vaults")) },

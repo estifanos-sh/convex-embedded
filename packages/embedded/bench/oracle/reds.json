@@ -10607,6 +10607,20 @@
   },
   {
     "side": "scale",
+    "harness": "core moved rows",
+    "gate": "P5 a move its device hands to the deployment, for it does not hold the memo, is refused as moved, by itself or nested, or as invalid into a vault that seals nothing, and writes nothing",
+    "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+    "cause": "a person whose device was just emptied, as an update that changes the store does, moves a memo before their list has brought it back: the memo lands in the new vault with its text still sealed to the old one, so no one there can read it, and nothing is refused. 3 moves not refused: by itself, nested in another call, and into a vault that seals nothing. A device that does not hold the row hands the move to the deployment (docs/spec/fields/disclosure.yaml, Withheld), whose run writes the vault alone, for it holds no key to seal the text again, and nothing refuses it (packages/embedded/src/server/replays.ts, forwarded; docs/spec/fields/sealed.yaml, Audience)"
+  },
+  {
+    "side": "scale",
+    "harness": "core moved rows",
+    "gate": "P5 and once no caller is left is kept on that device as a rejected revision with its code",
+    "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+    "cause": "the same move, the app closed before the deployment answered it: 1 refusal not kept, for the deployment takes the move and the person is told nothing (packages/embedded/src/server/replays.ts, forwarded; docs/spec/mutations/revisions.yaml, Called)"
+  },
+  {
+    "side": "scale",
     "harness": "core outboxed writes",
     "gate": "outboxed shared: reconnect deployment documents its index ranges examined a write",
     "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",

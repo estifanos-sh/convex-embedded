@@ -1329,6 +1329,243 @@ fn resealed(
     Ok((usize::from(!taken), lost, wrong))
 }
 
+/// How Alice's device stands as she moves a memo whose sealed text the deployment holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Starts {
+    /// Her app opens again, and nothing has answered it yet.
+    Reopened,
+    /// Her app opens again out of the deployment's reach, and returns once she moved it.
+    Away,
+}
+
+/// Alice moves a memo of A to B as her device `starts`: hers and Carol's opens of it there to
+/// another text than its own once the deployment took the move, and one if it neither took the move
+/// nor her device kept it.
+fn started((pack, program, dir): (&str, &str, &Path), starts: Starts) -> Result<usize, String> {
+    let name = match starts {
+        Starts::Reopened => "started reopened",
+        Starts::Away => "started away",
+    };
+    let (mut world, [a, b], [memo, _]) = apart((pack, program), &dir.join(name.replace(' ', "-")))?;
+    match starts {
+        Starts::Reopened => world.relaunched(0, true, &mut |mut driven| {
+            driven.relaunch_between(true, &|_| Ok(()))?;
+            Ok(driven)
+        })?,
+        Starts::Away => {
+            world.refuse(0, true)?;
+            world.restart_between(0, true, &|_| Ok(()))?;
+        }
+    }
+    let moves = each(&[(&memo, &b)]);
+    world.loaded(0, CallKind::Mutation, "vaults:moveEach", &moves)?;
+    world.refuse(0, false)?;
+    listed(&mut world, 0, (&a, &memo))?;
+    world.settle()?;
+    let taken = (world.socket.rows("memos")?.iter())
+        .any(|row| row["n"] == 0.0 && row["vault"] == b.as_str());
+    let kept = refusals(&mut world, 0, &memo)?.join(",");
+    println!("moved {name}: taken {taken}, alice keeps {kept}");
+    if !taken {
+        return Ok(usize::from(kept.is_empty()));
+    }
+    Ok(unopened(&mut world, name, (&b, &memo), "memo"))
+}
+
+/// How many of Alice's device and Carol's do not open `memo` in `vault` to `text`.
+fn unopened(world: &mut World, name: &str, at: (&str, &str), text: &str) -> usize {
+    let mut wrong = 0;
+    for device in [0, CAROL] {
+        let shown = read(world, device, "vaults:opened", at).unwrap_or_else(|error| error);
+        println!("moved {name}: device {device} opens {shown}, wanted {text}");
+        wrong += usize::from(shown != text);
+    }
+    wrong
+}
+
+/// How a memo moves that its mover's device does not hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Handed {
+    /// By a call that writes its vault alone, her app waiting on it.
+    Heard,
+    /// And her app closed before the deployment answered it.
+    Left,
+    /// By a call another nests.
+    Nested,
+    /// By a call that first gives it the text of a memo of the vault it moves to.
+    Like,
+    /// To a vault that seals nothing.
+    Opened,
+    /// From a vault that seals nothing to another.
+    Keyless,
+}
+
+impl Handed {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Heard => "handed, heard",
+            Self::Left => "handed, left",
+            Self::Nested => "handed, nested",
+            Self::Like => "handed, like",
+            Self::Opened => "handed, opened",
+            Self::Keyless => "handed, keyless",
+        }
+    }
+
+    fn call(self, (memo, like, vault): (&str, &str, &str)) -> (&'static str, Value) {
+        let memo = ("memo", Value::String(memo.to_owned()));
+        let into = ("vault", Value::String(vault.to_owned()));
+        match self {
+            Self::Heard | Self::Left | Self::Opened | Self::Keyless => {
+                let moved = object(&[memo, into]);
+                (
+                    "vaults:moveEach",
+                    object(&[("moves", Value::Array(vec![moved]))]),
+                )
+            }
+            Self::Nested => ("vaults:moveNested", object(&[memo, into])),
+            Self::Like => (
+                "vaults:moveLike",
+                object(&[memo, ("like", Value::String(like.to_owned()))]),
+            ),
+        }
+    }
+}
+
+/// Two vaults that seal nothing and a memo of the first, all Alice's.
+fn keyless(world: &mut World) -> Result<([String; 2], String), String> {
+    let mut vaults = [String::new(), String::new()];
+    for (vault, run) in vaults.iter_mut().zip(["keyless0", "keyless1"]) {
+        let args = object(&[("run", Value::String(run.to_owned()))]);
+        world.call(0, CallKind::Mutation, "vaults:keyless", &args)?;
+        world.settle()?;
+        let rows = world.socket.rows("vaults")?;
+        let made = rows.iter().find(|row| row["run"] == run);
+        made.and_then(|row| row["_id"].as_str())
+            .ok_or("no keyless vault")?
+            .clone_into(vault);
+    }
+    let [memo, _] = memos(world, [&vaults[0], &vaults[0]])?;
+    Ok((vaults, memo))
+}
+
+/// Alice's store is emptied and, before a list brings a memo of A back, she moves it to B as
+/// `handed` says. Whether the move ends otherwise than it must: refused `EMBEDDED_REJECTED` as
+/// `moved` to its caller, or kept so on her device where none is left, or
+/// `EMBEDDED_INVALID_ARGUMENT` into a vault that seals nothing, the deployment's memo as it was; or, where the run leaves no text sealed to A, taken and opened by the members of B.
+fn handed((pack, program, dir): (&str, &str, &Path), handed: Handed) -> Result<usize, String> {
+    let name = handed.name();
+    let dir = dir.join(name.replace([',', ' '], "-"));
+    let (mut world, [mut a, mut b], [mut memo, like]) = apart((pack, program), &dir)?;
+    if handed == Handed::Keyless {
+        ([a, b], memo) = keyless(&mut world)?;
+    } else if handed == Handed::Opened {
+        ([_, b], _) = keyless(&mut world)?;
+    }
+    let row = |world: &mut World| -> Result<serde_json::Value, String> {
+        let rows = world.socket.rows("memos")?;
+        let held = (rows.into_iter()).find(|row| {
+            row["n"] == 0.0 && (row["vault"] == a.as_str() || row["vault"] == b.as_str())
+        });
+        held.ok_or_else(|| "the deployment holds no memo".to_owned())
+    };
+    let before = row(&mut world)?;
+    (before["_id"].as_str())
+        .ok_or("a memo without an id")?
+        .clone_into(&mut memo);
+    let alice = world.peer_mut(0)?;
+    alice.driven.corrupted();
+    alice.driven.drive(Vec::new())?;
+    world.settle()?;
+    if handed == Handed::Left {
+        world.refuse(0, true)?;
+    }
+    let (path, args) = handed.call((&memo, &like, &b));
+    let peer = world.peer_mut(0)?;
+    let call = peer.driven.next_call();
+    let stand = Stand::Provider {
+        provider: peer.provider,
+    };
+    peer.driven.drive(vec![CoreInput::Call {
+        call,
+        request: CallRequest {
+            stand,
+            ..request(CallKind::Mutation, path, &args)
+        },
+    }])?;
+    if handed == Handed::Left {
+        world.restart_between(0, true, &|_| Ok(()))?;
+        world.refuse(0, false)?;
+    }
+    listed(&mut world, 0, (&a, &memo))?;
+    world.settle()?;
+    let ended = if handed == Handed::Left {
+        kept(&mut world, path)?
+    } else {
+        match world.peer_mut(0)?.driven.settled(call) {
+            Some(CoreAnswer::Returned { .. }) => "taken".to_owned(),
+            Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
+                let said = |name: &str| {
+                    (failure.data.as_ref())
+                        .and_then(|data| data.get(name))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                };
+                format!(
+                    "{}:{}",
+                    (failure.code.clone().or_else(|| said("code"))).unwrap_or_default(),
+                    said("reason").unwrap_or_else(|| "no reason".to_owned())
+                )
+            }
+            _ => "unanswered".to_owned(),
+        }
+    };
+    let after = row(&mut world)?;
+    println!(
+        "moved {name}: ends {ended}, stands {}",
+        after["vault"] == a.as_str()
+    );
+    match handed {
+        Handed::Heard | Handed::Left | Handed::Nested => Ok(usize::from(
+            ended != "EMBEDDED_REJECTED:moved" || after != before,
+        )),
+        Handed::Keyless => Ok(usize::from(
+            ended != "taken"
+                || read(&mut world, 0, "vaults:opened", (&b, &memo))?.as_str() != "memo",
+        )),
+        Handed::Opened => Ok(usize::from(
+            ended != "EMBEDDED_INVALID_ARGUMENT:no reason" || after != before,
+        )),
+        Handed::Like => {
+            Ok(usize::from(ended != "taken") + unopened(&mut world, name, (&b, &memo), "memo"))
+        }
+    }
+}
+
+/// The code and reason of each refused call of `path` Alice's device keeps
+/// (docs/spec/mutations/revisions.yaml, Called).
+fn kept(world: &mut World, path: &str) -> Result<String, String> {
+    let called = world.call(0, CallKind::Query, "vaults:called", &object(&[]))?;
+    let page = called
+        .get("page")
+        .and_then(Value::as_array)
+        .unwrap_or_default();
+    Ok(page
+        .iter()
+        .filter(|each| each.get("path").and_then(Value::as_str) == Some(path))
+        .map(|each| {
+            let code = super::oracle::rejected(each).unwrap_or_default();
+            let reason = ["data", "failure", "data", "reason"]
+                .iter()
+                .try_fold(each, |held, name| held.get(name))
+                .and_then(Value::as_str)
+                .unwrap_or("no reason");
+            format!("{code}:{reason}")
+        })
+        .collect::<Vec<_>>()
+        .join(","))
+}
+
 /// Alice, out of the deployment's reach, writes a memo in A, moves it and the one the deployment
 /// holds to B, and labels the second. The writes told Carol of either, and those told Bob past what
 /// he may hear, the unanswered memo's insert and that each left; the reads of the unanswered memo on
@@ -1789,7 +2026,36 @@ fn sealed_again(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
         let (untaken, lost, wrong) = self::resealed(at, texts)?;
         resealed = (resealed.0 + untaken, resealed.1 + lost, resealed.2 + wrong);
     }
+    let held = started(at, Starts::Reopened)? + started(at, Starts::Away)?;
+    let unheld =
+        handed(at, Handed::Heard)? + handed(at, Handed::Nested)? + handed(at, Handed::Opened)?;
+    let left = handed(at, Handed::Left)?;
+    let landed = handed(at, Handed::Like)? + handed(at, Handed::Keyless)?;
     Ok(vec![
+        (
+            "P5",
+            "a memo moved as its mover's app opens again, or away from the deployment, opens in its new vault to its text or is kept refused",
+            "texts sealed to the vault it left",
+            count(held),
+        ),
+        (
+            "P5",
+            "a move its device hands to the deployment, for it does not hold the memo, is refused as moved, by itself or nested, or as invalid into a vault that seals nothing, and writes nothing",
+            "moves not refused",
+            count(unheld),
+        ),
+        (
+            "P5",
+            "and once no caller is left is kept on that device as a rejected revision with its code",
+            "refusals not kept",
+            count(left),
+        ),
+        (
+            "P1",
+            "and lands where it leaves no text sealed to the vault it left: the memo written first with text of the vault it enters, or moved between vaults that seal nothing",
+            "wrong moves and texts",
+            count(landed),
+        ),
         (
             "P1",
             "a member's move of a memo lands though a co-member's rewrite of its sealed text, heard over their link, still waits for the deployment",
