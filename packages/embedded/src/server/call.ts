@@ -465,7 +465,9 @@ export class Call {
       const { pushed } = record;
       let behind: Behind | undefined;
       if (at > 0) {
-        entering = Meter.plus(entering, this.#entering(pushed, named));
+        const last = held.at(-1);
+        if (last?.at === at - 1) this.#stand(last, laid);
+        entering = Meter.plus(entering, await this.#entering(pushed, named));
         // docs/spec/runtime/limits/transactions.yaml, Started
         const kept = Meter.plus(
           Meter.since(standing, await ctx.meta.getTransactionMetrics()),
@@ -478,8 +480,6 @@ export class Call {
         )
           break;
         behind = { kept, earlier };
-        const last = held.at(-1);
-        if (last?.at === at - 1) this.#stand(last, laid);
       }
       const { written } = laid;
       const stepped = await this.#step(asked, image, record, runs, {
@@ -494,7 +494,7 @@ export class Call {
       if (at === 0) {
         crossing = await image();
         sized = DocumentSize.value([{ request: crossing }]);
-        entering = this.#entering(pushed, named);
+        entering = await this.#entering(pushed, named);
       }
       if (laid.written > written) Call.#lay(held, ran);
       const limited =
@@ -550,7 +550,7 @@ export class Call {
   }
 
   /** {@link Started} */
-  #entering(pushed: Pushed, named: Rows<Set<string>>): Partial<Usage> {
+  async #entering(pushed: Pushed, named: Rows<Set<string>>): Promise<Partial<Usage>> {
     let [fields, rows, bytes] = [0, 0, 0];
     for (const { table, rowId, name } of this.#fields(pushed)) {
       const names = named.get(table, rowId);
@@ -558,7 +558,9 @@ export class Call {
       fields += 1;
       if (names === undefined) {
         rows += 1;
-        bytes += DocumentSize.value(this.#snapped.get(table, rowId) ?? null);
+        bytes += DocumentSize.value(
+          this.#inserted.has(table, rowId) ? null : await this.#snapped.row(table, rowId),
+        );
         named.set(table, rowId, new Set([name]));
       } else names.add(name);
     }

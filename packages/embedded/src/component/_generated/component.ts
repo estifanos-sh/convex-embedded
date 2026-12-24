@@ -660,7 +660,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     table: string;
                   }>
                 >;
-                record?: {
+                records: Array<{
                   pushed: {
                     args: any;
                     claims?: Array<{
@@ -892,6 +892,65 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       recipient: ArrayBuffer;
                     }>;
                   }>;
+                  run?:
+                    | { kind: "ran"; ran: any; wrote: boolean }
+                    | { kind: "prepare" }
+                    | {
+                        kind: "thrown";
+                        thrown: {
+                          argued: Array<{ argument: string; digest: string }>;
+                          audiences: Array<{
+                            message: string;
+                            refuse: Array<"keyed" | "keyless" | "unrooted">;
+                            row: string;
+                            table: string;
+                          }>;
+                          error: {
+                            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+                            data?: any;
+                            reason?: string;
+                            refusal?: "limitExceeded";
+                          };
+                          files: Array<{
+                            ordinal: number;
+                            sha256: string;
+                            size: number;
+                            storageId: string;
+                          }>;
+                        };
+                      }
+                    | {
+                        admission?: any;
+                        judgment:
+                          | { kind: "stale" }
+                          | {
+                              error: {
+                                code:
+                                  "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+                                data?: any;
+                                reason?: string;
+                                refusal?: "limitExceeded";
+                              };
+                              held?: Array<{
+                                code?: string;
+                                correction?: ArrayBuffer;
+                                rows?: Array<
+                                  Array<{
+                                    address: Array<string>;
+                                    row: ArrayBuffer;
+                                  }>
+                                >;
+                                verdict:
+                                  | "applied"
+                                  | "reminted"
+                                  | "replaced"
+                                  | "refused";
+                              }>;
+                              kind: "refused";
+                            }
+                          | { kind: "again" };
+                        kind: "judged";
+                      };
                   stood?: Array<{
                     born: Array<string>;
                     keyless: boolean;
@@ -914,68 +973,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       table: string;
                     }>;
                   };
-                };
+                }>;
                 replayed?: true;
                 replicaId: string;
                 replicaRoot: string;
                 retired?: Array<string>;
                 rows: Array<Array<{ row: any; rowId: string; table: string }>>;
-                run?:
-                  | { kind: "ran"; ran: any }
-                  | { kind: "prepare" }
-                  | {
-                      kind: "thrown";
-                      thrown: {
-                        argued: Array<{ argument: string; digest: string }>;
-                        audiences: Array<{
-                          message: string;
-                          refuse: Array<"keyed" | "keyless" | "unrooted">;
-                          row: string;
-                          table: string;
-                        }>;
-                        error: {
-                          code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-                          data?: any;
-                          reason?: string;
-                          refusal?: "limitExceeded";
-                        };
-                        files: Array<{
-                          ordinal: number;
-                          sha256: string;
-                          size: number;
-                          storageId: string;
-                        }>;
-                      };
-                    }
-                  | {
-                      admission?: any;
-                      judgment:
-                        | { kind: "stale" }
-                        | {
-                            error: {
-                              code:
-                                "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-                              data?: any;
-                              reason?: string;
-                              refusal?: "limitExceeded";
-                            };
-                            held?: Array<{
-                              code?: string;
-                              correction?: ArrayBuffer;
-                              rows?: Array<
-                                Array<{
-                                  address: Array<string>;
-                                  row: ArrayBuffer;
-                                }>
-                              >;
-                              verdict:
-                                "applied" | "reminted" | "replaced" | "refused";
-                            }>;
-                            kind: "refused";
-                          }
-                        | { kind: "again" };
-                      kind: "judged";
-                    };
                 succeeds?: string;
               }
             | {
@@ -1118,7 +1121,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   version: { counter: number; nonce: string };
                 }>
               >;
-              owes: boolean;
+              filed: number;
               rendered: Array<{
                 field: string;
                 rowId: string;
