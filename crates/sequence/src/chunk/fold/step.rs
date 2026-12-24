@@ -8,14 +8,11 @@ use super::{Content, Doc, Fold, Touched, inc_of, unbuilt, unkeyed, unkinded, unm
 
 impl Fold<'_> {
     pub fn step(&mut self, op: &Op, names: &[u32]) -> Result<(), Error> {
-        if self.content == Content::List {
-            return self.list(op, names);
+        if matches!(self.content, Content::List | Content::Tree) {
+            return self.placing(op, names);
         }
         if self.content == Content::Keyed {
             return self.entry_op(op);
-        }
-        if self.content == Content::Tree {
-            return self.node(op, names);
         }
         if !matches!(self.content, Content::Text | Content::Marks) {
             return Err(unbuilt(self.content));
@@ -133,11 +130,21 @@ impl Fold<'_> {
     fn sent(&mut self, span: &Span, names: &[u32], pieces: &mut Vec<Span>) -> Result<(), Error> {
         let from = pieces.len();
         self.current(span, names, pieces)?;
+        self.named_now(span, names, pieces.get(from..).unwrap_or_default())
+    }
+
+    /// docs/spec/fields/log.yaml, Follow
+    pub(super) fn named_now(
+        &mut self,
+        span: &Span,
+        names: &[u32],
+        pieces: &[Span],
+    ) -> Result<(), Error> {
         if let Some(applied) = &mut self.applied {
             let run = resolve(&span.run, names)?;
             applied.whole &= matches!(
-                pieces.get(from..),
-                Some([piece]) if piece.run == run && piece.off == span.off && piece.len == span.len
+                pieces,
+                [piece] if piece.run == run && piece.off == span.off && piece.len == span.len
             );
         }
         Ok(())
@@ -343,9 +350,12 @@ impl Fold<'_> {
                 .get(id)
                 .and_then(|placed| placed.floor.as_deref().copied());
             if rank.is_some_and(|rank| !rank.admits(floor.as_ref())) {
+                self.floors(true);
                 return Ok(false);
             }
+            self.floors(rank.is_some_and(|rank| rank.moves(floor.as_ref())));
             let to = self.one(span, names, docs)?;
+            self.named_now(span, names, std::slice::from_ref(&to))?;
             let into = inc_of(&to.run)?;
             docs.insert(Doc::Chunk(into));
             self.load(into)?;

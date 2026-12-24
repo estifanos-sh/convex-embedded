@@ -2093,7 +2093,9 @@ effect whole. Every other way the fold runs one is no step here, and the record 
 whole: an op of an item that does not stand or shows on no page, a put of an id that stands, a drop or a move
 come ahead of its item (docs/spec/sync/peers.yaml, Ahead) in its own fold, the put that meets it in a later one,
 whether it is dropped there, moved or left at home, a key already taken, a move that would close a cycle, a write
-its floor refuses, and one that changes nothing.
+its floor refuses, and one that changes nothing. The premises name neither a taken key nor a floor, so the gate
+rows `list in part` and `tree in part` hold the fold to both. An id is minted once, by its writer's counter, so no
+put here is of an id that was dropped; one that a writer forged shows the nodes left under it on the page itself.
 
 An op names two things no slot of it holds. The heads of an entry's path are prefixes of the slot it puts, so
 they say no more than it, and a clear above takes both. A room record's rank is kept with a record only where an
@@ -2297,7 +2299,7 @@ def floored (rank : Option Ranked) (value : Option Nat) (held : Option Nat × Op
   | none => (value, held.2)
   | some rank => if rank.admits held.2 then (value, if rank.moves held.2 then some rank else held.2) else held
 
-def flooring (rank : Option Ranked) (writes : List (Slot × Option Nat))
+def rankedWrites (rank : Option Ranked) (writes : List (Slot × Option Nat))
     (slots : Slot → Option Nat × Option Ranked) : Slot → Option Nat × Option Ranked :=
   writes.foldl (fun slots (at_, value) => fun s => if s = at_ then floored rank value (slots s) else slots s) slots
 
@@ -2311,7 +2313,7 @@ def Idle (rank : Ranked) : List (Slot × Option Nat) → (Slot → Option Nat ×
 /-- **A rank no op left as a floor and none was refused by changed nothing**: the record folds to the same
 slots without it, so the fold keeps it without it. -/
 theorem idle_rank {rank : Ranked} (writes : List (Slot × Option Nat)) {slots : Slot → Option Nat × Option Ranked}
-    (idle : Idle rank writes slots) : flooring (some rank) writes slots = flooring none writes slots := by
+    (idle : Idle rank writes slots) : rankedWrites (some rank) writes slots = rankedWrites none writes slots := by
   induction writes generalizing slots with
   | nil => rfl
   | cons write later ih =>
@@ -2323,7 +2325,7 @@ theorem idle_rank {rank : Ranked} (writes : List (Slot × Option Nat)) {slots : 
       · subst here; simp [floored, idle.1, idle.2.1]
       · simp [here]
     have rest := ih idle.2.2
-    simp only [flooring, List.foldl_cons] at rest ⊢
+    simp only [rankedWrites, List.foldl_cons] at rest ⊢
     rw [rest, step]
 
 /-- The fold as it stands, an op come ahead handed as a drop and the put that meets it as a put: the item's

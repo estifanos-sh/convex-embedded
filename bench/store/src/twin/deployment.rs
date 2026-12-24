@@ -32,7 +32,7 @@ use std::rc::Rc;
 use remote::held::{Chunks, Code, Delivery, Kept, Page, Pair, Shape, Verdict, Version};
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self as folds, Bound, Content, Edited, Fold, View};
-use sequence::chunk::items::Ids;
+use sequence::chunk::items::{Ids, ItemId};
 use sequence::chunk::key::{Author, El, Inc, Run, Tie, Who};
 use sequence::chunk::keyed::Slots;
 use sequence::chunk::map::Map;
@@ -50,6 +50,9 @@ use super::later::Later;
 
 /// A pushed record: its field, its counter and its ops.
 type Pushed = (String, i64, Vec<Edited>);
+
+/// Each record's ops as its fold applied them, by record and edit.
+type Applied = BTreeMap<(usize, usize), Vec<Op>>;
 
 /// The deployment's bound on a chunk (`chunked/container.ts`, `BOUND`), which a device's held
 /// field folds a followed record under too.
@@ -533,13 +536,13 @@ impl Deployment {
     }
 
     /// docs/spec/fields/log.yaml, Follow: the folds that take version `since` to the field's, one
-    /// a version, while a text or a rich text stands of its kind; none where they do not reach it,
-    /// or where one of them put what it or a later one took away.
+    /// a version; none where they do not reach it, or where a slot or a character is touched by two
+    /// of them.
     fn reached(&self, since: Option<u32>) -> Out<Option<Vec<Kept>>> {
         let Some(folds) = self.chained(since) else {
             return Ok(None);
         };
-        let mut later = Later::default();
+        let mut later = Later::of(&self.kind);
         for landed in folds
             .iter()
             .rev()
@@ -553,11 +556,7 @@ impl Deployment {
     }
 
     fn chained(&self, since: Option<u32>) -> Option<Vec<Kept>> {
-        let since = since.filter(|since| {
-            matches!(self.kind, Kind::Text | Kind::Rich)
-                && *since < self.version
-                && self.raw.is_none()
-        })?;
+        let since = since.filter(|since| *since < self.version && self.raw.is_none())?;
         let from = self.kept.iter().position(|(at, _)| *at > since)?;
         let mut folds = Vec::new();
         let mut at = since;
@@ -1048,7 +1047,8 @@ impl Deployment {
         let version = self.version;
         let next = self.next;
         self.hold_items(records)?;
-        let mut applied: BTreeMap<(usize, usize), Vec<Op>> = BTreeMap::new();
+        let mut applied = Applied::new();
+        let mut floored = BTreeSet::new();
         let mut whole = true;
         let mut entries = Vec::new();
         for (at, address) in self.addresses.iter().enumerate() {
@@ -1091,6 +1091,9 @@ impl Deployment {
                         if let Some(followed) = fold.applied() {
                             applied.insert(*at, followed.ops.clone());
                             whole &= followed.whole;
+                            if followed.floored {
+                                floored.insert(at.0);
+                            }
                         }
                         *folded += 1;
                     }
@@ -1130,30 +1133,19 @@ impl Deployment {
             docs.index = head.index;
             docs.directory = head.directory;
         }
-        let numbered = self.next != next;
-        match self.kept.last_mut() {
-            Some((at, folding)) if *at == version => *folding = Folded::Unkept,
-            _ if numbered => {
-                self.kept.clear();
-                self.kept.push((version, Folded::Unkept));
-            }
-            _ if !whole => self.kept.push((version, Folded::Unkept)),
-            _ => {
-                let kept = self.kept_fold(records, applied, (entries, next, version))?;
-                self.kept.push((version, Folded::Kept(kept)));
-            }
-        }
+        whole &= self.shown(records)?;
+        self.keeps(records, (applied, &floored, whole), entries, next)?;
         self.value = self.render()?;
         Ok(())
     }
 
     /// docs/spec/fields/log.yaml, Follow: the fold at `version` as a follow carries it, each
-    /// record's ops as the fold applied them, `applied` by record and edit, and the router entries
-    /// it gave a held text's chunks.
+    /// record's ops as the fold applied them, `applied` by record and edit, its rank where it
+    /// `floored`, and the router entries it gave a held text's chunks.
     fn kept_fold(
         &self,
         records: &[Record],
-        mut applied: BTreeMap<(usize, usize), Vec<Op>>,
+        (mut applied, floored): (Applied, &BTreeSet<usize>),
         (entries, next, version): (Vec<(Inc, u32)>, Inc, u32),
     ) -> Out<Kept> {
         let records = records
@@ -1177,7 +1169,7 @@ impl Deployment {
                                 .unwrap_or_else(|| edited.ops.clone()),
                         })
                         .collect(),
-                    rank: *rank,
+                    rank: rank.filter(|_| floored.contains(&r)),
                 })
             })
             .collect::<Out<_>>()?;
@@ -1188,6 +1180,68 @@ impl Deployment {
             followed: Followed { records },
             entries,
         })
+    }
+
+    /// docs/spec/fields/merge.yaml, Floor: the fold just made at the current version, kept or not.
+    fn keeps(
+        &mut self,
+        records: &[Record],
+        (applied, floored, whole): (Applied, &BTreeSet<usize>, bool),
+        entries: Vec<(Inc, u32)>,
+        next: Inc,
+    ) -> Out<()> {
+        let version = self.version;
+        let numbered = self.next != next;
+        match self.kept.last_mut() {
+            Some((at, folding)) if *at == version => *folding = Folded::Unkept,
+            _ if numbered => {
+                self.kept.clear();
+                self.kept.push((version, Folded::Unkept));
+            }
+            _ if !whole => self.kept.push((version, Folded::Unkept)),
+            _ => {
+                let kept = self.kept_fold(records, (applied, floored), (entries, next, version))?;
+                self.kept.push((version, Folded::Kept(kept)));
+            }
+        }
+        Ok(())
+    }
+
+    fn shown(&self, records: &[Record]) -> Out<bool> {
+        for (writer, _, edits, _) in records {
+            for edited in edits {
+                if !self.housed(&named(*writer, edited)?)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// docs/spec/fields/log.yaml, Follow: whether the item housing the container at `address`, if
+    /// any, is shown: it stands, with every node above it.
+    fn housed(&self, address: &[String]) -> Out<bool> {
+        let Some(at) = address.iter().position(|key| key.starts_with('$')) else {
+            return Ok(true);
+        };
+        let holder = address.get(..at).unwrap_or_default();
+        let docs = self
+            .addresses
+            .iter()
+            .position(|held| held == holder)
+            .and_then(|at| self.docs.get(at))
+            .ok_or("an item's container under no list or tree")?;
+        let mut id = address
+            .get(at)
+            .and_then(|key| ItemId::decode(key.get(1..)?));
+        while let Some(node) = id {
+            let number = docs.index.find(&node).map_err(|e| e.to_string())?;
+            let Some(placed) = docs.ids.get(&number).and_then(|ids| ids.get(&node)) else {
+                return Ok(false);
+            };
+            id = placed.node.as_ref().and_then(|node| node.parent);
+        }
+        Ok(true)
     }
 
     /// docs/spec/fields/kinds.yaml, Composed: each item's container `records` write that the

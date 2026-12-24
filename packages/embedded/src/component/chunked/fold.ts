@@ -651,6 +651,7 @@ export class Folder {
             digest: starting ? field.digest(from) : control.digest,
             next: control.next,
             entries: Folds.entries(text?.chunks ?? []),
+            whole: folded.every((each) => each.folded.maps.length === 0),
             landed: this.#landed,
           },
           {
@@ -729,14 +730,16 @@ export class Folder {
           Hex.encode(Addressed.encode(record.ops, tie))
       )
         sent = false;
-      if (ops.length > 0)
+      if (ops.length > 0) {
+        const { floored, ...applied } = field.applied;
         this.#landed.push({
           writer: row.writer,
           index: own,
           counter: record.counter,
-          ...field.applied,
-          ...(rank === undefined ? {} : { rank }),
+          ...applied,
+          ...(rank === undefined || !floored ? {} : { rank }),
         });
+      }
     }
     return sent ? own : undefined;
   }

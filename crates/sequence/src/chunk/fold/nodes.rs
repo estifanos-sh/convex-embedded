@@ -2,62 +2,50 @@
 
 use crate::error::Error;
 
-use super::super::items::{Hung, Item, ItemId, Node, Then};
+use super::super::items::{Hung, ItemId, Node};
 use super::super::op::Op;
 use super::super::text::Span;
-use super::{Fold, Touched, inc_of, unkinded, unread};
+use super::{Fold, Touched, unkinded};
 
 impl Fold<'_> {
-    pub(super) fn node(&mut self, op: &Op, names: &[u32]) -> Result<(), Error> {
-        let mut docs = std::mem::take(&mut self.docs);
+    pub(super) fn noded(
+        &mut self,
+        op: &Op,
+        names: &[u32],
+        docs: &mut Touched,
+    ) -> Result<bool, Error> {
+        let resolved = |parent: &Option<ItemId>| {
+            parent
+                .as_ref()
+                .map(|parent| parent.resolved(names))
+                .transpose()
+        };
         match op {
             Op::Nest {
                 parent,
                 spans,
                 items,
             } => {
-                let parent = parent.map(|parent| parent.resolved(names)).transpose()?;
-                if self.standing(parent.as_ref(), &mut docs)? {
-                    self.nest(parent, spans, items, names, &mut docs)?;
-                }
+                let parent = resolved(parent)?;
+                Ok(self.standing(parent.as_ref(), docs)?
+                    && self.put(spans, items, names, Some(&Node { parent }), docs)?)
             }
             Op::Hang { id, parent, span } => {
-                let id = id.resolved(names)?;
-                let parent = parent.map(|parent| parent.resolved(names)).transpose()?;
-                self.hang(&id, parent, span, names, &mut docs)?;
+                self.hang(&id.resolved(names)?, resolved(parent)?, span, names, docs)
             }
-            Op::Drop { id } => self.prune(&id.resolved(names)?, &mut docs)?,
-            Op::Ahead(inner) => match &**inner {
-                Op::Drop { id } => {
-                    let id = id.resolved(names)?;
-                    if self.shelf(&id, &mut docs)?.get(&id).is_some() {
-                        self.prune(&id, &mut docs)?;
-                    } else {
-                        self.keep(&id, Then::Drop, &mut docs)?;
-                    }
-                }
-                Op::Hang { id, parent, span } => {
-                    let id = id.resolved(names)?;
-                    let parent = parent.map(|parent| parent.resolved(names)).transpose()?;
-                    if self.shelf(&id, &mut docs)?.get(&id).is_some() {
-                        self.hang(&id, parent, span, names, &mut docs)?;
-                    } else {
-                        self.keep_move(
-                            &id,
-                            span,
-                            parent.map_or(Hung::Root, Hung::Under),
-                            names,
-                            &mut docs,
-                        )?;
-                    }
-                }
-                _ => return Err(unkinded(self.content)),
-            },
+            Op::Drop { id } => self.prune(&id.resolved(names)?, docs),
+            Op::Ahead(inner) => {
+                let Op::Hang { id, parent, span } = &**inner else {
+                    return Err(unkinded(self.content));
+                };
+                let parent = resolved(parent)?.map_or(Hung::Root, Hung::Under);
+                self.keep_move(&id.resolved(names)?, span, parent, names, docs)?;
+                Ok(false)
+            }
             Op::Set { id, key, value } => {
                 let id = id.resolved(names)?;
-                if self.climb(&id, None, &mut docs)?.is_some() {
-                    self.assign(&id, key, value.as_ref(), &mut docs)?;
-                }
+                Ok(self.climb(&id, None, docs)?.is_some()
+                    && self.assign(&id, key, value.as_ref(), docs)?)
             }
             Op::Keyed {
                 item: Some(id),
@@ -65,20 +53,15 @@ impl Fold<'_> {
                 edit,
             } => {
                 let id = id.resolved(names)?;
-                if self.climb(&id, None, &mut docs)?.is_some() {
-                    self.nested(&id, path, edit, &mut docs)?;
-                }
+                Ok(self.climb(&id, None, docs)?.is_some() && self.nested(&id, path, edit, docs)?)
             }
             Op::Insert { .. }
             | Op::Delete { .. }
             | Op::Mark { .. }
             | Op::Put { .. }
             | Op::Move { .. }
-            | Op::Keyed { item: None, .. } => return Err(unkinded(self.content)),
+            | Op::Keyed { item: None, .. } => Err(unkinded(self.content)),
         }
-        self.tally(&mut docs);
-        self.docs = docs;
-        Ok(())
     }
 
     pub(super) fn standing(
@@ -127,18 +110,6 @@ impl Fold<'_> {
         Ok(stood)
     }
 
-    fn nest(
-        &mut self,
-        parent: Option<ItemId>,
-        spans: &[Span],
-        items: &[Item],
-        names: &[u32],
-        docs: &mut Touched,
-    ) -> Result<(), Error> {
-        self.put(spans, items, names, Some(&Node { parent }), docs)?;
-        Ok(())
-    }
-
     fn hang(
         &mut self,
         id: &ItemId,
@@ -146,42 +117,37 @@ impl Fold<'_> {
         span: &Span,
         names: &[u32],
         docs: &mut Touched,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         if self.climb(id, None, docs)?.is_none() {
-            return Ok(());
+            return Ok(false);
         }
         if let Some(to) = &parent {
             let Some(under) = self.climb(to, Some(id), docs)? else {
-                return Ok(());
+                return Ok(false);
             };
             if under {
                 self.cycles += 1;
-                return Ok(());
+                return Ok(false);
             }
         }
         if !self.moved(id, span, names, docs)? {
-            return Ok(());
+            return Ok(false);
         }
         self.entry(id, docs)?.update(id, |placed| {
             if let Some(moved) = placed.node.as_mut() {
                 moved.parent = parent;
             }
         });
-        Ok(())
+        Ok(true)
     }
 
-    fn prune(&mut self, id: &ItemId, docs: &mut Touched) -> Result<(), Error> {
+    fn prune(&mut self, id: &ItemId, docs: &mut Touched) -> Result<bool, Error> {
         let stands = self.climb(id, None, docs)?.is_some();
         self.owned.clear();
         if !stands {
-            return Ok(());
+            return Ok(false);
         }
-        if let Some(key) = self.locate(id, docs)? {
-            let chunk = self.held.get_mut(inc_of(&key.run)?).ok_or_else(unread)?;
-            chunk.take(&self.router, &key)?;
-            self.entry(id, docs)?.remove(id);
-        }
-        Ok(())
+        self.dropped(id, docs)
     }
 }
 

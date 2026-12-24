@@ -517,6 +517,7 @@ static CELL: Kind = Kind::Cell;
 pub struct Applied {
     pub ops: Vec<Op>,
     pub whole: bool,
+    pub floored: bool,
 }
 
 pub struct Fold<'a> {

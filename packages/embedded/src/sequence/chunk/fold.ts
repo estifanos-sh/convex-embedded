@@ -9,7 +9,7 @@ import {
 import { type Kind, emptyValue, fieldKind, keyedItem } from "../schema";
 import { Values, compareBytes, equalValues, valueField, valueObject } from "../values";
 import { Chunk } from "./codec";
-import { type Hung, type Item, ItemId, type Kept, type Then } from "./items";
+import { type Hung, type Item, ItemId, type Kept, type Placed, type Then } from "./items";
 import { Index } from "./index";
 import { Ids } from "./ids";
 import { Node } from "./node";
@@ -295,6 +295,8 @@ export class Fold {
   #applied: Op[] | undefined;
   /** {@link Follow} */
   #whole = false;
+  /** {@link Follow} */
+  #floored = false;
   /** {@link Framed} */
   #rank: Rank | undefined;
   #op = 0;
@@ -338,12 +340,22 @@ export class Fold {
     return this.#held.holds(inc);
   }
 
-  placed(id: ItemId): { readonly key: Span; readonly node: Node | undefined } | undefined {
-    const number = this.index.find(id);
-    const ids = this.#ids.peek(number, () =>
-      this.#counted(this.reader.ids?.(number) ?? unindexed()),
+  #idsSeen(number: Inc): Ids {
+    return this.#ids.peek(number, () => this.#counted(this.reader.ids?.(number) ?? unindexed()));
+  }
+
+  #slotsSeen(number: Inc): Slots {
+    return this.#slots.peek(number, () =>
+      this.#counted(this.reader.slots?.(number) ?? unindexed()),
     );
-    const entry = ids.get(id);
+  }
+
+  #entered(id: ItemId): Placed | undefined {
+    return this.#idsSeen(this.index.find(id)).get(id);
+  }
+
+  placed(id: ItemId): { readonly key: Span; readonly node: Node | undefined } | undefined {
+    const entry = this.#entered(id);
     if (entry === undefined) return undefined;
     const pieces = this.maps.current(
       { run: entry.run, off: entry.off, len: 1 },
@@ -361,11 +373,9 @@ export class Fold {
       this.#held.peek(inc, () => this.#counted(this.reader.read(inc))),
     );
     const indexed = this.content === "list" || this.content === "tree";
-    const ids = (indexed ? this.index.shelves : []).map(({ number }) =>
-      this.#ids.peek(number, () => this.#counted(this.reader.ids?.(number) ?? unindexed())),
-    );
+    const ids = (indexed ? this.index.shelves : []).map(({ number }) => this.#idsSeen(number));
     const slots = (this.content === "keyed" ? this.directory.shelves : []).map(({ number }) =>
-      this.#slots.peek(number, () => this.#counted(this.reader.slots?.(number) ?? unindexed())),
+      this.#slotsSeen(number),
     );
     const values = (this.content === "marks" ? this.valued.shelves : []).map(({ number }) =>
       this.#values.peek(number, () => this.#counted(this.reader.values?.(number) ?? unindexed())),
@@ -428,12 +438,12 @@ export class Fold {
     this.#last = undefined;
     this.#owned.clear();
     if (this.#applied !== undefined) this.#applied = [];
-    this.#whole = this.content === "text" || this.content === "marks";
-    if (this.#whole) {
+    this.#whole = true;
+    this.#floored = false;
+    if (this.content === "text" || this.content === "marks") {
       for (const op of ops) this.step(op, names);
       return undefined;
     }
-    if (this.#applied !== undefined) this.#applied = [...ops];
     this.#op = 0;
     const journal: Journal = {
       chunks: new Map(),
@@ -480,8 +490,28 @@ export class Fold {
   }
 
   /** {@link Follow} */
+  get floored(): boolean {
+    return this.#floored;
+  }
+
+  /** {@link Follow} */
+  stands(id: ItemId): boolean {
+    let at: ItemId | undefined = id;
+    while (at !== undefined) {
+      const entry = this.#entered(at);
+      if (entry === undefined) return false;
+      at = entry.node?.parent;
+    }
+    return true;
+  }
+
+  /** {@link Follow} */
   #pieces(span: Span, names: readonly number[]): Span[] {
-    const pieces = this.current(span, names);
+    return this.#sent(span, names, this.current(span, names));
+  }
+
+  /** {@link Follow} */
+  #sent(span: Span, names: readonly number[], pieces: Span[]): Span[] {
     const [piece] = pieces;
     if (
       piece === undefined ||
@@ -553,7 +583,7 @@ export class Fold {
 
   step(op: Op, names: readonly number[]): void {
     if (this.content === "list") {
-      this.#list(op, names);
+      this.#placing(op, names, this.#listed.bind(this));
       return;
     }
     if (this.content === "keyed") {
@@ -561,7 +591,7 @@ export class Fold {
       return;
     }
     if (this.content === "tree") {
-      this.#node(op, names);
+      this.#placing(op, names, this.#noded.bind(this));
       return;
     }
     if (this.content !== "text" && this.content !== "marks") unbuilt(this.content);
@@ -651,20 +681,43 @@ export class Fold {
     const plan = this.#keyeds.plan(op.path, op.edit);
     const rank = this.#rank?.at(this.#op);
     const docs = new Set<Doc>();
-    if (rank === undefined || this.#admitted(plan, rank, docs)) this.#act(plan, rank, docs);
+    const was = this.#filed(plan.act.name);
+    if (this.#admitted(plan, rank, (name) => this.#file(name, docs)[1]))
+      this.#act(plan, rank, docs);
+    this.#whole &&= Slots.changed(was, this.#filed(plan.act.name));
+    this.#applied?.push(op);
     this.#tally(docs);
   }
 
-  #admitted(plan: Plan, rank: Rank, docs: Set<Doc>): boolean {
-    for (const name of plan.heads) {
-      const slots = this.#file(name, docs)[1];
-      const slot = slots.slot(name);
-      if (slot?.strip === true && !rank.admits(slot.floor)) return false;
+  #admitted(
+    { heads, act }: Plan,
+    rank: Rank | undefined,
+    slots: (name: Uint8Array) => Slots,
+  ): boolean {
+    if (rank === undefined) return true;
+    for (const name of heads) {
+      const slot = slots(name).slot(name);
+      if (slot?.strip === true && !rank.admits(slot.floor)) return this.#outranked();
     }
-    const act = plan.act;
     if (act.kind === "none") return true;
-    const slots = this.#file(act.name, docs)[1];
-    return rank.admits(slots.slot(act.name)?.floor);
+    const floor = slots(act.name).slot(act.name)?.floor;
+    if (act.kind === "strip" && !rank.moves(floor)) this.#outranked();
+    return this.#admits(rank, floor, act.kind !== "sum");
+  }
+
+  /** {@link Follow} */
+  #outranked(): false {
+    this.#floored = true;
+    this.#whole = false;
+    return false;
+  }
+
+  /** {@link Framed} {@link Follow} */
+  #admits(rank: Rank | undefined, floor: Rank | undefined, floors = true): boolean {
+    if (rank === undefined) return true;
+    if (!rank.admits(floor)) return this.#outranked();
+    this.#floored ||= floors && rank.moves(floor);
+    return true;
   }
 
   #act(plan: Plan, rank: Rank | undefined, docs: Set<Doc>): void {
@@ -719,6 +772,11 @@ export class Fold {
     if (rank === undefined) return;
     const kept = standing > 0 ? head : undefined;
     if (this.#slotted(first, docs).marked(prefix, rank, true, kept)) this.#stocked(first);
+  }
+
+  /** {@link Follow} */
+  #filed(name: Uint8Array): Value | undefined {
+    return this.#slotsSeen(this.directory.find(name)).get(name);
   }
 
   #file(name: Uint8Array, docs: Set<Doc>): [Inc, Slots] {
@@ -846,8 +904,8 @@ export class Fold {
     const key = this.#locate(id, docs);
     if (key === undefined) return false;
     const floor = this.#entry(id, docs).get(id)?.floor;
-    if (rank !== undefined && !rank.admits(floor)) return false;
-    const pieces = this.#translate(span, names, docs);
+    if (!this.#admits(rank, floor)) return false;
+    const pieces = this.#sent(span, names, this.#translate(span, names, docs));
     const to = pieces[0];
     if (to === undefined || pieces.length !== 1) return unkeyed();
     const into = incOf(to.run);
@@ -875,11 +933,12 @@ export class Fold {
     names: readonly number[],
     node: Node | undefined,
     docs: Set<Doc>,
-  ): ItemId[] {
+  ): boolean {
     const out: ItemId[] = [];
+    const met = this.#met;
     let next = 0;
     for (const span of spans)
-      for (const piece of this.#translate(span, names, docs)) {
+      for (const piece of this.#sent(span, names, this.#translate(span, names, docs))) {
         let batch: Item[] = [];
         let start = 0;
         for (let at = 0; at < piece.len; at++) {
@@ -916,7 +975,7 @@ export class Fold {
         }
         this.#seat(piece.run, piece.off + start, batch, node, docs, out);
       }
-    return out;
+    return this.#met === met && out.length === items.length;
   }
 
   #seat(
@@ -978,96 +1037,90 @@ export class Fold {
     this.#seat(key.run, key.off, [item], hung, docs, out);
   }
 
-  #list(op: Op, names: readonly number[]): void {
+  /** {@link Follow} */
+  #placing(
+    op: Op,
+    names: readonly number[],
+    run: (op: Op, names: readonly number[], docs: Set<Doc>) => boolean,
+  ): void {
     const docs = new Set<Doc>();
-    switch (op.kind) {
-      case "put":
-        this.#put(op.spans, op.items, names, undefined, docs);
-        break;
-      case "drop": {
-        const id = op.id.resolved(names);
-        const key = this.#locate(id, docs);
-        if (key !== undefined) {
-          (this.#held.get(incOf(key.run)) ?? unread()).take(this.router, key);
-          this.#entry(id, docs).remove(id);
-        }
-        break;
-      }
-      case "move": {
-        const [span, ...rest] = op.spans;
-        if (span === undefined || rest.length > 0) return unkeyed();
-        this.#moved(op.id.resolved(names), span, names, docs);
-        break;
-      }
-      case "set":
-        this.#assigned(op.id.resolved(names), op.key, op.value, docs);
-        break;
-      case "keyed":
-        if (op.item === undefined) return unkinded(this.content);
-        this.#within(op.item.resolved(names), op.path, op.edit, docs);
-        break;
-      case "ahead": {
-        const inner = op.op;
-        if (inner.kind === "drop") {
-          const id = inner.id.resolved(names);
-          const key = this.#locate(id, docs);
-          if (key === undefined) this.#keep(id, { kind: "drop" }, docs);
-          else {
-            (this.#held.get(incOf(key.run)) ?? unread()).take(this.router, key);
-            this.#entry(id, docs).remove(id);
-          }
-        } else if (inner.kind === "move") {
-          const [span, ...rest] = inner.spans;
-          if (span === undefined || rest.length > 0) return unkeyed();
-          const id = inner.id.resolved(names);
-          if (this.#locate(id, docs) === undefined)
-            this.#keepMove(id, span, { kind: "list" }, names, docs);
-          else this.#moved(id, span, names, docs);
-        } else unkinded(this.content);
-        break;
-      }
-      default:
-        unkinded(this.content);
-    }
+    const inner = op.kind === "ahead" ? op.op : undefined;
+    const holds = (id: ItemId): boolean => this.#shelf(id, docs).get(id) !== undefined;
+    const met =
+      (inner?.kind === "drop" || inner?.kind === "move" || inner?.kind === "hang") &&
+      holds(inner.id.resolved(names));
+    const ran = met ? inner : op;
+    if (inner?.kind === "drop" && !met) {
+      this.#keep(inner.id.resolved(names), { kind: "drop" }, docs);
+      this.#whole = false;
+    } else this.#whole = run(ran, names, docs) && this.#whole;
+    this.#applied?.push(ran);
     this.#tally(docs);
   }
 
+  #listed(op: Op, names: readonly number[], docs: Set<Doc>): boolean {
+    switch (op.kind) {
+      case "put":
+        return this.#put(op.spans, op.items, names, undefined, docs);
+      case "drop":
+        return this.#dropped(op.id.resolved(names), docs);
+      case "move": {
+        const [span, ...rest] = op.spans;
+        if (span === undefined || rest.length > 0) return unkeyed();
+        return this.#moved(op.id.resolved(names), span, names, docs);
+      }
+      case "set":
+        return this.#assigned(op.id.resolved(names), op.key, op.value, docs);
+      case "keyed":
+        if (op.item === undefined) return unkinded(this.content);
+        return this.#within(op.item.resolved(names), op.path, op.edit, docs);
+      case "ahead": {
+        const inner = op.op;
+        if (inner.kind !== "move") return unkinded(this.content);
+        const [span, ...rest] = inner.spans;
+        if (span === undefined || rest.length > 0) return unkeyed();
+        this.#keepMove(inner.id.resolved(names), span, { kind: "list" }, names, docs);
+        return false;
+      }
+      default:
+        return unkinded(this.content);
+    }
+  }
+
   /** {@link Last} */
-  #assigned(id: ItemId, key: string, value: Value | undefined, docs: Set<Doc>): void {
+  #assigned(id: ItemId, key: string, value: Value | undefined, docs: Set<Doc>): boolean {
     const at = this.#locate(id, docs);
-    if (at === undefined) return;
+    if (at === undefined) return false;
     const rank = this.#rank?.at(this.#op);
     if (rank !== undefined) {
       const ids = this.#entry(id, docs);
       const floor = ids.assigned(id, key);
-      if (!rank.admits(floor)) return;
+      if (!this.#admits(rank, floor)) return false;
       if (rank.moves(floor)) ids.assign(id, key, rank);
     }
     const item = (this.#held.get(incOf(at.run)) ?? unread()).item(this.router, at);
-    if (item !== undefined) item.value = Fold.assign(item.value, key, value);
+    if (item === undefined) return false;
+    const was = valueField(item.value, key);
+    item.value = Fold.assign(item.value, key, value);
+    return Slots.changed(was, value);
   }
 
   /** {@link Holds} {@link Framed} */
-  #within(id: ItemId, path: readonly string[], edit: Edit, docs: Set<Doc>): void {
+  #within(id: ItemId, path: readonly string[], edit: Edit, docs: Set<Doc>): boolean {
     const at = this.#locate(id, docs);
-    if (at === undefined) return;
+    if (at === undefined) return false;
     const plan = (this.#declared ?? unkinded(this.content)).plan(path, edit);
     const rank = this.#rank?.at(this.#op);
     const item = (this.#held.get(incOf(at.run)) ?? unread()).item(this.router, at);
-    if (item === undefined) return;
-    item.keyed ??= new Slots(0);
-    Fold.#apply(item.keyed, plan, rank);
+    if (item === undefined) return false;
+    const slots = (item.keyed ??= new Slots(0));
+    const was = slots.get(plan.act.name);
+    if (this.#admitted(plan, rank, () => slots)) Fold.#apply(slots, plan, rank);
+    return Slots.changed(was, slots.get(plan.act.name));
   }
 
   static #apply(slots: Slots, plan: Plan, rank: Rank | undefined): void {
     const act = plan.act;
-    if (rank !== undefined) {
-      for (const name of plan.heads) {
-        const slot = slots.slot(name);
-        if (slot?.strip === true && !rank.admits(slot.floor)) return;
-      }
-      if (act.kind !== "none" && !rank.admits(slots.slot(act.name)?.floor)) return;
-    }
     for (const name of plan.heads) if (slots.get(name) === undefined) slots.reach(name, null);
     switch (act.kind) {
       case "put":
@@ -1103,62 +1156,52 @@ export class Fold {
       this.#parts[doc[0] === "i" ? 0 : doc[0] === "c" || doc[0] === "s" ? 1 : 2] += 1;
   }
 
-  #node(op: Op, names: readonly number[]): void {
-    const docs = new Set<Doc>();
+  #noded(op: Op, names: readonly number[], docs: Set<Doc>): boolean {
     switch (op.kind) {
       case "nest": {
         const parent = op.parent?.resolved(names);
-        if (this.#standing(parent, docs)) this.#nest(parent, op.spans, op.items, names, docs);
-        break;
+        return (
+          this.#standing(parent, docs) &&
+          this.#put(op.spans, op.items, names, new Node(parent), docs)
+        );
       }
       case "hang": {
         const id = op.id.resolved(names);
         const span = op.spans[0] ?? unkeyed();
-        this.#hang(id, op.parent?.resolved(names), span, names, docs);
-        break;
+        return this.#hang(id, op.parent?.resolved(names), span, names, docs);
       }
       case "drop":
-        this.#prune(op.id.resolved(names), docs);
-        break;
+        return this.#prune(op.id.resolved(names), docs);
       case "ahead": {
         const inner = op.op;
-        if (inner.kind === "drop") {
-          const id = inner.id.resolved(names);
-          if (this.#shelf(id, docs).get(id) === undefined) this.#keep(id, { kind: "drop" }, docs);
-          else this.#prune(id, docs);
-        } else if (inner.kind === "hang") {
-          const id = inner.id.resolved(names);
-          const parent = inner.parent?.resolved(names);
-          const span = inner.spans[0] ?? unkeyed();
-          if (this.#shelf(id, docs).get(id) === undefined)
-            this.#keepMove(
-              id,
-              span,
-              parent === undefined ? { kind: "root" } : { kind: "under", id: parent },
-              names,
-              docs,
-            );
-          else this.#hang(id, parent, span, names, docs);
-        } else unkinded(this.content);
-        break;
+        if (inner.kind !== "hang") return unkinded(this.content);
+        const parent = inner.parent?.resolved(names);
+        this.#keepMove(
+          inner.id.resolved(names),
+          inner.spans[0] ?? unkeyed(),
+          parent === undefined ? { kind: "root" } : { kind: "under", id: parent },
+          names,
+          docs,
+        );
+        return false;
       }
       case "set": {
         const id = op.id.resolved(names);
-        if (this.#climb(id, undefined, docs) !== undefined)
-          this.#assigned(id, op.key, op.value, docs);
-        break;
+        return (
+          this.#climb(id, undefined, docs) !== undefined &&
+          this.#assigned(id, op.key, op.value, docs)
+        );
       }
       case "keyed": {
         if (op.item === undefined) return unkinded(this.content);
         const id = op.item.resolved(names);
-        if (this.#climb(id, undefined, docs) !== undefined)
-          this.#within(id, op.path, op.edit, docs);
-        break;
+        return (
+          this.#climb(id, undefined, docs) !== undefined && this.#within(id, op.path, op.edit, docs)
+        );
       }
       default:
-        unkinded(this.content);
+        return unkinded(this.content);
     }
-    this.#tally(docs);
   }
 
   #standing(parent: ItemId | undefined, docs: Set<Doc>): boolean {
@@ -1184,45 +1227,40 @@ export class Fold {
     return met;
   }
 
-  #nest(
-    parent: ItemId | undefined,
-    spans: readonly Span[],
-    items: readonly Item[],
-    names: readonly number[],
-    docs: Set<Doc>,
-  ): void {
-    this.#put(spans, items, names, new Node(parent), docs);
-  }
-
   #hang(
     id: ItemId,
     parent: ItemId | undefined,
     span: Span,
     names: readonly number[],
     docs: Set<Doc>,
-  ): void {
-    if (this.#climb(id, undefined, docs) === undefined) return;
+  ): boolean {
+    if (this.#climb(id, undefined, docs) === undefined) return false;
     if (parent !== undefined) {
       const under = this.#climb(parent, id, docs);
-      if (under === undefined) return;
+      if (under === undefined) return false;
       if (under) {
         this.#cycles += 1;
-        return;
+        return false;
       }
     }
-    if (!this.#moved(id, span, names, docs)) return;
+    if (!this.#moved(id, span, names, docs)) return false;
     const moved = this.#entry(id, docs).get(id)?.node;
     if (moved !== undefined) moved.parent = parent;
+    return true;
   }
 
-  #prune(id: ItemId, docs: Set<Doc>): void {
+  #prune(id: ItemId, docs: Set<Doc>): boolean {
     const stands = this.#climb(id, undefined, docs) !== undefined;
     this.#owned.clear();
-    if (!stands) return;
+    return stands && this.#dropped(id, docs);
+  }
+
+  #dropped(id: ItemId, docs: Set<Doc>): boolean {
     const key = this.#locate(id, docs);
-    if (key === undefined) return;
+    if (key === undefined) return false;
     (this.#held.get(incOf(key.run)) ?? unread()).take(this.router, key);
     this.#entry(id, docs).remove(id);
+    return true;
   }
 
   static assign(this: void, object: Value, key: string, value: Value | undefined): Value {

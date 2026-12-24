@@ -93,6 +93,11 @@ export class Part {
     return this.#fold.whole;
   }
 
+  /** {@link Follow} */
+  get floored(): boolean {
+    return this.#fold.floored;
+  }
+
   undo(): void {
     this.#fold.revert();
   }

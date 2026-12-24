@@ -5,6 +5,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import type { Inc } from "./key";
 import { Rank } from "./rank";
 import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Follow } from "../../../../../docs/spec/fields/log.yaml";
 import { point } from "../point";
 
 /** {@link Framed} */
@@ -47,6 +48,11 @@ export class Slots {
 
   static same(this: void, left: Value, right: Value): boolean {
     return Slots.order(Slots.#spelled(left), Slots.#spelled(right)) === 0;
+  }
+
+  /** {@link Follow} */
+  static changed(this: void, was: Value | undefined, now: Value | undefined): boolean {
+    return was === undefined || now === undefined ? was !== now : !Slots.same(was, now);
   }
 
   static #spelled(value: Value): Uint8Array {

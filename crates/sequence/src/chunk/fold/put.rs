@@ -11,7 +11,7 @@ use super::super::values::Values;
 use crate::error::Error;
 use value::Value;
 
-use super::keyed::apply;
+use super::keyed::{apply, changed};
 use super::{
     Bound, Content, Doc, Fold, Folded, Scratch, Split, Touched, Unchanged, inc_of, rekey, shelve,
     unkinded, unread,
@@ -26,13 +26,15 @@ impl Fold<'_> {
         names: &[u32],
         node: Option<&Node>,
         docs: &mut Touched,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
+        let (met, wanted, mut seated) = (self.met, items.len(), 0);
         let mut items = items.iter();
         let mut batch = std::mem::take(&mut self.batch);
         let mut pieces = std::mem::take(&mut self.pieces);
         for span in spans {
             pieces.clear();
             self.translate(span, names, docs, &mut pieces)?;
+            self.named_now(span, names, &pieces)?;
             for piece in &pieces {
                 batch.clear();
                 let mut start = 0;
@@ -56,7 +58,8 @@ impl Fold<'_> {
                         batch.push(item);
                         continue;
                     }
-                    self.seat(&piece.run, piece.off + count(start), &mut batch, node, docs)?;
+                    seated +=
+                        self.seat(&piece.run, piece.off + count(start), &mut batch, node, docs)?;
                     start = at + 1;
                     let Some(kept) = kept else {
                         continue;
@@ -72,13 +75,14 @@ impl Fold<'_> {
                             .update(&id, |placed| placed.floor = rank.map(Box::new));
                     }
                 }
-                self.seat(&piece.run, piece.off + count(start), &mut batch, node, docs)?;
+                seated +=
+                    self.seat(&piece.run, piece.off + count(start), &mut batch, node, docs)?;
             }
         }
         self.batch = batch;
         pieces.clear();
         self.pieces = pieces;
-        Ok(())
+        Ok(self.met == met && seated == wanted)
     }
 
     pub(super) fn seat(
@@ -88,9 +92,9 @@ impl Fold<'_> {
         items: &mut Vec<Item>,
         node: Option<&Node>,
         docs: &mut Touched,
-    ) -> Result<bool, Error> {
+    ) -> Result<usize, Error> {
         if items.is_empty() {
-            return Ok(false);
+            return Ok(0);
         }
         let inc = inc_of(run)?;
         docs.insert(Doc::Chunk(inc));
@@ -102,7 +106,7 @@ impl Fold<'_> {
             text: Chars::default(),
         });
         let mut seated = std::mem::take(&mut self.seated);
-        let mut any = false;
+        let mut stood = 0;
         while let Some(keys) = rest.take() {
             let chunk = self.held.get_mut(inc).ok_or_else(unread)?;
             let cut = chunk.text.cut(&self.router, &keys)?;
@@ -119,7 +123,7 @@ impl Fold<'_> {
             if !chunk.put(&self.router, keys, items.drain(..n))? {
                 continue;
             }
-            any = true;
+            stood += seated.len();
             for (at, id) in seated.iter().enumerate() {
                 self.entry(id, docs)?.set(Placed {
                     id: *id,
@@ -132,7 +136,7 @@ impl Fold<'_> {
         }
         items.clear();
         self.seated = seated;
-        Ok(any)
+        Ok(stood)
     }
 
     pub(super) fn arrive(
@@ -180,66 +184,73 @@ impl Fold<'_> {
         Ok(())
     }
 
-    pub(super) fn list(&mut self, op: &Op, names: &[u32]) -> Result<(), Error> {
+    /// docs/spec/fields/log.yaml, Follow
+    pub(super) fn placing(&mut self, op: &Op, names: &[u32]) -> Result<(), Error> {
         let mut docs = std::mem::take(&mut self.docs);
-        match op {
-            Op::Put { spans, items } => {
-                self.put(spans, items, names, None, &mut docs)?;
-            }
-            Op::Drop { id } => {
-                let id = id.resolved(names)?;
-                if let Some(key) = self.locate(&id, &mut docs)? {
-                    let chunk = self.held.get_mut(inc_of(&key.run)?).ok_or_else(unread)?;
-                    chunk.take(&self.router, &key)?;
-                    self.entry(&id, &mut docs)?.remove(&id);
+        let ran = match op {
+            Op::Ahead(inner) => match &**inner {
+                Op::Drop { id } | Op::Move { id, .. } | Op::Hang { id, .. } => {
+                    let id = id.resolved(names)?;
+                    match self.shelf(&id, &mut docs)?.get(&id) {
+                        Some(_) => inner,
+                        None => op,
+                    }
                 }
+                _ => op,
+            },
+            _ => op,
+        };
+        let whole = match ran {
+            Op::Ahead(inner) if let Op::Drop { id } = &**inner => {
+                self.keep(&id.resolved(names)?, Then::Drop, &mut docs)?;
+                false
             }
-            Op::Move { id, span } => {
-                self.moved(&id.resolved(names)?, span, names, &mut docs)?;
-            }
+            _ if self.content == Content::Tree => self.noded(ran, names, &mut docs)?,
+            _ => self.listed(ran, names, &mut docs)?,
+        };
+        self.ran(ran, whole);
+        self.tally(&mut docs);
+        self.docs = docs;
+        Ok(())
+    }
+
+    fn listed(&mut self, op: &Op, names: &[u32], docs: &mut Touched) -> Result<bool, Error> {
+        match op {
+            Op::Put { spans, items } => self.put(spans, items, names, None, docs),
+            Op::Drop { id } => self.dropped(&id.resolved(names)?, docs),
+            Op::Move { id, span } => self.moved(&id.resolved(names)?, span, names, docs),
             Op::Set { id, key, value } => {
-                self.assign(&id.resolved(names)?, key, value.as_ref(), &mut docs)?;
+                self.assign(&id.resolved(names)?, key, value.as_ref(), docs)
             }
             Op::Keyed {
                 item: Some(id),
                 path,
                 edit,
-            } => {
-                self.nested(&id.resolved(names)?, path, edit, &mut docs)?;
+            } => self.nested(&id.resolved(names)?, path, edit, docs),
+            Op::Ahead(inner) => {
+                let Op::Move { id, span } = &**inner else {
+                    return Err(unkinded(self.content));
+                };
+                self.keep_move(&id.resolved(names)?, span, Hung::List, names, docs)?;
+                Ok(false)
             }
-            Op::Ahead(inner) => match &**inner {
-                Op::Drop { id } => {
-                    let id = id.resolved(names)?;
-                    if let Some(key) = self.locate(&id, &mut docs)? {
-                        let chunk = self.held.get_mut(inc_of(&key.run)?).ok_or_else(unread)?;
-                        chunk.take(&self.router, &key)?;
-                        self.entry(&id, &mut docs)?.remove(&id);
-                    } else {
-                        self.keep(&id, Then::Drop, &mut docs)?;
-                    }
-                }
-                Op::Move { id, span } => {
-                    let id = id.resolved(names)?;
-                    if self.locate(&id, &mut docs)?.is_some() {
-                        self.moved(&id, span, names, &mut docs)?;
-                    } else {
-                        self.keep_move(&id, span, Hung::List, names, &mut docs)?;
-                    }
-                }
-                _ => return Err(unkinded(self.content)),
-            },
             Op::Insert { .. }
             | Op::Delete { .. }
             | Op::Mark { .. }
             | Op::Nest { .. }
             | Op::Hang { .. }
-            | Op::Keyed { item: None, .. } => {
-                return Err(unkinded(self.content));
-            }
+            | Op::Keyed { item: None, .. } => Err(unkinded(self.content)),
         }
-        self.tally(&mut docs);
-        self.docs = docs;
-        Ok(())
+    }
+
+    pub(super) fn dropped(&mut self, id: &ItemId, docs: &mut Touched) -> Result<bool, Error> {
+        let Some(key) = self.locate(id, docs)? else {
+            return Ok(false);
+        };
+        let chunk = self.held.get_mut(inc_of(&key.run)?).ok_or_else(unread)?;
+        chunk.take(&self.router, &key)?;
+        self.entry(id, docs)?.remove(id);
+        Ok(true)
     }
 
     /// docs/spec/fields/merge.yaml, Last
@@ -249,35 +260,40 @@ impl Fold<'_> {
         key: &str,
         value: Option<&Value>,
         docs: &mut Touched,
-    ) -> Result<(), Error> {
-        if let Some(at) = self.locate(id, docs)? {
-            let rank = self.rank.map(|rank| rank.at(self.op));
-            let floor = match rank {
-                Some(_) => self.entry(id, docs)?.assigned(id, key).copied(),
-                None => None,
-            };
-            if rank.is_some_and(|rank| !rank.admits(floor.as_ref())) {
-                self.blocked += 1;
-                return Ok(());
-            }
-            if let Some(rank) = rank.filter(|rank| rank.moves(floor.as_ref())) {
-                self.entry(id, docs)?.assign(*id, key, rank);
-            }
-            let chunk = self.held.get_mut(inc_of(&at.run)?).ok_or_else(unread)?;
-            chunk
-                .item(&self.router, &at, |item| {
-                    let Value::Object(object) = &mut item.value else {
-                        return Err(Error::mismatch("a set on an item that is not an object"));
-                    };
-                    match value {
-                        Some(value) => drop(object.insert(key, value.clone())),
-                        None => drop(object.remove(key)),
-                    }
-                    Ok(())
-                })?
-                .transpose()?;
+    ) -> Result<bool, Error> {
+        let Some(at) = self.locate(id, docs)? else {
+            return Ok(false);
+        };
+        let rank = self.rank.map(|rank| rank.at(self.op));
+        let floor = match rank {
+            Some(_) => self.entry(id, docs)?.assigned(id, key).copied(),
+            None => None,
+        };
+        if rank.is_some_and(|rank| !rank.admits(floor.as_ref())) {
+            self.blocked += 1;
+            self.floors(true);
+            return Ok(false);
         }
-        Ok(())
+        if let Some(rank) = rank.filter(|rank| rank.moves(floor.as_ref())) {
+            self.floors(true);
+            self.entry(id, docs)?.assign(*id, key, rank);
+        }
+        let following = self.applied.is_some();
+        let chunk = self.held.get_mut(inc_of(&at.run)?).ok_or_else(unread)?;
+        let changed = chunk
+            .item(&self.router, &at, |item| {
+                let Value::Object(object) = &mut item.value else {
+                    return Err(Error::mismatch("a set on an item that is not an object"));
+                };
+                let changed = following && changed(object.get(key), value);
+                match value {
+                    Some(value) => drop(object.insert(key, value.clone())),
+                    None => drop(object.remove(key)),
+                }
+                Ok(changed)
+            })?
+            .transpose()?;
+        Ok(changed == Some(true))
     }
 
     /// docs/spec/fields/merge.yaml, Holds; docs/spec/fields/conflicts.yaml, Framed
@@ -287,17 +303,24 @@ impl Fold<'_> {
         path: &[String],
         edit: &Edit,
         docs: &mut Touched,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let Some(at) = self.locate(id, docs)? else {
-            return Ok(());
+            return Ok(false);
         };
         let plan = plan(self.item_kind()?, path, edit)?;
         let rank = self.rank.map(|rank| rank.at(self.op));
+        let following = self.applied.is_some();
         let chunk = self.held.get_mut(inc_of(&at.run)?).ok_or_else(unread)?;
-        chunk
-            .item(&self.router, &at, |item| apply(item.slots(), plan, rank))?
+        let ran = chunk
+            .item(&self.router, &at, |item| {
+                apply(item.slots(), plan, rank, following)
+            })?
             .transpose()?;
-        Ok(())
+        let Some((judged, changed)) = ran else {
+            return Ok(false);
+        };
+        self.floors(judged.floored);
+        Ok(judged.whole && changed)
     }
 
     pub(super) fn tally(&mut self, docs: &mut Touched) {

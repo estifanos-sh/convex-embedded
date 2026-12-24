@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use value::Value;
 
+use crate::Values;
 use crate::error::Error;
 use crate::schema::Kind;
 
 use super::super::directory::Seats;
-use super::super::keyed::{Act, Plan, Shelf, Slots, least, plan};
+use super::super::keyed::{Act, Plan, Shelf, Slot, Slots, least, plan};
 use super::super::op::Op;
 use super::super::rank::Rank;
 use super::{Doc, Fold, Inc, Split, Touch, Touched, unkinded};
@@ -39,43 +40,30 @@ impl Fold<'_> {
         let plan = plan(self.kind, path, edit)?;
         let rank = self.rank.map(|rank| rank.at(self.op));
         let mut docs = std::mem::take(&mut self.docs);
-        let admitted = match &rank {
-            Some(rank) => self.admitted(&plan, rank, &mut docs)?,
-            None => true,
+        let judged = Judged::of(&plan, rank.as_ref(), &mut |name| {
+            Ok(self.file(name, &mut docs)?.slot(name).map(floor))
+        })?;
+        let aim = match &self.applied {
+            Some(_) => plan.aim().cloned(),
+            None => None,
         };
-        if admitted {
+        let was = match &aim {
+            Some(name) => self.filed(name)?.get(name).cloned(),
+            None => None,
+        };
+        if judged.admitted {
             self.act(plan, rank, &mut docs)?;
         } else {
             self.blocked += 1;
         }
+        if let Some(name) = aim {
+            let changed = changed(was.as_ref(), self.filed(&name)?.get(&name));
+            self.ran(op, judged.whole && changed);
+            self.floors(judged.floored);
+        }
         self.tally(&mut docs);
         self.docs = docs;
         Ok(())
-    }
-
-    fn admitted(
-        &mut self,
-        plan: &Plan<'_>,
-        rank: &Rank,
-        docs: &mut Touched,
-    ) -> Result<bool, Error> {
-        for (name, _) in &plan.heads {
-            let slots = self.file(name, docs)?;
-            if slots
-                .slot(name)
-                .is_some_and(|slot| slot.strip && !rank.admits(slot.floor.as_ref()))
-            {
-                return Ok(false);
-            }
-        }
-        let name = match &plan.act {
-            Act::Put(name, _) | Act::Sum(name, _) | Act::Take(name) | Act::Strip(name) => name,
-            Act::None => return Ok(true),
-        };
-        let slots = self.file(name, docs)?;
-        Ok(slots
-            .slot(name)
-            .is_none_or(|slot| rank.admits(slot.floor.as_ref())))
     }
 
     fn act(&mut self, plan: Plan<'_>, rank: Option<Rank>, docs: &mut Touched) -> Result<(), Error> {
@@ -168,6 +156,13 @@ impl Fold<'_> {
         }
     }
 
+    /// docs/spec/fields/log.yaml, Follow
+    fn filed(&mut self, name: &[u8]) -> Result<&Slots, Error> {
+        let number = self.directory.find(name)?;
+        self.slots
+            .peek(number, &mut self.reads, &mut || self.reader.slots(number))
+    }
+
     fn file(&mut self, name: &[u8], docs: &mut Touched) -> Result<&mut Slots, Error> {
         let number = self.directory.find(name)?;
         self.load_slots(number, docs)
@@ -237,34 +232,93 @@ impl Fold<'_> {
     }
 }
 
-/// docs/spec/fields/conflicts.yaml, Framed
-pub(super) fn apply(slots: &mut Slots, plan: Plan<'_>, rank: Option<Rank>) -> Result<bool, Error> {
-    if let Some(rank) = &rank {
-        let outranked = |name: &[u8], strip: bool| {
-            slots
-                .slot(name)
-                .is_some_and(|slot| (slot.strip || !strip) && !rank.admits(slot.floor.as_ref()))
+/// docs/spec/fields/conflicts.yaml, Framed; docs/spec/fields/log.yaml, Follow
+pub(super) struct Judged {
+    admitted: bool,
+    pub(super) floored: bool,
+    pub(super) whole: bool,
+}
+
+type Floor = (Option<Rank>, bool);
+
+type Floors<'a> = dyn FnMut(&[u8]) -> Result<Option<Floor>, Error> + 'a;
+
+const fn floor(slot: &Slot) -> Floor {
+    (slot.floor, slot.strip)
+}
+
+impl Judged {
+    fn of(plan: &Plan<'_>, rank: Option<&Rank>, floors: &mut Floors<'_>) -> Result<Self, Error> {
+        const REFUSED: Judged = Judged {
+            admitted: false,
+            floored: true,
+            whole: false,
         };
-        if plan.heads.iter().any(|(name, _)| outranked(name, true)) {
-            return Ok(false);
-        }
-        match &plan.act {
-            Act::Put(name, _) | Act::Sum(name, _) | Act::Take(name) | Act::Strip(name)
-                if outranked(name, false) =>
+        const FREE: Judged = Judged {
+            admitted: true,
+            floored: false,
+            whole: true,
+        };
+        let Some(rank) = rank else {
+            return Ok(FREE);
+        };
+        for (name, _) in &plan.heads {
+            if let Some((floor, true)) = floors(name)?
+                && !rank.admits(floor.as_ref())
             {
-                return Ok(false);
+                return Ok(REFUSED);
             }
-            _ => {}
         }
+        let Some(name) = plan.act.name() else {
+            return Ok(FREE);
+        };
+        let floor = floors(name)?.and_then(|(floor, _)| floor);
+        if !rank.admits(floor.as_ref()) {
+            return Ok(REFUSED);
+        }
+        let moves = rank.moves(floor.as_ref());
+        let strips = matches!(plan.act, Act::Strip(_));
+        Ok(Self {
+            admitted: true,
+            floored: strips || (moves && !matches!(plan.act, Act::Sum(..))),
+            whole: !strips || moves,
+        })
     }
-    let mut changed = false;
+}
+
+/// docs/spec/fields/log.yaml, Follow
+pub(super) fn changed(was: Option<&Value>, now: Option<&Value>) -> bool {
+    match (was, now) {
+        (None, None) => false,
+        (Some(was), Some(now)) => !Values::same(was, now),
+        _ => true,
+    }
+}
+
+/// docs/spec/fields/conflicts.yaml, Framed; docs/spec/fields/log.yaml, Follow
+pub(super) fn apply(
+    slots: &mut Slots,
+    plan: Plan<'_>,
+    rank: Option<Rank>,
+    following: bool,
+) -> Result<(Judged, bool), Error> {
+    let judged = Judged::of(&plan, rank.as_ref(), &mut |name| {
+        Ok(slots.slot(name).map(floor))
+    })?;
+    if !judged.admitted {
+        return Ok((judged, false));
+    }
+    let aim = if following { plan.aim().cloned() } else { None };
+    let was = aim.as_ref().and_then(|name| slots.get(name)).cloned();
     for (name, head) in plan.heads {
         if slots.get(&name).is_none() {
-            changed |= slots.reach(name, head);
+            slots.reach(name, head);
         }
     }
-    changed |= match plan.act {
-        Act::Put(name, value) => slots.put(name, value.clone(), rank),
+    match plan.act {
+        Act::Put(name, value) => {
+            slots.put(name, value.clone(), rank);
+        }
         Act::Sum(name, difference) => {
             let held = match slots.get(&name) {
                 None => 0,
@@ -272,23 +326,21 @@ pub(super) fn apply(slots: &mut Slots, plan: Plan<'_>, rank: Option<Rank>) -> Re
                 Some(_) => return Err(unsummed()),
             };
             let sum = held.checked_add(difference).ok_or_else(unsummed)?;
-            slots.sum(name, sum)
+            slots.sum(name, sum);
         }
-        Act::Take(name) => slots.take(&name, rank),
+        Act::Take(name) => {
+            slots.take(&name, rank);
+        }
         Act::Strip(prefix) => {
             let head = slots.get(&prefix).cloned();
-            let (taken, left) = slots.strip(&prefix, rank.as_ref(), &mut Vec::new());
-            let marked = rank.is_some_and(|rank| {
-                slots.marked(
-                    prefix,
-                    rank,
-                    true,
-                    if left > 0 { head.as_ref() } else { None },
-                )
-            });
-            taken > 0 || marked
+            let (_, left) = slots.strip(&prefix, rank.as_ref(), &mut Vec::new());
+            if let Some(rank) = rank {
+                let head = if left > 0 { head.as_ref() } else { None };
+                slots.marked(prefix, rank, true, head);
+            }
         }
-        Act::None => false,
-    };
-    Ok(changed)
+        Act::None => {}
+    }
+    let now = aim.as_ref().and_then(|name| slots.get(name));
+    Ok((judged, changed(was.as_ref(), now)))
 }

@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "listed dropped",
-  "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
-  "cause": "as listed put, one item dropped: 1,774 bytes where its fold is 334 (docs/spec/fields/log.yaml, Follow; packages/embedded/src/component/chunked/answer.ts, chunks)"
-}

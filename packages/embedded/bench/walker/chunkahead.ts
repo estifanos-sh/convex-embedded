@@ -6,7 +6,7 @@
  */
 import { Writer as Bytes } from "../../src/lib/writer";
 import { Chunk } from "../../src/sequence/chunk/codec";
-import { type Bound, type Content, Fold, type Next } from "../../src/sequence/chunk/fold";
+import { type Bound, Fold, type Next } from "../../src/sequence/chunk/fold";
 import { type Item, ItemId, type Placed } from "../../src/sequence/chunk/items";
 import { Index } from "../../src/sequence/chunk/index";
 import { Node } from "../../src/sequence/chunk/node";
@@ -15,6 +15,11 @@ import { Author } from "../../src/sequence/chunk/author";
 import { listIndex, renderList } from "../../src/sequence/chunk/list";
 import { KeyMaps } from "../../src/sequence/chunk/keymaps";
 import type { Op } from "../../src/sequence/chunk/op";
+import type { Edit } from "../../src/sequence/chunk/edits";
+import { Directory } from "../../src/sequence/chunk/shelves";
+import { PRINCIPAL, Rank } from "../../src/sequence/chunk/rank";
+import { Rank as Order } from "../../src/sequence/room/rank";
+import type { Kind } from "../../src/sequence/schema";
 import { Router } from "../../src/sequence/chunk/router";
 import { Tie } from "../../src/sequence/chunk/tie";
 import { type Span, Text } from "../../src/sequence/chunk/text";
@@ -57,6 +62,21 @@ const label = (id: ItemId): string => (id.author.who === 0 ? `S${id.counter}` : 
 
 const ahead = (op: Op): Op => ({ kind: "ahead", op, spans: op.spans });
 
+/** The kinds an item declares. */
+const HOUSED: Kind = {
+  kind: "map",
+  fields: [
+    ["n", { kind: "count" }],
+    ["tags", { kind: "set" }],
+  ],
+};
+
+const ranked = (principal: number, depth: bigint): Rank =>
+  Rank.room(
+    new Uint8Array(PRINCIPAL).fill(principal),
+    new Order({ successions: 0, removals: 0 }, depth, { account: 0, device: 0 }, 0, 0),
+  );
+
 class Field {
   router: Router;
   readonly store = new Store();
@@ -69,11 +89,15 @@ class Field {
   met = 0;
   /** Whether each record took effect whole ({@link Follow}). */
   readonly whole: boolean[] = [];
+  /** Whether each record's rank was kept with it. */
+  readonly floored: boolean[] = [];
+  readonly kind: Kind;
 
   constructor(
-    readonly content: Content,
+    readonly content: "text" | "list" | "tree",
     chars: number,
   ) {
+    this.kind = content === "text" ? { kind: "text" } : { kind: content, item: HOUSED };
     this.bound = { bytes: NONE, chars, runs: NONE };
     const run: Run = [incElement(1)];
     this.next = { inc: 1 };
@@ -100,18 +124,22 @@ class Field {
     this.store.chunks.set(1, chunk);
   }
 
-  fold(records: readonly (readonly [readonly number[], readonly Op[]])[]): void {
+  fold(records: readonly (readonly [readonly number[], readonly Op[], Rank?])[]): void {
     const fold = new Fold(
       this.content,
       this.router.clone(),
       this.maps,
       this.store,
       this.index.clone(),
+      new Directory(),
+      this.kind,
     );
-    for (const [names, ops] of records) {
+    for (const [names, ops, rank] of records) {
+      fold.ranked(rank);
       const refused = fold.record(ops, names);
       if (refused !== undefined) throw refused;
       this.whole.push(fold.whole);
+      this.floored.push(fold.floored);
     }
     const folded = fold.finish(this.bound, this.next, this.version);
     this.kept += folded.kept;
@@ -176,6 +204,7 @@ class Field {
         kept: this.kept,
         met: this.met,
         whole: this.whole,
+        floored: this.floored,
         digest: hex(this.hash()),
         expected: right,
       })}\n`,
@@ -247,6 +276,92 @@ const items = (content: "list" | "tree", again: boolean): boolean => {
     : field.line("list", ["S0", "S1", "M2", "S2", "M1", "S3"], 2, 2 + replayed);
 };
 
+type Step = readonly [op: Op, whole: boolean, floored?: boolean, rank?: Rank];
+
+/** Every way an op of a list or a tree takes effect whole or in part, one a record ({@link Follow}),
+ * each beside whether it did and whether its rank was kept. */
+const partial = (content: "list" | "tree"): boolean => {
+  const tree = content === "tree";
+  const field = new Field(content, NONE);
+  const key = (position: number): Span[] => [span(under(1, position, [0, MEMBER]), 0, 1)];
+  const put = (counter: number, position: number, parent?: ItemId): Op => {
+    const items = [{ id: member(0, counter), value: { k: 1 } }];
+    const spans = key(position);
+    return tree ? { kind: "nest", parent, spans, items } : { kind: "put", spans, items };
+  };
+  const moved = (counter: number, position: number, parent?: ItemId): Op => {
+    const [id, spans] = [member(0, counter), key(position)];
+    return tree ? { kind: "hang", id, parent, spans } : { kind: "move", id, spans };
+  };
+  const set = (counter: number, value: number): Op => ({
+    kind: "set",
+    id: member(0, counter),
+    key: "k",
+    value,
+    spans: [],
+  });
+  const within = (path: string, edit: Edit): Op => ({
+    kind: "keyed",
+    item: member(0, 0),
+    path: [path],
+    edit,
+    spans: [],
+  });
+  const dropped = (counter: number): Op => ({ kind: "drop", id: member(0, counter), spans: [] });
+  const tag: Edit = { kind: "add", value: 7 };
+  const [low, high, top, other] = [ranked(1, 1n), ranked(1, 2n), ranked(1, 3n), ranked(2, 1n)];
+  // An item, and one put at the key it took.
+  const steps: Step[] = [
+    [put(0, 7), true],
+    [put(1, 7), false],
+    // Its value: the same again, one its rank leaves as a floor, one that floor refuses, and one of
+    // another principal, which it neither refuses nor is moved by.
+    [set(0, 1), false],
+    [set(0, 2), true, true, high],
+    [set(0, 3), false, true, low],
+    [set(0, 4), true, false, other],
+    [set(9, 1), false],
+    // Its entries.
+    [within("n", { kind: "count", difference: 2 }), true, false, high],
+    [within("n", { kind: "count", difference: 0 }), false],
+    [within("tags", tag), true, true, high],
+    [within("tags", tag), false],
+    [within("tags", tag), false, true, low],
+    [within("tags", { kind: "unset" }), true, true, top],
+    [within("tags", { kind: "unset" }), false],
+    // Its place: moved, moved under a floor, and moved onto a key taken.
+    [moved(0, 9), true, true, high],
+    [moved(0, 11), false, true, low],
+    [moved(0, 9), false],
+    // Put again as it stands, dropped by an op sent as ahead of it, and dropped again.
+    [put(0, 13), false],
+    [ahead(dropped(0)), true],
+    [dropped(0), false],
+    // Dropped ahead of its put, and that put.
+    [ahead(dropped(5)), false],
+    [put(5, 15), false],
+  ];
+  if (tree)
+    steps.push(
+      [put(6, 17), true],
+      [put(7, 19, member(0, 6)), true],
+      // Under a node that is gone, and under one below itself.
+      [put(8, 21, member(0, 5)), false],
+      [moved(6, 23, member(0, 7)), false],
+      [dropped(6), true],
+      // A node whose parent is dropped shows on no page.
+      [set(7, 9), false],
+      [moved(7, 25), false],
+      [dropped(7), false],
+    );
+  field.fold(steps.map(([op, , , rank]) => [[MEMBER], [op], rank] as const));
+  const right = steps.every(
+    ([, whole, floored = false], at) => field.whole[at] === whole && field.floored[at] === floored,
+  );
+  const view = ["S0", "S1", "S2", "S3"].map((each) => (tree ? `${each}>` : each));
+  return field.line(`${content} in part`, view, 1, 1) && right;
+};
+
 export class Aheads {
   /** Prints the lines; false when a view or a count differs from what the rules give. */
   static run(this: void): boolean {
@@ -256,6 +371,8 @@ export class Aheads {
       items("tree", false),
       items("list", true),
       items("tree", true),
+      partial("list"),
+      partial("tree"),
     ];
     return results.every(Boolean);
   }

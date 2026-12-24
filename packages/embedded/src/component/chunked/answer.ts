@@ -106,13 +106,12 @@ export class Answers {
     const folds =
       version === undefined ||
       sameVersion(version, FIRST) ||
-      (kind.kind !== "text" && kind.kind !== "rich") ||
       raw ||
       adopted ||
       replaced ||
       sameVersion(version, control.version)
         ? undefined
-        : Folds.decode(control).handed(version, held.router);
+        : Folds.decode(control).handed(version, held.router, kind);
     if (folds !== undefined)
       return {
         kind: "followed",

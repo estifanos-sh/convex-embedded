@@ -1861,22 +1861,27 @@ Follow:
   rule: >-
     A held field lands by its follow: the device asks for the field at the control version it
     holds, and the deployment answers, on the transition's one snapshot, every fold that took that
-    version to the control's, in order, each with the records it applied as it applied them (a
-    text's ahead delete as the delete it made, and an insert an ahead span met followed by the
+    version to the control's, in order, each with the records it applied as it applied them (an op
+    sent ahead that met what it names as that op, and an insert an ahead span met followed by the
     delete of what the span consumed, sync/peers.yaml, Ahead), its correction after a record's own
-    ops and nothing of a record it flipped or a retracted one, each record's writer, index and
-    rank, the fold's fronts and the incarnation its finish numbers from, which a kept fold leaves
-    as it found it (fields/merge.yaml, Floor), and, of a held text, the router entry it gave each
-    chunk it wrote, all from the field's head (fields/merge.yaml, Floor);
-    where its kept folds no longer reach the device's version, one of them may not be handed, or the device names none, it answers the documents written past that
-    version, as a first follow's. A fold is handed only where every op of its records took effect
-    whole, putting, taking or marking each character it names under the key it stands under, which
-    the head keeps beside the fold, and where neither it nor a later one took a character it put or
-    wrote a mark it laid over on every character, so no answer holds a text or a value that no page
-    showed (`lean/Embedded/Told.lean`, `follow_untold`, `floor_handed`); a field of
-    another kind than a text or a rich text is handed none, for only a re-key of such a field's own
-    text numbers a document and so ends every kept fold, and a re-key of an item's text leaves folds
-    that name one character two ways. A restore reads a fold whatever its handing
+    ops and nothing of a record it flipped or a retracted one, each record's writer and index, its
+    rank where an op left it as a floor or was refused by one (`idle_rank`), the fold's fronts and
+    the incarnation its finish numbers from, which a kept fold leaves as it found it
+    (fields/merge.yaml, Floor), and, of a held text, the router entry it gave each chunk it wrote,
+    all from the field's head (fields/merge.yaml, Floor); where its kept folds no longer reach the
+    device's version, one of them may not be handed, or the device names none, it answers the
+    documents written past that version, as a first follow's. A fold is handed only where every op
+    of its records took effect whole, which the head keeps beside the fold: it changed all it
+    names, under the key each stands under, on an item a page shows, and neither waited for its
+    item nor met an op that did (sync/peers.yaml, Ahead). A fold that re-keys an item's text took
+    no effect whole, for the folds beside it name one character two ways. No two edits of the folds
+    handed touch one slot: an item's place, one of its values or an entry, a drop or an unset
+    touching every slot and text at and under what it clears; and in a text neither a fold nor a
+    later one took a character it put or wrote a mark it laid over on every character. In a tree
+    none is handed where a node is dropped after an edit of another, for a page shows no node under
+    a dropped one. So no answer holds a text or a value that no page showed
+    (`lean/Embedded/Told.lean`, `follow_untold`, `floor_handed`, `sent_untold`). A restore reads a
+    fold whatever its handing
     (mutations/revisions.yaml, Patch). Whoever may read the text now
     can also work out from the documents how many characters were typed and removed beside what still
     stands, where, and which device typed what is left, for they number each character as it was

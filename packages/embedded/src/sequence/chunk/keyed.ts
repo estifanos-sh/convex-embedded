@@ -26,7 +26,7 @@ export interface Plan {
     | { readonly kind: "sum"; readonly name: Uint8Array; readonly difference: number }
     | { readonly kind: "take"; readonly name: Uint8Array }
     | { readonly kind: "strip"; readonly name: Uint8Array }
-    | { readonly kind: "none" };
+    | { readonly kind: "none"; readonly name: Uint8Array };
 }
 
 class Entries {
@@ -110,7 +110,7 @@ export class Keyeds {
       if (edit.kind === "unset" && inner) return { heads, act: { kind: "strip", name: here } };
       if (edit.kind === "reach" && inner) {
         heads.push(here);
-        return { heads, act: { kind: "none" } };
+        return { heads, act: { kind: "none", name: here } };
       }
       return unkeyed("edit a nested container's key does not take");
     }
@@ -130,7 +130,7 @@ export class Keyeds {
     }
     if ((kindAt === "map" || kindAt === "set") && edit.kind === "reach" && inner) {
       heads.push(here);
-      return { heads, act: { kind: "none" } };
+      return { heads, act: { kind: "none", name: here } };
     }
     return unkeyed("edit its key does not take");
   }

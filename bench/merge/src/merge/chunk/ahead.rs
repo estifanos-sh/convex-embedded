@@ -6,15 +6,19 @@
 use std::rc::Rc;
 
 use sequence::chunk::codec::Chunk;
+use sequence::chunk::directory::Directory;
 use sequence::chunk::fold::{Bound, Content, Fold};
 use sequence::chunk::items::{Index, Item, ItemId, Items, Node, Placed};
 use sequence::chunk::key::{Author, El, Inc, Minter, Run, Tie, Who};
+use sequence::chunk::keyed::Edit;
 use sequence::chunk::list;
 use sequence::chunk::map::Maps;
 use sequence::chunk::op::Op;
+use sequence::chunk::rank::{PRINCIPAL, Rank};
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Chars, Seg, Span, Text};
 use sequence::chunk::tree;
+use sequence::{Kind, room};
 use serde_json::json;
 use value::Value;
 
@@ -84,6 +88,33 @@ fn label(id: ItemId) -> String {
     }
 }
 
+/// The kinds an item declares.
+fn housed() -> Kind {
+    Kind::Map(vec![
+        ("n".to_owned(), Kind::Count),
+        ("tags".to_owned(), Kind::Set),
+    ])
+}
+
+const fn ranked(principal: u8, depth: u64) -> Rank {
+    Rank::room(
+        [principal; PRINCIPAL],
+        room::Rank {
+            era: room::Era {
+                successions: 0,
+                removals: 0,
+            },
+            depth,
+            author: room::Author {
+                account: 0,
+                device: 0,
+            },
+            turn: 0,
+            op: 0,
+        },
+    )
+}
+
 struct Field {
     content: Content,
     router: Router,
@@ -97,6 +128,11 @@ struct Field {
     met: usize,
     /// Whether each record took effect whole (docs/spec/fields/log.yaml, Follow).
     whole: Vec<bool>,
+    /// The next fold's records' ranks, each by its place among them, and whether each was kept with
+    /// its record.
+    ranks: Vec<Option<Rank>>,
+    floored: Vec<bool>,
+    kind: Kind,
 }
 
 impl Field {
@@ -163,6 +199,13 @@ impl Field {
             kept: 0,
             met: 0,
             whole: Vec::new(),
+            ranks: Vec::new(),
+            floored: Vec::new(),
+            kind: match content {
+                Content::Text => Kind::Text,
+                Content::Tree => Kind::Tree(Box::new(housed())),
+                _ => Kind::List(Box::new(housed())),
+            },
         })
     }
 
@@ -173,14 +216,18 @@ impl Field {
             &self.maps,
             &mut self.store,
         )
-        .indexed(self.index.clone());
+        .indexed(self.index.clone())
+        .keyed(Directory::default(), &self.kind);
         fold.following();
-        for (names, ops) in records {
+        for (at, (names, ops)) in records.iter().enumerate() {
+            fold.ranked(self.ranks.get(at).copied().flatten());
             if let Some(refused) = fold.record(ops, names).map_err(fault)? {
                 return Err(refused.to_string());
             }
             self.whole
                 .push(fold.applied().is_some_and(|applied| applied.whole));
+            self.floored
+                .push(fold.applied().is_some_and(|applied| applied.floored));
         }
         let folded = fold
             .finish(&self.bound, &mut self.next, self.version)
@@ -269,6 +316,7 @@ impl Field {
                 "kept": self.kept,
                 "met": self.met,
                 "whole": self.whole,
+                "floored": self.floored,
                 "digest": format!("{:08x}", self.hash()?),
                 "expected": right,
             })
@@ -379,11 +427,127 @@ fn items(content: Content, again: bool) -> Out<bool> {
     }
 }
 
+/// Every way an op of a list or a tree takes effect whole or in part, one a record
+/// (docs/spec/fields/log.yaml, Follow), each beside whether it did and whether its rank was kept.
+fn partial(content: Content) -> Out<bool> {
+    let tree = content == Content::Tree;
+    let mut field = Field::new(content, usize::MAX)?;
+    let key = |position: u32| span(under(1, position, (0, MEMBER)), 0, 1);
+    let put = |counter: i64, position: u32, parent: Option<ItemId>| {
+        let fields = std::iter::once(("k", Value::Float64(1.0))).collect();
+        let items = vec![Item {
+            value: Value::Object(fields),
+            ..item(member(0, counter))
+        }];
+        let spans = vec![key(position)];
+        if tree {
+            Op::Nest {
+                parent,
+                spans,
+                items,
+            }
+        } else {
+            Op::Put { spans, items }
+        }
+    };
+    let moved = |counter: i64, position: u32, parent: Option<ItemId>| {
+        let (id, span) = (member(0, counter), key(position));
+        if tree {
+            Op::Hang { id, parent, span }
+        } else {
+            Op::Move { id, span }
+        }
+    };
+    let set = |counter: i64, value: f64| Op::Set {
+        id: member(0, counter),
+        key: "k".to_owned(),
+        value: Some(Value::Float64(value)),
+    };
+    let within = |path: &str, edit: Edit| Op::Keyed {
+        item: Some(member(0, 0)),
+        path: vec![path.to_owned()],
+        edit,
+    };
+    let dropped = |counter: i64| Op::Drop {
+        id: member(0, counter),
+    };
+    let tag = || Edit::Add(Value::Float64(7.0));
+    let (low, high) = (Some(ranked(1, 1)), Some(ranked(1, 2)));
+    let (top, other) = (Some(ranked(1, 3)), Some(ranked(2, 1)));
+    // An item, and one put at the key it took.
+    let mut steps = vec![
+        (put(0, 7, None), None, true, false),
+        (put(1, 7, None), None, false, false),
+        // Its value: the same again, one its rank leaves as a floor, one that floor refuses, and
+        // one of another principal, which it neither refuses nor is moved by.
+        (set(0, 1.0), None, false, false),
+        (set(0, 2.0), high, true, true),
+        (set(0, 3.0), low, false, true),
+        (set(0, 4.0), other, true, false),
+        (set(9, 1.0), None, false, false),
+        // Its entries.
+        (within("n", Edit::Count(2)), high, true, false),
+        (within("n", Edit::Count(0)), None, false, false),
+        (within("tags", tag()), high, true, true),
+        (within("tags", tag()), None, false, false),
+        (within("tags", tag()), low, false, true),
+        (within("tags", Edit::Unset), top, true, true),
+        (within("tags", Edit::Unset), None, false, false),
+        // Its place: moved, moved under a floor, and moved onto a key taken.
+        (moved(0, 9, None), high, true, true),
+        (moved(0, 11, None), low, false, true),
+        (moved(0, 9, None), None, false, false),
+        // Put again as it stands, dropped by an op sent as ahead of it, and dropped again.
+        (put(0, 13, None), None, false, false),
+        (Op::Ahead(Box::new(dropped(0))), None, true, false),
+        (dropped(0), None, false, false),
+        // Dropped ahead of its put, and that put.
+        (Op::Ahead(Box::new(dropped(5))), None, false, false),
+        (put(5, 15, None), None, false, false),
+    ];
+    if tree {
+        steps.extend([
+            (put(6, 17, None), None, true, false),
+            (put(7, 19, Some(member(0, 6))), None, true, false),
+            // Under a node that is gone, and under one below itself.
+            (put(8, 21, Some(member(0, 5))), None, false, false),
+            (moved(6, 23, Some(member(0, 7))), None, false, false),
+            (dropped(6), None, true, false),
+            // A node whose parent is dropped shows on no page.
+            (set(7, 9.0), None, false, false),
+            (moved(7, 25, None), None, false, false),
+            (dropped(7), None, false, false),
+        ]);
+    }
+    field.ranks = steps.iter().map(|(_, rank, ..)| *rank).collect();
+    let records: Vec<_> = steps
+        .iter()
+        .map(|(op, ..)| ([MEMBER], vec![op.clone()]))
+        .collect();
+    let records: Vec<_> = records
+        .iter()
+        .map(|(names, ops)| (names.as_slice(), ops.clone()))
+        .collect();
+    field.fold(&records)?;
+    let whole: Vec<_> = steps.iter().map(|(_, _, whole, _)| *whole).collect();
+    let floored: Vec<_> = steps.iter().map(|(.., floored)| *floored).collect();
+    let right = field.whole == whole && field.floored == floored;
+    let name = if tree { "tree in part" } else { "list in part" };
+    let view: &[&str] = if tree {
+        &["S0>", "S1>", "S2>", "S3>"]
+    } else {
+        &["S0", "S1", "S2", "S3"]
+    };
+    Ok(field.line(name, view, 1, 1)? && right)
+}
+
 pub(super) fn run() -> Out<bool> {
     let text = text()?;
     let list = items(Content::List, false)?;
     let tree = items(Content::Tree, false)?;
     let list_again = items(Content::List, true)?;
     let tree_again = items(Content::Tree, true)?;
-    Ok(text && list && tree && list_again && tree_again)
+    let list_partial = partial(Content::List)?;
+    let tree_partial = partial(Content::Tree)?;
+    Ok(text && list && tree && list_again && tree_again && list_partial && tree_partial)
 }

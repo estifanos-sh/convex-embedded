@@ -60,7 +60,8 @@ import { CLEARED } from "../../src/component/contract";
 import { Author } from "../../src/sequence/chunk/author";
 import { Tie } from "../../src/sequence/chunk/tie";
 import type { Edited } from "../../src/sequence/chunk/fold";
-import { Row as Chunk } from "../../src/sequence/chunk/op";
+import { type Op as Chunked, Row as Chunk } from "../../src/sequence/chunk/op";
+import { ItemId } from "../../src/sequence/chunk/items";
 import { emptyValue, type Kind } from "../../src/sequence/schema";
 import {
   compareStrings,
@@ -9770,7 +9771,7 @@ export class Replay {
       await this.#wrote(key, "body", `${base}hello`, "e8", { made: deleted[1] });
     } else {
       await (
-        await this.#early(key, base, "e5", ["hello", "!"])
+        await this.#early(key, base, "e5", "body", `${base}hello!`, Replay.#untyped("hello", "!"))
       )();
     }
     const args = { id, revId };
@@ -9808,37 +9809,53 @@ export class Replay {
     return { verdict: this.#verdicts.get(0)?.join() ?? "none", left: this.#rowValue(key, name) };
   }
 
-  /** `kept` and `gone` typed past the body `base` by the writer of `byte`, who folded it last, and
-   * `gone` deleted by another before that record lands (docs/spec/sync/peers.yaml, Ahead): what
-   * lands it. */
+  /** The delete of `gone`, typed after `kept` at the end of a text. */
+  static #untyped(
+    this: void,
+    kept: string,
+    gone: string,
+  ): (ops: readonly Chunked[], author: Author) => Chunked | undefined {
+    return (ops, author) => {
+      const [span] = ops.flatMap((op) => (op.kind === "insert" ? op.spans : []));
+      if (span === undefined) return undefined;
+      const run = span.run.map((at) => (at.kind === "at" ? { ...at, author } : at));
+      return {
+        kind: "delete",
+        spans: [{ run, off: span.off + kept.length, len: gone.length }],
+      };
+    };
+  }
+
+  /** `written` made of `name` standing `base` by the writer of `byte`, who folded it last, and what
+   * `gone` takes of it taken by another before that record lands (docs/spec/sync/peers.yaml, Ahead):
+   * what lands it. */
   async #early(
     key: string,
-    base: string,
+    base: Value,
     byte: string,
-    [kept, gone]: readonly [string, string],
+    name: "body" | "items",
+    written: Value,
+    gone: (ops: readonly Chunked[], author: Author) => Chunked | undefined,
   ): Promise<() => Promise<void>> {
-    const made = async (value: string, writer: string, counter = 0): Promise<HeldSent> =>
-      await this.#made(key, "body", value, writer.repeat(16), counter);
-    const typed = await made(`${base}${kept}${gone}`, byte, 1);
+    const made = async (value: Value, writer: string, counter = 0): Promise<HeldSent> =>
+      await this.#made(key, name, value, writer.repeat(16), counter);
+    const typed = await made(written, byte, 1);
     const seen = await made(base, "e7");
-    const over = await this.#view(key, "body", new Map(), new Map(), "e7".repeat(16));
+    const over = await this.#view(key, name, new Map(), new Map(), "e7".repeat(16));
     // The head names the index of the writer that folded it last.
     const { last } = over.field.control;
     const [row] = typed.rows;
     if (last === undefined || row === undefined) this.#fail("threw", "no typed row to name");
     const { ops } = Chunk.decode(new Uint8Array(row.row), Chunk.OWN, writerTie(last.writer));
-    const [span] = ops.flatMap((op) => (op.kind === "insert" ? op.spans : []));
-    if (span === undefined) this.#fail("threw", "a typed text of no span");
-    const author = Author.device(last.index);
-    const run = span.run.map((each) => (each.kind === "at" ? { ...each, author } : each));
-    const spans = [{ run, off: span.off + kept.length, len: gone.length }];
-    const early = new Chunk([{ kind: "ahead", op: { kind: "delete", spans }, spans }]);
+    const op = gone(ops, Author.device(last.index));
+    if (op === undefined) this.#fail("threw", `a write of ${name} that made nothing to take`);
+    const early = new Chunk([{ kind: "ahead", op, spans: op.spans }]);
     const deleted = buffer(early.encode(Chunk.OWN, writerTie(over.writer)));
-    await this.#wrote(key, "body", base, "e7", {
+    await this.#wrote(key, name, base, "e7", {
       made: { ...seen, rows: [{ address: row.address, row: deleted }] },
     });
     return async () => {
-      await this.#wrote(key, "body", `${base}${kept}${gone}`, byte, { made: typed });
+      await this.#wrote(key, name, written, byte, { made: typed });
     };
   }
 
@@ -9870,11 +9887,11 @@ export class Replay {
    * at `shown` and `others` began, and asks once they ended, `barred` meanwhile or not: whether a
    * device holding that version, and one holding none of it, is handed `secret`. */
   async #taken(
-    name: "body" | "rich" | typeof TASKS,
+    name: "body" | "rich" | "items" | typeof TASKS,
     shown: Value,
     others: (replay: Replay, key: string) => Promise<() => Promise<void>>,
     secret: string,
-    barred: boolean,
+    [barred, stays]: readonly [boolean, boolean],
   ): Promise<[string, string]> {
     const { key, id } = await this.#inserted();
     await this.#wrote(key, name, shown, "e1");
@@ -9885,8 +9902,9 @@ export class Replay {
     if (barred) await this.#registry.mutation("notes:label", { id, label: "barred" });
     await end();
     if (barred) await this.#registry.mutation("notes:label", { id, label: "readmitted" });
-    if (name === TASKS && Replay.#spells(this.#rowValue(key, name), secret))
-      this.#fail("threw", `the write that took ${secret} from ${name} did not land`);
+    const left = Replay.#spells(this.#rowValue(key, name), secret);
+    if ((name === TASKS || name === "items") && left !== stays)
+      this.#fail("threw", `${secret} ${left ? "stands" : "does not stand"} in ${name}`);
     const again = await this.#disclosing(id, "admitted", { id });
     const told = async (held?: Value): Promise<string> => {
       const answer = await this.#follow(id, again, name, held);
@@ -10633,13 +10651,45 @@ export class Replay {
                 await replay.#wrote(key, name, shown, "e3");
               };
             };
+          const lines = (key: string): Value[] =>
+            Array.from({ length: 40 }, (_, at) => ({ [key]: `${at}: ${"shown ".repeat(8)}` }));
+          const keyed = lines("k");
+          const first =
+            (fields: { readonly [key: string]: Value | undefined }) =>
+            ([item = null, ...rest]: readonly Value[]): Value[] => [
+              { ...valueObject(item), ...fields },
+              ...rest,
+            ];
+          type Edited = (items: readonly Value[]) => Value[];
+          const edited =
+            (name: "items" | typeof TASKS, ...edits: readonly Edited[]): Others =>
+            async (replay, key) => {
+              await Promise.resolve();
+              return async () => {
+                for (const [at, edit] of edits.entries())
+                  await replay.#wrote(
+                    key,
+                    name,
+                    edit(valueItems(replay.#rowValue(key, name))),
+                    `e${at + 2}`,
+                  );
+              };
+            };
+          const raced =
+            (name: "items" | typeof TASKS, edit: Edited): Others =>
+            async (replay, key) => {
+              const items = valueItems(replay.#rowValue(key, name));
+              const made = await replay.#made(key, name, edit(items), "e3".repeat(16));
+              await replay.#wrote(key, name, items.slice(1), "e2");
+              return async () => await replay.#wrote(key, name, edit(items), "e3", { made });
+            };
           // An item's text, and what typed into it passes one chunk's characters and so re-keys it.
           const filled = "shown ".repeat(682);
           const more = "typed ".repeat(342);
           // docs/spec/fields/log.yaml, Follow; lean/Embedded/Told.lean, follow_untold
           const takes: readonly [
             string,
-            "body" | "rich" | typeof TASKS,
+            "body" | "rich" | "items" | typeof TASKS,
             Value,
             Others,
             boolean,
@@ -10675,7 +10725,15 @@ export class Replay {
               "deleted before the record that typed it landed, its reader between the two",
               "body",
               page,
-              async (replay, key) => await replay.#early(key, page, "e1", ["kept", secret]),
+              async (replay, key) =>
+                await replay.#early(
+                  key,
+                  page,
+                  "e1",
+                  "body",
+                  `${page}kept${secret}`,
+                  Replay.#untyped("kept", secret),
+                ),
               false,
               UNTOLD,
             ],
@@ -10705,22 +10763,81 @@ export class Replay {
               "typed into an item's text, that text re-keyed as another typed on, and deleted",
               TASKS,
               [filled, ...Array.from({ length: 200 }, () => "")].map((t) => ({ t })),
-              async (replay, key) => async () => {
-                for (const [t, byte] of [
-                  [`${secret}${filled}`, "e2"],
-                  [`${secret}${more}${filled}`, "e3"],
-                  [`${more}${filled}`, "e4"],
-                ] as const) {
-                  const [item = null, ...rest] = valueItems(replay.#rowValue(key, TASKS));
-                  await replay.#wrote(key, TASKS, [{ ...record(item), t }, ...rest], byte);
-                }
+              edited(
+                TASKS,
+                first({ t: `${secret}${filled}` }),
+                first({ t: `${secret}${more}${filled}` }),
+                first({ t: `${more}${filled}` }),
+              ),
+              false,
+              UNTOLD,
+            ],
+            [
+              "an item put and left",
+              "items",
+              keyed,
+              edited("items", (items) => [...items, { k: secret }]),
+              false,
+              "followed, handed",
+            ],
+            [
+              "an item put and dropped",
+              "items",
+              keyed,
+              edited(
+                "items",
+                (items) => [...items, { k: secret }],
+                (items) => items.slice(0, -1),
+              ),
+              false,
+              UNTOLD,
+            ],
+            [
+              "an item's value changed and changed back",
+              "items",
+              keyed,
+              edited("items", first({ k: secret }), first(valueObject(keyed[0]) ?? {})),
+              false,
+              UNTOLD,
+            ],
+            [
+              "an item's value changed that another dropped first",
+              "items",
+              keyed,
+              raced("items", first({ k: secret })),
+              false,
+              UNTOLD,
+            ],
+            [
+              "text typed into an item that another dropped first",
+              TASKS,
+              lines("t"),
+              raced(TASKS, first({ t: `0: ${"shown ".repeat(8)}${secret}` })),
+              false,
+              UNTOLD,
+            ],
+            [
+              "an item dropped before the record that put it landed, its reader between the two",
+              "items",
+              keyed,
+              async (replay, key) => {
+                const items = [...valueItems(replay.#rowValue(key, "items"))];
+                const put = [...items, { k: secret }];
+                return await replay.#early(key, items, "e1", "items", put, (ops, author) => {
+                  const [item] = ops.flatMap((op) => (op.kind === "put" ? op.items : []));
+                  if (item === undefined) return undefined;
+                  return { kind: "drop", id: new ItemId(author, item.id.counter), spans: [] };
+                });
               },
               false,
               UNTOLD,
             ],
           ];
           for (const [said, name, shown, others, barred, expected] of takes) {
-            const told = await new Replay(this.seed).#taken(name, shown, others, secret, barred);
+            const told = await new Replay(this.seed).#taken(name, shown, others, secret, [
+              barred,
+              expected !== UNTOLD,
+            ]);
             this.#say(`taken, ${said}: ${told.join("; ")}`);
             if (told[0] !== expected)
               this.#fail("read", `a follow past ${name} ${said} was ${told[0]}, not ${expected}`);
@@ -10747,7 +10864,7 @@ export class Replay {
                 };
               },
               secret,
-              false,
+              [false, false],
             );
             this.#alike(
               `hidden child, node dropped ${order}`,

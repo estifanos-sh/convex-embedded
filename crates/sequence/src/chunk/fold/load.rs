@@ -164,19 +164,31 @@ impl Fold<'_> {
 
     pub fn record(&mut self, ops: &[Op], names: &[u32]) -> Result<Option<Error>, Error> {
         self.owned.clear();
-        let text = matches!(self.content, Content::Text | Content::Marks);
         if let Some(applied) = &mut self.applied {
             applied.ops.clear();
-            applied.whole = text;
+            applied.whole = true;
+            applied.floored = false;
         }
         for (at, op) in ops.iter().enumerate() {
             self.op = u32::try_from(at).unwrap_or(u32::MAX);
             self.step(op, names)?;
-            if !text && let Some(applied) = &mut self.applied {
-                applied.ops.push(op.clone());
-            }
         }
         Ok(None)
+    }
+
+    /// docs/spec/fields/log.yaml, Follow
+    pub(super) fn ran(&mut self, op: &Op, whole: bool) {
+        if let Some(applied) = &mut self.applied {
+            applied.ops.push(op.clone());
+            applied.whole &= whole;
+        }
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Framed; docs/spec/fields/log.yaml, Follow
+    pub(super) fn floors(&mut self, floored: bool) {
+        if let Some(applied) = &mut self.applied {
+            applied.floored |= floored;
+        }
     }
 
     /// docs/spec/fields/log.yaml, Follow

@@ -532,12 +532,31 @@ pub(super) struct Plan<'a> {
     pub act: Act<'a>,
 }
 
+impl Plan<'_> {
+    pub(super) fn aim(&self) -> Option<&Arc<[u8]>> {
+        self.act
+            .name()
+            .or_else(|| self.heads.last().map(|(name, _)| name))
+    }
+}
+
 pub(super) enum Act<'a, N = Arc<[u8]>> {
     Put(N, &'a Value),
     Sum(N, i64),
     Take(N),
     Strip(N),
     None,
+}
+
+impl<N> Act<'_, N> {
+    pub(super) const fn name(&self) -> Option<&N> {
+        match self {
+            Self::Put(name, _) | Self::Sum(name, _) | Self::Take(name) | Self::Strip(name) => {
+                Some(name)
+            }
+            Self::None => None,
+        }
+    }
 }
 
 struct Spots<'a> {

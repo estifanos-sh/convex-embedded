@@ -8,6 +8,7 @@ import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
 import { Rank } from "../../sequence/chunk/rank";
 import type { Router } from "../../sequence/chunk/router";
+import type { Kind } from "../../sequence/schema";
 import { Addressed } from "./addressed";
 import { Later } from "./later";
 import { writerTie } from "./records";
@@ -87,7 +88,7 @@ export class Folds {
     {
       landed,
       ...fold
-    }: Pick<Kept, "digest" | "next" | "entries"> & {
+    }: Omit<Kept, "nonce" | "records"> & {
       readonly landed: readonly Applied[];
     },
     { weight, room }: { readonly weight: number; readonly room: number },
@@ -101,7 +102,7 @@ export class Folds {
         ...fold,
         nonce: this.head.version.nonce,
         records: records.finish(),
-        whole: landed.every(({ whole }) => whole),
+        whole: fold.whole && landed.every(({ whole }) => whole),
       },
     ];
     const encoded: Uint8Array[] = [];
@@ -129,10 +130,10 @@ export class Folds {
   }
 
   /** {@link Follow} */
-  handed(version: Version, router: Router): Folded[] | undefined {
+  handed(version: Version, router: Router, kind: Kind): Folded[] | undefined {
     const at = this.#at(version);
     if (at === undefined) return undefined;
-    const later = new Later(router);
+    const later = new Later(router, kind);
     for (let next = this.kept.length - 1; next >= at; next -= 1) {
       const fold = this.kept[next];
       if (fold?.whole !== true) return undefined;

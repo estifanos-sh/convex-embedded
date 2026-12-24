@@ -177,6 +177,13 @@ interface Window {
   readonly hunks: readonly Hunk[];
 }
 
+/** {@link Follow} */
+interface Ran {
+  readonly ops: readonly Edited[];
+  readonly whole: boolean;
+  readonly floored: boolean;
+}
+
 interface Items {
   news: [ItemId, Value][];
   written: readonly Value[];
@@ -203,10 +210,7 @@ export class Field {
   /** {@link Reseeded} */
   #first: First | undefined;
   #chain: Adoption[] = [];
-  #applied: { readonly ops: readonly Edited[]; readonly whole: boolean } = {
-    ops: [],
-    whole: false,
-  };
+  #applied: Ran = { ops: [], whole: false, floored: false };
   #reached: string | undefined;
   #digested: { readonly value: Value; readonly digest: string } | undefined;
   /** {@link Raw} */
@@ -1073,10 +1077,12 @@ export class Field {
   #record(edits: readonly Edited[], own: number, rank?: Rank): Error | undefined {
     const done: Part[] = [];
     const applied: Edited[] = [];
-    let whole = true;
+    let [whole, floored] = [true, false];
     try {
       for (const edited of this.#ordered(edits)) {
         const part = this.#at(edited, own);
+        const holder = this.#within(part);
+        whole &&= holder === undefined || holder.fold.stands(holder.id);
         this.#dropping(part, edited.ops, own);
         const refused = part.record(edited.ops, own, rank);
         if (refused !== undefined) {
@@ -1086,17 +1092,18 @@ export class Field {
         done.push(part);
         applied.push({ address: edited.address, ops: part.applied });
         whole &&= part.whole;
+        floored ||= part.floored;
       }
     } catch (error) {
       for (const each of done) each.undo();
       throw error;
     }
-    this.#applied = { ops: applied, whole };
+    this.#applied = { ops: applied, whole, floored };
     return undefined;
   }
 
   /** {@link Follow} */
-  get applied(): { readonly ops: readonly Edited[]; readonly whole: boolean } {
+  get applied(): Ran {
     return this.#applied;
   }
 
@@ -1161,16 +1168,20 @@ export class Field {
   }
 
   /** {@link Composed} */
+  #within({ address }: Part): { readonly fold: Fold; readonly id: ItemId } | undefined {
+    const at = address.findIndex((key) => key.startsWith("$"));
+    const id = ItemId.decode(address[at]?.slice(1) ?? "");
+    const fold = this.#parts.get(named(address.slice(0, at)))?.fold;
+    return id === undefined || fold === undefined ? undefined : { fold, id };
+  }
+
+  /** {@link Composed} */
   #dropped(): void {
     for (const name of this.#named) {
       const part = this.#parts.get(name);
       if (part === undefined) continue;
-      const address = part.address;
-      const at = address.findIndex((key) => key.startsWith("$"));
-      const id = ItemId.decode(address[at]?.slice(1) ?? "");
-      const parent = this.#parts.get(named(address.slice(0, at)));
-      if (id === undefined || parent === undefined || parent.fold.placed(id) !== undefined)
-        continue;
+      const holder = this.#within(part);
+      if (holder === undefined || holder.fold.placed(holder.id) !== undefined) continue;
       this.#parts.delete(name);
       this.#gone.push(part);
     }
