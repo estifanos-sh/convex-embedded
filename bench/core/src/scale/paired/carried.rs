@@ -367,6 +367,8 @@ fn switched(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
 enum End {
     /// A sync fails, and the store opens again.
     Failed,
+    /// The same twice, the second before his account is read.
+    Twice,
     /// The same, his device signed in to Carol's account before his is read, and back to his.
     Switched,
     /// His app closes the store, and opens again.
@@ -415,12 +417,34 @@ fn answers(world: &mut World, call: u32) -> Result<Vec<CoreAnswer>, String> {
     Ok(std::iter::from_fn(|| driven.settled(call)).collect())
 }
 
+/// Runs Bob's device until it idles, and refuses the case unless his store opened again holding
+/// `calls`, his account still unread.
+fn opened_again(world: &mut World, calls: &[u32]) -> Result<(), String> {
+    let driven = &mut world.peer_mut(1)?.driven;
+    driven.drive(Vec::new())?;
+    if driven.core.store_partition() != SIGNED_OUT {
+        return Err("bob's account was read before his store ended again".to_owned());
+    }
+    // An ended store refuses the read; its outbox still answers from memory.
+    if let Err(error) = driven.core.refused_all() {
+        return Err(format!("bob's store had not opened again: {error}"));
+    }
+    for call in calls {
+        let id = driven.core.durable_of(*call).ok_or("a call of no record")?;
+        if !matches!(driven.core.outbox_call(id), Ok(Some(_))) {
+            return Err("bob's store opened again without his call".to_owned());
+        }
+    }
+    Ok(())
+}
+
 /// The faults of Bob's sent call and his waiting one, held as `end` ends his store: a close that
 /// answers other than done, or the failure that ended its store; a caller who hears other than one
 /// answer, or another than the end leaves him (its return, that his account left, or that its
 /// outcome is not known); a frame of either while
-/// Carol's account stood; the two run other than once each, in order, once his is back; and a plain
-/// mutation held with them, which nothing keeps, run or told other than once that it ended unsent
+/// Carol's account stood; the two run other than once each, in order and as him, once his is back;
+/// and a plain mutation held with them, which nothing keeps, run or told other than once that it
+/// ended unsent
 /// (docs/spec/storage/end.md, Reopen; docs/spec/sync/auth/partitions.yaml, Unpushed).
 fn ended(pack: &str, program: &str, dir: &Path, end: End) -> Result<u64, String> {
     let mut world = booted(pack, program, dir)?;
@@ -434,6 +458,10 @@ fn ended(pack: &str, program: &str, dir: &Path, end: End) -> Result<u64, String>
             .collect::<Result<Vec<_>, _>>()?;
         let (calls, plain) = held(&mut world, &args)?;
         world.socket.heard = Some(Vec::new());
+        if end == End::Twice {
+            world.peer_mut(1)?.driven.unsynced();
+            opened_again(&mut world, &calls)?;
+        }
         let driven = &mut world.peer_mut(1)?.driven;
         if end != End::Closed {
             driven.unsynced();
@@ -441,7 +469,7 @@ fn ended(pack: &str, program: &str, dir: &Path, end: End) -> Result<u64, String>
         let mut faults = 0;
         let mut hers = 0;
         match end {
-            End::Failed => world.settle()?,
+            End::Failed | End::Twice => world.settle()?,
             End::Switched => {
                 signed(&mut world, "carol")?;
                 hers = forwards(&mut world, MARK).len() as u64;
@@ -468,16 +496,16 @@ fn ended(pack: &str, program: &str, dir: &Path, end: End) -> Result<u64, String>
         }
         let plain = answers(&mut world, plain)?;
         match end {
-            End::Failed => {}
+            End::Failed | End::Twice => {}
             End::Switched => signed(&mut world, "bob")?,
             End::Closed | End::FailedClosed => world.restart_between(1, true, &|_| Ok(()))?,
         }
         for (call, told) in calls.iter().zip(&mut told) {
-            if matches!(end, End::Failed | End::Switched) {
+            if matches!(end, End::Failed | End::Twice | End::Switched) {
                 told.extend(answers(&mut world, *call)?);
             }
             faults += u64::from(!match (end, told.as_slice()) {
-                (End::Failed, [CoreAnswer::Returned { .. }])
+                (End::Failed | End::Twice, [CoreAnswer::Returned { .. }])
                 | (End::Switched, [CoreAnswer::Left]) => true,
                 (End::Closed | End::FailedClosed, [CoreAnswer::Failed { failure }]) => {
                     failure.code.as_deref() == Some("EMBEDDED_HOSTED_INDETERMINATE")
@@ -493,14 +521,22 @@ fn ended(pack: &str, program: &str, dir: &Path, end: End) -> Result<u64, String>
             _ => None,
         };
         let ends = match end {
-            End::Failed | End::Switched => "EMBEDDED_STORE_ENDED",
+            End::Failed | End::Twice | End::Switched => "EMBEDDED_STORE_ENDED",
             End::Closed | End::FailedClosed => "EMBEDDED_CLOSED",
         };
         faults += u64::from(refused != Some(ends)) + ran as u64;
+        let subjects: Vec<Json> = world
+            .socket
+            .applied()?
+            .into_iter()
+            .filter(|run| run["path"] == MARK)
+            .map(|run| run["subject"].clone())
+            .collect();
+        faults += u64::from(subjects != ["session-bob", "session-bob"]);
         let row = stored(&mut world, &named["row"])?;
         eprintln!(
             "{}",
-            json!({ "ended": format!("{end:?}"), "row": row["derived"], "heard": format!("{told:?}"), "plain": refused, "hers": hers, "faults": faults })
+            json!({ "ended": format!("{end:?}"), "row": row["derived"], "heard": format!("{told:?}"), "plain": refused, "subjects": subjects, "hers": hers, "faults": faults })
         );
         Ok(faults + hers + u64::from(row["derived"] != "ab"))
     })();
@@ -797,8 +833,12 @@ fn plain(pack: &str, program: &str, dir: &Path) -> bool {
             "ended: a sent call and a waiting one, held since a reset emptied their store, run once each and answer once though a sync fails before their account is read",
         ),
         (
+            End::Twice,
+            "ended twice: the same two run once each, as him, and answer once though two syncs fail before his account is read",
+        ),
+        (
             End::Switched,
-            "ended, switched: the same two are sent under no other account that signs in first, and run once each when his is back",
+            "ended, switched: the same two are sent under no other account that signs in first, and run once each, as him, when his is back",
         ),
         (
             End::Closed,
