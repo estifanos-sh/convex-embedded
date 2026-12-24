@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core second pack",
-  "gate": "a store reset after a compaction, then upgraded: rows of a local table that return",
-  "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42): format 26",
-  "cause": "a clear lays no `cleared` item, which no format writes yet (docs/spec/storage/outbox.md, Version), so the partition's kept runs stand after it and the next restore an upgrade or an emptying owes writes its local rows back (docs/spec/sync/auth/partitions.yaml, Clear)"
-}

@@ -1,8 +1,0 @@
-{
-  "side": "scale",
-  "harness": "outbox scale",
-  "item": "F80",
-  "gate": "outbox a cleared account's kept items, moved to the kept file and written again since: rows and refused writes an emptying brings back",
-  "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-  "cause": "a clear deletes the partition's rows and writes the outbox nothing, so its items stand there and the emptied store's restore writes them back (docs/spec/sync/auth/partitions.yaml, Clear; docs/spec/storage/outbox.md, Kept)"
-}

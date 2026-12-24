@@ -300,6 +300,8 @@ pub enum Frame {
     },
     /// docs/spec/storage/outbox.md, Kept
     Item(Vec<u8>),
+    /// docs/spec/sync/auth/partitions.yaml, Clear
+    Cleared(String),
 }
 
 /// docs/spec/storage/outbox.md, Coded; docs/spec/mutations/scheduler.yaml, Allocated
@@ -386,14 +388,22 @@ impl Frame {
     pub(crate) const fn joined(&self) -> usize {
         match self {
             Self::Bound { pairs, .. } => pairs.len(),
-            Self::Settled(_) | Self::Call { .. } | Self::Based { .. } | Self::Item(_) => 0,
+            Self::Settled(_)
+            | Self::Call { .. }
+            | Self::Based { .. }
+            | Self::Item(_)
+            | Self::Cleared(_) => 0,
         }
     }
 
     pub(crate) fn unjoin(&mut self, joined: usize) {
         match self {
             Self::Bound { pairs, .. } => pairs.truncate(joined),
-            Self::Settled(_) | Self::Call { .. } | Self::Based { .. } | Self::Item(_) => {}
+            Self::Settled(_)
+            | Self::Call { .. }
+            | Self::Based { .. }
+            | Self::Item(_)
+            | Self::Cleared(_) => {}
         }
     }
 
@@ -2826,6 +2836,10 @@ impl Index {
                 self.take_items(Item::keys(body)?, spot);
                 Ok(())
             }
+            Taken::Kept(kept) => {
+                self.take_kept(kept.clone(), spot.weight);
+                Ok(())
+            }
         }
     }
 
@@ -4661,19 +4675,16 @@ impl Outbox {
         batch: Option<Batched<'_>>,
     ) -> Result<u64, StorageError> {
         let empty = frames.is_empty() && batch.is_none();
-        if empty && self.naming.is_none() {
+        let naming = self.renaming(frames);
+        if empty && naming.is_none() {
             return Ok(self.end);
         }
         self.opened()?;
         if self.end == 0 {
             self.start()?;
-        } else if self.naming.is_none() {
+        } else if naming.is_none() {
             self.tidy()?;
         }
-        if empty && self.naming.is_none() {
-            return Ok(self.end);
-        }
-        let naming = self.naming.clone();
         #[cfg(feature = "counters")]
         if self.fault == Fault::Unstaged {
             self.fault = Fault::Sound;
@@ -4682,6 +4693,7 @@ impl Outbox {
         #[cfg(feature = "counters")]
         let stage = crate::Phase::enter("outbox stage");
         let mut staged = Self::staging(
+            naming.as_ref(),
             frames,
             std::mem::take(&mut self.pieces),
             std::mem::take(&mut self.records),
@@ -4707,13 +4719,6 @@ impl Outbox {
             self.sealing(Place::Calls(self.epoch)),
         );
         writer.pieces.buffer = std::mem::take(&mut self.piece);
-        let named = match &naming {
-            Some(kept) => match writer.written(&Plain::Kept(Cow::Borrowed(kept))) {
-                Ok(spot) => Some(spot),
-                Err(error) => return Err(self.withdraw(writer.end(), error)),
-            },
-            None => None,
-        };
         let first = writer.end();
         #[cfg(feature = "counters")]
         let lay = crate::Phase::enter("outbox lay");
@@ -4741,9 +4746,6 @@ impl Outbox {
         self.piece = std::mem::take(&mut writer.pieces.buffer);
         lsm::keep(&mut self.piece);
         self.durability = self.durability.laid(self.epoch);
-        if let (Some(kept), Some(spot)) = (&naming, named) {
-            self.index.take_kept(kept.clone(), spot.weight);
-        }
         let rest = laid.rest();
         self.take_laid(&laid)?;
         self.index.dead += rest;
@@ -4783,10 +4785,55 @@ impl Outbox {
         self.named = 0;
         self.copied = self.copied.laid(&self.index.kept);
         for shelf in &mut self.retire {
-            if *shelf == Shelf::Unnamed {
+            if *shelf == Shelf::Unnamed || !self.index.kept.any() {
                 *shelf = Shelf::Retired;
             }
         }
+    }
+
+    /// docs/spec/storage/outbox.md, Kept; docs/spec/sync/auth/partitions.yaml, Clear
+    fn renaming(&mut self, frames: &[Frame]) -> Option<Kept> {
+        let mut kept = None;
+        for frame in frames {
+            if let Frame::Cleared(identity) = frame {
+                kept.get_or_insert_with(|| self.kept_now().clone())
+                    .runs
+                    .retain(|run| run.identity != *identity);
+            }
+        }
+        if kept.is_some() {
+            self.abandon();
+        }
+        kept.or_else(|| self.naming.clone())
+    }
+
+    /// docs/spec/storage/outbox.md, Kept; docs/spec/sync/auth/partitions.yaml, Clear
+    pub(crate) fn clear(&mut self, identity: &str) -> Result<Vec<Frame>, StorageError> {
+        let mut frames = Vec::with_capacity(2);
+        if self.index.itemed > 0 {
+            let mut record = ItemRecord::new(identity);
+            let mut held = false;
+            for (_, table, id) in (self.rows()?.items.keys()).filter(|(of, ..)| of == identity) {
+                held = true;
+                if table.is_empty() {
+                    record.retracted(id);
+                } else {
+                    record.gone(table, id);
+                }
+            }
+            if held {
+                frames.push(self.pack_items(record)?);
+            }
+        }
+        if self
+            .kept_now()
+            .runs
+            .iter()
+            .any(|run| run.identity == identity)
+        {
+            frames.push(Frame::Cleared(identity.to_owned()));
+        }
+        Ok(frames)
     }
 
     pub(crate) const fn naming(&self) -> bool {
@@ -5186,11 +5233,16 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Coded
     fn staging<'a>(
+        kept: Option<&'a Kept>,
         frames: &'a [Frame],
         pieces: Vec<(usize, Piece<'a>)>,
         records: Vec<(usize, usize, Taken<'a>)>,
     ) -> Result<Staged<'a>, StorageError> {
-        let mut staged = Staged::new(frames.len() + 2, pieces, records);
+        let mut staged = Staged::new(frames.len() + 3, pieces, records);
+        if let Some(kept) = kept {
+            staged.begin(KEPT, Taken::Kept(kept))?;
+            Plain::Kept(Cow::Borrowed(kept)).payload(&mut staged.text);
+        }
         let (mut at, mut call) = (0, 0);
         while let Some(frame) = frames.get(at) {
             at += 1;
@@ -5246,6 +5298,7 @@ impl Outbox {
                     }
                     .payload(&mut staged.text);
                 }
+                Frame::Cleared(_) => {}
             }
         }
         Ok(staged)
@@ -6350,18 +6403,10 @@ impl Outbox {
             }
         }
         self.named += restored.len();
-        let kept = Kept {
+        self.naming = Some(Kept {
             file: kept.file,
             runs,
-        };
-        if kept.runs.is_empty() {
-            for (file, shelf) in self.retire.iter_mut().enumerate() {
-                if !kept.names(file) {
-                    *shelf = shelf.unnamed();
-                }
-            }
-        }
-        self.naming = Some(kept);
+        });
     }
 
     /// docs/spec/storage/outbox.md, Compact
@@ -6885,7 +6930,11 @@ impl Changed {
                     .iter()
                     .map(|(from, to)| (identity.to_owned(), from.clone(), to.clone())),
             ),
-            Taken::Based(..) | Taken::Store(_) | Taken::Batch(_) | Taken::Item(_) => {}
+            Taken::Based(..)
+            | Taken::Store(_)
+            | Taken::Batch(_)
+            | Taken::Item(_)
+            | Taken::Kept(_) => {}
         }
     }
 }
@@ -7230,6 +7279,7 @@ enum Taken<'a> {
     Store([u8; 16]),
     Batch(u64),
     Item(&'a [u8]),
+    Kept(&'a Kept),
 }
 
 /// docs/spec/storage/outbox.md, Chained

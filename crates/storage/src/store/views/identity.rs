@@ -170,6 +170,7 @@ impl Identity<'_> {
                     }
                     Ok(())
                 })?;
+                txn.driver.outbox_clear(&identity_key)?;
                 txn.holds_release_identity(&identity_key)?;
                 txn.write_replica_for_identity(&identity_key, &replica)?;
                 if let Some(deferred) = deferred {

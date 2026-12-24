@@ -1323,6 +1323,20 @@ impl Driver {
         self.outbox_stage(frame)
     }
 
+    /// docs/spec/storage/outbox.md, Kept; docs/spec/sync/auth/partitions.yaml, Clear
+    pub(crate) fn outbox_clear(&self, identity: &str) -> Result<(), StorageError> {
+        self.live()?;
+        let frames = self
+            .outbox
+            .lock()
+            .clear(identity)
+            .map_err(|error| self.outbox_failed(error))?;
+        for frame in frames {
+            self.outbox_stage(frame)?;
+        }
+        Ok(())
+    }
+
     pub fn outbox_stage(&self, frame: Frame) -> Result<(), StorageError> {
         let mut open = self.open.lock();
         let Open::Begun { frames, .. } = &mut *open else {
