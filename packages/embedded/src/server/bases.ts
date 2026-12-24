@@ -19,6 +19,7 @@ import type { Tailed } from "../component/sequenced/tail";
 import { Lineage, type Named, type Positions } from "../component/sequenced/lineage";
 import { logRanged } from "../component/sequenced/log";
 import { samePresent } from "../component/sequenced/same";
+import type { Shows } from "../component/sequenced/shows";
 import { fieldValue } from "../schema/field";
 import { Row } from "../sequence/fold/row";
 import { HeldKind } from "./held";
@@ -77,7 +78,10 @@ export interface Compiled {
   readonly field: string;
   readonly ref: string;
   readonly kind: unknown;
-  readonly step: { readonly digest: string; readonly row?: ArrayBuffer | undefined };
+  readonly step: {
+    readonly digest: Shows;
+    readonly row?: ArrayBuffer | undefined;
+  };
 }
 
 export interface Based {

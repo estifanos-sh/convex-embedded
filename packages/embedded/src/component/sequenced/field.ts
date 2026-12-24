@@ -1246,7 +1246,8 @@ export class Field {
     this.#folded = [...containers.values()];
     const upTo = last === undefined ? root.upTo : { ts: logStamped(db, last.ts), seq: last.seq };
     const at = typeof root.at === "bigint" ? root.at : undefined;
-    const digest = slice.findLast((logged) => logNamed(logged, at) !== undefined)?.digest;
+    let digest: string | undefined;
+    for (const logged of slice) digest = logNamed(logged, at) ?? digest;
     await db.patch("fieldRoots", root._id, {
       upTo,
       state: keep.bytes,

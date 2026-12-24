@@ -10,7 +10,7 @@ import { type Kind, emptyValue } from "../../sequence/schema";
 import { equalValues, valueObject } from "../../sequence/values";
 import { Kept } from "./kept";
 import { sameValue } from "./same";
-import type { Removed, Rendered, Spliced } from "../../../../../docs/spec/fields/log.yaml";
+import type { Adopted, Removed, Rendered, Spliced } from "../../../../../docs/spec/fields/log.yaml";
 import { scalars } from "../../sequence/text/delta";
 
 const stepValidator = () => v.union(v.string(), v.number());
@@ -104,6 +104,45 @@ export function splicedCuts(
     [i0, j0] = [i1, j1];
   }
   return hunks.reverse();
+}
+
+/** {@link Adopted} */
+export function strayCuts(
+  kind: Kind,
+  raw: Value | undefined,
+  rendered: Value | undefined,
+  path: readonly string[] = [],
+): Cut[] {
+  switch (kind.kind) {
+    case "map":
+      return kind.fields.flatMap(([key, inner]) =>
+        strayCuts(inner, object(raw)[key], object(rendered)[key], [...path, key]),
+      );
+    case "list":
+    case "tree":
+    case "set":
+      return !Array.isArray(raw) || stands(raw, rendered ?? [])
+        ? []
+        : splicedCuts(path, raw, rendered);
+    default:
+      return [];
+  }
+}
+
+function stands(raw: Value | undefined, rendered: Value | undefined): boolean {
+  if (Array.isArray(raw))
+    return (
+      Array.isArray(rendered) &&
+      raw.length === rendered.length &&
+      raw.every((item, at) => stands(item, rendered[at]))
+    );
+  const before = valueObject(raw ?? null);
+  const after = valueObject(rendered ?? null);
+  if (before === undefined || after === undefined)
+    return equalValues(raw ?? null, rendered ?? null);
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].every(
+    (key) => (key === "_id" && before[key] === undefined) || stands(before[key], after[key]),
+  );
 }
 
 export function pathSteps(path: Path): string[] {

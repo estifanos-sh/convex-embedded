@@ -1206,7 +1206,7 @@ export class Replay {
         undefined,
         (rows) => {
           const held = rows.get(key);
-          if (held !== undefined && field === REFS) rows.set(key, { ...held, refs: [] });
+          if (held !== undefined) rows.set(key, { ...held, [field]: empty });
         },
       ),
     ]);
@@ -1411,9 +1411,11 @@ export class Replay {
     for (const { name, field, value, gives } of LEFT)
       for (const way of field === REFS
         ? (["hosted", "written", "returned", "before", "after", "wedged"] as const)
-        : (["hosted", "written", "returned"] as const)) {
+        : field === OUTLINE && name === CHILD_FIRST
+          ? (["hosted", "written", "before", "after"] as const)
+          : (["hosted", "written", "returned"] as const)) {
         if (way === "returned" && name !== "an item more") continue;
-        const said = await new Replay(this.seed).#unowned(field, value, gives, way);
+        const said = await new Replay(this.seed).#unowned(field, value, gives, way, name);
         if (said.failure !== undefined) failures.push(said.failure);
         const row = way === "hosted" && name === CHILD_FIRST ? "reordered" : way;
         if (said.wrong !== undefined)
@@ -1427,12 +1429,15 @@ export class Replay {
     value: (held: readonly Value[]) => Value[],
     gives: readonly Given[],
     way: Unowned,
+    name: string,
   ): Promise<{ failure?: Failure; wrong?: string }> {
     return await this.#quiet(async () => {
       let wrong: string | undefined;
       try {
         await this.#guard(async () => {
-          const { key, id, kind, granted } = await this.#disclosed();
+          const { key, id, kind, granted } = await this.#disclosed(
+            field === OUTLINE ? OUTLINE : REFS,
+          );
           const items = () =>
             valueItems(
               Registry.value(
@@ -1477,13 +1482,15 @@ export class Replay {
           if (way === "hosted" || way === "written" || way === "returned") await lay(two);
           else {
             const fold = new Fold(kind, Fold.TOP);
-            const [first, clock] = this.#lay(key, id, fold, two, 0, granted);
+            const [first, clock] = this.#lay(key, id, fold, two, 0, granted, REPLICA, field);
             await this.#push([first]);
             await this.#registry.drain(JOBS);
+            // `a` stands at another place in the value than in the field's rendering of it.
+            const typing = name === CHILD_FIRST ? 0 : 1;
             const edited = valueItems(fold.value(undefined)).map((item, at) =>
-              at === 1 ? { ...record(item), t: "typed" } : item,
+              at === typing ? { ...record(item), t: "typed" } : item,
             );
-            const [second] = this.#lay(key, id, fold, edited, clock, granted);
+            const [second] = this.#lay(key, id, fold, edited, clock, granted, REPLICA, field);
             if (way === "after") await outside();
             await this.#push([{ ...second, asked: true as const }]);
             if (way !== "after") await outside();
@@ -1501,11 +1508,29 @@ export class Replay {
             if (answered !== "merge") wrong = `the device's record was answered ${answered}`;
             else if (way !== "wedged" && !typed("typed"))
               wrong = "the device's record is not in the row";
+            else if (name === CHILD_FIRST) {
+              const [kept = null, child = null, last = null] = items();
+              const texts = items().map((item) => valueField(item, "t") ?? null);
+              if (
+                !equalValues(texts, ["typed", "c", "b"]) ||
+                valueField(child, "parent") !== valueField(kept, "_id") ||
+                valueField(last, "parent") !== undefined
+              )
+                wrong = `the row holds ${JSON.stringify(items())}`;
+            }
           }
           if (way === "written") {
             const held = items();
             await lay(value(held));
             left(held, gives);
+            if (name === CHILD_FIRST) {
+              // The same tree in the order it was written, no node of it moved.
+              const [a = null, c = null, b = null] = items();
+              await lay([c, a, b]);
+              left(held, gives);
+              await lay([{ t: "front" }, c, a, b]);
+              left(held, [["front"], ["a", 0], ["c", undefined, 1], ["b", 1]]);
+            }
           }
           if (way === "returned") {
             const held = items();
@@ -1521,6 +1546,15 @@ export class Replay {
             if (wrong === undefined && (items().length !== held.length + 1 || !typed("more")))
               wrong = `the row holds ${items().length} items, not ${held.length + 1}`;
             if (way === "hosted") left(before, [...gives, ["more"]]);
+            if (way === "hosted" && wrong === undefined) {
+              await lay([{ t: "front" }, ...items()]);
+              const moved = gives.map(([text, own, under]): Given => [
+                text,
+                own,
+                under === undefined ? under : under + 1,
+              ]);
+              left(before, [["front"], ...moved, ["more"]]);
+            }
           }
           const link = Registry.value(
             this.#store.docs("rowControls").find((doc) => doc.rowId === id)?.link,
@@ -9887,7 +9921,7 @@ export class Replay {
     const sent: Sent = {
       ...this.#sent("lay", { id, field, value }, counter, key, false, [], undefined, (rows) => {
         const held = rows.get(key);
-        if (held !== undefined && field === REFS) rows.set(key, { ...held, refs: value });
+        if (held !== undefined) rows.set(key, { ...held, [field]: value });
       }),
       clock: from,
       minted,

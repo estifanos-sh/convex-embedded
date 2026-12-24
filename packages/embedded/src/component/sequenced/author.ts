@@ -7,14 +7,16 @@ import { LIMITS } from "../../lib/limits";
 import { Row, opMinted } from "../../sequence/fold/row";
 import { Writer } from "../../sequence/writer";
 import type { Kind } from "../../sequence/schema";
+import { equalValues } from "../../sequence/values";
 import type { Id, MutationCtx, QueryCtx } from "../server";
 import { arrayBuffer } from "./bytes";
 import { Compile } from "./compile";
-import { type Cut, applyCuts } from "./cut";
+import { type Cut, applyCuts, strayCuts } from "./cut";
 import { Field, type Owner } from "./field";
 import { Lineage, type Named as Pair, type Positions } from "./lineage";
 import { appendLog, logDots, logDot, logNamed } from "./log";
 import { Render } from "./render";
+import type { Shows } from "./shows";
 import { Tail, type Tailed } from "./tail";
 import { View } from "./view";
 import type {
@@ -78,13 +80,15 @@ export interface Berth {
 
 /** {@link Hosted} */
 export interface Step {
-  readonly digest: string;
+  readonly digest: Shows;
   readonly row?: ArrayBuffer;
 }
 
 export interface Compiled {
   readonly adopted?: Step;
-  readonly written?: Step;
+  readonly written?: Step & { readonly digest: string };
+  /** {@link Adopted} */
+  readonly standing?: true;
   readonly cuts: Cut[];
   /** {@link Unhosted} */
   readonly named?: Pair[];
@@ -230,10 +234,10 @@ export class Author {
     digest: string,
     tail = new Tail(),
     ts?: bigint,
-  ): Promise<void> {
+  ): Promise<Cut[]> {
     await this.#started(named);
     const field = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
-    if ((field.digest ?? NOTHING) === digest) return;
+    if ((field.digest ?? NOTHING) === digest) return [];
     const writer = Writer.deployment();
     const counter = await this.#counter(field);
     const row = await Compile.row(
@@ -243,18 +247,33 @@ export class Author {
       [writer, counter],
       this.now,
     );
-    if (row.ops.length === 0) await this.shown(named.field, digest, this.snapshot);
-    else {
-      const seq = HOSTED_SEQ + counter;
+    const seq = HOSTED_SEQ + counter;
+    if (row.ops.length > 0) tail.logged(row, seq, false, true);
+    const strays = await Author.#strays(this.db, named, this.snapshot, tail, value);
+    if (row.ops.length > 0)
       await appendLog(this.db, named.field, named.owner, row, seq, {
         verdict: "rendered",
-        digest,
+        digest: strays.length > 0 ? { seed: digest } : digest,
         wake: named.wake,
         ...(ts === undefined ? {} : { ts }),
       });
-      tail.logged(row, seq, false, true);
-    }
-    tail.rendered(digest);
+    else if (strays.length === 0) await this.shown(named.field, digest, this.snapshot);
+    if (strays.length === 0) tail.rendered(digest);
+    return strays;
+  }
+
+  /** {@link Adopted} */
+  static async #strays(
+    this: void,
+    db: QueryCtx["db"],
+    { field, kind }: Pick<Named, "field" | "kind">,
+    snapshot: bigint,
+    tail: Tail,
+    value: Value | undefined,
+    entered = false,
+  ): Promise<Cut[]> {
+    const adopted = await Field.open(db, field, kind, snapshot, tail, entered);
+    return strayCuts(kind, value, await Render.ids(adopted));
   }
 
   /** {@link Adopted}, {@link Shown} */
@@ -297,7 +316,9 @@ export class Author {
       seen === (opened.digest ?? NOTHING) && Lineage.aligned(named.kind),
       hosted,
     );
-    if (head !== undefined && opened.root === null) await this.adopt(named, head, seen, tail);
+    let strays: Cut[] = [];
+    if (head !== undefined && opened.root === null)
+      strays = await this.adopt(named, head, seen, tail);
     if (await this.#started(named)) this.born.add(named.field);
     const [writer, counter] = dot;
     const { hex: deployment } = Writer.deployment();
@@ -314,15 +335,16 @@ export class Author {
     }
     const moved = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
     if (moved.root !== null && seen !== (moved.digest ?? NOTHING))
-      await this.adopt(named, head, seen, tail);
+      strays = await this.adopt(named, head, seen, tail);
     const field = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
     const passed = last > field.shown.get(writer.hex);
     const read = await field.head(writer.hex, counter, pushed);
-    const based = read === undefined ? head : applyCuts(head, read.cuts);
+    const stood = applyCuts(head, strays);
+    const based = read === undefined ? stood : applyCuts(stood, read.cuts);
     const row = await Compile.row(field, based, written, dot, this.now, read?.view);
     const after = field.shown;
     after.raise(row.writer.hex, row.counter);
-    const cuts = await field.view(after, row);
+    const cuts = [...strays, ...(await field.view(after, row))];
     const log = await appendLog(this.db, named.field, named.owner, row, seq, {
       verdict: "rendered",
       wake: named.wake,
@@ -352,7 +374,9 @@ export class Author {
       current && Lineage.aligned(kind),
       hosting,
     );
-    const adopted = current ? undefined : await Author.adoption(opened, head, seen, now);
+    const { step: adopted, strays } = current
+      ? { step: undefined, strays: [] }
+      : await Author.adoption(opened, head, seen, now, snapshot, entered);
     const field =
       adopted === undefined ? opened : await Field.open(db, ref, kind, snapshot, tail, entered);
     const stepped = {
@@ -363,6 +387,12 @@ export class Author {
     const counter = field.shown.get(writer.hex) + 1;
     const row = await Compile.row(field, head, written, [writer, counter], now);
     if (row.ops.length === 0) {
+      if (
+        strays.length > 0 ||
+        (!equalValues(head ?? null, written ?? null) &&
+          strayCuts(kind, written, await Render.ids(field)).length > 0)
+      )
+        return { ...stepped, standing: true, cuts: strays };
       if ((field.digest ?? NOTHING) !== digest)
         return { ...stepped, written: { digest }, cuts: [] };
       return adopted === undefined ? undefined : { ...stepped, cuts: [] };
@@ -372,7 +402,7 @@ export class Author {
     return {
       ...stepped,
       written: { digest, row: arrayBuffer(row.encode()) },
-      cuts: await field.view(after, row),
+      cuts: [...strays, ...(await field.view(after, row))],
     };
   }
 
@@ -418,25 +448,37 @@ export class Author {
     value: Value | undefined,
     digest: string,
     now: number,
-  ): Promise<Step> {
+    snapshot: bigint,
+    entered: boolean,
+  ): Promise<{ step: Step; strays: Cut[] }> {
     const writer = Writer.deployment();
     const counter = field.shown.get(writer.hex) + 1;
     const row = await Compile.row(field, await Render.value(field), value, [writer, counter], now);
-    field.tail.rendered(digest);
-    if (row.ops.length === 0) return { digest };
-    field.tail.logged(row, HOSTED_SEQ + counter, false, true);
-    return { digest, row: arrayBuffer(row.encode()) };
+    if (row.ops.length > 0) field.tail.logged(row, HOSTED_SEQ + counter, false, true);
+    const named = { field: field.ref, kind: field.kind };
+    const strays = await Author.#strays(field.db, named, snapshot, field.tail, value, entered);
+    if (strays.length === 0) field.tail.rendered(digest);
+    const step: Step = {
+      digest: strays.length > 0 ? { seed: digest } : digest,
+      ...(row.ops.length === 0 ? {} : { row: arrayBuffer(row.encode()) }),
+    };
+    return { step, strays };
   }
 
   /** {@link Adopted}, {@link Snapshot} */
-  async apply(named: Named, { digest, row }: Step): Promise<void> {
+  async apply(named: Named, step: Step): Promise<void> {
     await this.#started(named);
-    if (row === undefined) await this.shown(named.field, digest, this.snapshot);
-    else await this.hosted(named.field, named.owner, Row.decode(new Uint8Array(row)), digest);
+    await this.adopted(named.field, named.owner, step);
+  }
+
+  /** {@link Adopted} */
+  async adopted(ref: string, owner: Owner, { digest, row }: Step): Promise<void> {
+    if (row !== undefined) await this.hosted(ref, owner, Row.decode(new Uint8Array(row)), digest);
+    else if (typeof digest === "string") await this.shown(ref, digest, this.snapshot);
   }
 
   /** {@link Hosted}, {@link Root} */
-  async hosted(ref: string, owner: Owner, row: Row, digest: string): Promise<Id<"fieldLog">> {
+  async hosted(ref: string, owner: Owner, row: Row, digest: Shows): Promise<Id<"fieldLog">> {
     await this.#unlogged(ref, row.writer.hex, row.counter);
     await this.db
       .query("fieldLog")

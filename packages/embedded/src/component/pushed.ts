@@ -9,6 +9,7 @@ import {
 import { envelopeValidator } from "./sequenced/claim";
 import { cutValidator } from "./sequenced/cut";
 import { positionsValidator } from "./sequenced/lineage";
+import { showsValidator } from "./sequenced/shows";
 import { tailValidator } from "./sequenced/tail";
 import { roomPushValidator } from "./room";
 import { appendValidator } from "./keyring";
@@ -18,7 +19,8 @@ import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 export const ownerValidator = () =>
   v.object({ table: v.string(), rowId: v.string(), name: v.string() });
 
-export const stepValidator = () => v.object({ digest: v.string(), row: v.optional(v.bytes()) });
+export const stepValidator = () =>
+  v.object({ digest: showsValidator(), row: v.optional(v.bytes()) });
 
 /** {@link Hold} */
 export const beyondValidator = () =>

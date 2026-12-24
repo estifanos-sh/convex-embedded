@@ -5,6 +5,7 @@ import { v } from "convex/values";
 import { handlesValidator } from "./handles";
 import { workValidator } from "./pass";
 import { admittedValidator, receiptValidator } from "./sequenced/answers";
+import { showsValidator } from "./sequenced/shows";
 import { containerValidator, entryValidator } from "./sequenced/tree";
 import { versionValidator } from "./chunked/version";
 import { revisionFields } from "../contract/revision";
@@ -68,7 +69,7 @@ export default defineSchema({
     row: v.bytes(),
     lead: v.bytes(),
     verdict: v.optional(v.union(v.literal("rendered"), v.literal("refused"))),
-    digest: v.optional(v.string()),
+    digest: v.optional(showsValidator()),
     wake: v.optional(v.string()),
     /** {@link Housed} */
     room: v.optional(v.bytes()),

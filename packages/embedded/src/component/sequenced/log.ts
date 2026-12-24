@@ -4,6 +4,7 @@ import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { arrayBuffer } from "./bytes";
 import { Lineage } from "./lineage";
 import type { Display } from "./display";
+import type { Shows } from "./shows";
 import { View } from "./view";
 import type {
   Born,
@@ -39,16 +40,20 @@ export interface Logged {
   readonly ts: bigint;
   readonly seq: number;
   readonly refused: boolean;
-  readonly digest?: string | undefined;
+  readonly digest?: Shows | undefined;
   readonly rendered?: boolean | undefined;
 }
 
 /** {@link Shown} */
 export type Knows = (logged: Logged) => boolean | Promise<boolean>;
 
+/** {@link Seeded} */
+const logSeeded = (digest: Shows | undefined): string | undefined =>
+  typeof digest === "object" ? digest.seed : digest;
+
 export interface Mark {
   readonly verdict?: "rendered" | "refused";
-  readonly digest?: string;
+  readonly digest?: Shows;
   readonly ts?: bigint;
   readonly wake?: string | undefined;
   /** {@link Ranked} */
@@ -168,10 +173,10 @@ export async function shownLog(
 
 /** {@link Shown} */
 export function logNamed(
-  { digest, ts }: { readonly digest?: string | undefined; readonly ts: bigint },
+  { digest, ts }: { readonly digest?: Shows | undefined; readonly ts: bigint },
   at: bigint | undefined,
 ): string | undefined {
-  return at === undefined || ts > at ? digest : undefined;
+  return typeof digest === "string" && (at === undefined || ts > at) ? digest : undefined;
 }
 
 /** {@link Shown} */
@@ -468,7 +473,7 @@ export async function logFirst(db: QueryCtx["db"], field: string): Promise<strin
       q.eq("field", field).eq("writer", Writer.deployment().hex).eq("counter", 1),
     )
     .first();
-  return first?.digest;
+  return logSeeded(first?.digest);
 }
 
 /** {@link Seeded} */
@@ -483,7 +488,7 @@ export async function logSeed(
     .first();
   if (
     first === null ||
-    first.digest !== digest ||
+    logSeeded(first.digest) !== digest ||
     first.writer !== Writer.deployment().hex ||
     typeof first.ts !== "bigint"
   )

@@ -252,10 +252,10 @@ export const viewed = async (
     unhosted === undefined
       ? holds?.carried?.value
       : Lineage.rewrite(holds?.carried?.value, placed, (table, id) => of.get(table, id) ?? id);
-  const adopted =
+  const { step: adopted, strays } =
     differs && holds !== undefined
-      ? await Author.adoption(opened, carried, holds.digest, stamp(snapshot))
-      : undefined;
+      ? await Author.adoption(opened, carried, holds.digest, stamp(snapshot), snapshot, entered)
+      : { step: undefined, strays: [] };
   const held =
     adopted === undefined
       ? opened
@@ -275,9 +275,15 @@ export const viewed = async (
     ...(held.digest === undefined ? {} : { digest: held.digest }),
   };
   const answer = async (
-    cuts: Cut[],
-    rest: { unstated?: true; below?: true; through?: Cut[]; rendered?: Cut[] } = {},
+    moved: Cut[],
+    more: { unstated?: true; below?: true; through?: Cut[]; rendered?: Cut[] } = {},
   ) => {
+    const cuts = [...strays, ...moved];
+    const rest = {
+      ...more,
+      ...(more.through === undefined ? {} : { through: [...strays, ...more.through] }),
+      ...(more.rendered === undefined ? {} : { rendered: [...strays, ...more.rendered] }),
+    };
     const minted = Lineage.minting(
       Lineage.values([...cuts, ...(rest.through ?? []), ...(rest.rendered ?? [])]),
     );
@@ -714,7 +720,8 @@ const compiledValidator = () =>
       v.object({
         field: v.string(),
         adopted: v.optional(stepValidator()),
-        written: v.optional(stepValidator()),
+        written: v.optional(stepValidator().extend({ digest: v.string() })),
+        standing: v.optional(v.literal(true)),
         cuts: v.array(cutValidator()),
         named: v.optional(v.array(namedValidator())),
         unstarted: v.optional(v.literal(true)),
@@ -807,7 +814,7 @@ const hostedValidator = () =>
       logged: v.array(
         v.object({
           field: v.string(),
-          log: v.string(),
+          log: v.optional(v.string()),
           digest: v.string(),
           cuts: v.array(cutValidator()),
         }),
@@ -864,7 +871,7 @@ export const hosted = mutation({
       writes.map((write) => [write.field, write.held !== undefined ? write.held : write.head]),
     );
     const writing = new Author(ctx.db, snapshot);
-    const logged: { field: string; log: string; digest: string; cuts: Cut[] }[] = [];
+    const logged: { field: string; log?: string; digest: string; cuts: Cut[] }[] = [];
     const hosting = new Map(writes.map((write) => [write.field, write]));
     const woken = new Set<string>();
     const steps: (Compiled & { field: string })[] = [];
@@ -885,25 +892,25 @@ export const hosted = mutation({
     const meter = new Meter(ctx);
     // docs/spec/runtime/limits/transactions.yaml, Ranged
     let later: Partial<Usage> = owed;
-    for (const { field, adopted, written, cuts } of steps) {
+    for (const { field, adopted, written, standing, cuts } of steps) {
       const owner = (): Owner => {
         const named = hosting.get(field)?.owner;
         if (named === undefined)
           throw hostedError("EMBEDDED_INVARIANT", "a hosted row names no row");
         return named;
       };
-      if (adopted?.row !== undefined)
-        await writing.hosted(
-          field,
-          owner(),
-          Row.decode(new Uint8Array(adopted.row)),
-          adopted.digest,
-        );
-      else if (adopted !== undefined) await writing.shown(field, adopted.digest, snapshot);
-      if (written?.row !== undefined) {
+      if (adopted !== undefined) await writing.adopted(field, owner(), adopted);
+      const rendering = () => {
         const rendered = applyCuts(based.get(field), cuts);
         const shown = Lineage.hosting(rendered, hostedOf) ?? null;
-        const digest = hashValue(Domain.PLAIN, shown);
+        return { rendered, shown, digest: hashValue(Domain.PLAIN, shown) };
+      };
+      if (standing === true) {
+        const { digest } = rendering();
+        await writing.shown(field, digest);
+        logged.push({ field, digest, cuts });
+      } else if (written?.row !== undefined) {
+        const { rendered, shown, digest } = rendering();
         const before = await meter.used();
         const log = await writing.hosted(
           field,
@@ -1275,6 +1282,7 @@ interface Opened {
   readonly name: string;
   readonly field: Field;
   readonly adopted: boolean;
+  readonly strays: readonly Cut[];
 }
 
 /** {@link Adopted}: a field of the row opened at `snapshot`, a plain write the rendered value does
@@ -1288,17 +1296,20 @@ const opening = async (
 ): Promise<Opened | undefined> => {
   const opened = await Field.settle(ctx.db, ref, kind, snapshot);
   if (opened.rendered === null) return undefined;
-  if ((opened.digest ?? NOTHING) === seen) return { ref, name, field: opened, adopted: false };
+  if ((opened.digest ?? NOTHING) === seen)
+    return { ref, name, field: opened, adopted: false, strays: [] };
   await Secret.open(ctx.db);
   const tail = new Tail();
-  await new Author(ctx.db, snapshot).adopt(
+  const strays = await new Author(ctx.db, snapshot).adopt(
     { field: ref, owner: { table, rowId, name }, kind, started: false },
     await lineaged(ctx.db, opened, held.value, Lineage.placed(held.value, held.heads), seen),
     seen,
     tail,
   );
   const adopted = await Field.open(ctx.db, ref, kind, snapshot, Tail.decode(tail.delta));
-  return adopted.rendered === null ? undefined : { ref, name, field: adopted, adopted: true };
+  return adopted.rendered === null
+    ? undefined
+    : { ref, name, field: adopted, adopted: true, strays };
 };
 
 /** {@link Slice}: the fields of one row a fold opens, each once, by the name its control gives. */
@@ -1370,9 +1381,9 @@ const settled = async (
     return {
       rows,
       fields: await Promise.all(
-        opened.map(async ({ ref, name, adopted: took }) => {
+        opened.map(async ({ ref, name, adopted: took, strays }) => {
           const folded = folds.find((each) => each.ref === ref);
-          const cuts = folded?.cuts ?? [];
+          const cuts = [...strays, ...(folded?.cuts ?? [])];
           return {
             field: ref,
             name,

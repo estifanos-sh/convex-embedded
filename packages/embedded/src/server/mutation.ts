@@ -183,7 +183,7 @@ export class Mutation {
               : await this.rendered(run.capture, row, table, field, log.cuts);
         renders.push({ table, rowId, field, value: stored });
         const digest = hashValue(Domain.PLAIN, stored ?? null);
-        if (log !== undefined && digest !== log.digest)
+        if (log?.log !== undefined && digest !== log.digest)
           stamped.push({ log: log.log, digest, raises: false });
         if (woken.has(ref)) rows.set(table, rowId, { table, rowId });
       }

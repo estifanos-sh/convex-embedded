@@ -696,7 +696,15 @@ Adopted:
     row, and a row whose value differs was written outside the replicated functions, for only a settle, a mixed push or a hosted run renders into it (Hold, Hosted):
     the next settle compiles a row
     under the deployment's writer taking what the fold renders to what the row holds, so the fold
-    follows the row as it does a hosted write, and a device's next feed carries it. It mints under
+    follows the row as it does a hosted write, and a device's next feed carries it. A value can hold
+    the field's items and spell them otherwise than the field renders them: a tree's child before
+    its parent, a node naming its parent by its place, a set out of order. A cut is a splice by place
+    (Spliced), so every answer over such a value, a hosted run's, a mixed push's, a settle's or a
+    read's, first takes it to the field's rendering of it, and a hosted write that changes no item
+    leaves the row that rendering, not its own spelling. An item with no `_id` stands at its place,
+    so it alone moves nothing. Until something renders the row, the log row that adopted the value
+    names its digest as the seed (Seeded) and the field's digest stays the last rendered one, so the
+    next write adopts it again, finding no op to log. It mints under
     the first writer of the adoption's chain, the adopt writer of the control's version and the
     value's digest and then the same hashed with its place, whose ops meet no other index under its
     tie, among the places they spell and in every chunk a key of theirs lands in
