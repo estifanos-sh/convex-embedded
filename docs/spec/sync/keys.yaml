@@ -711,7 +711,8 @@ Invited:
     ordered waits on that event; a caller naming the
     token in that state reads the audience's entries, its `Key`s' recipients and its members'
     account logs through it, which no other non-member reads, so a joiner no member yet verifies
-    the log it files into. It decides the join only once it verifies that log through every entry
+    the log it files into, and a read naming a token in no such state is answered as one naming
+    none, so the removal that voided a member's own token still reaches its device (Appended). It decides the join only once it verifies that log through every entry
     it holds and every length the deployment answered of it, an escrow naming an `Invite` its held
     log lacks being such an answer: a device that left the audience holds its log through its own
     `Remove`, read no further, and reads it again under the token, so a link to an audience its

@@ -1412,17 +1412,14 @@ export class Keyrings {
   ): Promise<Head> {
     if (via === undefined) {
       const head = await this.#head(root);
-      if (head !== null && head.user !== undefined) return head;
-      if (head === null || token !== undefined) return this.#readable(principal, root, token);
+      if (head === null) throw refused(DENIED);
+      if (head.user !== undefined || (await this.#opens(principal, head, token))) return head;
       const named = new Named(this.ctx, head, false);
       if ((await this.#seat(principal, head, named)) === undefined)
         throw await this.#departed(principal, named, page);
       return head;
     }
-    const audience =
-      token === undefined
-        ? await this.#through(principal, via)
-        : await this.#readable(principal, via, token);
+    const audience = await this.#through(principal, via, token);
     const head = await this.#head(root);
     const named =
       head === null
@@ -1439,9 +1436,10 @@ export class Keyrings {
   }
 
   /** {@link Appended} */
-  async #through(principal: string, via: string): Promise<Head> {
+  async #through(principal: string, via: string, token: string | undefined): Promise<Head> {
     const head = await this.#head(via);
     if (head === null) throw refused(DENIED);
+    if (await this.#opens(principal, head, token)) return head;
     const named = new Named(this.ctx, head, false);
     if (
       (await this.#seat(principal, head, named)) === undefined &&
@@ -1489,14 +1487,17 @@ export class Keyrings {
 
   /** {@link Invited} */
   async #readable(principal: string, root: string, token: string | undefined): Promise<Head> {
-    if (token !== undefined) {
-      const invite = await this.#token(token);
-      if (invite.state === "void" || (invite.state !== "open" && invite.user !== principal))
-        throw refused(`invite ${token} is spent, voided or holds another account's join`);
-      const head = await this.#head(root);
-      if (head !== null && head._id === invite.keyring) return head;
-    }
+    const head = await this.#head(root);
+    if (head !== null && (await this.#opens(principal, head, token))) return head;
     return this.#member(principal, root);
+  }
+
+  /** {@link Invited} */
+  async #opens(principal: string, head: Head, token: string | undefined): Promise<boolean> {
+    if (token === undefined || !TOKEN.test(token)) return false;
+    const invite = await this.#registered(token);
+    if (invite === null || invite.keyring !== head._id) return false;
+    return invite.state === "open" || (invite.state !== "void" && invite.user === principal);
   }
 
   async #joined(principal: string, head: Head): Promise<boolean> {

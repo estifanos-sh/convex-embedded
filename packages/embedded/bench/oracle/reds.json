@@ -11326,12 +11326,5 @@
     "gate": "runs of a forwarded call a restored copy of its store sends once the first wrote on",
     "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
     "cause": "a restored copy opens under a fresh writer, so a waiting call with nothing queued past it names no counter (docs/spec/storage/outbox.md, Late), and once the first device's later writes retired its receipt the deployment runs the copy's forward as a first one: 2 runs where the bound is 1. Main 5db4f9d5, whose forwards name no counter at all, counts the same 2. The fix keeps the counter in the call's outbox entry, a saved format"
-  },
-  {
-    "side": "scale",
-    "harness": "core dismissed member",
-    "gate": "a member another member removes from a shared space he joined by its link, his device online or back online after, reads of his removal: his device holds the room's log through his removal and no entry after it, and keeps no record of her frames there, only those of its own (sync/keys.yaml, Appended, Invited; sync/peers.yaml, Room)",
-    "owner": "left-rooms (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
-    "cause": "his device reads the room's log under the token of the invite he joined by until his account's Joined is ordered, and the component refuses a read naming a token his removal voided before it asks whether he was removed (packages/embedded/src/component/keyring.ts, #reader), so the refusal carries no log and his device never takes the Remove (docs/spec/sync/keys.yaml, Appended)"
   }
 ]
