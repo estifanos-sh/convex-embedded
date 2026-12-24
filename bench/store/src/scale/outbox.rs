@@ -2246,9 +2246,12 @@ fn resumes(held: usize) -> Result<bool, String> {
 }
 
 /// docs/spec/storage/migration.md, Units: what `n` and `10 n` calls lose that the store took on its
-/// own schema between an upgrade that ended and the one that finishes.
+/// own schema between an upgrade that ended and the one that finishes; the rows an upgrade changes
+/// whose first unsent write settled and second did not (docs/spec/storage/outbox.md, Hidden); and
+/// the stores that go on under a crashed instance's writer, an edge or a close amid their upgrade
+/// (docs/spec/storage/durability.md, Marker, Edges).
 fn downgraded(n: usize) -> Result<bool, String> {
-    use super::store::{Upgrade, downgraded};
+    use super::store::{Crashed, First, Upgrade, downgraded, edged, partly};
     let dir = std::env::temp_dir().join("device-harness");
     let fail = |error: storage::StorageError| error.to_string();
     let mut pass = true;
@@ -2271,6 +2274,39 @@ fn downgraded(n: usize) -> Result<bool, String> {
                 large,
             );
         }
+    }
+    for (what, first) in [
+        ("applied, its answer naming the row alone", First::Named),
+        ("applied, its answer carrying the row", First::Landed),
+        ("refused", First::Refused),
+    ] {
+        pass &= super::none(
+            "P5",
+            &format!("upgrade over rows whose first of two unsent writes was {what}: rows changed"),
+            "rows",
+            n as u64,
+            partly(&dir, n, first).map_err(fail)?,
+            partly(&dir, 10 * n, first).map_err(fail)?,
+        );
+    }
+    for (what, crashed) in [
+        ("an upgrade", Crashed::Upgraded),
+        ("an upgrade then refused", Crashed::Refused),
+        (
+            "an upgrade resumed from the crashed instance's copy",
+            Crashed::Resumed,
+        ),
+    ] {
+        pass &= super::none(
+            "P5",
+            &format!(
+                "a store that crashed while sending, an edge or a close amid {what}: stores that keep the crashed writer"
+            ),
+            "stores",
+            n as u64,
+            edged(&dir, n, crashed).map_err(fail)?,
+            edged(&dir, 10 * n, crashed).map_err(fail)?,
+        );
     }
     Ok(pass)
 }

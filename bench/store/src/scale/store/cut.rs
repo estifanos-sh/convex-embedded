@@ -3,14 +3,16 @@
 use crate::fixture::fresh;
 use std::path::Path;
 use storage::{
-    EmbeddedStore, RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError, StoreSchema,
-    TableDef, TablePlacement, Value,
+    AuthoritativeRow, EmbeddedStore, Rejection, RemoteIdMap, RemoteRowTarget,
+    RemoteSettlementOutcome, RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError,
+    StoreSchema, TableDef, TablePlacement, Value,
 };
 use storage::{MergeFieldDef, MergeFieldKind};
 use value::Object;
 
 use super::{
-    NOTES, ROOM, applied, image, io, local, newer, note, notes, put, reopen, requeued, unanswered,
+    NOTES, ROOM, applied, image, io, local, newer, note, notes, put, reopen, requeued, settle,
+    unanswered,
 };
 
 /// `notes` with a text field `body`, which the held store holds.
@@ -75,7 +77,8 @@ pub(super) fn cutting(placed: bool) -> StoreSchema {
 /// the cut calls settled, each call kept as a `rejected` revision; `placed`, cut by moving their
 /// table to the device, else by a validator.
 pub fn cut_held(dir: &Path, held: usize, placed: bool) -> Result<(u64, u64), StorageError> {
-    let (_, store) = typed(dir, &format!("scale-cut-held-{held}-{placed}"), held)?;
+    let name = format!("scale-cut-held-{held}-{placed}");
+    let (_, store, _) = typed(dir, &name, held, &bodied())?;
     let shown = |store: &EmbeddedStore| -> Result<u64, StorageError> {
         let (shown, _) = store.fields().held(&[], |holds| {
             Ok(holds
@@ -101,7 +104,8 @@ pub fn cut_held(dir: &Path, held: usize, placed: bool) -> Result<(u64, u64), Sto
 /// `placed`, the table moved to the device, else the field dropped from it and the calls cut by a
 /// validator. Each sent record resumes as answered, so one left waits on a field nobody holds.
 pub fn cut_sent(dir: &Path, held: usize, placed: bool) -> Result<u64, StorageError> {
-    let (path, store) = typed(dir, &format!("scale-cut-sent-{held}-{placed}"), held)?;
+    let name = format!("scale-cut-sent-{held}-{placed}");
+    let (path, store, _) = typed(dir, &name, held, &bodied())?;
     let (names, _) = store.fields().held(&[], |holds| {
         Ok(holds.fields.keys().cloned().collect::<Vec<_>>())
     })?;
@@ -231,6 +235,177 @@ pub fn downgraded(dir: &Path, held: usize, end: Upgrade) -> Result<(u64, u64), S
     Ok((lost, (2 * held as u64).abs_diff(queued)))
 }
 
+/// How a row's first unsent write settled, its second still unsent.
+#[derive(Clone, Copy)]
+pub enum First {
+    /// Applied, its answer naming the row's hosted id alone.
+    Named,
+    /// Applied, its answer carrying the row.
+    Landed,
+    Refused,
+}
+
+/// The row `at` of [`typed`] as its insert landed.
+fn landed(at: usize) -> AuthoritativeRow {
+    let mut row = Object::new();
+    row.insert("_creationTime", Value::Float64(1.0));
+    row.insert("body", Value::String(String::new()));
+    AuthoritativeRow {
+        pairs: storage::Packed::default(),
+        table: NOTES.to_owned(),
+        local_document_id: Some(note(at)),
+        server_document_id: super::convex_id(at),
+        plain_hash: "h1".to_owned(),
+        row: Some(value::Shared::from(&Value::Object(row))),
+        logical_clock: Some(1),
+        received_time: 1,
+    }
+}
+
+/// docs/spec/storage/outbox.md, Hidden: `held` rows each inserted by one unsent call and written by
+/// the next, the first settled as `first`, then upgraded: the rows the upgrade changed. `Landed` is
+/// a control: its row outlives a head the settle cleared, by the base that landed.
+pub fn partly(dir: &Path, held: usize, first: First) -> Result<u64, StorageError> {
+    let label = match first {
+        First::Named => "named",
+        First::Landed => "landed",
+        First::Refused => "refused",
+    };
+    let name = format!("scale-partly-{held}-{label}");
+    let (_, store, seqs) = typed(dir, &name, held, &notes())?;
+    for (at, seq) in seqs.into_iter().enumerate() {
+        let ids = vec![RemoteIdMap {
+            table: NOTES.to_owned(),
+            server_document_id: super::convex_id(at),
+            local_document_id: note(at),
+        }];
+        let outcome = match first {
+            First::Named | First::Landed => RemoteSettlementOutcome::Applied {
+                ids,
+                dropped: Vec::new(),
+                schedules: Vec::new(),
+                projections: if matches!(first, First::Landed) {
+                    vec![landed(at)]
+                } else {
+                    Vec::new()
+                },
+                revisions: std::sync::Arc::from(Vec::new()),
+                committed_at: Some(1),
+            },
+            First::Refused => RemoteSettlementOutcome::Rejected {
+                rejection: Rejection::Rejected,
+                schedules: Vec::new(),
+                targets: vec![RemoteRowTarget {
+                    table: NOTES,
+                    local_document_id: note(at).into(),
+                    retain: false,
+                }],
+                projections: Vec::new(),
+            },
+        };
+        settle(&store, &format!("seed{at}"), seq, outcome)?;
+    }
+    let images = |store: &EmbeddedStore| {
+        (0..held)
+            .map(|at| store.doc().image(NOTES, &note(at)))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let before = images(&store)?;
+    let typed = (before.iter().enumerate()).all(|(at, row)| {
+        matches!(row, Some(Value::Object(row))
+            if row.get("body") == Some(&Value::String(format!("typed {at}"))))
+    });
+    if !typed {
+        return Err(StorageError::Invariant(
+            "a row's second write went with its first".to_owned(),
+        ));
+    }
+    let mut target = notes();
+    target.hash = "2".repeat(64);
+    migrated(&store, &target, None)?;
+    let after = images(&store)?;
+    store.close()?;
+    Ok((before.iter().zip(&after))
+        .filter(|(before, after)| before != after)
+        .count() as u64)
+}
+
+/// What became of the upgrade a store opened into after a crash while it sent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Crashed {
+    /// It copied the crashed store, and finished.
+    Upgraded,
+    /// As `Upgraded`, given up, and the store opened on its own schema.
+    Refused,
+    /// The instance that crashed had copied the store, and the next one, its writer taken, resumed
+    /// that candidate and finished.
+    Resumed,
+}
+
+/// docs/spec/storage/durability.md, Marker, Edges; docs/spec/sync/reclaim.yaml, Fresh: a store of
+/// `held` queued inserts that crashed while it sent, then opened into an upgrade, its host's edge
+/// or its close and reopen falling after the copy, the binding and a materialization unit in turn:
+/// the stores that went on under the crashed instance's writer.
+pub fn edged(dir: &Path, held: usize, crashed: Crashed) -> Result<u64, StorageError> {
+    let mut target = notes();
+    target.hash = "2".repeat(64);
+    let copied = |store: &EmbeddedStore| -> Result<(), StorageError> {
+        let generation = prepared(store, &target)?;
+        while !store.migration().copy().step(generation)?.done {}
+        Ok(())
+    };
+    let mut kept = 0;
+    for (at, (stop, closes)) in [None, Some(0), Some(1)]
+        .into_iter()
+        .flat_map(|stop| [(stop, false), (stop, true)])
+        .enumerate()
+    {
+        let name = format!("scale-edged-{held}-{}-{at}", crashed as u8);
+        let (path, store, _) = unanswered(dir, &name, held)?;
+        store.replica().arm()?;
+        if crashed == Crashed::Resumed {
+            copied(&store)?;
+        }
+        store.replica().fence()?;
+        let writer = store.replica().id()?;
+        let copy = fresh(dir, &format!("{name}-crashed"));
+        image(&path, &copy)?;
+        store.close()?;
+        let mut store = reopen(&copy, false)?;
+        if crashed == Crashed::Resumed {
+            store.identity().write("identity", None, None)?;
+        }
+        if stop.is_some() {
+            migrated(&store, &target, stop)?;
+        } else {
+            copied(&store)?;
+        }
+        if closes {
+            store.close()?;
+            drop(store);
+            store = reopen(&copy, false)?;
+        } else {
+            store.replica().edge()?;
+        }
+        if crashed == Crashed::Refused {
+            if !closes {
+                store.migration().abandon()?;
+            }
+            prepared(&store, &notes())?;
+        } else {
+            if stop.is_some() && !closes {
+                store.migration().unbind()?;
+            }
+            migrated(&store, &target, None)?;
+        }
+        store.replica().own()?;
+        let retired = store.replica().retired()?;
+        kept += u64::from(retired.iter().all(|(replica, _)| replica.id != writer));
+        store.close()?;
+    }
+    Ok(kept)
+}
+
 /// A migration of `store` to `schema` in the setup's stage order, ended once `stop` of its
 /// materialization's units ran (never, with `None`): the units it ran, and what its check wrote.
 pub(super) fn migrated(
@@ -340,12 +515,14 @@ pub fn resumed(dir: &Path, held: usize) -> Result<(u64, u64, Checked), StorageEr
     Ok((differ, units, checked))
 }
 
-/// A `bodied` store whose `held` calls each type into the row the call before it inserted.
+/// A store of `schema` whose `held` calls each type into the row the call before it inserted, and
+/// the commit of each insert.
 pub(super) fn typed(
     dir: &Path,
     name: &str,
     held: usize,
-) -> Result<(String, EmbeddedStore), StorageError> {
+    schema: &StoreSchema,
+) -> Result<(String, EmbeddedStore, Vec<i64>), StorageError> {
     let path = fresh(dir, name);
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
     let store = EmbeddedStore::open(
@@ -356,8 +533,9 @@ pub(super) fn typed(
         crate::KEY,
         inputs.now,
     )?;
-    store.migration().prepare(&bodied())?;
+    store.migration().prepare(schema)?;
     store.outbox().carried()?;
+    let mut seqs = Vec::with_capacity(held);
     for at in 0..held {
         for (mutation, write, body) in [
             (
@@ -400,15 +578,18 @@ pub(super) fn typed(
             store
                 .run()
                 .write(&write, ROOM, &Value::Object(row).encode())?;
-            store.run().finish(RunFinish::Returned {
+            let finished = store.run().finish(RunFinish::Returned {
                 result: None,
                 commit_ts: false,
                 effects: RunEffects::default(),
                 changes: false,
             })?;
+            if matches!(write, RunWrite::Insert { .. }) {
+                seqs.push(finished.commit_seq);
+            }
         }
     }
-    Ok((path, store))
+    Ok((path, store, seqs))
 }
 
 /// docs/spec/storage/outbox.md, Frozen: whether the open of a store whose outbox's header copies

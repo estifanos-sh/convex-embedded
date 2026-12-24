@@ -18,7 +18,9 @@ mod removed;
 pub use bench_trace::fixture::numbered_id;
 pub use cleaned::cleaned;
 pub use corrupt::{Flaw, Recovery, close_held, corrupt, undecodable};
-pub use cut::{Upgrade, cut_held, cut_sent, downgraded, foreign, resumed};
+pub use cut::{
+    Crashed, First, Upgrade, cut_held, cut_sent, downgraded, edged, foreign, partly, resumed,
+};
 pub use damage::{
     Ended, Unpaid, carry_failing, cleared, cut, expired, expired_rot, image, overtaken, parked,
     put, reforwarded, regated, replicas, retimed, rotated, runtimes, scheduled, sealed, stranded,
