@@ -373,8 +373,8 @@ Called:
     and each of a row's refusals is listed with what was typed by whatever lists that row's
     revisions. A call that wrote several rows keeps its arguments once, on the revision of the
     greatest `revId`, the one a notice names where their place is one (Refused), so removing that
-    revision removes them, the other rows' refusals staying. One whose refusal keeps no row keeps a
-    revision of the call.
+    revision removes them, the other rows' refusals staying. A refused push that keeps no row,
+    replayed or not, keeps a revision of the call, for its caller was told it returned.
   from:
     [
       principles.NoLoss,

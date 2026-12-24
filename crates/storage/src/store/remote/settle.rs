@@ -659,21 +659,22 @@ impl Txn<'_> {
         }
         self.held_stood(targets)?;
         // docs/spec/storage/outbox.md, Rejected; docs/spec/mutations/revisions.yaml, Called
-        let replayed = match (refused, self.queued_replayed(settlement.mutation_id)?) {
-            (Some(refused), Some(quotes)) => self
+        let quotes = self.queued_replayed(settlement.mutation_id)?;
+        let called = match refused {
+            Some(refused) if quotes.is_some() || reroots.is_empty() => self
                 .replay_called(settlement.mutation_id)?
-                .map(|call| (call, refused, quotes)),
+                .map(|call| (call, refused, quotes.unwrap_or(crate::Quotes::Coded))),
             _ => None,
         };
         if reroots.is_empty() {
-            if let Some((call, refused, quotes)) = replayed {
+            if let Some((call, refused, quotes)) = called {
                 committed.extend(self.called_bound(
                     (settlement.mutation_id, call),
                     (refused.code(), &refused.failure(quotes)),
                 )?);
             }
         } else {
-            let called = replayed.map(|(call, ..)| (call.path, call.args));
+            let called = called.map(|(call, ..)| (call.path, call.args));
             committed.extend(self.rev_list_retained(
                 settling,
                 refused,
