@@ -9465,7 +9465,19 @@ impl Rooms {
             if credits.typed((at, block, waits, typed, saved), &key) {
                 continue;
             }
-            if !called && !savepoint && shown.as_ref().and_then(rejected).is_none() {
+            // Only a refusal of this block stands for its keystroke: another block's is none of it.
+            let refused = shown.as_ref().is_some_and(|shown| {
+                rejected(shown).is_some()
+                    && (shown
+                        .get("rowId")
+                        .is_some_and(|id| Some(id) == row.as_ref())
+                        || shown
+                            .get("value")
+                            .and_then(|value| value.get("key"))
+                            .and_then(Value::as_str)
+                            == Some(key.as_str()))
+            });
+            if !called && !savepoint && !refused {
                 // A refusal the device keeps and its page does not show is no lost keystroke
                 // (docs/spec/mutations/revisions.yaml, Archive, Listed). An outbox replay's
                 // revision holds what was typed in its call alone, its images carrying no
@@ -9490,9 +9502,10 @@ impl Rooms {
                 if let Some(kept) = kept {
                     // `rev:newest` orders revisions by `createdAt`, each saving device's own clock,
                     // so another device's savepoint can stand over the refusal however early it
-                    // was saved.
+                    // was saved, as another block's newer refusal can.
                     if shown.as_ref().is_some_and(|shown| {
-                        shown.get("origin").and_then(Value::as_str) == Some("savepoint")
+                        (shown.get("origin").and_then(Value::as_str) == Some("savepoint")
+                            || rejected(shown).is_some())
                             && created(shown) >= kept
                     }) {
                         continue;
