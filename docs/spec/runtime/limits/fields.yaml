@@ -50,8 +50,8 @@ Depth:
 
 Batch:
   rule: >-
-    A call carries one record (sync/push.yaml, Batch), each of whose log rows fits `documentBytes`
-    (fields/log.yaml, Bounded), so no call is cut for the rows it writes. Where the component
+    Each log row of a record fits `documentBytes` (fields/log.yaml, Bounded), so no record is cut for
+    the rows it writes. Where the component
     carries rows, receipts or ids as an array it pages them `arrayItems` (8192) an array, as Convex bounds one; no application sees a page, and
     a field's value is bounded only as `Fits` bounds it, each array on its own, however many lists
     and trees it holds together.

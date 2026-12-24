@@ -289,7 +289,7 @@ fn ordered(frames: &[String], function: &str, filed: bool) -> Option<bool> {
     })?;
     let pushed = parsed.iter().position(|frame| {
         frame["udfPath"] == "embedded:push"
-            && frame["args"][0]["request"]["record"]["n"].as_str() == Some(function)
+            && frame["args"][0]["request"]["records"][0]["n"].as_str() == Some(function)
     })?;
     Some(pushed > answered)
 }
@@ -378,7 +378,7 @@ fn plain(pack: &str, program: &str, dir: &Path) -> Result<(u64, u64), String> {
     if !frames.iter().any(|frame| {
         serde_json::from_str::<serde_json::Value>(frame).is_ok_and(|frame| {
             frame["udfPath"] == "embedded:push"
-                && frame["args"][0]["request"]["record"]["n"].as_str() == Some("vaults:open")
+                && frame["args"][0]["request"]["records"][0]["n"].as_str() == Some("vaults:open")
         })
     }) {
         return Err("Alice's plain push was never heard".to_owned());
@@ -453,10 +453,11 @@ fn file(pack: &str, program: &str, dir: &Path) -> Result<Option<bool>, String> {
 fn pushed(frames: &[String], function: &str, whole: bool) -> bool {
     frames.iter().any(|frame| {
         serde_json::from_str::<serde_json::Value>(frame).is_ok_and(|frame| {
-            let record = &frame["args"][0]["request"]["record"];
+            let records = frame["args"][0]["request"]["records"].as_array();
             frame["udfPath"] == "embedded:push"
-                && record["n"].as_str() == Some(function)
-                && (!whole || record["x"].is_null())
+                && records.into_iter().flatten().any(|record| {
+                    record["n"].as_str() == Some(function) && (!whole || record["x"].is_null())
+                })
         })
     })
 }

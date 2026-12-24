@@ -85,8 +85,8 @@ held fields' turn, then uploads and downloads, the directory, keyrings and carri
 finally release the turn's tick (the rows and tables it changed, the settlements it made) for the
 core's watches.
 
-The push lane keeps at most one call on the wire, sends the next on its answer, and settles in
-counter order (`docs/spec/sync/push.yaml`, Serial). A record is re-sent on each new connection, and the
+The push lane keeps at most one call on the wire, carrying every record then waiting, sends the next
+on its answer, and settles in counter order (`docs/spec/sync/push.yaml`, Batch, Serial). A record is re-sent on each new connection, and the
 deployment answers one it already settled with its receipt, so it runs once.
 
 ## The clocks

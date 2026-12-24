@@ -187,15 +187,15 @@ Where a collaborative value differs from a plain column, it says so:
   can see the record's plain effects without its collaborative value, and the device that pushed it
   reads `queued` and shows its own write (`docs/spec/fields/sequencer.yaml, Lag`).
 
-A device pushes its records over one session, one call at a time, oldest first, each as its
-mutation authored it at commit. The deployment admits a replica's records only in its counter's
+A device pushes its records over one session, one call at a time carrying every record then waiting,
+oldest first, each as its mutation authored it at commit. The deployment admits a replica's records only in its counter's
 order: one past the next is answered `out-of-order` and sent again; one minting below the replica's
 clock is answered `clock` and authored again past it. A resend of a settled counter with the same
 seed is answered its receipt, never applied twice. A record pushed under another identity than the
 one its replica was first admitted under is answered `unbound`: it settles nothing and stays queued
 until a session of its own identity pushes it. A call whose answer the network lost goes again as it
 was. A call that fails untyped, or whose socket Convex closes with an internal error, blames no
-record yet: the oldest unanswered one goes again alone, and only a record that fails alone is
+record yet: calls carry half as many, down to the oldest unanswered record alone, and only a record that fails alone is
 refused `EMBEDDED_REJECTED` unrun and archived. A call with no record to blame waits on the
 reconnect clock and goes again however often it fails (`docs/spec/sync/push.yaml, Resent, Untyped`). A mutation no device ran (internal, scheduled, cron, a
 client's direct call) writes each field as a row of the field's hosted writer at head, in the

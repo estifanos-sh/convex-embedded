@@ -16,7 +16,7 @@ fn carried(dir: &Path, n: usize) -> Result<u64, String> {
     super::tails::woken(&mut deployment, 7)?;
     let push = deployment.requests[before..]
         .iter()
-        .find(|request| request.get("record").is_some())
+        .find(|request| request.get("records").is_some())
         .ok_or("the record was not pushed")?;
     Ok(push.to_string().len() as u64)
 }

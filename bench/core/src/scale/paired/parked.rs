@@ -131,7 +131,7 @@ pub(super) fn pushes(world: &mut World) -> (Vec<String>, Vec<String>) {
         .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
         .filter(|frame| frame["type"] == "Mutation" && frame["udfPath"] == "embedded:push")
     {
-        let record = &frame["args"][0]["request"]["record"];
+        let record = &frame["args"][0]["request"]["records"][0];
         let Some(function) = record["n"].as_str() else {
             continue;
         };
@@ -930,7 +930,7 @@ fn pushed(world: &mut World, path: &str) -> usize {
         .filter(|frame| {
             frame["type"] == "Mutation"
                 && frame["udfPath"] == "embedded:push"
-                && frame["args"][0]["request"]["record"]["n"] == path
+                && frame["args"][0]["request"]["records"][0]["n"] == path
         })
         .count()
 }

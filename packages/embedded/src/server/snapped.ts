@@ -15,6 +15,7 @@ export class Snapped {
   constructor(
     private readonly ctx: Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery">,
     private readonly named: readonly Named[],
+    private readonly behind = false,
   ) {}
 
   get(table: string, rowId: string): GenericDocument | null | undefined {
@@ -48,10 +49,12 @@ export class Snapped {
       else asked.push({ table, rowId, id });
     }
     if (asked.length === 0) return;
-    const { rows: read, at } = await Settles.read(
-      this.ctx,
-      asked.map(({ table, id }) => ({ table, id })),
-    );
+    const { rows: read, at } = this.behind
+      ? { rows: [], at: undefined }
+      : await Settles.read(
+          this.ctx,
+          asked.map(({ table, id }) => ({ table, id })),
+        );
     const own = at === meta.getSnapshotTs();
     for (const [n, { table, rowId, id }] of asked.entries())
       this.learn(table, rowId, own ? (read[n] ?? null) : await db.get(table, id));

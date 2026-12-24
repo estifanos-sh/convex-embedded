@@ -316,9 +316,9 @@ Released:
 
 Batched:
   rule: >-
-    The push lane sends each queued mutation as its own `embedded:push` call as soon as it is
-    queued, oldest first, under one writer, each bound to the hosted ids the store knows
-    (storage/ids.md, Behind), waiting on no answer; a record naming a file whose upload this store
+    The push lane sends the queued mutations oldest first, every one waiting in one `embedded:push`
+    call and the next call on its answer (sync/push.yaml, Batch, Serial), under one writer, each bound
+    to the hosted ids the store knows (storage/ids.md, Behind); a record naming a file whose upload this store
     still holds waits until the upload maps it, and the records after it wait behind it. No call
     goes before the identity read names the epoch its store replicated, and its answers settle in
     counter order.

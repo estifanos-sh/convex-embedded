@@ -6086,7 +6086,7 @@ fn pushes(frames: &[serde_json::Value], function: &str) -> usize {
         .filter(|frame| {
             frame["type"] == "Mutation"
                 && frame["udfPath"] == "embedded:push"
-                && frame["args"][0]["request"]["record"]["n"] == function
+                && frame["args"][0]["request"]["records"][0]["n"] == function
         })
         .count()
 }

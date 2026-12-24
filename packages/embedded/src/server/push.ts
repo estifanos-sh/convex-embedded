@@ -43,11 +43,12 @@ import { Transport } from "./transport";
 import { Forwards } from "./forwards";
 import { Call } from "./call";
 import { Meter } from "../component/meter";
+import { Told } from "./told";
 import { Nest } from "./nest";
 import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
 import type { Begin } from "../../../../docs/spec/sync/reset.md";
-import type { Forward } from "../../../../docs/spec/sync/push.yaml";
+import type { Batch, Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Barrier } from "../../../../docs/spec/mutations/online.yaml";
 import type { Carried as CarriedLaw } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
@@ -211,18 +212,25 @@ export class Push {
     });
   }
 
-  /** {@link CarriedLaw} */
+  /** {@link CarriedLaw}, {@link Batch} */
   private async push(ctx: Ctx, sent: SentPush): Promise<PushAnswer> {
     wireContractId(sent.contract);
-    const request = decodeSentPush(sent);
+    const [request, ...behind] = decodeSentPush(sent);
     if (
       ReplicaName.decode(request.replicaId) === undefined ||
       ReplicaId.decode(request.replicaRoot) === undefined ||
       (request.retired ?? []).some((retired) => ReplicaName.decode(retired) === undefined)
     )
       throw replicaRefused();
-    if (request.carried === true) Push.#carried(request);
-    return await Call.push(ctx, request, this.installation);
+    if (request.carried === true) for (const each of [request, ...behind]) Push.#carried(each);
+    const told = new Told(await Call.push(ctx, request, this.installation));
+    for (const each of behind) {
+      if (!told.filed(each.record?.counter)) break;
+      const answer = await Call.behind(ctx, each, this.installation);
+      if (answer === undefined) break;
+      told.join(answer);
+    }
+    return told.answer;
   }
 
   /** {@link Members} */

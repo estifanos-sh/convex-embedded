@@ -112,6 +112,7 @@ pub fn cut_sent(dir: &Path, held: usize, placed: bool) -> Result<u64, StorageErr
     store.fields().held(&names, |holds| {
         for field in holds.fields.values_mut() {
             let minted = field.mint(
+                i64::MIN,
                 usize::MAX,
                 sequence::Writer([0; sequence::WRITER]),
                 storage::held::Pair::default(),

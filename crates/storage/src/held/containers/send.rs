@@ -90,9 +90,9 @@ impl Containers {
     }
 
     /// docs/spec/fields/held.yaml, Minted
-    pub fn mint(&mut self, limit: usize) -> Vec<i64> {
+    pub fn mint(&mut self, from: i64, limit: usize) -> Vec<i64> {
         let mut minted = Vec::new();
-        let from = self.unsent();
+        let from = self.unsent().max(from);
         for (_, record) in self
             .records
             .range_mut(from..)

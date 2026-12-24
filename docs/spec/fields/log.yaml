@@ -33,8 +33,7 @@ Slice:
     where it failed before it said how many, and one that failed at a single row refuses that row
     (Settled): how far a slice narrows follows from what the failed one held, and no number stands
     for a fold that never narrowed. A slice so narrowed may stop between two places of a
-    transaction, a call carrying one record and so each record's rows one place (sync/push.yaml,
-    Batch): `through` then names the last place folded, a cursor inside the transaction (Cursor), so
+    transaction, each record's rows one place of its call's (sync/push.yaml, Batch): `through` then names the last place folded, a cursor inside the transaction (Cursor), so
     the next slice resumes at that transaction's next place and a status query sees the record
     folded. A push folds its record of a field held as chunks in its own transaction, so no row of
     one waits, and an answer of the field at or past a push's commit shows the push's record folded:
@@ -105,8 +104,8 @@ Reads:
     which every settled write left (or a write outside the log since, Adopted), plus the writes of its own writer's earlier mutations, as each Convex mutation sees
     the writes of the ones its client ran before it (principles.Convex). So the field reads, before
     the handler writes it, the row's value with its own writer's unfolded rows rendered over it,
-    read as Snapshot reads, every earlier call of its writer having committed before it began
-    (sync/push.yaml, Serial). That read is the handler's pre-image: the record's own ops are not in
+    read as Snapshot reads, every earlier record of its writer having been filed before it ran
+    (sync/push.yaml, Batch, Serial). That read is the handler's pre-image: the record's own ops are not in
     it, so a handler that reads the field and writes an edit of it writes the record's after-image
     once, and the declared argument alone carries `render(V + ops)` (Prepared). Other writers'
     unfolded rows are concurrent with the record and merge at the settle, as two Convex clients'
@@ -144,7 +143,8 @@ Snapshot:
     first left, as it runs two plain writes of one row (principles.Convex). An application row it
     works from is the row as the transaction began: what the handler's own read of it found, or,
     where the handler reads none, one read on the stale snapshot, uncharged, for the push's patch of
-    the row reads it in the transaction as plain Convex's does. A row the transaction wrote since (a
+    the row reads it in the transaction as plain Convex's does. Behind a record its push already ran
+    the row is read in the transaction, as that record left it. A row the transaction wrote since (a
     nested call's write, a revision's, a delete) is read again. A minted id costs one index read of
     its `mints` block, never rewritten, so the read conflicts only with a block filed with its last
     counter in the span the read covered (sync/push.yaml, Chained). A field held as a log is read on

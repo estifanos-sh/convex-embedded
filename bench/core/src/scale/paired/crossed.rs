@@ -130,7 +130,7 @@ fn memos(world: &mut World) -> usize {
         .iter()
         .filter_map(|frame| serde_json::from_str::<serde_json::Value>(frame).ok())
         .filter(|frame| frame["type"] == "Mutation" && frame["udfPath"] == "embedded:push")
-        .filter(|frame| frame["args"][0]["request"]["record"]["n"] == MEMO)
+        .filter(|frame| frame["args"][0]["request"]["records"][0]["n"] == MEMO)
         .count()
 }
 

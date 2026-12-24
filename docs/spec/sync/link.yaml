@@ -158,12 +158,10 @@ Counted:
 
 Called:
   rule: >-
-    A held writer sends each record as a call of its own (sync/push.yaml, Batch) behind the calls
-    already on its session, waiting on none of their answers but keeping at most Convex's 1,000
-    unanswered on the session (sync/push.yaml, Serial), and nothing in sending waits on a fold or a
-    page watch. A call that fails untyped goes again alone, on a session holding no query and no
-    other call, and only one that fails untyped again there goes as a stub carrying its record's seed (sync/push.yaml, Resent); a call answered `out-of-order` wrote nothing and goes
-    again behind the one before it, as minted, byte for byte (sync/push.yaml, Behind).
+    A held writer sends every record waiting in one call and the next on its answer (sync/push.yaml,
+    Batch, Serial), and nothing in sending waits on a fold or a page watch. A call of one record that
+    fails untyped goes again alone, on a session holding no query and no
+    other call, and only one that fails untyped again there goes as a stub carrying its record's seed (sync/push.yaml, Resent); a record answered `out-of-order` wrote nothing and goes again behind the one before it, as minted, byte for byte (sync/push.yaml, Behind).
   from: [sync/push.Batch, sync/push.Serial, sync/push.Resent, sync/push.Untyped]
 
 Folded:

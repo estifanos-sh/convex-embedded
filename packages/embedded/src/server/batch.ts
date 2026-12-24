@@ -375,7 +375,7 @@ export type Push = Infer<ReturnType<typeof pushValidator>>;
 /**
  * A push as its device sends it ({@link EnvelopeLaw}): its wire contract, its root only where it
  * is another than the replica, `acked` absent where it holds no answer, `epoch` absent before any
- * reset, and its record a {@link sentValidator}.
+ * reset, and its records in counter order, each a {@link sentValidator} ({@link Batch}).
  */
 export const sentPushValidator = () =>
   v.object({
@@ -384,20 +384,29 @@ export const sentPushValidator = () =>
     replicaRoot: v.optional(v.string()),
     acked: v.optional(v.number()),
     epoch: v.optional(v.string()),
-    record: v.optional(sentValidator()),
+    records: v.optional(v.array(sentValidator())),
   });
 export type SentPush = Infer<ReturnType<typeof sentPushValidator>>;
 
-/** {@link EnvelopeLaw}: the push `sent` spells, its record decoded. */
-export function decodeSentPush(sent: SentPush): Push {
-  const { contract: _, record, ...push } = sent;
-  return {
+/** {@link EnvelopeLaw}, {@link Batch} */
+export function decodeSentPush(sent: SentPush): readonly [Push, ...Push[]] {
+  const { contract: _, records: [record, ...behind] = [], ...push } = sent;
+  const first: Push = {
     ...push,
     replicaRoot: sent.replicaRoot ?? sent.replicaId,
     acked: sent.acked ?? -1,
     epoch: sent.epoch ?? null,
     ...(record === undefined ? {} : { record: decodeSent(record) }),
   };
+  const { from: _from, succeeds: _succeeds, retired: _retired, asked: _asked, ...each } = first;
+  return [
+    first,
+    ...behind.map((record) => ({
+      ...each,
+      ...(first.held === undefined ? {} : { held: { ...first.held, forget: [] } }),
+      record: decodeSent(record),
+    })),
+  ];
 }
 
 /**
@@ -580,6 +589,8 @@ export const routedCrossing = new Crossed(() =>
   v.object({
     push: pushValidator().omit("record"),
     record: crossedValidator(),
+    /** docs/spec/fields/log.yaml, Snapshot */
+    behind: v.optional(v.literal(true)),
     session: v.optional(sessionValidator()),
     /** docs/spec/errors/codes.yaml, Forged */
     token: v.string(),

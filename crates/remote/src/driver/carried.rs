@@ -176,7 +176,7 @@ impl Carries {
         };
         let partition = session.store.partition()?;
         let runtime = &session.config.runtime;
-        let call = |record| PushCall {
+        let call = |records| PushCall {
             carried: true,
             epoch,
             partition: Some(&partition),
@@ -188,7 +188,7 @@ impl Carries {
             moved: None,
             held: None,
             asked: None,
-            record,
+            records,
             replayed: false,
         };
         let bound = session.store.step(Partition, |store| {
@@ -223,11 +223,11 @@ impl Carries {
             text: &text,
             measured,
         };
-        if call(Some(raw())).measure() > Limits::FUNCTION_ARGUMENT_BYTES {
+        if call(vec![raw()]).measure() > Limits::FUNCTION_ARGUMENT_BYTES {
             taken.returned.extend(queued.drain(..));
             return Ok(taken);
         }
-        let args = call(Some(raw())).args();
+        let args = call(vec![raw()]).args();
         taken.sent = queued.pop_front().map(|sent| (sent, args));
         Ok(taken)
     }

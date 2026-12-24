@@ -961,12 +961,10 @@ class Socket {
                 Number(Reflect.get(Object(segment), "ms")),
               ]),
             ),
-            sent:
-              (Reflect.get(Object(request), "record") === undefined ? 0 : 1) +
-              length(Reflect.get(Object(request), "asked")),
+            sent: Socket.#carried(request).length + length(Reflect.get(Object(request), "asked")),
             answered: length(Reflect.get(Object(value), "answers")),
             acked: Socket.#acked(value),
-            counter: Number(Reflect.get(Object(Reflect.get(Object(request), "record")), "c") ?? -1),
+            counter: Number(Reflect.get(Object(Socket.#carried(request)[0]), "c") ?? -1),
             named: Number(Reflect.get(Object(request), "acked") ?? -1),
             outcomes: Socket.#outcomes(value),
             frame: Buffer.byteLength(JSON.stringify(args ?? null)),
@@ -1257,35 +1255,41 @@ class Socket {
     });
   }
 
-  /** The record a push carries, kept before it runs: a stub names a record that failed, whose
-   * arguments only its first push carried (docs/spec/sync/push.yaml, Untyped). */
-  #recorded(request: unknown): void {
-    const record: unknown = Reflect.get(Object(request), "record");
-    if (record === undefined) return;
-    const at = `${String(Reflect.get(Object(request), "replicaId"))} ${String(Reflect.get(Object(record), "c"))}`;
-    this.#records.set(at, {
-      mutation: String(Reflect.get(Object(record), "s")),
-      path: String(Reflect.get(Object(record), "n")),
-      args:
-        Reflect.get(Object(record), "x") === undefined
-          ? (Reflect.get(Object(record), "a") ?? null)
-          : (this.#records.get(at)?.args ?? null),
-      inserts: String(Reflect.get(Object(record), "i") ?? "")
-        .split(",")
-        .filter((id) => id !== ""),
-    });
+  /** The records a push carries, in counter order. */
+  static #carried(request: unknown): readonly unknown[] {
+    const records: unknown = Reflect.get(Object(request), "records");
+    return Array.isArray(records) ? records : [];
   }
 
-  /** A push's answers, the asked counters' in order and then its record's: each decided one of a
+  /** The records a push carries, kept before it runs: a stub names a record that failed, whose
+   * arguments only its first push carried (docs/spec/sync/push.yaml, Untyped). */
+  #recorded(request: unknown): void {
+    for (const record of Socket.#carried(request)) {
+      const at = `${String(Reflect.get(Object(request), "replicaId"))} ${String(Reflect.get(Object(record), "c"))}`;
+      this.#records.set(at, {
+        mutation: String(Reflect.get(Object(record), "s")),
+        path: String(Reflect.get(Object(record), "n")),
+        args:
+          Reflect.get(Object(record), "x") === undefined
+            ? (Reflect.get(Object(record), "a") ?? null)
+            : (this.#records.get(at)?.args ?? null),
+        inserts: String(Reflect.get(Object(record), "i") ?? "")
+          .split(",")
+          .filter((id) => id !== ""),
+      });
+    }
+  }
+
+  /** A push's answers, the asked counters' in order and then its records': each decided one of a
    * record its writer pushed is {@link Socket.decided}, each refused one {@link Socket.rejected}. */
   #answered(request: unknown, value: unknown): void {
     const writer = String(Reflect.get(Object(request), "replicaId"));
-    const record: unknown = Reflect.get(Object(request), "record");
+    const records = Socket.#carried(request);
     const asked: unknown = Reflect.get(Object(request), "asked");
     const counters = (Array.isArray(asked) ? asked : []).map((each: unknown) =>
       Number(Reflect.get(Object(each), "counter")),
     );
-    if (record !== undefined) counters.push(Number(Reflect.get(Object(record), "c")));
+    for (const record of records) counters.push(Number(Reflect.get(Object(record), "c")));
     const answers: unknown = Reflect.get(Object(value), "answers");
     for (const [at, answer] of (Array.isArray(answers) ? answers : []).entries()) {
       const outcome: unknown = Reflect.get(Object(answer), "outcome");
@@ -1318,11 +1322,12 @@ class Socket {
   /** Whether `args` push a record of `path` that runs its handler: a record, no stub's. */
   static #failed(args: unknown, path: string | undefined): boolean {
     const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
-    const record: unknown = Reflect.get(Object(request), "record");
+    const records = Socket.#carried(request);
     if (path === undefined) return false;
-    if (record === undefined) return Reflect.get(Object(request), "kind") === path;
-    return (
-      Reflect.get(Object(record), "n") === path && Reflect.get(Object(record), "x") === undefined
+    if (records.length === 0) return Reflect.get(Object(request), "kind") === path;
+    return records.some(
+      (record) =>
+        Reflect.get(Object(record), "n") === path && Reflect.get(Object(record), "x") === undefined,
     );
   }
 

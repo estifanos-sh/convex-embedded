@@ -150,6 +150,8 @@ enum End {
 
 /// docs/spec/sync/push.yaml, Lost
 const SYSTEM_CLOSE: u32 = 1011;
+/// docs/spec/sync/push.yaml, Resent
+const LOAD_CLOSE: u32 = 1013;
 
 /// docs/spec/sync/push.yaml, Lost
 const LIMITS: [&str; 10] = [
@@ -166,8 +168,21 @@ const LIMITS: [&str; 10] = [
 ];
 
 /// docs/spec/sync/push.yaml, Lost
-fn lost(reason: &str, code: Option<u32>) -> Option<String> {
-    (code == Some(SYSTEM_CLOSE) && LIMITS.contains(&reason)).then(|| reason.to_owned())
+pub(crate) enum Lost {
+    Limit(String, SessionRequestSeqNumber),
+    Closed,
+}
+
+impl Lost {
+    fn read(reason: &str, code: Option<u32>, base: &SyncClient) -> Option<Self> {
+        match (code, base.running()) {
+            (Some(SYSTEM_CLOSE), Some(request)) if LIMITS.contains(&reason) => {
+                Some(Self::Limit(reason.to_owned(), request))
+            }
+            (Some(SYSTEM_CLOSE | LOAD_CLOSE), _) => Some(Self::Closed),
+            _ => None,
+        }
+    }
 }
 
 impl End {
@@ -403,7 +418,7 @@ pub(crate) struct Session {
     pub(crate) untaken: BTreeMap<SessionRequestSeqNumber, (String, String)>,
     pub last_close_reason: String,
     /// docs/spec/sync/push.yaml, Lost
-    pub(crate) lost: Option<(String, SessionRequestSeqNumber)>,
+    pub(crate) lost: Option<Lost>,
     /// docs/spec/sync/keys.yaml, Borne
     pub(crate) borne: super::keyrings::Borne,
     following: Trail,
@@ -813,8 +828,7 @@ impl Session {
                 if held == socket =>
             {
                 if matches!(self.link, Link::Open { .. }) {
-                    self.lost = lost(&reason, code)
-                        .and_then(|limit| self.base.running().map(|request| (limit, request)));
+                    self.lost = Lost::read(&reason, code, &self.base);
                 }
                 let end = End::closed(&reason, code);
                 let reason = match code {

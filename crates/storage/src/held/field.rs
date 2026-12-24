@@ -942,6 +942,7 @@ impl Field {
     /// docs/spec/fields/held.yaml, Minted
     pub fn mint(
         &mut self,
+        from: i64,
         limit: usize,
         writer: Writer,
         pair: Pair,
@@ -949,8 +950,8 @@ impl Field {
         #[cfg(feature = "counters")]
         let _phase = crate::Phase::enter("held mint");
         let minted = match self {
-            Self::Text(chars) => chars.mint(limit, Some(writer))?.minted,
-            Self::Kinds(containers) => containers.mint(limit),
+            Self::Text(chars) => chars.mint(from, limit, Some(writer))?.minted,
+            Self::Kinds(containers) => containers.mint(from, limit),
         };
         match self {
             Self::Text(chars) => {

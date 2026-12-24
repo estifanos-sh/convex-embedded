@@ -49,7 +49,7 @@ fn row(run: &str, n: f64) -> Value {
 /// The writer of the push that carried row `n`, of the requests `sent`.
 fn writer(sent: &[serde_json::Value], n: f64) -> Option<String> {
     sent.iter()
-        .find(|request| request["record"]["a"]["n"] == n)
+        .find(|request| request["records"][0]["a"]["n"] == n)
         .and_then(|request| request["replicaId"].as_str())
         .map(str::to_owned)
 }

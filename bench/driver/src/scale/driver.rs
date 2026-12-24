@@ -507,7 +507,9 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<(u64, u64), 
                 return None;
             };
             let frame: serde_json::Value = serde_json::from_str(frame).ok()?;
-            frame["args"][0]["request"].get("record").map(|_| 1_usize)
+            frame["args"][0]["request"]["records"]
+                .as_array()
+                .map(Vec::len)
         })
         .ok_or("the connecting turn sent no push")?;
     println!(
@@ -1364,7 +1366,7 @@ impl Deployment {
         }
         self.pushes.push(frame["requestId"].as_u64().unwrap_or(0));
         self.carried
-            .push(usize::from(request.get("record").is_some()));
+            .push(request["records"].as_array().map_or_default(Vec::len));
         self.requests.push(request.clone());
     }
 
@@ -3974,8 +3976,13 @@ fn records(effects: &[Effect]) -> Vec<serde_json::Value> {
             _ => None,
         })
         .filter(|frame| frame["type"] == "Mutation")
-        .map(|mut frame| frame["args"][0]["request"]["record"].take())
-        .filter(|record| !record.is_null())
+        .filter_map(
+            |mut frame| match frame["args"][0]["request"]["records"].take() {
+                serde_json::Value::Array(records) => Some(records),
+                _ => None,
+            },
+        )
+        .flatten()
         .collect()
 }
 
@@ -4085,7 +4092,9 @@ fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
                 return None;
             };
             let frame: serde_json::Value = serde_json::from_str(frame).ok()?;
-            frame["args"][0]["request"].get("record").map(|_| 1_usize)
+            frame["args"][0]["request"]["records"]
+                .as_array()
+                .map(Vec::len)
         })
         .ok_or("the connecting turn sent no push")?;
     Ok(usage.blocks / u64::try_from(records).unwrap_or(u64::MAX))

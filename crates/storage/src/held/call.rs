@@ -69,12 +69,17 @@ fn oversized(bytes: usize) -> StorageError {
 
 impl Chars {
     /// docs/spec/fields/held.yaml, Minted
-    pub fn mint(&mut self, limit: usize, writer: Option<Writer>) -> Result<Sweep, StorageError> {
+    pub fn mint(
+        &mut self,
+        from: i64,
+        limit: usize,
+        writer: Option<Writer>,
+    ) -> Result<Sweep, StorageError> {
         let mut sweep = Sweep {
             base: self.offs,
             ..Sweep::default()
         };
-        let from = self.unsent();
+        let from = self.unsent().max(from);
         let chosen: Vec<i64> = self
             .records
             .range(from..)

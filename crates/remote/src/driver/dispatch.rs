@@ -14,7 +14,7 @@ use super::{
     ops::Waiter,
     outcome::{Effect, Entry, Event, Refusal, State, Wire},
     rows::RowsLane,
-    session::{Session, function_result_error},
+    session::{Lost, Session, function_result_error},
     settle::Settlement,
 };
 use crate::{
@@ -70,7 +70,7 @@ struct Call {
 /// docs/spec/sync/push.yaml, Batch; docs/spec/mutations/admission.yaml, Asked
 struct Sent {
     asked: VecDeque<Arc<PushEnvelope>>,
-    record: Option<(Arc<PushEnvelope>, Entry)>,
+    records: VecDeque<(Arc<PushEnvelope>, Entry)>,
 }
 
 impl Sent {
@@ -78,21 +78,21 @@ impl Sent {
         match self.asked.front() {
             Some(asked) => Some((asked, Entry::Asked)),
             None => self
-                .record
-                .as_ref()
+                .records
+                .front()
                 .map(|(envelope, went)| (envelope, *went)),
         }
     }
 
     fn pop(&mut self) {
         if self.asked.pop_front().is_none() {
-            self.record = None;
+            self.records.pop_front();
         }
     }
 
     /// docs/spec/storage/durability.md, Sent
     fn through(&self) -> Option<i64> {
-        let record = self.record.as_ref().map(|(envelope, _)| envelope);
+        let record = self.records.back().map(|(envelope, _)| envelope);
         record
             .or_else(|| self.asked.back())
             .map(|envelope| envelope.commit_seq)
@@ -101,26 +101,72 @@ impl Sent {
     fn iter(&self) -> impl Iterator<Item = &PushEnvelope> {
         self.asked
             .iter()
-            .chain(self.record.as_ref().map(|(envelope, _)| envelope))
+            .chain(self.records.iter().map(|(envelope, _)| envelope))
             .map(|envelope| &**envelope)
     }
 
     fn len(&self) -> usize {
-        self.asked.len() + usize::from(self.record.is_some())
+        self.asked.len() + self.records.len()
+    }
+}
+
+/// docs/spec/sync/push.yaml, Batch
+#[derive(Clone, Copy, Default)]
+enum Size {
+    #[default]
+    Whole,
+    Cut {
+        most: usize,
+        through: i64,
+    },
+}
+
+impl Size {
+    const fn admits(self, records: usize) -> bool {
+        match self {
+            Self::Whole => true,
+            Self::Cut { most, .. } => records < most,
+        }
+    }
+
+    /// docs/spec/sync/push.yaml, Resent
+    fn failed(&mut self, session: &Session, sent: &Sent) -> RemoteResult<bool> {
+        let batched = sent.records.len() > 1;
+        if batched {
+            let (_, through) = session
+                .store
+                .step(Partition, |store| Ok(store.remote().envelope().span()?))?;
+            *self = Self::Cut {
+                most: sent.records.len() / 2,
+                through,
+            };
+        }
+        Ok(batched)
+    }
+
+    const fn answered(&mut self, seq: i64) {
+        if let Self::Cut { through, .. } = *self
+            && seq >= through
+        {
+            *self = Self::Whole;
+        }
     }
 }
 
 impl Call {
     fn new(
         request: SessionRequestSeqNumber,
-        (asked, record): (Vec<Ready>, Option<Ready>),
+        (asked, records): (Vec<Ready>, Vec<Ready>),
         sent_at: u64,
         held: Option<&HeldCall>,
         (retired, sealing): (bool, Vec<storage::Replica>),
     ) -> Self {
         let sent = Sent {
             asked: asked.into_iter().map(|ready| ready.envelope).collect(),
-            record: record.map(|ready| (ready.envelope, ready.went)),
+            records: records
+                .into_iter()
+                .map(|ready| (ready.envelope, ready.went))
+                .collect(),
         };
         // docs/spec/fields/log.yaml, Prepared
         let holds = sent.iter().any(|envelope| !envelope.held.is_empty());
@@ -285,8 +331,7 @@ impl Keys {
 struct Mints {
     entries: Vec<(String, i64)>,
     fence: bool,
-    /// docs/spec/fields/held.yaml, Sized
-    oversized: Option<String>,
+    cursors: BTreeMap<String, i64>,
 }
 
 impl Mints {
@@ -381,24 +426,20 @@ impl Mints {
         Ok(refused)
     }
 
-    /// docs/spec/sync/remote.yaml, Batched
+    /// docs/spec/sync/remote.yaml, Batched; docs/spec/fields/held.yaml, Sized
     fn mint(
+        &mut self,
         ids: &mut Resolved<'_, '_>,
         held: &mut Held,
         envelope: &mut PushEnvelope,
-    ) -> RemoteResult<Self> {
+    ) -> RemoteResult<Option<String>> {
         let fields = ids.store.fields();
-        let mut mints = Self {
-            entries: Vec::with_capacity(envelope.held.len()),
-            fence: false,
-            oversized: None,
-        };
-        let mut cursors: BTreeMap<String, (i64, usize)> = BTreeMap::new();
+        let mut oversized = None;
         for entry in &mut envelope.held {
             if let Some(hosted) = ids.hosted(&entry.table, &entry.row_id)? {
                 entry.row_id = hosted;
             }
-            let mut at = cursors.get(&entry.held).copied();
+            let mut at = self.cursors.get(&entry.held).copied();
             let (ops, pair, fence, (writer, emptied)) = fields.minted(&entry.held, |holds| {
                 let (ops, pair, fence) = held
                     .minted(&mut holds.fields, &entry.held, entry.counter, &mut at)
@@ -412,9 +453,9 @@ impl Mints {
                     .is_some_and(|record| record.emptied);
                 Ok((ops, pair, fence, (writer, emptied)))
             })?;
-            mints.fence |= fence;
+            self.fence |= fence;
             if let Some(at) = at {
-                cursors.insert(entry.held.clone(), at);
+                self.cursors.insert(entry.held.clone(), at);
             }
             let mut rows = Vec::with_capacity(ops.len());
             let own = writer.tie();
@@ -425,15 +466,15 @@ impl Mints {
                 if let Err(storage::StorageError::Inadmissible(_, reason)) =
                     storage::held::sized(&row)
                 {
-                    mints.oversized = Some(reason);
+                    oversized = Some(reason);
                 }
                 rows.push((edited.address, row));
             }
             entry.minted = Some((rows, pair));
             entry.emptied = emptied;
-            mints.entries.push((entry.held.clone(), entry.counter));
+            self.entries.push((entry.held.clone(), entry.counter));
         }
-        Ok(mints)
+        Ok(oversized)
     }
 }
 
@@ -464,7 +505,7 @@ enum Next {
     /// docs/spec/fields/log.yaml, Prepared; docs/spec/sync/push.yaml, Batch; docs/spec/mutations/admission.yaml, Asked
     Send {
         asked: Vec<Ready>,
-        record: Option<Ready>,
+        records: Vec<Ready>,
         held: Option<Member>,
     },
 }
@@ -818,6 +859,8 @@ pub(crate) struct PushLane {
     pub(crate) retry: super::ops::Retry,
     /// docs/spec/sync/push.yaml, Resent
     behind: Behind,
+    /// docs/spec/sync/push.yaml, Batch, Resent
+    size: Size,
     /// docs/spec/fields/log.yaml, Hold
     committed_at: Option<Timestamp>,
     /// docs/spec/sync/remote.yaml, Batched
@@ -1029,13 +1072,29 @@ impl PushLane {
     }
 
     /// docs/spec/sync/push.yaml, Lost
-    pub(crate) fn reopened(&mut self, session: &mut Session) {
+    pub(crate) fn reopened(&mut self, session: &mut Session) -> RemoteResult<()> {
         for request in self.dropped.drain(..) {
             session.base.forget(request);
         }
-        if let Some((limit, request)) = session.lost.take() {
-            self.lost(session, &limit, request);
+        match session.lost.take() {
+            Some(Lost::Limit(limit, request)) => self.lost(session, &limit, request),
+            Some(Lost::Closed) => self.closed(session)?,
+            None => {}
         }
+        Ok(())
+    }
+
+    /// docs/spec/sync/push.yaml, Resent
+    fn closed(&mut self, session: &mut Session) -> RemoteResult<()> {
+        if let Some(call) = self.call.as_mut()
+            && matches!(call.reply, Reply::Wire)
+            && self.size.failed(session, &call.sent)?
+        {
+            session.base.forget(call.request);
+            session.ops.answered(call.request);
+            call.reply = Reply::Rolled(Answer::Kept);
+        }
+        Ok(())
     }
 
     /// docs/spec/sync/push.yaml, Lost
@@ -1606,6 +1665,7 @@ impl PushLane {
             first = false;
             self.resent.answered(wire);
             self.behind.answered(sent.commit_seq);
+            self.size.answered(sent.commit_seq);
             if !call.retired {
                 self.answers.settled(fences, wire);
             }
@@ -1702,8 +1762,9 @@ impl PushLane {
     }
 
     fn rolled(
+        session: &Session,
         call: &Call,
-        resent: &mut Resent,
+        (resent, size): (&mut Resent, &mut Size),
         tick: &mut RemoteTick,
         failed: &FunctionResult,
     ) -> RemoteResult<Answer> {
@@ -1727,7 +1788,8 @@ impl PushLane {
         };
         let reason = crate::tick::bounded_cause(&message);
         let line = format!("{WIRE_ENDPOINT_PUSH} failed: {reason}");
-        if let Some((front, entry)) = call.sent.front()
+        if !size.failed(session, &call.sent)?
+            && let Some((front, entry)) = call.sent.front()
             && !resent.untyped(front, entry, &reason)
         {
             return Err(refused(failed));
@@ -1771,7 +1833,13 @@ impl PushLane {
             FunctionResult::Value(value) => value,
             // docs/spec/sync/push.yaml, Untyped
             failed => {
-                let answer = Self::rolled(call, &mut self.resent, tick, &failed)?;
+                let answer = Self::rolled(
+                    session,
+                    call,
+                    (&mut self.resent, &mut self.size),
+                    tick,
+                    &failed,
+                )?;
                 if call.sent.front().is_none() {
                     self.retry = super::ops::Retry::Backoff;
                 }
@@ -1834,6 +1902,7 @@ impl PushLane {
         }
         self.resent.moved(Event::Rotate);
         self.behind = Behind::Level;
+        self.size = Size::Whole;
         self.reclaimed = None;
         self.acked = None;
         self.answers = Answers::default();
@@ -1850,6 +1919,7 @@ impl PushLane {
         }
         self.resent.moved(Event::Replay);
         self.behind = Behind::Level;
+        self.size = Size::Whole;
         let (reclaimed, answered, begun) = session.store.step(Partition, |store| {
             Ok((
                 store.fields().reclaim()?,
@@ -2068,22 +2138,22 @@ impl PushLane {
             moved,
             held: Some(&bound),
             asked: Some(Vec::new()),
-            record: Some(Json::Raw {
+            records: vec![Json::Raw {
                 text: "",
                 measured: 0,
-            }),
+            }],
             replayed: retired,
         }
         .measure();
         #[cfg(feature = "counters")]
         crate::KEYLESS.with_borrow_mut(|keyless| keyless.ran += 1);
-        let (asked, record, member) = match session.store.step(Partition, |store| {
+        let (asked, records, member) = match session.store.step(Partition, |store| {
             Self::next(
                 store,
                 (writer, batch, held),
                 (&session.config.runtime, &session.borne, rows),
                 frame,
-                (&failed, &self.behind),
+                (&failed, &self.behind, self.size),
                 limit,
             )
         })? {
@@ -2094,19 +2164,19 @@ impl PushLane {
             }
             // docs/spec/sync/push.yaml, Untyped
             Next::Drained if !sealing.is_empty() && self.retry.waiting() => return Ok(()),
-            Next::Drained if !sealing.is_empty() => (Vec::new(), None, None),
+            Next::Drained if !sealing.is_empty() => (Vec::new(), Vec::new(), None),
             Next::Drained => {
                 self.drained();
                 return Ok(());
             }
             Next::Send {
                 asked,
-                record,
+                records,
                 held,
             } => {
                 #[cfg(feature = "counters")]
                 crate::keyless_sent();
-                (asked, record, held)
+                (asked, records, held)
             }
         };
         // docs/spec/sync/reclaim.yaml, Sealed
@@ -2116,7 +2186,7 @@ impl PushLane {
         let member = member
             .map(|plan| plan.send(session, batch, held, self.committed_at))
             .transpose()?;
-        tick.push_attempted += asked.len() + usize::from(record.is_some());
+        tick.push_attempted += asked.len() + records.len();
         let args = PushCall {
             carried: false,
             epoch: &epoch,
@@ -2127,25 +2197,23 @@ impl PushLane {
             acked: acknowledged,
             retired: &sealing,
             moved: moved.filter(|_| {
-                record
-                    .as_ref()
+                records
+                    .first()
                     .is_some_and(|ready| ready.envelope.counter == 0)
             }),
             held: member.as_ref(),
             asked: (!asked.is_empty()).then(|| asked.iter().map(Ready::entry).collect()),
-            record: record.as_ref().map(Ready::entry),
+            records: records.iter().map(Ready::entry).collect(),
             replayed: retired,
         }
         .args();
         let request = session.mutation_args(Waiter::Push, protocol::push_function()?, args)?;
         // docs/spec/sync/push.yaml, Resent
         session.base.carry(request);
-        session
-            .borne
-            .fly(record.as_ref().map_or_default(Ready::borne));
+        session.borne.fly(records.iter().flat_map(Ready::borne));
         let call = Call::new(
             request,
-            (asked, record),
+            (asked, records),
             session.clock.monotonic_ms(),
             member.as_ref(),
             (retired, sealing),
@@ -2181,6 +2249,7 @@ impl PushLane {
     fn drained(&mut self) {
         self.resent = Resent::default();
         self.behind = Behind::Level;
+        self.size = Size::Whole;
     }
 
     /// docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml, Sealed
@@ -2256,7 +2325,7 @@ impl PushLane {
         (writer, batch, held): (Writer, Writer, &mut Held),
         (runtime, borne, rows): (&RuntimeWireIdentity, &super::keyrings::Borne, &RowsLane),
         frame: usize,
-        (failed, behind): (&Resent, &Behind),
+        (failed, behind, size): (&Resent, &Behind, Size),
         limit: Limit,
     ) -> RemoteResult<Next> {
         let fields = store.fields();
@@ -2278,7 +2347,7 @@ impl PushLane {
         let room = Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(frame);
         let mut used = 0;
         let mut asked: Vec<Ready> = Vec::new();
-        let mut record = None;
+        let mut records: Vec<Ready> = Vec::new();
         let mut minting = Mints::default();
         let mut queued = Some(front);
         let mut waits = None;
@@ -2343,6 +2412,9 @@ impl PushLane {
                 break;
             };
             if went != Entry::Asked && !shown.is_empty() {
+                if !records.is_empty() {
+                    break;
+                }
                 let mut waited = Unanswered::read(store, shown)?;
                 if waited.stands(store, rows)? {
                     waits = Some(Keys::Unanswered(waited));
@@ -2354,14 +2426,18 @@ impl PushLane {
                 envelope.roots = borne.carried(&envelope.inserts);
             }
             let mut unkeyed = false;
+            let mut oversized = None;
             if went != Entry::Asked {
                 if let Some((field, counter)) = Mints::keys(&mut ids, held, &envelope)? {
+                    if !records.is_empty() {
+                        break;
+                    }
                     Mints::behind(store, held)?;
                     waits = Some(Keys::Keyless { field, counter });
                     break;
                 }
                 unkeyed = Mints::unkeyed(store, &mut envelope)?;
-                minting = Mints::mint(&mut ids, held, &mut envelope)?;
+                oversized = minting.mint(&mut ids, held, &mut envelope)?;
             }
             #[cfg(feature = "counters")]
             drop(resolving);
@@ -2375,7 +2451,7 @@ impl PushLane {
                     Entry::Stub(Refusal::Rejected),
                     envelope.failed(Json::Owned(rejected(UNKEYED))),
                 )
-            } else if let Some(reason) = &minting.oversized {
+            } else if let Some(reason) = &oversized {
                 (
                     Entry::Stub(Refusal::LimitExceeded),
                     envelope.failed(Json::Owned(failure(
@@ -2388,7 +2464,7 @@ impl PushLane {
             };
             let mut bytes = entry.measure();
             let (went, entry) = if used + bytes > room {
-                if !asked.is_empty() {
+                if !asked.is_empty() || !records.is_empty() {
                     break;
                 }
                 let (went, entry) = past(&envelope, went, entry, frame + used + bytes);
@@ -2406,18 +2482,20 @@ impl PushLane {
                 went,
                 envelope: Arc::new(envelope),
             };
-            if went != Entry::Asked {
-                record = Some(ready);
-                break;
+            let seq = ready.envelope.commit_seq;
+            if went == Entry::Asked {
+                asked.push(ready);
+            } else {
+                records.push(ready);
+                if records.len() == Limits::ARRAY_ITEMS || !size.admits(records.len()) {
+                    break;
+                }
             }
-            asked.push(ready);
-            if let Some(last) = asked.last() {
-                #[cfg(feature = "counters")]
-                let _read = storage::Phase::enter("dispatch: queued read");
-                queued = queue.after(Some(last.envelope.commit_seq))?;
-            }
+            #[cfg(feature = "counters")]
+            let _read = storage::Phase::enter("dispatch: queued read");
+            queued = queue.after(Some(seq))?;
         }
-        if asked.is_empty() && record.is_none() {
+        if asked.is_empty() && records.is_empty() {
             #[cfg(feature = "counters")]
             crate::keyless(matches!(waits, Some(Keys::Keyless { .. })));
             return Ok(waits.map_or(Next::Hold, Next::Wait));
@@ -2426,7 +2504,7 @@ impl PushLane {
             // docs/spec/fields/log.yaml, Prepared
             asked
                 .iter()
-                .chain(&record)
+                .chain(&records)
                 .any(|ready| !ready.envelope.unfolded.is_empty())
                 .then(|| {
                     Member::Empty(HeldCall::new(
@@ -2443,7 +2521,7 @@ impl PushLane {
         };
         Ok(Next::Send {
             asked,
-            record,
+            records,
             held,
         })
     }

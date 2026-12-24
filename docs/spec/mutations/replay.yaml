@@ -68,8 +68,8 @@ Calls:
     (fields/log.yaml, Snapshot), naming there the ids the run knows no lineage of
     (fields/lineage.yaml, Unhosted), and settles each row it wrote inline in the same call, the pairs
     it named hosting the lineages its cuts place (fields/hosted.yaml, Write; fields/log.yaml,
-    Hosted). A pushed record is one call (sync/push.yaml, Batch), its handler run through its
-    transport as one nested `ctx.runMutation` whose `transactionLimits` keep back what filing a
+    Hosted). A pushed record's handler runs through its transport as one nested `ctx.runMutation` of its push
+    (sync/push.yaml, Batch) whose `transactionLimits` keep back what filing a
     refusal costs (sync/push.yaml, Refused). A pure record's push then appends a log row to each
     field the record wrote and files its receipt, writing no field's state and rendering nothing,
     and the row's settle folds it later (fields/log.yaml, Hold, Settled): it reads the rows it
@@ -139,9 +139,9 @@ Addressed:
 
 Runs:
   rule: >-
-    A call carries one record (sync/push.yaml, Batch), so no two records share a run: each record's
-    handler runs once, in its own call (Run), on what the calls before it committed, for they
-    committed before it began (sync/push.yaml, Serial). A record naming a row an earlier record
+    No two records share a run: each record's handler runs once, in its own nested call (Run), on what
+    the records before it wrote, for each is filed before the next runs (sync/push.yaml, Batch,
+    Serial). A record naming a row an earlier record
     inserted, in its arguments, its fields or its held fields, names it by the id its device
     minted, which its push binds through its `mints` block to the row the earlier record's
     run inserted for it, or to none where that run made no such insert (sync/push.yaml, Chained;

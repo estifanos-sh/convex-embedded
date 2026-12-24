@@ -130,9 +130,11 @@ fn records(world: &mut World) -> Vec<serde_json::Value> {
         .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
         .filter(|frame| frame["type"] == "Mutation" && frame["udfPath"] == "embedded:push")
         .map(|frame| frame["args"][0]["request"].clone())
-        .filter(|request| request["record"].is_object() && request["record"]["a"]["run"] != FIRST)
+        .filter(|request| {
+            request["records"][0].is_object() && request["records"][0]["a"]["run"] != FIRST
+        })
         .map(|request| {
-            let record = &request["record"];
+            let record = &request["records"][0];
             let replica = request["replicaId"].as_str().unwrap_or_default();
             let writer = replica.split('.').next().unwrap_or_default();
             serde_json::json!([record["n"], record["s"], writer, record["c"]])
@@ -395,7 +397,8 @@ fn named(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
             serde_json::from_str::<serde_json::Value>(text).is_ok_and(|frame| {
                 let request = &frame["args"][0]["request"];
                 let retired = request["retired"].as_array();
-                request["record"].is_object() && retired.is_some_and(|retired| !retired.is_empty())
+                request["records"][0].is_object()
+                    && retired.is_some_and(|retired| !retired.is_empty())
             })
         });
         if !naming {

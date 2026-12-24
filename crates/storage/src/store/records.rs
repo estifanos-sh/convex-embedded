@@ -2176,7 +2176,7 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     field.insert(1, "z")?;
     field.delete(0, 1)?;
     field.delete(1, 1)?;
-    field.mint(1, None)?;
+    field.mint(i64::MIN, 1, None)?;
     field.show(crate::held::Shows::Ahead {
         since: 1,
         fold: Some(1),
@@ -2370,7 +2370,7 @@ fn retiring(field: &mut crate::held::Chars) -> Result<(), StorageError> {
     field.write_as(writer(2))?;
     field.owners.name(writer(7), 5);
     field.insert(0, "w")?;
-    field.mint(2, None)?;
+    field.mint(i64::MIN, 2, None)?;
     field.write_as(writer(3))?;
     Ok(())
 }

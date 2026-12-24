@@ -793,7 +793,7 @@ impl Deployment {
         {
             return Ok(());
         }
-        writer.mint(usize::MAX);
+        writer.mint(i64::MIN, usize::MAX);
         let records: Vec<Record> = writer
             .send(usize::MAX)
             .into_iter()

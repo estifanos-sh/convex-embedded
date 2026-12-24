@@ -417,7 +417,7 @@ fn sent(heard: &[String], n: f64) -> (Vec<serde_json::Value>, Vec<serde_json::Va
         let Ok(frame) = serde_json::from_str::<serde_json::Value>(frame) else {
             continue;
         };
-        let record = &frame["args"][0]["request"]["record"];
+        let record = &frame["args"][0]["request"]["records"][0];
         if frame["type"] == "Mutation" && record["n"] == "vaults:mark" && record["a"]["n"] == n {
             records.push(record.clone());
             asked.push(frame["requestId"].clone());

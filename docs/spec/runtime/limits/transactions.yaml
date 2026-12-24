@@ -50,8 +50,8 @@ System:
     Convex raises it as a bad request, the class of error it holds deterministic, carrying no error
     data, and makes it uncatchable in a nested call, so it fails the whole push call untyped: a
     Server Error naming no code, whose message only a production deployment redacts, and plain
-    Convex answers the same mutation with it. A call carries one record (sync/push.yaml, Batch), so
-    nothing counts or bounds the contexts its record's call tree opens, its handlers' nested calls
+    Convex answers the same mutation with it. A record that fails so ends alone in its
+    call (sync/push.yaml, Resent), so nothing counts or bounds the contexts its call tree opens, its handlers' nested calls
     of every depth together unbounded as plain Convex leaves them: a record past Convex's own budget
     goes again alone and, failing untyped again while alone in flight, as a stub refused
     `EMBEDDED_REJECTED`, its device keeping a `rejected` revision (sync/push.yaml, Resent), as plain
@@ -342,12 +342,12 @@ Started:
 Line:
   rule: >-
     The line at which Convex warns of a transaction near any of its limits
-    (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of each) bounds no push: a call carries one record
-    (sync/push.yaml, Batch), whose read-ahead, log and detaching of a refused record's gone rows
-    (sync/drift.yaml, Elsewhere) are held back from what its handler's call is handed beside a
-    refusal's settling cost (Replay), so a call passes the line only when its record needs more, as
-    that mutation's own Convex run would, and a limit it crosses refuses that record on its receipt
-    (sync/push.yaml, Refused). Work the deployment splits across transactions of its own holds each
+    (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of each) bounds no push: a call's first record has the whole transaction
+    (sync/push.yaml, Batch), and each record's read-ahead, log and detaching of a refused record's gone rows
+    (sync/drift.yaml, Elsewhere) are held back from what its handler's call is handed
+    beside a refusal's settling cost (Replay); a limit the first record crosses refuses it on its
+    receipt (sync/push.yaml, Refused), and one a later record crosses leaves it to go first in the
+    next call. Work the deployment splits across transactions of its own holds each
     below the line. A page's read runs its query in its own transaction
     (sync/pages.yaml, Reduced), one Convex `paginate` whose own limits split a page past one
     transaction (queries/pagination.yaml, Grown, Split), and a run

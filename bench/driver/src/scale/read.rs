@@ -115,7 +115,7 @@ fn sent(dir: &Path, rows: usize) -> Result<Sent, String> {
         .requests
         .last()
         .ok_or("the record's push went out in no call")?;
-    let q = &request["record"]["q"];
+    let q = &request["records"][0]["q"];
     Ok(Sent {
         named: named(q),
         most: most(request),

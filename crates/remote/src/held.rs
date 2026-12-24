@@ -1619,12 +1619,12 @@ impl Held {
         fields: &mut Fields,
         name: &str,
         counter: i64,
-        cursor: &mut Option<(i64, usize)>,
+        cursor: &mut Option<i64>,
     ) -> Out<(Vec<Edited>, Pair, bool)> {
         self.hold(name);
         let held = field(fields, name)?;
-        let limit = if let Some((_, limit)) = cursor.filter(|(last, _)| *last < counter) {
-            limit + 1
+        let (from, limit) = if let Some(last) = cursor.filter(|last| *last < counter) {
+            (last + 1, 1)
         } else {
             let mut walked = 0;
             let limit = held
@@ -1634,12 +1634,12 @@ impl Held {
                 .take_while(|record| record.counter <= counter)
                 .count();
             self.counts.walked += walked;
-            limit
+            (i64::MIN, limit)
         };
-        *cursor = Some((counter, limit));
+        *cursor = Some(counter);
         let writer = held.writer_of(counter).unwrap_or(self.writer);
         let pair = self.holding(name)?.pair(held);
-        let minted = held.mint(limit, writer, pair)?;
+        let minted = held.mint(from, limit, writer, pair)?;
         let pair = held
             .record(counter)
             .map(|record| record.pair)

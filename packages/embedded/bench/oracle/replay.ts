@@ -3894,29 +3894,31 @@ export class Replay {
                     ? { partition: Partition.encode(by.principal) }
                     : { acked: 0 }),
                   ...(record.replayed === undefined ? {} : { replayed: record.replayed }),
-                  record: {
-                    n: `notes:${record.n}`,
-                    a: record.a,
-                    c: record.c,
-                    k: record.k ?? record.c,
-                    s: record.s ?? "0".repeat(32),
-                    t: EPOCH + record.c,
-                    ...printed(record.s ?? "0".repeat(32), record.inserts ?? []),
-                    ...(record.i === undefined
-                      ? {}
-                      : { i: record.i, m: record.i.split(",").length }),
-                    ...(roots === undefined
-                      ? {}
-                      : {
-                          g: await Promise.all(
-                            roots.map(async (op) =>
-                              "op" in op
-                                ? { entries: [await sign(op, by.anchor)], wraps: [], senders: [] }
-                                : { entries: [], wraps: [], senders: [], ...op },
+                  records: [
+                    {
+                      n: `notes:${record.n}`,
+                      a: record.a,
+                      c: record.c,
+                      k: record.k ?? record.c,
+                      s: record.s ?? "0".repeat(32),
+                      t: EPOCH + record.c,
+                      ...printed(record.s ?? "0".repeat(32), record.inserts ?? []),
+                      ...(record.i === undefined
+                        ? {}
+                        : { i: record.i, m: record.i.split(",").length }),
+                      ...(roots === undefined
+                        ? {}
+                        : {
+                            g: await Promise.all(
+                              roots.map(async (op) =>
+                                "op" in op
+                                  ? { entries: [await sign(op, by.anchor)], wraps: [], senders: [] }
+                                  : { entries: [], wraps: [], senders: [], ...op },
+                              ),
                             ),
-                          ),
-                        }),
-                  },
+                          }),
+                    },
+                  ],
                 },
               })
               .then(
@@ -4919,16 +4921,18 @@ export class Replay {
               ...(sent.acked === undefined ? {} : { acked: sent.acked }),
               ...(epoch === undefined ? {} : { epoch }),
               ...sent.moved,
-              record: {
-                n: `notes:${sent.name ?? "insert"}`,
-                a: sent.args ?? { key: this.#key() },
-                c: counter,
-                k: counter * MINTING * MINTING,
-                s: "0".repeat(32),
-                t: EPOCH + counter,
-                p: new ArrayBuffer(8),
-                ...(sent.ids === undefined ? {} : { i: sent.ids.join(","), m: MINTING }),
-              },
+              records: [
+                {
+                  n: `notes:${sent.name ?? "insert"}`,
+                  a: sent.args ?? { key: this.#key() },
+                  c: counter,
+                  k: counter * MINTING * MINTING,
+                  s: "0".repeat(32),
+                  t: EPOCH + counter,
+                  p: new ArrayBuffer(8),
+                  ...(sent.ids === undefined ? {} : { i: sent.ids.join(","), m: MINTING }),
+                },
+              ],
             },
           })
           .then(
@@ -6378,15 +6382,17 @@ export class Replay {
             contract: CURRENT_WIRE_CONTRACT_ID,
             replicaId,
             partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-            record: {
-              n: `notes:${n}`,
-              a,
-              c,
-              k: c,
-              s,
-              t: EPOCH + c,
-              ...(i === undefined ? {} : { i, m: 1 }),
-            },
+            records: [
+              {
+                n: `notes:${n}`,
+                a,
+                c,
+                k: c,
+                s,
+                t: EPOCH + c,
+                ...(i === undefined ? {} : { i, m: 1 }),
+              },
+            ],
           },
         });
         const [told] = valueItems(valueField(Registry.value(answer), "answers"));
@@ -8924,14 +8930,16 @@ export class Replay {
                 contract: CURRENT_WIRE_CONTRACT_ID,
                 replicaId: "e3".repeat(16),
                 partition: Partition.encode("alice"),
-                record: {
-                  n: "notes:sessioned",
-                  a: {},
-                  c: 0,
-                  k: 0,
-                  s: "0".repeat(32),
-                  t: EPOCH,
-                },
+                records: [
+                  {
+                    n: "notes:sessioned",
+                    a: {},
+                    c: 0,
+                    k: 0,
+                    s: "0".repeat(32),
+                    t: EPOCH,
+                  },
+                ],
               },
             });
             const [each] = valueItems(valueField(Registry.value(answer), "answers"));
@@ -10925,31 +10933,33 @@ export class Replay {
       ...(this.#acked >= 0 && replica === REPLICA ? { acked: this.#acked } : {}),
       ...(this.#epoch === undefined ? {} : { epoch: this.#epoch }),
       ...(held ? { held: { writer, members: [], whole } } : {}),
-      record: {
-        n: `notes:${record.name}`,
-        a: record.args,
-        c: record.counter,
-        k: record.clock ?? record.counter,
-        s: "0".repeat(32),
-        t: EPOCH + record.counter,
-        ...(inserts.length > 0
-          ? { i: inserts.join(","), m: record.minted ?? inserts.length }
-          : record.minted === undefined
-            ? {}
-            : { m: record.minted }),
-        ...(record.held.length > 0
-          ? {
-              h: Paged.encode(
-                record.held.map((each) => ({ ...each, rows: Paged.encode(each.rows) })),
-              ),
-            }
-          : {}),
-        ...(record.logged === undefined ? {} : { w: Paged.encode([...record.logged]) }),
-        ...(record.claims === undefined ? {} : { z: record.claims }),
-        ...(record.files === undefined ? {} : { f: record.files }),
-        ...(record.prepared === undefined ? {} : { v: true }),
-        ...this.#read(record),
-      },
+      records: [
+        {
+          n: `notes:${record.name}`,
+          a: record.args,
+          c: record.counter,
+          k: record.clock ?? record.counter,
+          s: "0".repeat(32),
+          t: EPOCH + record.counter,
+          ...(inserts.length > 0
+            ? { i: inserts.join(","), m: record.minted ?? inserts.length }
+            : record.minted === undefined
+              ? {}
+              : { m: record.minted }),
+          ...(record.held.length > 0
+            ? {
+                h: Paged.encode(
+                  record.held.map((each) => ({ ...each, rows: Paged.encode(each.rows) })),
+                ),
+              }
+            : {}),
+          ...(record.logged === undefined ? {} : { w: Paged.encode([...record.logged]) }),
+          ...(record.claims === undefined ? {} : { z: record.claims }),
+          ...(record.files === undefined ? {} : { f: record.files }),
+          ...(record.prepared === undefined ? {} : { v: true }),
+          ...this.#read(record),
+        },
+      ],
     };
     const pushed = await this.#registry.mutation(App.PUSH, { request }, at).then(
       (answer) => ({ answer }),
@@ -11199,14 +11209,16 @@ export class Replay {
       let before = written();
       const pushed = await asked({
         kind: "push",
-        record: {
-          n: "notes:optioned",
-          a: args,
-          c: at,
-          k: at,
-          s: "0".repeat(32),
-          t: EPOCH + at,
-        },
+        records: [
+          {
+            n: "notes:optioned",
+            a: args,
+            c: at,
+            k: at,
+            s: "0".repeat(32),
+            t: EPOCH + at,
+          },
+        ],
       });
       const [answer] = valueItems(valueField(pushed, "answers"));
       const outcome = valueText(valueField(answer ?? null, "outcome"));

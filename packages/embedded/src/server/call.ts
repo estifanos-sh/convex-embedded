@@ -127,12 +127,13 @@ export class Call {
     private readonly ctx: Ctx,
     private readonly request: Push,
     private readonly installation: Installation,
+    behind = false,
   ) {
     for (const { table, localId } of Inserts.decode(request.record?.inserts ?? ""))
       this.#inserted.set(table, localId, true);
     const { fields = [], held = [] } = request.record ?? {};
     this.#existing = this.#unborn([...fields, ...held]);
-    this.#snapped = new Snapped(ctx, this.#existing);
+    this.#snapped = new Snapped(ctx, this.#existing, behind);
     this.#guarded = Meter.guard(
       ctx,
       new Loaded(ctx.meta, installation.loads, { kind: "handed", mask: "" }),
@@ -145,9 +146,57 @@ export class Call {
 
   /** {@link Hold} */
   static async push(ctx: Ctx, request: Push, installation: Installation): Promise<PushAnswer> {
+    const { call, record, ran } = await Call.#route(ctx, request, installation);
+    switch (ran?.kind) {
+      case "answered":
+        return ran.answer;
+      case "failed":
+        throw ran.error;
+      case "judged":
+      case undefined:
+        return await call.run(record, ran);
+    }
+  }
+
+  /** {@link BatchLaw} */
+  static async behind(
+    ctx: Ctx,
+    request: Push,
+    installation: Installation,
+  ): Promise<PushAnswer | undefined> {
+    const { call, record, ran } = await Call.#route(ctx, request, installation, true);
+    switch (ran?.kind) {
+      case "answered":
+        return ran.answer;
+      case "failed":
+        return undefined;
+      case "judged":
+        return ran.judgment.kind === "refused" &&
+          ran.judgment.error.code === "EMBEDDED_INADMISSIBLE"
+          ? undefined
+          : await call.run(record, ran);
+      case undefined:
+        return await call.run(record);
+    }
+  }
+
+  /** {@link Hold} */
+  static async #route(
+    ctx: Ctx,
+    request: Push,
+    installation: Installation,
+    behind = false,
+  ): Promise<{
+    readonly call: Call;
+    readonly record: Crossed | undefined;
+    readonly ran?:
+      | Extract<Ran, { kind: "judged" }>
+      | { readonly kind: "answered"; readonly answer: PushAnswer }
+      | { readonly kind: "failed"; readonly error: unknown };
+  }> {
     const opened = await Session.open(ctx);
     const session = opened.read;
-    const call = new Call(opened.served(ctx), request, installation);
+    const call = new Call(opened.served(ctx), request, installation, behind);
     const { record: pushed, ...push } = request;
     const record =
       pushed === undefined ? undefined : await call.#record(pushed, await call.#principal());
@@ -156,22 +205,28 @@ export class Call {
       record.unrun !== undefined ||
       unplaced(installation.manifest, record.pushed.functionName, "mutation") !== undefined
     )
-      return await call.run(record);
+      return { call, record };
     const transport = new Transport(new Transport(record.pushed.functionName).module).run;
     const token = Nest.token();
     const carried = {
       [Transport.FIELD]: routedCrossing.encode({
         push,
         record,
+        ...(behind ? { behind } : {}),
         ...(session === undefined ? {} : { session }),
         token,
       }),
     };
     const size = DocumentSize.value([carried]);
-    if (size > LIMITS.functionArgumentBytes)
-      throw inadmissible("limitExceeded", Limit.arguments(getFunctionName(transport), size));
+    if (size > LIMITS.functionArgumentBytes) {
+      const error = inadmissible(
+        "limitExceeded",
+        Limit.arguments(getFunctionName(transport), size),
+      );
+      return { call, record, ran: { kind: "failed", error } };
+    }
     try {
-      return routedAnswerCrossing.decode(
+      const answer = routedAnswerCrossing.decode(
         await ctx.runMutation(transport, carried, {
           transactionLimits: await new Meter(ctx).residual(
             Meter.file(
@@ -181,18 +236,15 @@ export class Call {
           ),
         }),
       );
+      return { call, record, ran: { kind: "answered", answer } };
     } catch (error) {
       const judged = decodeValue(Nest.parted(error, token));
       const unfiled = judged === undefined ? undefined : Unfiled.decode(new ConvexError(judged));
       const limit = unfiled === undefined ? await Runs.limit(new Meter(ctx), error) : undefined;
-      const ran: Ran | undefined =
-        unfiled?.kind === "judged"
-          ? unfiled
-          : limit === undefined
-            ? undefined
-            : { kind: "judged", judgment: { kind: "refused", error: Runs.limited(limit) } };
-      if (ran === undefined) throw error;
-      return await call.run(record, ran);
+      if (unfiled?.kind === "judged") return { call, record, ran: unfiled };
+      if (limit === undefined) return { call, record, ran: { kind: "failed", error } };
+      const judgment = { kind: "refused", error: Runs.limited(limit) } as const;
+      return { call, record, ran: { kind: "judged", judgment } };
     }
   }
 
@@ -202,12 +254,17 @@ export class Call {
     carried: unknown,
     replaying: ReadonlyMap<string, Replays>,
   ): Promise<PushAnswer> {
-    const { push, record, session, token } = routedCrossing.decode(carried);
+    const { push, record, behind, session, token } = routedCrossing.decode(carried);
     const served = new Session(session).served(ctx);
     const target = replaying.get(record.pushed.functionName);
     if (target === undefined)
       throw hostedError("EMBEDDED_INVARIANT", `a push routed ${record.pushed.functionName} unrun`);
-    const call = new Call(served, { ...push, record: record.pushed }, target.installation);
+    const call = new Call(
+      served,
+      { ...push, record: record.pushed },
+      target.installation,
+      behind,
+    );
     return await call
       .run(record, { kind: "run", runs: new Runs(served, replaying) })
       .catch(async (error: unknown) => {

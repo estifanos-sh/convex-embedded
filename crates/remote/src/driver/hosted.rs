@@ -10,7 +10,7 @@ use crate::sync::{
 use crate::{ConvexArgs, RemoteError, RemoteResult};
 
 use super::ops::Waiter;
-use super::session::Session;
+use super::session::{Lost, Session};
 use super::{ActionEnd, Answered, Effect};
 
 /// docs/spec/sync/remote.yaml, Called
@@ -157,7 +157,7 @@ impl Hosted {
 
     /// docs/spec/sync/push.yaml, Forward
     pub(crate) fn lost(&mut self, session: &mut Session) {
-        let Some((_, request)) = session.lost else {
+        let Some(Lost::Limit(_, request)) = session.lost else {
             return;
         };
         let Some(Waiter::Mutation { call }) = session.ops.waiting(request) else {
@@ -166,7 +166,7 @@ impl Hosted {
         if self.forwards.remove(&call).is_none() {
             return;
         }
-        let Some((limit, _)) = session.lost.take() else {
+        let Some(Lost::Limit(limit, _)) = session.lost.take() else {
             return;
         };
         session.base.forget(request);

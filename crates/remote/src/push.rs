@@ -793,7 +793,7 @@ pub(crate) struct PushCall<'a> {
     /// docs/spec/mutations/admission.yaml, Asked
     pub asked: Option<Vec<Json<'a>>>,
     /// docs/spec/sync/push.yaml, Batch
-    pub record: Option<Json<'a>>,
+    pub records: Vec<Json<'a>>,
     /// docs/spec/mutations/admission.yaml, Resend; docs/spec/sync/reclaim.yaml, Fresh
     pub replayed: bool,
 }
@@ -824,8 +824,8 @@ impl<'a> PushCall<'a> {
         if let Some(partition) = self.partition {
             request.push(("partition", Json::Text(partition)));
         }
-        if let Some(record) = self.record {
-            request.push(("record", record));
+        if !self.records.is_empty() {
+            request.push(("records", Json::List(self.records)));
             if self.replayed {
                 request.push(("replayed", Json::Owned(Value::Boolean(true))));
             }

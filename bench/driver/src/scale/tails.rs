@@ -1199,7 +1199,7 @@ fn raced(dir: &Path) -> Result<(bool, usize, usize), String> {
     Ok((
         held == Some(("B".to_owned(), 1)),
         reported,
-        sent(&deployment, "push", "record"),
+        sent(&deployment, "push", "records"),
     ))
 }
 
@@ -1629,7 +1629,7 @@ fn brought(dir: &Path, cut: bool) -> Result<(Option<i64>, Option<&'static str>),
         .iter()
         .rev()
         .find(|request| request["kind"] == "push")
-        .and_then(|request| request["record"]["w"][0][0]["row"]["$bytes"].as_str())
+        .and_then(|request| request["records"][0]["w"][0][0]["row"]["$bytes"].as_str())
         .map(super::driver::unbase64)
         .ok_or("the driver sent no record")?;
     deployment.commit(MERGED);

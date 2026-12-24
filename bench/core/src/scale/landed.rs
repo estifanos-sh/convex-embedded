@@ -125,8 +125,10 @@ impl Deployment {
             Some("Mutation") if self.identified => {
                 let request = &frame["args"][0]["request"];
                 let answers: Vec<String> = request
-                    .get("record")
+                    .get("records")
+                    .and_then(serde_json::Value::as_array)
                     .into_iter()
+                    .flatten()
                     .map(|record| {
                         let counter = record["c"].as_i64().unwrap_or(-1);
                         let Some(at) = self.inserts.pop_front() else {

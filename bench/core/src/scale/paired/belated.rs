@@ -292,7 +292,7 @@ fn written(world: &mut World) -> Result<serde_json::Value, String> {
     world.call(1, CallKind::Mutation, "reads:insert", &later)?;
     requests(world)
         .iter()
-        .find(|request| request["record"]["a"]["run"] == LATER)
+        .find(|request| request["records"][0]["a"]["run"] == LATER)
         .map(|request| request["replicaId"].clone())
         .ok_or_else(|| "no frame carried the write before the forward".to_owned())
 }
@@ -512,7 +512,7 @@ fn sealed(pack: &str, program: &str, dir: &Path) -> Result<(Vec<&'static str>, u
         }
         let writer = written
             .iter()
-            .find(|request| request["record"]["a"]["run"] == LATER)
+            .find(|request| request["records"][0]["a"]["run"] == LATER)
             .map(|request| request["replicaId"].clone())
             .ok_or("no frame carried the write before the forward")?;
         world.peer_mut(1)?.posting = Some(Vec::new());

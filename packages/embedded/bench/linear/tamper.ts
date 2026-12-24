@@ -331,9 +331,10 @@ export class Tamper {
     const frame = record(JSON.parse(text));
     const args = Array.isArray(frame?.args) ? record(frame.args[0]) : undefined;
     const request = record(args?.request);
-    const pushed = record(request?.record);
-    if (frame?.type !== "Mutation" || request?.kind !== "push" || pushed === undefined) return text;
-    if (!JSON.stringify(pushed.a ?? null).includes(poison)) return text;
+    if (frame?.type !== "Mutation" || request?.kind !== "push") return text;
+    const pushed = Array.isArray(request.records) ? request.records : [];
+    if (!pushed.some((each) => JSON.stringify(record(each)?.a ?? null).includes(poison)))
+      return text;
     this.tampered += 1;
     if (this.throws)
       return JSON.stringify({

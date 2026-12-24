@@ -603,14 +603,17 @@ impl Socket {
                     Severs::Carried => {
                         forward
                             || (pushed_kind(&frame).is_some()
-                                && frame["args"][0]["request"].get("record").is_some())
+                                && frame["args"][0]["request"].get("records").is_some())
                     }
                     Severs::Action => frame["type"] == "Action",
                     Severs::Prepared { counter } => {
-                        let record = &frame["args"][0]["request"]["record"];
+                        let records = &frame["args"][0]["request"]["records"];
                         pushed_kind(&frame).is_some()
-                            && record["v"] == true
-                            && count_of(&record["c"]) == Some(counter)
+                            && records.as_array().is_some_and(|records| {
+                                records.iter().any(|record| {
+                                    record["v"] == true && count_of(&record["c"]) == Some(counter)
+                                })
+                            })
                     }
                 }
             }))
@@ -876,8 +879,9 @@ impl Socket {
                 let asked = asked.unwrap_or("");
                 if pushed {
                     *self.sent.entry(format!("push {asked}")).or_default() += 1;
+                    let carried = frame["args"][0]["request"]["records"].as_array();
                     *self.sent.entry("pushed records".to_owned()).or_default() +=
-                        u64::from(frame["args"][0]["request"].get("record").is_some());
+                        carried.map_or(0, |records| records.len() as u64);
                 }
                 let keeps = pushed && late.as_ref().is_some_and(|(late, _)| late(asked));
                 let holds = late.as_ref().is_some_and(|(late, kept)| {

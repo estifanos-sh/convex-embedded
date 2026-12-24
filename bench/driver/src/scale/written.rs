@@ -90,7 +90,7 @@ fn sent(dir: &Path, rows: usize) -> Result<Sent, String> {
         .requests
         .last()
         .ok_or("the record's push went out in no call")?;
-    let record = &request["record"];
+    let record = &request["records"][0];
     Ok(Sent {
         inserts: record["i"].as_str().map_or(0, |ids| ids.split(',').count()),
         most: most(request),
