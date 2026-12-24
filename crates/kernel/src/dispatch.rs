@@ -933,22 +933,27 @@ impl Core {
             return;
         };
         let seen = self.outbox.sealer.seen();
-        if self
-            .resealing
-            .as_ref()
-            .is_some_and(|(waiting, at)| *waiting == mutation_id && *at == seen)
+        let unloadable = self.outbox.sealer.unloadable();
+        if !unloadable
+            && self
+                .resealing
+                .as_ref()
+                .is_some_and(|(waiting, at)| *waiting == mutation_id && *at == seen)
         {
             return;
         }
         let handlers = self.handlers.as_ref();
         let sealer = &mut self.outbox.sealer;
         let entropy = &mut self.sealing;
-        let mut swaps = None;
+        let mut swaps = unloadable.then(Vec::new);
         let took = crate::broken::Broken::held(self.broken.own(
             &self.store,
             crate::broken::Asked::Nobody,
             &mut self.budgets.stored,
             |step| {
+                if swaps.is_some() {
+                    return Ok(());
+                }
                 let envelope = step.remote().envelope();
                 let Some(push) = envelope.resealing(&mutation_id)? else {
                     swaps = Some(Vec::new());

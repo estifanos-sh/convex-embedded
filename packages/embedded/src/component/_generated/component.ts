@@ -495,6 +495,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             written: any;
           }>;
           owed: { bytesWritten?: number; documentsWritten?: number };
+          principal?: string;
+          senders?: Array<{ handle: string; row: string; table: string }>;
           writes: Array<{
             digest: string;
             field: string;

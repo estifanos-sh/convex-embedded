@@ -712,6 +712,7 @@ const entries = {
       visibility: "public",
       audiences: { vault: "vaults" },
     },
+    copy: { kind: "mutation", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
     createFlagged: { kind: "mutation", placement: "replicated", visibility: "public" },
     discard: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -722,6 +723,13 @@ const entries = {
       visibility: "public",
       audiences: { vault: "vaults" },
     },
+    entrust: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { vault: "vaults" },
+    },
+    ferry: { kind: "mutation", placement: "replicated", visibility: "public" },
     file: { kind: "mutation", placement: "replicated", visibility: "public" },
     fileRevisions: { kind: "query", placement: "replicated", visibility: "public" },
     filed: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -827,10 +835,12 @@ const entries = {
     raze: { kind: "mutation", placement: "replicated", visibility: "public" },
     referenced: { kind: "mutation", placement: "replicated", visibility: "public" },
     refused: { kind: "query", placement: "replicated", visibility: "public" },
+    refusedCount: { kind: "query", placement: "replicated", visibility: "public" },
     refusedPays: { kind: "query", placement: "replicated", visibility: "public" },
     rehome: { kind: "mutation", placement: "replicated", visibility: "public" },
     relabel: { kind: "mutation", placement: "replicated", visibility: "public" },
     reline: { kind: "mutation", placement: "replicated", visibility: "public" },
+    relocate: { kind: "mutation", placement: "replicated", visibility: "public" },
     remark: { kind: "mutation", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
     rename: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -842,6 +852,13 @@ const entries = {
       visibility: "public",
       audiences: { vault: "vaults" },
     },
+    repayNested: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { vault: "vaults" },
+    },
+    replaced: { kind: "mutation", placement: "replicated", visibility: "internal" },
     reshelve: { kind: "mutation", placement: "replicated", visibility: "public" },
     retry: { kind: "mutation", placement: "replicated", visibility: "public" },
     rewrite: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -925,7 +942,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "f684e8a09bb1a9f94cfa3efdcdc4629c835666b839bfdd20b60e8e255812752a";
+export const moduleGraphHash = "121ea7f800a8262a7f87adcc83ed53a1d15a9fe2ad172423f357c97b8865df68";
 
 export const schemaHash = "dd96d2b8ebcbd95b8bb0c555eec8024d8141563570384994bbe194d66e5ef00c";
 

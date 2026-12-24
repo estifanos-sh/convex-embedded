@@ -1656,6 +1656,13 @@ export const called = replicated.query({
   },
 });
 
+/** How many places hold a refused write, none of its values read. */
+export const refusedCount = replicated.query({
+  args: {},
+  handler: async (ctx) =>
+    (await revisions.refused.list(ctx, { numItems: 10, cursor: null })).page.length,
+});
+
 /** Each refused write's code and what its author wrote, newest first: a secret as the document it
  * was, which its device opens (docs/spec/fields/sealed.yaml, Delivered), or a call's arguments. */
 export const refusedPays = replicated.query({

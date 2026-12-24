@@ -2710,6 +2710,18 @@ impl Sealer {
         Ok(Some(swaps))
     }
 
+    /// docs/spec/sync/keys.yaml, Resealed; docs/spec/sync/sealer.yaml, Stood
+    pub(crate) const fn unloadable(&self) -> bool {
+        self.held.failure().is_some()
+    }
+
+    /// docs/spec/sync/sealer.yaml, Stood; docs/spec/errors/codes.yaml, Invariant
+    pub(crate) fn seedless(&mut self, failure: &Failure) {
+        if self.sealing() {
+            self.fail(INVARIANT, failure.clone());
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Room, Keyrings
     pub(crate) fn seen(&self) -> Option<Seen> {
         self.held.keys().map(|keys| keys.seen(self.loads))

@@ -4,9 +4,9 @@
 //! invites Bob by link; Bob unlocks it and seats himself. Offline, Bob sets the vault's secret's pay
 //! (`vaults:repay`, which checks no membership), his first write under its generation, so its
 //! sender record is drawn unfiled; Alice removes him from the vault. Back online, his record's
-//! append is refused `removed`, which ends it and its hold, his push goes out, and the deployment
-//! refuses it `moved`, as no record it files names the envelope's sender: his device keeps that
-//! refusal as a `rejected` revision of the secret and sends it no more, though he reconnects. A
+//! append is refused `removed`, which his device keeps, and his push goes as a stub, refused with
+//! no reason: his device keeps that refusal as a `rejected` revision of the secret and sends it no
+//! more, though he reconnects. A
 //! member who sealed under the previous Key while a rotation landed seals again under the newest
 //! and is applied; so is a member removed and seated again from another device of his account,
 //! whose offline write lands once. A removed member's write under a record he filed before his
@@ -42,10 +42,13 @@ const FORGED: u32 = 9_106;
 const COPY: &str = "vaults:copy";
 
 /// What the deployment and Bob's device show of his refused write.
+#[derive(PartialEq, Eq)]
 struct Kept {
     /// The deployment's refusals of his pushed write, each one push of it.
     refusals: usize,
-    /// The reason the newest revision of the secret on his device names.
+    /// The code of the newest revision of the secret on his device, where it is `rejected`.
+    code: Option<String>,
+    /// The reason that revision names.
     reason: Option<String>,
 }
 
@@ -70,6 +73,7 @@ fn kept(world: &mut World, secret: &Value) -> Result<Kept, String> {
         Some(Value::Array(revisions)) => revisions.first().cloned(),
         _ => None,
     };
+    let code = newest.as_ref().and_then(super::oracle::rejected);
     let reason = newest
         .filter(|revision| revision.get("origin").and_then(Value::as_str) == Some("rejected"))
         .map(|revision| {
@@ -80,7 +84,11 @@ fn kept(world: &mut World, secret: &Value) -> Result<Kept, String> {
                 .unwrap_or("no reason")
                 .to_owned()
         });
-    Ok(Kept { refusals, reason })
+    Ok(Kept {
+        refusals,
+        code,
+        reason,
+    })
 }
 
 /// The deployment's sealed pay of the secret.
@@ -232,6 +240,8 @@ enum Ends {
     Split,
     /// Its own keys do not load.
     Failed,
+    /// Its slot holds bytes that are no seed, at every open.
+    Seedless,
 }
 
 /// Bob's device is answered `reseal` and, as `ends` says, never holds the generation it names:
@@ -248,12 +258,20 @@ fn ended_by(pack: &str, program: &str, dir: &Path, ends: Ends) -> Result<Fact, S
     let held = paid(&mut world, &vault.secret)?;
     world.network(1, false)?;
     repay(&mut world, 1, &vault, RUN, 3.0)?;
-    if matches!(ends, Ends::Failed) {
+    world.call(1, CallKind::Mutation, "notes:create", &object(&[]))?;
+    if matches!(ends, Ends::Failed | Ends::Seedless) {
         removed(&mut world, &vault.local, carol)?;
         stock(&mut world, &vault.local, 1.0, 5.0)?;
         world.settle()?;
+        if matches!(ends, Ends::Seedless) {
+            for seed in world.peer_mut(1)?.slots.values_mut() {
+                seed.truncate(31);
+            }
+        }
         world.relaunched(1, true, &mut |mut driven| {
-            driven.unpinned()?;
+            if matches!(ends, Ends::Failed) {
+                driven.unpinned()?;
+            }
             driven.relaunch_between(true, &|_| Ok(()))?;
             Ok(driven)
         })?;
@@ -266,16 +284,42 @@ fn ended_by(pack: &str, program: &str, dir: &Path, ends: Ends) -> Result<Fact, S
             let row = vault.local.as_str().ok_or("a vault is no id")?;
             world.socket.fork(row)
         }
-        Ends::Failed => Ok(()),
+        Ends::Failed | Ends::Seedless => Ok(()),
     })?;
     world.socket.fail(None)?;
     let refusals = refusals(&mut world)?;
     let applied = paid(&mut world, &vault.secret)? != held;
     let sealed = matches!(ends, Ends::Failed);
+    let went = world.socket.rows("notes")?.len();
+    let kept = world.call(1, CallKind::Query, "vaults:refusedCount", &object(&[]))?;
+    let ended = usize::from(!sealed);
+    // docs/spec/fields/sealed.yaml, Unkeyed: keys that failed to load end a read's wait.
+    let read = world.call(1, CallKind::Query, "vaults:refusedPays", &object(&[]));
+    let state = world.call(1, CallKind::Query, "_embedded/keys:state", &object(&[]));
+    let told = match ends {
+        Ends::Seedless => {
+            (state.as_ref().err()).is_some_and(|err| err.contains("EMBEDDED_INVARIANT"))
+        }
+        Ends::Refused | Ends::Split | Ends::Failed => true,
+    };
     Ok((
-        refusals == usize::from(!sealed) && applied == sealed,
-        format!("refused {refusals}, applied {applied}"),
+        refusals == ended
+            && kept == counts(ended)
+            && applied == sealed
+            && went == 1
+            && read.is_ok()
+            && told,
+        format!(
+            "refused {refusals}, kept {kept:?}, applied {applied}, the write behind it landed {went}, read {:?}, keys {:?}",
+            read.err(),
+            state.err()
+        ),
     ))
+}
+
+/// `count` as a query answers it.
+fn counts(count: usize) -> Value {
+    Value::Float64(f64::from(u32::try_from(count).unwrap_or(u32::MAX)))
 }
 
 /// Bob's write's refusals and whether the deployment holds it.
@@ -1107,7 +1151,7 @@ fn memo(world: &mut World, vault: &Value) -> Result<String, String> {
 /// Prints each gate a play of its own decides; whether all held.
 fn decided(pack: &str, program: &str, dir: &Path) -> bool {
     type Play = fn(&str, &str, &Path) -> Result<Fact, String>;
-    let plays: [(&str, &str, Play); 9] = [
+    let plays: [(&str, &str, Play); 10] = [
         (
             "hosted",
             "a call the deployment runs lands no value sealed under a record its caller never filed",
@@ -1117,11 +1161,6 @@ fn decided(pack: &str, program: &str, dir: &Path) -> bool {
             "carried",
             "a row the deployment replaces after a rotation keeps the sealed value it carries over",
             carried,
-        ),
-        (
-            "ferried",
-            "a row a run moves away and back keeps the sealed value it left as it found it, and one the run inserts does not",
-            ferried,
         ),
         (
             "locked",
@@ -1152,6 +1191,16 @@ fn decided(pack: &str, program: &str, dir: &Path) -> bool {
             "failed",
             "a write whose device cannot load its keys to seal again is applied once its store is emptied and holds them, never waiting for ever",
             |pack, program, dir| ended_by(pack, program, dir, Ends::Failed),
+        ),
+        (
+            "ferried",
+            "a row a run moves away and back keeps the sealed value it left as it found it, and one the run inserts does not",
+            ferried,
+        ),
+        (
+            "seedless",
+            "a write whose device waits to seal again, its slot holding no seed, is refused and kept, and the write behind it lands",
+            |pack, program, dir| ended_by(pack, program, dir, Ends::Seedless),
         ),
     ];
     let mut pass = true;
@@ -1232,20 +1281,25 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             founded.refusals == 0 && founded.applied,
         ),
         (
-            "a removed member's write its app admits is refused moved and kept rejected",
+            "a removed member's write under a record the deployment refused is refused, naming no reason, and kept rejected",
             "refusals",
             (1, 1),
             (counted(first.refusals), counted(first.refusals)),
-            format!("= 1, kept {:?}", first.reason),
-            first.refusals == 1 && first.reason.as_deref() == Some("moved"),
+            format!("= 1, kept {:?} {:?}", first.code, first.reason),
+            first.refusals == 1
+                && first.code.as_deref() == Some("EMBEDDED_REJECTED")
+                && first.reason.as_deref() == Some("no reason"),
         ),
         (
             "the write so refused is never sent again, though its device reconnects",
             "refusals",
             (1, 1),
             (counted(again.refusals), counted(again.refusals)),
-            format!("= {}, kept {:?}", first.refusals, again.reason),
-            again.refusals == first.refusals && again.reason == first.reason,
+            format!(
+                "= {}, kept {:?} {:?}",
+                first.refusals, again.code, again.reason
+            ),
+            again == first,
         ),
         (
             "a removed member's write under a record he filed before his removal is refused moved",

@@ -571,6 +571,9 @@ impl Core {
                 Withheld::Settle { call, answer } => self.outbox.delivered(call, answer),
             }
         }
+        if let Some(failure) = self.slot.seedless(&self.store) {
+            self.outbox.sealer.seedless(failure);
+        }
         let reached = self.reach_keys();
         if loaded || reached {
             self.unseal();

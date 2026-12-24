@@ -87,6 +87,11 @@ enum State {
     Failed {
         owner: Owner,
     },
+    /// docs/spec/sync/keys.yaml, Resealed; docs/spec/errors/codes.yaml, Invariant
+    Seedless {
+        owner: Owner,
+        failure: Failure,
+    },
     /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/reclaim.yaml, Fresh
     Empty {
         owner: Owner,
@@ -217,7 +222,8 @@ impl Slot {
             | State::Filled { owner, .. }
             | State::Held { owner, .. }
             | State::Left { owner, .. }
-            | State::Failed { owner } => Some(owner),
+            | State::Failed { owner }
+            | State::Seedless { owner, .. } => Some(owner),
         }
     }
 
@@ -349,9 +355,9 @@ impl Slot {
             }
             (Some(secret), None) => match Seed::take(secret) {
                 Some(seed) => self.hold((owner, seed, count, marker), outbox),
-                None => self.fail(
+                None => self.barren(
                     owner,
-                    Failure::coded(SLOT, "the slot holds no 32-byte seed"),
+                    Failure::coded("EMBEDDED_INVARIANT", "the slot holds no 32-byte seed"),
                     outbox,
                 ),
             },
@@ -736,15 +742,25 @@ impl Slot {
             && match &self.state {
                 State::Unread | State::Asked { .. } | State::Empty { .. } => true,
                 State::Owed { .. } | State::Filled { .. } | State::Left { .. } => false,
-                State::Held { owner, .. } | State::Failed { owner } => !self.stands(owner, store),
+                State::Held { owner, .. }
+                | State::Failed { owner }
+                | State::Seedless { owner, .. } => !self.stands(owner, store),
             }
+    }
+
+    /// docs/spec/sync/sealer.yaml, Stood
+    pub(crate) fn seedless(&self, store: &EmbeddedStore) -> Option<&Failure> {
+        match &self.state {
+            State::Seedless { owner, failure } if self.stands(owner, store) => Some(failure),
+            _ => None,
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn answering(&self, store: &EmbeddedStore) -> bool {
         self.deployment.is_some()
             && self.seed(store).is_none()
-            && !matches!(self.state, State::Failed { .. })
+            && !matches!(self.state, State::Failed { .. } | State::Seedless { .. })
     }
 
     fn hold(
@@ -759,7 +775,7 @@ impl Slot {
                 out.finish().into_boxed_slice()
             }
             Err(error) => {
-                return self.fail(
+                return self.barren(
                     owner,
                     Failure::coded("EMBEDDED_INVARIANT", error.to_string()),
                     outbox,
@@ -796,6 +812,12 @@ impl Slot {
     fn fail(&mut self, owner: Owner, failure: Failure, outbox: &mut Outbox) {
         trace(failure, outbox);
         self.state = State::Failed { owner };
+    }
+
+    /// docs/spec/sync/sealer.yaml, Stood
+    fn barren(&mut self, owner: Owner, failure: Failure, outbox: &mut Outbox) {
+        trace(failure.clone(), outbox);
+        self.state = State::Seedless { owner, failure };
     }
 }
 
