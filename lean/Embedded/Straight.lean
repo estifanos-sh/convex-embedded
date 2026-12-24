@@ -11,7 +11,10 @@ watermark not below its counter by at most `window`; `passed`, at a counter the 
 passed or one filed for another record; `applied`, at a counter filed for this record. Any other
 call runs the record's handler once, in the call's own transaction. A handler that commits files
 its counter and seed in that transaction and raises the row's watermark to the call's; one that
-fails fails the call as plain Convex fails it, and nothing of it stays.
+fails fails the call as plain Convex fails it, and nothing of it stays. A store whose fence carries
+its watermark past a record it holds refused sends that watermark alone: a call judged for its
+session as any other is, `unbound` writing nothing, that runs no handler, raises the row's
+watermark to it and drops the filed counters it passes.
 
 The writer's row is its watermark and the counters filed above it, each with its record's seed. So
 a counter above the watermark and not filed has not committed, whether its record was refused or
@@ -27,11 +30,13 @@ call. A carrier sends an author's records one call at a time, in counter order
 sends none after it: they wait for their author. An answer reaches its sender or is lost, and a
 sender settles a record at the first answer it hears. A store ends a record itself only where it never sent it (a call refused as its store signs
 out, or dropped as the store is emptied), and fences that it sent a record before the record's
-first call, so no call of an ended record exists. A settlement no
-fence covers may be lost (a power cut), and a copy of the store, a restored backup among them,
-forgets any and sends other records at counters it repeats (`Any`). One store that is never copied
-sends only its own records, with watermarks its fences cover (`Reach`); it sends a record, and
-hands one to a carrier, only within `window` of its watermark, and one further waits in its outbox.
+first call, so no call of an ended record exists. It fences every refusal, its own ending of a
+record among them, before the caller hears it, so a power cut loses only a settlement that is no
+refusal and that no fence covers, and a copy of the store, a restored backup among them, forgets
+any and sends other records at counters it repeats (`Any`). One store that is never copied sends
+only its own records, with watermarks its fences cover (`Reach`); it sends a record, and hands one
+to a carrier, only within `window` of its watermark, and one further waits in its outbox. It sends
+its records in counter order, which `Reach` does not hold it to: the theorems stand for any order.
 
 - `once`: at most one record commits at a counter, whoever sends.
 - `applied_true`, `told_true`: a record answered `applied` was committed.
@@ -40,7 +45,8 @@ hands one to a carrier, only within `window` of its watermark, and one further w
 - `filed_bound`: the row holds at most `window` filed counters, whatever is sent.
 - `passed_settled`: one store never hears `passed` of a record it has not settled under a fence, so
   what it learns of a record is `applied`, which is true, or its call's own failure.
-- `ended_unapplied`: a record its store ended is never committed.
+- `ended_unapplied`: a record its store holds ended is not committed, and no step of `Reach` lets
+  the store forget that it ended one or send it.
 
 The design admits two histories the rules it replaces do not, and no theorem here orders a
 writer's commits.
@@ -51,15 +57,19 @@ writer's commits.
   only one that succeeds. The carrier's rule above keeps a carrier from adding to it: without it a
   carrier's failed call of a record, then its call of the next, would leave the author's own call
   of the first to commit after the second.
-- `race`, `race_ends`: a call fails, its store hears so, and an older call of the same record, on a
-  closed socket or a carrier's, then commits, over whatever later records of its writer wrote. It
-  ends at the first commit of a record stamped after a fence covered the refusal, from which the
-  older call is answered `passed`; a record already sent bears the earlier watermark and ends
-  nothing. Plain Convex admits the closed socket's half; the carrier's half is as wide as the
-  carrier is late.
+- `race`, `race_ends`, `marked`: a call fails, its store hears so, and an older call of the same
+  record, on a closed socket or a carrier's, then commits, over whatever later records of its
+  writer wrote. It ends as the watermark alone lands, or at the first commit of a record stamped
+  after a fence covered the refusal: a call that commits names a counter above the row's watermark
+  (`run_above`), which neither lowers (`heard_grows`, `mark_heard`), so from then the older call is
+  answered `passed`. A record already sent bears the earlier watermark and ends nothing, and the
+  watermark alone goes only once every record below the refused one is settled. Plain Convex
+  admits the closed socket's half, for as long; a carrier's copy commits only until the watermark
+  lands.
 
-- `cut`, `unfenced`: a refusal lost before its fence runs its record again, and a watermark sent
-  over a settlement no fence covered answers that record `passed`, never `applied`.
+- `cut`, `unfenced`: what the two fences keep out of `Reach`: a refusal lost before its fence runs
+  its record again, and a watermark sent over a settlement no fence covered answers that record
+  `passed`, never `applied`.
 - `clone`: a copy's record at a counter filed for another is answered `passed`.
 - `stalls`, `resumes`: a record `window` past an unsettled one is answered `beyond`, and goes once
   the store has ended the one it never sent and fenced that.
@@ -205,6 +215,14 @@ def World.forget (w : World) (r : Record) : World :=
 /-- The store's fence covers its settlements through `n`. -/
 def World.fence (w : World) (n : Nat) : World := { w with fenced := max w.fenced n }
 
+/-- The watermark alone lands, under the session its writer's row is bound to. -/
+def World.mark (w : World) (h : Nat) : World :=
+  { w with
+    row :=
+      { w.row with
+        heard := max w.row.heard h
+        filed := w.row.filed.filter (max w.row.heard h < ·) } }
+
 /-- The store sends a call of a record, or hands it to a carrier. -/
 def World.send (w : World) (r : Record) : World := { w with sent := r :: w.sent }
 
@@ -220,6 +238,7 @@ inductive Any : World → Prop where
   | fence {w : World} {n : Nat} : Any w → Any (w.fence n)
   | send {w : World} {r : Record} : Any w → Any (w.send r)
   | ended {w : World} {r : Record} : Any w → Any (w.ended r)
+  | mark {w : World} {h : Nat} : Any w → Any (w.mark h)
 
 structure Inv (w : World) : Prop where
   applied_kept : ∀ r ∈ w.applied,
@@ -454,6 +473,30 @@ theorem forget_inv {w : World} (r : Record) (inv : Inv w) : Inv (w.forget r) :=
     fun x now => inv.applied_true x (forget_from now),
     fun x now held => inv.refused_late x (forget_from now) held⟩
 
+theorem mem_mark {w : World} {h c : Nat} :
+    c ∈ (w.mark h).row.filed ↔ c ∈ w.row.filed ∧ max w.row.heard h < c := by
+  simp only [World.mark, List.mem_filter, decide_eq_true_eq]
+
+theorem mark_inv {w : World} (h : Nat) (inv : Inv w) : Inv (w.mark h) := by
+  refine ⟨?_, ?_, ?_, inv.filed_nodup.sublist List.filter_sublist, inv.once, inv.applied_true,
+    inv.refused_late⟩
+  · intro r held
+    show r.counter ≤ max w.row.heard h ∨
+      (r.counter ∈ (w.mark h).row.filed ∧ w.row.seed r.counter = r.seed)
+    by_cases low : r.counter ≤ max w.row.heard h
+    · exact .inl low
+    · rcases inv.applied_kept r held with old | ⟨kept, seed⟩
+      · exact absurd (Nat.le_trans old (Nat.le_max_left _ _)) low
+      · exact .inr ⟨mem_mark.mpr ⟨kept, by omega⟩, seed⟩
+  · intro c held
+    exact inv.filed_applied c (mem_mark.mp held).1
+  · intro c held
+    have ⟨kept, over⟩ := mem_mark.mp held
+    refine ⟨over, ?_⟩
+    show c ≤ max w.row.heard h + window
+    have := (inv.filed_above c kept).2
+    omega
+
 theorem init_inv : Inv World.init := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro r held; cases held
@@ -476,6 +519,7 @@ theorem any_inv {w : World} (any : Any w) : Inv w := by
   | ended _ inv => exact ⟨inv.applied_kept, inv.filed_applied, inv.filed_above, inv.filed_nodup,
       inv.once, fun x now => inv.applied_true x (ended_from now (by decide)),
       fun x now held => inv.refused_late x (ended_from now (by decide)) held⟩
+  | mark _ inv => exact mark_inv _ inv
 
 /-- At most one record commits at a counter, whoever sends. -/
 theorem once {w : World} (any : Any w) : (w.applied.map (·.counter)).Nodup := (any_inv any).once
@@ -512,6 +556,26 @@ theorem refused_clean {w : World} (any : Any w) {k : Call} (a : w.answer k = .fa
     omega
   · exact fresh kept
 
+/-- A call that commits names a counter above the row's watermark. -/
+theorem run_above {w : World} {k : Call} (a : w.answer k = .filed) : w.row.heard < k.counter :=
+  (answer_run (.inl a)).2.1
+
+/-- No call lowers the row's watermark. -/
+theorem heard_grows (w : World) (k : Call) : w.row.heard ≤ (w.take k).row.heard := by
+  unfold World.take
+  split
+  · exact Nat.le_refl _
+  · exact Nat.le_refl _
+  · rw [hear_row]; exact Nat.le_refl _
+  · rw [hear_row]; exact Nat.le_refl _
+  · rw [hear_row]; exact Nat.le_refl _
+  · rw [hear_row]; exact Nat.le_max_left _ _
+
+/-- The watermark alone raises the row's to its own, and never lowers it. -/
+theorem mark_heard (w : World) (h : Nat) :
+    h ≤ (w.mark h).row.heard ∧ w.row.heard ≤ (w.mark h).row.heard :=
+  ⟨Nat.le_max_right _ _, Nat.le_max_left _ _⟩
+
 /-- The row holds at most `window` filed counters, whatever is sent. -/
 theorem filed_bound {w : World} (any : Any w) : w.row.filed.length ≤ window := by
   have inv := any_inv any
@@ -530,18 +594,19 @@ structure Call.Own (made : Nat → Nat) (k : Call) (w : World) : Prop where
   seed : k.seed = made k.counter
   fenced : k.heard ≤ w.fenced
 
-/-- One store, never copied: it loses only settlements no fence covers, and ends only a record it
-never sent. -/
+/-- One store, never copied: it loses only settlements no fence covers, never a refusal or its own
+ending of a record, and ends only a record it never sent. -/
 inductive Reach (made : Nat → Nat) : World → Prop where
   | init : Reach made World.init
   | take {w : World} {k : Call} : Reach made w → k.Own made w → Reach made (w.take k)
   | forget {w : World} {r : Record} : Reach made w → w.fenced < r.counter →
-      Reach made (w.forget r)
+      w.told r ≠ some .refused ∧ w.told r ≠ some .ended → Reach made (w.forget r)
   | fence {w : World} {n : Nat} : Reach made w →
       (∀ c, 0 < c → c ≤ n → w.told ⟨c, made c⟩ ≠ none) → Reach made (w.fence n)
   | send {w : World} {r : Record} : Reach made w → w.told r ≠ some .ended →
       Reach made (w.send r)
   | ended {w : World} {r : Record} : Reach made w → r ∉ w.sent → Reach made (w.ended r)
+  | mark {w : World} {h : Nat} : Reach made w → h ≤ w.fenced → Reach made (w.mark h)
 
 structure Held (made : Nat → Nat) (w : World) : Prop where
   heard_fenced : w.row.heard ≤ w.fenced
@@ -611,7 +676,7 @@ theorem reach_held {made : Nat → Nat} {w : World} (reach : Reach made w) : Hel
     · intro r kept; cases kept
     · intro r told; cases told
   | take _ own held => exact take_held held own
-  | @forget w r _ past held =>
+  | @forget w r _ past _ held =>
     refine ⟨held.heard_fenced, ?_, held.filed_made, held.applied_sent,
       fun x now => held.ended_unsent x (forget_from now)⟩
     intro c pos low
@@ -651,15 +716,23 @@ theorem reach_held {made : Nat → Nat} {w : World} (reach : Reach made w) : Hel
       split at now
       · next same => exact same ▸ unsent
       · exact held.ended_unsent x now
+  | @mark w h _ under held =>
+    refine ⟨?_, held.fenced_told, ?_, held.applied_sent, held.ended_unsent⟩
+    · show max w.row.heard h ≤ w.fenced
+      have := held.heard_fenced
+      omega
+    · intro c kept
+      exact held.filed_made c (mem_mark.mp kept).1
 
 theorem reach_any {made : Nat → Nat} {w : World} (reach : Reach made w) : Any w := by
   induction reach with
   | init => exact .init
   | take _ _ any => exact .take any
-  | forget _ _ any => exact .forget any
+  | forget _ _ _ any => exact .forget any
   | fence _ _ any => exact .fence any
   | send _ _ any => exact .send any
   | ended _ _ any => exact .ended any
+  | mark _ _ any => exact .mark any
 
 /-- The one store never hears `passed` of a record it has not settled under a fence. -/
 theorem passed_settled {made : Nat → Nat} {w : World} {k : Call} (reach : Reach made w)
@@ -676,7 +749,7 @@ theorem passed_settled {made : Nat → Nat} {w : World} {k : Call} (reach : Reac
     exact ⟨held.fenced_told _ (by omega) under, under⟩
   · exact absurd ((held.filed_made _ kept).trans own.seed.symm) other
 
-/-- A record its store ended is never committed. -/
+/-- A record its store holds ended is not committed. -/
 theorem ended_unapplied {made : Nat → Nat} {w : World} {r : Record} (reach : Reach made w)
     (told : w.told r = some .ended) : r ∉ w.applied :=
   fun kept => (reach_held reach).ended_unsent r told ((reach_held reach).applied_sent r kept)
@@ -714,6 +787,14 @@ answered `passed` and commits nothing. -/
 theorem race_ends :
     (((World.init.take own).fence 1).take next).answer stray = .passed ∧
       own.record ∉ ((((World.init.take own).fence 1).take next).take stray).applied := by
+  decide
+
+/-- Once a fence covers the refusal and the watermark alone has landed, the older call is answered
+`passed` and commits nothing, whatever else its writer sent. -/
+theorem marked :
+    ((((World.init.send own.record).take own).fence 1).mark 1).answer stray = .passed ∧
+      own.record ∉
+        (((((World.init.send own.record).take own).fence 1).mark 1).take stray).applied := by
   decide
 
 /-- A refusal lost before its fence: the next record went without it, so the record runs again. -/
