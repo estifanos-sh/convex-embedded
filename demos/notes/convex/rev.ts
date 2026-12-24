@@ -14,6 +14,15 @@ const blocked = revisions("blocks");
 /** A revision as a result: its row named by the table's id, so a replay maps it as the device's. */
 const revisionResult = v.object({ ...revisionRowValidator.fields, rowId: v.id("pages") });
 
+/** The page, or null where it is gone or its caller is no longer a member of its space. */
+async function readable(ctx: QueryCtx, id: GenericId<"pages">) {
+  const page = await ctx.db.get(id);
+  return page === null || (await membership(ctx, page.space)) === null ? null : page;
+}
+
+/** What a page of one page's revisions is read by. */
+const paged = { id: v.id("pages"), paginationOpts: paginationOptsValidator };
+
 /** The page's space, once the caller holds `role` in it. */
 async function reach(ctx: QueryCtx, id: GenericId<"pages">, role: "viewer" | "editor") {
   const page = await ctx.db.get(id);
@@ -33,7 +42,7 @@ export const get = replicated.query({
 
 /** A page's revisions, newest first: its savepoints, and every write of it that was refused. */
 export const list = replicated.query({
-  args: { id: v.id("pages"), paginationOpts: paginationOptsValidator },
+  args: paged,
   handler: async (ctx, { id, paginationOpts }) => {
     await reach(ctx, id, "viewer");
     return await history.list(ctx, id, paginationOpts);
@@ -46,7 +55,7 @@ export const list = replicated.query({
  * a refused write of a co-member's block keeps only what it wrote, which may name no page.
  */
 export const block = replicated.query({
-  args: { id: v.id("pages"), block: v.id("blocks"), paginationOpts: paginationOptsValidator },
+  args: { ...paged, block: v.id("blocks") },
   handler: async (ctx, { id, block, paginationOpts }) => {
     await reach(ctx, id, "viewer");
     const held = await ctx.db.get(block);
@@ -188,39 +197,47 @@ export const restore = replicated.mutation({
  * Home's "Not saved" list: one card for each page (or call) where this person has refusals they
  * have not dismissed, newest first, as the newest refusal there and its place. It reads the
  * device's own revisions alone, so it answers offline as online, and costs the cards it returns
- * however many refusals stand behind one (docs/spec/mutations/revisions.yaml, Refused).
+ * however many refusals stand behind one (docs/spec/mutations/revisions.yaml, Refused). A row's
+ * values can hold what others wrote on a page this person has since lost, so a card never carries
+ * them; the call it keeps is what this person typed.
  */
 export const unsaved = replicated.query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, { paginationOpts }) => {
     const listed = await revisions.refused.list(ctx, paginationOpts);
-    return { ...listed, page: listed.page.map(({ place, refusal }) => ({ ...refusal, place })) };
+    return {
+      ...listed,
+      page: listed.page.map(({ place, refusal }) =>
+        refusal.subject === "row" ? { ...refusal, place, value: undefined } : { ...refusal, place },
+      ),
+    };
   },
 });
 
 /**
- * A page's own card of {@link unsaved}, or null once nothing there is left to show: the page's
- * banner reads the same notice Home's card does, so Dismiss clears both
- * (docs/spec/mutations/revisions.yaml, Refused).
+ * A page's own card of {@link unsaved}, with what it kept, or null once nothing there is left to
+ * show or its caller cannot read the page: the page's banner reads the same notice Home's card
+ * does, so Dismiss clears both (docs/spec/mutations/revisions.yaml, Refused).
  */
 export const notice = replicated.query({
-  args: { place: v.string() },
-  handler: async (ctx, { place }) => {
-    const noticed = await revisions.refused.get(ctx, place);
+  args: { id: v.id("pages") },
+  handler: async (ctx, { id }) => {
+    if ((await readable(ctx, id)) === null) return null;
+    const noticed = await revisions.refused.get(ctx, id);
     return noticed === null ? null : { ...noticed.refusal, place: noticed.place };
   },
 });
 
 /**
- * Every write of this person's refused at a place, newest first, one of a block since deleted among
- * them: a page's History lists its own here, dismissed or not
- * (docs/spec/mutations/revisions.yaml, Refused).
+ * Every write of this person's refused at a page, newest first, one of a block since deleted among
+ * them, dismissed or not, as its History lists them (docs/spec/mutations/revisions.yaml, Refused).
  */
 export const refused = replicated.query({
-  args: { place: v.string(), paginationOpts: paginationOptsValidator },
-  handler: async (ctx, { place, paginationOpts }) => {
-    const listed = await revisions.refused.at(ctx, place, paginationOpts);
-    return { ...listed, page: listed.page.map((refusal) => ({ ...refusal, place })) };
+  args: paged,
+  handler: async (ctx, { id, paginationOpts }) => {
+    await reach(ctx, id, "viewer");
+    const listed = await revisions.refused.at(ctx, id, paginationOpts);
+    return { ...listed, page: listed.page.map((refusal) => ({ ...refusal, place: id })) };
   },
 });
 
@@ -232,9 +249,7 @@ export const page = replicated.query({
   args: { place: v.string() },
   handler: async (ctx, { place }) => {
     const id = ctx.db.normalizeId("pages", place);
-    const page = id === null ? null : await ctx.db.get(id);
-    if (page === null || (await membership(ctx, page.space)) === null) return null;
-    return page;
+    return id === null ? null : await readable(ctx, id);
   },
 });
 

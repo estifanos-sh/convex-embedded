@@ -4680,14 +4680,26 @@ impl Rooms {
                     self.places[at]
                         .extend(list.cards.iter().filter_map(|card| text(card, "place")));
                     for place in self.places[at].clone() {
-                        self.history(
+                        let place = Value::String(place);
+                        let page = self.world.loaded(
                             at,
-                            ("rev:refused", &[("place", Value::String(place))]),
-                            &mut |revision| {
-                                list.listed.push(revision.clone());
-                                false
-                            },
+                            CallKind::Query,
+                            "rev:page",
+                            &object(&[("place", place.clone())]),
                         )?;
+                        if page == Some(Value::Null) {
+                            // No page its reader can read: its card is all the app shows.
+                            let kept = list.kept.iter();
+                            list.listed.extend(
+                                kept.filter(|kept| place.as_str() == Some(&place_of(kept)))
+                                    .cloned(),
+                            );
+                            continue;
+                        }
+                        self.history(at, ("rev:refused", &[("id", place)]), &mut |revision| {
+                            list.listed.push(revision.clone());
+                            false
+                        })?;
                     }
                     list.rows = (list.listed.iter())
                         .filter_map(|row| Some((text(row, "table")?, text(row, "rowId")?)))

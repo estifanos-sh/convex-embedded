@@ -88,7 +88,7 @@ final class PageModel {
         newValue
           ? .history(
             Live(client, "rev:list", ["id": id, "paginationOpts": options]),
-            refused: Pages(client, "rev:refused", ["place": id], numItems: Lists.page))
+            refused: Pages(client, "rev:refused", ["id": id], numItems: Lists.page))
           : .none)
     }
   }
@@ -129,7 +129,7 @@ final class PageModel {
     self.client = client
     read = Live(client, "pages:get", ["id": id])
     edited = Live(client, "pages:edited", ["id": id])
-    notice = Live(client, "rev:notice", ["place": id])
+    notice = Live(client, "rev:notice", ["id": id])
     let spaceId = space.id
     let perf = workspace.app?.perf
     title = Title(perf: perf) { base, next in

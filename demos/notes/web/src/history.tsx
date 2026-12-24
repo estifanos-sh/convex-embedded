@@ -137,11 +137,7 @@ export function History(props: {
   onClose: () => void;
 }): ReactElement {
   const listed = usePaginatedQuery(api.rev.list, { id: props.page }, { initialNumItems: PAGE });
-  const refused = usePaginatedQuery(
-    api.rev.refused,
-    { place: props.page },
-    { initialNumItems: PAGE },
-  );
+  const refused = usePaginatedQuery(api.rev.refused, { id: props.page }, { initialNumItems: PAGE });
   const loading = listed.status === "LoadingFirstPage" || refused.status === "LoadingFirstPage";
   const [chosen, setChosen] = useState<string | null>(null);
   const save = useMutation(api.rev.create);

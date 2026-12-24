@@ -763,6 +763,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                           operation: "restore";
                           ordinal: number;
                           revision: {
+                            call?: { args: any; path: string };
                             code?:
                               | "EMBEDDED_CLOSED"
                               | "EMBEDDED_OFFLINE"
@@ -791,7 +792,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                             deleted: boolean;
                             mutationId: string;
                             origin:
-                              "savepoint" | "rejected" | "displaced" | "delete";
+                              | "rejected"
+                              | "savepoint"
+                              | "replaced"
+                              | "displaced"
+                              | "delete";
                             parentRevId?: string;
                             revId: string;
                             rowId: string;
@@ -1979,6 +1984,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           value?: any;
         },
         {
+          call?: { args: any; path: string };
           code?:
             | "EMBEDDED_CLOSED"
             | "EMBEDDED_OFFLINE"
@@ -2006,7 +2012,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           data?: any;
           deleted: boolean;
           mutationId: string;
-          origin: "savepoint" | "rejected" | "displaced" | "delete";
+          origin:
+            "rejected" | "savepoint" | "replaced" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
           rowId: string;
@@ -2030,6 +2037,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { disclose?: boolean; revId: string; rowId: string; table: string },
         {
+          call?: { args: any; path: string };
           code?:
             | "EMBEDDED_CLOSED"
             | "EMBEDDED_OFFLINE"
@@ -2057,7 +2065,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           data?: any;
           deleted: boolean;
           mutationId: string;
-          origin: "savepoint" | "rejected" | "displaced" | "delete";
+          origin:
+            "rejected" | "savepoint" | "replaced" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
           row?: { fields: any; id: string };
@@ -2089,6 +2098,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           continueCursor: string;
           isDone: boolean;
           page: Array<{
+            call?: { args: any; path: string };
             code?:
               | "EMBEDDED_CLOSED"
               | "EMBEDDED_OFFLINE"
@@ -2116,7 +2126,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             data?: any;
             deleted: boolean;
             mutationId: string;
-            origin: "savepoint" | "rejected" | "displaced" | "delete";
+            origin:
+              "rejected" | "savepoint" | "replaced" | "displaced" | "delete";
             parentRevId?: string;
             revId: string;
             row?: { fields: any; id: string };
@@ -2137,6 +2148,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { disclose?: boolean; rowIds: Array<string>; table: string },
         Array<{
+          call?: { args: any; path: string };
           code?:
             | "EMBEDDED_CLOSED"
             | "EMBEDDED_OFFLINE"
@@ -2164,7 +2176,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           data?: any;
           deleted: boolean;
           mutationId: string;
-          origin: "savepoint" | "rejected" | "displaced" | "delete";
+          origin:
+            "rejected" | "savepoint" | "replaced" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
           row?: { fields: any; id: string };
@@ -2185,6 +2198,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           place: string;
           refusal:
             | {
+                call?: { args: any; path: string };
                 code?:
                   | "EMBEDDED_CLOSED"
                   | "EMBEDDED_OFFLINE"
@@ -2212,7 +2226,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 data?: any;
                 deleted: boolean;
                 mutationId: string;
-                origin: "savepoint" | "rejected" | "displaced" | "delete";
+                origin:
+                  | "rejected"
+                  | "savepoint"
+                  | "replaced"
+                  | "displaced"
+                  | "delete";
                 parentRevId?: string;
                 revId: string;
                 rowId: string;
@@ -2249,7 +2268,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 createdAt: number;
                 data?: any;
                 mutationId: string;
-                origin: "savepoint" | "rejected" | "displaced" | "delete";
+                origin:
+                  | "rejected"
+                  | "savepoint"
+                  | "replaced"
+                  | "displaced"
+                  | "delete";
                 parentRevId?: string;
                 path: string;
                 revId: string;
@@ -2257,6 +2281,113 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 subject: "call";
               };
         } | null,
+        Name
+      >;
+      placed: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+          place: string;
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<
+            | {
+                call?: { args: any; path: string };
+                code?:
+                  | "EMBEDDED_CLOSED"
+                  | "EMBEDDED_OFFLINE"
+                  | "EMBEDDED_DEPENDENCY_FAILED"
+                  | "EMBEDDED_PROTOCOL_MISMATCH"
+                  | "EMBEDDED_STORAGE"
+                  | "EMBEDDED_COMMIT_INDETERMINATE"
+                  | "EMBEDDED_STORE_ENDED"
+                  | "EMBEDDED_STORE_INCOMPATIBLE"
+                  | "EMBEDDED_RUNTIME"
+                  | "EMBEDDED_REPLICATION"
+                  | "EMBEDDED_DESYNC"
+                  | "EMBEDDED_UNSUPPORTED"
+                  | "EMBEDDED_UNHELD"
+                  | "EMBEDDED_INVALID_ARGUMENT"
+                  | "EMBEDDED_INVARIANT"
+                  | "EMBEDDED_DEFINITION"
+                  | "EMBEDDED_REJECTED"
+                  | "EMBEDDED_INADMISSIBLE"
+                  | "EMBEDDED_REPLAY_RECLAIMED"
+                  | "EMBEDDED_PEER_REFUSED"
+                  | "EMBEDDED_SEALED"
+                  | "EMBEDDED_HOSTED_INDETERMINATE";
+                createdAt: number;
+                data?: any;
+                deleted: boolean;
+                mutationId: string;
+                origin:
+                  | "rejected"
+                  | "savepoint"
+                  | "replaced"
+                  | "displaced"
+                  | "delete";
+                parentRevId?: string;
+                revId: string;
+                rowId: string;
+                scope?: string;
+                status: "active" | "retained";
+                subject: "row";
+                table: string;
+                value?: any;
+              }
+            | {
+                code?:
+                  | "EMBEDDED_CLOSED"
+                  | "EMBEDDED_OFFLINE"
+                  | "EMBEDDED_DEPENDENCY_FAILED"
+                  | "EMBEDDED_PROTOCOL_MISMATCH"
+                  | "EMBEDDED_STORAGE"
+                  | "EMBEDDED_COMMIT_INDETERMINATE"
+                  | "EMBEDDED_STORE_ENDED"
+                  | "EMBEDDED_STORE_INCOMPATIBLE"
+                  | "EMBEDDED_RUNTIME"
+                  | "EMBEDDED_REPLICATION"
+                  | "EMBEDDED_DESYNC"
+                  | "EMBEDDED_UNSUPPORTED"
+                  | "EMBEDDED_UNHELD"
+                  | "EMBEDDED_INVALID_ARGUMENT"
+                  | "EMBEDDED_INVARIANT"
+                  | "EMBEDDED_DEFINITION"
+                  | "EMBEDDED_REJECTED"
+                  | "EMBEDDED_INADMISSIBLE"
+                  | "EMBEDDED_REPLAY_RECLAIMED"
+                  | "EMBEDDED_PEER_REFUSED"
+                  | "EMBEDDED_SEALED"
+                  | "EMBEDDED_HOSTED_INDETERMINATE";
+                createdAt: number;
+                data?: any;
+                mutationId: string;
+                origin:
+                  | "rejected"
+                  | "savepoint"
+                  | "replaced"
+                  | "displaced"
+                  | "delete";
+                parentRevId?: string;
+                path: string;
+                revId: string;
+                status: "active" | "retained";
+                subject: "call";
+              }
+          >;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        },
         Name
       >;
       refused: FunctionReference<
@@ -2279,6 +2410,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             place: string;
             refusal:
               | {
+                  call?: { args: any; path: string };
                   code?:
                     | "EMBEDDED_CLOSED"
                     | "EMBEDDED_OFFLINE"
@@ -2306,7 +2438,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   data?: any;
                   deleted: boolean;
                   mutationId: string;
-                  origin: "savepoint" | "rejected" | "displaced" | "delete";
+                  origin:
+                    | "rejected"
+                    | "savepoint"
+                    | "replaced"
+                    | "displaced"
+                    | "delete";
                   parentRevId?: string;
                   revId: string;
                   rowId: string;
@@ -2343,7 +2480,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   createdAt: number;
                   data?: any;
                   mutationId: string;
-                  origin: "savepoint" | "rejected" | "displaced" | "delete";
+                  origin:
+                    | "rejected"
+                    | "savepoint"
+                    | "replaced"
+                    | "displaced"
+                    | "delete";
                   parentRevId?: string;
                   path: string;
                   revId: string;
@@ -2368,6 +2510,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { revId: string; rowId: string; table: string },
         {
+          call?: { args: any; path: string };
           code?:
             | "EMBEDDED_CLOSED"
             | "EMBEDDED_OFFLINE"
@@ -2395,7 +2538,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           data?: any;
           deleted: boolean;
           mutationId: string;
-          origin: "savepoint" | "rejected" | "displaced" | "delete";
+          origin:
+            "rejected" | "savepoint" | "replaced" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
           rowId: string;
@@ -2412,7 +2556,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           deleted: boolean;
-          origin: "savepoint" | "rejected" | "displaced" | "delete";
+          origin: "savepoint" | "replaced" | "displaced" | "delete";
           replay?: { createdAt: number; mutationId: string };
           revId?: string;
           rowId: string;
@@ -2421,6 +2565,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           value?: any;
         },
         {
+          call?: { args: any; path: string };
           code?:
             | "EMBEDDED_CLOSED"
             | "EMBEDDED_OFFLINE"
@@ -2448,7 +2593,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           data?: any;
           deleted: boolean;
           mutationId: string;
-          origin: "savepoint" | "rejected" | "displaced" | "delete";
+          origin:
+            "rejected" | "savepoint" | "replaced" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
           rowId: string;
@@ -2465,6 +2611,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { disclose?: boolean; scope: string; table: string },
         {
+          call?: { args: any; path: string };
           code?:
             | "EMBEDDED_CLOSED"
             | "EMBEDDED_OFFLINE"
@@ -2492,7 +2639,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           data?: any;
           deleted: boolean;
           mutationId: string;
-          origin: "savepoint" | "rejected" | "displaced" | "delete";
+          origin:
+            "rejected" | "savepoint" | "replaced" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
           row?: { fields: any; id: string };

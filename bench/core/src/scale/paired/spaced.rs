@@ -274,6 +274,7 @@ const TITLED: &str = "V1: a watch whose query returns a field's value and never 
 const UNSEEN: &str = "W2: a member away whose run finds a row a co-member deleted gone, or writes one the co-member wrote with no read of it, and who returns alone does not push that write before its reconnect's answers land (sync/peers.yaml, Waited)";
 /// The noticed part's verdict text.
 const NOTICED: &str = "N1: two members typing at one place of one block at once have every keystroke applied, one of them rewritten where the handler's run at head wrote another text than its device showed: neither device's list of refused writes names it (mutations/revisions.yaml, Refused, Archive; fields/log.yaml, Prepared)";
+const BARRED: &str = "B1: a member removed from a space, whose edit of its page the deployment refused before, reads that page's refusals as they read its block's revisions, refused the same, online and offline; their one card stays, holding its code and no value of the row (principles.yaml, Authorization, NoLoss; mutations/revisions.yaml, Refused)";
 const PLACED: &str = "P1: a member's write to a co-member's block waits for the block's held field, never pushed keyed on a seed while no answer reached it, and lands merged once one does (storage/ids.md, Settled; fields/log.yaml, Unlanded)";
 
 const SWITCHED: &str = "T1: a page row whose only foreign write is a co-member's collaborative field made offline shows the deployment's copy once this end's unchanged answer lands, the co-member still away, and that write again once it lands (sync/peers.yaml, Released; sync/pages.yaml, Rewritten)";
@@ -1163,6 +1164,104 @@ fn pinned(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
 
 /// The most frames of a return the pinned part takes: the last brings the row's page.
 const BROUGHT: usize = 6;
+
+/// The faults of [`BARRED`]: Bob types after Alice's word offline, while she makes him a viewer, so
+/// the deployment refuses it, and then she removes him.
+fn barred(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut world, space, [key, _]) = space(pack, program, &dir.join("barred"), 0)?;
+    let row = world
+        .socket
+        .rows("blocks")?
+        .into_iter()
+        .find(|row| row["key"].as_str() == key.as_str())
+        .ok_or("the deployment holds no row for the block")?;
+    let id = |field: &str| Value::String(row[field].as_str().unwrap_or_default().to_owned());
+    let (block, page) = (id("_id"), id("page"));
+    let typing = |text: &str, base: &str| {
+        object(&[
+            ("space", space.clone()),
+            ("block", key.clone()),
+            ("text", Value::String(text.to_owned())),
+            ("base", Value::String(base.to_owned())),
+        ])
+    };
+    world.call(0, CallKind::Mutation, "blocks:type", &typing("hers", ""))?;
+    world.settle()?;
+    world.network(1, false)?;
+    world.call(
+        1,
+        CallKind::Mutation,
+        "blocks:type",
+        &typing("hers his", "hers"),
+    )?;
+    let member = world
+        .socket
+        .rows("members")?
+        .into_iter()
+        .find(|row| row["user"] == "bob" && row["space"].as_str() == space.as_str())
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())))
+        .ok_or("the deployment holds no membership of bob's")?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "members:update",
+        &object(&[
+            ("id", member.clone()),
+            ("role", Value::String("viewer".to_owned())),
+        ]),
+    )?;
+    world.settle()?;
+    world.network(1, true)?;
+    world.settle()?;
+    let refused = paginated(&[("id", page.clone())]);
+    let kept = |listed: &Value, field: &str| {
+        let listed = listed.get("page").and_then(Value::as_array);
+        listed.map_or(0, |page| {
+            let rows = page.iter().filter(|row| row.get(field).is_some());
+            rows.count()
+        })
+    };
+    let mine = world.call(1, CallKind::Query, "rev:refused", &refused)?;
+    if kept(&mine, "value") != 1 {
+        return Err(format!("a viewer's refused edit is not listed: {mine:?}"));
+    }
+    world.call(
+        0,
+        CallKind::Mutation,
+        "members:remove",
+        &object(&[("id", member)]),
+    )?;
+    world.settle()?;
+    let mut faults = Vec::new();
+    for online in [true, false] {
+        world.network(1, online)?;
+        let when = if online { "online" } else { "offline" };
+        let mut said = |query: &str, args: &Value| {
+            let answered = world.call(1, CallKind::Query, query, args);
+            answered.map_err(|error| error.replace(query, "it"))
+        };
+        let block = said(
+            "rev:block",
+            &paginated(&[("id", page.clone()), ("block", block.clone())]),
+        );
+        let refused = said("rev:refused", &refused);
+        if refused != block || block.is_ok() {
+            faults.push(format!(
+                "{when}: rev:refused answers {refused:?} where rev:block answers {block:?}"
+            ));
+        }
+        let notice = said("rev:notice", &object(&[("id", page.clone())]));
+        if notice != Ok(Value::Null) {
+            faults.push(format!("{when}: rev:notice answers {notice:?}"));
+        }
+        let cards = world.call(1, CallKind::Query, "rev:unsaved", &paginated(&[]))?;
+        if (kept(&cards, "code"), kept(&cards, "value")) != (1, 0) {
+            faults.push(format!("{when}: rev:unsaved answers {cards:?}"));
+        }
+    }
+    world.socket.close();
+    Ok(faults)
+}
 
 /// Both members type at the end of one block at once, for [`TWO`] rounds. The faults, none when no
 /// device lists a refused write, since the deployment refused none ([`NOTICED`]).
@@ -7419,12 +7518,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("refused") => Some((refused as Part, REFUSED)),
         Some("projections") => Some((projections as Part, TITLED)),
         Some("noticed") => Some((noticed as Part, NOTICED)),
+        Some("barred") => Some((barred as Part, BARRED)),
         _ => None,
     };
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed|barred <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };

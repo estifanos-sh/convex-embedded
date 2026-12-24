@@ -13,6 +13,9 @@ The demo keeps the revisions of its pages (`history` is `revisions("pages")`):
 <!-- sample: demos/notes/convex/rev.ts -->
 
 ```ts
+/** What a page of one page's revisions is read by. */
+const paged = { id: v.id("pages"), paginationOpts: paginationOptsValidator };
+
 /** The page's space, once the caller holds `role` in it. */
 async function reach(ctx: QueryCtx, id: GenericId<"pages">, role: "viewer" | "editor") {
   const page = await ctx.db.get(id);
@@ -32,7 +35,7 @@ export const get = replicated.query({
 
 /** A page's revisions, newest first: its savepoints, and every write of it that was refused. */
 export const list = replicated.query({
-  args: { id: v.id("pages"), paginationOpts: paginationOptsValidator },
+  args: paged,
   handler: async (ctx, { id, paginationOpts }) => {
     await reach(ctx, id, "viewer");
     return await history.list(ctx, id, paginationOpts);

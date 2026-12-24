@@ -150,10 +150,10 @@ class PageModel(
     )
 
     /** Every edit of the page and its blocks that wasn't saved, newest first, dismissed or not. */
-    val refused = client.pages<Unsaved>(scope, "rev:refused", mapOf("place" to id.raw), numItems = Lists.PAGE)
+    val refused = client.pages<Unsaved>(scope, "rev:refused", mapOf("id" to id.raw), numItems = Lists.PAGE)
 
     /** The page's card of Home's "Not saved" (`rev:notice`), held while the page is. */
-    private val notice = client.live<Unsaved?>(scope, "rev:notice", mapOf("place" to id.raw))
+    private val notice = client.live<Unsaved?>(scope, "rev:notice", mapOf("id" to id.raw))
 
     /**
      * The page's newest refusal its person has not dismissed. A write the device ran is refused

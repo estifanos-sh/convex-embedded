@@ -14,7 +14,7 @@ export type Revision = FunctionReturnType<typeof api.rev.list>["page"][number];
  * One card of Home's "Not saved": the newest refusal at its place, a row's or a call's, as
  * `rev:unsaved` pages them (docs/spec/mutations/revisions.yaml, Refused).
  */
-export type Unsaved = FunctionReturnType<typeof api.rev.unsaved>["page"][number];
+export type Unsaved = NonNullable<FunctionReturnType<typeof api.rev.notice>>;
 
 /** The handler's own code where it threw one, else the refusal's. */
 function codeOf(revision: Pick<Revision, "code" | "data">): string | undefined {

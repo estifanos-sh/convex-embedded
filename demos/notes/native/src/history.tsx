@@ -53,7 +53,7 @@ export function HistorySheet({
   const held = useQuery(api.spaces.get, { id: space });
   const read = useQuery(api.pages.get, { id: page });
   const revisions = usePaginatedQuery(api.rev.list, { id: page }, { initialNumItems: PAGE });
-  const refused = usePaginatedQuery(api.rev.refused, { place: page }, { initialNumItems: PAGE });
+  const refused = usePaginatedQuery(api.rev.refused, { id: page }, { initialNumItems: PAGE });
   const loading = revisions.status === "LoadingFirstPage" || refused.status === "LoadingFirstPage";
   const save = useMutation(api.rev.create);
   const restore = useMutation(api.rev.restore);

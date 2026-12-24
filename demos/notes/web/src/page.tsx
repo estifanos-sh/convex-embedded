@@ -418,7 +418,7 @@ const Opened = memo(function Opened(props: {
 function Refusal(props: { page: Id<"pages"> }): ReactElement | null {
   const shell = useShell();
   const dismiss = useMutation(api.rev.dismiss);
-  const notice = useQuery(api.rev.notice, { place: props.page });
+  const notice = useQuery(api.rev.notice, { id: props.page });
   if (notice === undefined || notice === null) return null;
   const kept = keptText(notice);
   const code = unexplained(called(notice));

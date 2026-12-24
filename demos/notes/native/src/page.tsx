@@ -471,7 +471,7 @@ function Head({ body, space }: { body: Body; space: Held["space"] }) {
 function Refusal({ page, space }: { page: Id<"pages">; space: Id<"spaces"> }) {
   const styles = sheets[useScheme()];
   const dismiss = useMutation(api.rev.dismiss);
-  const notice = useQuery(api.rev.notice, { place: page });
+  const notice = useQuery(api.rev.notice, { id: page });
   if (notice === undefined || notice === null) return null;
   const kept = keptText(notice);
   const code = unexplained(called(notice));
