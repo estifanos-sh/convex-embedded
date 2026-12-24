@@ -43,10 +43,7 @@ export interface Row extends Stored {
 export interface Ask {
   readonly writer: string;
   readonly whole: boolean;
-  readonly fields: readonly (Place & {
-    readonly ops: readonly ArrayBuffer[];
-    readonly unstarted?: true;
-  })[];
+  readonly fields: readonly (Place & { readonly ops: readonly ArrayBuffer[] })[];
 }
 
 export interface Checked {

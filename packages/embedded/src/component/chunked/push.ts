@@ -229,7 +229,7 @@ export class Push {
     return {
       value,
       digest,
-      snap: Snapshot.join(Snapshot.born(field, this.call.writer, this.source.now), writer),
+      snap: Snapshot.join(Snapshot.born(field, this.source.now), writer),
       bytes: 0,
       current: true,
     };

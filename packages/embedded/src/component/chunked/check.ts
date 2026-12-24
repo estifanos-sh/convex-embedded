@@ -1,16 +1,14 @@
 /** {@link HeadLaw} */
-import type { Born, Hold, Named, Reseeded } from "../../../../../docs/spec/fields/log.yaml";
+import type { Born, Hold, Named } from "../../../../../docs/spec/fields/log.yaml";
 import type { Kind } from "../../sequence/schema";
 import { Addressed } from "./addressed";
 import { Container } from "./container";
 import { Dictionary } from "./dictionary";
 import { Field, PENDING } from "./field";
-import { Own } from "./own";
-import { Records, writerTie } from "./records";
+import { writerTie } from "./records";
 import { Recorded } from "./recorded";
 import type { Snap } from "./snapshot";
 import type { Reads } from "./store";
-import { FIRST } from "./version";
 import type { Head as HeadLaw } from "../../../../../docs/spec/fields/merge.yaml";
 
 export interface Asked {
@@ -20,8 +18,6 @@ export interface Asked {
   readonly digest: string;
   readonly ops: readonly ArrayBuffer[];
   readonly whole?: boolean;
-  /** {@link Hold} */
-  readonly unstarted?: boolean;
   /** {@link Born} */
   readonly born?: boolean;
 }
@@ -37,14 +33,13 @@ export class Check {
     return recorded.snap;
   }
 
-  /** {@link Hold}  {@link Reseeded} */
+  /** {@link Hold} */
   async field(asked: Asked): Promise<Snap> {
     const recorded = new Recorded(this.reads);
     try {
       return await this.#field(asked, recorded);
     } catch (error) {
       if (!Container.unnamedError(error)) throw error;
-      await recorded.own(asked.field, asked.writer);
       return recorded.snap;
     }
   }
@@ -55,26 +50,13 @@ export class Check {
       kind: "digest",
       digest: asked.digest,
     });
-    if (field === undefined) {
-      if (asked.unstarted === true) return recorded.snap;
-      const first = { version: FIRST, seed: asked.digest };
-      recorded.kept =
-        (await new Own(recorded).kept(asked.field, asked.writer, first)) !== undefined;
-      if (!recorded.kept) await recorded.own(asked.field, asked.writer);
-      return recorded.snap;
-    }
+    if (field === undefined) return recorded.snap;
     const named = await new Dictionary(recorded, asked.field, field.control).read(asked.writer);
-    if (asked.digest !== field.control.digest) {
-      await recorded.own(asked.field, asked.writer);
-      return recorded.snap;
-    }
+    if (asked.digest !== field.control.digest) return recorded.snap;
     const own = named?.index ?? PENDING;
     const tie = writerTie(asked.writer);
     if (asked.whole === true) {
       await field.all();
-      for (const row of await recorded.own(asked.field, asked.writer))
-        for (const record of Records.decode(row.records, row.writer).records)
-          await field.need(Records.folded(record), own);
       for (const bytes of asked.ops) {
         const ops = Addressed.decode(new Uint8Array(bytes), tie);
         if (!(await field.knows(ops, own))) return recorded.snap;
@@ -82,10 +64,6 @@ export class Check {
       }
       return recorded.snap;
     }
-    const owned = new Own(recorded);
-    const kept = await owned.kept(asked.field, asked.writer, field.control);
-    recorded.kept = kept !== undefined;
-    await owned.apply(field, asked.writer, own, kept);
     for (const bytes of asked.ops) {
       const ops = Addressed.decode(new Uint8Array(bytes), tie);
       if (!(await field.knows(ops, own))) return recorded.snap;

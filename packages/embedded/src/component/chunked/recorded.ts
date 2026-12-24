@@ -3,7 +3,6 @@ import type { Doc, Id } from "../server";
 import type { Address } from "../../sequence/chunk/fold";
 import { type Held, type Snap, asked, spelled } from "./snapshot";
 import type { Reads } from "./store";
-import type { Cursor } from "./version";
 import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 
 const empty = (): Held => ({
@@ -11,7 +10,6 @@ const empty = (): Held => ({
   bodies: [],
   maps: [],
   names: [],
-  rows: [],
   markers: [],
   admissions: [],
   counters: [],
@@ -21,8 +19,6 @@ export class Recorded implements Reads {
   readonly held: Held = empty();
   readonly #kept = new Set<string>();
   readonly #asked = new Set<string>();
-  /** {@link Hold} */
-  kept = false;
   #floor: number | undefined;
 
   constructor(private readonly reads: Reads) {}
@@ -36,7 +32,6 @@ export class Recorded implements Reads {
       snapshot: this.snapshot,
       ...this.held,
       asked: [...this.#asked],
-      ...(this.kept ? { kept: true as const } : {}),
       ...(this.#floor === undefined ? {} : { floor: this.#floor }),
     };
   }
@@ -117,45 +112,6 @@ export class Recorded implements Reads {
     const docs = await this.reads.names(field);
     this.#range(this.held.names, docs, asked("names", field));
     return docs;
-  }
-
-  async rows(
-    field: string,
-    cursor: Cursor,
-    upto: bigint,
-    limit: number,
-  ): Promise<Doc<"chunkRows">[]> {
-    const docs = await this.reads.rows(field, cursor, upto, limit);
-    this.#range(this.held.rows, docs, asked("rows", field, cursor, upto, limit));
-    return docs;
-  }
-
-  async oldest(field: string, cursor: Cursor): Promise<Doc<"chunkRows"> | null> {
-    const doc = await this.reads.oldest(field, cursor);
-    this.#range(this.held.rows, [doc], asked("oldest", field, cursor));
-    return doc;
-  }
-
-  async own(field: string, writer: string): Promise<Doc<"chunkRows">[]> {
-    const docs = await this.reads.own(field, writer);
-    this.#range(this.held.rows, docs, asked("own", field, writer));
-    return docs;
-  }
-
-  async row(id: Id<"chunkRows">): Promise<Doc<"chunkRows"> | null> {
-    return this.#one(this.held.rows, await this.reads.row(id), asked("row", id));
-  }
-
-  async status(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
-    const doc = await this.reads.status(field, writer);
-    this.#range(this.held.rows, [doc], asked("status", field, writer));
-    return doc;
-  }
-
-  async newest(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
-    const doc = await this.reads.newest(field, writer);
-    this.#range(this.held.rows, [doc], asked("newest", field, writer));
-    return doc;
   }
 
   async markers(writer: string): Promise<Doc<"chunkMarkers">[]> {

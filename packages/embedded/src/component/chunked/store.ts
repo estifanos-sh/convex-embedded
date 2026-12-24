@@ -8,8 +8,7 @@ import type { Admitted } from "./log";
 import { ConvexReads, type Span } from "./reads";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Usage } from "../../lib/limit";
-import type { Cursor } from "./version";
-import type { Parted, Slice, Cursor as CursorLaw } from "../../../../../docs/spec/fields/log.yaml";
+import type { Parted, Slice } from "../../../../../docs/spec/fields/log.yaml";
 
 export type Chunked =
   | "chunkHeads"
@@ -40,13 +39,6 @@ export interface Reads {
   bodies(field: string): Promise<Doc<"chunkBodies">[]>;
   maps(field: string, since: number): Promise<Doc<"chunkMaps">[]>;
   names(field: string): Promise<Doc<"chunkNames">[]>;
-  rows(field: string, cursor: Cursor, upto: bigint, limit: number): Promise<Doc<"chunkRows">[]>;
-  /** {@link CursorLaw} */
-  oldest(field: string, cursor: Cursor): Promise<Doc<"chunkRows"> | null>;
-  own(field: string, writer: string): Promise<Doc<"chunkRows">[]>;
-  status(field: string, writer: string): Promise<Doc<"chunkRows"> | null>;
-  newest(field: string, writer: string): Promise<Doc<"chunkRows"> | null>;
-  row(id: Id<"chunkRows">): Promise<Doc<"chunkRows"> | null>;
   markers(writer: string): Promise<Doc<"chunkMarkers">[]>;
   marker(id: Id<"chunkMarkers">): Promise<Doc<"chunkMarkers"> | null>;
   hosted(field: string): Promise<Doc<"chunkHosted"> | null>;

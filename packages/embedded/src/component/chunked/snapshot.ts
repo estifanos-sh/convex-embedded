@@ -8,7 +8,6 @@ import type { Doc, Id } from "../server";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Further } from "./further";
 import type { Reads } from "./store";
-import type { Cursor } from "./version";
 
 export interface Snap {
   readonly snapshot: bigint;
@@ -16,12 +15,10 @@ export interface Snap {
   readonly bodies: Doc<"chunkBodies">[];
   readonly maps: Doc<"chunkMaps">[];
   readonly names: Doc<"chunkNames">[];
-  readonly rows: Doc<"chunkRows">[];
   readonly markers: Doc<"chunkMarkers">[];
   readonly admissions: Doc<"admissions">[];
   readonly counters?: Doc<"chunkHosted">[];
   readonly asked: readonly string[];
-  readonly kept?: true;
   /** docs/spec/sync/reset.md, Ids */
   readonly floor?: number;
 }
@@ -31,19 +28,13 @@ export interface Held {
   bodies: Doc<"chunkBodies">[];
   maps: Doc<"chunkMaps">[];
   names: Doc<"chunkNames">[];
-  rows: Doc<"chunkRows">[];
   markers: Doc<"chunkMarkers">[];
   admissions: Doc<"admissions">[];
   counters: Doc<"chunkHosted">[];
 }
 
-export const asked = (read: string, ...args: readonly (string | number | bigint | Cursor)[]) =>
-  [
-    read,
-    ...args.map((arg) =>
-      typeof arg === "object" ? `${arg.ts}.${arg.seq}.${arg.through ?? ""}` : `${arg}`,
-    ),
-  ].join("\u0000");
+export const asked = (read: string, ...args: readonly (string | number)[]) =>
+  [read, ...args.map(String)].join("\u0000");
 
 /** docs/spec/fields/kinds.yaml, Composed */
 export const spelled = (address: Address | undefined): string[] =>
@@ -59,8 +50,6 @@ export class Snapshot implements Reads {
   readonly #maps = new Map<string, Doc<"chunkMaps">>();
   readonly #asked: ReadonlySet<string>;
   readonly snapshot: bigint;
-  /** {@link Hold} */
-  readonly kept: boolean;
   readonly #floor: number | undefined;
 
   constructor(
@@ -68,7 +57,6 @@ export class Snapshot implements Reads {
     private readonly further?: Further,
   ) {
     this.snapshot = snap.snapshot;
-    this.kept = snap.kept === true;
     this.#floor = snap.floor;
     this.#asked = new Set(snap.asked);
     this.#held = {
@@ -90,17 +78,16 @@ export class Snapshot implements Reads {
   }
 
   /** {@link Born} */
-  static born(this: void, field: string, writer: string, snapshot: bigint): Snap {
+  static born(this: void, field: string, snapshot: bigint): Snap {
     return {
       snapshot,
       heads: [],
       bodies: [],
       maps: [],
       names: [],
-      rows: [],
       markers: [],
       admissions: [],
-      asked: [asked("head", field), asked("newest", field, writer), asked("own", field, writer)],
+      asked: [asked("head", field)],
     };
   }
 
@@ -211,66 +198,6 @@ export class Snapshot implements Reads {
       asked("names", field),
       field,
     );
-  }
-
-  rows(field: string, cursor: Cursor, upto: bigint, limit: number): Promise<Doc<"chunkRows">[]> {
-    const docs = this.#held.rows
-      .filter(
-        (doc) =>
-          doc.field === field &&
-          Snapshot.#past(doc, cursor) &&
-          (typeof doc.ts !== "bigint" || doc.ts <= upto),
-      )
-      .sort((a, b) => compare(Snapshot.#ts(a), Snapshot.#ts(b)) || compare(a.seq, b.seq))
-      .slice(0, limit);
-    return this.#range(docs, asked("rows", field, cursor, upto, limit));
-  }
-
-  oldest(field: string, cursor: Cursor): Promise<Doc<"chunkRows"> | null> {
-    const found = this.#held.rows.find((doc) => doc.field === field && Snapshot.#past(doc, cursor));
-    return this.#range(found ?? null, asked("oldest", field, cursor));
-  }
-
-  static #past(this: void, doc: Doc<"chunkRows">, cursor: Cursor): boolean {
-    return (
-      (doc.ts !== cursor.ts || doc.seq > cursor.seq) &&
-      (typeof doc.ts !== "bigint" || doc.ts >= cursor.ts)
-    );
-  }
-
-  own(field: string, writer: string): Promise<Doc<"chunkRows">[]> {
-    const docs = this.#held.rows.filter((doc) => doc.field === field && doc.writer === writer);
-    return this.#range(docs, asked("own", field, writer));
-  }
-
-  row(id: Id<"chunkRows">): Promise<Doc<"chunkRows"> | null> {
-    return this.#one(
-      this.#held.rows.find((doc) => doc._id === id),
-      asked("row", id),
-    );
-  }
-
-  status(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
-    return this.#range(this.#end(field, writer, -1), asked("status", field, writer));
-  }
-
-  newest(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
-    return this.#range(this.#end(field, writer, 1), asked("newest", field, writer));
-  }
-
-  static #ts(this: void, doc: Doc<"chunkRows">): bigint {
-    return typeof doc.ts === "bigint" ? doc.ts : 0n;
-  }
-
-  #end(field: string, writer: string, way: 1 | -1): Doc<"chunkRows"> | null {
-    const ts = Snapshot.#ts;
-    let end: Doc<"chunkRows"> | null = null;
-    for (const doc of this.#held.rows) {
-      if (doc.field !== field || doc.writer !== writer) continue;
-      const order = end === null ? way : compare(ts(doc), ts(end)) || compare(doc.seq, end.seq);
-      if (order === way) end = doc;
-    }
-    return end;
   }
 
   markers(writer: string): Promise<Doc<"chunkMarkers">[]> {

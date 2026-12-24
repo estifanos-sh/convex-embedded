@@ -497,7 +497,7 @@ export class Field {
 
   /** {@link Hosted} {@link Reseeded} */
   static fresh(this: void, field: string, kind: Kind, value: Value): Value {
-    const reads = new Snapshot(Snapshot.born(field, new Authors(field).hosted.hex, 0n));
+    const reads = new Snapshot(Snapshot.born(field, 0n));
     const place = { field, table: "", rowId: "", name: "" };
     const opened = Field.seeded(reads, Field.first(place, kind, value), kind, value);
     new Asks(opened.#adopting(value)).held();
@@ -507,7 +507,7 @@ export class Field {
   static *#naming(this: void, kind: Kind, value: Value, adopted?: number): Asked<Value> {
     if (!unnamedValue(kind, value)) return value;
     const place = { field: "", table: "", rowId: "", name: "" };
-    const reads = new Snapshot(Snapshot.born("", "", 0n));
+    const reads = new Snapshot(Snapshot.born("", 0n));
     const first = Field.first(place, kind, value);
     const at =
       adopted === undefined

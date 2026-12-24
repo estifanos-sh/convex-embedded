@@ -64,7 +64,7 @@ export class Stale implements Source {
     const writer = await check.writer(asking.writer);
     const { row: stood } = await Contract.open(this.ctx.db);
     const fields: Checked["fields"][number][] = [];
-    for (const { field, table, name, ops, unstarted } of asking.fields) {
+    for (const { field, table, name, ops } of asking.fields) {
       const { value, digest, entry, bytes } = this.#row(field);
       const snap = await check.field({
         field,
@@ -73,7 +73,6 @@ export class Stale implements Source {
         whole: asking.whole,
         digest,
         ops,
-        ...(unstarted === undefined ? {} : { unstarted }),
       });
       fields.push({ value, digest, ...(entry === undefined ? {} : { entry }), bytes, snap });
     }

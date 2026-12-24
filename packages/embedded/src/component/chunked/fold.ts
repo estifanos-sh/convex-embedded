@@ -15,12 +15,11 @@ import type { Doc } from "../server";
 import { type First, Field, type Row, type Stored, type Written } from "./field";
 import { Authors } from "./authors";
 import { Dictionary, type Entry, type Last } from "./dictionary";
-import { Own } from "./own";
 import { type Logged, Records } from "./records";
 import { Bodies } from "./bodies";
 import { Folds, type Landed } from "./folds";
 import { type Fields, type Patch, type Store, sameAddress, stored } from "./store";
-import { FIRST, type Pair, type Version, sameVersion } from "./version";
+import { FIRST, type Pair, type Version, sameVersion, unseeded } from "./version";
 import type {
   Collected,
   Flipped,
@@ -664,7 +663,10 @@ export class Folder {
 
   /** {@link Hold} */
   async #own(field: Field, row: Owned, given: Given, bound: number): Promise<void> {
-    if (Own.replaced(field, row) || (row.seed !== undefined && row.seed !== field.control.seed))
+    if (
+      unseeded(row.pair?.control, field.control.seeded) ||
+      (row.seed !== undefined && row.seed !== field.control.seed)
+    )
       throw new ConvexError({ embeddedRekey: true });
     if (field.raw) throw new ConvexError({ code: FLIPS.raw });
     const records = Records.decode(row.records, row.writer).records;

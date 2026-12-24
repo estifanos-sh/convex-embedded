@@ -6,16 +6,13 @@ import { runAuthor } from "../../sequence/chunk/key";
 import { Author } from "../../sequence/chunk/author";
 import type { Kind } from "../../sequence/schema";
 import { equalValues } from "../../sequence/values";
-import { EmbeddedInvariantError } from "../../lib/error";
 import { Hex } from "../../lib/digest";
-import { LIMITS } from "../../lib/limits";
 import { Admit, type Check } from "./admit";
 import type { Kept } from "./applied";
 import type { Asked } from "./check";
 import { Dictionary, type Entry } from "./dictionary";
 import { Field, PENDING } from "./field";
 import type { Further } from "./further";
-import { Own } from "./own";
 import { type Logged, writerTie } from "./records";
 import type { Tie } from "../../sequence/chunk/tie";
 import { type Snap, Snapshot } from "./snapshot";
@@ -105,10 +102,6 @@ export class Head {
         await field.lay();
         adopted = await field.render();
       }
-      const held = reads.kept ? (await reads.newest(asked.field, asked.writer))?.kept : undefined;
-      if (reads.kept && held === undefined)
-        throw new EmbeddedInvariantError("chunked: a kept state its check read unheld");
-      await new Own(reads).apply(field, asked.writer, own, held);
     }
     return new Head(
       field,
@@ -280,17 +273,5 @@ export class Head {
 
   get reads(): Snapshot {
     return this.snap;
-  }
-
-  /** {@link Hold} {@link Raw} */
-  get kept(): Kept | undefined {
-    const field = this.field;
-    if (field.adopting || field.raw) return undefined;
-    const docs = field.moved;
-    let bytes = 0;
-    for (const doc of docs) bytes += doc.bytes.byteLength;
-    if (bytes > LIMITS.documentBytes / 2) return undefined;
-    const { version, seed } = field.control;
-    return { version, seed, bytes: field.bytes, docs };
   }
 }
