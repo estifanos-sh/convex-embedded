@@ -8998,6 +8998,93 @@ export class Replay {
     return { answered: answered.join(", again "), followed };
   }
 
+  /** Two devices that opened a body a write outside left over its log, each typing before the other's
+   * fold reached it (`plain`, a body the log itself wrote): `followed`, keyed on that value laid over the log, as a follow hands it; `early`,
+   * on the value alone, as a page hands it; or `vanished`, on the laid value once the write was taken
+   * back and the log moved on under its numbers. What each first push answers, how many documents it
+   * read, and the body once each record sent back was keyed again on the state a follow then hands. */
+  async #overlaid(
+    way: "plain" | "followed" | "early" | "vanished",
+  ): Promise<{ readonly answered: string; readonly read: number[]; readonly body: string }> {
+    const { key, id, viewed } = await this.#grown();
+    const page = "outside";
+    const patch = async (body: string): Promise<void> => {
+      await this.#store.write(async (ctx) => {
+        await ctx.app.patch(id, { body });
+      });
+    };
+    if (way === "plain") await this.#registry.mutation("notes:jot", { id, body: page });
+    else await patch(page);
+    await this.#registry.drain(JOBS);
+    const opened = async (writer: string): Promise<Viewed> => {
+      const laid = await this.#view(key, "body", new Map(), new Map(), writer);
+      if (way !== "early") return laid;
+      const { ref: field, rowId, table } = laid;
+      const kind = this.#kind("body");
+      return await this.#store.read(this.#store.now, async (ctx) => {
+        const first = Field.first({ field, table, rowId, name: "body" }, kind, page);
+        const alone = Field.seeded(queried(ctx), first, kind, page);
+        await alone.all();
+        return { ...laid, field: alone, stored: false };
+      });
+    };
+    const typing = [
+      ["e5".repeat(16), (text: string) => `A ${text}`],
+      ["e6".repeat(16), (text: string) => `${text} B`],
+    ] as const;
+    const views: Viewed[] = [];
+    for (const [writer] of typing) views.push(await opened(writer));
+    if (way === "vanished") {
+      await patch(viewed);
+      // Past a chunk's bound, so the log numbers new chunks where the laid value numbered its own.
+      const between = `${viewed.slice(0, 100)}${"xy".repeat(4_000)}${viewed.slice(100)}`;
+      await this.#registry.mutation("notes:jot", { id, body: between });
+      await this.#registry.drain(JOBS);
+    }
+    const push = async (at: number, view: Viewed): Promise<string> => {
+      const typed = typing[at];
+      if (typed === undefined) this.#fail("threw", `no device ${at}`);
+      const [writer, type] = typed;
+      const body = type(valueText(await view.field.render()));
+      const held = { ...(await this.#held(view, "body", body, 0)), argument: "body" };
+      const sent = this.#sent(
+        "jot",
+        { id, body },
+        0,
+        key,
+        false,
+        [held],
+        undefined,
+        () => undefined,
+      );
+      try {
+        await this.#push([{ ...sent, asked: true }], writer);
+        if (this.#answers.get(0) !== "stale") return this.#answers.get(0) ?? "nothing";
+        // Another's typing moved the text since: it goes again on the merged one.
+        await this.#push([{ ...sent, asked: true, prepared: true }], writer);
+        return `stale then ${this.#answers.get(0) ?? "nothing"}`;
+      } catch (error) {
+        if (Push.rekeyed(error)) return "keyed again";
+        if (Push.unread(error)) return "unread";
+        throw error;
+      }
+    };
+    const answered: string[] = [];
+    const read: number[] = [];
+    for (const [at, view] of views.entries()) {
+      const before = this.#store.counted.read;
+      const first = await push(at, view);
+      read.push(this.#store.counted.read - before);
+      answered.push(first);
+      if (first !== "keyed again") continue;
+      const [writer] = typing[at] ?? typing[0];
+      const again = await push(at, await this.#view(key, "body", new Map(), new Map(), writer));
+      if (again !== "merge") answered.push(`then ${again}`);
+    }
+    await this.#registry.drain(JOBS);
+    return { answered: answered.join(), read, body: valueText(this.#rowValue(key, "body")) };
+  }
+
   /** What a follow under the capability a barred reader was last handed answers, before anyone writes
    * the body, once it is written, asked again with nothing written since, and once it is written back
    * as his page showed it: a body written through its log, one with a log written outside Embedded,
@@ -9287,6 +9374,34 @@ export class Replay {
               written.answered,
               alone.answered,
             ]);
+          }
+          // docs/spec/fields/log.yaml, Reseeded; lean/Embedded/Told.lean, all_stay, counted_wrong
+          const followed = await new Replay(this.seed).#overlaid("followed");
+          this.#say(`overlaid followed: ${JSON.stringify(followed)}`);
+          const plain = await new Replay(this.seed).#overlaid("plain");
+          // The first push replaces the log's documents (docs/spec/fields/log.yaml, Reseeded).
+          if ((followed.read[1] ?? 0) > (plain.read[1] ?? 0))
+            this.#fail(
+              "read",
+              `a record typed on a body written outside over its log read ${followed.read[1]} documents, and one typed on the log's own ${plain.read[1]}`,
+            );
+          if (followed.answered !== plain.answered || followed.body !== "A outside B")
+            this.#fail(
+              "lost",
+              `two devices each typed on a body written outside over its log, and it stands ${JSON.stringify(followed.body)}, answered ${followed.answered}`,
+            );
+          for (const [way, said] of [
+            [
+              "early",
+              "two devices' records of a body written outside over its log, keyed on it alone,",
+            ],
+            [
+              "vanished",
+              "two devices' records of a body written outside and taken back, its log moved on,",
+            ],
+          ] as const) {
+            const { answered } = await new Replay(this.seed).#overlaid(way);
+            this.#alike(`overlaid ${way}`, said, [answered, "keyed again,keyed again"]);
           }
           const logged = await new Replay(this.seed).#followedBarred("logged");
           const outside = await new Replay(this.seed).#followedBarred("outside");

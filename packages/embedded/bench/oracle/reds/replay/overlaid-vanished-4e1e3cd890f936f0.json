@@ -1,0 +1,6 @@
+{
+  "side": "replay",
+  "check": "overlaid vanished",
+  "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+  "cause": "two devices type on a body written outside over its log, the write is taken back, and the log folds on. A record names the version it was keyed at and never the seed under it, so its counter passes for one of the log's (packages/embedded/src/component/chunked/version.ts, unseeded), the log has given its next chunks the numbers the vanished value's had, and the records are answered `stale`, then folded where nobody typed them (lean/Embedded/Told.lean, counted_wrong)"
+}
