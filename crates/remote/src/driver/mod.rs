@@ -1668,6 +1668,7 @@ impl RemoteDriver {
     fn retry(&mut self) {
         self.session.ops.reconnect.fired();
         self.attach.fired();
+        self.pushes.retry.fired();
         self.uploads.retry();
         self.downloads.retry();
     }
@@ -2886,6 +2887,7 @@ impl RemoteDriver {
         let session = self.session.retrying();
         let retrying = session.is_some()
             || self.attach.waiting()
+            || self.pushes.retry.waiting()
             || self.uploads.retrying()
             || self.downloads.retrying();
         if retrying {
@@ -2896,7 +2898,10 @@ impl RemoteDriver {
                 .reconnect
                 .arm(session.clock, close, &mut session.entropy);
         }
-        let failing = self.attach.failing() || self.uploads.failing() || self.downloads.failing();
+        let failing = self.attach.failing()
+            || self.pushes.retry.failing()
+            || self.uploads.failing()
+            || self.downloads.failing();
         if self.session.ops.reconnect.unsynced()
             && !retrying
             && !failing

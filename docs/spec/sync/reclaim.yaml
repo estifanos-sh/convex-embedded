@@ -253,7 +253,8 @@ Fresh:
 
 Sealed:
   rule: >-
-    The current writer's calls name each writer a fresh writer at its store's open retired once
+    The current writer's calls, but a record sent alone (sync/push.yaml, Resent), name each writer a
+    fresh writer at its store's open retired once
     none of that writer's records is queued, one a push barrier holds back included, and no call waits at a barrier among them (mutations/online.yaml, Offline), until a call naming it is answered; a store with none
     to send makes a call of no records that names them, armed and fenced as any send, so a member's placed record of
     the writer is decided without a later write (`lean/Embedded/Cut.lean`, `Peers.push`). A call

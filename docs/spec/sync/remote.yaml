@@ -74,7 +74,7 @@ Clocked:
 
 Retried:
   rule: >-
-    Each lane that waits after a failure (the identity reads, the upload and download walks)
+    Each lane that waits after a failure (the identity reads, a push with no record, the upload and download walks)
     stands clear, waiting for the reconnect clock, or retrying after it fired until what failed
     succeeds; the clock fires or the network comes up to end every such wait at once, and the
     failures start over once everything that failed has succeeded and the session has synced past

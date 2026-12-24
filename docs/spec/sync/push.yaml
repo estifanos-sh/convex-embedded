@@ -158,15 +158,16 @@ Refused:
 Resent:
   rule: >-
     A call fails untyped when its answer is an error result no handler threw or its socket closes
-    1011 while a record is on it (Untyped). On the device's session a 1011 is also what a query's
-    system error, the sync worker's own timeout or an error after a commit raises, so that failure
-    blames no record: the device leaves the session and sends its first unanswered record again
-    alone (Alone), on a session of its own that holds no query subscription and carries no other
-    call, its `upload` and `forward` calls held until that record is answered. Only a record that
+    1011 (Untyped). A 1011 is also what a query's system error, another call's, the sync worker's
+    own timeout or an error after a commit raises, so no untyped failure blames a record until that
+    record has failed alone. The failure of a call with no
+    record waits and goes again (Untyped). After any other the device leaves the session and sends its first unanswered record again alone (Alone, and
+    Isolated for one it had prepared first), on a session of its own that holds no query subscription and carries no other
+    call, names no writer to seal (sync/reclaim.yaml, Sealed), its `upload` and `forward` calls held until that record is answered. Only a record that
     fails untyped again there, the one call of a session nothing else shares, goes as a stub
     (Stubbed), which carries the record's seed, so a counter the deployment already filed answers its receipt, matched by that seed alone (mutations/admission.yaml, Claim) and only a counter never filed is filed
     refused in the deployment's words (Refused): a record that committed is never stubbed, a 1011 from a query or another call refuses no valid write, a record whose failure is deterministic is
-    refused on its second attempt, and none is retried forever. A stub that fails untyped ends replication (Ended; Untyped). A record answered behind the settle (fields/log.yaml, Hold) parks (Parked), holding its row and the control version it was answered at: the device leaves the session, so nothing pipelined after the record is filed first, sends nothing, and on the first version past that one its page watch delivers (Folded) pipelines again from the record, the same counter and seed. A failure while parked blames no record, for none is on the wire. A record answered `stale` (fields/log.yaml, Prepared) is sent again once (Prepared), as its answer arrives, the same counter and seed, prepared first: a fresh call whose first crossing prepares it from the deployment's head and whose transaction runs its handler once on what it prepared, so it is never answered `stale` again and no wait follows it: its filing crossing that still finds an argument other than the one it prepared, which only a fault can cause, files the record refused `EMBEDDED_REJECTED`, the invariant its error's data (Refused), so its counter is spent in order and the device keeps it as a `rejected` revision from that receipt, its handler run no third time; one that fails untyped goes as its stub (Stubbed), as a record sent alone does. Once the record is answered the device pipelines again on its
+    refused the first time it fails alone, and none is retried forever. A stub that fails untyped ends replication (Ended; Untyped). A record answered behind the settle (fields/log.yaml, Hold) parks (Parked), holding its row and the control version it was answered at: the device leaves the session, so nothing pipelined after the record is filed first, sends nothing, and on the first version past that one its page watch delivers (Folded) pipelines again from the record, the same counter and seed. A failure while parked blames no record, for none is on the wire. A record answered `stale` (fields/log.yaml, Prepared) is sent again once (Prepared), as its answer arrives, the same counter and seed, prepared first: a fresh call whose first crossing prepares it from the deployment's head and whose transaction runs its handler once on what it prepared, so it is never answered `stale` again and no wait follows it: its filing crossing that still finds an argument other than the one it prepared, which only a fault can cause, files the record refused `EMBEDDED_REJECTED`, the invariant its error's data (Refused), so its counter is spent in order and the device keeps it as a `rejected` revision from that receipt, its handler run no third time; one that fails untyped goes again alone, still prepared first (Isolated). Once the record is answered the device pipelines again on its
     session. A close Convex marks as load (1013: a full queue, a conflict past Convex's retries) or
     the network's sends the unanswered calls again as they were, in the same state. An answer a
     socket took with it, a commit's among them, is answered again from the receipt, and what the
@@ -181,6 +182,7 @@ Resent:
       Parked: { holds: { row: id, version: u32 }, ends: [Folded] }
       Ended: {}
       Prepared: {}
+      Isolated: {}
     inputs:
       {
         Answered: {},
@@ -193,7 +195,8 @@ Resent:
     transitions:
       Piped: { Answered: Piped, Untyped: Alone, Again: Piped, Busy: Parked, Stale: Prepared }
       Alone: { Answered: Piped, Untyped: Stubbed, Again: Alone, Busy: Parked, Stale: Prepared }
-      Prepared: { Answered: Piped, Untyped: Stubbed, Again: Prepared, Busy: Parked }
+      Prepared: { Answered: Piped, Untyped: Isolated, Again: Prepared, Busy: Parked }
+      Isolated: { Answered: Piped, Untyped: Stubbed, Again: Isolated, Busy: Parked }
       Stubbed: { Answered: Piped, Untyped: Ended, Again: Stubbed }
       Parked: { Answered: Piped, Untyped: Parked, Again: Parked, Folded: Piped }
 
@@ -273,8 +276,19 @@ Untyped:
     its after-image kept as a `rejected` revision (mutations/revisions.yaml), and the calls behind
     it go on. A stub's own untyped failure, which no record explains, ends replication
     `EMBEDDED_INVARIANT` in the deployment's words, its records kept queued for the next start
-    (sync/replication.yaml, Terminal).
-  from: [Batch, Resent, sync/replication.Terminal, principles.NoLoss, principles.Typed]
+    (sync/replication.yaml, Terminal). A call with no record, as the one that seals a retired writer
+    (sync/reclaim.yaml, Sealed), never ends replication however often it fails untyped: the device
+    waits on its reconnect clock (sync/remote.yaml, Clocked, Retried) and sends what it then owes,
+    on the same socket after an error result, whose queries stand, and on the next after a 1011.
+  from:
+    [
+      Batch,
+      Resent,
+      sync/remote.Retried,
+      sync/replication.Terminal,
+      principles.NoLoss,
+      principles.Typed,
+    ]
 
 Forward:
   rule: >-

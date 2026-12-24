@@ -193,10 +193,11 @@ order: one past the next is answered `out-of-order` and sent again; one minting 
 clock is answered `clock` and authored again past it. A resend of a settled counter with the same
 claim is answered its receipt, never applied twice. A record pushed under another identity than the
 one its replica was first admitted under is answered `unbound`: it settles nothing and stays queued
-until a session of its own identity pushes it. A call the deployment fails untyped, or whose socket
-closes before its answer, is never resent whole: its records go again in smaller calls, and a
-record that fails alone is refused `EMBEDDED_REJECTED` unrun and archived
-(`docs/spec/sync/push.yaml, Untyped`). A mutation no device ran (internal, scheduled, cron, a
+until a session of its own identity pushes it. A call whose answer the network lost goes again as it
+was. A call that fails untyped, or whose socket Convex closes with an internal error, blames no
+record yet: the oldest unanswered one goes again alone, and only a record that fails alone is
+refused `EMBEDDED_REJECTED` unrun and archived. A call with no record to blame waits on the
+reconnect clock and goes again however often it fails (`docs/spec/sync/push.yaml, Resent, Untyped`). A mutation no device ran (internal, scheduled, cron, a
 client's direct call) writes each field as a row of the field's hosted writer at head, in the
 mutation's own transaction, so every later mutation reads its write, and every query once its settle
 folds it.

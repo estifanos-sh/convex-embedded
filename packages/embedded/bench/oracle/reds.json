@@ -9774,20 +9774,6 @@
   {
     "side": "scale",
     "harness": "driver gates",
-    "gate": "L2 sealed: a call naming a retired writer after an untyped failure",
-    "owner": "trust fixes (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
-    "cause": "a push with no record, which a store sends to seal the writer a fresh one retired, has nothing to send again alone: PushLane::rolled answers its first untyped failure, or a 1011 close naming a Convex limit, with a fault, so replication ends EMBEDDED_INVARIANT until the host starts it or the network comes back up. A 1011 is also what another call or a query of the session raises and blames no record (docs/spec/sync/push.yaml, Resent), so a query past a limit ends a device that has nothing queued"
-  },
-  {
-    "side": "scale",
-    "harness": "driver gates",
-    "gate": "L2 sealed: a call naming a retired writer after a close naming a Convex limit",
-    "owner": "trust fixes (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
-    "cause": "a push with no record, which a store sends to seal the writer a fresh one retired, has nothing to send again alone: PushLane::rolled answers its first untyped failure, or a 1011 close naming a Convex limit, with a fault, so replication ends EMBEDDED_INVARIANT until the host starts it or the network comes back up. A 1011 is also what another call or a query of the session raises and blames no record (docs/spec/sync/push.yaml, Resent), so a query past a limit ends a device that has nothing queued"
-  },
-  {
-    "side": "scale",
-    "harness": "driver gates",
     "gate": "driver asked: one record pushed while n and 10n held pages each withhold hosted rows, the record inserting one row",
     "owner": "asked-own (T-01a29bd5-e7d9-759a-905c-4bb10e3855cd)",
     "cause": "a record's push carries every ask the session owes, 10 at 10 held pages and 100 at 100 on main 8094c0a3, where only the page the row lands in is the write's to wait on: each ask written reruns its page's read before the deployment's transition carries the commit (docs/spec/sync/pages.yaml, Unreturned; docs/spec/principles.yaml, Cost); in the 10,000-page web fill the first create's push wrote 46 asks and the next push released the same 46"
@@ -11365,61 +11351,5 @@
     "entropy": 181,
     "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
     "cause": "seed 181: a savepoint the deployment answered holds the page's space by its hosted id, and the restore's run patches it over the row as written, so the row names its space by an id no membership row is filed by, its member lookup by index misses, and the next title edit is refused NOT_FOUND to the page's owner (docs/spec/storage/ids.md, Reached)"
-  },
-  {
-    "side": "scale",
-    "harness": "driver gates",
-    "gate": "L2 sealed: a call naming a retired writer again after each of n untyped failures",
-    "owner": "trust fixes (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
-    "cause": "a push with no record that fails untyped, or whose socket closes 1011, ends replication at its first failure (PushLane::rolled), so the work it owed is never sent again and no wait follows (docs/spec/sync/push.yaml, Resent, Untyped; docs/spec/sync/remote.yaml, Retried)"
-  },
-  {
-    "side": "scale",
-    "harness": "driver gates",
-    "gate": "L2 sealed: a call naming a retired writer again after each of n closes naming a Convex limit",
-    "owner": "trust fixes (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
-    "cause": "a push with no record that fails untyped, or whose socket closes 1011, ends replication at its first failure (PushLane::rolled), so the work it owed is never sent again and no wait follows (docs/spec/sync/push.yaml, Resent, Untyped; docs/spec/sync/remote.yaml, Retried)"
-  },
-  {
-    "side": "scale",
-    "harness": "driver gates",
-    "gate": "L2 sealed: the waits after untyped failures in a row, and after an answer",
-    "owner": "trust fixes (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
-    "cause": "a push with no record that fails untyped, or whose socket closes 1011, ends replication at its first failure (PushLane::rolled), so the work it owed is never sent again and no wait follows (docs/spec/sync/push.yaml, Resent, Untyped; docs/spec/sync/remote.yaml, Retried)"
-  },
-  {
-    "side": "scale",
-    "harness": "driver gates",
-    "gate": "L2 sealed: the waits after closes naming a Convex limit in a row, and after an answer",
-    "owner": "trust fixes (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
-    "cause": "a push with no record that fails untyped, or whose socket closes 1011, ends replication at its first failure (PushLane::rolled), so the work it owed is never sent again and no wait follows (docs/spec/sync/push.yaml, Resent, Untyped; docs/spec/sync/remote.yaml, Retried)"
-  },
-  {
-    "side": "scale",
-    "harness": "driver gates",
-    "gate": "L2 sealed: a held page's queries once the sealing call failed untyped 8 times on their session",
-    "owner": "trust fixes (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
-    "cause": "a push with no record that fails untyped ends replication at its first failure (PushLane::rolled), so it is never sent again on the session that answered it, whose queries stand (docs/spec/sync/push.yaml, Untyped)"
-  },
-  {
-    "side": "scale",
-    "harness": "driver gates",
-    "gate": "L2 resent: a record failed untyped beside a retired writer to seal, then sent alone and answered",
-    "owner": "trust fixes (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
-    "cause": "PushLane::batch names the retired writers to seal on whatever goes next, a record sent alone and its stub included, so a failure of the sealing is laid on a valid record (docs/spec/sync/push.yaml, Resent; docs/spec/sync/reclaim.yaml, Sealed)"
-  },
-  {
-    "side": "scale",
-    "harness": "driver gates",
-    "gate": "L2 resent: a record prepared again after `stale`, its session closed naming a Convex limit",
-    "owner": "trust fixes (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
-    "cause": "Resent::untyped counts a record prepared again after `stale` as already sent alone, so a 1011 on the session it shares with the device's queries sends it as its refusal, EMBEDDED_REJECTED, though a query past its limit may have closed the socket (docs/spec/sync/push.yaml, Resent)"
-  },
-  {
-    "side": "scale",
-    "harness": "driver gates",
-    "gate": "L2 resent: a record prepared again after `stale`, sent alone once its session closed",
-    "owner": "trust fixes (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
-    "cause": "Resent::untyped counts a record prepared again after `stale` as already sent alone, so a 1011 on the session it shares with the device's queries sends it as its refusal, EMBEDDED_REJECTED, though a query past its limit may have closed the socket (docs/spec/sync/push.yaml, Resent)"
   }
 ]

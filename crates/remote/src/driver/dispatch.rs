@@ -539,6 +539,10 @@ enum Resent {
     Prepared {
         counter: u64,
     },
+    /// docs/spec/sync/push.yaml, Resent
+    Isolated {
+        counter: u64,
+    },
     Ended,
 }
 
@@ -549,7 +553,7 @@ impl Resent {
             Self::Stubbed { refusal, .. } => State::Stub(*refusal),
             Self::Parked { .. } => State::Parked,
             Self::Ended => State::Ended,
-            Self::Prepared { .. } => State::Prepared,
+            Self::Prepared { .. } | Self::Isolated { .. } => State::Prepared,
             Self::Piped | Self::Alone { .. } => State::Queued,
         }
     }
@@ -572,12 +576,17 @@ impl Resent {
             Self::Stubbed {
                 counter, refusal, ..
             } if *counter == envelope.counter => State::Stub(*refusal),
-            Self::Prepared { counter } if *counter == envelope.counter => State::Prepared,
+            Self::Prepared { counter } | Self::Isolated { counter }
+                if *counter == envelope.counter =>
+            {
+                State::Prepared
+            }
             Self::Piped
             | Self::Alone { .. }
             | Self::Stubbed { .. }
             | Self::Parked { .. }
             | Self::Prepared { .. }
+            | Self::Isolated { .. }
             | Self::Ended => State::Queued,
         }
     }
@@ -594,21 +603,21 @@ impl Resent {
 
     /// docs/spec/sync/push.yaml, Resent
     fn untyped(&mut self, front: &PushEnvelope, entry: Entry, reason: &str) -> bool {
-        let alone = matches!(self, Self::Alone { counter, .. } | Self::Stubbed { counter, .. } | Self::Prepared { counter } if *counter == front.counter);
-        *self = if alone {
+        let counter = front.counter;
+        *self = if self.through() == Some(counter) {
             let (_, effects) = State::Wire(entry, Wire::Sent).step(Event::Fail);
             match effects.iter().next() {
                 Some(Effect::Stubbed) => Self::Stubbed {
-                    counter: front.counter,
+                    counter,
                     refusal: Refusal::Rejected,
                     failed: rejected(reason),
                 },
                 _ => Self::Ended,
             }
+        } else if matches!(self, Self::Prepared { counter: prepared } if *prepared == counter) {
+            Self::Isolated { counter }
         } else {
-            Self::Alone {
-                counter: front.counter,
-            }
+            Self::Alone { counter }
         };
         !matches!(self, Self::Ended)
     }
@@ -618,7 +627,8 @@ impl Resent {
         let through = match self {
             Self::Alone { counter, .. }
             | Self::Stubbed { counter, .. }
-            | Self::Prepared { counter } => Some(*counter),
+            | Self::Prepared { counter }
+            | Self::Isolated { counter } => Some(*counter),
             Self::Piped | Self::Parked { .. } | Self::Ended => None,
         };
         if through.is_some_and(|through| counter >= through) {
@@ -629,7 +639,9 @@ impl Resent {
     /// docs/spec/sync/push.yaml, Resent
     const fn through(&self) -> Option<u64> {
         match self {
-            Self::Alone { counter, .. } | Self::Stubbed { counter, .. } => Some(*counter),
+            Self::Alone { counter, .. }
+            | Self::Stubbed { counter, .. }
+            | Self::Isolated { counter } => Some(*counter),
             Self::Piped | Self::Parked { .. } | Self::Prepared { .. } | Self::Ended => None,
         }
     }
@@ -744,6 +756,8 @@ pub(crate) struct PushLane {
     smuggled: Vec<storage::Replica>,
     /// docs/spec/sync/push.yaml, Resent
     resent: Resent,
+    /// docs/spec/sync/push.yaml, Untyped; docs/spec/sync/remote.yaml, Retried
+    pub(crate) retry: super::ops::Retry,
     /// docs/spec/fields/log.yaml, Hold
     committed_at: Option<Timestamp>,
     /// docs/spec/sync/remote.yaml, Batched
@@ -811,6 +825,7 @@ impl PushLane {
             | Resent::Alone { .. }
             | Resent::Stubbed { .. }
             | Resent::Prepared { .. }
+            | Resent::Isolated { .. }
             | Resent::Ended => None,
         }
     }
@@ -825,6 +840,7 @@ impl PushLane {
             | Resent::Alone { .. }
             | Resent::Stubbed { .. }
             | Resent::Prepared { .. }
+            | Resent::Isolated { .. }
             | Resent::Ended => self.waited,
         };
         waited.filter(|(counter, _)| front.is_none_or(|front| front == *counter))
@@ -1016,11 +1032,11 @@ impl PushLane {
 
     /// docs/spec/sync/push.yaml, Lost
     fn lost(&mut self, session: &mut Session, limit: &str, request: SessionRequestSeqNumber) {
-        let Some(call) = self
-            .call
-            .as_mut()
-            .filter(|call| call.request == request && matches!(call.reply, Reply::Wire))
-        else {
+        let Some(call) = self.call.as_mut().filter(|call| {
+            call.request == request
+                && matches!(call.reply, Reply::Wire)
+                && call.sent.front().is_some()
+        }) else {
             return;
         };
         session.base.forget(request);
@@ -1679,6 +1695,7 @@ impl PushLane {
             })?;
             self.reclaimed = self.reclaimed.max(Some(through));
         }
+        self.retry = super::ops::Retry::Clear;
         self.call = None;
         Ok(())
     }
@@ -1710,9 +1727,6 @@ impl PushLane {
             return Ok(Answer::Rekeyed);
         }
         // docs/spec/sync/push.yaml, Untyped
-        let Some((front, entry)) = call.sent.front() else {
-            return Err(refused(failed));
-        };
         let message = match failed {
             FunctionResult::ErrorMessage(message) => message.clone(),
             thrown => {
@@ -1725,7 +1739,9 @@ impl PushLane {
         };
         let reason = crate::tick::bounded_cause(&message);
         let line = format!("{WIRE_ENDPOINT_PUSH} failed: {reason}");
-        if !resent.untyped(front, entry, &reason) {
+        if let Some((front, entry)) = call.sent.front()
+            && !resent.untyped(front, entry, &reason)
+        {
             return Err(refused(failed));
         }
         tick.push_error(line);
@@ -1768,6 +1784,9 @@ impl PushLane {
             // docs/spec/sync/push.yaml, Untyped
             failed => {
                 let answer = Self::rolled(call, &mut self.resent, tick, &failed)?;
+                if call.sent.front().is_none() {
+                    self.retry = super::ops::Retry::Backoff;
+                }
                 return self.unrun(session, tick, answer);
             }
         };
@@ -1978,6 +1997,7 @@ impl PushLane {
             })?;
         if !queued && !sealing {
             self.resent = Resent::default();
+            self.retry = super::ops::Retry::Clear;
             return Ok(false);
         }
         session.need()?;
@@ -2089,6 +2109,8 @@ impl PushLane {
                 self.keys = keys;
                 return Ok(());
             }
+            // docs/spec/sync/push.yaml, Untyped
+            Next::Drained if !sealing.is_empty() && self.retry.waiting() => return Ok(()),
             Next::Drained if !sealing.is_empty() => (Vec::new(), None, None),
             Next::Drained => {
                 self.drained();
@@ -2216,7 +2238,12 @@ impl PushLane {
             self.resent = Resent::default();
             self.batch = Some(replica.clone());
         }
-        let sealing = if retired { Vec::new() } else { drained };
+        // docs/spec/sync/push.yaml, Resent
+        let sealing = if retired || self.resent.through().is_some() {
+            Vec::new()
+        } else {
+            drained
+        };
         Ok((replica, retired, sealing))
     }
 

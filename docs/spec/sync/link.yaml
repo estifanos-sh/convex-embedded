@@ -47,9 +47,9 @@ Requests:
     sends nothing, as convex-js clears auth only while it holds one. The session has synced past its
     last restart once everything that restart sent again is answered
     (`hasSyncedPastLastReconnect`); a failure the deployment closed a connection with lays no
-    failure on a record by itself: the first mutation handed to it unanswered goes again alone, on
+    failure on a record by itself: the first record handed to it unanswered goes again alone, on
     a session of its own, then as a stub only where it fails untyped there too, and a stub that
-    fails untyped ends replication, the states Alone, Stubbed and Ended of the
+    fails untyped ends replication, the states Alone, Isolated, Stubbed and Ended of the
     resend's machine (sync/push.yaml, Resent); none goes so while an action is handed over unanswered.
   from:
     [

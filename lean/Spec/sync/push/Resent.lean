@@ -9,6 +9,7 @@ inductive State where
   | Parked (row : Nat) (version : Nat)
   | Ended
   | Prepared
+  | Isolated
   deriving DecidableEq, Repr
 
 inductive Input where
@@ -43,12 +44,20 @@ inductive Step : State → Input → State → Prop where
       Step .Alone .Stale .Prepared
   | Prepared_Answered_Piped :
       Step .Prepared .Answered .Piped
-  | Prepared_Untyped_Stubbed :
-      Step .Prepared .Untyped .Stubbed
+  | Prepared_Untyped_Isolated :
+      Step .Prepared .Untyped .Isolated
   | Prepared_Again_Prepared :
       Step .Prepared .Again .Prepared
   | Prepared_Busy_Parked {i_row : Nat} {i_version : Nat} {t_row : Nat} {t_version : Nat} :
       Step .Prepared (.Busy i_row i_version) (.Parked t_row t_version)
+  | Isolated_Answered_Piped :
+      Step .Isolated .Answered .Piped
+  | Isolated_Untyped_Stubbed :
+      Step .Isolated .Untyped .Stubbed
+  | Isolated_Again_Isolated :
+      Step .Isolated .Again .Isolated
+  | Isolated_Busy_Parked {i_row : Nat} {i_version : Nat} {t_row : Nat} {t_version : Nat} :
+      Step .Isolated (.Busy i_row i_version) (.Parked t_row t_version)
   | Stubbed_Answered_Piped :
       Step .Stubbed .Answered .Piped
   | Stubbed_Untyped_Ended :
