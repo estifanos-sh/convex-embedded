@@ -457,6 +457,7 @@ const NAMES = [
   "opened",
   "heavy",
   "spend",
+  "stride",
   "fill",
   "absorb",
   "seated",
@@ -3346,6 +3347,60 @@ const notes = {
           .first();
       if (body === undefined) await ctx.db.delete("notes", row._id);
       else await ctx.db.patch("notes", row._id, { body });
+      return null;
+    },
+  }),
+  /** docs/spec/sync/push.yaml, Refused: a row written by a script of steps, each reading the row
+   * as the steps and the records before it left it, so what one record leaves shows in the next. */
+  stride: replicated.mutation({
+    args: { id: v.id("notes"), steps: v.array(v.string()), body: v.optional(v.string()) },
+    handler: async (ctx, { id, steps, body }) => {
+      if (body !== undefined) await ctx.db.patch("notes", id, { body });
+      for (const step of steps) {
+        const row = await ctx.db.get("notes", id);
+        if (row === null) throw new ConvexError("oracle: no note");
+        const label = row.label ?? "";
+        switch (step) {
+          case "mark":
+            await ctx.db.patch("notes", id, { label: `${label}m` });
+            break;
+          case "add":
+            await ctx.db.patch("notes", id, { n: row.n + 1 });
+            break;
+          case "copy":
+            await ctx.db.patch("notes", id, { label: `${label}<${row.n}:${row.body.length}>` });
+            break;
+          case "append":
+            await ctx.db.patch("notes", id, {
+              blocks: [...(row.blocks ?? []), { t: `b${row.blocks?.length ?? 0}` }],
+            });
+            break;
+          case "name": {
+            const last = row.blocks?.at(-1);
+            await ctx.db.patch("notes", id, { label: `${label}[${last?._id ?? "none"}]` });
+            break;
+          }
+          case "find": {
+            const found = await ctx.db
+              .query("notes")
+              .withIndex("by_key", (q) => q.eq("key", row.key))
+              .unique();
+            await ctx.db.patch("notes", id, { label: `${label}(${found?.label?.length ?? 0})` });
+            break;
+          }
+          case "ask":
+            await ctx.runQuery(count, {});
+            break;
+          case "insert":
+            await ctx.db.insert("parents", { key: row.key, n: row.n });
+            break;
+          case "call":
+            await ctx.runMutation(labelled, { id, label: `${label}c` });
+            break;
+          default:
+            throw new ConvexError(`oracle: ${step}`);
+        }
+      }
       return null;
     },
   }),

@@ -1684,6 +1684,24 @@ export class Growth {
     return { failed: failed.length + (red ? 1 : 0) };
   }
 
+  /** docs/spec/sync/push.yaml, Batch, Refused: {@link Replay.passed}. */
+  static async passed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const { failed, costs } = await new Replay(SEED).passed();
+    let red = 0;
+    for (const { what, records, crossings, runs, read } of costs) {
+      const lone = costs.find((each) => each.what === what)?.read ?? read;
+      const over = crossings > 1 || runs > 1 || read > lone;
+      if (over) red += 1;
+      print(
+        `growth: ${over ? "RED deployment" : "deployment"} one push of ${records} ${what}${records === 1 ? "" : "s"}: ${runs} nested calls, ${crossings} crossings, ${read} documents read, ${lone} where its records share one`,
+      );
+    }
+    for (const line of failed) print(`growth: RED deployment ${line}`);
+    if (failed.length === 0)
+      print("growth: deployment every drawn sequence left what one record a call leaves");
+    return { failed: failed.length + red };
+  }
+
   /** docs/spec/sync/peers.yaml, Superseded: a room record's admission ends the claims on it, its
    * superseded and passed cells alike, and the release of the record claimed ends them, each by one
    * range of claims, never one a kind. */

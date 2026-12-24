@@ -54,6 +54,7 @@ import { arrayBuffer } from "../../src/component/sequenced/bytes";
 import { commitTsPlaceholder } from "../../src/lib/commit";
 import { Writer as Bytes } from "../../src/lib/writer";
 import { type Anchor, type Op, writeBody, writeWrap } from "../../src/lib/sealed";
+import { Random } from "./history";
 import { type Append, Keyrings, SIGNED_ENTRY } from "../../src/component/keyring";
 import { CLEARED } from "../../src/component/contract";
 import { Author } from "../../src/sequence/chunk/author";
@@ -551,6 +552,23 @@ const MINTING = 20;
 const WAITING = 4;
 const ROOMED = 320;
 const EMPTIED = 80;
+/** The records each push of {@link Replay.passed} carries, the sequences it runs both ways, the
+ * steps a scripted record draws from and the most records a sequence holds. */
+const PASSED = [1, 8, 100] as const;
+const SEQUENCES = 400;
+const STEPS = [
+  "mark",
+  "add",
+  "copy",
+  "append",
+  "name",
+  "find",
+  "ask",
+  "insert",
+  "call",
+  "refused",
+] as const;
+const STRODE = 6;
 /** The rows one `fill` call of {@link Replay.absorbed} inserts. */
 const ABSORBED = 500;
 
@@ -5173,6 +5191,238 @@ export class Replay {
         ]);
       }
       return { failed, filed: { most, fewest } };
+    });
+  }
+
+  /** docs/spec/sync/push.yaml, Batch, Refused: what one push of 1, 8 and 100 inserts, and of as
+   * many edits of one held text, crosses into the component and reads; and {@link SEQUENCES} drawn
+   * sequences of `stride` records, each pushed one record a call on one row and whole on its twin,
+   * the two rows, what each record answered and the rows each inserted held equal. */
+  async passed(): Promise<{
+    failed: string[];
+    costs: { what: string; records: number; crossings: number; runs: number; read: number }[];
+  }> {
+    return await this.#quiet(async () => {
+      const failed: string[] = [];
+      const costs: {
+        what: string;
+        records: number;
+        crossings: number;
+        runs: number;
+        read: number;
+      }[] = [];
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      await this.#registry.drain(JOBS);
+      let writers = 0;
+      const replica = (): string => {
+        writers += 1;
+        return (0xc000_0000 + writers).toString(16).repeat(4);
+      };
+      const wired = (
+        name: string,
+        args: Record<string, Value>,
+        counter: number,
+        held: readonly HeldSent[] = [],
+        prepared = false,
+      ) => ({
+        n: `notes:${name}`,
+        a: args,
+        c: counter,
+        k: counter,
+        s: "0".repeat(32),
+        t: EPOCH + counter,
+        ...(held.length === 0
+          ? { p: new ArrayBuffer(8) }
+          : { h: Paged.encode(held.map((each) => ({ ...each, rows: Paged.encode(each.rows) }))) }),
+        ...(prepared ? { v: true } : {}),
+      });
+      type Wired = ReturnType<typeof wired>;
+      const push = async (replicaId: string, records: readonly Wired[]): Promise<Value[]> => {
+        const from = records[0]?.c ?? 0;
+        const send = async (whole: boolean): Promise<Value[]> =>
+          await this.#registry
+            .mutation(App.PUSH, {
+              request: {
+                kind: "push",
+                contract: CURRENT_WIRE_CONTRACT_ID,
+                replicaId,
+                partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+                ...(from === 0 ? {} : { acked: from - 1 }),
+                held: {
+                  writer: Hex.encode(Writer.replica(replicaId).bytes),
+                  members: [],
+                  whole,
+                },
+                records,
+              },
+            })
+            .then(
+              (value) => valueItems(valueField(Registry.value(value), "answers")),
+              async (error: unknown) => {
+                if (!whole && Push.unread(error)) return await send(true);
+                throw error;
+              },
+            );
+        return await send(false);
+      };
+      const row = async (): Promise<{ key: string; id: string }> => {
+        const key = this.#key();
+        await this.#registry.mutation("notes:insert", { key });
+        const id = String(this.#row(key)._id);
+        this.#ids.set(key, id);
+        return { key, id };
+      };
+      const typed = async (
+        { key, id }: { key: string; id: string },
+        replicaId: string,
+        bodies: readonly (string | undefined)[],
+        from: number,
+      ): Promise<HeldSent[][]> => {
+        this.#settled = true;
+        const views = new Map<string, Viewed>();
+        const out: HeldSent[][] = [];
+        for (const [at, body] of bodies.entries()) {
+          if (body === undefined) {
+            out.push([]);
+            continue;
+          }
+          const viewed = await this.#view(key, "body", new Map(), views, replicaId);
+          const held = await this.#held(viewed, "body", body, from + at);
+          out.push([{ ...held, rowId: id, argument: "body" }]);
+        }
+        return out;
+      };
+
+      for (const what of ["insert", "held edit"] as const)
+        for (const records of PASSED) {
+          const replicaId = replica();
+          let sent: Wired[] = [];
+          let from = 0;
+          if (what === "insert") await push(replicaId, [wired("insert", { key: this.#key() }, 0)]);
+          else {
+            const at = await row();
+            const [first = []] = await typed(at, replicaId, ["a"], 0);
+            await push(replicaId, [wired("jot", { id: at.id, body: "a" }, 0, first)]);
+            await this.#registry.drain(JOBS);
+            const bodies = Array.from({ length: records }, (_, each) => "a".repeat(each + 2));
+            const held = await typed(at, replicaId, bodies, 1);
+            sent = bodies.map((body, each) =>
+              wired("jot", { id: at.id, body }, each + 1, held[each] ?? []),
+            );
+          }
+          from = 1;
+          if (what === "insert")
+            sent = Array.from({ length: records }, (_, each) =>
+              wired("insert", { key: this.#key() }, from + each),
+            );
+          await this.#registry.drain(JOBS);
+          const crossed = () => this.#registry.entered.get("fields:push") ?? 0;
+          const [before, ran] = [crossed(), this.#registry.stepped.calls];
+          const answers = await push(replicaId, sent);
+          costs.push({
+            what,
+            records,
+            crossings: crossed() - before,
+            runs: this.#registry.stepped.calls - ran,
+            read: this.#registry.used?.documentsRead ?? 0,
+          });
+          const outcomes = answers.map((answer) => valueText(valueField(answer, "outcome")));
+          if (
+            outcomes.length !== records ||
+            outcomes.some((each) => !/^(?:merge|head|none)$/u.test(each))
+          )
+            failed.push(
+              `a push of ${records} ${what}s answered ${outcomes.slice(0, 4).join(", ")}`,
+            );
+          await this.#registry.drain(JOBS);
+        }
+
+      const draws = new Random(this.seed);
+      const pick = <T>(from: readonly T[]): T | undefined =>
+        from[Math.floor(draws.next() * from.length)];
+      for (let sequence = 0; sequence < SEQUENCES; sequence += 1) {
+        const stored = draws.next() < 0.5;
+        const holding = draws.next() < 0.5;
+        const drawn = Array.from({ length: 2 + Math.floor(draws.next() * (STRODE - 1)) }, () => ({
+          steps: Array.from({ length: Math.floor(draws.next() * 4) }, () => pick(STEPS) ?? "mark"),
+          typed: holding && draws.next() < 0.5,
+        }));
+        const left = async (whole: boolean): Promise<string> => {
+          const replicaId = replica();
+          const at = await row();
+          let from = 0;
+          let body = "";
+          if (stored) {
+            body = "seed";
+            const [first = []] = await typed(at, replicaId, [body], 0);
+            await push(replicaId, [wired("jot", { id: at.id, body }, 0, first)]);
+            await this.#registry.drain(JOBS);
+            from = 1;
+          }
+          const bodies = drawn.map((each) => (each.typed ? (body += "y") : undefined));
+          const held = await typed(at, replicaId, bodies, from);
+          const records = drawn.map(({ steps }, each) => ({
+            args: {
+              id: at.id,
+              steps,
+              ...(bodies[each] === undefined ? {} : { body: bodies[each] }),
+            },
+            held: held[each] ?? [],
+          }));
+          const answered: Value[] = [];
+          let [next, again] = [0, false];
+          while (next < records.length) {
+            const calls = records
+              .slice(next, whole ? records.length : next + 1)
+              .map(({ args, held: holds }, each) =>
+                wired("stride", args, from + next + each, holds, again && each === 0),
+              );
+            const said = await push(replicaId, calls);
+            if (said.length === 0) throw new TypeError("a push answered no record");
+            const last = said.at(-1);
+            const stale = last !== undefined && valueText(valueField(last, "outcome")) === "stale";
+            const filed = stale ? said.slice(0, -1) : said;
+            answered.push(...filed);
+            next += filed.length;
+            again = stale;
+          }
+          await this.#registry.drain(JOBS);
+          const { _creationTime: _, embedded: __, ...doc } = this.#row(at.key);
+          const parents = this.#store
+            .docs(this.#store.scoped(App.PARENTS))
+            .flatMap(({ key, n }) => (key === at.key ? [n ?? null] : []));
+          const text = JSON.stringify(
+            convexToJson(
+              Registry.value({
+                doc,
+                parents,
+                answers: answered.map((answer) => ({
+                  outcome: valueField(answer, "outcome") ?? null,
+                  code: valueField(valueField(answer, "error") ?? null, "code") ?? null,
+                  data: valueField(valueField(answer, "error") ?? null, "data") ?? null,
+                  held: valueField(answer, "held") ?? null,
+                })),
+              }),
+            ),
+          );
+          const items = valueItems(Registry.value(doc.blocks ?? []));
+          return items.reduce<string>(
+            (said, item, each) => said.replaceAll(valueText(valueField(item, "_id")), `#${each}`),
+            text.replaceAll(at.id, "ID").replaceAll(`"${at.key}"`, '"KEY"'),
+          );
+        };
+        const said = `sequence ${sequence} (${stored ? "stored" : "unstarted"}): ${drawn.map((each) => `${each.typed ? "typed " : ""}${each.steps.join(" ")}`).join(" | ")}`;
+        try {
+          const [alone, together] = [await left(false), await left(true)];
+          if (alone !== together)
+            failed.push(`${said}: one record a call left ${alone}, one push ${together}`);
+        } catch (error) {
+          failed.push(`${said}: threw ${message(error).slice(0, 300)}`);
+        }
+      }
+      return { failed, costs };
     });
   }
 
