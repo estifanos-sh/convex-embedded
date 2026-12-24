@@ -138,6 +138,24 @@ impl Txn<'_> {
         })
     }
 
+    /// docs/spec/queries/watches.yaml, Rebuilt, Upgraded
+    pub(in super::super) fn remote_made(
+        &self,
+        table: &str,
+        id: &str,
+    ) -> Result<bool, StorageError> {
+        if self.origin_answered_row(table, id)?.is_some() {
+            return Ok(false);
+        }
+        match self.remote_doc_read(table, id)? {
+            Some(head) => Ok(head.born
+                && self
+                    .remote_settled_at(table, &head.server_document_id)?
+                    .is_some()),
+            None => self.row_has_pending_edit(table, id),
+        }
+    }
+
     pub(in super::super) fn remote_settled_at(
         &self,
         table: &str,

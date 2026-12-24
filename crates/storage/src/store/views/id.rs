@@ -68,18 +68,7 @@ impl Id<'_> {
 
     /// docs/spec/queries/watches.yaml, Rebuilt
     pub fn made(&self, table: &str, id: &str) -> Result<bool, StorageError> {
-        self.store.read(|txn| {
-            if txn.origin_answered_row(table, id)?.is_some() {
-                return Ok(false);
-            }
-            match txn.remote_doc_read(table, id)? {
-                Some(head) => Ok(head.born
-                    && txn
-                        .remote_settled_at(table, &head.server_document_id)?
-                        .is_some()),
-                None => txn.row_has_pending_edit(table, id),
-            }
-        })
+        self.store.read(|txn| txn.remote_made(table, id))
     }
 
     pub fn pending(&self, table: &str, filing: &Locus<'_>) -> Result<bool, StorageError> {

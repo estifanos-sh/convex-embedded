@@ -270,17 +270,19 @@ Upgraded:
     copy. Online a page counts only while a scope written this session names it and it is current
     (sync/remote.yaml, Watched), never a dormant one (sync/pages.yaml, CatchUp), whose row no feed
     or watch keeps current, nor one read and behind, whose held copy is not its answer: a
-    result is withheld too while a row its run read is one pages list and no counted page returns,
-    as a row a page in use dropped while only dormant pages list it (sync/pages.yaml, Closed), so
-    it answers the deployment's copy, loading until it lands (principles.Deterministic); offline
+    result is withheld too while its run read a hosted row no counted page returns, one only dormant
+    pages list (sync/pages.yaml, Closed) or none does, save one whose insert by this device is
+    unreleased (sync/pages.yaml, Applied), since nothing tells the device another client's write to
+    it, so it answers the deployment's copy, loading until it lands (principles.Deterministic); offline
     the store, dormant pages included, is the device's whole truth, so a row it holds is returned,
     as it is online for a run that read a refused write's revision (mutations/revisions.yaml, Own).
     Whether it is withheld so is asked at each run, the read rows first, before the run's own scope
     has landed or any copy is kept, so no local answer (a write's own run, a half split from its
-    parent) shows a row only dormant pages list: until the deployment's copy lands it loads. A read
+    parent) shows such a row: until the deployment's copy lands it loads. A read
     row its first holder returns, a landed scope's held copy filed since that scope's last answer
     landed, while each of its pages counts, probes nothing; any other costs two probes of its
-    memberships at most, ending at the first such row (principles.Cost).
+    memberships at most, and one no page lists the read of its own record, ending at the first such
+    row (principles.Cost).
   from:
     [
       sync/pages.Held,

@@ -219,7 +219,8 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let mut awake = FxHashMap::default();
         let mut pages = Vec::new();
-        self.driver.keys(&mut |keys| {
+        let mut unlisted = Vec::new();
+        let dormant = self.driver.keys(&mut |keys| {
             for &(table, local_id) in read {
                 // docs/spec/storage/ids.md, First
                 let server = match value::RowId::decode(local_id) {
@@ -246,12 +247,24 @@ impl Txn<'_> {
                         break;
                     }
                 }
-                if !pages.is_empty() && !shown {
+                if pages.is_empty() {
+                    unlisted.push((table, local_id));
+                } else if !shown {
                     return Ok(true);
                 }
             }
             Ok(false)
-        })
+        })?;
+        drop(identity);
+        if dormant {
+            return Ok(true);
+        }
+        for (table, local_id) in unlisted {
+            if !self.remote_made(table, local_id)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned
