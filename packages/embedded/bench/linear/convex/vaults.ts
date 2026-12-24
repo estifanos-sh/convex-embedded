@@ -1570,6 +1570,18 @@ export const stock = replicated.mutation({
   },
 });
 
+/** A new secret of `vault` paid `secret`'s sealed bytes as its device holds them, unopened: the
+ * `handled` gate's resend whose value its device cannot seal again (docs/spec/sync/keys.yaml,
+ * Resealed). */
+export const copy = replicated.mutation({
+  args: { secret: v.id("secrets"), vault: v.id("vaults") },
+  handler: async (ctx, { secret, vault }) => {
+    const held = await ctx.db.get("secrets", secret);
+    if (held === null) throw new ConvexError({ code: "NOT_FOUND", secret });
+    return await ctx.db.insert("secrets", { vault, n: 8, pay: held.pay });
+  },
+});
+
 /** `secret`'s revisions, newest first. */
 export const history = replicated.query({
   args: { secret: v.id("secrets") },

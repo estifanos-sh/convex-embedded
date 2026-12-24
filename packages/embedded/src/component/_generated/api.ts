@@ -90,6 +90,7 @@ import type * as room from "../room.js";
 import type * as roots from "../roots.js";
 import type * as rows from "../rows.js";
 import type * as seal from "../seal.js";
+import type * as senders from "../senders.js";
 import type * as sequenced_absorbed from "../sequenced/absorbed.js";
 import type * as sequenced_admissions from "../sequenced/admissions.js";
 import type * as sequenced_amends from "../sequenced/amends.js";
@@ -243,6 +244,7 @@ const fullApi: ApiFromModules<{
   roots: typeof roots;
   rows: typeof rows;
   seal: typeof seal;
+  senders: typeof senders;
   "sequenced/absorbed": typeof sequenced_absorbed;
   "sequenced/admissions": typeof sequenced_admissions;
   "sequenced/amends": typeof sequenced_amends;

@@ -16,6 +16,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+use bench_driver::scale::driver::{base64, unbase64};
 use bench_trace::gate;
 use binding::CallKind;
 use value::Value;
@@ -33,6 +34,9 @@ const RUN: &str = "handled";
 const SECRET: u32 = 9_104;
 /// Bob's watch of the vault's sealed files.
 const FILES: u32 = 9_105;
+/// Bob's watch of the forged secret he copies.
+const FORGED: u32 = 9_106;
+const COPY: &str = "vaults:copy";
 
 /// What the deployment and Bob's device show of his refused write.
 struct Kept {
@@ -182,6 +186,77 @@ fn prior(pack: &str, program: &str, dir: &Path) -> Result<Landed, String> {
     let refusals = refusals(&mut world)?;
     let applied = paid(&mut world, &vault.secret)? != filed;
     Ok(Landed { refusals, applied })
+}
+
+/// What the deployment did with a write whose value its author's device cannot seal again.
+struct Looped {
+    /// The world quieted, every push answered at last.
+    settled: Result<(), String>,
+    refusals: usize,
+}
+
+/// Bob, seated through a rotation, copies a secret whose pay names his record under the previous
+/// `Key` but does not authenticate, so his device opens it `Forged` and leaves it as it was: the
+/// deployment answers `reseal` once, and his resend naming the handle is refused `moved`
+/// (docs/spec/sync/keys.yaml, Resealed).
+fn looped(pack: &str, program: &str, dir: &Path) -> Result<Looped, String> {
+    let mut world = booted(pack, program, dir, &["bob", "carol"])?;
+    let vault = opened(&mut world, 2, RUN)?;
+    let carol = member(&mut world, &vault.local, "carol")?;
+    repay(&mut world, 1, &vault, RUN, 2.0)?;
+    world.settle()?;
+    let forged = forged(&mut world, &vault.secret)?;
+    removed(&mut world, &vault.local, carol)?;
+    stock(&mut world, &vault.local, 1.0, 5.0)?;
+    world.settle()?;
+    let secret = object(&[("secret", forged.clone())]);
+    watch(&mut world, 1, FORGED, "vaults:secret", &secret)?;
+    world.settle()?;
+    let settled = world
+        .call(
+            1,
+            CallKind::Mutation,
+            COPY,
+            &object(&[("secret", forged), ("vault", vault.hosted)]),
+        )
+        .and_then(|_| world.settle());
+    let refusals = world
+        .socket
+        .rejected()?
+        .iter()
+        .filter(|record| record["path"].as_str() == Some(COPY))
+        .count();
+    Ok(Looped { settled, refusals })
+}
+
+/// The deployment's secret stored again, its pay's last byte flipped, so it names its sender's
+/// record and does not authenticate: the new secret's id.
+fn forged(world: &mut World, secret: &Value) -> Result<Value, String> {
+    let mut row = world
+        .socket
+        .rows("secrets")?
+        .into_iter()
+        .find(|row| row["_id"].as_str() == secret.as_str())
+        .ok_or("the deployment holds no secret")?;
+    let mut pay = unbase64(row["pay"]["$bytes"].as_str().ok_or("a pay is no bytes")?);
+    if let Some(last) = pay.last_mut() {
+        *last = !*last;
+    }
+    let named = row.as_object_mut().ok_or("a row is no object")?;
+    named.remove("_id");
+    named.remove("_creationTime");
+    named.remove("embedded");
+    row["pay"] = serde_json::json!({ "$bytes": base64(&pay) });
+    row["n"] = serde_json::json!(7.0);
+    world.socket.insert("secrets", &[row])?;
+    world.settle()?;
+    world
+        .socket
+        .rows("secrets")?
+        .into_iter()
+        .find(|row| row["n"] == 7.0)
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())))
+        .ok_or_else(|| "the forged secret is not stored".to_owned())
 }
 
 /// Bob's laptop, device 2, on his account once his phone approves it.
@@ -510,6 +585,7 @@ type Played = (
     Landed,
     (Landed, Option<String>),
     [(u64, u64); 3],
+    Looped,
 );
 
 fn all(pack: &str, program: &str, dir: &Path) -> Result<Played, String> {
@@ -542,6 +618,7 @@ fn all(pack: &str, program: &str, dir: &Path) -> Result<Played, String> {
         apart(dir, "prior", |dir| prior(pack, program, dir))?,
         apart(dir, "readded", |dir| readded(pack, program, dir))?,
         apart(dir, "cost", |dir| cost(pack, program, dir))?,
+        apart(dir, "looped", |dir| looped(pack, program, dir))?,
     ))
 }
 
@@ -615,6 +692,26 @@ fn handed(copied: &[Copied; 2]) -> bool {
     pass
 }
 
+/// Whether the write its device cannot seal again was refused once and the world quieted.
+fn ended(looped: &Looped) -> bool {
+    let count = counted(looped.refusals);
+    let held = looped.settled.is_ok() && looped.refusals == 1;
+    let bound = format!("= 1, settled {:?}", looped.settled);
+    println!(
+        "{}",
+        gate(
+            ITEM,
+            "a resend whose value its device cannot seal again is refused moved, never answered reseal again",
+            "refusals",
+            (1, 1),
+            (count, count),
+            &bound,
+            held,
+        )
+    );
+    held
+}
+
 /// Whether the member read each file the rows of his vault name.
 fn listed(attached: &[Option<String>; 4]) -> bool {
     let mut pass = true;
@@ -661,6 +758,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         prior,
         (readded, reason),
         [one, hundred, none],
+        looped,
     ) = match played {
         Ok(played) => played,
         Err(error) => {
@@ -737,7 +835,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             none.0 == 0,
         ),
     ];
-    let mut pass = homed(&rehomed) & handed(&copied) & listed(&attached);
+    let mut pass = homed(&rehomed) & handed(&copied) & listed(&attached) & ended(&looped);
     for (name, unit, sizes, at, bound, held) in rows {
         pass &= held;
         println!("{}", gate(ITEM, name, unit, sizes, at, &bound, held));
