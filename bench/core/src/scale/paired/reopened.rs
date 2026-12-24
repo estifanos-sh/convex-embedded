@@ -31,6 +31,12 @@
 //! set its first and come online: the core makes each again as that provider, the two of one list sharing one watch, with
 //! its own arguments and asking the deployment only where it did
 //! (docs/spec/runtime/kernel.yaml, Subscribed).
+//!
+//! The handed rows end Alice's store corrupt online and label a memo she made, which her emptied
+//! store no longer holds, so the deployment decides the call: with a label of her other memo still
+//! queued as the store ended, with none, and with the memo named by its hosted id. The call is sent
+//! and answered with no later input to her device (docs/spec/mutations/online.yaml, Offline;
+//! docs/spec/storage/end.md, Reopen).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -787,6 +793,82 @@ fn posting(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     ))
 }
 
+/// What stands of Alice's world as she labels the memo.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Handed {
+    /// A label of her other memo was queued unsent as her store ended.
+    Queued,
+    /// Every push had settled.
+    Settled,
+    /// Every push had settled, and she names the memo by its hosted id.
+    Hosted,
+}
+
+/// One if the first mutation the deployment decides after Alice's store ended corrupt runs there
+/// and answers her with no later input.
+fn handed(at: (&str, &str, &Path), case: Handed) -> Result<u64, String> {
+    let (mut world, _, [memo, other]) = super::moved::pair(at, "handed")?;
+    let hosted = |world: &mut World| -> Result<serde_json::Value, String> {
+        (world.socket.rows("memos")?.into_iter())
+            .find(|row| row["n"] == 0.0)
+            .ok_or_else(|| "the deployment holds no memo".to_owned())
+    };
+    let label = |world: &mut World, memo: &str, label: &str| {
+        let args = object(&[
+            ("memo", Value::String(memo.to_owned())),
+            ("label", Value::String(label.to_owned())),
+        ]);
+        world.loaded(0, CallKind::Mutation, "vaults:relabel", &args)
+    };
+    let named = match case {
+        Handed::Queued | Handed::Settled => memo,
+        Handed::Hosted => hosted(&mut world)?["_id"]
+            .as_str()
+            .ok_or("a memo without an id")?
+            .to_owned(),
+    };
+    if case == Handed::Queued {
+        world.refuse(0, true)?;
+        label(&mut world, &other, "queued")?.ok_or("the queued label never committed")?;
+    }
+    let alice = world.peer_mut(0)?;
+    alice.driven.corrupted();
+    alice.driven.drive(Vec::new())?;
+    if case == Handed::Queued {
+        world.refuse(0, false)?;
+    }
+    world.settle()?;
+    let answered = label(&mut world, &named, "handed")?.is_some();
+    let ran = hosted(&mut world)?["label"] == "handed";
+    world.socket.close();
+    Ok(u64::from(answered && ran))
+}
+
+fn handing(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let cases = [
+        (
+            "calls handed to the deployment by a store reopened in place, a push queued as it ended, that answer with no later input",
+            Handed::Queued,
+        ),
+        (
+            "calls handed to the deployment by a store reopened in place, no push queued as it ended, that answer with no later input",
+            Handed::Settled,
+        ),
+        (
+            "calls naming a hosted id handed to the deployment by a store reopened in place that answer with no later input",
+            Handed::Hosted,
+        ),
+    ];
+    let mut counts = Vec::new();
+    for (name, case) in cases {
+        let at = dir.join("handed");
+        let count = handed((pack, program, &at), case);
+        std::fs::remove_dir_all(&at).ok();
+        counts.push((name, count?, 1));
+    }
+    Ok(rows("core reopen handed", &counts))
+}
+
 /// Prints each `(name, count, bound)` of `item` as a gate the count meets exactly.
 fn rows(item: &str, counts: &[(&str, u64, u64)]) -> bool {
     let mut pass = true;
@@ -1004,6 +1086,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         remade(pack, program, &dir.join("remade")).map(|shown| remaking(&shown)),
         posting(pack, program, &dir),
         posting_many(pack, program, &dir),
+        handing(pack, program, &dir),
     ]
     .map(|stands| {
         stands.unwrap_or_else(|error| {
@@ -1012,7 +1095,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         })
     });
     std::fs::remove_dir_all(&dir).ok();
-    if forwarding(&shown) && grows(pack, program, &dir) && again == [true; 4] {
+    if forwarding(&shown) && grows(pack, program, &dir) && again == [true; 5] {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
