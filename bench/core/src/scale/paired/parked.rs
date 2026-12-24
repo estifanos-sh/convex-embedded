@@ -1708,32 +1708,14 @@ fn rehanded(
         if before == Before::Cleared {
             emptied(&mut world)?;
         }
-        let flag = object(&[("run", text(RUN))]);
-        gated(&mut world, (1, Tab::Signed("alice")), FLAG, &flag)?;
-        world.settle()?;
-        let peer = world.peers.get_mut(1).ok_or("no bob")?;
-        let (alice, _) = peer.tab.clone().ok_or("no alice tab")?;
-        let alices = peer.driven.core.standing();
-        let mut seen = world.socket.applied()?.len();
-        let peer = world.peers.get_mut(1).ok_or("no bob")?;
-        let call = peer.driven.next_call();
-        let request = super::rejoined::seed(0, &key, first);
-        let path = request.name.clone();
-        peer.driven.drive(vec![CoreInput::Call { call, request }])?;
-        if let Some(heard) = peer.driven.settled(call) {
-            return Err(format!("the save did not wait: {heard:?}"));
-        }
-        let durable = peer
-            .driven
-            .core
-            .durable_of(call)
-            .ok_or("the waiting save is not laid")?
-            .to_owned();
-        peer.driven.drive(vec![CoreInput::Gone {
-            worker: if ended { "again" } else { "first" }.to_owned(),
-        }])?;
-        signs(peer, own, false)?;
-        world.settle()?;
+        let worker = if ended { "again" } else { "first" };
+        let Stranded {
+            durable,
+            alice,
+            alices,
+            mut seen,
+        } = stranded(&mut world, (worker, first), &key)?;
+        let path = super::rejoined::seed(0, &key, first).name;
         let peer = world.peers.get_mut(1).ok_or("no bob")?;
         let core = &peer.driven.core;
         let live = core.live().map_err(|error| error.to_string())?;
@@ -1777,6 +1759,107 @@ fn rehanded(
             ));
         }
         Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// A save refused while it waited under Alice's account.
+struct Stranded {
+    durable: String,
+    alice: u32,
+    alices: String,
+    /// The runs the deployment had applied before the save was made.
+    seen: usize,
+}
+
+/// Alice's tab takes the store of Bob's device, the page `worker` makes the save of `key` as its
+/// `provider`, which waits, and dies; then the device's own source is cleared, which refuses it.
+fn stranded(
+    world: &mut World,
+    (worker, provider): (&str, u32),
+    key: &str,
+) -> Result<Stranded, String> {
+    let flag = object(&[("run", text(RUN))]);
+    gated(world, (1, Tab::Signed("alice")), FLAG, &flag)?;
+    world.settle()?;
+    let seen = world.socket.applied()?.len();
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    let (alice, _) = peer.tab.clone().ok_or("no alice tab")?;
+    let alices = peer.driven.core.standing();
+    let call = peer.driven.next_call();
+    let request = super::rejoined::seed(0, key, provider);
+    peer.driven.drive(vec![CoreInput::Call { call, request }])?;
+    if let Some(heard) = peer.driven.settled(call) {
+        return Err(format!("the save did not wait: {heard:?}"));
+    }
+    let durable = peer
+        .driven
+        .core
+        .durable_of(call)
+        .ok_or("the waiting save is not laid")?
+        .to_owned();
+    peer.driven.drive(vec![CoreInput::Gone {
+        worker: worker.to_owned(),
+    }])?;
+    signs(peer, peer.provider, false)?;
+    world.settle()?;
+    Ok(Stranded {
+        durable,
+        alice,
+        alices,
+        seen,
+    })
+}
+
+/// Bob's save is refused as it waits under Alice's account, its key still staged, and his next page
+/// hands it over only to wait and be refused the same way: it ended once, so his device keeps one
+/// refusal of it, and it never runs (docs/spec/runtime/tabs.yaml, Receipt;
+/// docs/spec/mutations/revisions.yaml, Refused).
+fn twice(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let key = "m00000000".to_owned();
+        let mut runs = Vec::new();
+        let mut laid = Vec::new();
+        for (at, worker) in [(1, "first"), (2, "second")] {
+            let keys = if at == 1 {
+                &[][..]
+            } else {
+                std::slice::from_ref(&key)
+            };
+            let provider = paged(&mut world, "bob", worker, at, keys)?;
+            world.settle()?;
+            let mut refused = stranded(&mut world, (worker, provider), &key)?;
+            let peer = world.peers.get_mut(1).ok_or("no bob")?;
+            let live = peer.driven.core.live().map_err(|error| error.to_string())?;
+            if live != 0 {
+                return Err(format!("{worker}: {live} calls are left laid"));
+            }
+            peer.driven.drive(vec![CoreInput::Retire {
+                provider: refused.alice,
+            }])?;
+            signs(peer, peer.provider, true)?;
+            world.settle()?;
+            runs.extend(ran(&mut world, &mut refused.seen)?);
+            laid.push(refused.durable);
+        }
+        if laid.first() == laid.last() {
+            return Err("the save was not laid again".to_owned());
+        }
+        let core = &world.peers.get(1).ok_or("no bob")?.driven.core;
+        let path = super::rejoined::seed(0, &key, 0).name;
+        let kept = core
+            .refused_all()
+            .map_err(|error| error.to_string())?
+            .iter()
+            .filter(|revision| revision.get("path").and_then(Value::as_str) == Some(&path))
+            .count();
+        Ok(if kept == 1 && runs.is_empty() {
+            Vec::new()
+        } else {
+            vec![format!("the save ran {runs:?}, {kept} refusals of it kept")]
+        })
     })();
     world.socket.close();
     ran
@@ -2519,6 +2602,12 @@ fn signouts(pack: &str, program: &str, dir: &Path) -> bool {
         .chain(withheld)
         .chain([cleared, beside, kept])
         .chain(rehands(pack, program, dir))
+        .chain([row(
+            dir,
+            "twice",
+            "a save refused twice while it waits is kept refused once",
+            &|at| twice(pack, program, at),
+        )])
         .chain([row(
             dir,
             "unheard",
