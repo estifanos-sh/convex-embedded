@@ -156,7 +156,7 @@ Typed:
     later failed check is the store's own damage. Problems are
     found and gated as docs/engineering/shape.yaml, Gates states: a call's allowance is the union
     of what every act since it allows, never replaced by the latest. A new fault is one named case
-    in the oracle, citing its rule. A failure seen live lands first as that case, red, and its fix
+    in the oracle, or one in its domain's gate where the oracle cannot drive it, citing its rule. A failure seen live lands first as that case, red, and its fix
     turns it green.
   from: []
 

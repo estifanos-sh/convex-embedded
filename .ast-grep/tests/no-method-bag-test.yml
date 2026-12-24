@@ -1,0 +1,12 @@
+id: no-method-bag
+valid:
+  - 'function f() { return { rows: 1, name: "a" }; }'
+  - "const handlers = { open: () => 1 };"
+  - "function f() { return new Reader(); }"
+  - "function f() { run({ done: () => 1 }); }"
+invalid:
+  - "function f() { return { read: () => current }; }"
+  - "function f() { return { read() { return 1; } }; }"
+  - "const f = () => ({ read: () => 1 });"
+  - "function f() { return { read: function () {} } satisfies Port; }"
+  - "function f() { return { get args() { return 1; } } as const; }"

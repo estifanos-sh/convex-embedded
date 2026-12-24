@@ -102,7 +102,7 @@ service or credential, or shared infrastructure goes to the owner.
 5. [No write is lost](docs/spec/principles.yaml): an accepted write is applied exactly once or refused with a typed code, save three named exceptions.
 6. [Authorization is the application's code](docs/spec/principles.yaml): outside an `e.audience` room, a sync answer carries no value that no answer of the reader's queries held.
 7. [Cost is what is required](docs/spec/principles.yaml): a path costs what it must read, write or return; a quadratic is a bug.
-8. [Typed and measured](docs/spec/principles.yaml): Embedded's failures are typed codes; size is reported, never gated. A new fault is one named case in the oracle, citing its rule.
+8. [Typed and measured](docs/spec/principles.yaml): Embedded's failures are typed codes; size is reported, never gated. A new fault is one named case in the oracle, or in its domain's gate where the oracle cannot drive it, citing its rule.
 9. [Nothing ships for compatibility before release](docs/spec/principles.yaml): a layout change deletes the old path.
 10. [No state is implicit](docs/spec/principles.yaml): a value valid only in some combinations of its fields is one sum type.
 11. [Usage decides a trade-off](docs/spec/principles.yaml): between costs, follow the calls the product actually makes.
@@ -125,12 +125,13 @@ What is marked **enforced** fails a check: fix it, never work around it. The per
 rest is **review**: only a reader checks it. The skills show each rule in real code.
 
 - **Behaviour is a class, data is a record.** Enforced in `packages/embedded/src`: no exported
-  object literal with methods, no class of statics but `decode` and `encode`, no `static of`,
-  `make`, `init` or `create`, one exported class a file, no stage flag beside a `state`. Review:
-  construction is `new` and the one factory `static open(...)` for I/O (no `createX`);
-  `noun.noun.verb`; builders are the only higher-order functions; a long-lived process is a class
-  with a `state` union; one observable, `Signal<T>`; lifecycle is `open`/`close`; no module state or
-  side tables.
+  object literal with methods and no returned one, no class of statics but `decode` and `encode`,
+  no `createX`, `buildX`, `bindX` or `makeX` function, no `static of`, `make`, `init` or `create`,
+  one exported class a file, no stage flag beside a `state`, no module `let` a function writes, no
+  `let` a kept closure writes, no empty module `Map` or `Set`. Review: construction is `new` and the
+  one factory `static open(...)` for I/O; `noun.noun.verb`; builders are the only higher-order
+  functions; a long-lived process is a class with a `state` union; one observable, `Signal<T>`;
+  lifecycle is `open`/`close`; no other module state or side tables.
 - **Decoders, not predicates**: `X.decode(input)` returns the value or `undefined`; no `is*`,
   `normalize*`, `to*`, `from*`. **No casts**: no `any`, `!` or value `as`.
 - **Reuse, never copy** (principle 2; enforced): the per-edit hook reports a copy, and `vp run dupes`
@@ -146,10 +147,11 @@ rest is **review**: only a reader checks it. The skills show each rule in real c
   deleted or corrected in the change that finds it, never noted for later or left with a TODO.
 - **Typed errors** (enforced): `lib/error.ts` alone constructs an `Error`.
 - **Time**: through `lib/time.ts` or a host adapter, and every Rust core call receives
-  `value::Time`. Enforced for `Date.now`, `performance.timeOrigin` and `SystemTime::now`; the rest
-  is review.
+  `value::Time`. Enforced for `Date.now`, `performance.now`, `performance.timeOrigin`, `new Date()`
+  and `SystemTime::now`; the rest is review.
 - **Hosts**: code React Native reaches avoids what Hermes lacks (enforced for the
-  change-array-by-copy methods and `Blob`'s `arrayBuffer` and `stream`; the rest is review); the
+  change-array-by-copy methods, `Blob`'s `arrayBuffer` and `stream` and `Object.groupBy`; the rest
+  is review); the
   bench's stock iroh and tokio never reach shipped code (enforced by `vp run engines`).
 - **Rust** (enforced by clippy and `.ast-grep`): return errors, never panic; no `anyhow`; nothing
   printed on a success path; error construction `#[cold]`, `#[inline(never)]`, `#[optimize(size)]`;

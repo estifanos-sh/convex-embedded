@@ -4,10 +4,10 @@
 // the conventions ask. It exits 2 with the findings on stderr, which each agent reads back; it
 // never edits a file.
 //
-// It runs on every save, so it stays well under a second: node builtins and Oxc's parser in
-// process, every check of every file at once, and nothing that reads the whole workspace but
-// `tools/citations.ts` for a Markdown edit and the clone scans (fallow and jscpd, under a second
-// each). A comment, a cast or a clone is judged against the file at the lane's base, the newest
+// It runs on every save, every check of every file at once, so an edit waits for its slowest: about
+// a second, two on a cold disk. For Rust, Swift and Kotlin that is the clone scan (jscpd reads
+// every native source); for TypeScript the type-aware lint and fallow's clone scan; for Markdown
+// `tools/citations.ts`, which reads the whole tree and takes two seconds. A comment, a cast or a clone is judged against the file at the lane's base, the newest
 // commit of `main` under the working copy, so it reports what the lane added, not older debt; in
 // an area of the governed code whose prose `tools/spec/baseline.json` holds at 0, every prose
 // comment of the file is reported.
@@ -370,7 +370,7 @@ const cited = async (files: string[]): Promise<string[]> => {
   return code === 0
     ? []
     : [
-        `citations: a link or path in ${files.join(", ")} or another page names nothing; \`node tools/citations.ts\` lists them.`,
+        `citations: \`node tools/citations.ts\` fails after the edit of ${files.join(", ")}; it lists why.`,
       ];
 };
 
@@ -420,7 +420,7 @@ const main = async (): Promise<number> => {
     await Promise.all(copied.map(async (file) => [file, await base(file)] as const)),
   );
   const groups = await Promise.all([
-    shaped(sources.filter((file) => file.endsWith(".rs"))),
+    shaped(copied),
     linted(sources.filter((file) => !file.endsWith(".rs"))),
     formatted(sources.filter((file) => file.endsWith(".rs"))),
     cited(files.filter((file) => HARNESS.test(file))),

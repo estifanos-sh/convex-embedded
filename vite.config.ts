@@ -20,6 +20,7 @@ const ignorePatterns = [
 const clock = [
   { object: "Date", property: "now" },
   { object: "performance", property: "timeOrigin" },
+  { object: "performance", property: "now" },
 ];
 
 // React Native's Hermes has no change-array-by-copy methods: a call throws "undefined is not a
@@ -32,8 +33,12 @@ const copies = ["toSorted", "toReversed", "toSpliced"].map((property) => ({
 // React Native's `Blob` (react-native 0.88 `Libraries/Blob/Blob.js`) has no `arrayBuffer` or
 // `stream`; the store reads a host's Blobs through its `BlobSurface` (`storage/blobs.ts` for the
 // File API hosts, `native/blobs.ts` natively).
-const hermes = ["arrayBuffer", "stream"].map((property) => ({
-  property,
+const hermes = [
+  { property: "arrayBuffer" },
+  { property: "stream" },
+  { object: "Object", property: "groupBy" },
+].map((entry) => ({
+  ...entry,
   message: "Code the React Native host reaches calls an API React Native or its Hermes lacks.",
 }));
 

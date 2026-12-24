@@ -51,15 +51,15 @@ Instead of:
 ```ts
 export const Rows = { read: (...) => ..., write: (...) => ... }; // enforced: no-namespace-object
 export class Pointer { static read(...) {...} static write(...) {...} } // enforced: no-static-only-class
-export function createRowsReader(store: Store) { return { read() {...} }; } // a method bag
-let current: Partition | undefined; // module state: make it a field on its owner
+export function createRowsReader(store: Store) { return { read() {...} }; } // enforced: no-factory-function, no-method-bag
+let current: Partition | undefined; // enforced once a function writes it: explicit-module-ts
 ```
 
 ## 2. Construction is `new`; the one factory is `static open`
 
 `static open(...)` exists only where construction does I/O, and it returns the instance. There are
-no `createX`, `buildX`, `bindX` or `makeX` functions (review) and no `static of`, `make`, `init` or
-`create` (**enforced**: `no-make-of-init-factory`); `create` is reserved for persisted entities
+no `createX`, `buildX`, `bindX` or `makeX` functions (**enforced**: `no-factory-function`) and no
+`static of`, `make`, `init` or `create` (**enforced**: `no-make-of-init-factory`); `create` is reserved for persisted entities
 (`rows.create`, `revisions.create`).
 
 **Canonical: `Artifact.open`, `packages/embedded/src/storage/artifact.ts`** (loads the addon, then
@@ -175,7 +175,8 @@ rules in `.ast-grep/rules`).
 
 Lifecycle is `open` and `close`; a class holding a resource implements `Symbol.asyncDispose`
 (`packages/embedded/src/client/client.ts`). No module-level state, no side table (`WeakMap` from a
-value to its data): what belongs to a value is a field on it. A module Convex registers functions from
+value to its data): what belongs to a value is a field on it (**enforced**: `explicit-module-ts` for
+a module `let` a function writes, `no-side-table` for an empty module `Map` or `Set`). A module Convex registers functions from
 exports `experimental_reuseContext = true`, so it holds no request-dependent value
 (`docs/engineering/shape.yaml`, State).
 
@@ -207,13 +208,14 @@ its reason.
 ## 10. Time, hosts, and one implementation
 
 - Read time only through `packages/embedded/src/lib/time.ts` (`getTimerTime`, `getWallTime`)
-  (**enforced**: oxlint `no-restricted-properties` on `Date.now` and `performance.timeOrigin`).
+  (**enforced**: oxlint `no-restricted-properties` on `Date.now`, `performance.now` and
+  `performance.timeOrigin`, and `no-bare-date` on `new Date()`).
   A wait ends on its event (a reply, a socket's close, `online`, a lock grant, a message, a store
   completion), never a timeout, poll, probe or zero-delay yield (**enforced**: `no-microtask-yield`
   on `queueMicrotask` and `setImmediate` outside the three yields by design).
 - Code the React Native host reaches runs on Hermes: no `toSorted`/`toReversed`/`toSpliced`,
-  no `Blob.arrayBuffer`/`stream` (**enforced**: oxlint `no-restricted-properties`), and no
-  `Object.groupBy` (review).
+  no `Blob.arrayBuffer`/`stream`, `Object.groupBy` (**enforced**: oxlint
+  `no-restricted-properties`).
 - Each behaviour has one implementation. The engine has two ports and no third:
   `packages/embedded/src/sequence` and `crates/sequence`, held to one output by `--race gates --rows parity`. A
   change to one is a change to both. A "reference" or "oracle" copy is dead code

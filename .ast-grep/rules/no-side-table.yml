@@ -1,0 +1,36 @@
+id: no-side-table
+language: typescript
+severity: error
+message: A module holds no side table; what belongs to a value is a field on it.
+note: |
+  docs/engineering/shape.yaml, State. Reported: an empty `Map`, `Set`, `WeakMap` or `WeakSet` held by
+  a module's binding or a static field, which only later writes can fill; one typed `ReadonlyMap` or
+  `ReadonlySet` is a constant. A module's `let` is `explicit-module-ts`'s.
+files:
+  - packages/embedded/src/**/*.ts
+ignores:
+  - packages/embedded/src/**/_generated/**
+  - packages/embedded/src/runtime/**
+  # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
+  - packages/embedded/src/sequence/fold/list.ts # 1 hit; NO_OVERLAY, typed a writable Map
+utils:
+  module-declaration:
+    any:
+      - inside: { kind: program }
+      - inside: { kind: export_statement, inside: { kind: program } }
+rule:
+  kind: new_expression
+  all:
+    - has: { field: constructor, regex: "^(Map|Set|WeakMap|WeakSet)$" }
+    - not: { has: { field: arguments, has: { nthChild: 1 } } }
+    - not:
+        inside:
+          any: [{ kind: variable_declarator }, { kind: public_field_definition }]
+          has: { field: type, regex: "^:\\s*Readonly(Map|Set)<" }
+    - any:
+        - inside:
+            kind: variable_declarator
+            inside: { kind: lexical_declaration, matches: module-declaration }
+        - inside:
+            kind: public_field_definition
+            regex: ^((private|public|protected)\s+)?static\s

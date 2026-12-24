@@ -1,0 +1,10 @@
+id: no-side-table
+valid:
+  - 'const SOURCES = new Set([".ts"]);'
+  - "const UNCHANGED: ReadonlyMap<string, Value> = new Map();"
+  - "class Store { private readonly rows = new Map<string, Row>(); }"
+  - "function f() { const seen = new Set<string>(); return seen; }"
+invalid:
+  - "const owners = new WeakMap<object, Owner>();"
+  - "export const listeners = new Set();"
+  - "class Cache { static readonly rows = new Map<string, Row>(); }"

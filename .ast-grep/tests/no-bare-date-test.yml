@@ -1,0 +1,8 @@
+id: no-bare-date
+valid:
+  - "new Date(row.creationTime)"
+  - "Date.UTC(2026, 0, 1)"
+invalid:
+  - "new Date()"
+  - "const at = new Date;"
+  - "Date()"

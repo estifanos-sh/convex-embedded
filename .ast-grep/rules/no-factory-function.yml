@@ -1,0 +1,25 @@
+id: no-factory-function
+language: typescript
+severity: error
+message: Construction is `new`, or `static open` where it does I/O; no `createX`, `buildX`, `bindX` or `makeX`.
+note: |
+  docs/engineering/shape.yaml, Records: a free function or a static so named is a factory beside the
+  constructor. An instance method is its receiver's verb and is not reported.
+files:
+  - packages/embedded/src/**/*.ts
+ignores:
+  - packages/embedded/src/**/_generated/**
+  - packages/embedded/src/runtime/**
+  # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
+  - packages/embedded/src/component/uploads.ts # 1 hit; bindRequestValidator
+  - packages/embedded/src/sequence/key.ts # 1 hit; makeRoom
+rule:
+  any:
+    - kind: function_declaration
+    - kind: variable_declarator
+      has: { field: value, any: [{ kind: arrow_function }, { kind: function_expression }] }
+    - kind: method_definition
+      regex: ^((public|private|protected)\s+)?static\s
+  has:
+    field: name
+    regex: ^(create|build|bind|make)[A-Z]

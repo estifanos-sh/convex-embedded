@@ -70,6 +70,20 @@ const CREDIT = new Set(["name", "what", "url"]);
 const FENCE = /^```/;
 const LEAN = /^[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)+$/;
 
+/** What is wrong with a skill's front matter: an agent loads the skill by it, or never does. */
+export class Front {
+  static decode(content: string): string[] {
+    const block = /^---\n(.*?)\n---\n/s.exec(content)?.[1];
+    if (block === undefined) return ["no front matter"];
+    const document = parseDocument(block);
+    const [error] = document.errors;
+    if (error !== undefined) return [error.message.split("\n")[0] ?? ""];
+    return ["name", "description"]
+      .filter((key) => typeof document.get(key) !== "string")
+      .map((key) => `no ${key}`);
+  }
+}
+
 /** A spec file's rules and the problems met reading them: Markdown (`.md`) or YAML (`.yaml`). */
 export abstract class Spec {
   readonly rules: Rule[] = [];

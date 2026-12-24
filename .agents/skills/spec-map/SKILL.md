@@ -1,6 +1,6 @@
 ---
 name: spec-map
-description: The map of Convex Embedded's spec, one derivation graph, to the code. The principles (docs/spec/principles.yaml, the only spec file that may carry `from: []`) are its root rules, every spec rule derives from them, and some rules carry a `machine` that Lean checks; docs/engineering is how code is written, outside the graph. Use before changing, reviewing or explaining behaviour in packages/embedded/src or crates/, when a comment cites a rule (docs/spec/fields/merge.yaml, Head), when choosing an error code or refusal, or when deciding whether a change needs a rule updated.
+description: "The map of Convex Embedded's spec, one derivation graph, to the code. The principles (docs/spec/principles.yaml, the only spec file that may carry `from: []`) are its root rules, every spec rule derives from them, and some rules carry a `machine` that Lean checks; docs/engineering is how code is written, outside the graph. Use before changing, reviewing or explaining behaviour in packages/embedded/src or crates/, when a comment cites a rule (docs/spec/fields/merge.yaml, Head), when choosing an error code or refusal, or when deciding whether a change needs a rule updated."
 ---
 
 # Spec map

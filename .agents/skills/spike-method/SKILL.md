@@ -111,7 +111,8 @@ Do not reopen these without new evidence of the kind above and the owner's word.
 - **One oracle, no example suites** (owner, 2026-11-29). Quality comes from reading the paths
   (audits, sweeps), cross-model review, the static gates, the bench's product checks, the
   two-engine parity races and the seeded whole-system oracle (`--race oracle`). Do not add a test
-  runner, example tests, fixtures or snapshot files; a new failure class goes into the oracle. The
+  runner, example tests, fixtures or snapshot files; a new failure class goes into the oracle, or its
+  domain's gate where the oracle cannot drive it. The
   one exception is the Lean model's oracle fixtures under `lean/fixtures/` (owner, 2026-11-25).
   Single-engine models keep their Lean theorems and have no trace parity.
 - **No SQLite.** The store is our LSM engine (`crates/lsm`) under typed keyspaces on every host;

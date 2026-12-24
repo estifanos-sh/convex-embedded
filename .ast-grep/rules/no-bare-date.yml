@@ -1,0 +1,21 @@
+id: no-bare-date
+language: typescript
+severity: error
+message: Read time through `lib/time.ts`; a `Date` made of nothing reads the clock.
+note: |
+  docs/spec/principles.yaml, Events, and AGENTS.md, Time: `new Date()` and `Date()` sample the wall
+  clock as `Date.now` does, which `vp lint` already refuses. A `Date` of a given value converts it.
+files:
+  - packages/embedded/src/**/*.ts
+ignores:
+  - packages/embedded/src/**/_generated/**
+  - packages/embedded/src/runtime/**
+  - packages/embedded/src/lib/time.ts
+  - packages/embedded/src/component/time.ts
+rule:
+  any:
+    - kind: new_expression
+      all:
+        - has: { field: constructor, regex: "^Date$" }
+        - not: { has: { field: arguments, has: { nthChild: 1 } } }
+    - pattern: Date()

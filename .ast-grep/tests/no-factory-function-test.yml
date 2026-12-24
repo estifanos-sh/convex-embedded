@@ -1,0 +1,11 @@
+id: no-factory-function
+valid:
+  - "class Rows { async create(row: Row): Promise<Id> { return this.db.insert(row); } }"
+  - "class Lineage { async bindFields(fields: Field[]) {} }"
+  - "const builder = () => 1;"
+  - "const createdAt = row.creationTime;"
+invalid:
+  - "export function createReader(store: Store) { return new Reader(store); }"
+  - "const makeSeg = (text: string) => new Seg(text);"
+  - "export const buildPlan = function () { return new Plan(); };"
+  - "class Seg { static bindTo(text: string): Seg { return new Seg(); } }"

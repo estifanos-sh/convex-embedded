@@ -3,7 +3,8 @@
 // which GitHub resolves from the repository root, and a code block
 // after `<!-- sample: path -->` appears verbatim in that file. The agent harness (AGENTS.md and
 // the skills this repository writes, not those `skills-lock.json` installs) is held to its
-// backticked repository paths too, since an agent follows them. Every tracked text file is held
+// backticked repository paths too, since an agent follows them. Every skill, installed or not, has
+// front matter that parses and names it, or no agent loads it. Every tracked text file is held
 // to its citations of the spec and the engineering rules (`docs/spec/sync/pages.yaml, Held`), and a
 // page of either to its own (`sync/pages.yaml, Held`): the file must exist and hold each rule named.
 // A YAML spec rule's `from` must name rules that exist, and no rule may follow from itself through
@@ -20,7 +21,7 @@ import { extname, posix } from "node:path";
 import { type Declared, Declarations } from "./spec/bound.ts";
 import { Machine } from "./spec/machine.ts";
 import { Source } from "./spec/comments.ts";
-import { Citations, Library, Sources } from "./spec/spec.ts";
+import { Citations, Front, Library, Sources } from "./spec/spec.ts";
 import { Reds } from "../packages/embedded/bench/oracle/reds.ts";
 
 const SITE = "docs/content/";
@@ -113,6 +114,12 @@ const anchors = (page: string): Set<string> => {
 // Every listed red reads as a row under its own name.
 Reds.load();
 const found: string[] = [];
+for (const name of readdirSync(SKILLS)) {
+  const file = `${SKILLS}${name}/SKILL.md`;
+  for (const problem of Front.decode(readFileSync(file, "utf8"))) {
+    found.push(`${file}: front matter: ${problem}`);
+  }
+}
 for (const page of pages) {
   const text = readFileSync(page, "utf8");
   for (const [, target, fragment] of text.matchAll(LINK)) {

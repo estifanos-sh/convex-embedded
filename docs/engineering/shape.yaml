@@ -168,9 +168,9 @@ Gates:
     the quadratic gate (principles.Cost): an operation whose counted work a unit grows more than
     twofold when one size axis grows tenfold, from at least 100 and past every fixed format bound
     (a chunk or block) so that a step across a bound is no red and a constant base hides no
-    quadratic, is red. Size is reported and never gated, while growth is gated. The domain gates
-    (`--race gates`) cover the
-    faults the oracle cannot drive. A control differs from its subject only in the variable under
+    quadratic, is red. Size is reported and never gated, while growth is gated. A new fault is one
+    named case in the oracle, citing its rule; where the oracle cannot drive it, it is one case in
+    its domain's gate (`--race gates`). A control differs from its subject only in the variable under
     test, and the harness checks that rather than assuming it; a harness act that changes what it
     measures is a harness bug. The oracle makes every act the world allows and expects its spec
     outcome, a typed refusal included; success where a refusal is due is red.

@@ -1,0 +1,48 @@
+id: no-method-bag
+language: typescript
+severity: error
+message: A function returns a record or an instance, never a bag of methods.
+note: |
+  docs/engineering/shape.yaml, Records: behaviour is a class. Reported: a returned object literal, or
+  an arrow's object body, holding a method or a function.
+files:
+  - packages/embedded/src/**/*.ts
+ignores:
+  - packages/embedded/src/**/_generated/**
+  - packages/embedded/src/runtime/**
+  # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
+  - packages/embedded/src/browser/coordinator/runtime.ts # 1 hit
+  - packages/embedded/src/browser/dialer.ts # 1 hit
+  - packages/embedded/src/browser/runtime.ts # 1 hit
+  - packages/embedded/src/browser/wasi.ts # 1 hit
+  - packages/embedded/src/bundler/device.ts # 1 hit
+  - packages/embedded/src/bundler/packer.ts # 2 hits
+  - packages/embedded/src/bundler/unplugin.ts # 1 hit
+  - packages/embedded/src/client/client.ts # 1 hit
+  - packages/embedded/src/client/process.ts # 1 hit
+  - packages/embedded/src/component/chunked/container.ts # 1 hit
+  - packages/embedded/src/component/chunked/field.ts # 4 hits
+  - packages/embedded/src/component/crossing.ts # 2 hits
+  - packages/embedded/src/component/server.ts # 1 hit
+  - packages/embedded/src/schema/define.ts # 4 hits
+  - packages/embedded/src/sequence/chunk/fold.ts # 1 hit
+  - packages/embedded/src/server/recorder.ts # 1 hit
+  - packages/embedded/src/server/run.ts # 1 hit
+  - packages/embedded/src/worker/leader.ts # 2 hits
+rule:
+  kind: object
+  has:
+    any:
+      - kind: method_definition
+      - kind: pair
+        has: { field: value, any: [{ kind: arrow_function }, { kind: function_expression }] }
+  inside:
+    stopBy:
+      not:
+        any:
+          - kind: parenthesized_expression
+          - kind: as_expression
+          - kind: satisfies_expression
+    any:
+      - kind: return_statement
+      - kind: arrow_function
