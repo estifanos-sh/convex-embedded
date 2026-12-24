@@ -1172,10 +1172,7 @@ export class Capture implements HostedReader {
 
   /** docs/spec/sync/keys.yaml, Ordered; docs/spec/mutations/nested.yaml, Seated */
   async enveloped(): Promise<Enveloped[]> {
-    for (const [table, rowId, { cells }] of this.#cells.entries())
-      await this.#envelops(table, rowId, cells);
-    for (const [table, rowId, fields] of this.#enveloped.entries())
-      await this.#envelops(table, rowId, new Set(fields.keys()));
+    for (const [table, rowId] of this.#enveloped.entries()) await this.#envelops(table, rowId);
     return [...this.#enveloped.entries()].flatMap(([table, rowId, fields]) =>
       [...fields].map(([field, sealed]) => ({
         table,
@@ -1193,15 +1190,16 @@ export class Capture implements HostedReader {
   ): Promise<void> {
     for (const { table, rowId, deleted } of rows)
       if (deleted === true) this.#enveloped.delete(table, rowId);
-      else await this.#envelops(table, rowId, this.#cells.get(table, rowId)?.cells ?? new Set());
+      else await this.#envelops(table, rowId);
     for (const { table, rowId, field, sealed } of enveloped)
       this.#envelopes(table, rowId).set(field, sealed);
   }
 
   /** docs/spec/fields/sealed.yaml, Audience */
-  async #envelops(table: string, rowId: string, fields: ReadonlySet<string>): Promise<void> {
+  async #envelops(table: string, rowId: string): Promise<void> {
     const declared = this.installation.sealed.get(table);
-    if (declared === undefined) return;
+    const fields = this.#enveloped.get(table, rowId);
+    if (declared === undefined || fields === undefined) return;
     if (this.#rows.value(table, rowId) === null) return this.#enveloped.delete(table, rowId);
     const left = this.left(table, rowId);
     if (left === undefined) return;
@@ -1210,12 +1208,33 @@ export class Capture implements HostedReader {
       const value = left[field];
       const row = left[audience];
       const handle = value instanceof ArrayBuffer ? Capture.handle(value) : undefined;
-      this.#envelopes(table, rowId).set(
+      fields.set(
         field,
         handle === undefined || typeof row !== "string"
           ? undefined
           : { table: audiences, row: await this.lineages.lineage(audiences, row), handle },
       );
+    }
+  }
+
+  /** {@link Audience} */
+  protected envelop(
+    table: string,
+    rowId: string,
+    current: GenericDocument | null,
+    next: GenericDocument,
+    { fields }: Celled,
+  ): void {
+    for (const { field, audience } of this.installation.sealed.get(table)?.values() ?? []) {
+      if (!fields.includes(field)) continue;
+      if (
+        current !== null &&
+        Object.is(current[audience], next[audience]) &&
+        Value.equal(current[field], next[field])
+      )
+        continue;
+      const held = this.#envelopes(table, rowId);
+      if (!held.has(field)) held.set(field, undefined);
     }
   }
 

@@ -757,6 +757,7 @@ impl Keys {
             let held = !audience.ring.entries.is_empty()
                 || audience.ring.proposed.is_some()
                 || audience.staging.is_some()
+                || self.sought.contains(&name)
                 || self.rooting(&name);
             if !held && store.doc().image(&name.0, &name.1)?.is_none() {
                 retired.push(name);

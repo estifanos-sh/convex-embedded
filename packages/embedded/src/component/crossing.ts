@@ -3,7 +3,7 @@ import { ConvexError, type Infer, v, type Value } from "convex/values";
 import { decodeValue } from "../runtime/context/values";
 
 import { Domain } from "../lib/domain";
-import { hostedError } from "../lib/error";
+import { hostedError, movedRefused } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { record as recordOf } from "../lib/record";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
@@ -16,7 +16,7 @@ import { DocumentSize } from "../lib/size";
 import { Patched } from "./chunked/patched";
 import { type Id, type MutationCtx, type QueryCtx } from "./server";
 import { DENIED, Keyrings } from "./keyring";
-import { type AudienceHandle, Senders } from "./senders";
+import { type AudienceHandle, MOVED, Senders } from "./senders";
 import { Secret } from "./sequenced/secret";
 import { Carrier, type Decision } from "./carrier";
 import { Pass } from "./pass";
@@ -890,12 +890,13 @@ export class Cross {
       principal,
       resealed = [],
     }: { senders?: readonly AudienceHandle[]; principal?: string; resealed?: readonly string[] },
+    rooted: Rows<true> | undefined,
   ): Promise<Extract<Judgment, { kind: "refused" | "reseal" }> | undefined> {
-    const decided = await this.#senders.decide(senders, principal, resealed);
+    const decided = await this.#senders.decide({ handles: senders, principal, resealed, rooted });
     switch (decided?.kind) {
       case undefined:
         return undefined;
-      case "moved":
+      case "refused":
         return { kind: "refused", error: await Runs.refusal(this.ctx, decided.error, undefined) };
       case "reseal":
         return { kind: "reseal", reseal: decided.reseal };
@@ -948,22 +949,14 @@ export class Cross {
           );
     if (decided?.kind === "denied") throw hostedError("EMBEDDED_INVALID_ARGUMENT", DENIED);
     // docs/spec/fields/sealed.yaml, Audience; docs/spec/mutations/admission.yaml, Superseded
-    if (!(await this.#senders.hold(record.room?.units ?? [], decided?.rows ?? new Rows())))
+    if (!(await this.#senders.hold(record.room?.units ?? [])))
       throw Unfiled.encode(
         this.#cut({
           kind: "refused",
-          error: await Runs.refusal(
-            ctx,
-            new ConvexError({
-              code: "EMBEDDED_REJECTED",
-              reason: "moved",
-              message: "A sealed write's envelope is sealed to an audience its row no longer has.",
-            }),
-            undefined,
-          ),
+          error: await Runs.refusal(ctx, movedRefused(MOVED), undefined),
         }),
       );
-    const sealed = await this.#sealed(record);
+    const sealed = await this.#sealed(record, decided?.rows);
     if (sealed !== undefined) throw Unfiled.encode(this.#cut(sealed));
     const handed = new Map<string, Handed>();
     for (const { field, tail } of sent)

@@ -11,7 +11,10 @@
 //! and is applied; so is a member removed and seated again from another device of his account,
 //! whose offline write lands once. A removed member's write under a record he filed before his
 //! removal is refused too: the removal owes its Remove and a fresh `Key` together, so the newest
-//! Key no longer names his record (docs/spec/sync/keys.yaml, Generation).
+//! Key no longer names his record (docs/spec/sync/keys.yaml, Generation). A write sealed to a vault
+//! its row has left is refused where its author has no seat in the row's vault, and where he has one
+//! it is sealed again to that vault or refused. A run no device can answer for is decided at once: a
+//! value under a record its caller never filed is refused, and one it only carries over is taken.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -22,9 +25,9 @@ use binding::CallKind;
 use value::Value;
 
 use super::ordered::{
-    apart, booted, filed, member, opened, pay, repay, seated, stock, text, watch,
+    apart, booted, filed, member, opened, opens, pay, repay, seated, stock, text, watch,
 };
-use super::{Driven, Peer, World, object};
+use super::{App, Driven, Peer, World, object};
 use crate::scale::scratch;
 
 const ITEM: &str = "core sealed handle";
@@ -128,8 +131,9 @@ struct Rotated {
 
 /// Bob, who files his sender record online, seals offline under the generation he holds while
 /// Alice removes Carol and seals, so a new `Key` lands: his write is applied, as it is with no
-/// check.
-fn rotated(pack: &str, program: &str, dir: &Path) -> Result<Rotated, String> {
+/// check. Where `emptied`, his store empties before his push goes out, so it holds neither the
+/// vault's keyring nor its row (docs/spec/sync/keys.yaml, Resealed).
+fn rotated(pack: &str, program: &str, dir: &Path, emptied: bool) -> Result<Rotated, String> {
     let mut world = booted(pack, program, dir, &["bob", "carol"])?;
     let vault = opened(&mut world, 2, RUN)?;
     let carol = member(&mut world, &vault.local, "carol")?;
@@ -144,13 +148,69 @@ fn rotated(pack: &str, program: &str, dir: &Path) -> Result<Rotated, String> {
     stock(&mut world, &vault.local, 1.0, 5.0)?;
     world.settle()?;
     let keyed = keys(&mut world)? > before;
-    world.network(1, true)?;
+    if emptied {
+        emptying(&mut world)?;
+        world.settle()?;
+    } else {
+        world.network(1, true)?;
+    }
     let refusals = refusals(&mut world)?;
     let applied = paid(&mut world, &vault.secret)? != filed;
     Ok(Rotated {
         keyed,
         refusals,
         applied,
+    })
+}
+
+/// Bob's device relaunched online over a store its open emptied, its outbox kept
+/// (docs/spec/storage/outbox.md, Recovery).
+fn emptying(world: &mut World) -> Result<(), String> {
+    world.relaunched(1, true, &mut |mut driven| {
+        driven.unlaid()?;
+        driven.relaunch_between(true, &|_| Ok(()))?;
+        Ok(driven)
+    })
+}
+
+/// Bob's emptied device is answered `reseal`, then Alice removes him before it reads the keyring:
+/// whether that wait ended (docs/spec/sync/keys.yaml, Resealed).
+fn unseated(pack: &str, program: &str, dir: &Path) -> Result<Landed, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let vault = opened(&mut world, 1, RUN)?;
+    let bob = member(&mut world, &vault.local, "bob")?;
+    let held = paid(&mut world, &vault.secret)?;
+    world.network(1, false)?;
+    repay(&mut world, 1, &vault, RUN, 2.0)?;
+    emptying(&mut world)?;
+    world.socket.hearing = Some(2);
+    world.socket.heard = Some(Vec::new());
+    let mut leaving = Some(bob);
+    world.settle_each(super::ROUNDS, &mut |world| {
+        let pushed = (world.socket.heard.iter().flatten()).any(|frame| frame.contains(WRITE));
+        if !pushed {
+            return Ok(());
+        }
+        let Some(bob) = leaving.take() else {
+            return Ok(());
+        };
+        let hosted = |world: &mut World, app: App| {
+            if let Some(peer) = world.peers.get_mut(1) {
+                peer.app = app;
+            }
+        };
+        // A host that takes no turn keeps the frames its core wrote.
+        hosted(world, App::Background);
+        let removed = removed(world, &vault.local, bob);
+        hosted(world, App::Foreground);
+        removed
+    })?;
+    if leaving.is_some() {
+        return Err("bob's emptied device pushed nothing".to_owned());
+    }
+    Ok(Landed {
+        refusals: refusals(&mut world)?,
+        applied: paid(&mut world, &vault.secret)? != held,
     })
 }
 
@@ -581,8 +641,8 @@ type Played = (
     [Option<String>; 4],
     Landed,
     (Kept, Kept),
-    Rotated,
-    Landed,
+    [Rotated; 2],
+    [Landed; 2],
     (Landed, Option<String>),
     [(u64, u64); 3],
     Looped,
@@ -614,8 +674,16 @@ fn all(pack: &str, program: &str, dir: &Path) -> Result<Played, String> {
         ],
         apart(dir, "founded", |dir| founded(pack, program, dir))?,
         apart(dir, "removed", |dir| played(pack, program, dir))?,
-        apart(dir, "rotated", |dir| rotated(pack, program, dir))?,
-        apart(dir, "prior", |dir| prior(pack, program, dir))?,
+        [
+            apart(dir, "rotated", |dir| rotated(pack, program, dir, false))?,
+            apart(dir, "rotated-emptied", |dir| {
+                rotated(pack, program, dir, true)
+            })?,
+        ],
+        [
+            apart(dir, "prior", |dir| prior(pack, program, dir))?,
+            apart(dir, "unseated", |dir| unseated(pack, program, dir))?,
+        ],
         apart(dir, "readded", |dir| readded(pack, program, dir))?,
         apart(dir, "cost", |dir| cost(pack, program, dir))?,
         apart(dir, "looped", |dir| looped(pack, program, dir))?,
@@ -712,6 +780,230 @@ fn ended(looped: &Looped) -> bool {
     held
 }
 
+/// Whether each write under the previous `Key`, and each of an emptied store, was decided once.
+fn resumed(rotated: &[Rotated; 2], unseated: &Landed) -> bool {
+    let mut pass = true;
+    let applied = |rotated: &Rotated, name| {
+        (
+            name,
+            rotated.refusals,
+            format!(
+                "= 0, rotated {}, applied {}",
+                rotated.keyed, rotated.applied
+            ),
+            rotated.keyed && rotated.refusals == 0 && rotated.applied,
+        )
+    };
+    let [online, restored] = rotated;
+    for (name, count, bound, held) in [
+        applied(
+            online,
+            "a member who sealed under the previous Key while a rotation landed is applied",
+        ),
+        applied(
+            restored,
+            "a member's write under the previous Key is sealed again and applied though his store emptied before its push",
+        ),
+        (
+            "a member removed while his emptied device waits to seal again is refused moved, never waiting for ever",
+            unseated.refusals,
+            format!("= 1, applied {}", unseated.applied),
+            unseated.refusals == 1 && !unseated.applied,
+        ),
+    ] {
+        pass &= held;
+        let count = counted(count);
+        println!(
+            "{}",
+            gate(ITEM, name, "refusals", (1, 1), (count, count), &bound, held)
+        );
+    }
+    pass
+}
+
+/// Whether a row's fact held, and what was seen of it.
+type Fact = (bool, String);
+
+/// Bob, through a client with no store, writes a secret's pay under a sender record no keyring
+/// files, a member and then removed: whether the deployment refused each, the first as a lost record
+/// and the second `moved` (docs/spec/sync/keys.yaml, Resealed).
+fn hosted(pack: &str, program: &str, dir: &Path) -> Result<Fact, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let vault = opened(&mut world, 1, RUN)?;
+    let bob = member(&mut world, &vault.local, "bob")?;
+    let held = paid(&mut world, &vault.secret)?;
+    let mut pay = unbase64(held["$bytes"].as_str().ok_or("a pay is no bytes")?);
+    // The handle follows the version and the generation, one byte each here
+    // (docs/spec/fields/sealed.yaml, Envelope).
+    let handle = pay.get_mut(2..10).ok_or("a pay holds no handle")?;
+    for byte in handle {
+        *byte = !*byte;
+    }
+    let args = serde_json::json!({
+        "secret": vault.secret.as_str(),
+        "vault": vault.hosted.as_str(),
+        "run": RUN,
+        "pay": { "$bytes": base64(&pay) },
+    });
+    let session = world.peer(1)?.session;
+    let ran = |world: &mut World| {
+        world.socket.seat(session);
+        world.socket.write(WRITE, &args).err().unwrap_or_default()
+    };
+    let seated = ran(&mut world);
+    removed(&mut world, &vault.local, bob)?;
+    let left = ran(&mut world);
+    let applied = paid(&mut world, &vault.secret)? != held;
+    let refused = |answer: &str| answer.contains("EMBEDDED_REJECTED");
+    let moved = |answer: &str| answer.contains("\"reason\":\"moved\"");
+    Ok((
+        !applied && refused(&seated) && !moved(&seated) && refused(&left) && moved(&left),
+        format!("applied {applied}, seated {seated:?}, removed {left:?}"),
+    ))
+}
+
+/// The deployment replaces a secret whole, its pay sealed before a rotation carried over
+/// (docs/spec/sync/keys.yaml, Resealed).
+fn carried(pack: &str, program: &str, dir: &Path) -> Result<Fact, String> {
+    let mut world = booted(pack, program, dir, &["bob", "carol"])?;
+    let vault = opened(&mut world, 2, RUN)?;
+    let carol = member(&mut world, &vault.local, "carol")?;
+    let before = keys(&mut world)?;
+    removed(&mut world, &vault.local, carol)?;
+    stock(&mut world, &vault.local, 1.0, 5.0)?;
+    world.settle()?;
+    let rotated = keys(&mut world)? > before;
+    let ran = world.socket.write(
+        "vaults:replaced",
+        &serde_json::json!({ "secret": vault.secret.as_str(), "n": 9.0 }),
+    );
+    world.settle()?;
+    let applied = (world.socket.rows("secrets")?.iter())
+        .any(|row| row["_id"].as_str() == vault.secret.as_str() && row["n"] == 9.0);
+    Ok((
+        rotated && applied,
+        format!("rotated {rotated}, applied {applied}, answered {ran:?}"),
+    ))
+}
+
+/// Bob's phone seals offline, his laptop removes the phone from his account and the phone's store
+/// empties, so no key of his account comes to it: whether its write is refused, the world quiet
+/// (docs/spec/sync/keys.yaml, Resealed).
+fn locked(pack: &str, program: &str, dir: &Path) -> Result<Fact, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let vault = opened(&mut world, 1, RUN)?;
+    laptop(&mut world, pack, dir)?;
+    let held = paid(&mut world, &vault.secret)?;
+    world.network(1, false)?;
+    repay(&mut world, 1, &vault, RUN, 2.0)?;
+    let listed = world.call(2, CallKind::Query, "_embedded/keys:devices", &object(&[]))?;
+    let phone = (listed.as_array().into_iter().flatten())
+        .find(|device| device.get("current") == Some(&Value::Boolean(false)))
+        .and_then(|device| device.get("device"))
+        .cloned()
+        .ok_or("bob's laptop lists no other device")?;
+    world.call(
+        2,
+        CallKind::Mutation,
+        "_embedded/keys:remove",
+        &object(&[("device", phone)]),
+    )?;
+    world.settle()?;
+    emptying(&mut world)?;
+    world.settle()?;
+    let refusals = refusals(&mut world)?;
+    let applied = paid(&mut world, &vault.secret)? != held;
+    let state = world.call(1, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
+    let kind = text(&state, "kind")?;
+    Ok((
+        refusals == 1 && !applied && kind == "locked",
+        format!("= 1, refused {refusals}, applied {applied}, keys {kind}"),
+    ))
+}
+
+/// Bob, a member of both vaults, sets a secret's pay offline, sealed to the vault Alice then moves
+/// it out of, and returns: whether his write landed, sealed again, or was refused `moved` and kept,
+/// and the vault it moved to, whose member Carol was never in the old one, opens what stands
+/// (docs/spec/fields/sealed.yaml, Audience; docs/spec/sync/keys.yaml, Resealed).
+fn returned(pack: &str, program: &str, dir: &Path) -> Result<Fact, String> {
+    let mut world = booted(pack, program, dir, &["bob", "carol"])?;
+    let vault = opened(&mut world, 1, RUN)?;
+    let into = opened(&mut world, 2, "elsewhere")?;
+    let secret = object(&[("secret", vault.secret.clone())]);
+    watch(&mut world, 0, SECRET, "vaults:secret", &secret)?;
+    world.network(1, false)?;
+    repay(&mut world, 1, &vault, RUN, 3.0)?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:relocate",
+        &object(&[("secret", vault.secret.clone()), ("vault", into.local)]),
+    )?;
+    world.settle()?;
+    let sealed = paid(&mut world, &vault.secret)?;
+    let stood = (world.socket.rows("secrets")?.iter()).any(|row| {
+        row["_id"].as_str() == vault.secret.as_str()
+            && row["vault"].as_str() == into.hosted.as_str()
+    });
+    world.network(1, true)?;
+    let kept = kept(&mut world, &vault.secret)?;
+    let applied = paid(&mut world, &vault.secret)? != sealed;
+    watch(&mut world, 2, SECRET, "vaults:secret", &secret)?;
+    let salary = if applied { 3.0 } else { 1.0 };
+    let read = [0, 2].map(|at| opens(&mut world, at, &vault.secret, salary));
+    let ended = if applied {
+        kept.refusals == 0 && kept.reason.is_none()
+    } else {
+        kept.refusals == 1 && kept.reason.as_deref() == Some("moved")
+    };
+    Ok((
+        stood && ended && read == [true, true],
+        format!(
+            "moved {stood}, applied {applied}, refused {}, kept {:?}, alice and carol open it {read:?}",
+            kept.refusals, kept.reason
+        ),
+    ))
+}
+
+/// Prints each gate a play of its own decides; whether all held.
+fn decided(pack: &str, program: &str, dir: &Path) -> bool {
+    type Play = fn(&str, &str, &Path) -> Result<Fact, String>;
+    let plays: [(&str, &str, Play); 4] = [
+        (
+            "hosted",
+            "a call the deployment runs lands no value sealed under a record its caller never filed",
+            hosted,
+        ),
+        (
+            "carried",
+            "a row the deployment replaces after a rotation keeps the sealed value it carries over",
+            carried,
+        ),
+        (
+            "locked",
+            "a write whose device no key of its account can reach is refused, never waiting for ever",
+            locked,
+        ),
+        (
+            "returned",
+            "a member of both vaults whose late write is sealed to the one its row has left lands it readable to the other's members, or keeps it refused moved",
+            returned,
+        ),
+    ];
+    let mut pass = true;
+    for (name, row, play) in plays {
+        let (held, bound) =
+            apart(dir, name, |dir| play(pack, program, dir)).unwrap_or_else(|error| (false, error));
+        pass &= held;
+        let at = u64::from(!held);
+        println!(
+            "{}",
+            gate(ITEM, row, "writes", (1, 1), (at, at), &bound, held)
+        );
+    }
+    pass
+}
+
 /// Whether the member read each file the rows of his vault name.
 fn listed(attached: &[Option<String>; 4]) -> bool {
     let mut pass = true;
@@ -747,6 +1039,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let dir = scratch(args.get(2), "handled");
+    let decided = decided(pack, program, &dir);
     let played = all(pack, program, &dir);
     let (
         rehomed,
@@ -755,7 +1048,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         founded,
         (first, again),
         rotated,
-        prior,
+        [prior, unseated],
         (readded, reason),
         [one, hundred, none],
         looped,
@@ -792,17 +1085,6 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             again.refusals == first.refusals && again.reason == first.reason,
         ),
         (
-            "a member who sealed under the previous Key while a rotation landed is applied",
-            "refusals",
-            (1, 1),
-            (counted(rotated.refusals), counted(rotated.refusals)),
-            format!(
-                "= 0, rotated {}, applied {}",
-                rotated.keyed, rotated.applied
-            ),
-            rotated.keyed && rotated.refusals == 0 && rotated.applied,
-        ),
-        (
             "a removed member's write under a record he filed before his removal is refused moved",
             "refusals",
             (1, 1),
@@ -835,7 +1117,12 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             none.0 == 0,
         ),
     ];
-    let mut pass = homed(&rehomed) & handed(&copied) & listed(&attached) & ended(&looped);
+    let mut pass = decided
+        & homed(&rehomed)
+        & handed(&copied)
+        & listed(&attached)
+        & ended(&looped)
+        & resumed(&rotated, &unseated);
     for (name, unit, sizes, at, bound, held) in rows {
         pass &= held;
         println!("{}", gate(ITEM, name, unit, sizes, at, &bound, held));

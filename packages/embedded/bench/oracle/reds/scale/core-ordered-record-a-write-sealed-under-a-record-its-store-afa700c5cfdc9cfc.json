@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core ordered record",
-  "gate": "a write sealed under a record its store lost to an emptying: its kept sealed pay opens",
-  "owner": "held-records (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-  "cause": "the device never keeps a call's Seals (docs/spec/storage/outbox.md, Seals): crates/kernel/src/hosted.rs and crates/kernel/src/handlers/state.rs lay every call with an empty one, so the sender record a seal drew is lost with an emptying: the write is refused moved and kept rejected, but the kept revision's envelope opens only through that record, so its text cannot be opened until held-records keeps the Seals and delists it"
-}

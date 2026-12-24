@@ -2647,11 +2647,15 @@ impl Sealer {
         placed: Vec<(Vec<u8>, Place)>,
         reseals: &[remote::Reseal],
     ) -> Result<Option<Swaps>, StorageError> {
+        if self.failed() {
+            return Ok(Some(Vec::new()));
+        }
         let asking = self.stance.online();
         let Some(keys) = self.held.keys_mut() else {
             return Ok(None);
         };
-        let mut swaps: BTreeMap<Vec<u8>, Option<Vec<u8>>> = BTreeMap::new();
+        let mut waits = false;
+        let mut stale: BTreeMap<Vec<u8>, (Place, &str)> = BTreeMap::new();
         for (envelope, place) in placed {
             let Ok(seal::Under { handle, .. }) = seal::sealed_under(&envelope) else {
                 continue;
@@ -2659,25 +2663,35 @@ impl Sealer {
             let Some(reseal) = reseals.iter().find(|reseal| reseal.handle == handle) else {
                 continue;
             };
-            if swaps.contains_key(&envelope) {
+            if stale.contains_key(&envelope) {
                 continue;
             }
-            let audience = place.audience.0.as_str();
-            let Some(row) = named(store, audience, &place.audience.1)? else {
-                swaps.insert(envelope, None);
-                continue;
-            };
-            if !keys.holds_generation((audience, &row), reseal.generation) {
-                return Ok(None);
-            }
-            let resolved = resolved(store, keys, &[(audience, &row)])?;
+            let (table, row) = (place.audience.0.as_str(), reseal.row.as_str());
+            // docs/spec/sync/sealer.yaml, Needed
+            self.keyed |= keys.met(table, row);
+            waits |= keys.awaits_generation((table, row), reseal.generation);
+            stale.insert(envelope, (place, row));
+        }
+        let sought = stale.values().filter(|_| waits);
+        keys.seek(
+            sought
+                .map(|(place, row)| (place.audience.0.clone(), (*row).to_owned()))
+                .collect(),
+        );
+        if waits {
+            return Ok(None);
+        }
+        let mut swaps = Vec::new();
+        for (envelope, (place, row)) in stale {
+            let audience = (place.audience.0.as_str(), row);
+            let resolved = resolved(store, keys, &[audience])?;
             let at = (place.table.as_str(), place.field.as_str());
             let sealed = draw(keys, store, |keys| {
-                keys.open((audience, &row), at, &envelope, asking)
+                keys.open(audience, at, &envelope, asking)
                     .and_then(|plain| {
                         keys.seal(
                             entropy,
-                            (audience, &row),
+                            audience,
                             at,
                             &plain,
                             &|_, row| resolved.get(row).cloned(),
@@ -2686,26 +2700,22 @@ impl Sealer {
                     })
             })?;
             match sealed {
-                Ok(sealed) => {
-                    swaps.insert(envelope, Some(sealed));
-                }
+                Ok(sealed) => swaps.push((envelope, sealed)),
                 Err(Unopened::Unloaded) => return Ok(None),
                 Err(
                     Unopened::Unheld(_)
                     | Unopened::Forged
                     | Unopened::Lacked(_)
                     | Unopened::Unsuited(_),
-                ) => {
-                    swaps.insert(envelope, None);
-                }
+                ) => {}
             }
         }
-        Ok(Some(
-            swaps
-                .into_iter()
-                .filter_map(|(old, sealed)| Some((old, sealed?)))
-                .collect(),
-        ))
+        Ok(Some(swaps))
+    }
+
+    /// docs/spec/sync/keys.yaml, Resealed; docs/spec/sync/sealer.yaml, Stood
+    pub(crate) const fn failed(&self) -> bool {
+        self.held.failure().is_some()
     }
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings

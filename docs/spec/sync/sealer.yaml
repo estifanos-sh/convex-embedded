@@ -157,7 +157,8 @@ Needed:
     both its sides: a queued push's write of its row or of a document whose audience field names
     it, before the write and after it (a delete's or a move's row as it stood: the image an
     earlier queued push left, or the deployment's copy), and a frame a room keeps unreleased, this
-    device's or another member's, which names that room's audience; each read from the store at each load as Owes is,
+    device's or another member's, which names that room's audience; a `reseal` naming its row, whose
+    push waits on its log (sync/keys.yaml, Resealed); each kept transition read from the store at each load as Owes is,
     so its room stays seated until the transition's landing reaches it (sync/peers.yaml,
     Switched, Departed); or an
     invite or join of it (sync/keys.yaml, Invited). It stays needed until the keys load again. Only a needed audience is

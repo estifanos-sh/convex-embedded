@@ -851,6 +851,8 @@ export const hosted = mutation({
       dropped: v.optional(v.bytes()),
       /** docs/spec/sync/keys.yaml, Ordered; docs/spec/fields/sealed.yaml, Audience */
       senders: sendersValidator(),
+      /** docs/spec/sync/keys.yaml, Resealed */
+      principal: v.optional(v.string()),
     };
   },
   get returns() {
@@ -858,10 +860,9 @@ export const hosted = mutation({
   },
   handler: async (
     ctx,
-    { audiences, held, owed, writes, handles, dropped, senders },
+    { audiences, held, owed, writes, handles, dropped, senders, principal },
   ): Promise<Infer<ReturnType<typeof hostedValidator>>> => {
-    const moved = await new Senders(ctx).moved(senders ?? []);
-    if (moved !== undefined) throw moved;
+    if (senders !== undefined) await new Senders(ctx).hosted(senders, principal);
     if (dropped !== undefined) await collected(ctx, dropped);
     if (audiences.length === 0 && held.length === 0 && writes.length === 0)
       return { kind: "hosted", held: [], logged: [], named: [], woken: [] };

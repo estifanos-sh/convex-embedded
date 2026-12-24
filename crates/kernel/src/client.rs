@@ -326,6 +326,9 @@ impl Client {
             self.driver
                 .keyrings(watches.turn(now), reads, appends, reloaded);
         }
+        for effect in self.driver.effects() {
+            self.release(effect, store, outbox, watches, broken);
+        }
     }
 
     pub(crate) fn keyring_answers(&mut self) -> Vec<remote::KeyringAnswer> {

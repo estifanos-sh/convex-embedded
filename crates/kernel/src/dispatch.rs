@@ -933,10 +933,11 @@ impl Core {
             return;
         };
         let seen = self.outbox.sealer.seen();
-        if self
-            .resealing
-            .as_ref()
-            .is_some_and(|(waiting, at)| *waiting == mutation_id && *at == seen)
+        if !self.outbox.sealer.failed()
+            && self
+                .resealing
+                .as_ref()
+                .is_some_and(|(waiting, at)| *waiting == mutation_id && *at == seen)
         {
             return;
         }
@@ -966,21 +967,19 @@ impl Core {
         if took.is_err() {
             return;
         }
-        if swaps.is_none() {
-            self.resealing = Some((mutation_id, seen));
-            return;
-        }
-        self.resealing = None;
-        client.resealed(
-            now,
-            &mutation_id,
-            (
-                &self.store,
-                &mut self.outbox,
-                &mut self.watches,
-                &mut self.broken,
-            ),
+        self.resealing = swaps.is_none().then(|| (mutation_id.clone(), seen));
+        let lent = (
+            &*self.store,
+            &mut self.outbox,
+            &mut self.watches,
+            &mut self.broken,
         );
+        if self.resealing.is_some() {
+            // docs/spec/sync/sealer.yaml, Needed
+            client.keyrings(now, lent);
+        } else {
+            client.resealed(now, &mutation_id, lent);
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/end.md, Watches; docs/spec/storage/close.md, Drained

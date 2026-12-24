@@ -242,7 +242,9 @@ export class Recorder extends Capture implements HostedWriter {
     this.check(table, id, checks);
     if (lineage !== undefined) this.lineages.inserted(table, id, lineage);
     this.inserted.set(id, written);
-    this.cell(table, id, this.celled(table, id, Object.keys(value), Embedded.decode(null)));
+    const cells = this.celled(table, id, Object.keys(value), Embedded.decode(null));
+    this.cell(table, id, cells);
+    this.envelop(table, id, null, value, cells);
     this.ledger.insert(table, id);
     if (declared !== undefined) this.recordInitialMerge(declared, table, id, value);
     return id;
@@ -513,6 +515,7 @@ export class Recorder extends Capture implements HostedWriter {
     this.merge(table, id, rewrite.merged);
     this.ledger.track(table, id, true, rewrite.changed);
     this.cell(table, id, rewrite.written);
+    this.envelop(table, id, current, next, rewrite.written);
     this.#rewrote(table, id);
     this.unkeyed(table, id, current, rewrite.presence);
     this.move(table, id, current, next);

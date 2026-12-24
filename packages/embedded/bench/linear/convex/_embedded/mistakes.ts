@@ -716,6 +716,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       repay: "mutation",
       repayNested: "mutation",
       reshelve: "mutation",
+      replaced: "internal mutation",
       retry: "mutation",
       rewrite: "mutation",
       rewriteFlagged: "mutation",

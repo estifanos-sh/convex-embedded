@@ -16,5 +16,5 @@
   ],
   "entropy": 8,
   "owner": "held-records (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-  "cause": "the device never keeps a call's Seals (docs/spec/storage/outbox.md, Seals): crates/kernel/src/hosted.rs and crates/kernel/src/handlers/state.rs lay every call with an empty one, so the sender record a seal drew is lost with an emptying, so the replayed pages:create carries none and the deployment refuses it moved, kept rejected on the creator's device and unopenable there until held-records lands; main applied the write but left its title sealed under a record no keyring files, unreadable to anyone else. Held-records, which keeps the Seals, delists it"
+  "cause": "the device never keeps a call's Seals (docs/spec/storage/outbox.md, Seals), so the sender record a seal drew is lost when the store is emptied before its append: the replayed pages:create carries none, the deployment refuses it as a lost record (docs/spec/sync/keys.yaml, Resealed), and its creator's device keeps it rejected and shows no page. Outbox format 26, which keeps what a run signed, lets the title be sealed again and delists this; it lands before the beta"
 }

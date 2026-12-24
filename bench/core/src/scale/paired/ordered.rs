@@ -16,7 +16,8 @@
 //! nothing: the write waits, and lands once the append is answered. Neither does a reset
 //! (docs/spec/sync/reset.md, Refused), beside a write whose record was filed before it. Nor does
 //! an answer lost: a record filed whose device never heard so is sent again, and the write behind it
-//! ends as one whose device heard does, its author removed since.
+//! ends as one whose device heard does, its author removed since. A write whose record its store
+//! lost to an emptying is refused with no reason and kept (docs/spec/sync/keys.yaml, Resealed).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -714,99 +715,76 @@ fn alike(pack: &str, program: &str, dir: &Path, filed: Filed) -> Result<(bool, S
     Ok((heard == other && heard.queued == 0, bound))
 }
 
-/// Alice roots a vault online, its `Key` landing, then offline seals a secret to it under a record
-/// her store loses with an emptying before its append goes out: the deployment refuses the push
-/// `moved`, once, and her device keeps the write as a rejected revision whose sealed pay still
-/// opens, sent no more after a relaunch (docs/spec/sync/keys.yaml, Ordered; docs/spec/storage/outbox.md, Seals).
-/// Each of its five facts is a gate of its own, named as `run` prints it.
-fn unsealed(
-    pack: &str,
-    program: &str,
-    dir: &Path,
-) -> Result<[(&'static str, bool, String); 5], String> {
-    let mut world = booted(pack, program, dir, &[])?;
-    let rooted = object(&[
-        ("seats", Value::Float64(1.0)),
-        ("count", Value::Float64(0.0)),
-    ]);
-    let vault = world.call(0, CallKind::Mutation, "vaults:rooted", &rooted)?;
+/// The emptied row's facts, as `run` prints them.
+const LOST: [&str; 5] = [
+    "it is refused once, as no move",
+    "a member still opens the value it would have replaced",
+    "its device keeps it a rejected revision",
+    "a relaunch sends it no more",
+    "its author opens the kept text",
+];
+
+/// Whether device `at` opens the secret to `salary`.
+pub(super) fn opens(world: &mut World, at: usize, secret: &Value, salary: f64) -> bool {
+    let args = object(&[("secret", secret.clone())]);
+    let read = world.loaded(at, CallKind::Query, "vaults:secret", &args);
+    let row = read.as_ref().ok().and_then(Option::as_ref);
+    let paid = row.and_then(|row| row.get("pay"));
+    paid.and_then(|pay| pay.get("salary")) == Some(&Value::Float64(salary))
+}
+
+/// Bob, a member whose device links to no other, seals a secret's new pay offline under a record
+/// his store loses with an emptying before its append goes out: no device can open it, so the
+/// deployment refuses it (docs/spec/sync/keys.yaml, Resealed; docs/spec/storage/outbox.md, Seals).
+fn unsealed(pack: &str, program: &str, dir: &Path) -> Result<[(bool, String); 5], String> {
+    let mut world = World::open(program)?;
+    world.apart.insert(0);
+    for (session, user) in [(1, "alice"), (2, "bob")] {
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+        peer.boot()?;
+        world.peers.push(peer);
+    }
     world.settle()?;
-    world.network(0, false)?;
-    let secret = world.call(
-        0,
-        CallKind::Mutation,
-        "vaults:entrust",
-        &object(&[("vault", vault), ("pay", pay("alice", 4.0))]),
-    )?;
-    let frames = heard(&mut world, 0, |world| {
-        world.relaunched(0, true, &mut |mut driven| {
-            driven.unlaid()?;
-            driven.relaunch_between(true, &|_| Ok(()))?;
-            Ok(driven)
-        })?;
+    let vault = opened(&mut world, 1, "emptied")?;
+    world.network(1, false)?;
+    repay(&mut world, 1, &vault, "emptied", 4.0)?;
+    world.relaunched(1, true, &mut |mut driven| {
+        driven.unlaid()?;
+        driven.relaunch_between(true, &|_| Ok(()))?;
+        Ok(driven)
+    })?;
+    world.settle()?;
+    let refused = world.socket.rejected()?;
+    let again = heard(&mut world, 1, |world| {
+        world.restart_between(1, true, &|_| Ok(()))?;
         world.settle()
     })?;
-    let sent = frames
-        .iter()
-        .filter(|frame| {
-            serde_json::from_str::<serde_json::Value>(frame).is_ok_and(|frame| {
-                frame["udfPath"] == "embedded:push"
-                    && frame["args"][0]["request"]["record"]["n"].as_str() == Some("vaults:entrust")
-            })
-        })
-        .count();
-    let refused = world
-        .socket
-        .rejected()?
-        .into_iter()
-        .find(|record| record["path"].as_str() == Some("vaults:entrust"));
-    let again = heard(&mut world, 0, |world| {
-        world.restart_between(0, true, &|_| Ok(()))?;
-        world.settle()
-    })?;
-    let resent = again.iter().any(|frame| frame.contains("vaults:entrust"));
-    let history = world.call(
-        0,
-        CallKind::Query,
-        "vaults:history",
-        &object(&[("secret", secret)]),
-    )?;
+    let resent = again.iter().any(|frame| frame.contains("vaults:repay"));
+    let read = opens(&mut world, 0, &vault.secret, 1.0);
+    let secret = object(&[("secret", vault.secret.clone())]);
+    let history = world.call(1, CallKind::Query, "vaults:history", &secret)?;
     let kept = match history.get("page") {
         Some(Value::Array(revisions)) => revisions.first().cloned(),
         _ => None,
     };
     let code = kept.as_ref().and_then(super::oracle::rejected);
-    let opened = kept
-        .as_ref()
-        .and_then(|revision| revision.get("value"))
-        .and_then(|value| value.get("pay"))
-        .and_then(|pay| pay.get("salary"))
-        == Some(&Value::Float64(4.0));
-    let reason = refused
-        .as_ref()
-        .and_then(|record| record["reason"].as_str().map(str::to_owned));
+    let reason = kept.as_ref().and_then(|kept| kept.get("data"));
+    let reason = reason.and_then(|data| data.get("reason"));
+    let opened = kept.as_ref().and_then(|kept| kept.get("value"));
+    let opened = opened.and_then(|value| value.get("pay"));
+    let opened = opened.and_then(|pay| pay.get("salary")) == Some(&Value::Float64(4.0));
     Ok([
-        ("its push is sent once", sent == 1, format!("sent {sent}")),
         (
-            "the deployment refuses it moved",
-            reason.as_deref() == Some("moved"),
-            format!("refused {reason:?}"),
+            refused.len() == 1 && reason.is_none(),
+            format!("refused {}, reason {reason:?}", refused.len()),
         ),
+        (read, format!("opens {read}")),
         (
-            "its device keeps it a rejected revision",
             code.as_deref() == Some("EMBEDDED_REJECTED"),
             format!("kept {code:?}"),
         ),
-        (
-            "a relaunch sends it no more",
-            !resent,
-            format!("resent {resent}"),
-        ),
-        (
-            "its kept sealed pay opens",
-            opened,
-            format!("pay opens {opened}"),
-        ),
+        (!resent, format!("resent {resent}")),
+        (opened, format!("opens {opened}")),
     ])
 }
 
@@ -814,18 +792,9 @@ fn unsealed(
 fn unsealed_gates(pack: &str, program: &str, dir: &Path) -> bool {
     let mut pass = true;
     let row = "a write sealed under a record its store lost to an emptying:";
-    let played = apart(dir, "unsealed", |dir| unsealed(pack, program, dir));
-    let facts = played.unwrap_or_else(|error| {
-        [
-            "its push is sent once",
-            "the deployment refuses it moved",
-            "its device keeps it a rejected revision",
-            "a relaunch sends it no more",
-            "its kept sealed pay opens",
-        ]
-        .map(|fact| (fact, false, error.clone()))
-    });
-    for (fact, held, bound) in facts {
+    let facts = apart(dir, "unsealed", |dir| unsealed(pack, program, dir))
+        .unwrap_or_else(|error| LOST.map(|_| (false, error.clone())));
+    for (fact, (held, bound)) in LOST.into_iter().zip(facts) {
         pass &= held;
         let at = u64::from(!held);
         println!(

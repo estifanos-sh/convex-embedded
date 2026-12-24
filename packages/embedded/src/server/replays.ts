@@ -89,9 +89,7 @@ import type {
   Borne,
   Invited,
   Forwarded as ForwardedRule,
-  Resealed,
 } from "../../../../docs/spec/sync/keys.yaml";
-import type { AudienceHandle } from "../component/senders";
 import type { Audience, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type {
   Scope,
@@ -246,17 +244,6 @@ export class Replays {
       });
     }
     return admits;
-  }
-
-  /** {@link Resealed} */
-  static async #senders(
-    this: void,
-    ctx: Ctx,
-    senders: AudienceHandle[],
-  ): Promise<{ senders: AudienceHandle[]; principal?: string }> {
-    const opened = await Principal.open(ctx);
-    const principal = opened?.user ?? opened?.identity.tokenIdentifier;
-    return principal === undefined ? { senders } : { senders, principal };
   }
 
   /** {@link Borne} */
@@ -634,7 +621,7 @@ export class Replays {
       ...(pushed.roots === undefined
         ? {}
         : await this.#roots(ctx, capture, pushed.roots, inserts.taken)),
-      ...(senders.length === 0 ? {} : await Replays.#senders(ctx, senders)),
+      ...(senders.length === 0 ? {} : await Principal.signs(ctx, senders)),
       ...(pushed.resealed === undefined ? {} : { resealed: pushed.resealed.map(Hex.encode) }),
       ...Replays.#room(capture, pushed, verdicts, {
         plain:

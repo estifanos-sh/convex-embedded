@@ -1,10 +1,12 @@
-import { ConvexError, type Infer, v } from "convex/values";
+import { type Infer, v } from "convex/values";
 
 import { Cells } from "../lib/cells";
 import { Hex } from "../lib/digest";
+import { hostedError, movedRefused } from "../lib/error";
 import { Rows } from "../lib/rows";
 import { Keyrings } from "./keyring";
 import type { RoomUnit } from "./room";
+import type { resealValidator } from "./sequenced/answers";
 import type { Doc, QueryCtx } from "./server";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 import type {
@@ -43,16 +45,25 @@ export type Enveloped = Infer<ReturnType<typeof envelopedValidator>>;
 /** {@link Ordered}, {@link Audience} */
 export const sendersValidator = () => v.optional(v.array(audienceHandleValidator()));
 
-type Moved = { code: "EMBEDDED_REJECTED"; reason: "moved"; message: string };
+/** {@link Audience} */
+export const MOVED = "A sealed write's envelope is sealed to an audience its row no longer has.";
 
 /** {@link Resealed} */
-export type Reseal = { handle: ArrayBuffer; generation: number };
+export type Reseal = Infer<ReturnType<typeof resealValidator>>;
 
 /** {@link Resealed} */
 export type Decided =
-  | { kind: "moved"; error: ConvexError<Moved> }
+  | { kind: "refused"; error: ReturnType<typeof movedRefused | typeof hostedError> }
   | { kind: "reseal"; reseal: Reseal[] }
   | undefined;
+
+/** {@link Resealed}, {@link Borne} */
+interface Asked {
+  readonly handles: readonly AudienceHandle[];
+  readonly principal?: string | undefined;
+  readonly resealed: readonly string[];
+  readonly rooted?: Rows<true> | undefined;
+}
 
 /** {@link Sender}, {@link Audience}, {@link Ordered}, {@link Resealed} */
 export class Senders {
@@ -60,8 +71,8 @@ export class Senders {
 
   constructor(private readonly ctx: QueryCtx) {}
 
-  /** {@link Audience}, {@link Ordered}, {@link Borne} */
-  async hold(units: readonly RoomUnit[], rooted: Rows<true>): Promise<boolean> {
+  /** {@link Audience}, {@link Ordered} */
+  async hold(units: readonly RoomUnit[]): Promise<boolean> {
     const seen = new Cells();
     for (const { cells, room, sealed = [] } of units) {
       const written = new Set(cells);
@@ -71,24 +82,19 @@ export class Senders {
         if (seen.has(table, room, handle)) continue;
         seen.add(table, room, handle);
         const records = await this.#records(handle);
-        const held =
-          records.length === 0 ? rooted.has(table, room) : await this.#names(records, table, room);
-        if (!held) return false;
+        if (records.length > 0 && !(await this.#names(records, table, room))) return false;
       }
     }
     return true;
   }
 
   /** {@link Resealed} */
-  async decide(
-    handles: readonly AudienceHandle[],
-    principal: string | undefined,
-    resealed: readonly string[],
-  ): Promise<Decided> {
+  async decide({ handles, principal, resealed, rooted }: Asked): Promise<Decided> {
     const named = new Set(resealed);
     const keyrings = new Keyrings(this.ctx);
     const heads = new Rows<Doc<"keyrings"> | null>();
     const older = new Rows<string[]>();
+    let lost = false;
     for (const { table, row, handle } of handles) {
       let head = heads.get(table, row);
       if (head === undefined) {
@@ -100,12 +106,15 @@ export class Senders {
           .first();
         heads.set(table, row, head);
       }
-      if (head?.status.kind !== "keyed") continue;
+      const records = await this.#records(handle);
+      if (head?.status.kind !== "keyed") {
+        lost ||= records.length === 0 && rooted?.has(table, row) !== true;
+        continue;
+      }
       const key = head.status.key;
       const id = head._id;
-      if ((await this.#records(handle)).some((filed) => filed.keyring === id && filed.key === key))
-        continue;
-      if (named.has(handle)) return Senders.#moved();
+      if (records.some((filed) => filed.keyring === id && filed.key === key)) continue;
+      if (records.length > 0 && named.has(handle)) return Senders.#moved();
       const stale = older.get(table, row) ?? [];
       stale.push(handle);
       older.set(table, row, stale);
@@ -114,22 +123,24 @@ export class Senders {
     for (const [table, row, stale] of older.entries()) {
       const head = heads.get(table, row);
       if (head === undefined || head === null) continue;
-      if (principal === undefined || !(await keyrings.seats(principal, head))) {
+      if (principal === undefined || !(await keyrings.seats(principal, head)))
         return Senders.#moved();
-      }
       const generation = await keyrings.newest(head);
       for (const handle of stale) {
-        const bytes = Hex.decode(handle);
-        if (bytes !== undefined) reseal.push({ handle: bytes.slice().buffer, generation });
+        const bytes = named.has(handle) ? undefined : Hex.decode(handle);
+        if (bytes === undefined) lost = true;
+        else reseal.push({ handle: bytes.slice().buffer, generation, row });
       }
     }
+    if (lost) return Senders.#lost();
     return reseal.length === 0 ? undefined : { kind: "reseal", reseal };
   }
 
   /** {@link Resealed} */
-  async moved(handles: readonly AudienceHandle[]): Promise<ConvexError<Moved> | undefined> {
-    const decided = await this.decide(handles, undefined, []);
-    return decided === undefined ? undefined : Senders.#moved().error;
+  async hosted(handles: readonly AudienceHandle[], principal: string | undefined): Promise<void> {
+    const resealed = handles.map(({ handle }) => handle);
+    const decided = await this.decide({ handles, principal, resealed });
+    if (decided?.kind === "refused") throw decided.error;
   }
 
   /** {@link Sender} */
@@ -154,14 +165,13 @@ export class Senders {
     return false;
   }
 
-  static #moved(this: void): { kind: "moved"; error: ConvexError<Moved> } {
-    return {
-      kind: "moved",
-      error: new ConvexError({
-        code: "EMBEDDED_REJECTED",
-        reason: "moved",
-        message: "A sealed write's envelope is sealed to an audience its row no longer has.",
-      }),
-    };
+  static #moved(this: void): Decided {
+    return { kind: "refused", error: movedRefused(MOVED) };
+  }
+
+  /** {@link Resealed} */
+  static #lost(this: void): Decided {
+    const message = "A sealed write names a sender record its device no longer holds.";
+    return { kind: "refused", error: hostedError("EMBEDDED_REJECTED", message) };
   }
 }

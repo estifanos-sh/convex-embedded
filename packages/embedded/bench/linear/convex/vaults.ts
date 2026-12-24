@@ -462,6 +462,19 @@ export const place = replicated.internalMutation({
   },
 });
 
+/** `secret` replaced whole by the deployment, its `n` alone changed and its sealed pay carried over
+ * (docs/spec/sync/keys.yaml, Resealed). */
+export const replaced = replicated.internalMutation({
+  args: { secret: v.id("secrets"), n: v.number() },
+  handler: async (ctx, { secret, n }) => {
+    const row = await ctx.db.get("secrets", secret);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", secret });
+    const { _id, _creationTime, ...kept } = row;
+    await ctx.db.replace("secrets", _id, { ...kept, n });
+    return null;
+  },
+});
+
 /** `memo`'s `label` where it stands in `vault`, `none` where it has none and `elsewhere` where it
  * stands in another, which only a member of its vault may read: `read` numbers the `moved` row's
  * reads, so each is a query its device never asked the deployment. */

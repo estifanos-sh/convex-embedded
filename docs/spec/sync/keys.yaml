@@ -75,7 +75,8 @@ Hosted:
     sealed before a `Named` opens after it. An audience a device holds by a minted id it has not
     rooted ends once `find` answers it no keyring and that id names no row its store holds, or a
     run that minted it superseded, save one whose value a run opens, needed as any (sync/sealer.yaml,
-    Needed); until that answer a member holding none of the row's copies
+    Needed), and save one a waiting push names, which stays until that push reads the
+    answer (Resealed); until that answer a member holding none of the row's copies
     keeps it, and its row's settled insert leaves it, the lineage every member names the audience
     by (sync/sealer.yaml, Asked).
   from: [Keyring, Rooted, storage/ids.Minted, fields/lineage.Filed, principles.Authorization]
@@ -1761,20 +1762,25 @@ Withheld:
     finds holding one unanswered pushes nothing until its append is answered: the record is signed
     and kept already, so a device whose keys are not loaded appends it again from the bytes its
     store holds, and the answer ends the hold whether or not the keys ever load. So the
-    deployment refuses an envelope whose sender handle names no filed record as `moved`, every
-    sealed write's, whatever route carries it (sync/peers.yaml, Departed; fields/sealed.yaml,
-    Audience), unless a root the same push carries names the row's audience (Borne), and no honest
-    seal meets that refusal; one whose handle names a record of an older generation of the same
-    keyring is answered as Resealed says.
+    deployment refuses an envelope whose sender handle names records, none of them of its row's
+    audience, as `moved`, every sealed write's, whatever route carries it (sync/peers.yaml,
+    Departed; fields/sealed.yaml, Audience). An honest seal's handle names no record only where a
+    root the same push carries names the row's audience (Borne), or where its store was emptied
+    before the record's append (storage/outbox.md, Seals); that one, and one whose handle names a
+    record of an older generation of the same keyring, is decided as Resealed says. A write a
+    removed account seals under a record filed before its removal is refused `moved`, and the
+    device keeps that refusal as any other, a `rejected` revision of the rows the push wrote,
+    never sent again (principles.NoLoss).
   from:
     [Unfiled, Declined, Borne, fields/sealed.Audience, principles.Deterministic, principles.NoLoss]
 
 Resealed:
   rule: >-
     A sealed write whose sender handle names a record of its audience's keyring under a generation
-    older than the newest `Key` is decided in the write's own transaction by one read: whether the
-    newest generation seats the writer's account. Where it does, the deployment answers the record
-    `reseal`, naming each such handle with the newest generation, and files nothing, as it answers
+    older than the newest `Key`, or names no record, is decided in the write's own transaction by
+    one read: whether the newest generation seats the writer's account. Where it does, the deployment answers the record
+    `reseal`, naming each such handle with the newest generation and the audience row its keyring
+    is filed under (Rooted), since a device whose store was emptied holds no other name of it, and files nothing, as it answers
     `stale` (fields/log.yaml, Prepared), so its counter stays unanswered and a later re-add never
     meets a refusal filed before it; where it does not, it files the refusal `moved` at once
     (Withheld), true at its serve, and no later re-add reopens it. A write sealing to several
@@ -1783,12 +1789,14 @@ Resealed:
     generation of its keyring, each such handle named with its own keyring's newest, otherwise
     applied, one refusal covering the whole record (principles.Deterministic). The named generation says only
     how far the device loads: the device judges nothing about refusal and keeps no final mark. Its
-    push waits, sending nothing, until its keys are loaded and its own verified log of each named
-    handle's keyring holds the named generation; then, in one store commit that keeps the call's
+    push waits, sending nothing, each named row's audience needed (sync/sealer.yaml, Needed), until
+    its keys are loaded and its own verified log of each named handle's keyring holds the named generation,
+    or the deployment answers that it roots no keyring there for the account or refuses the read,
+    or that log is split (Split), or the load of the device's keys failed (sync/sealer.yaml, Stood), where the device opens nothing and the resend is decided afresh; then, in one store commit that keeps the call's
     mutation id, seed, counter and place, it seals each value the push carries under a named
-    handle's keyring again, opened at its place (fields/sealed.yaml, Bound): an after-image's table
-    and field with the audience row its value names, a sealed argument's declared place with the
-    row its audience argument names, and an argument declaring no audience by the equal bytes of
+    handle's keyring again, opened at its place (fields/sealed.yaml, Bound) with the audience row the
+    `reseal` names, a wrong one opening nothing: an after-image's table
+    and field, a sealed argument's declared place, and an argument declaring no audience by the equal bytes of
     the after-image its run wrote it to (fields/sealed.yaml, Call), one index of the push's
     envelopes looked up once an argument; it seals each under the newest generation its own verified
     log holds, where that
@@ -1796,7 +1804,20 @@ Resealed:
     generation's (storage/outbox.md, Seals), and otherwise leaves the push as it was; then it sends
     the push again naming the handles the `reseal` named. A resend whose value under a named handle
     is still under a generation older than the one named, which its device could not open to seal
-    again, is filed `moved` at once; so a `reseal` answering a resend names a generation newer than
+    again, is filed `moved` at once, and one whose handle still names no record is refused
+    `EMBEDDED_REJECTED` with no `data.reason`, its account seated and its row unmoved: its record
+    was lost with its store's emptying (storage/outbox.md, Seals), so no device could open the
+    value once it landed, and it would replace one every member reads. Its author's device keeps it
+    `rejected` (principles.NoLoss). Until a call keeps its `Seals` that device cannot open the kept
+    value either, and a member whose device took the value over a link before the emptying
+    (sync/peers.yaml, Link) may lose sight of it. A hosted run has no writer's device to answer, so
+    each envelope it writes is decided as a resend naming its handle, by the account that called it:
+    `moved` for one of an older generation, or of no record where the newest generation does not
+    seat that account or the run has none, and otherwise the refusal of a lost record. An audience
+    with no newest `Key` refuses as lost a handle that names no record, unless a root the same push
+    carries names it (Borne). An envelope the run leaves as it found it, in the audience it found
+    it in, is no sealed write, so a `replace` that carries one over is taken whatever its
+    generation. So a `reseal` answering a resend names a generation newer than
     the one before, and only a re-key between them answers it again, which ends once the keyring
     stops re-keying. A relaunch forgets the named handles, so the deployment decides its next send
     afresh. So no deployment chooses whom a device's values reach, each `reseal` names a
@@ -1806,7 +1827,7 @@ Resealed:
     `readded_after`, `readded_before`, `forged_older`, `forged_unseated`, `relaunched`,
     `fold_settles`, `fold_refused`, `fold_reseal`, `mixed_refused`, `mixed_settles`,
     `unsealed_refused`, `reseal_rises`, `lacked_moved`, `raced`,
-    `drop_forgets`, `relaunched_moved`).
+    `drop_forgets`, `relaunched_moved`, `lost_unseated`, `lost_refused`, `lost_ends`).
   from: [Withheld, Sender, Generation, principles.Deterministic, principles.NoLoss]
 
 Held:

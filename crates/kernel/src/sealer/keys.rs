@@ -1536,6 +1536,8 @@ pub(crate) struct Keys {
     confirmed: Option<Digest>,
     /// docs/spec/sync/keys.yaml, Hosted
     unrooted_rows: BTreeSet<(String, String)>,
+    /// docs/spec/sync/keys.yaml, Resealed
+    sought: BTreeSet<(String, String)>,
 }
 
 /// docs/spec/sync/sealer.yaml, Asked
@@ -1921,6 +1923,7 @@ impl Keys {
             entering: Tracked::new(BTreeMap::new()),
             attempt: Tracked::new(invites::Attempt::None),
             unrooted_rows: BTreeSet::new(),
+            sought: BTreeSet::new(),
             filing: BTreeMap::new(),
             shares: Vec::new(),
             resumed: BTreeMap::new(),

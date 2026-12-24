@@ -284,7 +284,7 @@ Audience:
     digest of the old envelope it sealed again, and admission refuses a move whose row holds another
     at its admission, an edit sealed to the old audience committed after the mover read the row, so
     no swap reverts it blindly; and it refuses a write carrying an envelope whose sender handle
-    names no record filed with the keyring the audience its own run leaves the row in roots, so
+    names records, none filed with a keyring the audience its own run leaves the row in roots, so
     one sealed to another keyring, whatever carries it: a pushed record with a room or without, a
     replay after an emptying, a forwarded call, a hosted run and a nested call's writes, which the
     run it joined checks as its own, each distinct audience and handle read once and a write sealing
@@ -296,10 +296,10 @@ Audience:
     caller is left to hear it (mutations/revisions.yaml, Called). Bytes too short to hold a sender
     handle name no keyring and are taken, for they open nowhere: an overwrite of the sealed value
     the application's own authorization admitted (principles.Authorization), since the sender check
-    keeps an envelope from reaching members it was not sealed to and gates no write. Taken too is any
-    envelope written to the
-    audience a root its own push carries names (sync/keys.yaml, Borne), whose author alone holds it
-    so far. The deployment does not check a sealed file's envelope, since the row holds only its
+    keeps an envelope from reaching members it was not sealed to and gates no write. An envelope
+    whose handle names no record is never taken, but under a root its own push carries
+    (sync/keys.yaml, Borne): it is sealed again or refused (sync/keys.yaml, Resealed). The
+    deployment does not check a sealed file's envelope, since the row holds only its
     storage id, which names no handle (File). A device whose account is no member of the
     destination refuses a move of a row with a sealed field `EMBEDDED_INVALID_ARGUMENT`, writing
     nothing. A sealed file (File) is not sealed again, since

@@ -35,6 +35,7 @@ import { Folds } from "./folds";
 import { EMBEDDED, Embedded, type Written as Rendered } from "../schema/embedded";
 import { entryOf, Settles, shows, valueOf } from "./settles";
 import { HeldKind } from "./held";
+import { Principal } from "./principal";
 import { Remint } from "./remint";
 import { Transport } from "./transport";
 import { type Entry, Writes } from "./writes";
@@ -149,7 +150,7 @@ export class Mutation {
               writes: await Promise.all(logged.map(async (write) => await author.hosting(write))),
               ...(handles === undefined ? {} : { handles }),
               ...(dropped.length === 0 ? {} : { dropped: Rows.encode(dropped) }),
-              ...(senders.length === 0 ? {} : { senders }),
+              ...(senders.length === 0 ? {} : await Principal.signs(ctx, senders)),
             });
       if (answered?.kind === "refused") throw Mutation.#refused(audiences, answered.at);
       const { renders } = await this.held(

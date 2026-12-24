@@ -1185,15 +1185,21 @@ pub struct RecordAnswer {
 }
 
 /// docs/spec/sync/keys.yaml, Resealed
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reseal {
     pub handle: [u8; seal::HANDLE],
     pub generation: u32,
+    /// docs/spec/sync/keys.yaml, Rooted
+    pub row: String,
 }
 
 impl Reseal {
     fn decode(bytes: &[u8]) -> RemoteResult<Self> {
-        let named = Spans::exact(bytes, "resealed generation", &["handle", "generation"])?;
+        let named = Spans::exact(
+            bytes,
+            "resealed generation",
+            &["handle", "generation", "row"],
+        )?;
         let handle = named.bytes("handle")?;
         Ok(Self {
             handle: handle
@@ -1201,6 +1207,7 @@ impl Reseal {
                 .map_err(|_| named.invalid("handle", "a sender handle"))?,
             generation: u32::try_from(named.count("generation")?)
                 .map_err(|_| named.invalid("generation", "a generation"))?,
+            row: named.string("row")?,
         })
     }
 }

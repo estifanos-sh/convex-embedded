@@ -1,9 +1,11 @@
 import type { GenericDataModel, GenericQueryCtx, UserIdentity } from "convex/server";
 
 import { Partition } from "../lib/partition";
+import type { AudienceHandle } from "../component/senders";
 import { GET_SESSION, Session } from "./session";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Principal as Rule } from "../../../../docs/spec/sync/auth/partitions.yaml";
+import type { Resealed } from "../../../../docs/spec/sync/keys.yaml";
 
 /** {@link Rule}, {@link Capability} */
 export class Principal {
@@ -26,6 +28,16 @@ export class Principal {
         ? users.get(session)
         : Principal.user(await ctx.runQuery(GET_SESSION, { sessionId: session }));
     return user === undefined ? undefined : new Principal(identity, user);
+  }
+
+  /** {@link Resealed} */
+  static async signs(
+    this: void,
+    ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth" | "runQuery">,
+    senders: AudienceHandle[],
+  ): Promise<{ senders: AudienceHandle[]; principal?: string }> {
+    const opened = await Principal.open(ctx);
+    return opened === undefined ? { senders } : { senders, principal: opened.name };
   }
 
   /** {@link Rule} */

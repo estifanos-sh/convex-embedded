@@ -1,7 +1,9 @@
 //! docs/spec/fields/sealed.yaml, Call
 
+use std::collections::BTreeSet;
+
 use super::{
-    Audience, Bound, Digest, Entropy, HANDLE, Hex, Holder, KEY_ID, Key, KeyringSender,
+    Audience, Bound, Digest, Entropy, Found, HANDLE, Hex, Holder, KEY_ID, Key, KeyringSender,
     KeyringUnsent, Keys, Name, Place, Resend, Resolve, Sender, Tended, Unopened, audience_name,
     encoded,
 };
@@ -74,17 +76,25 @@ impl Keys {
         Ok(())
     }
 
+    /// docs/spec/sync/keys.yaml, Resealed; docs/spec/sync/sealer.yaml, Asked
+    pub(crate) fn seek(&mut self, rows: BTreeSet<(String, String)>) {
+        self.sought = rows;
+    }
+
     /// docs/spec/sync/keys.yaml, Resealed
-    pub(crate) fn holds_generation(&self, audience: (&str, &str), at: u32) -> bool {
+    pub(crate) fn awaits_generation(&self, audience: (&str, &str), at: u32) -> bool {
         self.audiences
             .get(&(audience.0.to_owned(), audience.1.to_owned()))
-            .is_some_and(|held| {
-                held.ring
-                    .log
-                    .as_ref()
-                    .and_then(super::Log::newest)
+            .is_none_or(|held| {
+                if held.failed || held.ring.split() {
+                    return false;
+                }
+                let Some(log) = &held.ring.log else {
+                    return !matches!(held.found, Found::Unrooted | Found::Refused) || !held.read();
+                };
+                log.newest()
                     .and_then(|newest| held.succession().1.checked_add(newest))
-                    .is_some_and(|newest| newest >= at)
+                    .is_none_or(|newest| newest < at)
             })
     }
 

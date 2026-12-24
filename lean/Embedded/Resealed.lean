@@ -939,4 +939,33 @@ theorem mixed_settles :
 
 end Fold
 
+/-!
+A handle no record names: its author's record was lost with its store's emptying, or refused after
+his removal. The deployment knows whether the newest generation seats the write's account, and
+whether the write is a resend naming the handle, which says no device can seal the value again. A
+hosted run has no device to answer, so each of its handles counts as named.
+-/
+
+inductive Lost where
+  | reseal
+  /-- Refused `moved`. -/
+  | unseated
+  /-- Refused with no reason: the record is lost. -/
+  | lost
+deriving DecidableEq, Repr
+
+def lost (seated named : Bool) : Lost :=
+  if !seated then .unseated else if named then .lost else .reseal
+
+/-- `moved` is answered to no account the newest generation seats. -/
+theorem lost_unseated (s n : Bool) : lost s n = .unseated ↔ s = false := by
+  cases s <;> cases n <;> decide
+
+/-- A resend naming the handle, and a hosted run, are refused: no value without a record lands. -/
+theorem lost_ends (s : Bool) : lost s true ≠ .reseal := by cases s <;> decide
+
+/-- A seated author is asked once to seal the value again, and refused only once he could not. -/
+theorem lost_refused (s n : Bool) : lost s n = .lost ↔ s = true ∧ n = true := by
+  cases s <;> cases n <;> decide
+
 end Embedded.Resealed

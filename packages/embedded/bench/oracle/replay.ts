@@ -7768,8 +7768,10 @@ export class Replay {
   }
 
   /** docs/spec/fields/sealed.yaml, Audience; docs/spec/sync/keys.yaml, Ordered, Borne, Succeeded: a
-   * pushed record leaving a tally of room B holding an envelope no sender record of a keyed or
-   * succeeded keyring of B names is refused `moved` and changes nothing, whichever run wrote it,
+   * pushed record leaving a tally of room B holding an envelope whose sender records are all of
+   * another keyring than a keyed or succeeded one of B is refused `moved` and changes nothing, whichever run wrote it,
+   * as is one whose sender handle names no record, `moved` where B's newest key does not seat its
+   * author and with no reason where B has none (docs/spec/sync/keys.yaml, Resealed),
    * whatever a later write of the row left standing, and whatever root of B is staged; one that
    * leaves it B's envelope, B's plain value where B is keyless, or none, is applied, which a record writing no collaborative
    * field is answered as `none` (docs/spec/mutations/admission.yaml, Empty). */
@@ -7781,7 +7783,7 @@ export class Replay {
         steps: readonly { nested: boolean; write: Write }[];
         sealed: "A" | "B" | "unfiled" | "plain";
         from: "A" | "B";
-        want: "moved" | "applied";
+        want: "moved" | "applied" | "lost";
         roots?: readonly Status[];
         placed?: "A";
       };
@@ -7809,7 +7811,7 @@ export class Replay {
           roots: ["keyed", "staged"],
           want: "moved",
         },
-        { steps: [own("memo")], sealed: "unfiled", from: "B", roots: ["staged"], want: "moved" },
+        { steps: [own("memo")], sealed: "unfiled", from: "B", roots: ["staged"], want: "lost" },
         { steps: [own("memo")], sealed: "A", from: "B", roots: ["keyless"], want: "moved" },
         { steps: [own("memo")], sealed: "plain", from: "B", roots: ["keyless"], want: "applied" },
         { steps: [own("memo")], sealed: "B", from: "B", placed: "A", want: "applied" },
@@ -7817,6 +7819,7 @@ export class Replay {
         { steps: [nested("memo")], sealed: "B", from: "B", want: "applied" },
         { steps: [nested("memo"), own("clear")], sealed: "A", from: "B", want: "applied" },
         { steps: [nested("memo"), own("delete")], sealed: "A", from: "B", want: "applied" },
+        { steps: [nested("memo"), nested("clear")], sealed: "A", from: "B", want: "applied" },
         { steps: [nested("memo"), nested("delete")], sealed: "A", from: "B", want: "applied" },
       ];
       const wrong: string[] = [];
@@ -7917,8 +7920,8 @@ export class Replay {
             ? "gone"
             : JSON.stringify([world.rooms.B, 0, last === "clear" ? null : spelled(memos[sealed])]);
         const holds =
-          want === "moved"
-            ? answered === "rejected EMBEDDED_REJECTED moved" &&
+          want !== "applied"
+            ? answered === `rejected EMBEDDED_REJECTED${want === "moved" ? " moved" : ""}` &&
               after === before &&
               wrote.length === 0
             : answered === "none" && after === applied;

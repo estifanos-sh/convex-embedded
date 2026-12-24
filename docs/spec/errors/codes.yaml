@@ -120,9 +120,9 @@ Rejected:
     `superseded`: every write it makes is a cell a later blind write of another principal claimed
     and stands, so its run rolls back, its counter is spent, and its device keeps it as a `rejected`
     revision (mutations/admission.yaml, Superseded; sync/peers.yaml, Superseded); and, with
-    `data.reason` `moved`, to a write carrying an envelope whose sender handle names no record filed
-    with the keyring the audience its own run leaves the row in roots, the row having moved or its
-    sender's record refused, and
+    `data.reason` `moved`, to a write carrying an envelope whose sender handle names records, none
+    filed with a keyring the audience its own run leaves the row in roots, the row having moved, or
+    whose author the audience's newest generation no longer seats (sync/keys.yaml, Resealed), and
     to a move whose envelope swap names an old envelope the row no longer holds, each refused whole
     and kept so, and to a forwarded call that moves a row and leaves its envelope as it was
     (fields/sealed.yaml, Audience); and, with `data.reason` `signedOut`, the device's
@@ -130,7 +130,9 @@ Rejected:
     (runtime/kernel.yaml, Gated); and, with `data.reason` `sealed`, the device's refusal of a waiting
     call holding in plain an argument the application seals (mutations/online.yaml, Barrier); and the
     device's answer to a declared write of a held field from
-    a landing before the one its store held when the field was read in (fields/base.yaml, Restart).
+    a landing before the one its store held when the field was read in (fields/base.yaml, Restart);
+    and, with no reason, the deployment's to a sealed write whose sender record its author's store
+    lost (sync/keys.yaml, Resealed).
   from: [Argument, Typed, Settled, principles.NoLoss]
 
 Settled:
