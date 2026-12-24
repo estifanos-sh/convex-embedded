@@ -8778,6 +8778,49 @@ export class Replay {
     return field ?? null;
   }
 
+  /** The note `key`'s `name` written `value` by the writer of `byte`, its own push and its settle. */
+  async #wrote(key: string, name: "body" | "rich", value: Value, byte: string): Promise<void> {
+    const writer = byte.repeat(16);
+    const view = await this.#view(key, name, new Map(), new Map(), writer);
+    const held = [{ ...(await this.#held(view, name, value, 0)), argument: "value" }];
+    const args = { key, field: name, value };
+    const sent = this.#sent("edit", args, 0, key, false, held, undefined, () => undefined);
+    await this.#push([{ ...sent, asked: true }], writer);
+    if (this.#answers.get(0) === "stale")
+      await this.#push([{ ...sent, asked: true, prepared: true }], writer);
+    await this.#registry.drain(JOBS);
+    if (this.#answers.get(0) !== "merge")
+      this.#fail("threw", `a write of ${name} answered ${this.#answers.get(0)}`);
+  }
+
+  /** What stands of a body past its saved text once a device restores that text, written on the body
+   * as it stood before another writer typed a word, took a character of it back and typed on
+   * (docs/spec/mutations/revisions.yaml, Patch). */
+  async #restoredBeside(saved: string): Promise<{ answered: string; past: string }> {
+    const { key, id } = await this.#inserted();
+    await this.#wrote(key, "body", saved, "e1");
+    const revId = valueText(Registry.value(await this.#registry.mutation("notes:save", { id })));
+    await this.#wrote(key, "body", `${saved}undone`, "e2");
+    const writer = "e4".repeat(16);
+    const view = await this.#view(key, "body", new Map(), new Map(), writer);
+    const held = await this.#held(view, "body", saved, 0, true);
+    for (const [byte, typed] of [
+      ["e5", "helo"],
+      ["e6", "hel"],
+      ["e7", "hello"],
+    ] as const)
+      await this.#wrote(key, "body", `${saved}undone${typed}`, byte);
+    const args = { id, revId };
+    const sent = this.#sent("restore", args, 0, key, false, [held], undefined, () => undefined);
+    await this.#push([{ ...sent, asked: true }], writer);
+    await this.#registry.drain(JOBS);
+    const body = valueText(this.#rowValue(key, "body"));
+    return {
+      answered: this.#answers.get(0) ?? "nothing",
+      past: body.startsWith(saved) ? body.slice(saved.length) : `not on ${saved.length} saved`,
+    };
+  }
+
   /** What a follow of a note's `name` tells a reader who holds it as his page showed it at `shown`,
    * once others wrote it `written` and then `shown` again, `barred` meanwhile or not: whether a
    * device holding that version, and one holding none of it, is handed `secret`. */
@@ -8789,27 +8832,13 @@ export class Replay {
     barred: boolean,
   ): Promise<[string, string]> {
     const { key, id } = await this.#inserted();
-    const writers = ["e1", "e2", "e3"].map((byte) => byte.repeat(16)).values();
-    const write = async (value: Value): Promise<void> => {
-      const writer = writers.next().value;
-      if (writer === undefined) this.#fail("threw", "a write past the writers");
-      const view = await this.#view(key, name, new Map(), new Map(), writer);
-      const held = [{ ...(await this.#held(view, name, value, 0)), argument: "value" }];
-      const args = { key, field: name, value };
-      const sent = this.#sent("edit", args, 0, key, false, held, undefined, () => undefined);
-      await this.#push([{ ...sent, asked: true }], writer);
-      if (this.#answers.get(0) === "stale")
-        await this.#push([{ ...sent, asked: true, prepared: true }], writer);
-      await this.#registry.drain(JOBS);
-      if (this.#answers.get(0) !== "merge")
-        this.#fail("threw", `a write of ${name} answered ${this.#answers.get(0)}`);
-    };
-    await write(shown);
+    await this.#wrote(key, name, shown, "e1");
     const caps = await this.#disclosing(id, "admitted", { id });
     const version = valueField(await this.#follow(id, caps, name), "control");
     if (version === undefined) this.#fail("read", `a first follow of ${name} named no version`);
     if (barred) await this.#registry.mutation("notes:label", { id, label: "barred" });
-    for (const value of [written, shown]) await write(value);
+    await this.#wrote(key, name, written, "e2");
+    await this.#wrote(key, name, shown, "e3");
     if (barred) await this.#registry.mutation("notes:label", { id, label: "readmitted" });
     const again = await this.#disclosing(id, "admitted", { id });
     const told = async (held?: Value): Promise<string> => {
@@ -9464,6 +9493,14 @@ export class Replay {
             text: page,
             marks: [{ from: 0, to: 6, key: "link", value }],
           });
+          // docs/spec/mutations/revisions.yaml, Patch; lean/Embedded/Told.lean, restore_keeps
+          const restored = await new Replay(this.seed).#restoredBeside(page);
+          this.#say(`restored beside another's typing: ${JSON.stringify(restored)}`);
+          if (restored.past !== "hello")
+            this.#fail(
+              "lost",
+              `a restore of a body, written before another typed "hello" on it by way of a character taken back, was answered ${restored.answered} and left ${JSON.stringify(restored.past)} past the saved text`,
+            );
           const takes: [string, "body" | "rich", Value, Value, boolean][] = [
             ["text, its reader barred between,", "body", page, `${page}${secret}`, true],
             ["text", "body", page, `${page}${secret}`, false],
