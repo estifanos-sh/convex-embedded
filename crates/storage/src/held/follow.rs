@@ -26,13 +26,13 @@ pub struct Answered<'a> {
 struct Headed<'a> {
     view: &'a mut View,
     /// docs/spec/fields/log.yaml, Issued
-    over: Vec<Chunk>,
+    over: FxHashMap<Inc, Chunk>,
     failed: Option<StorageError>,
 }
 
 impl Chunks for Headed<'_> {
     fn read(&mut self, inc: Inc) -> Result<Chunk, sequence::Error> {
-        if let Some(chunk) = self.over.iter().rev().find(|chunk| chunk.inc == inc) {
+        if let Some(chunk) = self.over.get(&inc) {
             return Ok(chunk.clone());
         }
         self.view.chunk(inc).map_err(|error| {
@@ -53,7 +53,7 @@ impl Chars {
         let router = self.view.router.clone();
         let mut reader = Headed {
             view: &mut self.view,
-            over: Vec::new(),
+            over: FxHashMap::default(),
             failed: None,
         };
         let folded = fold(router, &self.maps, &mut reader, records, (next, version));
@@ -167,7 +167,7 @@ impl Chars {
         let mut router = self.view.router.clone();
         let mut reader = Headed {
             view: &mut self.view,
-            over: Vec::new(),
+            over: FxHashMap::default(),
             failed: None,
         };
         let mut version = from;
@@ -190,7 +190,9 @@ impl Chars {
             version = imprint(sip, version, landed, &entries)?;
             wrote.push(entries);
             router = folded.router;
-            reader.over.extend(folded.chunks);
+            reader
+                .over
+                .extend(folded.chunks.into_iter().map(|chunk| (chunk.inc, chunk)));
         }
         if version != to {
             return Ok(Vec::new());
