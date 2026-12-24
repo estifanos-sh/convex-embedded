@@ -83,10 +83,16 @@ impl Session<'_, '_> {
                 .addressed(&expected.id, kept, moved, true, references)
                 .map_err(authored)?;
         }
+        let def = self.env.store.table(&expected.table).map_err(authored)?;
         let Value::Object(fields) = args else {
             return Ok(());
         };
         fields.insert("revId", Value::String(rev_id.clone()));
+        // docs/spec/mutations/revisions.yaml, Scope
+        let scoped = expected.value.as_ref().zip(def.scope.as_deref());
+        if let Some(scope @ Value::String(_)) = scoped.and_then(|(value, name)| value.get(name)) {
+            fields.insert("scope", scope.clone());
+        }
         let frame = self.state.frame();
         if let Some(replay) = &mut self.state.replay {
             replay.checkpoints.push(Checkpoint {

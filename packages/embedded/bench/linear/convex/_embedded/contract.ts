@@ -182,6 +182,7 @@ const entries = {
     got: { kind: "mutation", placement: "replicated", visibility: "public" },
     held: { kind: "query", placement: "replicated", visibility: "public" },
     keyed: { kind: "mutation", placement: "replicated", visibility: "public" },
+    kinded: { kind: "mutation", placement: "replicated", visibility: "public" },
     kinds: { kind: "query", placement: "replicated", visibility: "public" },
     listed: { kind: "query", placement: "replicated", visibility: "public" },
     named: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -190,6 +191,9 @@ const entries = {
     pairing: { kind: "query", placement: "replicated", visibility: "public" },
     pairs: { kind: "query", placement: "replicated", visibility: "public" },
     ranked: { kind: "query", placement: "replicated", visibility: "public" },
+    recorded: { kind: "mutation", placement: "replicated", visibility: "public" },
+    records: { kind: "query", placement: "replicated", visibility: "public" },
+    reinstated: { kind: "mutation", placement: "replicated", visibility: "public" },
     rejoined: { kind: "mutation", placement: "replicated", visibility: "public" },
     reversed: { kind: "mutation", placement: "replicated", visibility: "public" },
     revised: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -418,6 +422,7 @@ const entries = {
     narrow: { kind: "mutation", placement: "remote", visibility: "internal" },
     narrowed: { kind: "mutation", placement: "remote", visibility: "internal" },
     owns: { kind: "mutation", placement: "remote", visibility: "public" },
+    paired: { kind: "mutation", placement: "remote", visibility: "public" },
     patch: { kind: "mutation", placement: "remote", visibility: "internal" },
     rehouse: { kind: "mutation", placement: "remote", visibility: "internal" },
     remove: { kind: "mutation", placement: "remote", visibility: "internal" },
@@ -843,9 +848,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "3c6bc673cffb8850ef1d62d6638cf8cd2bf6be3f9ad9d13fedec101782103399";
+export const moduleGraphHash = "056772bfa7945490751e5348ccdcbf59904b0a359e6d2296b42d86a88cc23f84";
 
-export const schemaHash = "98201d61f5f510ecb9bff6ffc8549eadad77e6d6e91c3149adb6d7fce0a06bb8";
+export const schemaHash = "9047c1a4e6129699799e05b79ecc3c163eea8a8aaf01c0f4e2090f429ba6f773";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

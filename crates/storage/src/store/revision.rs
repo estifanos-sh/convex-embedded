@@ -588,6 +588,43 @@ impl Txn<'_> {
         Ok(writes)
     }
 
+    /// docs/spec/storage/ids.md, Unnamed; docs/spec/mutations/revisions.yaml, Stored, Scope
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    pub(super) fn rev_rewrite(
+        &self,
+        fields: &mut value::Value,
+        bind: &mut super::walk::Bind<'_>,
+    ) -> Result<bool, StorageError> {
+        let Some(table) = fields.get("table").and_then(value::Value::as_str) else {
+            return Ok(false);
+        };
+        let runtime = match self.store().runtime(table) {
+            Ok(runtime) => runtime,
+            Err(StorageError::InvalidIdent(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let Some(walk) = runtime.walk.as_ref() else {
+            return Ok(false);
+        };
+        let mut changed = false;
+        if let Some(value::Value::Bytes(bytes)) = fields.get_mut("value") {
+            let mut held = value::Value::decode(bytes)
+                .map_err(|refusal| StorageError::unread("a revision's value", &refusal))?;
+            if walk.rewrite(&mut held, bind)? {
+                *bytes = held.encode();
+                changed = true;
+            }
+        }
+        if let Some(scope) = fields.get_mut("scope")
+            && let Some(walk) = (runtime.def.scope.as_deref()).and_then(|name| walk.field(name))
+        {
+            changed |= walk.rewrite(scope, bind)?;
+        }
+        Ok(changed)
+    }
+
     #[cold]
     #[optimize(size)]
     #[inline(never)]

@@ -442,10 +442,22 @@ impl Txn<'_> {
             return Ok(kept);
         };
         let runtime = self.store().runtime(&record.table)?;
+        let now = record.received_time;
+        if record.table == super::revision::REVISIONS {
+            let undecoded = |refusal: value::Refusal| {
+                StorageError::undecoded("a pulled revision", refusal.to_string())
+            };
+            let mut fields = value::Value::decode(row.bytes()).map_err(undecoded)?;
+            if self.rev_rewrite(&mut fields, &mut |tables, id| {
+                self.local_kept(tables, id, Alias::Record(now), &mut kept)
+            })? {
+                record.to_mut().row = Some(value::Shared::new(fields.encode()));
+            }
+            return Ok(kept);
+        }
         let Some(walk) = runtime.walk.as_ref() else {
             return Ok(kept);
         };
-        let now = record.received_time;
         if let Some(bound) = walk.rewrite_encoded(row.bytes(), &mut |tables, id| match unfiled {
             // docs/spec/storage/ids.md, Reached
             Some(own) if own.convex_id() == Some(id) && tables.contains(&own.table) => {

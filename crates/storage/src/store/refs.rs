@@ -154,12 +154,13 @@ impl Txn<'_> {
         for run in batch.doc_writes.chunk_by(|a, b| a.table == b.table) {
             let Some(first) = run.first() else { continue };
             let runtime = self.store().runtime(&first.table)?;
-            let Some(walk) = runtime.walk.as_ref() else {
+            let revisions = first.table == super::revision::REVISIONS;
+            if runtime.walk.is_none() && !revisions {
                 continue;
-            };
+            }
             for write in run {
                 let mut unnamed = Vec::new();
-                walk.rebound(&write.data, &mut |tables, id| {
+                let note: &mut crate::store::walk::Bind<'_> = &mut |tables, id| {
                     let named = match kept.unnamed(id, tables) {
                         Some(unnamed) => unnamed.to_vec(),
                         None => match self.local_sought(tables, id, Alias::Derive)? {
@@ -169,7 +170,14 @@ impl Txn<'_> {
                     };
                     unnamed.extend(named.into_iter().map(|table| (table, id.to_owned())));
                     Ok(None)
-                })?;
+                };
+                if revisions {
+                    let mut fields = value::Value::decode(&write.data)
+                        .map_err(|refusal| StorageError::unread("a revision", &refusal))?;
+                    self.rev_rewrite(&mut fields, note)?;
+                } else if let Some(walk) = runtime.walk.as_ref() {
+                    walk.rebound(&write.data, note)?;
+                }
                 self.refs_unnamed((&write.table, &write.id), &unnamed)?;
             }
         }
@@ -245,11 +253,13 @@ impl Txn<'_> {
             self.refs_renamed(
                 named,
                 &|runtime, fields| {
-                    runtime.walk.as_ref().map_or(Ok(false), |walk| {
-                        walk.rewrite(fields, &mut |tables, id| {
-                            Ok((id == hosted && tables.contains(&table)).then(|| minted.clone()))
-                        })
-                    })
+                    let bind: &mut crate::store::walk::Bind<'_> = &mut |tables, id| {
+                        Ok((id == hosted && tables.contains(&table)).then(|| minted.clone()))
+                    };
+                    if runtime.def.name == super::revision::REVISIONS {
+                        return self.rev_rewrite(fields, bind);
+                    }
+                    (runtime.walk.as_ref()).map_or(Ok(false), |walk| walk.rewrite(fields, bind))
                 },
                 &mut rows,
             )?;
