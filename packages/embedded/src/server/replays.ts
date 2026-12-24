@@ -832,7 +832,7 @@ export class Replays {
     await capture.render(renders);
   }
 
-  /** `carried`: the held fields `Carry.enter` writes back over their seats ({@link Versioned}).
+  /** `carried`: the held fields `Call.#enter` writes back over their seats ({@link Versioned}).
    * Answers the rows the hosted writes logged (docs/spec/fields/merge.yaml, Cut). */
   async #folds(
     ctx: Ctx,

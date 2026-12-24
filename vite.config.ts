@@ -270,7 +270,7 @@ export default defineConfig({
           ],
         },
       },
-      // The definition of done (AGENTS.md, "Checks"): its parts run concurrently and cache apart.
+      // Every static check: its parts run concurrently and cache apart.
       checks: {
         command: "true",
         dependsOn: [
