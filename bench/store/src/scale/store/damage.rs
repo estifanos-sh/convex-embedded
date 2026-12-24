@@ -1298,7 +1298,14 @@ pub fn sealed(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let kept = |at: usize| storage::Seals {
         entries: vec![storage::SealEntry {
             root: [byte(at); 32],
-            bytes: format!("entry {at}").into_bytes(),
+            bytes: {
+                let mut entry = value::Object::new();
+                entry.insert("key", value::Value::Bytes(vec![byte(at); 16]));
+                let record = format!("entry {at}").into_bytes();
+                entry.insert("record", value::Value::Bytes(record));
+                entry.insert("sender", value::Value::String(format!("{at:032x}")));
+                value::Value::Object(entry).encode()
+            },
         }],
         secrets: (0..at % 3)
             .map(|audience| storage::Secret {

@@ -109,11 +109,7 @@ export class Senders {
           return Senders.#keyless(table);
         if (records.length > 0 && !(await this.#names(records, table, row)))
           return Senders.#moved();
-        // docs/spec/sync/keys.yaml, Borne, Resealed
-        lost ||=
-          records.length === 0 &&
-          rooted?.has(table, row) !== true &&
-          (named.has(handle) || (await roots.status(table, row, "staged")) === null);
+        lost ||= records.length === 0 && rooted?.has(table, row) !== true;
         continue;
       }
       const key = head.status.key;

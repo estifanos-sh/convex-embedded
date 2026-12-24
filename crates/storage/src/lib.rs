@@ -58,6 +58,7 @@ pub use outbox::{
     marks, typed,
 };
 pub use owed::Owed;
+pub use store::views::keyrings::{handles, stored};
 /// docs/spec/storage/outbox.md, Restored
 #[cfg(feature = "counters")]
 pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

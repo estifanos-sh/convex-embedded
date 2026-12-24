@@ -823,6 +823,25 @@ impl Ring {
     }
 }
 
+/// docs/spec/sync/keys.yaml, Held, Borne
+#[derive(Default)]
+struct Replayed {
+    roots: BTreeMap<Digest, Reheld>,
+    records: BTreeMap<Digest, Vec<KeyringSender>>,
+}
+
+/// docs/spec/sync/keys.yaml, Borne
+struct Reheld {
+    name: (String, String),
+    keyed: bool,
+    key: Option<[u8; KEY_ID]>,
+    root: Digest,
+    tip: Digest,
+    entries: Vec<KeyringEntry>,
+    owed: Vec<KeyringOwed>,
+    calls: Vec<Object>,
+}
+
 /// docs/spec/sync/sealer.yaml, Opened
 struct Account {
     root: Digest,
@@ -1530,6 +1549,8 @@ pub(crate) struct Keys {
     convicted: BTreeSet<[u8; 32]>,
     /// docs/spec/sync/keys.yaml, Borne
     borne: BTreeMap<Digest, (String, String)>,
+    /// docs/spec/sync/keys.yaml, Held, Borne
+    replayed: Replayed,
     /// docs/spec/sync/keys.yaml, Healed
     healing: BTreeMap<(String, String), (Digest, Digest)>,
     /// docs/spec/sync/keys.yaml, Recovery
@@ -1932,6 +1953,7 @@ impl Keys {
             predecessors: BTreeMap::new(),
             convicted: BTreeSet::new(),
             borne: BTreeMap::new(),
+            replayed: Replayed::default(),
             healing: BTreeMap::new(),
             confirmed: None,
         }
@@ -2109,20 +2131,7 @@ impl Keys {
             .filter_map(|refused| fixed::<KEY_ID>(&refused.sender))
             .collect();
         for sender in held.senders {
-            let Some(id) = fixed::<KEY_ID>(&sender.sender) else {
-                continue;
-            };
-            keys.signed_record(&sender.root, &id, &sender.bytes);
-            let Some(audience) = keys.audience(&sender.root) else {
-                continue;
-            };
-            let mut walked = 0;
-            let log = audience.ring.log.as_ref();
-            if let Some(at) = log.and_then(|log| walk(log, &sender.key, &mut walked)) {
-                let records = audience.records.entry(at).or_default();
-                records.insert(id, sender.bytes);
-            }
-            keys.counted.walked += walked;
+            keys.sender_held(sender);
         }
         for (waits, name) in named {
             keys.open_audience(&name, waits);

@@ -500,6 +500,9 @@ impl Outbox<'_> {
                     return Ok(());
                 };
                 let claim = replayed_claim(&call.outcome)?;
+                let principal = txn.store().identity_key.read();
+                txn.driver
+                    .keys(&mut |keys| keys.keyrings_unseal(&principal, &call.seals.entries))?;
                 txn.replica_claims(&claim)?;
                 let under = Under::Claimed(claim);
                 let sealed = txn.replayed_sealed(call.sealed_images()?)?;

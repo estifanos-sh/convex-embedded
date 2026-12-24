@@ -21,6 +21,7 @@ base64 = { workspace = true }
 lsm = { workspace = true }
 hashbrown = { workspace = true }
 rustc-hash = { workspace = true }
+seal = { workspace = true }
 sequence = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }

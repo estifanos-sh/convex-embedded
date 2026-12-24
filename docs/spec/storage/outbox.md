@@ -11,8 +11,7 @@ From the stable release (1.0) the outbox is one of Principle 9's three frozen su
 data (`docs/spec/fields/sealed.yaml`, Frozen) and the lane-negotiation envelopes
 (`docs/spec/sync/upgrade.yaml`, Envelope), all three frozen from 1.0 alike: from then every later
 version reads each of its versions, a change to what it holds is a new version, and no layout, engine, wire, pack or contract
-change can make it unreadable, the generation secrets its calls keep (Seals) among it, sealed at rest
-as every frame is (Frame). Before 1.0 nothing of it is frozen: a change to its format is a new
+change can make it unreadable, sealed at rest as every frame is (Frame). Before 1.0 nothing of it is frozen: a change to its format is a new
 format, which rotates as any contract does, and this version reads its own format alone (Version). An
 open whose files of calls hold no current file of this version's format but a file of another format
 (Version), and none a read of which fails (Left), empties everything: the store, both files of calls and both
@@ -65,21 +64,25 @@ its claim (Claim). A call the deployment decides is one of no inserts and no ima
 
 ## Seals
 
-A call keeps, in its own record, everything only its device holds that its replay needs for the
-values it sealed to open (`lean/Embedded/Rode.lean`, Kept): each keyring entry its run signed that
-the deployment had not answered filed when it committed, the root's own call, a `Key` or a sender
-record (sync/keys.yaml, Borne, Sender), and, for each keyed audience it sealed to, the secret of the
-generation its values there are sealed under, a call sealing to several (fields/sealed.yaml, Call)
-keeping each. A power cut keeps them exactly when it keeps the call, and a corrupt end
-keeps them with the outbox, so a replay carries the root its run signed, never another, whether or
-not the device's keys are loaded. The entries ride the call's push (sync/keys.yaml, Borne). The
-secrets are the device's alone: no push, peer's carried copy (sync/peers.yaml, Carried) or
-`rejected` item (Kept) holds one, and they leave with their call, settled either way. Each is kept
-sealed to its author's account key (sync/keys.yaml, Recipient) as well as the store's, so it opens
-only while that account's keys are loaded: a clear keeps the call and its unsent write
-(sync/auth/partitions.yaml, Clear), and the next user of the device, who holds the store's key, opens
-none of them. A corrupt end leaves the account's keys where they are held, so a replay still opens
-its author's values once they load.
+A call keeps, in its own record, what only its device holds that its replay needs for the values it
+sealed to open (`lean/Embedded/Rode.lean`, Kept): for each sender handle its values are sealed
+under whose record is unanswered when it commits, whichever run signed it, that record, and where
+the root it is signed under is not yet answered filed, that root's own call (sync/keys.yaml, Borne,
+Sender). Its values are those its push is withheld on (sync/keys.yaml, Withheld), derived by one
+function: its sealed arguments, its sealed after-images and the head of each sealed file it names.
+A `reseal` takes them again for what it sealed anew (sync/keys.yaml, Resealed). A power cut keeps
+them exactly when it keeps the call, and a corrupt end keeps them with the outbox, so a replay
+carries the root its run signed, never another, whether or not the device's keys are loaded.
+
+An entry's bytes are, for a root's own call, one call as the device sends it, a value in its
+canonical encoding, a root's staged pages first and its own call last, and for a sender record an
+object of that encoding holding its generation's id (`key`), its sender key's id (`sender`) and
+the record as it is laid out (`record`; sync/keys.yaml, Sender): an object holding `record` is a
+sender record and any other a root's call. From 1.0 Frozen therefore covers the keyring call's own
+field names too (`entries`, `wraps`, `kind`, `member`, `recipient`, `bytes`). The replay puts back,
+in its own commit, what its store does not hold: the root as proposed, so the push that inserts its
+carrier carries it again, and the record as unsent, so a push sealed under it waits for its answer
+(sync/keys.yaml, Withheld).
 
 ## Claim
 

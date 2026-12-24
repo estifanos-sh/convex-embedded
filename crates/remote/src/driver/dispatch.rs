@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use sequence::Writer;
-use storage::{Locus, WIRE_ENDPOINT_PUSH};
+use storage::{Locus, WIRE_ENDPOINT_PUSH, handles, stored};
 use value::Limits;
 
 use super::{
@@ -3140,46 +3140,6 @@ pub(super) fn told(tick: &mut RemoteTick, (settled, written): Taken) {
             tick.push_error(code.stated().to_owned());
         }
     }
-}
-
-/// docs/spec/fields/sealed.yaml, File
-pub fn stored<'v>(
-    values: impl Iterator<Item = &'v ::value::Value>,
-) -> std::collections::BTreeSet<String> {
-    let mut files = std::collections::BTreeSet::new();
-    let mut found = |id: &str| {
-        if id.starts_with("_storage|") {
-            files.insert(id.to_owned());
-        }
-    };
-    for value in values {
-        value.held_minted(&mut found);
-    }
-    files
-}
-
-/// docs/spec/sync/keys.yaml, Withheld; docs/spec/sync/seal.yaml, Enveloped
-pub fn handles(
-    args: &::value::Value,
-    sealed: &[storage::SealedImage],
-    heads: &[Vec<u8>],
-) -> std::collections::BTreeSet<[u8; seal::HANDLE]> {
-    let arguments = match args {
-        ::value::Value::Object(args) => Some(args.values()),
-        _ => None,
-    };
-    arguments
-        .into_iter()
-        .flatten()
-        .filter_map(|value| match value {
-            ::value::Value::Bytes(bytes) => Some(bytes.as_slice()),
-            _ => None,
-        })
-        .chain(sealed.iter().map(|image| image.envelope.as_slice()))
-        .chain(heads.iter().map(Vec::as_slice))
-        .filter_map(|bytes| seal::sealed_under(bytes).ok())
-        .map(|under| under.handle)
-        .collect()
 }
 
 /// docs/spec/sync/keys.yaml, Withheld

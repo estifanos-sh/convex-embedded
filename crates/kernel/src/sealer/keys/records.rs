@@ -1,8 +1,8 @@
 //! docs/spec/sync/keys.yaml, Sender, Added
 
 use super::{
-    BTreeSet, Deleted, Digest, Found, HANDLE, KEY_ID, KeyringDeleted, Keys, Log, Name, Resolve,
-    Ring, Successor, Unopened, audience_name, sender_of,
+    BTreeSet, Deleted, Digest, Found, HANDLE, KEY_ID, KeyringDeleted, KeyringSender, Keys, Log,
+    Name, Resolve, Ring, Successor, Unopened, audience_name, fixed, sender_of, walk,
 };
 
 impl Keys {
@@ -36,6 +36,38 @@ impl Keys {
             .map(|(name, _)| name.clone());
         self.counted.scanned += scanned;
         found
+    }
+
+    /// docs/spec/sync/keys.yaml, Held, Borne
+    pub(super) fn sender_held(&mut self, sender: KeyringSender) {
+        let Some(id) = fixed::<KEY_ID>(&sender.sender) else {
+            return;
+        };
+        self.signed_record(&sender.root, &id, &sender.bytes);
+        let Some(audience) = self.audience(&sender.root) else {
+            // docs/spec/sync/keys.yaml, Borne
+            if self.replayed.roots.contains_key(&sender.root) {
+                self.unplaced(sender);
+            }
+            return;
+        };
+        let log = audience.ring.log.as_ref();
+        let Some(log) = log.filter(|log| log.newest().is_some()) else {
+            self.unplaced(sender);
+            return;
+        };
+        let mut walked = 0;
+        if let Some(at) = walk(log, &sender.key, &mut walked) {
+            let records = audience.records.entry(at).or_default();
+            records.insert(id, sender.bytes);
+        }
+        self.counted.walked += walked;
+    }
+
+    /// docs/spec/sync/keys.yaml, Held, Borne
+    fn unplaced(&mut self, sender: KeyringSender) {
+        let records = self.replayed.records.entry(sender.root).or_default();
+        records.push(sender);
     }
 
     /// docs/spec/fields/sealed.yaml, Served

@@ -3391,28 +3391,6 @@ fn written<'a>(
     written
 }
 
-/// docs/spec/sync/keys.yaml, Withheld
-fn sealers(
-    store: &storage::Step<'_>,
-    push: &storage::push::Push,
-    sealed: &[storage::SealedImage],
-) -> Result<BTreeSet<[u8; seal::HANDLE]>, StorageError> {
-    let values = push.after_images.iter().filter_map(|image| match image {
-        storage::push::Image::Value { value, .. } => Some(value),
-        storage::push::Image::Deleted { .. } => None,
-    });
-    let mut heads = Vec::new();
-    for file in remote::stored(std::iter::once(&push.args).chain(values)) {
-        let hosted = hosted(store, "_storage", &file)?;
-        heads.extend(
-            store
-                .file()
-                .sealed_head(hosted.as_deref().unwrap_or(&file))?,
-        );
-    }
-    Ok(remote::handles(&push.args, sealed, &heads))
-}
-
 /// docs/spec/sync/keys.yaml, Owed; docs/spec/sync/sealer.yaml, Owes
 fn queued(
     tables: Tables<'_>,
@@ -3452,7 +3430,7 @@ fn queued(
             .iter()
             .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
             .collect();
-        keys.sealed_under(sealers(store, &push, &queued.sealed)?);
+        keys.sealed_under(store.keyrings().pushed_handles(&push, &queued.sealed)?);
         let written = written(&push.after_images, readers, keys);
         for insert in &push.inserts {
             if let Some(doc) = written.get(&(insert.table.as_str(), insert.local_id.as_str())) {

@@ -464,6 +464,146 @@ impl Keys<'_> {
             .ordinal(owed.push)
     }
 
+    /// docs/spec/storage/outbox.md, Seals
+    pub(crate) fn keyrings_seals(
+        &self,
+        principal: &str,
+        handles: &BTreeSet<String>,
+    ) -> Result<Vec<crate::outbox::SealEntry>, StorageError> {
+        let mut unsent = Vec::new();
+        for handle in handles {
+            let prefix = self.keyrings(UNSENT, principal).fixed(handle_of(handle)?);
+            self.range(
+                prefix,
+                None,
+                lsm::Order::Asc,
+                usize::MAX,
+                &mut |mut fields, bytes| {
+                    if SenderState::decode(bytes)? == SenderState::Unanswered {
+                        let root = root_of(fields.fixed(32)?)?;
+                        let key =
+                            <[u8; 16]>::try_from(fields.fixed(16)?).map_err(|_| malformed())?;
+                        unsent.push((root, key, fields.text()?));
+                    }
+                    Ok(true)
+                },
+            )?;
+        }
+        let mut entries = Vec::new();
+        let mut proposed = BTreeSet::new();
+        for (root, key, sender) in unsent {
+            if proposed.insert(root)
+                && let Some(bytes) =
+                    self.read(self.keyrings(PROPOSED, principal).fixed(&root).into_bytes())?
+            {
+                let kept = proposed_of(root, &bytes)?;
+                entries.extend(
+                    kept.staged
+                        .into_iter()
+                        .chain([kept.append])
+                        .map(|bytes| crate::outbox::SealEntry { root, bytes }),
+                );
+            }
+            let at = self
+                .keyrings(SENDERS, principal)
+                .fixed(&root)
+                .fixed(&key)
+                .text(&sender)
+                .into_bytes();
+            if let Some(bytes) = self.read(at)? {
+                let record = Values::new(&bytes).bytes()?.to_vec();
+                let mut object = value::Object::new();
+                object.insert("key", value::Value::Bytes(key.to_vec()));
+                object.insert("record", value::Value::Bytes(record));
+                object.insert("sender", value::Value::String(sender));
+                entries.push(crate::outbox::SealEntry {
+                    root,
+                    bytes: value::Value::Object(object).encode(),
+                });
+            }
+        }
+        Ok(entries)
+    }
+
+    /// docs/spec/storage/outbox.md, Seals
+    pub(crate) fn keyrings_unseal(
+        &mut self,
+        principal: &str,
+        entries: &[crate::outbox::SealEntry],
+    ) -> Result<(), StorageError> {
+        let mut calls: BTreeMap<[u8; 32], Vec<(&[u8], value::Object)>> = BTreeMap::new();
+        for crate::outbox::SealEntry { root, bytes } in entries {
+            let Ok(value::Value::Object(object)) = value::Value::decode(bytes) else {
+                return Err(malformed());
+            };
+            let Some(value::Value::Bytes(record)) = object.get("record") else {
+                calls.entry(*root).or_default().push((bytes, object));
+                continue;
+            };
+            let (Some(value::Value::Bytes(key)), Some(value::Value::String(sender))) =
+                (object.get("key"), object.get("sender"))
+            else {
+                return Err(malformed());
+            };
+            let kept = KeyringSender {
+                root: *root,
+                key: <[u8; 16]>::try_from(key.as_slice()).map_err(|_| malformed())?,
+                sender: sender.clone(),
+                bytes: record.clone(),
+            };
+            let at = self
+                .keyrings(SENDERS, principal)
+                .fixed(root)
+                .fixed(&kept.key)
+                .text(&kept.sender)
+                .into_bytes();
+            if self.read(at)?.is_none() {
+                self.keyrings_sender(principal, &kept);
+                let unsent = KeyringUnsent {
+                    root: *root,
+                    key: kept.key,
+                    sender: kept.sender,
+                };
+                self.keyrings_unsent(principal, &unsent, Some(SenderState::Unanswered))?;
+            }
+        }
+        for (root, mut calls) in calls {
+            let at = self.keyrings(PROPOSED, principal).fixed(&root).into_bytes();
+            if self.read(at)?.is_some() {
+                continue;
+            }
+            let mut entries = Vec::new();
+            for (_, call) in &calls {
+                let Some(value::Value::Array(each)) = call.get("entries") else {
+                    continue;
+                };
+                for entry in each {
+                    let value::Value::Bytes(bytes) = entry else {
+                        return Err(malformed());
+                    };
+                    entries.push(KeyringEntry {
+                        bytes: bytes.clone(),
+                        recipients: Vec::new(),
+                    });
+                }
+            }
+            let Some((append, _)) = calls.pop() else {
+                continue;
+            };
+            self.keyrings_proposed(
+                principal,
+                &KeyringProposed {
+                    root,
+                    append: append.to_vec(),
+                    entries,
+                    owed: Vec::new(),
+                    staged: calls.iter().map(|(bytes, _)| bytes.to_vec()).collect(),
+                },
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) fn keyrings_owe(&mut self, principal: &str, owed: &KeyringOwed) {
         let key = self.keyrings_owed_key(principal, owed).into_bytes();
         let record = Record::with_capacity(12)
@@ -1056,45 +1196,7 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         self.keyrings_visit(PROPOSED, principal, &mut |mut fields, bytes| {
             let root = root_of(fields.fixed(32)?)?;
-            let mut values = Values::new(bytes);
-            let append = values.bytes()?.to_vec();
-            let count = values.count()?;
-            let mut entries = Vec::with_capacity(count);
-            for _ in 0..count {
-                entries.push(entry_of(&mut values)?);
-            }
-            let count = values.count()?;
-            let mut owed = Vec::with_capacity(count);
-            let number = |at: i64| u64::try_from(at).map_err(|_| malformed());
-            for _ in 0..count {
-                owed.push(KeyringOwed {
-                    table: values.text()?,
-                    row: values.text()?,
-                    user: values.text()?,
-                    members: values.text()?,
-                    member: values.text()?,
-                    verified: values.int()? != 0,
-                    removed: values.int()? != 0,
-                    push: number(values.int()?)?,
-                    at: number(values.int()?)?,
-                    settled: values.int()? != 0,
-                });
-            }
-            let count = values.count()?;
-            let mut staged = Vec::with_capacity(count);
-            for _ in 0..count {
-                staged.push(values.bytes()?.to_vec());
-            }
-            held.proposed.insert(
-                root,
-                KeyringProposed {
-                    root,
-                    append,
-                    entries,
-                    owed,
-                    staged,
-                },
-            );
+            held.proposed.insert(root, proposed_of(root, bytes)?);
             Ok(())
         })
     }
@@ -1184,6 +1286,45 @@ fn wrap_of(
         member,
         recipient,
         bytes: values.bytes()?.to_vec(),
+    })
+}
+
+fn proposed_of(root: [u8; 32], bytes: &[u8]) -> Result<KeyringProposed, StorageError> {
+    let mut values = Values::new(bytes);
+    let append = values.bytes()?.to_vec();
+    let count = values.count()?;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        entries.push(entry_of(&mut values)?);
+    }
+    let count = values.count()?;
+    let mut owed = Vec::with_capacity(count);
+    let number = |at: i64| u64::try_from(at).map_err(|_| malformed());
+    for _ in 0..count {
+        owed.push(KeyringOwed {
+            table: values.text()?,
+            row: values.text()?,
+            user: values.text()?,
+            members: values.text()?,
+            member: values.text()?,
+            verified: values.int()? != 0,
+            removed: values.int()? != 0,
+            push: number(values.int()?)?,
+            at: number(values.int()?)?,
+            settled: values.int()? != 0,
+        });
+    }
+    let count = values.count()?;
+    let mut staged = Vec::with_capacity(count);
+    for _ in 0..count {
+        staged.push(values.bytes()?.to_vec());
+    }
+    Ok(KeyringProposed {
+        root,
+        append,
+        entries,
+        owed,
+        staged,
     })
 }
 

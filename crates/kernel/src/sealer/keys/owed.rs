@@ -6,9 +6,9 @@ use super::verify::awaited;
 
 use super::{
     BTreeMap, BTreeSet, Debt, Digest, Entry, Filed, Generation, Held, Hex, Holder, KEY_ID, Key,
-    KeyringOwed, KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed,
-    Resolve, Rooted, Rooter, Sent, Settled, Signed, Unopened, Value, Wraps, bytes_of, fixed, owing,
-    settled, staging, text, wrap_of,
+    KeyringOwed, KeyringProposed, KeyringRecipient, KeyringWrap, Keys, Log, Name, Object, Op, Owed,
+    Proposed, Reheld, Resolve, Rooted, Rooter, Sent, Settled, Signed, Unopened, Value, Wraps,
+    bytes_of, fixed, kind_byte, kind_named, owing, settled, staging, text, wrap_of,
 };
 
 impl Keys {
@@ -579,6 +579,15 @@ impl Keys {
             return self.answered_proposal(root);
         }
         let name = (table.clone(), row.clone());
+        // docs/spec/storage/outbox.md, Seals
+        let mut entries = entries;
+        if let Some(stored) = (decoded.iter())
+            .position(|entry| matches!(entry.body.op, Op::Key { .. }))
+            .and_then(|at| entries.get_mut(at))
+            && stored.recipients.is_empty()
+        {
+            stored.recipients = recipients_in(&calls);
+        }
         // docs/spec/sync/keys.yaml, Borne
         let unfiled = |table: &str, row: &str| {
             value::Minted::decode(row).is_some() && resolve(table, row).as_deref() == Some(row)
@@ -599,12 +608,42 @@ impl Keys {
             Op::Key { id, .. } => Some(*id),
             _ => None,
         });
+        let reheld = Reheld {
+            name,
+            keyed: *keyed,
+            key,
+            root,
+            tip,
+            entries,
+            owed,
+            calls,
+        };
+        // docs/spec/sync/keys.yaml, Borne
+        if reheld.keyed && self.account.is_none() {
+            self.replayed.roots.insert(root, reheld);
+        } else {
+            self.rehold(reheld);
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    pub(super) fn rehold(&mut self, reheld: Reheld) {
+        let Reheld {
+            name,
+            keyed,
+            key,
+            root,
+            tip,
+            entries,
+            owed,
+            calls,
+        } = reheld;
         let opened = key.and_then(|id| self.own_wrap(root, id, &mut calls.iter()));
-        if *keyed && opened.is_none() {
+        if keyed && opened.is_none() {
             return self.answered_proposal(root);
         }
         // docs/spec/sync/keys.yaml, Hosted; docs/spec/fields/sealed.yaml, Unkeyed
-        let installed = (!*keyed || value::Minted::decode(row).is_some()).then(|| Rooted {
+        let installed = (!keyed || value::Minted::decode(&name.1).is_some()).then(|| Rooted {
             name: Rooter::Audience(name.clone()),
             root,
             tip,
@@ -961,4 +1000,29 @@ impl Ledger {
     pub(super) fn len(&self) -> usize {
         self.debts.len()
     }
+}
+
+/// docs/spec/storage/outbox.md, Seals
+fn recipients_in(calls: &[Object]) -> Vec<KeyringRecipient> {
+    let mut recipients: Vec<KeyringRecipient> = calls
+        .iter()
+        .filter_map(|call| match call.get("wraps") {
+            Some(Value::Array(wraps)) => Some(wraps),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|row| {
+            let kind = row
+                .get("kind")
+                .and_then(Value::as_str)
+                .and_then(kind_named)?;
+            Some(KeyringRecipient {
+                kind: kind_byte(kind),
+                member: row.get("member").and_then(Value::as_str).and_then(fixed)?,
+                recipient: row.get("recipient").and_then(bytes_of)?.try_into().ok()?,
+            })
+        })
+        .collect();
+    recipients.sort_by_key(|each| each.member);
+    recipients
 }

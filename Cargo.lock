@@ -3918,6 +3918,7 @@ dependencies = [
  "lsm",
  "pack",
  "rustc-hash",
+ "seal",
  "sequence",
  "serde",
  "serde_json",

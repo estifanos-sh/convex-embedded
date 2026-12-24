@@ -4,7 +4,9 @@ use super::super::{
 };
 use crate::keyspace::ledger::MutationRow;
 use crate::push::{Image, Push};
+use crate::store::views::keyrings::{handles, stored};
 use crate::store::views::outbox::{Held, Maker, Waited, Witness};
+use std::collections::BTreeSet;
 use value::Value;
 
 impl Txn<'_> {
@@ -56,6 +58,7 @@ impl Txn<'_> {
             sealed,
             seals,
             parked,
+            under,
             replica,
             ..
         } = push;
@@ -93,6 +96,11 @@ impl Txn<'_> {
         }
         #[cfg(feature = "counters")]
         let images = crate::Phase::enter("images");
+        // docs/spec/storage/outbox.md, Seals
+        let seals = match under {
+            crate::types::Under::Current => self.pushed_seals(&record, &sealed, seals)?,
+            crate::types::Under::Claimed(_) => seals,
+        };
         for (at, base) in bases {
             if let Some(frame) = self.carried_base(&record, at, base)? {
                 self.driver.outbox_stage(frame)?;
@@ -237,6 +245,17 @@ impl Txn<'_> {
             )?;
         }
         self.queued_push_held_write(mutation_id, &push)?;
+        // docs/spec/storage/outbox.md, Seals
+        let secrets = self.queued_seals(mutation_id)?.secrets;
+        let entries = Vec::new();
+        let handed = crate::outbox::Seals { entries, secrets };
+        let seals = self.pushed_seals(&push, &self.queued_sealed(mutation_id)?, handed)?;
+        if seals.is_empty() {
+            self.origin_delete(OriginKind::PushSeals, mutation_id.as_bytes())?;
+        } else {
+            let origin = crate::types::Origin::PushSeals(seals.clone());
+            self.origin_record_put(mutation_id.as_bytes(), &origin)?;
+        }
         let Some(mut call) = self
             .driver
             .outbox_read(&mut |outbox| outbox.read(mutation_id))?
@@ -249,6 +268,7 @@ impl Txn<'_> {
         ) {
             return Ok(());
         }
+        call.seals = seals;
         swapped(&mut call.args, swaps);
         for image in &mut call.images {
             if let Image::Value { value, .. } = image {
@@ -985,6 +1005,53 @@ impl Txn<'_> {
         }
     }
 
+    /// docs/spec/sync/keys.yaml, Withheld
+    pub(crate) fn pushed_handles(
+        &self,
+        push: &Push,
+        sealed: &[crate::types::SealedImage],
+    ) -> Result<BTreeSet<[u8; seal::HANDLE]>, StorageError> {
+        let mut heads = Vec::new();
+        for file in pushed_files(push) {
+            let hosted = match value::RowId::decode(&file) {
+                Some(row) => self.id_resolve("_storage", row)?.hosted(),
+                None => None,
+            };
+            heads.extend(self.file_sealed_head(hosted.as_deref().unwrap_or(&file))?);
+        }
+        Ok(handles(&push.args, sealed, &heads))
+    }
+
+    /// docs/spec/storage/outbox.md, Seals
+    fn pushed_seals(
+        &self,
+        push: &Push,
+        sealed: &[crate::types::SealedImage],
+        mut seals: crate::outbox::Seals,
+    ) -> Result<crate::outbox::Seals, StorageError> {
+        // docs/spec/principles.yaml, Cost
+        if handles(&push.args, sealed, &[]).is_empty() && pushed_files(push).is_empty() {
+            return Ok(seals);
+        }
+        let principal = self.identity_key.read();
+        if !self
+            .driver
+            .keys(&mut |keys| keys.keyrings_unsent_any(&principal))?
+        {
+            return Ok(seals);
+        }
+        let handles = self
+            .pushed_handles(push, sealed)?
+            .iter()
+            .map(|handle| value::Hex::encode(handle))
+            .collect();
+        let entries = self
+            .driver
+            .keys(&mut |keys| keys.keyrings_seals(&principal, &handles))?;
+        seals.entries.extend(entries);
+        Ok(seals)
+    }
+
     /// docs/spec/storage/outbox.md, Seals
     pub(crate) fn queued_seals(
         &self,
@@ -1176,4 +1243,13 @@ fn swapped(value: &mut Value, swaps: &[(Vec<u8>, Vec<u8>)]) {
         }
         _ => {}
     }
+}
+
+/// docs/spec/sync/keys.yaml, Withheld
+fn pushed_files(push: &Push) -> BTreeSet<String> {
+    let values = push.after_images.iter().filter_map(|image| match image {
+        Image::Value { value, .. } => Some(value),
+        Image::Deleted { .. } => None,
+    });
+    stored(std::iter::once(&push.args).chain(values))
 }

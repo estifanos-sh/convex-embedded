@@ -72,13 +72,7 @@ impl File<'_> {
 
     /// docs/spec/sync/seal.yaml, Streamed
     pub fn sealed_head(&self, storage_id: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        let Some(metadata) = self.read(storage_id)?.filter(FileMetadata::sealed) else {
-            return Ok(None);
-        };
-        match self.body(&metadata.sha256)? {
-            Some(body) => self.head(body.content),
-            None => Ok(None),
-        }
+        self.store.read(|txn| txn.file_sealed_head(storage_id))
     }
 
     /// docs/spec/sync/seal.yaml, Streamed
@@ -232,5 +226,36 @@ impl File<'_> {
             txn.stage_forget(stage);
             Ok(metadata)
         })
+    }
+}
+
+impl crate::store::Txn<'_> {
+    /// docs/spec/sync/seal.yaml, Streamed
+    pub(crate) fn file_sealed_head(
+        &self,
+        storage_id: &str,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let identity = self.identity_key.read();
+        let metadata = self
+            .driver
+            .keys(&mut |keys| keys.file_read(&identity, storage_id))?;
+        let Some(sha256) = metadata
+            .filter(FileMetadata::sealed)
+            .and_then(|metadata| value::Hex::array::<32>(&metadata.sha256))
+        else {
+            return Ok(None);
+        };
+        let Some(content) = self.driver.keys(&mut |keys| keys.content_read(&sha256))? else {
+            return Ok(None);
+        };
+        let Some((arena, at, len)) = File::record(self, content.id, 0)? else {
+            return Ok(None);
+        };
+        let mut bytes = vec![0; CHUNK_ROOM];
+        self.driver
+            .arenas()
+            .read_into(arena, at, len, &mut bytes)
+            .map_err(|error| self.driver.failed(error))?;
+        Ok(Some(bytes.split_off(CHUNK_ROOM)))
     }
 }

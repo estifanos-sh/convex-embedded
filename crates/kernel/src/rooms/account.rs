@@ -138,7 +138,7 @@ impl super::Rooms {
                             .filter_map(|checkpoint| checkpoint.revision.as_ref()),
                     )?
                     // docs/spec/sync/keys.yaml, Withheld
-                    || !remote::unfiled(store, &remote::handles(&push.args, &[], &[]))?.is_empty()
+                    || !remote::unfiled(store, &storage::handles(&push.args, &[], &[]))?.is_empty()
                     || !room.stream.hand(replica, &push)
                 {
                     break;

@@ -207,7 +207,9 @@ impl Keys {
         let mut moved = false;
         for (unsent, bytes) in unsent {
             // docs/spec/sync/keys.yaml, Borne
-            if self.signing.contains_key(&unsent.root) {
+            if self.signing.contains_key(&unsent.root)
+                || self.replayed.roots.contains_key(&unsent.root)
+            {
                 self.resending.push((unsent, bytes, Resend::Root));
             } else {
                 self.send(&unsent, bytes);
@@ -637,6 +639,15 @@ impl Keys {
         self.owed.wake_row(name);
         let awaits = self.verify_ring(name, false);
         self.verify_ring(name, true);
+        // docs/spec/sync/keys.yaml, Held, Borne
+        let roots: Vec<Digest> = (self.audiences.get(name).into_iter())
+            .flat_map(|held| held.links().filter_map(Audience::root))
+            .collect();
+        for root in roots {
+            for sender in self.replayed.records.remove(&root).into_iter().flatten() {
+                self.sender_held(sender);
+            }
+        }
         // docs/spec/sync/keys.yaml, Ordered
         let unreached = self.audiences.get_mut(name).and_then(|audience| {
             let verified = audience.ring.log.as_ref().map_or_default(Log::length);

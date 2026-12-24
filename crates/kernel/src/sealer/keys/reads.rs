@@ -268,6 +268,10 @@ impl Keys {
 
     /// docs/spec/sync/sealer.yaml, Asked, Needed
     pub(super) fn unlocks(&mut self) {
+        // docs/spec/sync/keys.yaml, Borne
+        for reheld in std::mem::take(&mut self.replayed.roots).into_values() {
+            self.rehold(reheld);
+        }
         self.audiences.touch_all();
         for (name, held) in &*self.audiences {
             self.seats.touch(name);

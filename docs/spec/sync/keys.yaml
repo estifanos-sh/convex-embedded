@@ -1336,11 +1336,15 @@ Borne:
     a log holding the root orders it (Ordered); otherwise, while the outbox still holds the
     carrier's insert unfiled, its calls wait again, bound to that same insert, for the push
     carrying it; once the outbox no longer holds it, the deployment refused the record, which
-    appends no root, and the audience stands refused (Hosted). The root's own call, the entries it signed
-    and its generation's secret ride the carrier's call in the outbox (storage/outbox.md, Seals);
+    appends no root, and the audience stands refused (Hosted). The root's own call and the entries it signed
+    ride the carrier's call in the outbox (storage/outbox.md, Seals);
     its trailing calls stay in the keyring store as Ordered keeps a root's, and a reopen that finds
     their carrier still unfiled holds them until the carrier's record lands and the root's first
-    `Key` is filed, never riding it. An audience row no filed root names
+    `Key` is filed, never riding it. A root a replay puts back into an emptied store
+    (storage/outbox.md, Seals) is held until the account's keys open, since its `Key` wraps to the
+    account; its `Key` entry names as recipients the members its call's wraps do; and a sender
+    record put back with it is sent once that root is filed, and filed on the device once its log
+    verifies the record's generation. An audience row no filed root names
     is owed one, whoever inserted it: a queued insert of it sends the root its store holds, from
     the kept bytes, whether or not keys are loaded, the sender records signed under it trailing; with
     no root held, the device signs one once its keys load, carried by that insert; and the push
@@ -1804,27 +1808,22 @@ Resealed:
     the after-image its run wrote it to (fields/sealed.yaml, Call), one index of the push's
     envelopes looked up once an argument; it seals each under the newest generation its own verified
     log holds, where that
-    generation seats its account, the call's kept secret of that audience replaced by the new
-    generation's (storage/outbox.md, Seals), and otherwise leaves the push as it was; then it sends
+    generation seats its account, the call's kept records taken again (storage/outbox.md, Seals),
+    and otherwise leaves the push as it was; then it sends
     the push again naming the handles the `reseal` named. A resend whose value under a named handle
     is still under a generation older than the one named, which its device could not open to seal
     again, is filed `moved` at once, and one whose handle still names no record is refused
     `EMBEDDED_REJECTED` with no `data.reason`, its account seated and its row unmoved: its record
     was lost with its store's emptying (storage/outbox.md, Seals), so no device could open the
     value once it landed, and it would replace one every member reads. Its author's device keeps it
-    `rejected` (principles.NoLoss). Until a call keeps its `Seals` that device cannot open the kept
-    value either, and a member whose device took the value over a link before the emptying
+    `rejected` (principles.NoLoss). That device cannot open the kept value either, and a member whose device took the value over a link before the emptying
     (sync/peers.yaml, Link) may lose sight of it. A hosted run has no writer's device to answer, so
     each envelope it writes is decided as a resend naming its handle, by the account that called it:
     `moved` for one of an older generation, or of no record where the newest generation does not
     seat that account or the run has none, and otherwise the refusal of a lost record. An audience
     with no newest `Key` refuses `moved` a handle whose records name no keyring of it, and as lost
-    one that names no record, unless a root the same push carries names the audience, or the
-    audience is `staged` and no resend names the handle: its first `Key` and sender records trail
-    its root, so a value sealed under its first generation files ahead of them (Borne). The
-    deployment cannot tell a trailing record from one a lost store never sends, so such a write
-    applies, and where the record is lost no device opens its value. A keyless one refuses every
-    envelope (fields/sealed.yaml, Audience). An envelope the run leaves as it found it, in the audience it found
+    one that names no record, unless a root the same push carries names the audience (Borne); a
+    keyless one refuses every envelope (fields/sealed.yaml, Audience). An envelope the run leaves as it found it, in the audience it found
     it in, is no sealed write, whatever the run or its nested calls wrote between, so a `replace`
     that carries one over and a run that moves its row away and back are taken whatever its
     generation; one in a row the run inserts is a sealed write. So a `reseal` answering a resend names a generation newer than
