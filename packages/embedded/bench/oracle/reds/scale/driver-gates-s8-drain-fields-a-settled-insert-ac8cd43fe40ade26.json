@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "driver gates",
+  "gate": "S8 drain-fields: a settled insert",
+  "owner": "integrator runner (T-01a29671-ec3c-74aa-bc40-3cddb997aecc)",
+  "cause": "26091bb28f (the store keeps a value a page replaced in a field its device never wrote while a client, a suspended page or a waiting call names a landing in its span) raised the allocations of the turn that settles one insert from 162 to 183, the same at 100 and 1000 fields, so a constant rise, not a growth; main since counts 184"
+}
