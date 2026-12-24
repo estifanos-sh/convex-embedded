@@ -10,8 +10,7 @@ use storage::{EmbeddedStore, KeyringEntry, KeyringJoin, KeyringWrap, KeyringsHel
 use value::{Digest, Hex, Value};
 
 use super::attacks::{Vault, succeed, vault};
-use super::needed;
-use super::woken::logged;
+use super::logged;
 use super::{Account, Deployment, TABLE, audience, blank, encoded, fail};
 use kernel::Sealing;
 
@@ -294,7 +293,7 @@ fn vouched_before() -> Result<(u64, u64), String> {
         (2, Vec::new()),
         (1, vec![added(&world.far), removed(&world.far)]),
     ] {
-        let room = needed::keyless(&world.owner, &row(at), &mut world.held).map_err(fail)?;
+        let room = super::keyless(&world.owner, &row(at), &mut world.held).map_err(fail)?;
         let read = read.into_iter().collect::<Result<_, _>>().map_err(fail)?;
         let next = vec![added(&world.near).map_err(fail)?];
         let mut tip = room.head()?;
@@ -498,7 +497,7 @@ fn leaned(told: Told, n: u64) -> Result<u64, String> {
         (0, deployment.head()?)
     } else if matches!(told, Told::Keyless | Told::Anchored) {
         held.logs.retain(|(root, _)| *root != deployment.root);
-        let room = needed::keyless(&owner, &row(1), &mut held).map_err(fail)?;
+        let room = super::keyless(&owner, &row(1), &mut held).map_err(fail)?;
         (1, room.head()?)
     } else {
         held.logs.retain(|(root, _)| *root != deployment.root);

@@ -21,7 +21,6 @@ pack = { workspace = true }
 remote = { workspace = true, features = ["counters"] }
 runtime = { workspace = true, features = ["counters"] }
 seal = { workspace = true }
-sequence = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

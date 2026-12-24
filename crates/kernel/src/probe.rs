@@ -128,36 +128,6 @@ impl Core {
         self.store.maintenance().counters().idled
     }
 
-    /// docs/spec/mutations/scheduler.yaml, Retention
-    #[cfg(feature = "counters")]
-    pub fn store_expiry(&self) -> Result<Option<i64>, storage::StorageError> {
-        self.store.schedule().expiry()
-    }
-
-    /// docs/spec/mutations/scheduler.yaml, Retention
-    #[cfg(feature = "counters")]
-    pub fn store_expiries(&self) -> Result<std::collections::BTreeSet<i64>, storage::StorageError> {
-        let walk = storage::Walk {
-            created: true,
-            order: storage::Order::Asc,
-            time: None,
-            id: None,
-            inclusive: true,
-            limit: usize::MAX,
-        };
-        Ok(self
-            .store
-            .schedule()
-            .page(&walk)?
-            .iter()
-            .filter(|job| job.state.finished())
-            .map(|job| {
-                job.updated_time
-                    .saturating_add(storage::SCHEDULED_JOB_RETENTION_MS)
-            })
-            .collect())
-    }
-
     /// docs/spec/storage/maintenance.md, Called, Unit
     #[cfg(feature = "counters")]
     pub fn store_unpaid(&self) -> Result<bool, storage::StorageError> {
@@ -189,32 +159,6 @@ impl Core {
     #[must_use]
     pub fn store_partition(&self) -> String {
         self.store.standing().key()
-    }
-
-    /// docs/spec/sync/peers.yaml, Unmade
-    #[cfg(feature = "counters")]
-    pub fn room_withdrawn(&self) -> Result<Vec<usize>, storage::StorageError> {
-        let rooms = self.store.rooms();
-        let mut withdrawn = Vec::new();
-        for room in rooms.framed()? {
-            let stored = rooms.read(&room)?;
-            let verdicts = stored.frames.iter().flat_map(|kept| &kept.verdicts);
-            withdrawn.push(verdicts.map(|verdict| verdict.units.len()).sum());
-        }
-        Ok(withdrawn)
-    }
-
-    /// docs/spec/sync/peers.yaml, Forked
-    #[cfg(feature = "counters")]
-    pub fn room_undecided(&self) -> Result<Vec<String>, storage::StorageError> {
-        let rooms = self.store.rooms();
-        let mut undecided = Vec::new();
-        for room in rooms.framed()? {
-            for kept in &rooms.read(&room)?.frames {
-                undecided.extend(kept.undecided(&room)?);
-            }
-        }
-        Ok(undecided)
     }
 
     /// docs/spec/storage/outbox.md, Live, Renames
@@ -350,15 +294,6 @@ impl Core {
             Ok(counts)
         })?;
         Ok(counts)
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    pub fn store_held(
-        &self,
-        work: &mut dyn FnMut(&storage::EmbeddedStore) -> Result<(), storage::StorageError>,
-    ) -> Result<(), storage::StorageError> {
-        work(&self.store)
     }
 
     /// docs/spec/runtime/kernel.yaml, Gauged
@@ -519,20 +454,6 @@ impl Core {
     #[must_use]
     pub const fn unordered(&self) -> u64 {
         self.calls.unordered()
-    }
-
-    /// docs/spec/sync/reset.md, Carried
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn reopen_held(&self) -> bool {
-        matches!(self.reopen, crate::Reopen::Held)
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn hosted_visits(&self) -> u64 {
-        self.hosted.visits()
     }
 
     /// docs/spec/sync/pages.yaml, Fingerprint

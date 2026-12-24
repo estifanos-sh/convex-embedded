@@ -542,11 +542,6 @@ impl<'e, 't> Event<'e, 't> {
         )
     }
 
-    #[must_use]
-    pub fn lends(&self, handle: u64) -> bool {
-        self.txn.store().rooms.lock().lent.contains(&handle)
-    }
-
     pub fn order<T>(
         &self,
         at: (u64, &str),

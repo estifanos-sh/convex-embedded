@@ -1,11 +1,10 @@
 //! `oracle <notes pack> <socket> <dir> [<n> <first seed> | replay <steps>]`: the whole-system
 //! oracle's room world, `n` histories drawn in process from seeds `first seed..`, each failure
-//! class shrunk and printed with its replay, and the classes `reds/` lists replayed from their
-//! steps (`tape.rs`).
+//! class shrunk and printed with its replay (`tape.rs`).
 //!
 //! The world is the notes demo where it ships: three real kernel cores over the demo's pack, on
 //! file-backed stores, signed in to its deployment's own functions in process (`socket.mjs notes`),
-//! Alice's shared space with Bob seated in its room ([`spaced::space`]) and Alice's second device
+//! Alice's shared space with Bob seated in its room ([`super::space`]) and Alice's second device
 //! signed in locked beside them, which her first approves, and Carol's first launch, links played in process. Every event between them is a choice the driver makes, never an order the
 //! world fixes: a device's host turn (its socket exchanged with the deployment, its host effects
 //! answered, its frames sent), the frames and link events its co-member sent taken, whole or one
@@ -83,7 +82,7 @@ use super::{Driven, Keychain, Peer, Socket, World, object, request};
 
 mod tape;
 
-/// The first watch id this world hands out, past every one `spaced` uses.
+/// The first watch id this world hands out, past every one `paired.rs` uses.
 const WATCHES: u32 = 1_000;
 const PAGES: usize = 7;
 const BLOCKS: usize = 12;
@@ -2565,12 +2564,12 @@ impl Rooms {
     ) -> Result<Self, String> {
         drop(std::fs::remove_dir_all(dir));
         super::super::device::entropy_reset();
-        let (mut world, space, held) = super::spaced::space(pack, program, dir, entropy)?;
+        let (mut world, space, held) = super::space(pack, program, dir, entropy)?;
         let mut second = Peer::new("alice", 3, Driven::apart(pack, &dir.join("alice-second"))?);
         second.boot()?;
         world.peers.push(second);
         world.settle()?;
-        let first = super::spaced::within(&mut world.socket, "pages", "space", &space)?;
+        let first = super::within(&mut world.socket, "pages", "space", &space)?;
         let pages = vec![Page {
             id: first,
             by: 0,
@@ -4490,7 +4489,7 @@ impl Rooms {
     }
 
     /// The demo's page view of `page` on device `at`: its space, the page, its top level of
-    /// blocks and its newest revision, as `spaced`'s `watch` opens the first three; the view keeps
+    /// blocks and its newest revision, as `paired.rs`'s `watch` opens the first three; the view keeps
     /// the first two watches' ids, and the other two follow them.
     fn view(&mut self, at: usize, page: usize, split: bool) -> Result<(), String> {
         let Some(id) = self.pages.get(page).map(|page| page.id.clone()) else {
@@ -5264,7 +5263,7 @@ impl Rooms {
     /// hosted id (docs/spec/storage/ids.md, First).
     fn membership(&mut self, at: usize, space: &Value) -> Result<Option<Value>, String> {
         let user = self.world.peer(at)?.user;
-        let named = super::spaced::json(space);
+        let named = super::json(space);
         let space = self
             .world
             .socket
@@ -9448,7 +9447,7 @@ impl Rooms {
                 ),
             ));
         }
-        let room = super::spaced::json(&self.space);
+        let room = super::json(&self.space);
         let members = self.world.socket.rows("members")?;
         self.viewers.retain(|account| {
             members.iter().any(|row| {
@@ -9461,7 +9460,7 @@ impl Rooms {
             if let Some(asked) = self.asked.get(at).copied().flatten() {
                 let co = self.co(at);
                 let user = self.world.peer(co)?.user;
-                let room = super::spaced::json(&self.space);
+                let room = super::json(&self.space);
                 let held = self
                     .world
                     .socket
@@ -9530,7 +9529,7 @@ impl Rooms {
         // space a page was made in by a member that joined it, by the hosted id of its owner's.
         // docs/spec/mutations/revisions.yaml, Archive; docs/spec/mutations/online.yaml, Offline
         let spaces = self.world.socket.rows("spaces")?;
-        let mut shared = vec![super::spaced::json(&self.space)];
+        let mut shared = vec![super::json(&self.space)];
         for made in self.pages.iter().filter(|made| made.alone.is_none()) {
             if made.space == self.space {
                 continue;
@@ -11640,7 +11639,7 @@ fn samples(socket: &mut Socket, space: &Value) -> Result<Vec<Sample>, String> {
     let mut samples = Vec::new();
     let mut tabled = false;
     for row in socket.rows("pages")? {
-        if super::spaced::json(space) == Some(row["space"].clone())
+        if super::json(space) == Some(row["space"].clone())
             || row.get("trashedAt").is_some_and(|at| !at.is_null())
         {
             continue;

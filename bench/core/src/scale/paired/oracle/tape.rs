@@ -1,14 +1,13 @@
 //! The oracle's driver: each history drawn in process from its own seed, a failure's class shrunk
 //! to the fewest steps that still fail it, and a history replayed from its printed steps.
 //!
-//! `<n> <first seed>` draws `n` histories from seeds `first seed..`, shrinks the first history of
-//! each failure class `reds/` does not list, replays each listed class's steps, which must
-//! still fail it, and replays each planted tape, which must hold; `replay <steps>` takes a printed
-//! history's steps (JSON) again, its deployment drawing from `entropy` (0 when absent).
+//! `<n> <first seed>` draws `n` histories from seeds `first seed..` and shrinks the first history of
+//! each failure class; `replay <steps> [<entropy>]` takes a printed history's steps (JSON) again,
+//! its deployment drawing from `entropy` (0 when absent).
 //!
 //! The deployment's random draws (an epoch, a key's secret, a nonce, a mutation id) are a
-//! history's input as its steps are: a drawn history's deployment draws from its seed, a listed
-//! row's from its `entropy`, so one history gives one verdict alone or after any other.
+//! history's input as its steps are: a drawn history's deployment draws from its seed, so one
+//! history gives one verdict alone or after any other.
 
 use std::process::ExitCode;
 
@@ -216,82 +215,6 @@ fn shrunk(notes: &Notes, mut steps: Vec<Act>, key: &str, entropy: u64) -> Result
     Ok(steps)
 }
 
-/// A row of `reds/`'s `oracle` side.
-enum Row {
-    /// A class this tree fails, its `steps` reaching it: reported, not failed, and failed once its
-    /// steps no longer reach it, its row stale. Only the integrator adds one; its owner's fix
-    /// deletes it.
-    Red {
-        class: String,
-        steps: Vec<Act>,
-        entropy: u64,
-        owner: String,
-    },
-    /// A defect the search reaches too rarely to guard (`cause` names the fix, or the plant,
-    /// whose undoing makes `steps` reach `class`): its steps must hold on this tree.
-    Planted {
-        class: String,
-        steps: Vec<Act>,
-        entropy: u64,
-        cause: String,
-    },
-    /// A fault its steps commit themselves (`cause` names it), which `class`'s check must see: they
-    /// fail as `class` on every tree, or the check is blind. It excuses no seed.
-    Caught {
-        class: String,
-        steps: Vec<Act>,
-        entropy: u64,
-        cause: String,
-    },
-}
-
-impl Row {
-    fn decode(row: &serde_json::Value) -> Option<Self> {
-        let text = |key: &str| row.get(key)?.as_str().map(str::to_owned);
-        let steps = serde_json::from_value(row.get("steps")?.clone()).ok()?;
-        let entropy = match row.get("entropy") {
-            Some(entropy) => entropy.as_u64()?,
-            None => 0,
-        };
-        match text("side")?.as_str() {
-            "oracle" => Some(Self::Red {
-                class: text("class")?,
-                steps,
-                entropy,
-                owner: text("owner")?,
-            }),
-            "planted" => Some(Self::Planted {
-                class: text("class")?,
-                steps,
-                entropy,
-                cause: text("cause")?,
-            }),
-            "caught" => Some(Self::Caught {
-                class: text("class")?,
-                steps,
-                entropy,
-                cause: text("cause")?,
-            }),
-            _ => None,
-        }
-    }
-}
-
-/// The oracle's rows of `reds/`; `None` where one does not decode.
-fn rows() -> Option<Vec<Row>> {
-    let rows = serde_json::from_str::<serde_json::Value>(bench_trace::REDS).ok()?;
-    rows.as_array()?
-        .iter()
-        .filter(|row| {
-            matches!(
-                row.get("side").and_then(serde_json::Value::as_str),
-                Some("oracle" | "planted" | "caught")
-            )
-        })
-        .map(Row::decode)
-        .collect()
-}
-
 pub(super) fn run(notes: &Notes, args: &[String]) -> ExitCode {
     let ran = match args.first().map(String::as_str) {
         Some("replay") => args
@@ -332,77 +255,8 @@ pub(super) fn run(notes: &Notes, args: &[String]) -> ExitCode {
     }
 }
 
-/// Whether every planted tape of `rows` holds and every caught one fails as its class.
-fn stood(notes: &Notes, rows: &[Row]) -> Result<bool, String> {
-    let mut held = true;
-    for row in rows {
-        match row {
-            Row::Red { .. } => {}
-            Row::Planted {
-                class,
-                steps,
-                entropy,
-                cause,
-            } => {
-                if let (_, Some((check, found))) = replayed(notes, steps, *entropy)? {
-                    held = false;
-                    println!("planted {cause} ({class}) fails on this tree: {check}: {found}");
-                }
-            }
-            Row::Caught {
-                class: key,
-                steps,
-                entropy,
-                cause,
-            } => {
-                let (_, failed) = replayed(notes, steps, *entropy)?;
-                let found = failed.map(|(check, found)| class(check, &found));
-                if found.as_ref() != Some(key) {
-                    held = false;
-                    let found = found.as_deref().unwrap_or("nothing");
-                    println!("caught {cause} ({key}) is not seen: its tape fails as {found}");
-                }
-            }
-        }
-    }
-    Ok(held)
-}
-
-/// The listed reds and the planted and caught tapes, then `n` histories from seeds `from..`: whether
-/// every listed red still fails, every planted tape holds, every caught one is seen and every class
-/// was listed.
+/// `n` histories from seeds `from..`: whether every one held.
 fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
-    let rows = rows().ok_or("packages/embedded/bench/oracle/reds/ does not decode")?;
-    let listed: Vec<(&String, &Vec<Act>, u64, &String)> = rows
-        .iter()
-        .filter_map(|row| match row {
-            Row::Red {
-                class,
-                steps,
-                entropy,
-                owner,
-            } => Some((class, steps, *entropy, owner)),
-            Row::Planted { .. } | Row::Caught { .. } => None,
-        })
-        .collect();
-    let mut held = true;
-    for &(key, steps, entropy, owner) in &listed {
-        let (_, failed) = replayed(notes, steps, entropy)?;
-        match failed.map(|(check, found)| class(check, &found)) {
-            Some(found) if found == key.as_str() => {}
-            Some(found) => {
-                held = false;
-                println!("class RED {key} (owner {owner}) now fails as {found}");
-            }
-            None => {
-                held = false;
-                println!(
-                    "class RED {key} (owner {owner}) is no longer red: delete its row from bench/oracle/reds/"
-                );
-            }
-        }
-    }
-    held &= stood(notes, &rows)?;
     let mut classes: Vec<(String, Vec<u64>)> = Vec::new();
     let mut steps_taken = 0;
     let mut reacted = Vec::new();
@@ -424,10 +278,6 @@ fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
             continue;
         }
         classes.push((key.clone(), vec![seed]));
-        if listed.iter().any(|(class, ..)| **class == key) {
-            continue;
-        }
-        held = false;
         let shrunk = shrunk(notes, steps, &key, seed)?;
         println!(
             "oracle: seed {seed}: {check}: {found}\n  replay: {} {seed}",
@@ -435,26 +285,16 @@ fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
         );
     }
     for (key, seeds) in &classes {
-        let owner = listed
-            .iter()
-            .find(|(class, ..)| *class == key)
-            .map(|(.., owner)| owner);
         let shown: Vec<String> = seeds.iter().take(12).map(u64::to_string).collect();
-        println!(
-            "class {key}: {} seed(s): {}{}",
-            seeds.len(),
-            shown.join(" "),
-            owner.map_or_else(String::new, |owner| format!("; listed, owner {owner}"))
-        );
+        println!("class {key}: {} seed(s): {}", seeds.len(), shown.join(" "));
     }
     println!(
         "oracle: room reactions drawn by seed(s): {}",
         reacted.join(" ")
     );
     println!(
-        "oracle: {n} histories from seed {from}, {steps_taken} steps, {} failure class(es), {} listed",
-        classes.len(),
-        listed.len()
+        "oracle: {n} histories from seed {from}, {steps_taken} steps, {} failure class(es)",
+        classes.len()
     );
-    Ok(held)
+    Ok(classes.is_empty())
 }

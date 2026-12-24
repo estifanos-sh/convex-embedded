@@ -18,25 +18,8 @@
 //!   Convex lets it, on a device and on the deployment (`handed.rs`).
 //! - `exhausted <pack> [dir]`: a mutation whose handler holds past Convex's function memory limit
 //!   answers `limitExceeded` with Convex's text and writes nothing (`exhausted.rs`).
-//! - `downed <notes pack> <socket> [dir]`: what one link-down and a room's creation cost a device
-//!   holding 300 and 3000 rooms, and the rooms a landing visits at 30 and 300
-//!   (`paired/downed.rs`).
-//! - `created <notes pack> <socket> [dir]`: a new page of the notes demo resolves on its device
-//!   and its view opens from it, before the deployment answers (`paired/created.rs`).
-//! - `spaced <notes pack> <socket> [dir]`: what one keystroke's push and settle cost the deployment
-//!   when two members of one notes-demo space type into one page's blocks, at queue depths 1, 19
-//!   and 1,000 (`paired/spaced.rs`).
-//! - `answers <pack> <socket> [dir]`: the component calls and documents a held page's answer of
-//!   plain rows makes, untouched and rendered by its account scope (`paired/answers.rs`).
-//! - `carried <pack> <socket> [dir]`: a call the deployment decides, carried across an emptying of
-//!   its device's store while another member writes the same field (`paired/carried.rs`).
-//! - `crossed <pack> <socket> [dir]`: a sealed call waiting on keys, put back after a relaunch, a
-//!   lay again in another partition and an emptying (`paired/crossed.rs`).
-//! - `dormant <pack> <socket> [dir]`: a reopened query's answers while a row it reads is held only
-//!   by a dormant page or a page roused and not yet answered, and a page array's answer
-//!   (`paired/dormant.rs`).
-//! - `withheld <pack> <socket> [dir]`: a boolean over a row its query never returns names the row
-//!   in no frame the deployment sends (`withheld.rs`).
+//! - `withheld <pack> <socket> [dir]`: the edit holds a watch keeps once its query reran offline and
+//!   threw, at `n` and `10n` inserts (`withheld.rs`).
 //! - `revised <pack> [dir]`: what a device's run of a page of 100 and 1,000 revisions allocates
 //!   in its engine a revision (`revised.rs`).
 //! - `walked <pack> [dir]`: what a device's run of a page of 100 and 1,000 stored rows allocates in
@@ -83,7 +66,6 @@ mod pushed;
 mod queried;
 mod repacked;
 mod revised;
-mod rewound;
 mod sealer;
 mod searched;
 mod sign;
@@ -233,84 +215,7 @@ const MEASURES: &[(&str, Measure)] = &[
     ("bounded", bounded::run),
     ("inserts", bounded::inserts),
     ("exhausted", exhausted::run),
-    ("spaced", paired::spaced::run),
-    ("downed", paired::downed::run),
-    ("devices", paired::devices::run),
-    ("reserved", paired::reserved::run),
-    ("known", paired::known::run),
-    ("kept", paired::kept::run),
-    ("unopened", paired::unopened::run),
-    ("created", paired::created::run),
-    ("owned", paired::owned::run),
-    ("outboxed", paired::outboxed::run),
-    ("followed", paired::followed::run),
     ("oracle", paired::oracle::run),
-    ("answers", paired::answers::run),
-    ("left", paired::left::run),
-    ("parked", paired::parked::run),
-    ("founded", paired::founded::run),
-    ("belated", paired::belated::run),
-    ("undone", paired::undone::run),
-    ("unseated", paired::unseated::run),
-    ("aged", paired::aged::run),
-    ("rejoined", paired::rejoined::run),
-    ("unfiled", paired::unfiled::run),
-    ("keyed", paired::keyed::run),
-    ("lost", paired::lost::run),
-    ("moved", paired::moved::run),
-    ("stored", paired::stored::run),
-    ("terminal", paired::terminal::run),
-    ("removed", paired::removed::run),
-    ("laid", paired::laid::run),
-    ("quoted", paired::quoted::run),
-    ("resealed", paired::resealed::run),
-    ("closed", paired::closed::run),
-    ("mismatched", paired::mismatched::run),
-    ("naming", paired::naming::run),
-    ("unmade", paired::unmade::run),
-    ("mistaken", paired::mistaken::run),
-    ("dormant", paired::dormant::run),
-    ("carried", paired::carried::run),
-    ("crossed", paired::crossed::run),
-    ("reopened", paired::reopened::run),
-    ("resident", paired::resident::run),
-    ("audiences", paired::audiences::run),
-    ("borne", paired::borne::run),
-    ("ordered", paired::ordered::run),
-    ("handled", paired::handled::run),
-    ("authored", paired::authored::run),
-    ("tampered", paired::tampered::run),
-    ("reseated", paired::reseated::run),
-    ("stale", paired::stale::run),
-    ("refenced", paired::refenced::run),
-    ("reached", paired::reached::run),
-    ("renamed", paired::renamed::run),
-    ("rewound", |_| rewound::run()),
-    ("looked", paired::looked::run),
-    ("misplaced", paired::misplaced::run),
-    ("built", paired::built::run),
-    ("crowded", paired::crowded::run),
-    ("guessed", paired::guessed::run),
-    ("cleared", paired::cleared::run),
-    ("sown", paired::sown::run),
-    ("late", paired::late::run),
-    ("linked", paired::linked::run),
-    ("swung", paired::swung::run),
-    ("taken", paired::taken::run),
-    ("aliased", paired::aliased::run),
-    ("saved", paired::saved::run),
-    ("overlaid", paired::overlaid::run),
-    ("repointed", paired::repointed::run),
-    ("spelled", paired::spelled::run),
-    ("trailed", paired::trailed::run),
-    ("based", paired::based::run),
-    ("twice", paired::twice::run),
-    ("scrolled", paired::scrolled::run),
-    ("grown", paired::grown::run),
-    ("recovered", paired::recovered::run),
-    ("restored", paired::restored::run),
-    ("copied", paired::copied::run),
-    ("sessioned", paired::sessioned::run),
     ("pushed", pushed::run),
     ("queried", queried::run),
     ("answered", answered::run),

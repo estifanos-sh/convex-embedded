@@ -9,7 +9,7 @@ use std::path::Path;
 use seal::Entropy;
 use storage::{EmbeddedStore, KeyringsHeld};
 
-use super::needed::keyless;
+use super::keyless;
 use super::{
     Account, MEMBERS, TABLE, audience, blank, delivered, delivered_store, fail, members_store,
 };

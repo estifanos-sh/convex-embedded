@@ -265,7 +265,6 @@ dependencies = [
  "remote",
  "runtime",
  "seal",
- "sequence",
  "serde",
  "serde_json",
  "sha2",

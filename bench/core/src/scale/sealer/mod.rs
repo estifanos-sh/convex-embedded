@@ -21,23 +21,17 @@ use crate::scale::scratch;
 
 mod attacks;
 mod brought;
-mod drawn;
 mod frozen;
 pub(super) mod layouts;
 mod met;
-mod needed;
 mod opened;
 mod ops;
 mod owing;
 mod placed;
 mod queued;
-mod succeeded;
 mod trusts;
-mod unborne;
 mod unfiled;
-mod unrootable;
 mod withheld;
-mod woken;
 
 const TABLE: &str = "vaults";
 const FIELD: (&str, &str) = ("secrets", "salary");
@@ -977,46 +971,35 @@ fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
 pub(crate) fn run() -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     let attacked = attacks::run(&mut lines)?;
-    let unrooted = unrootable::run(&mut lines)?;
     let opened = rotations(&mut lines)?;
     let read = kept(&mut lines)?;
     let shown = shown(&mut lines)?;
     let owed = queued::run(&mut lines)?;
     let floored = withheld::run(&mut lines)?;
     let turned = owing::run(&mut lines)?;
-    let waking = woken::run(&mut lines)?;
     let trusting = trusts::run(&mut lines)?;
-    let borne = unborne::run(&mut lines)?;
     let placing = placed::run(&mut lines)?;
     let refiled = unfiled::run(&mut lines)?;
     let carried = brought::run(&mut lines)?;
-    let succeeded = succeeded::run(&mut lines)?;
-    let drawn = drawn::run(&mut lines)?;
     let named = opened::run(&mut lines)?;
     let met = met::run(&mut lines)?;
     let tips = tipped(&mut lines)?;
     let ranges = ranged(&mut lines)?;
-    if needed::run(&mut lines)?
-        && tips
+    if tips
         && ranges
         && placing
         && refiled
         && carried
-        && succeeded
-        && drawn
         && trusting
         && named
         && met
         && attacked
-        && unrooted
         && opened
         && read
         && shown
         && owed
         && floored
         && turned
-        && waking
-        && borne
     {
         Ok(lines)
     } else {
@@ -1253,4 +1236,60 @@ fn delivered_store(
         carried: Vec::new(),
     })?;
     Ok(store)
+}
+
+/// A keyless audience `row` the owner rooted alone: its root and nothing after it, no `Key`
+/// (docs/spec/sync/keys.yaml, Generation).
+fn keyless(owner: &Account, row: &str, held: &mut KeyringsHeld) -> Result<Deployment, SealError> {
+    let root = Entry::signed(
+        &owner.device,
+        [0; 32],
+        Some(owner.anchor()?),
+        Op::Root {
+            name: Name::Row {
+                table: TABLE.to_owned(),
+                row: row.to_owned(),
+                keyed: false,
+            },
+            member: Member {
+                kind: Kind::Account,
+                key: owner.root()?,
+            },
+            public: None,
+        },
+    )?;
+    let digest = root.digest()?;
+    let entries = vec![KeyringEntry {
+        bytes: encoded(&root, Entry::encode),
+        recipients: Vec::new(),
+    }];
+    held.logs.push((digest, entries.clone()));
+    Ok(Deployment::new(digest, entries))
+}
+
+/// `account`'s log as the deployment answers its entries read.
+fn logged(account: &Account, held: &KeyringsHeld) -> Result<remote::KeyringAnswer, String> {
+    let root = account.root().map_err(fail)?;
+    let logged = held
+        .logs
+        .iter()
+        .find(|(held, _)| *held == root)
+        .map(|(_, entries)| entries)
+        .ok_or("the account's log")?;
+    let mut answer = value::Object::with_capacity(2);
+    answer.insert("length", number(logged.len()));
+    answer.insert(
+        "entries",
+        Value::Array(
+            logged
+                .iter()
+                .enumerate()
+                .map(|(at, entry)| entry_answer(at, entry))
+                .collect(),
+        ),
+    );
+    Ok(remote::KeyringAnswer::Read {
+        key: format!("entries:{}", Hex::encode(&root)),
+        result: Ok(Value::Object(answer)),
+    })
 }

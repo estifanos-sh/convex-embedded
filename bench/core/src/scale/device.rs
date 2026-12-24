@@ -76,24 +76,14 @@ enum Synced {
     Thread,
     /// Held unsynced while the sync thread is slow ([`Driven::slow`]).
     Held(Vec<storage::Fence>),
-    /// In the core's turn, as the addon's host syncs (docs/spec/runtime/addon.yaml, Synced).
-    Inline,
 }
 
 type Slow = Arc<std::sync::Mutex<Synced>>;
 
 impl kernel::Syncer for Counted {
     fn sync(&self, fence: storage::Fence) {
-        let inline = match self.slow.lock().as_deref_mut() {
-            Ok(Synced::Held(held)) => {
-                held.push(fence);
-                return;
-            }
-            Ok(Synced::Inline) => true,
-            Ok(Synced::Thread) | Err(_) => false,
-        };
-        if inline {
-            fence.sync();
+        if let Ok(Synced::Held(held)) = self.slow.lock().as_deref_mut() {
+            held.push(fence);
             return;
         }
         self.handed.fetch_add(1, Ordering::AcqRel);
@@ -217,13 +207,11 @@ pub(super) struct Settlement {
     /// The harness's turn that carried the settle, and the sync-thread fences taken before it
     /// (docs/spec/runtime/host.yaml, Synced).
     pub(super) step: u32,
-    pub(super) synced: u64,
     /// How many publications the core had made before it (docs/spec/queries/watches.yaml, Landed).
     pub(super) published: usize,
 }
 
 pub(super) struct Publication {
-    pub(super) watch: u32,
     pub(super) subscribers: Vec<u32>,
     pub(super) answer: Option<CoreAnswer>,
     pub(super) bytes: Option<u64>,
@@ -311,38 +299,10 @@ impl Driven {
         Ok(())
     }
 
-    /// The host answers the slot reads it collected since the relaunch, and each one after as it is
-    /// asked: a relaunched core runs no mutation before (docs/spec/runtime/kernel.yaml, Slotted).
-    pub(super) fn unlocked(&mut self) -> Result<(), String> {
-        for effect in self.peered.take().into_iter().flatten() {
-            answer(effect, &mut self.host.slots, &mut self.owed);
-        }
-        self.drive(Vec::new())
-    }
-
-    /// A second core over the store copied to `db` while this one was closed, as a backup restored
-    /// on another device holds it (docs/spec/mutations/admission.yaml, Clone).
-    pub(super) fn copy(&self, db: &Path) -> Result<Self, String> {
-        let root = self.root.clone().ok_or("a core that installed no root")?;
-        Self::relaunched(
-            Host::default(),
-            &db.to_string_lossy(),
-            (self.plays, self.step),
-            root,
-            true,
-        )
-    }
-
     /// The store's layout made unreadable before a close, as a format its next open cannot read
     /// (docs/spec/storage/outbox.md, Recovery).
     pub(super) fn unlaid(&self) -> Result<(), String> {
         self.core.unlaid().map_err(|error| error.to_string())
-    }
-
-    /// The store holds a pin its keys cannot read, so their next load fails
-    /// (docs/spec/sync/sealer.yaml, Stood).
-    pub(super) fn unpinned(&self) -> Result<(), String> {
-        self.core.unpinned().map_err(|error| error.to_string())
     }
 
     /// The store's engine ended `Corrupt`, as bytes a checksum refuses end it: the core empties
@@ -396,13 +356,6 @@ impl Driven {
             && !matches!(*slow, Synced::Held(_))
         {
             *slow = Synced::Held(Vec::new());
-        }
-    }
-
-    /// The host syncs each fence in the core's turn from here on.
-    pub(super) fn inline(&self) {
-        if let Ok(mut slow) = self.slow.lock() {
-            *slow = Synced::Inline;
         }
     }
 
@@ -471,14 +424,6 @@ impl Driven {
         let mut drawn = Self::drawing(Host::default(), &db, true, entropy(), 1)?;
         drawn.others = Some(Vec::new());
         drawn.started(placed.root, Vec::new())
-    }
-
-    /// A core over the store another build's process left in `dir`, `pack` placed beside it: opened
-    /// offline at `step`, past every turn that process took.
-    pub(super) fn over(pack: &str, dir: &Path, step: u32) -> Result<Self, String> {
-        let placed = placing(pack, None, &dir.join("pack"))?;
-        let db = dir.join("device.db").to_string_lossy().into_owned();
-        Self::relaunched(Host::default(), &db, (true, step), placed.root, true)
     }
 
     /// A core opened as [`Self::open`] opens it, its host holding the slot reads it hears in
@@ -850,7 +795,7 @@ impl Driven {
         let slots = &mut self.host.slots;
         let owed = &mut self.owed;
         let plays = self.plays;
-        let (step, synced) = (self.step, self.taken);
+        let step = self.step;
         Reply::decode(reply, &mut |input| {
             let busy = input.bool()?;
             *wake = if input.bool()? {
@@ -865,7 +810,6 @@ impl Driven {
                             settles.push(Settlement {
                                 call,
                                 step,
-                                synced,
                                 published: published.as_ref().map_or(0, Vec::len),
                             });
                         }
@@ -995,7 +939,6 @@ impl Driven {
                                 })
                                 .collect();
                             published.push(Publication {
-                                watch,
                                 subscribers,
                                 recipients,
                                 answer,
@@ -1140,12 +1083,6 @@ impl Driven {
         self.drive(vec![input])
     }
 
-    /// What the core answered `call`, once it settled.
-    /// Every answer settled since the last take, by call.
-    pub(super) fn answered(&mut self) -> std::collections::BTreeMap<u32, CoreAnswer> {
-        std::mem::take(&mut self.answers).into_iter().collect()
-    }
-
     pub(super) fn settled(&mut self, call: u32) -> Option<CoreAnswer> {
         let at = self
             .answers
@@ -1197,12 +1134,6 @@ static OPENS: AtomicU64 = AtomicU64::new(0);
 /// before (`paired/oracle.rs`: a trial replays from its tape alone).
 pub(crate) fn entropy_reset() {
     OPENS.store(0, Ordering::Relaxed);
-}
-
-/// Opens' seeds counted from `opens`, past every open another process made over a store this one
-/// opens.
-pub(crate) fn entropy_past(opens: u64) {
-    OPENS.store(opens, Ordering::Relaxed);
 }
 
 pub(crate) fn entropy() -> [u8; 32] {

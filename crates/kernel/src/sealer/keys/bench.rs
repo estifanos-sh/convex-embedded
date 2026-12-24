@@ -150,13 +150,6 @@ impl Bench {
             .map_err(|unsealed| Self::unopened(&unsealed))
     }
 
-    /// docs/spec/fields/sealed.yaml, Unkeyed
-    pub fn keyless_online(&mut self, audience: (&str, &str)) -> Result<bool, String> {
-        self.keys
-            .keyless(audience, &|_, row| Some(row.to_owned()), true)
-            .map_err(|unsealed| refusal(&unsealed))
-    }
-
     /// docs/spec/sync/sealer.yaml, Needed
     pub fn restarted(&mut self) -> bool {
         self.answer(vec![remote::KeyringAnswer::Restarted])
@@ -190,23 +183,10 @@ impl Bench {
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
-    pub fn deleted_at(&mut self, audience: (&str, &str), user: &str, member: &str, queued: u64) {
-        self.keys
-            .deleted(audience.0, audience.1, user, member, queued);
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
     #[must_use]
     pub fn own(&mut self, envelope: &[u8]) -> Option<(String, String)> {
         let under = seal::sealed_under(envelope).ok()?;
         self.keys.own(under.generation, under.handle)
-    }
-
-    /// docs/spec/sync/keys.yaml, Drawn
-    pub fn queue_under(&mut self, envelope: &[u8]) -> Result<(), String> {
-        let under = seal::sealed_under(envelope).map_err(|error| error.to_string())?;
-        self.keys.sealed_under([under.handle].into());
-        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings
@@ -501,15 +481,6 @@ impl Bench {
             .map_err(|error| error.to_string())
     }
 
-    /// docs/spec/sync/keys.yaml, Generation, Invited
-    pub fn rekey_rows(&mut self, table: &str, rows: &[String]) -> Result<u64, String> {
-        let before = self.keys.counted.rooting;
-        for row in rows {
-            self.rekey((table, row))?;
-        }
-        Ok(self.keys.counted.rooting - before)
-    }
-
     /// docs/spec/sync/keys.yaml, Rooted
     pub fn root_rows(&mut self, table: &str, rows: &[String]) -> Result<u64, String> {
         let before = self.keys.counted.rooting;
@@ -772,29 +743,6 @@ impl Bench {
     /// docs/spec/sync/sealer.yaml, Counted
     pub fn rotate(&mut self) -> Result<bool, String> {
         Ok(self.keys.rekey_stale(&mut self.entropy))
-    }
-
-    /// docs/spec/sync/keys.yaml, Rooted, Succeeded
-    pub fn sign_root(
-        &mut self,
-        audience: (&str, &str),
-        succeeds: Option<Op>,
-    ) -> Result<[u8; 32], String> {
-        let account = (self.keys.account.as_ref())
-            .map(|account| account.root)
-            .ok_or("no account")?;
-        let name = (audience.0.to_owned(), audience.1.to_owned());
-        self.keys
-            .root_audience(
-                &mut self.entropy,
-                (&name, true),
-                account,
-                &[],
-                Vec::new(),
-                succeeds,
-            )
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "an account with no key".to_owned())
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded

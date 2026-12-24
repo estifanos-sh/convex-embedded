@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use binding::{CoreEffect, CoreInput};
@@ -75,32 +74,6 @@ pub(super) struct Socket {
     /// The function whose mutation frames every round withholds, as a deployment slow to run it,
     /// until [`Self::unwithhold`].
     holding: Option<String>,
-    /// Where the socket dies once the deployment runs a push that carries a call.
-    pub(super) cut: Cut,
-}
-
-/// A socket that dies once the deployment runs a push carrying a call, as one that died once the
-/// call it carried committed (docs/spec/storage/outbox.md, Twice).
-#[derive(Clone, PartialEq)]
-pub(super) enum Cut {
-    /// It carries every frame.
-    Whole,
-    /// It dies at the first push `severs` names, as `dies` says.
-    Armed { severs: Severs, dies: Dies },
-    /// It died: the core hears nothing from it on.
-    Died,
-}
-
-/// How a [`Cut`] socket dies at the push it names.
-#[derive(Clone, PartialEq)]
-pub(super) enum Dies {
-    /// After the deployment runs it, once another client's mutation `first` names, if any,
-    /// committed.
-    Ran {
-        first: Option<(&'static str, serde_json::Value)>,
-    },
-    /// Before it reaches the deployment.
-    Unsent,
 }
 
 impl Socket {
@@ -145,7 +118,6 @@ impl Socket {
             stalled: std::collections::BTreeSet::new(),
             withheld: Vec::new(),
             holding: None,
-            cut: Cut::Whole,
         })
     }
 
@@ -182,54 +154,11 @@ impl Socket {
         ])
     }
 
-    /// What the deployment's store counted so far (`Versions.counted`) under `name`.
-    pub(super) fn counted(&mut self, name: &str) -> Result<u64, String> {
-        let answer = self.line(r#"{"counted":true}"#)?;
-        answer["counted"][name]
-            .as_u64()
-            .ok_or_else(|| format!("the socket counted no {name}"))
-    }
-
     /// The runs of the core's subscriptions of `kind` so far as the socket counts them, each
     /// count by its name.
     pub(super) fn pulls(&mut self, kind: &str) -> Result<serde_json::Value, String> {
         let answer = self.line(r#"{"pulls":true}"#)?;
         Ok(answer["pulls"][kind].clone())
-    }
-
-    /// The versions of held fields the deployment drew at random so far.
-    pub(super) fn drawn(&mut self) -> Result<u64, String> {
-        let answer = self.line(r#"{"drawn":true}"#)?;
-        answer["drawn"]
-            .as_u64()
-            .ok_or_else(|| "the socket counted no versions drawn".to_owned())
-    }
-
-    /// The runs of the core's subscriptions so far as the socket counts them, by kind.
-    pub(super) fn kinds(&mut self) -> Result<serde_json::Value, String> {
-        let answer = self.line(r#"{"pulls":true}"#)?;
-        Ok(answer["pulls"].clone())
-    }
-
-    /// The bytes of the values the deployment handed session `seat` so far, by the request's kind
-    /// (an `embedded:pull`'s) or the function's path.
-    pub(super) fn handed(&mut self, seat: u32) -> Result<BTreeMap<String, u64>, String> {
-        let answer = self.line(r#"{"pulls":true}"#)?;
-        Ok(answer["handed"][seat.to_string()]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(kind, bytes)| bytes.as_u64().map(|bytes| (kind.clone(), bytes)))
-            .collect())
-    }
-
-    /// The `escrow` answers naming an invite's root and invite the deployment handed session
-    /// `seat` so far for the invite `token`.
-    pub(super) fn escrowed(&mut self, seat: u32, token: &str) -> Result<u64, String> {
-        let answer = self.line(r#"{"pulls":true}"#)?;
-        Ok(answer["escrowed"][seat.to_string()][token]
-            .as_u64()
-            .unwrap_or(0))
     }
 
     /// Each `embedded:push` a device core ran so far, in commit order, as the socket counted it.
@@ -242,12 +171,6 @@ impl Socket {
     pub(super) fn chains(&mut self) -> Result<Vec<serde_json::Value>, String> {
         let answer = self.line(r#"{"chains":true}"#)?;
         Ok(answer["chains"].as_array().cloned().unwrap_or_default())
-    }
-
-    /// Every later write of `table`'s row `id` refused as the application's validator refuses a value.
-    pub(super) fn refuse(&mut self, table: &str, id: &str) -> Result<(), String> {
-        self.line(&serde_json::json!({ "refuse": { "table": table, "ids": [id] } }).to_string())
-            .map(drop)
     }
 
     /// The point read of each of `ids` refused in every later lookup run.
@@ -271,14 +194,6 @@ impl Socket {
         Ok(answer["rejected"].as_array().cloned().unwrap_or_default())
     }
 
-    /// Each application mutation a device core's push ran so far, in order: its seat, function and
-    /// the subject it ran as, `null` signed out.
-    pub(super) fn applied(&mut self) -> Result<Vec<serde_json::Value>, String> {
-        let mut ran = self.ran()?;
-        ran.retain(|run| run["undone"].as_bool() == Some(false));
-        Ok(ran)
-    }
-
     /// Each application mutation a device core's push ran, in order, those that rolled back too
     /// (`undone`), with its record's answer and the documents its whole push wrote.
     pub(super) fn ran(&mut self) -> Result<Vec<serde_json::Value>, String> {
@@ -291,12 +206,6 @@ impl Socket {
     pub(super) fn decided(&mut self) -> Result<Vec<serde_json::Value>, String> {
         let answer = self.line(r#"{"decided":true}"#)?;
         Ok(answer["decided"].as_array().cloned().unwrap_or_default())
-    }
-
-    /// Each scheduled job the deployment ran so far, in commit order, with its calls and documents.
-    pub(super) fn settles(&mut self) -> Result<Vec<serde_json::Value>, String> {
-        let answer = self.line(r#"{"settles":true}"#)?;
-        Ok(answer["settles"].as_array().cloned().unwrap_or_default())
     }
 
     /// The documents the deployment's `table` holds, as Convex's JSON spells them.
@@ -428,31 +337,10 @@ impl Socket {
         read
     }
 
-    /// The frames the deployment answers `frame` on this session's connection, sent as a client's
-    /// own socket sends it, on a connection opened first when `connect`.
-    pub(super) fn sent(
-        &mut self,
-        connect: bool,
-        frame: &serde_json::Value,
-    ) -> Result<Vec<serde_json::Value>, String> {
-        if connect {
-            self.exchange(r#"{"connect":true}"#)?;
-        }
-        let line = serde_json::json!({ "frame": frame.to_string() }).to_string();
-        Ok(self
-            .exchange(&line)?
-            .iter()
-            .filter_map(|text| serde_json::from_str(text).ok())
-            .collect())
-    }
-
     /// Hands the core's session a transition to the newest commit unasked, as Convex's sync worker
     /// hands each session another client's commit that moved one of its queries: nothing else
     /// answered.
     pub(super) fn moved(&mut self, driven: &mut Driven) -> Result<(), String> {
-        if self.cut == Cut::Died {
-            return Ok(());
-        }
         let socket = self.current;
         let mut frames = self.exchange(r#"{"moved":true}"#)?;
         self.unstalled(&mut frames);
@@ -532,12 +420,6 @@ impl Socket {
         )
     }
 
-    /// docs/spec/sync/peers.yaml, Members
-    pub(super) fn relay(&mut self, relays: &str) -> Result<(), String> {
-        self.exchange(&serde_json::json!({ "relays": relays }).to_string())
-            .map(drop)
-    }
-
     /// Fails every later record of mutation `path`, or push of request kind `path` that carries no
     /// record, untyped, or none once `path` is absent.
     pub(super) fn fail(&mut self, path: Option<&str>) -> Result<(), String> {
@@ -551,114 +433,15 @@ impl Socket {
         self.exchange(&line.to_string()).map(drop)
     }
 
-    /// The signature of the entry holding the first `Key` of `row`'s keyring altered, so a log read
-    /// from its root splits there (docs/spec/sync/keys.yaml, Split).
-    pub(super) fn fork(&mut self, row: &str) -> Result<(), String> {
-        self.exchange(&serde_json::json!({ "fork": row }).to_string())
-            .map(drop)
-    }
-
     /// Moves the stamp's contract to one no device holds, so the next round trip begins a reset.
     pub(super) fn rotate(&mut self) -> Result<(), String> {
         self.exchange(r#"{"rotate":true}"#).map(drop)
-    }
-
-    /// Names the deployment `name` from here on, as an address moved to another deployment does.
-    pub(super) fn rename(&mut self, name: &str) -> Result<(), String> {
-        self.exchange(&serde_json::json!({ "rename": name }).to_string())
-            .map(drop)
-    }
-
-    /// Leaves every journal the deployment sealed so far unreadable to it, as a backend whose
-    /// journal version moved does.
-    pub(super) fn reseal(&mut self) -> Result<(), String> {
-        self.exchange(r#"{"reseal":true}"#).map(drop)
-    }
-
-    /// Keeps every table as `convex export` writes it, which [`Self::restore`] imports.
-    pub(super) fn snapshot(&mut self) -> Result<(), String> {
-        self.exchange(r#"{"snapshot":true}"#).map(drop)
-    }
-
-    /// Writes every table to the file `path`, which [`Self::import`] fills another deployment by.
-    pub(super) fn export(&mut self, path: &Path) -> Result<(), String> {
-        self.exchange(&serde_json::json!({ "export": path }).to_string())
-            .map(drop)
-    }
-
-    /// Fills this fresh deployment with the tables [`Self::export`] wrote to `path`.
-    pub(super) fn import(&mut self, path: &Path) -> Result<(), String> {
-        self.exchange(&serde_json::json!({ "import": path }).to_string())
-            .map(drop)
-    }
-
-    /// Replaces every table by the kept ones, as `convex import --replace-all` of the export does
-    /// (docs/spec/sync/drift.yaml, Diverged).
-    /// Inserts `docs`, Convex JSON documents, into `table` as one commit past the write limits, as
-    /// a deployment seeded over many commits holds them: another client's commit, which a core's
-    /// session is handed by [`Self::moved`].
-    pub(super) fn insert(&mut self, table: &str, docs: &[serde_json::Value]) -> Result<(), String> {
-        self.exchange(
-            &serde_json::json!({ "insert": { "table": table, "docs": docs } }).to_string(),
-        )
-        .map(drop)
-    }
-
-    pub(super) fn restore(&mut self) -> Result<(), String> {
-        self.exchange(r#"{"restore":true}"#).map(drop)
     }
 
     /// Moves the deployment's clock to its next scheduled job's time, running each job then due
     /// as another client's commit, which a core's session is handed by [`Self::moved`].
     pub(super) fn elapse(&mut self) -> Result<(), String> {
         self.exchange(r#"{"elapse":true}"#).map(drop)
-    }
-
-    /// Moves the deployment's clock `ms` milliseconds, as wall time passes while its clients are
-    /// away, running each job then due as [`Self::elapse`] does: a token past its `exp` is refused
-    /// from then on.
-    pub(super) fn elapse_by(&mut self, ms: u64) -> Result<(), String> {
-        self.exchange(&format!(r#"{{"elapse":{ms}}}"#)).map(drop)
-    }
-
-    /// Answers as [`Self::answer`] does until the core sends a frame `severs` names, which the
-    /// deployment runs; the core hears nothing from it on. Whether such a frame was sent.
-    pub(super) fn severed(&mut self, driven: &mut Driven, severs: Severs) -> Result<bool, String> {
-        self.cut = Cut::Armed {
-            severs,
-            dies: Dies::Ran { first: None },
-        };
-        self.answer(driven)?;
-        let cut = self.cut == Cut::Died;
-        self.cut = Cut::Whole;
-        Ok(cut)
-    }
-
-    /// Whether `effect` sends the push `severs` names on the current socket.
-    fn severs(&self, effect: &CoreEffect, severs: Severs) -> bool {
-        matches!(effect, CoreEffect::Send { socket, message }
-        if *socket == self.current
-            && serde_json::from_str::<serde_json::Value>(message).is_ok_and(|frame| {
-                let forward = pushed_kind(&frame) == Some("forward");
-                match severs {
-                    Severs::Forward => forward,
-                    Severs::Carried => {
-                        forward
-                            || (pushed_kind(&frame).is_some()
-                                && frame["args"][0]["request"].get("records").is_some())
-                    }
-                    Severs::Action => frame["type"] == "Action",
-                    Severs::Prepared { counter } => {
-                        let records = &frame["args"][0]["request"]["records"];
-                        pushed_kind(&frame).is_some()
-                            && records.as_array().is_some_and(|records| {
-                                records.iter().any(|record| {
-                                    record["v"] == true && count_of(&record["c"]) == Some(counter)
-                                })
-                            })
-                    }
-                }
-            }))
     }
 
     /// Answers every socket and frame the core asks for until it asks for none; the rounds it took.
@@ -735,79 +518,11 @@ impl Socket {
         Ok(kept)
     }
 
-    /// Withholds every later mutation frame of function `path`, unanswered, as a deployment slow
-    /// to run it, until [`Self::unwithhold`].
-    pub(super) fn withhold(&mut self, path: &str) {
-        self.holding = Some(path.to_owned());
-    }
-
     /// Whether [`Self::withhold`] holds `frame`.
     fn holds(&self, frame: &serde_json::Value) -> bool {
         self.holding
             .as_deref()
             .is_some_and(|path| frame["udfPath"] == path)
-    }
-
-    /// The frames withheld so far, still unanswered.
-    pub(super) fn withholds(&self) -> usize {
-        self.withheld.len()
-    }
-
-    /// Stops [`Self::withhold`] and loses the frames withheld, as a socket that closed before the
-    /// deployment read them does: how many.
-    pub(super) fn unread(&mut self) -> usize {
-        self.holding = None;
-        std::mem::take(&mut self.withheld).len()
-    }
-
-    /// Runs the first frame withheld, its answer lost with the others, as a socket that closed once
-    /// the deployment had read that one alone does.
-    pub(super) fn ran_first(&mut self) -> Result<(), String> {
-        self.holding = None;
-        let mut withheld = std::mem::take(&mut self.withheld).into_iter();
-        let (socket, message) = withheld.next().ok_or("no frame was withheld")?;
-        let mut lost = Vec::new();
-        self.reply(
-            CoreEffect::Send { socket, message },
-            &|_| false,
-            None,
-            &mut lost,
-        )
-    }
-
-    /// Stops [`Self::withhold`] and answers the frames withheld, in the order sent, then every
-    /// round they start.
-    pub(super) fn unwithhold(&mut self, driven: &mut Driven) -> Result<(), String> {
-        self.holding = None;
-        let mut replies = Vec::new();
-        for (socket, message) in std::mem::take(&mut self.withheld) {
-            self.reply(
-                CoreEffect::Send { socket, message },
-                &|_| false,
-                None,
-                &mut replies,
-            )?;
-        }
-        if !replies.is_empty() {
-            driven.drive(replies)?;
-        }
-        self.answer(driven).map(drop)
-    }
-
-    /// Stops [`Self::withhold`] and runs the frames withheld, in the order sent, no answer or
-    /// transition of theirs reaching the device, as a deployment slow to run them whose socket dies
-    /// then.
-    pub(super) fn unheard(&mut self) -> Result<(), String> {
-        self.holding = None;
-        for (socket, message) in std::mem::take(&mut self.withheld) {
-            self.reply(
-                CoreEffect::Send { socket, message },
-                &|_| false,
-                None,
-                &mut Vec::new(),
-            )?;
-        }
-        Ok(())
     }
 
     fn rounds(
@@ -816,32 +531,12 @@ impl Socket {
         withheld: &dyn Fn(&serde_json::Value) -> bool,
         mut late: Option<Late<'_>>,
     ) -> Result<usize, String> {
-        if self.cut == Cut::Died {
-            driven.wire.clear();
-            return Ok(0);
-        }
         if !self.queued.is_empty() {
             driven.drive(self.queued.drain(..).collect())?;
         }
         for round in 0..ROUNDS {
             let mut replies = Vec::new();
             for effect in std::mem::take(&mut driven.wire) {
-                if let Cut::Armed { severs, .. } = &self.cut
-                    && self.severs(&effect, *severs)
-                {
-                    if let Cut::Armed { dies, .. } = std::mem::replace(&mut self.cut, Cut::Died) {
-                        match dies {
-                            Dies::Ran { first } => {
-                                if let Some((path, args)) = first {
-                                    self.write(path, &args)?;
-                                }
-                                self.reply(effect, &|_| false, None, &mut Vec::new())?;
-                            }
-                            Dies::Unsent => {}
-                        }
-                    }
-                    return Ok(round);
-                }
                 let late = late.as_mut().map(|(late, kept)| (*late, &mut **kept));
                 self.reply(effect, withheld, late, &mut replies)?;
             }
@@ -1026,26 +721,6 @@ fn doubled(value: &mut serde_json::Value) -> bool {
         }
         _ => false,
     }
-}
-
-/// The frames [`Socket::severed`] cuts the socket after.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Severs {
-    /// The first push carrying a record or a forward.
-    Carried,
-    /// The first push carrying a forward.
-    Forward,
-    /// The first action.
-    Action,
-    /// The first push of record `counter` sent prepared (docs/spec/fields/log.yaml, Hold).
-    Prepared { counter: u64 },
-}
-
-/// The count a frame's number names.
-fn count_of(number: &serde_json::Value) -> Option<u64> {
-    number
-        .as_u64()
-        .or_else(|| number.as_f64()?.to_string().parse().ok())
 }
 
 /// The request kind of an `embedded:push` frame, none for any other frame.

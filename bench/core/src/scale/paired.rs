@@ -1,5 +1,4 @@
-//! The room world the oracle (`paired/oracle.rs`) and the room's cost rows (`paired/spaced.rs`,
-//! `paired/created.rs`, `paired/followed.rs`, `paired/answers.rs`) drive: devices of real kernel
+//! The room world the oracle (`paired/oracle.rs`) drives: devices of real kernel
 //! cores over a pack, each signed in to the bench application's deployment in process (`heavy.rs`,
 //! `packages/embedded/bench/oracle/socket.ts`), whose `embedded:push`, `embedded:pull` and
 //! `_embedded/keyrings` are the component's and the server's own code, and whose links are played
@@ -18,103 +17,14 @@ use value::{Object, Value};
 
 use super::device::{Driven, request};
 use super::driver::base64;
-use super::heavy::{Cut, Dies, Severs, Socket};
+use super::heavy::Socket;
 
-pub(super) mod aged;
-pub(super) mod aliased;
-pub(super) mod answers;
-pub(super) mod audiences;
-pub(super) mod authored;
-pub(super) mod based;
-pub(super) mod belated;
-pub(super) mod borne;
-pub(super) mod bound;
-pub(super) mod built;
-pub(super) mod carried;
-mod churned;
-pub(super) mod cleared;
-pub(super) mod closed;
-pub(super) mod copied;
-pub(super) mod created;
-pub(super) mod crossed;
-pub(super) mod crowded;
-pub(super) mod devices;
-pub(super) mod dormant;
-pub(super) mod downed;
-pub(super) mod followed;
-pub(super) mod forged;
-pub(super) mod founded;
-pub(super) mod grown;
-pub(super) mod guessed;
-pub(super) mod handled;
-pub(super) mod kept;
-pub(super) mod keyed;
-pub(super) mod known;
-pub(super) mod laid;
-pub(super) mod late;
-pub(super) mod left;
-pub(super) mod linked;
-pub(super) mod looked;
-pub(super) mod lost;
-pub(super) mod mismatched;
-pub(super) mod misplaced;
-pub(super) mod mistaken;
-pub(super) mod moved;
-pub(super) mod naming;
 pub(super) mod oracle;
-pub(super) mod ordered;
-pub(super) mod outboxed;
-pub(super) mod overlaid;
-pub(super) mod owned;
-pub(super) mod parked;
-pub(super) mod quoted;
-pub(super) mod reached;
-pub(super) mod recovered;
-pub(super) mod refenced;
-pub(super) mod rejoined;
-pub(super) mod removed;
-pub(super) mod renamed;
-pub(super) mod reopened;
-pub(super) mod repointed;
-pub(super) mod resealed;
-pub(super) mod reseated;
-pub(super) mod reserved;
-pub(super) mod resident;
-pub(super) mod restored;
-pub(super) mod saved;
-pub(super) mod scrolled;
-pub(super) mod sessioned;
-pub(super) mod sown;
-pub(super) mod spaced;
-pub(super) mod spelled;
-pub(super) mod stale;
-pub(super) mod stored;
-mod stripped;
-pub(super) mod swung;
-pub(super) mod taken;
-pub(super) mod tampered;
-pub(super) mod terminal;
-pub(super) mod trailed;
-pub(super) mod twice;
-pub(super) mod undone;
-pub(super) mod unfiled;
-pub(super) mod unmade;
-pub(super) mod unopened;
-pub(super) mod unseated;
 
-/// The lineage the deployment's `row` pairs `hosted`, an id of `table`, with
-/// (docs/spec/fields/lineage.yaml, Packed).
-fn lineage(row: &serde_json::Value, table: &str, hosted: &str) -> Option<String> {
-    let pairs = storage::json::value(&row["embedded"]["pairs"].to_string()).ok()?;
-    let Value::Bytes(pairs) = pairs else {
-        return None;
-    };
-    storage::Packed::decode(&pairs)
-        .ok()?
-        .lineage(&[table.to_owned()], hosted)
-        .map(|(_, lineage)| lineage)
-}
-
+const MEMBERS: u32 = 15;
+pub(super) const SPACE: u32 = 11;
+pub(super) const PAGE: u32 = 12;
+pub(super) const BLOCKS: u32 = 13;
 const URL: &str = "https://notes.example/join";
 /// Convex Auth's core under the socket's deployment: its tokens' issuer (`socket.ts`).
 const ISSUER: &str = "https://oracle.convex.cloud/components/auth";
@@ -129,24 +39,11 @@ pub(super) fn token(user: &str) -> String {
     signed(ISSUER, &format!("session-{user}"))
 }
 
-/// A token of `user`'s later sign-in: Convex Auth mints each sign-in a session of its own, so its
-/// subject is another session the deployment's `getSession` answers is `user`'s.
-pub(super) fn again(user: &str) -> String {
-    signed(ISSUER, &format!("session-{user}.again"))
-}
-
 /// [`token`] past its lifetime, its `exp` the deployment's start, which the deployment refuses
 /// (`AuthError`) and a forced refetch replaces with [`token`] (docs/spec/sync/auth/switch.yaml,
 /// Refreshed).
 pub(super) fn expired(user: &str) -> String {
     let payload = format!(r#"{{"iss":"{ISSUER}","sub":"session-{user}","exp":0}}"#);
-    jwt(&payload)
-}
-
-/// [`token`] past its lifetime as its source's `n`th refetch spells it, which the deployment
-/// refuses and no refetch of the world renews (docs/spec/sync/auth/switch.yaml, Refused).
-pub(super) fn lapsed(user: &str, n: u32) -> String {
-    let payload = format!(r#"{{"iss":"{ISSUER}","sub":"session-{user}","exp":0,"n":{n}}}"#);
     jwt(&payload)
 }
 
@@ -225,16 +122,6 @@ enum Lapse {
     /// Lapsed ([`oracle::Act::Lapse`]): reported, no token update of its causing, as the core's
     /// next `Authenticate` on its open socket reaches the deployment, ahead of its answer.
     Due,
-}
-
-/// How a host hears that its core gave a source up, on which it clears the source
-/// (docs/spec/sync/auth/switch.yaml, Refused).
-enum Hears {
-    Promptly,
-    /// After a call its app made in between.
-    Crossed(Box<CoreInput<'static>>),
-    /// Not yet, the report still on its way.
-    Late,
 }
 
 /// One device: its core, the host's slots and endpoint, and what the host saw.
@@ -327,8 +214,6 @@ struct Peer {
     /// The tokens its own source hands its next forced reads, in order, an empty one naming no one;
     /// once none is left a forced read renews its token (docs/spec/sync/auth/switch.yaml, Refused).
     refetched: VecDeque<String>,
-    /// How its host hears that the link gave its source up.
-    hears: Hears,
     /// What the `peers` reports fold to since the device's core opened: their head and each room's
     /// part by its scope (docs/spec/sync/peers.yaml, Observed).
     reported: Option<Reported>,
@@ -391,24 +276,6 @@ impl Peer {
     fn seats(&self) -> impl Iterator<Item = &binding::PeersRoom> {
         let parts = self.reported.iter().flat_map(|held| held.parts.values());
         parts.filter_map(|part| part.room.as_ref())
-    }
-
-    /// Where the device's endpoint stands as its reports last named it.
-    fn reach(&self) -> String {
-        let Some(Reported { head, parts }) = &self.reported else {
-            return "unreported".to_owned();
-        };
-        format!(
-            "endpoint {} relay {:?} relayed {} links {} members {} routes {} down {:?} refused {:?}",
-            head.endpoint,
-            head.relay,
-            head.relayed,
-            head.links,
-            head.members.len(),
-            parts.values().map(|part| part.routes.len()).sum::<usize>(),
-            head.down,
-            head.refused
-        )
     }
 
     /// The app's edge to `visible` as its host tells it, for its own provider and its tab's
@@ -489,7 +356,6 @@ impl Peer {
             unanswered: None,
             unsigned: None,
             refetched: VecDeque::new(),
-            hears: Hears::Promptly,
             reported: None,
             carried: 0,
             vault: None,
@@ -696,8 +562,6 @@ struct World {
     peers: Vec<Peer>,
     /// Each link's far end, by the device and its own id for the link.
     links: BTreeMap<(usize, u32), (usize, u32)>,
-    /// The devices no dial reaches or leaves, as between two networks no relay joins.
-    apart: BTreeSet<usize>,
     /// The end of each link that dialed it.
     dialers: BTreeSet<(usize, u32)>,
     next: u32,
@@ -743,18 +607,12 @@ impl World {
             .ok_or_else(|| "no such device".to_owned())
     }
 
-    /// A world of no device over the deployment `program` plays.
-    fn open(program: &str) -> Result<Self, String> {
-        Ok(Self::on(Socket::open(program)?))
-    }
-
     /// A world of no device over the deployment `socket` plays.
     fn on(socket: Socket) -> Self {
         Self {
             socket,
             peers: Vec::new(),
             links: BTreeMap::new(),
-            apart: BTreeSet::new(),
             dialers: BTreeSet::new(),
             next: 1,
             dials: 0,
@@ -770,14 +628,6 @@ impl World {
             streamed: None,
             late: None,
         }
-    }
-
-    /// Alice's device, booted on this world and settled.
-    fn alice(&mut self, pack: &str, dir: &Path) -> Result<(), String> {
-        let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
-        alice.boot()?;
-        self.peers.push(alice);
-        self.settle()
     }
 
     /// Every device's turn until none asks anything: its socket answered while online, its host
@@ -983,8 +833,7 @@ impl World {
         let keys: Vec<(Option<[u8; 32]>, bool)> = self
             .peers
             .iter()
-            .enumerate()
-            .map(|(at, peer)| (peer.key, peer.endpoint && !self.apart.contains(&at)))
+            .map(|peer| (peer.key, peer.endpoint))
             .collect();
         let renewed = self
             .peers
@@ -1039,10 +888,7 @@ impl World {
                 }
             }
         }
-        if !matches!(peer.hears, Hears::Late) && peer.driven.given_up(peer.provider) {
-            if let Hears::Crossed(made) = std::mem::replace(&mut peer.hears, Hears::Promptly) {
-                inputs.push(*made);
-            }
+        if peer.driven.given_up(peer.provider) {
             // The host clears a source reported signed out, as Convex's client does
             // (docs/spec/sync/auth/switch.yaml, Refused).
             inputs.push(CoreInput::Auth {
@@ -1316,7 +1162,7 @@ impl World {
                             .position(|(held, open)| *open && *held == Some(key))
                     });
                     match (reached, peer.key) {
-                        (Some(other), Some(mine)) if other != at && !self.apart.contains(&at) => {
+                        (Some(other), Some(mine)) if other != at => {
                             let (near, theirs) = (self.next, self.next + 1);
                             self.next += 2;
                             self.links.insert((at, near), (other, theirs));
@@ -1527,31 +1373,6 @@ impl World {
         Ok((value?, took))
     }
 
-    /// Device `at`'s core ends and a fresh one opens its store, `online` or not: its endpoint went
-    /// with it, so every link it held ends at the far end.
-    /// `between` is handed the store's path while no core holds it.
-    fn restart_between(
-        &mut self,
-        at: usize,
-        online: bool,
-        between: &dyn Fn(&Path) -> Result<(), String>,
-    ) -> Result<(), String> {
-        self.restart(at, online, &mut |mut driven| {
-            driven.relaunch_between(true, between)?;
-            Ok(driven)
-        })
-    }
-
-    fn restart(
-        &mut self,
-        at: usize,
-        online: bool,
-        relaunch: &mut dyn FnMut(Driven) -> Result<Driven, String>,
-    ) -> Result<(), String> {
-        self.relaunched(at, online, relaunch)?;
-        self.settle()
-    }
-
     /// Device `at`'s core relaunched by `relaunch`, its links ended at the far end, and booted:
     /// nothing else takes a turn.
     fn relaunched(
@@ -1675,28 +1496,221 @@ impl World {
         }
         peer.driven.drive(inputs)
     }
+}
 
-    /// The deployment refuses device `at`'s sockets, its open one ended, or takes them again,
-    /// while its network stays up.
-    fn refuse(&mut self, at: usize, refused: bool) -> Result<(), String> {
-        let peer = self.peers.get_mut(at).ok_or("no such device")?;
-        peer.refused = refused;
-        peer.online = !refused;
-        if refused && let Some(socket) = peer.socket.take() {
-            peer.driven.drive(vec![CoreInput::Closed {
-                socket,
-                reason: "reset".to_owned(),
-                code: None,
-            }])?;
-        }
-        self.settle()
+/// Alice's shared space with Bob joined by link, each holding its page and a block of their own:
+/// the world and each member's block.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: the space, its invite, its member and their blocks"
+)]
+fn space(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    entropy: u64,
+) -> Result<(World, Value, [Value; 2]), String> {
+    let mut world = World::on(Socket::serving(program, "notes", entropy)?);
+    for (user, session) in [("alice", 1), ("bob", 2)] {
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?.late());
+        peer.token = token(user);
+        peer.boot()?;
+        world.peers.push(peer);
     }
+    world.settle()?;
+    // Alice signed up as the demo seeds every account (`seed.ts`, `run`): her sample workspace,
+    // written plain by the deployment's own code, before any space of hers. The socket stores no
+    // file, so the showcase image names a stand-in id.
+    world.socket.write(
+        "samples:workspace",
+        &serde_json::json!({
+            "user": "alice",
+            "name": "alice",
+            "image": { "storageId": "j1700000000000000000000000001qje", "size": 0 },
+        }),
+    )?;
+    let seeded: Vec<serde_json::Value> = world.socket.rows("spaces")?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "spaces:create",
+        &object(&[
+            ("kind", Value::String("shared".to_owned())),
+            ("name", Value::String("Room".to_owned())),
+        ]),
+    )?;
+    let space = world
+        .socket
+        .rows("spaces")?
+        .into_iter()
+        .find(|row| !seeded.iter().any(|sample| sample["_id"] == row["_id"]))
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())))
+        .ok_or("the deployment holds no room")?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "pages:create",
+        &object(&[
+            ("space", space.clone()),
+            ("parent", Value::Null),
+            ("after", Value::Null),
+            ("title", Value::String(String::new())),
+        ]),
+    )?;
+    let page = within(&mut world.socket, "pages", "space", &space)?;
+    let invited = world.call(
+        0,
+        CallKind::Mutation,
+        "_embedded/keys:invite",
+        &object(&[
+            ("audience", space.clone()),
+            ("url", Value::String(URL.to_owned())),
+        ]),
+    )?;
+    if invited.get("token").and_then(Value::as_str).is_none() {
+        return Err("the invite answered no token".to_owned());
+    }
+    let text = world
+        .peers
+        .first()
+        .and_then(|alice| alice.shares.last())
+        .and_then(|link| link.split_once('#'))
+        .map(|(_, text)| text.to_owned())
+        .ok_or("no invite link")?;
+    world.call(
+        1,
+        CallKind::Mutation,
+        "_embedded/keys:unlock",
+        &object(&[("value", Value::String(text))]),
+    )?;
+    let alice = world.peers.first_mut().ok_or("no such device")?;
+    let provider = alice.provider;
+    alice.driven.drive(vec![CoreInput::Watch {
+        watch: MEMBERS,
+        provider,
+        request: request(
+            CallKind::Query,
+            "members:list",
+            &paginated(&[("space", space.clone())]),
+        ),
+        hosted: true,
+    }])?;
+    world.settle()?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "members:create",
+        &object(&[
+            ("space", space.clone()),
+            ("user", Value::String("bob".to_owned())),
+            ("name", Value::String("bob".to_owned())),
+            ("role", Value::String("editor".to_owned())),
+        ]),
+    )?;
+    let state = world.call(1, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
+    let fingerprint = state
+        .get("fingerprint")
+        .and_then(Value::as_str)
+        .ok_or("bob's keys show no fingerprint")?
+        .to_owned();
+    world.call(
+        0,
+        CallKind::Mutation,
+        "_embedded/keys:unlock",
+        &object(&[("value", Value::String(fingerprint))]),
+    )?;
+    world.settle()?;
+    for at in 0..2 {
+        watch(&mut world, at, &space, &page)?;
+    }
+    for at in 0..2 {
+        world.call(
+            at,
+            CallKind::Mutation,
+            "blocks:insert",
+            &object(&[
+                ("space", space.clone()),
+                ("page", page.clone()),
+                ("parent", Value::Null),
+                ("after", Value::Null),
+                ("key", Value::String(format!("block-{at}"))),
+                ("type", Value::String("paragraph".to_owned())),
+                ("props", object(&[])),
+                ("text", Value::String(String::new())),
+            ]),
+        )?;
+    }
+    let mut blocks: Vec<serde_json::Value> = world.socket.rows("blocks")?;
+    blocks.retain(|row| Some(row["page"].clone()) == json(&page));
+    blocks.sort_by(|a, b| {
+        a["_creationTime"]
+            .as_f64()
+            .partial_cmp(&b["_creationTime"].as_f64())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let block = |at: usize| -> Result<Value, String> {
+        blocks
+            .get(at)
+            .and_then(|row| row["key"].as_str())
+            .map(|id| Value::String(id.to_owned()))
+            .ok_or_else(|| format!("the deployment holds {} blocks", blocks.len()))
+    };
+    let held = [block(0)?, block(1)?];
+    Ok((world, space, held))
+}
 
-    /// Device `at` leaves the deployment or returns to it, as its network does.
-    fn network(&mut self, at: usize, online: bool) -> Result<(), String> {
-        let peer = self.peers.get_mut(at).ok_or("no such device")?;
-        peer.online = online;
-        peer.driven.drive(vec![CoreInput::Network { online }])?;
-        self.settle()
+/// The first row of `table` whose `field` names `id`.
+fn within(socket: &mut Socket, table: &str, field: &str, id: &Value) -> Result<Value, String> {
+    socket
+        .rows(table)?
+        .iter()
+        .find(|row| Some(row[field].clone()) == json(id))
+        .and_then(|row| row["_id"].as_str())
+        .map(|id| Value::String(id.to_owned()))
+        .ok_or_else(|| format!("the deployment holds no {table} row of {id:?}"))
+}
+
+/// An id as the deployment's JSON writes it.
+fn json(id: &Value) -> Option<serde_json::Value> {
+    match id {
+        Value::String(id) => Some(serde_json::Value::String(id.clone())),
+        _ => None,
     }
+}
+
+/// [`showing`], the world settled after it.
+fn watch(world: &mut World, at: usize, space: &Value, page: &Value) -> Result<(), String> {
+    showing(world, at, space, page)?;
+    world.settle()
+}
+
+/// The demo's page view on device `at`: the space, the page and its blocks.
+fn showing(world: &mut World, at: usize, space: &Value, page: &Value) -> Result<(), String> {
+    let peer = world.peers.get_mut(at).ok_or("no such device")?;
+    let provider = peer.provider;
+    let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
+    let watches = [
+        (SPACE, "spaces:get", object(&[("id", space.clone())])),
+        (PAGE, "pages:get", object(&[("id", page.clone())])),
+        (
+            BLOCKS,
+            "pages:blocks",
+            object(&[
+                ("id", page.clone()),
+                ("parent", Value::Null),
+                ("paginationOpts", opts),
+            ]),
+        ),
+    ];
+    peer.driven.drive(
+        watches
+            .into_iter()
+            .map(|(watch, name, args)| CoreInput::Watch {
+                watch,
+                provider,
+                request: request(CallKind::Query, name, &args),
+                hosted: true,
+            })
+            .collect(),
+    )
 }

@@ -584,11 +584,6 @@ impl View {
         }
     }
 
-    #[cfg(feature = "counters")]
-    pub const fn crowd(&mut self, room: u32) {
-        self.next = HANDLES.saturating_sub(room);
-    }
-
     fn alloc(&mut self, len: u32) -> Result<Handle, StorageError> {
         self.room(len as usize)?;
         let first = self.next;

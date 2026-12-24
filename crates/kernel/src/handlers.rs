@@ -35,12 +35,6 @@ pub(crate) fn meter_nested(
 
 /// docs/spec/runtime/kernel.yaml, Gauged
 #[cfg(feature = "counters")]
-pub(crate) fn meter_rewound(seated: bool) -> Result<[usize; 2], storage::StorageError> {
-    meter::Meter::rewound(seated)
-}
-
-/// docs/spec/runtime/kernel.yaml, Gauged
-#[cfg(feature = "counters")]
 pub(crate) fn meter_thrown() -> Result<[u64; 2], storage::StorageError> {
     meter::Meter::thrown()
 }

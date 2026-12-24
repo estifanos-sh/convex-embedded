@@ -914,11 +914,6 @@ impl Hosted {
     }
 
     #[cfg(feature = "counters")]
-    pub(crate) const fn visits(&self) -> u64 {
-        self.visits
-    }
-
-    #[cfg(feature = "counters")]
     fn visit(&mut self) {
         self.visits += 1;
     }

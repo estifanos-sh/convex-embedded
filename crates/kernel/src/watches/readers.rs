@@ -1125,15 +1125,6 @@ impl Windowed {
         tracker.wire().0
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Tracked
-    #[must_use]
-    pub fn read_alone(width: usize) -> Self {
-        Self {
-            _reads: Self::read(width, "first", &[1.0]),
-            _readers: Readers::default(),
-        }
-    }
-
     /// docs/spec/runtime/dispatch.yaml, Readers
     #[must_use]
     pub fn filed(width: usize) -> Self {

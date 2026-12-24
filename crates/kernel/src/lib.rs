@@ -189,12 +189,6 @@ pub fn meter_nested(calls: usize, size: usize, context: usize) -> Result<u64, St
     handlers::meter_nested(calls, size, context).map_err(|error| error.to_string())
 }
 
-/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/dispatch.yaml, Foreseen
-#[cfg(feature = "counters")]
-pub fn meter_rewound(seated: bool) -> Result<[usize; 2], String> {
-    handlers::meter_rewound(seated).map_err(|error| error.to_string())
-}
-
 /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/fields/lineage.yaml, Filed
 #[cfg(feature = "counters")]
 pub fn meter_thrown() -> Result<[u64; 2], String> {

@@ -120,12 +120,6 @@ impl Core {
 
     /// docs/spec/storage/end.md, Watches
     #[cfg(feature = "counters")]
-    pub const fn reend(&mut self, end: crate::Reend) {
-        self.reending = Some(end);
-    }
-
-    /// docs/spec/storage/end.md, Watches
-    #[cfg(feature = "counters")]
     pub(super) fn reended(&mut self) {
         match self.reending {
             Some(crate::Reend::Corrupt) => {
