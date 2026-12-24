@@ -106,7 +106,7 @@ this table names. `vp <name>` is a Vite+ built-in; `vp run <name>` a `package.js
 | Duplication                          | `vp run dupes` (baselines in `tools/dupes` only shrink)                                                                              |
 | Unused crates                        | `cargo machete`                                                                                                                      |
 | TypeScript build                     | `vp run build:ts` in `packages/embedded` (`vp run --last-details` explains a miss)                                                   |
-| Browser module, Node addon, mobile   | `node tools/build.ts wasm` (`--names`, `--heap`), `native` (`--heap`), `mobile <ios\|android\|verify> [--prepare]`; macOS is arm64 only |
+| Browser module, Node addon, mobile   | `node tools/build.ts wasm` (`--names`, `--heap`), `sequence` (the component's engine), `native` (`--heap`), `mobile <ios\|android\|verify> [--prepare]`; macOS is arm64 only |
 | What `npm pack` ships                | `pnpm pack` in `packages/embedded` (its `prepack` builds every artifact)                                                             |
 | Demos                                | `vp run build:ts` in `packages/embedded`, then `vp dev` in `demos/notes/web` or `vp exec expo start --dev-client` in `demos/notes/native`                   |
 | Deploy the demo backend              | `vp exec convex dev --once` from the root                                                                                            |

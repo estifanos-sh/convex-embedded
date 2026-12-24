@@ -49,6 +49,12 @@ const TARGET = process.env.CARGO_TARGET_DIR
   ? resolve(ROOT, process.env.CARGO_TARGET_DIR)
   : join(ROOT, "target");
 const VP = process.env.CONVEX_EMBEDDED_VP || join(ROOT, "node_modules/.bin/vp");
+// `prepare` installs rustup without touching a shell's PATH, so a later phase of the same machine's
+// build (an EAS post-install hook) finds it here.
+process.env.PATH = [
+  process.env.PATH ?? "",
+  join(process.env.CARGO_HOME ?? join(homedir(), ".cargo"), "bin"),
+].join(delimiter);
 // `cargo rustc` builds the library as this one crate type: beside an `rlib`, cargo would drop the
 // profile's LTO.
 const LIBRARY = ["--lib", "--verbose", "--crate-type"];
