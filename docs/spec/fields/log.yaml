@@ -920,7 +920,12 @@ Removed:
     outbox holds no more being one it ran, as a reopen reads it in, whatever the view renders: a page may
     land a hosted removal's row before the chunks that empty the head, which trails it until they
     land (fields/base.yaml, Device), so an unsent removal reads absent at once and stays so whatever
-    a pulled row holds, and a landed one stays absent whatever a trailing head renders; a call that moves only the key (a removal of the empty value, or a write of it where the view
+    a pulled row holds, and a landed one stays absent whatever a trailing head renders. While no own record is pending, another
+    member's record no answer reached (sync/peers.yaml, Placed) writes the key where the view is not
+    the kind's empty value. Records taken back, the device's own refused or a member's withdrawn, leave
+    the key as the row held it before the first of them where the view is again the kind's empty value
+    or that key stood, so a refused first write leaves none and a refused removal restores the one it
+    took. A call that moves only the key (a removal of the empty value, or a write of it where the view
     shows none) is a record of no ops. A device's record that wrote the kind's empty value, a
     removal among them, goes marked so (`emptied`), and its replay judges the handler by it
     (Prepared): a removal authoring what a write of the empty value authors, a handler that removed

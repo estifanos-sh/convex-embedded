@@ -368,6 +368,8 @@ pub struct Draft {
     seat: Seat,
     /// docs/spec/fields/log.yaml, Removed
     pub emptied: Emptied,
+    /// docs/spec/fields/log.yaml, Removed
+    pub began: bool,
 }
 
 /// docs/spec/fields/merge.yaml, Last; docs/spec/sync/peers.yaml, Ranked
@@ -1652,6 +1654,7 @@ impl Draft {
             slot: self.slot,
             seat: self.seat,
             emptied: self.emptied,
+            began: self.began,
         }
     }
 
@@ -1716,6 +1719,7 @@ impl Draft {
             slot: 0,
             seat: Seat::Alone,
             emptied: Emptied::No,
+            began: false,
         }
     }
 
@@ -1734,7 +1738,7 @@ impl Draft {
         let mut out = Bytes::new();
         out.i64(self.counter);
         self.mutation.encode(&mut out);
-        out.byte(self.emptied.flags(self.stage.retracted()));
+        out.byte(self.emptied.flags(self.stage.retracted(), self.began));
         out.option(self.author.as_ref(), &mut |out, author| out.u32(*author));
         if self.author.is_some() {
             out.u32(self.slot);
@@ -1779,7 +1783,7 @@ impl Draft {
         let counter = reader.i64()?;
         let mutation = Mutation::decode(&mut reader)?;
         let at = reader.at();
-        let (emptied, retracted) = Emptied::unflag(reader.byte()?)
+        let (emptied, retracted, began) = Emptied::unflag(reader.byte()?)
             .ok_or_else(|| reader.refusal_at(at, "a record's removal"))?;
         let author = reader.option(&mut |reader| reader.u32())?;
         let placed = match author {
@@ -1815,6 +1819,7 @@ impl Draft {
         }
         let mut record = Self::new(counter, mutation, 0, sequence, edits);
         record.emptied = emptied;
+        record.began = began;
         record.author = author;
         record.seat = room.map_or(Seat::Alone, Seat::Framed);
         let landed = placed.is_some_and(|(.., landed)| landed);

@@ -2598,7 +2598,7 @@ fn branched(field: &mut crate::held::Chars) -> Result<(), StorageError> {
         .records
         .get_mut(&1)
         .ok_or_else(|| StorageError::Invariant("the held sample holds no record 1".to_owned()))?;
-    record.emptied = crate::held::Emptied::Removed;
+    (record.emptied, record.began) = (crate::held::Emptied::Removed, true);
     record.stage.settle(crate::held::Answer::Retracted);
     let pushed = record.carried();
     pushed.mutation.push = Some(1);
@@ -2739,7 +2739,7 @@ fn drafted() -> Result<Vec<u8>, StorageError> {
     );
     record.stage.mint();
     record.stage.settle(crate::held::Answer::Retracted);
-    record.emptied = crate::held::Emptied::Written;
+    (record.emptied, record.began) = (crate::held::Emptied::Written, true);
     record.writer = Some(sequence::Writer([4; sequence::WRITER]));
     record.pair = PAIR;
     let record = record.with_room((

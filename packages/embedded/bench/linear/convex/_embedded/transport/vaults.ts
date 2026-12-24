@@ -118,6 +118,7 @@ const $transports = new Transports($app, "vaults").register([
   "thrown",
   "turned",
   "unfile",
+  "unline",
   "unlink",
 ]);
 
@@ -232,6 +233,7 @@ export const {
   thrown,
   turned,
   unfile,
+  unline,
   unlink,
 } = $transports;
 

@@ -1378,6 +1378,7 @@ impl Watch {
                 let passed = storage::Passed {
                     rejected: rejected(&settled, None),
                     unborn: Held::unborn(&delta, &holds.fields),
+                    ..storage::Passed::default()
                 };
                 Ok(((settled, delta), passed))
             })?;

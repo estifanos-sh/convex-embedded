@@ -67,7 +67,15 @@ pub struct Moved {
     pub field: String,
     pub place: HeldPlace,
     pub view: Value,
-    pub keyed: Option<bool>,
+    pub presence: Presence,
+}
+
+/// docs/spec/fields/log.yaml, Removed
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    Written,
+    Rowed,
+    Withdrawn,
 }
 
 /// docs/spec/mutations/revisions.yaml, Archive, Sequenced
@@ -95,6 +103,24 @@ pub struct Passed {
     pub rejected: Vec<Rejected>,
     /// docs/spec/fields/held.yaml, Unborn
     pub unborn: BTreeSet<String>,
+    /// docs/spec/fields/log.yaml, Removed
+    pub withdrawn: BTreeSet<String>,
+}
+
+impl Passed {
+    /// docs/spec/fields/log.yaml, Removed
+    fn withdrawn<'b>(&self, mut began: BTreeMap<&'b str, bool>) -> BTreeMap<&'b str, bool> {
+        let refused: BTreeSet<&str> = self
+            .rejected
+            .iter()
+            .filter(|rejected| matches!(rejected.archived, Archived::Refused(..)))
+            .map(|rejected| rejected.field.as_str())
+            .collect();
+        began.retain(|name, began| {
+            refused.contains(name) || (*began && self.withdrawn.contains(*name))
+        });
+        began
+    }
 }
 
 #[derive(Debug, Default)]
@@ -494,11 +520,20 @@ impl Holds {
             .collect()
     }
 
+    /// docs/spec/fields/log.yaml, Removed
+    fn began<'b>(&self, before: &'b BTreeMap<String, u64>) -> BTreeMap<&'b str, bool> {
+        before
+            .keys()
+            .filter_map(|name| Some((name.as_str(), self.fields.get(name)?.began()?)))
+            .collect()
+    }
+
     /// docs/spec/fields/held.yaml, Unborn
     fn moved(
         &mut self,
         before: &BTreeMap<String, u64>,
         unborn: &BTreeSet<String>,
+        withdrawn: &BTreeMap<&str, bool>,
     ) -> Result<(Vec<Moved>, Vec<String>), StorageError> {
         let mut moved = Vec::new();
         let mut filed = Vec::new();
@@ -515,11 +550,17 @@ impl Holds {
             if unborn.contains(name) {
                 filed.push(name.clone());
             } else {
+                let view = field.read()?;
                 moved.push(Moved {
                     field: name.clone(),
                     place: place.clone(),
-                    view: field.read()?,
-                    keyed: field.keyed(),
+                    presence: match withdrawn.get(name.as_str()) {
+                        _ if !field.rowed(&view) => Presence::Written,
+                        Some(true) if view == field.empty() => Presence::Withdrawn,
+                        Some(false) => Presence::Written,
+                        Some(true) | None => Presence::Rowed,
+                    },
+                    view,
                 });
             }
         }
@@ -565,18 +606,21 @@ impl Txn<'_> {
         held: &mut Field,
         (table, row, field): (&str, &str, &str),
         value: Value,
-    ) -> Result<Value, StorageError> {
-        let read = if held.pending() {
-            None
+    ) -> Result<(Value, Option<bool>), StorageError> {
+        let (read, keyed) = if held.pending() {
+            (None, None)
         } else {
-            self.doc_before(table, row)?
-                .and_then(|mut doc| doc.remove(field))
+            let read = self
+                .doc_before(table, row)?
+                .and_then(|mut doc| doc.remove(field));
+            let keyed = read.is_some();
+            (read, Some(keyed))
         };
         let value = match read {
             Some(read) => held.named(&value, &read)?.unwrap_or(value),
             None => value,
         };
-        self.held_spelled(held, (table, field), value)
+        Ok((self.held_spelled(held, (table, field), value)?, keyed))
     }
 
     /// docs/spec/fields/lineage.yaml, Held
@@ -853,13 +897,13 @@ impl Txn<'_> {
             if let Some(replica) = replica {
                 held.write_as(replica)?;
             }
-            let value = self.held_named(held, (&table, &document_id, &field), value)?;
+            let (value, keyed) = self.held_named(held, (&table, &document_id, &field), value)?;
             let rendered_as_written = at.is_none() && held.writes_view(&value, version);
             let counter = held.write(
                 &value,
                 version,
                 (0, mutation.cloned().unwrap_or_default()),
-                &mut || self.held_keyed(&table, &document_id, &field),
+                &mut || keyed.map_or_else(|| self.held_keyed(&table, &document_id, &field), Ok),
             )?;
             if let Some(counter) = counter {
                 commands += held.commands(counter);
@@ -1013,7 +1057,7 @@ impl Txn<'_> {
                 Shown::Every,
                 Passed {
                     rejected,
-                    unborn: BTreeSet::new(),
+                    ..Passed::default()
                 },
             ))
         })
@@ -1047,11 +1091,16 @@ impl Txn<'_> {
         }
         let before = holds.states(names);
         holds.showing(&before)?;
-        let (shown, Passed { rejected, unborn }) = work(&mut holds)?;
+        let began = holds.began(&before);
+        let (shown, passed) = work(&mut holds)?;
+        let withdrawn = passed.withdrawn(began);
+        let Passed {
+            rejected, unborn, ..
+        } = passed;
         self.held_landed(&mut holds, &before, true)?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
         let answered = shown.answering(&before);
-        let (moved, mut filed) = holds.moved(&answered, &unborn)?;
+        let (moved, mut filed) = holds.moved(&answered, &unborn, &withdrawn)?;
         #[cfg(feature = "counters")]
         let refused = rejected
             .iter()
@@ -1085,11 +1134,13 @@ impl Txn<'_> {
             field,
             place,
             mut view,
-            keyed,
+            presence,
         } in moved
         {
-            if keyed.is_none() && self.held_unkeyed(&place)? {
-                continue;
+            match presence {
+                Presence::Rowed if self.held_unkeyed(&place)? => continue,
+                Presence::Withdrawn => view = Value::Null,
+                Presence::Rowed | Presence::Written => {}
             }
             if self.held_holding(&mut rows, &place, pass.ts())? {
                 filed.push(field);
@@ -1367,7 +1418,7 @@ impl Txn<'_> {
                 Shown::Answered(shown),
                 Passed {
                     rejected,
-                    unborn: BTreeSet::new(),
+                    ..Passed::default()
                 },
             ))
         })
@@ -1742,11 +1793,17 @@ impl Txn<'_> {
         rendered: &mut Rendered,
     ) -> Result<Placement, StorageError> {
         let name = super::reference(table, id, field);
-        let stands = {
+        let (stands, began) = {
             let mut holds = self.holds()?;
             self.held_open(&mut holds, [&name])?;
             holds.touch(&name);
-            if !holds.fields.contains_key(&name) {
+            let began = if holds.fields.contains_key(&name) {
+                match holds.fields.get(&name).and_then(Field::began) {
+                    Some(began) => began,
+                    None if placed.is_empty() => false,
+                    None => !self.held_keyed(table, id, field)?,
+                }
+            } else {
                 if placed.is_empty() {
                     return Ok(Placement::default());
                 }
@@ -1761,6 +1818,7 @@ impl Txn<'_> {
                 if super::run::veiled(seed.as_ref()) {
                     return Ok(Placement::default());
                 }
+                let began = seed.is_none();
                 let seeded = Field::seed(&kind, seed.as_ref())?;
                 let named = seeded.origin();
                 if !inserted
@@ -1782,57 +1840,54 @@ impl Txn<'_> {
                         name: field.to_owned(),
                     },
                 );
-            }
-            holds.fields.get(&name).and_then(Field::origin)
+                began
+            };
+            (holds.fields.get(&name).and_then(Field::origin), began)
         };
         // docs/spec/sync/peers.yaml, Placed
         let files =
             |record: &&crate::room::Placed| inserted || stands.is_none() || record.seed == stands;
-        let Rendered {
-            placed: handed,
-            left,
-            ..
-        } = rendered;
-        let written = self.held_with(std::slice::from_ref(&name), &mut |holds| {
+        let written = self.held_pass(std::slice::from_ref(&name), Pass::Untaken, &mut |holds| {
+            let mut passed = Passed::default();
             let Some(held) = holds.fields.get_mut(&name) else {
-                return Ok(());
+                return Ok((Shown::Every, passed));
             };
-            for (writer, counter) in dropped {
-                if let Some(dot) = held.room_dot(*writer, *counter) {
-                    held.forget(dot)?;
-                    left.push(LeftHeld {
-                        field: name.clone(),
-                        dot,
-                        landed: false,
-                    });
-                }
-            }
-            for (writer, counter) in taken {
-                if let Some(dot) = held.room_dot(*writer, *counter) {
+            let dropped = dropped.iter().map(|gone| (gone, false));
+            for ((writer, counter), landed) in dropped.chain(taken.iter().map(|gone| (gone, true)))
+            {
+                let Some(dot) = held.room_dot(*writer, *counter) else {
+                    continue;
+                };
+                if landed {
                     held.landed_room(dot);
-                    left.push(LeftHeld {
-                        field: name.clone(),
-                        dot,
-                        landed: true,
-                    });
+                } else {
+                    held.forget(dot)?;
+                    passed.withdrawn.insert(name.clone());
                 }
+                rendered.left.push(LeftHeld {
+                    field: name.clone(),
+                    dot,
+                    landed,
+                });
             }
             for record in placed.iter().filter(files) {
-                held.place_room(
+                if let Some(dot) = held.place_room(
                     record.writer,
                     record.counter,
                     (principal, record.rank),
                     (&record.rows, record.index),
-                )?;
+                )? {
+                    held.begun(dot, began);
+                }
                 if let Some(dot) = held.room_dot(record.writer, record.counter) {
-                    handed.push(PlacedHeld {
+                    rendered.placed.push(PlacedHeld {
                         field: name.clone(),
                         dot,
                         writer: record.writer,
                     });
                 }
             }
-            Ok(())
+            Ok((Shown::Every, passed))
         })?;
         Ok(Placement {
             moved: !written.committed.is_empty(),

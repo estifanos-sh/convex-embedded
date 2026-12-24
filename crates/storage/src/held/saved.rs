@@ -25,6 +25,8 @@ pub struct Kept {
     pub mutation: Mutation,
     /// docs/spec/fields/log.yaml, Removed
     pub emptied: Emptied,
+    /// docs/spec/fields/log.yaml, Removed
+    pub began: bool,
     pub inserts: Vec<(Anchor, String)>,
     pub deletes: Vec<Target>,
     pub minted: Option<Minted>,
@@ -142,6 +144,7 @@ impl Chars {
             counter,
             mutation: record.mutation().clone(),
             emptied: record.emptied,
+            began: record.began,
             inserts,
             deletes,
             minted: (record.stage.phase() != Phase::Local).then(|| Minted {
@@ -357,6 +360,7 @@ impl Chars {
         for kept in &saved.records {
             let mut record = Record::new(kept.mutation.clone());
             record.emptied = kept.emptied;
+            record.began = kept.began;
             record.sequence = kept.sequence;
             if let Some(minted) = &kept.minted {
                 field.place_row(&mut record, &minted.row)?;
@@ -548,10 +552,10 @@ impl Kept {
         let mut out = Bytes::new();
         out.i64(self.counter);
         self.mutation.encode(&mut out);
-        out.byte(
-            self.emptied
-                .flags(self.minted.as_ref().is_some_and(|minted| minted.retracted)),
-        );
+        out.byte(self.emptied.flags(
+            self.minted.as_ref().is_some_and(|minted| minted.retracted),
+            self.began,
+        ));
         out.count(self.inserts.len());
         for (anchor, text) in &self.inserts {
             match anchor {
@@ -634,7 +638,7 @@ impl Kept {
         let counter = reader.i64()?;
         let mutation = Mutation::decode(&mut reader)?;
         let at = reader.at();
-        let (emptied, retracted) = Emptied::unflag(reader.byte()?)
+        let (emptied, retracted, began) = Emptied::unflag(reader.byte()?)
             .ok_or_else(|| reader.refusal_at(at, "a kept record's removal"))?;
         let n = reader.count()?;
         let mut inserts = Vec::with_capacity(n.min(reader.rest().len()));
@@ -708,6 +712,7 @@ impl Kept {
             counter,
             mutation,
             emptied,
+            began,
             inserts,
             deletes,
             minted,

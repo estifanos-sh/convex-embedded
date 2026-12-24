@@ -524,6 +524,19 @@ export const addLine = replicated.mutation({
   },
 });
 
+/** `memo`'s `lines` removed whole, or written `empty`, refused as {@link addLine} is. */
+export const unline = replicated.mutation({
+  args: { memo: v.id("memos"), run: v.string(), empty: v.boolean() },
+  handler: async (ctx, { memo, run, empty }) => {
+    if (await flagged(ctx, run)) throw new ConvexError({ code: "REFUSED", run });
+    const row = await ctx.db.get(memo);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    await ctx.db.patch(memo, { lines: empty ? [] : undefined });
+    return null;
+  },
+});
+
 /** `memo`, its vault's members and, once its label is `on`, the memos of `vault`, a range it reads by
  * that label: every row it reads, returned. */
 export const turned = replicated.query({

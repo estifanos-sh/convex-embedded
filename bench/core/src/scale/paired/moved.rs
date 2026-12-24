@@ -508,43 +508,135 @@ fn shelved(at: (&str, &str, &Path), told: Heard) -> Result<usize, String> {
         .count())
 }
 
-/// Alice and Bob hold a memo whose `lines` no write has started. Cut off from the deployment, Bob adds
-/// a line, which she hears over their link: one unless she reads it, the row taking the key it held
-/// none of (docs/spec/fields/log.yaml, Removed; docs/spec/sync/peers.yaml, Placed), and one unless
-/// she reads it once both return.
-fn begun(at: (&str, &str, &Path)) -> Result<usize, String> {
-    let (mut world, [_, b], _) = pair(at, "begun")?;
+/// A write of a memo's `lines`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum List {
+    /// One more line.
+    Line(&'static str),
+    /// No line, its key kept.
+    Empty,
+    /// Its key removed.
+    Gone,
+}
+
+/// What Bob writes of a memo's `lines` while the deployment is out of reach, and how it ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Begun {
+    /// The list's first line, taken.
+    Taken,
+    /// The list's first line, refused.
+    Refused,
+    /// The removal of a list holding Alice's line, refused.
+    Removed,
+    /// The list's first line, refused once the deployment took an empty list from Alice.
+    Restated,
+    /// The removal of a list holding Alice's line, refused once the deployment took hers.
+    Unstated,
+}
+
+/// Alice and Bob hold a memo. Cut off from the deployment, Bob writes its `lines` as `ends` says, which
+/// she hears over their link, the row taking the key it held none of (docs/spec/fields/log.yaml,
+/// Removed; docs/spec/sync/peers.yaml, Placed). He returns and the deployment takes the write or
+/// refuses it, which she hears while still cut off, and she returns. Where the deployment took a write
+/// of hers meanwhile, she was never cut off, so she shows its copy and not his write
+/// (docs/spec/sync/peers.yaml, Switched). How many reads of either show the row's `lines` otherwise
+/// than it stands, hers of his write aside where he removes the list or she was not cut off.
+fn begun(at: (&str, &str, &Path), ends: Begun) -> Result<usize, String> {
+    let name = match ends {
+        Begun::Taken => "begun",
+        Begun::Refused => "begun-refused",
+        Begun::Removed => "begun-removed",
+        Begun::Restated => "begun-restated",
+        Begun::Unstated => "begun-unstated",
+    };
+    let (mut world, [_, b], _) = pair(at, name)?;
     let memo = another(&mut world, &b)?;
     let list = object(&[("vault", Value::String(b.clone()))]);
     for at in 0..2 {
         watch(&mut world, at, SHELF, "vaults:memos", &list)?;
     }
     world.settle()?;
-    for at in 0..2 {
-        world.refuse(at, true)?;
+    let write = |world: &mut World, at: usize, list: List| {
+        let mut args = vec![
+            ("memo", Value::String(memo.clone())),
+            ("run", Value::String(name.to_owned())),
+        ];
+        let path = if let List::Line(line) = list {
+            args.push(("line", Value::String(line.to_owned())));
+            "vaults:addLine"
+        } else {
+            args.push(("empty", Value::Boolean(list == List::Empty)));
+            "vaults:unline"
+        };
+        world.call(at, CallKind::Mutation, path, &object(&args))?;
+        world.settle()
+    };
+    let removes = matches!(ends, Begun::Removed | Begun::Unstated);
+    if removes {
+        write(&mut world, 0, List::Line("alice"))?;
     }
-    let args = object(&[
-        ("memo", Value::String(memo.clone())),
-        ("line", Value::String("bob".to_owned())),
-        ("run", Value::String("begun".to_owned())),
-    ]);
-    world.call(1, CallKind::Mutation, "vaults:addLine", &args)?;
-    world.settle()?;
-    let own = read(&mut world, 1, "vaults:lines", (&b, &memo))?;
-    if own != "bob" {
-        return Err(format!("bob reads {own:?} of his own line"));
+    let meanwhile = match ends {
+        Begun::Taken | Begun::Refused | Begun::Removed => None,
+        Begun::Restated => Some(List::Empty),
+        Begun::Unstated => Some(List::Gone),
+    };
+    let ended = match ends {
+        Begun::Taken => "bob",
+        Begun::Refused | Begun::Unstated => "none",
+        Begun::Removed => "alice",
+        Begun::Restated => "",
+    };
+    world.refuse(1, true)?;
+    match meanwhile {
+        Some(list) => write(&mut world, 0, list)?,
+        None => world.refuse(0, true)?,
     }
-    let offline = read(&mut world, 0, "vaults:lines", (&b, &memo))?;
-    for at in 0..2 {
+    let (list, stands) = if removes {
+        (List::Gone, "none")
+    } else {
+        (List::Line("bob"), "bob")
+    };
+    write(&mut world, 1, list)?;
+    let mut shown = vec![(rowed(&mut world, 1, &memo)?, stands)];
+    let heard = rowed(&mut world, 0, &memo)?;
+    if removes || meanwhile.is_some() {
+        println!("{name}: alice shows {heard} of it");
+    } else {
+        shown.push((heard, stands));
+    }
+    if ends != Begun::Taken {
+        let run = serde_json::json!({ "run": name });
+        world.socket.write("notes:flag", &run)?;
+    }
+    for at in [1, 0] {
         world.refuse(at, false)?;
+        shown.push((rowed(&mut world, 1, &memo)?, ended));
+        shown.push((rowed(&mut world, 0, &memo)?, ended));
     }
-    let returned = read(&mut world, 0, "vaults:lines", (&b, &memo))?;
     world.socket.close();
-    println!("begun: offline \"{offline}\", returned \"{returned}\"");
-    Ok([offline, returned]
+    Ok(shown
         .iter()
-        .filter(|lines| *lines != "bob")
+        .filter(|(lines, wanted)| lines != wanted)
         .count())
+}
+
+/// The lines `memo`'s row holds on device `at`, joined by commas, or `none` where it has no such key.
+fn rowed(world: &mut World, at: usize, memo: &str) -> Result<String, String> {
+    let args = object(&[("memo", Value::String(memo.to_owned()))]);
+    let row = world.call(at, CallKind::Query, "vaults:memoGet", &args)?;
+    let Some(lines) = row.get("lines") else {
+        return Ok(if row.get("_id").is_some() {
+            "none"
+        } else {
+            "absent"
+        }
+        .to_owned());
+    };
+    let lines = lines.as_array().ok_or("a memo's lines are no list")?;
+    Ok((lines.iter())
+        .filter_map(|line| line.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join(","))
 }
 
 /// Prints the [`shelved`] row of each thing Alice hears, and whether all pass.
@@ -2870,19 +2962,42 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         }
     };
     pass &= shelves(at);
-    pass &= match begun(at) {
-        Ok(found) => bench_trace::exact(
-            "P9",
+    for (ends, gate) in [
+        (
+            Begun::Taken,
             "a co-member's first line of a memo whose list no write has started, heard over the link, shows offline and once the devices return (docs/spec/sync/peers.yaml, Placed)",
-            "reads that miss the line",
-            count(found),
-            0,
         ),
-        Err(error) => {
-            eprintln!("RED begun: {error}");
-            false
-        }
-    };
+        (
+            Begun::Refused,
+            "the same line, refused, leaves the memo's row with no key for the list on either device (docs/spec/fields/log.yaml, Removed)",
+        ),
+        (
+            Begun::Removed,
+            "a removal of a memo's list, refused, leaves the list as it stood on either device (docs/spec/fields/log.yaml, Removed)",
+        ),
+        (
+            Begun::Restated,
+            "a first line refused after the deployment took an empty list leaves the empty list on either device (docs/spec/fields/log.yaml, Removed)",
+        ),
+        (
+            Begun::Unstated,
+            "a removal refused after the deployment took another leaves no key for the list on either device (docs/spec/fields/log.yaml, Removed)",
+        ),
+    ] {
+        pass &= match begun(at, ends) {
+            Ok(found) => bench_trace::exact(
+                "P9",
+                gate,
+                "reads that show the lines otherwise",
+                count(found),
+                0,
+            ),
+            Err(error) => {
+                eprintln!("RED {gate}: {error}");
+                false
+            }
+        };
+    }
     let ran = decided(at).and_then(|mut gates| {
         gates.extend(undecided(at)?);
         gates.extend(sealed_again(at)?);

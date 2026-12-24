@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core moved rows",
-  "gate": "P9 a co-member's first line of a memo whose list no write has started, heard over the link, shows offline and once the devices return (docs/spec/sync/peers.yaml, Placed)",
-  "owner": "withheld mark (T-01a29bd5-e7d9-759a-905c-4bb10e3855cd)",
-  "cause": "the device files the co-member's record in the field, and the pass that renders it writes nothing where the row holds no key and no own record names one (crates/storage/src/store/held.rs, held_pass, held_unkeyed), though a render writes the key wherever the value is not the kind's empty one (docs/spec/fields/log.yaml, Removed), so the line shows only once the deployment's row lands"
-}

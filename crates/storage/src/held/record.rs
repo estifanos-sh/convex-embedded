@@ -332,20 +332,23 @@ impl Emptied {
 
     /// docs/spec/fields/log.yaml, Prepared
     #[must_use]
-    pub const fn flags(self, retracted: bool) -> u8 {
-        self.byte() | if retracted { RETRACTED } else { 0 }
+    pub const fn flags(self, retracted: bool, began: bool) -> u8 {
+        self.byte() | if retracted { RETRACTED } else { 0 } | if began { BEGAN } else { 0 }
     }
 
     #[must_use]
-    pub const fn unflag(flags: u8) -> Option<(Self, bool)> {
-        match Self::decode(flags & !RETRACTED) {
-            Some(emptied) => Some((emptied, flags & RETRACTED != 0)),
+    pub const fn unflag(flags: u8) -> Option<(Self, bool, bool)> {
+        match Self::decode(flags & !(RETRACTED | BEGAN)) {
+            Some(emptied) => Some((emptied, flags & RETRACTED != 0, flags & BEGAN != 0)),
             None => None,
         }
     }
 }
 
 const RETRACTED: u8 = 4;
+
+/// docs/spec/fields/log.yaml, Removed
+const BEGAN: u8 = 8;
 
 #[derive(Clone, Debug, Default)]
 struct More {
@@ -364,6 +367,8 @@ pub struct Record {
     pub stage: Stage,
     /// docs/spec/fields/log.yaml, Removed
     pub emptied: Emptied,
+    /// docs/spec/fields/log.yaml, Removed
+    pub began: bool,
 }
 
 const _: () = assert!(size_of::<Record>() <= 40);
@@ -393,6 +398,7 @@ impl Record {
             }),
             stage: Stage::Local,
             emptied: Emptied::No,
+            began: false,
         }
     }
 

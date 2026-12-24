@@ -530,6 +530,53 @@ impl Field {
     }
 
     /// docs/spec/fields/log.yaml, Removed
+    #[must_use]
+    pub fn rowed(&self, view: &Value) -> bool {
+        self.keyed().is_none() && (!self.unreleased() || *view == self.empty())
+    }
+
+    /// docs/spec/fields/log.yaml, Removed
+    #[must_use]
+    pub fn began(&self) -> Option<bool> {
+        match self {
+            Self::Text(chars) => chars
+                .records
+                .values()
+                .next_back()
+                .filter(|record| !record.stage.answered())
+                .map(|record| record.began),
+            Self::Kinds(containers) => containers
+                .records
+                .values()
+                .next_back()
+                .into_iter()
+                .chain(containers.foreign.values())
+                .find(|record| !record.stage.answered())
+                .map(|record| record.began),
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Removed; docs/spec/sync/peers.yaml, Placed
+    pub fn begun(&mut self, dot: Dot, began: bool) {
+        if let Self::Kinds(containers) = self
+            && let Some(record) = containers.foreign.get_mut(&dot)
+        {
+            record.began = began;
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed, Dropped
+    fn unreleased(&self) -> bool {
+        match self {
+            Self::Text(_) => false,
+            Self::Kinds(containers) => containers
+                .foreign
+                .values()
+                .any(|record| !record.stage.answered()),
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Removed
     pub fn answered(&mut self, counter: i64) {
         match self {
             Self::Text(chars) => {
@@ -827,6 +874,10 @@ impl Field {
             (false, false) => Emptied::No,
         };
         let spare = (emptied != Emptied::No).then(|| mutation.clone());
+        let began = match self.began() {
+            Some(began) => began,
+            None => !row()?,
+        };
         let made = match self {
             Self::Text(chars) => chars.write(written, version, client, mutation)?,
             Self::Kinds(containers) => containers.write(written, version, client, mutation)?,
@@ -857,12 +908,12 @@ impl Field {
             match self {
                 Self::Text(chars) => {
                     if let Some(record) = chars.records.get_mut(&counter) {
-                        record.emptied = emptied;
+                        (record.emptied, record.began) = (emptied, began);
                     }
                 }
                 Self::Kinds(containers) => {
                     if let Some(record) = containers.records.get_mut(counter) {
-                        record.emptied = emptied;
+                        (record.emptied, record.began) = (emptied, began);
                     }
                 }
             }
