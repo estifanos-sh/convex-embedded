@@ -14,11 +14,14 @@
 //!   write too, of a row whose pay is Bob's, which must stay an envelope once her store is emptied:
 //!   nothing her outbox keeps may open his words.
 //! - cleared: as removed, Bob clearing his data while his write waits
-//!   (docs/spec/sync/auth/partitions.yaml, Clear).
+//!   (docs/spec/sync/auth/partitions.yaml, Clear), and with it a write of the row while its pay was
+//!   Alice's.
 //! - moved: as deleted, his revision moved to a kept file before the emptying
 //!   (docs/spec/storage/outbox.md, Kept).
 //!
-//! Each case's control opens the app again with its store kept.
+//! Each case's control opens the app again with its store kept. Whatever a read opens, it settles: a
+//! value no key the deployment gives will open is answered as its envelope
+//! (docs/spec/sync/sealer.yaml, Asked).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -112,7 +115,14 @@ impl Case {
                     repay(world, 1, vault, RUN, 2.0)?;
                     world.settle()?;
                 }
+                if self == Self::Cleared {
+                    repay(world, 0, vault, RUN, 3.0)?;
+                    world.settle()?;
+                }
                 world.network(1, false)?;
+                if self == Self::Cleared {
+                    renumber(world, 1, &vault.secret)?;
+                }
                 repay(world, 1, vault, FLAGGED, SALARY)?;
                 if self == Self::Cleared {
                     let peer = world.peer_mut(1)?;
@@ -154,6 +164,18 @@ fn made(run: &str) -> Value {
         ("run", Value::String(run.to_owned())),
         ("pay", pay("alice", SALARY)),
     ])
+}
+
+/// Device `at` makes a write the deployment refuses of `secret`, whose pay another member sealed.
+fn renumber(world: &mut World, at: usize, secret: &Value) -> Result<(), String> {
+    let numbered = object(&[
+        ("secret", secret.clone()),
+        ("n", Value::Float64(1.0)),
+        ("run", Value::String(FLAGGED.to_owned())),
+    ]);
+    world
+        .call(at, CallKind::Mutation, "vaults:renumber", &numbered)
+        .map(drop)
 }
 
 /// Device `at` removes `name` from the vault it names `named` and Alice's device `local`.
@@ -230,16 +252,7 @@ fn reclaimed(world: &mut World, dir: &Path) -> Result<usize, String> {
         "vaults:secret",
         &object(&[("secret", bobs.clone())]),
     )?;
-    world.call(
-        at,
-        CallKind::Mutation,
-        "vaults:renumber",
-        &object(&[
-            ("secret", bobs),
-            ("n", Value::Float64(1.0)),
-            ("run", Value::String(FLAGGED.to_owned())),
-        ]),
-    )?;
+    renumber(world, at, &bobs)?;
     world.settle()?;
     watch(world, 1, MEMBERS, "vaults:members", &shown)?;
     remove(world, 1, (&vault.local, &vault.hosted), "alice")?;
@@ -352,7 +365,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let mut pass = true;
     for (case, name, row) in Case::ALL {
         for (emptied, state) in [(true, "his store emptied"), (false, "his store kept")] {
-            let (held, bound) = match apart(&dir, &format!("{name}-{emptied}"), |dir| {
+            let (held, settled, bound) = match apart(&dir, &format!("{name}-{emptied}"), |dir| {
                 read((pack, program), dir, case, emptied)
             }) {
                 Ok(words) => {
@@ -361,24 +374,23 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
                         && (case != Case::Reclaimed
                             || (!emptied || words.sealed > 0)
                                 && words.codes.iter().any(|code| code == RECLAIMED));
-                    (whole, format!("{words:?}"))
+                    (whole, true, format!("{words:?}"))
                 }
-                Err(error) => (false, error),
+                Err(error) => (false, false, error),
             };
-            pass &= held;
-            let at = u64::from(!held);
-            println!(
-                "{}",
-                gate(
-                    ITEM,
-                    &format!("{row}, {state}"),
-                    "authors",
-                    (1, 1),
-                    (at, at),
-                    &bound,
-                    held
-                )
-            );
+            let rows = [
+                (format!("{row}, {state}"), "authors", held),
+                (
+                    format!("the read settles where {row}, {state}"),
+                    "reads",
+                    settled,
+                ),
+            ];
+            for (row, unit, held) in rows {
+                pass &= held;
+                let at = u64::from(!held);
+                println!("{}", gate(ITEM, &row, unit, (1, 1), (at, at), &bound, held));
+            }
         }
     }
     std::fs::remove_dir_all(&dir).ok();

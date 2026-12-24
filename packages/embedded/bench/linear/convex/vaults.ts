@@ -1283,10 +1283,12 @@ export const refusedPays = replicated.query({
   handler: async (ctx) => {
     const cards = await revisions.refused.list(ctx, { numItems: 10, cursor: null });
     return cards.page.flatMap(({ refusal }) => {
-      if (!("rowId" in refusal)) return [{ code: refusal.code, call: refusal.data }];
-      return refusal.table === "secrets"
-        ? [{ code: refusal.code, row: { ...refusal.value, _id: refusal.rowId } }]
-        : [];
+      if (!("rowId" in refusal)) {
+        return [{ code: refusal.code, call: refusal.data, row: undefined }];
+      }
+      if (refusal.table !== "secrets") return [];
+      const row = { ...refusal.value, _id: refusal.rowId };
+      return [{ code: refusal.code, call: undefined, row }];
     });
   },
 });

@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core own words",
+  "gate": "the read settles where a member who cleared his data while his sealed write waited, removed since, reads it on its refused revision, his store kept",
+  "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "crates/kernel/src/sealer/keys/senders.rs, sought, waits on a sender record whose read the deployment refused, which ends the wait (docs/spec/sync/sealer.yaml, Asked)"
+}
