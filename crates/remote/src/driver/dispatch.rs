@@ -149,10 +149,10 @@ impl Size {
     }
 
     const fn answered(&mut self, seq: i64) {
-        if let Self::Halved { through, .. } = *self
+        if let Self::Halved { most, through } = *self
             && seq >= through
         {
-            *self = Self::Whole;
+            *self = Self::Fitted { most };
         }
     }
 
@@ -169,8 +169,10 @@ impl Size {
                 through,
             },
             _ if filed < carried => Self::Fitted { most: twice },
-            Self::Fitted { most } if carried == most => Self::Fitted { most: twice },
-            Self::Whole | Self::Fitted { .. } => Self::Whole,
+            Self::Fitted { most } => Self::Fitted {
+                most: most.max(twice),
+            },
+            Self::Whole => Self::Whole,
         };
     }
 }

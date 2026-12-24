@@ -1,7 +1,7 @@
 /-!
 # Batched: one push that carries every waiting record, and a read that stops at its page's version
 
-`docs/spec/sync/push.yaml, Batch, Serial, Resent`. The read is PROPOSED, for review: no code runs it
+`docs/spec/sync/push.yaml, Batch, Serial, Resent, Sized`. The read is PROPOSED, for review: no code runs it
 yet, and it changes `docs/spec/fields/feeds.yaml, Renewed`.
 
 ## The push
@@ -9,9 +9,10 @@ A device has at most one push unanswered. It carries the records then waiting, i
 to the next call that is no record (a `forward`, an `upload`). The deployment files them one nested
 call each, from its writer's next counter, and stops short at a record that is `stale` or that the
 room left does not hold; what it filed commits. The first record it runs always has the whole
-transaction, so a push that ends for room filed one. After a push fails whole, untyped or past
-Convex's conflict retries, a push carries at most half as many, until every record made before that
-failure is filed.
+transaction, so a push that ends for room filed one. How many records a push carries has one limit
+(`Size`): twice what the last push filed where it stopped for room, half what it carried where it
+failed whole, raised to twice what it carried where it filed all, never while a record made before
+the last whole failure waits, and gone once nothing waits.
 
 - `known_true`, `filed_order`, `calls_reach`: what the device knows is the receipts, each counter
   is filed once and in order, and no call, one of a closed session's included, finds a gap.
@@ -25,6 +26,11 @@ failure is filed.
   push; pushes that fail whole run at most two a record made, and one more each time a record sent
   alone fails. Counted apart and unbounded here: a call the network dropped that then fails
   (`lost`). Not counted: Convex's own retries of one call, at most four.
+- `sent_bound`, `pushes_bound`, `admits_one`: however the deployment stops or fails each push, the
+  pushes carry at most seven records a record made, so they end, and one may always carry a record.
+  Counted apart: a record that fails alone (`lone`), and the records of a push whose answer a closed
+  socket took (`unheard`). The bound is on records, not on one record's sends: a record behind
+  others may go again with each push that stops before it, each at most twice what the last filed.
 - `barred_order`: a call that is no record runs after the records before it and before those after.
 
 ## The read
@@ -63,24 +69,66 @@ inductive Wire where
   | sent (c : Call)
   | told (c : Call) (a : Answer)
 
-/-- What a push may carry: every waiting record, or, a push having failed whole, at most `most` of
-them until the records below `through` are filed. -/
+/-- How many records a push may carry: every waiting one; at most `most`; or at most `most` with no
+rise until the records below `through` are filed, a push having failed whole. -/
 inductive Size where
   | whole
-  | cut (most through : Nat)
-
-/-- What a failure's burnt handlers are paid by. -/
-def Size.pays (known made burnt lone : Nat) : Size → Prop
-  | .whole => burnt ≤ 2 * known + lone
-  | .cut most through => 0 < most ∧ through ≤ made ∧ burnt + 2 * most ≤ 2 * through + lone
-
-def Size.heard (known : Nat) : Size → Size
-  | .whole => .whole
-  | .cut most through => if through ≤ known then .whole else .cut most through
+  | fit (most : Nat)
+  | held (most through : Nat)
 
 def Size.admits (n : Nat) : Size → Prop
   | .whole => True
-  | .cut most _ => n ≤ most
+  | .fit most => n ≤ most
+  | .held most _ => n ≤ most
+
+/-- The records below `known` are filed. -/
+def Size.reach (known : Nat) : Size → Size
+  | .held most through => if through ≤ known then .fit most else .held most through
+  | size => size
+
+/-- A push of `n` records, none `stale`, filed `f` of them. -/
+def Size.filed (n f : Nat) : Size → Size
+  | .whole => if f < n then .fit (2 * f) else .whole
+  | .fit most => .fit (if f < n then 2 * f else max most (2 * f))
+  | .held most through => .held (if f < n then min most (2 * f) else most) through
+
+/-- A push of `n` records failed whole. One record's failure is that record's (`Resent`). -/
+def Size.failed (n made : Nat) (size : Size) : Size :=
+  if n = 1 then size else .held (n / 2) made
+
+/-- What the handlers of pushes that failed whole are paid by. -/
+def Size.pays (known made burnt lone : Nat) : Size → Prop
+  | .whole => burnt ≤ 2 * known + lone
+  | .fit most => 0 < most ∧ burnt ≤ 2 * known + lone
+  | .held most through => 0 < most ∧ through ≤ made ∧ burnt + 2 * most ≤ 2 * through + lone
+
+/-- What the records sent are paid by: six for each filed, one for each a `stale` answer prepared,
+and those whose push failed alone or went unheard. -/
+def Size.bears (known made prep extra sent : Nat) : Size → Prop
+  | .whole => sent ≤ 6 * known + prep + extra
+  | .fit most => sent + 2 * most ≤ 4 * known + 2 * made + prep + extra
+  | .held most _ => sent + 2 * most ≤ 4 * known + 2 * made + prep + extra
+
+theorem Size.reach_pays {size : Size} (h : size.pays k made burnt lone) (g : k ≤ k') :
+    (size.reach k').pays k' made burnt lone := by
+  cases size with
+  | held => simp only [Size.reach]; split <;> simp only [Size.pays] at h ⊢ <;> omega
+  | _ => simp only [Size.reach, Size.pays] at h ⊢; omega
+
+theorem Size.filed_pays {size : Size} (h : size.pays k made burnt lone) (g : 0 < f) :
+    (size.filed n f).pays k made burnt lone := by
+  cases size <;> simp only [Size.filed] <;> split <;> simp only [Size.pays] at h ⊢ <;> omega
+
+theorem Size.filed_bears {size : Size} (h : size.bears k made prep (x + n) sent)
+    (a : size.admits n) (g : 0 < f) (m : k + n ≤ made) :
+    ((size.reach (k + f)).filed n f).bears (k + f) made prep x sent := by
+  cases size <;> simp only [Size.reach] <;> (try split) <;> simp only [Size.filed] <;> split <;>
+    simp only [Size.bears, Size.admits] at h a ⊢ <;> omega
+
+theorem Size.stale_bears {size : Size} (h : size.bears k made prep (x + n) sent)
+    (p : prep ≤ k + f) (m : k + n ≤ made) :
+    (size.reach (k + f)).bears (k + f) made made x sent := by
+  cases size <;> simp only [Size.reach] <;> (try split) <;> simp only [Size.bears] at h ⊢ <;> omega
 
 structure Sys where
   receipts : List Outcome
@@ -102,6 +150,9 @@ structure Sys where
   lone : Nat
   /-- Handlers run by failed calls of closed sessions. -/
   lost : Nat
+  /-- The records every push carried, and those of pushes whose answer a closed socket took. -/
+  sent : Nat
+  unheard : Nat
 
 /-- The deployment runs `c` over `R`: it files `new` and stops short, or not. -/
 structure Ran (c : Call) (R new : List Outcome) (a : Answer) : Prop where
@@ -113,11 +164,20 @@ structure Ran (c : Call) (R new : List Outcome) (a : Answer) : Prop where
   first : a.stale = false → c.lo < c.hi → c.lo < R.length + new.length
 
 /-- The device hears `a`: a stale one speaks for every record made. -/
-def hear (s : Sys) (a : Answer) : Sys :=
+def hear (s : Sys) (c : Call) (a : Answer) : Sys :=
   { s with
-    known := s.known ++ a.outs, wire := .idle, size := s.size.heard (s.known.length + a.outs.length),
+    known := s.known ++ a.outs, wire := .idle,
+    size :=
+      let size := s.size.reach (s.known.length + a.outs.length)
+      if a.stale then size else size.filed (c.hi - c.lo) a.outs.length,
     prep := if a.stale then s.made else s.prep,
     stales := if a.stale then (s.known.length + a.outs.length) :: s.stales else s.stales }
+
+/-- The records of the push unanswered. -/
+def Wire.carries : Wire → Nat
+  | .idle => 0
+  | .sent c => c.hi - c.lo
+  | .told c _ => c.hi - c.lo
 
 /-- What a closed session leaves the deployment to run. -/
 def left (s : Sys) : List Call :=
@@ -131,7 +191,10 @@ inductive Step : Sys → Sys → Prop where
   | send (p hi : Nat) : s.wire = .idle → s.known.length < hi → hi ≤ s.made → s.prep ≤ p →
       s.size.admits (hi - s.known.length) →
       (∀ b ∈ s.bars, s.known.length < b ∧ hi ≤ b) →
-      Step s { s with wire := .sent ⟨s.known.length, hi, p⟩, pushes := s.pushes + 1 }
+      Step s { s with wire := .sent ⟨s.known.length, hi, p⟩, pushes := s.pushes + 1,
+                      sent := s.sent + (hi - s.known.length) }
+  /-- Nothing waits. -/
+  | drain : s.wire = .idle → s.known.length = s.made → Step s { s with size := .whole }
   /-- A call that is no record is made after the records made so far, and runs after them. -/
   | bar : Step s { s with bars := s.made :: s.bars }
   | other : s.wire = .idle →
@@ -139,7 +202,7 @@ inductive Step : Sys → Sys → Prop where
   /-- The push fails whole, untyped or past Convex's conflict retries, having run `n`. -/
   | fail (c : Call) (n : Nat) : s.wire = .sent c → n ≤ c.hi - c.lo →
       Step s { s with wire := .idle, burnt := s.burnt + n,
-                      size := .cut (max 1 ((c.hi - c.lo) / 2)) s.made,
+                      size := s.size.failed (c.hi - c.lo) s.made,
                       lone := s.lone + if c.hi - c.lo = 1 then 1 else 0 }
   | run (c : Call) (new : List Outcome) (a : Answer) : s.wire = .sent c → Ran c s.receipts new a →
       Step s { s with receipts := s.receipts ++ new, wire := .told c a,
@@ -151,11 +214,11 @@ inductive Step : Sys → Sys → Prop where
                       runs := s.runs + new.length + 1 }
   | strayFail (a b : List Call) (c : Call) (n : Nat) : s.strays = a ++ c :: b →
       Step s { s with strays := a ++ b, lost := s.lost + n }
-  | hear (c : Call) (a : Answer) : s.wire = .told c a → Step s (hear s a)
+  | hear (c : Call) (a : Answer) : s.wire = .told c a → Step s (hear s c a)
   /-- The socket closes: the answer, if there was one, is lost. -/
-  | close : Step s { s with wire := .idle, strays := left s }
+  | close : Step s { s with wire := .idle, strays := left s, unheard := s.unheard + s.wire.carries }
 
-def init : Sys := ⟨[], 0, [], 0, .idle, [], .whole, [], [], 0, 0, 0, 0, 0⟩
+def init : Sys := ⟨[], 0, [], 0, .idle, [], .whole, [], [], 0, 0, 0, 0, 0, 0, 0⟩
 
 inductive Reach : Sys → Prop where
   | init : Reach init
@@ -181,11 +244,14 @@ structure Inv (s : Sys) : Prop where
     s.known ++ a.outs = s.receipts.take (s.known.length + a.outs.length) ∧
       (a.stale = true → s.prep ≤ s.known.length + a.outs.length ∧
         s.known.length + a.outs.length < s.made) ∧
-      (a.stale = false → 0 < a.outs.length)
+      (a.stale = false → 0 < a.outs.length) ∧
+      (c.lo = s.known.length ∧ s.known.length + a.outs.length ≤ c.hi ∧ c.lo < c.hi ∧ c.hi ≤ s.made ∧
+        s.size.admits (c.hi - c.lo))
   stales : ∀ n ∈ s.stales, n < s.prep
   rises : s.stales.Pairwise (· > ·)
   runs : s.runs + owed s ≤ s.receipts.length + s.pushes
   burnt : s.size.pays s.known.length s.made s.burnt s.lone
+  sentBy : s.size.bears s.known.length s.made s.prep (s.lone + s.unheard + s.wire.carries) s.sent
   barred : ∀ b ∈ s.bars, s.receipts.length ≤ b ∧ b ≤ s.made
 
 theorem ran_joins {c : Call} {R new k : List Outcome} (h : Ran c R new a)
@@ -230,19 +296,33 @@ theorem step_inv (h : Inv s) (st : Step s t) : Inv t := by
       good_grow g (Nat.le_refl _) (Nat.le_succ _) (fun _ m => Or.inl m)
     refine ⟨h.known, Nat.le_succ_of_le h.filed, Nat.le_succ_of_le h.prep,
       fun c m => grow (h.strays c m), fun c e => ?_, fun c a e => ?_, h.stales, h.rises, h.runs, ?_,
-      fun b m => ⟨(h.barred b m).1, Nat.le_succ_of_le (h.barred b m).2⟩⟩
+      ?_, fun b m => ⟨(h.barred b m).1, Nat.le_succ_of_le (h.barred b m).2⟩⟩
     · obtain ⟨g, r⟩ := h.sent c e; exact ⟨grow g, r⟩
-    · obtain ⟨x, y, z⟩ := h.told c a e
-      exact ⟨x, fun q => ⟨(y q).1, Nat.lt_succ_of_lt (y q).2⟩, z⟩
+    · obtain ⟨x, y, z, w⟩ := h.told c a e
+      exact ⟨x, fun q => ⟨(y q).1, Nat.lt_succ_of_lt (y q).2⟩, z, w.1, w.2.1, w.2.2.1,
+        Nat.le_succ_of_le w.2.2.2.1, w.2.2.2.2⟩
     · have := h.burnt
       cases k : s.size <;> simp only [Size.pays, k] at this ⊢ <;> omega
+    · have := h.sentBy
+      cases k : s.size <;> simp only [Size.bears, k] at this ⊢ <;> omega
   | send p hi hw hk hh hp ha hb =>
     refine ⟨h.known, h.filed, h.prep,
       fun c m => good_grow (h.strays c m) (Nat.le_refl _) (Nat.le_refl _) (fun _ m => Or.inl m),
-      fun c e => ?_, fun c a e => by simp at e, h.stales, h.rises, ?_, h.burnt, h.barred⟩
+      fun c e => ?_, fun c a e => by simp at e, h.stales, h.rises, ?_, h.burnt, ?_, h.barred⟩
     · simp only [Wire.sent.injEq] at e; subst e
       exact ⟨⟨kl, hh, fun b m => (hb b m).2⟩, rfl, hk, hp, ha⟩
     · have := h.runs; simp only [owed, left, hw, List.length_cons] at this ⊢; omega
+    · have := h.sentBy
+      cases k : s.size <;> simp only [Size.bears, Wire.carries, hw, k] at this ⊢ <;> omega
+  | drain hw hk =>
+    have b := h.burnt
+    have t := h.sentBy
+    refine ⟨h.known, h.filed, h.prep,
+      fun c m => good_grow (h.strays c m) (Nat.le_refl _) (Nat.le_refl _) (fun _ m => Or.inl m),
+      fun c e => by simp [hw] at e,
+      fun c a e => by simp [hw] at e, h.stales, h.rises, h.runs, ?_, ?_, h.barred⟩
+    · cases k : s.size <;> simp only [Size.pays, k] at b ⊢ <;> omega
+    · cases k : s.size <;> simp only [Size.bears, k] at t ⊢ <;> omega
   | bar =>
     have grow : ∀ {c}, Good s c → Good { s with bars := s.made :: s.bars } c := fun g =>
       good_grow g (Nat.le_refl _) (Nat.le_refl _) (fun b m => by
@@ -250,7 +330,7 @@ theorem step_inv (h : Inv s) (st : Step s t) : Inv t := by
         · exact Or.inr (Nat.le_refl _)
         · exact Or.inl m)
     refine ⟨h.known, h.filed, h.prep, fun c m => grow (h.strays c m), fun c e => ?_, h.told,
-      h.stales, h.rises, h.runs, h.burnt, fun b m => ?_⟩
+      h.stales, h.rises, h.runs, h.burnt, h.sentBy, fun b m => ?_⟩
     · obtain ⟨g, r⟩ := h.sent c e; exact ⟨grow g, r⟩
     · rcases List.mem_cons.mp m with rfl | m
       · exact ⟨h.filed, Nat.le_refl _⟩
@@ -260,19 +340,32 @@ theorem step_inv (h : Inv s) (st : Step s t) : Inv t := by
       fun c m => good_grow (h.strays c m) (Nat.le_refl _) (Nat.le_refl _)
         (fun _ m => Or.inl (List.mem_filter.mp m).1),
       fun c e => by simp [hw] at e, fun c a e => by simp [hw] at e, h.stales, h.rises, h.runs,
-      h.burnt, fun b m => h.barred b (List.mem_filter.mp m).1⟩
+      h.burnt, h.sentBy, fun b m => h.barred b (List.mem_filter.mp m).1⟩
   | fail c n hw hn =>
     obtain ⟨g, e1, e2, e3, e4⟩ := h.sent c hw
     refine ⟨h.known, h.filed, h.prep,
       fun d m => good_grow (h.strays d m) (Nat.le_refl _) (Nat.le_refl _) (fun _ m => Or.inl m),
-      fun d e => by simp at e, fun d a e => by simp at e, h.stales, h.rises, ?_, ?_, h.barred⟩
+      fun d e => by simp at e, fun d a e => by simp at e, h.stales, h.rises, ?_, ?_, ?_, h.barred⟩
     · have := h.runs; simp only [owed, left, hw, List.length_cons] at this ⊢; omega
     · have b := h.burnt
       have m := g.made
-      simp only [Size.pays]
-      cases k : s.size <;> simp only [Size.pays, Size.admits, k] at b e4 <;> split <;> omega
+      simp only [Size.failed]
+      by_cases one : c.hi - c.lo = 1
+      · simp only [one, ↓reduceIte]
+        cases k : s.size <;> simp only [Size.pays, k] at b ⊢ <;> omega
+      · simp only [one, ↓reduceIte, Size.pays]
+        cases k : s.size <;> simp only [Size.pays, Size.admits, k] at b e4 <;> omega
+    · have b := h.sentBy
+      have m := g.made
+      simp only [Size.failed]
+      by_cases one : c.hi - c.lo = 1
+      · simp only [one, ↓reduceIte]
+        cases k : s.size <;> simp only [Size.bears, Wire.carries, hw, k] at b ⊢ <;> omega
+      · simp only [one, ↓reduceIte, Size.bears, Wire.carries]
+        cases k : s.size <;> simp only [Size.bears, Size.admits, Wire.carries, hw, k] at b e4 <;>
+          omega
   | run c new a hw hr =>
-    obtain ⟨g, e1, e2, e3, _⟩ := h.sent c hw
+    obtain ⟨g, e1, e2, e3, e4⟩ := h.sent c hw
     obtain ⟨hin, hbar⟩ := filed_le h g hr
     have l : a.outs.length = min c.hi (s.receipts ++ new).length - c.lo := by
       rw [hr.outs]; simp [List.length_drop, List.length_take]
@@ -280,16 +373,18 @@ theorem step_inv (h : Inv s) (st : Step s t) : Inv t := by
     refine ⟨?_, hin, h.prep,
       fun d m => good_grow (h.strays d m) (by simp) (Nat.le_refl _) (fun _ m => Or.inl m),
       fun d e => by simp at e, fun d b e => ?_, h.stales, h.rises, ?_, h.burnt,
-      fun b m => ⟨hbar b m, (h.barred b m).2⟩⟩
+      by simpa [Wire.carries, hw] using h.sentBy, fun b m => ⟨hbar b m, (h.barred b m).2⟩⟩
     · show s.known = (s.receipts ++ new).take s.known.length
       rw [List.take_append_of_le_length kl]; exact h.known
     · simp only [Wire.told.injEq] at e; obtain ⟨rfl, rfl⟩ := e
       have r := g.reach
       have m := g.made
-      refine ⟨ran_joins hr h.known e1 r (by omega), fun q => ?_, fun q => ?_⟩
+      refine ⟨ran_joins hr h.known e1 r (by omega), fun q => ?_, fun q => ?_,
+        e1, ?_, e2, m, e4⟩
       · obtain ⟨u, v⟩ := hr.stale q
         show s.prep ≤ s.known.length + _ ∧ s.known.length + _ < s.made; omega
       · have := hr.first q e2; omega
+      · show s.known.length + a.outs.length ≤ c.hi; omega
     · have := h.runs
       simp only [owed, left, hw, List.length_cons, List.length_append] at this ⊢; omega
   | stray a b c new x hs hr =>
@@ -299,7 +394,7 @@ theorem step_inv (h : Inv s) (st : Step s t) : Inv t := by
         receipts := s.receipts ++ new, strays := a ++ b, runs := s.runs + new.length + 1 } d :=
       fun g => good_grow g (by simp) (Nat.le_refl _) (fun _ m => Or.inl m)
     refine ⟨?_, hin, h.prep, fun d m => grow (h.strays d ?_), fun d e => ?_, fun d y e => ?_,
-      h.stales, h.rises, ?_, h.burnt, fun b m => ⟨hbar b m, (h.barred b m).2⟩⟩
+      h.stales, h.rises, ?_, h.burnt, h.sentBy, fun b m => ⟨hbar b m, (h.barred b m).2⟩⟩
     · show s.known = (s.receipts ++ new).take s.known.length
       rw [List.take_append_of_le_length kl]; exact h.known
     · rw [hs]; simp only [List.mem_append, List.mem_cons] at m ⊢
@@ -316,7 +411,7 @@ theorem step_inv (h : Inv s) (st : Step s t) : Inv t := by
         simp only [owed, left, k, hs, List.length_cons, List.length_append] at this ⊢ <;> omega
   | strayFail a b c n hs =>
     refine ⟨h.known, h.filed, h.prep, fun d m => ?_, fun d e => ?_, h.told, h.stales, h.rises, ?_,
-      h.burnt, h.barred⟩
+      h.burnt, h.sentBy, h.barred⟩
     · refine good_grow (h.strays d ?_) (Nat.le_refl _) (Nat.le_refl _) (fun _ m => Or.inl m)
       rw [hs]; simp only [List.mem_append, List.mem_cons] at m ⊢
       rcases m with m | m <;> simp [m]
@@ -326,11 +421,11 @@ theorem step_inv (h : Inv s) (st : Step s t) : Inv t := by
       cases k : s.wire <;>
         simp only [owed, left, k, hs, List.length_cons, List.length_append] at this ⊢ <;> omega
   | hear c a hw =>
-    obtain ⟨u, v, _⟩ := h.told c a hw
+    obtain ⟨u, v, w, x1, x2, x3, x4, x5⟩ := h.told c a hw
     refine ⟨by simpa [hear] using u, h.filed, ?_,
       fun c m => good_grow (h.strays c m) (Nat.le_refl _) (Nat.le_refl _) (fun _ m => Or.inl m),
       fun d e => by simp [hear] at e, fun d b e => by simp [hear] at e, ?_, ?_, ?_,
-      ?_, h.barred⟩
+      ?_, ?_, h.barred⟩
     · simp only [hear]; split
       · exact Nat.le_refl _
       · exact h.prep
@@ -348,18 +443,25 @@ theorem step_inv (h : Inv s) (st : Step s t) : Inv t := by
         simp only [hear, k, ↓reduceIte, List.pairwise_cons]
         exact ⟨fun n m => by have := h.stales n m; omega, h.rises⟩
     · have := h.runs; simp only [owed, left, hw, hear] at this ⊢; exact this
-    · have := h.burnt
+    · have b := Size.reach_pays h.burnt (Nat.le_add_right _ a.outs.length)
       simp only [hear, List.length_append]
-      cases k : s.size with
-      | whole => simp only [Size.heard, Size.pays, k] at this ⊢; omega
-      | cut most through =>
-        simp only [Size.heard, k] at this ⊢
-        split <;> simp only [Size.pays] at this ⊢ <;> omega
+      cases q : a.stale
+      · exact Size.filed_pays b (w q)
+      · exact b
+    · have b := h.sentBy
+      have p := h.prep
+      rw [hw, Wire.carries] at b
+      simp only [hear, List.length_append, Wire.carries, Nat.add_zero]
+      cases q : a.stale
+      · exact Size.filed_bears b x5 (w q) (by omega)
+      · have v := v q
+        exact Size.stale_bears b (by omega) (by omega)
   | close =>
-    have grow : ∀ {c}, Good s c → Good { s with wire := .idle, strays := left s } c := fun g =>
+    have grow : ∀ {c}, Good s c →
+        Good { s with wire := .idle, strays := left s, unheard := s.unheard + s.wire.carries } c := fun g =>
       good_grow g (Nat.le_refl _) (Nat.le_refl _) (fun _ m => Or.inl m)
     refine ⟨h.known, h.filed, h.prep, fun c m => grow ?_, fun c e => by simp at e,
-      fun c a e => by simp at e, h.stales, h.rises, ?_, h.burnt, h.barred⟩
+      fun c a e => by simp at e, h.stales, h.rises, ?_, h.burnt, ?_, h.barred⟩
     · cases k : s.wire <;> simp only [left, k] at m
       · exact h.strays c m
       · rcases List.mem_cons.mp m with rfl | m
@@ -367,12 +469,14 @@ theorem step_inv (h : Inv s) (st : Step s t) : Inv t := by
         · exact h.strays c m
       · exact h.strays c m
     · have := h.runs; simp only [owed, left] at this ⊢; exact this
+    · have := h.sentBy
+      cases k : s.size <;> simp only [Size.bears, Wire.carries, k] at this ⊢ <;> omega
 
 theorem reach_inv (h : Reach s) : Inv s := by
   induction h with
   | init => exact ⟨rfl, Nat.le_refl _, Nat.le_refl _, by simp [init], by simp [init],
       by simp [init], by simp [init], by simp [init], by simp [init, owed, left],
-      Nat.le_refl _, by simp [init]⟩
+      by simp [init, Size.pays], by simp [init, Size.bears], by simp [init]⟩
   | step _ st ih => exact step_inv ih st
 
 /-- What the device knows of its records is their receipts. -/
@@ -399,9 +503,9 @@ theorem calls_reach (h : Reach s) : ∀ c ∈ left s, c.lo ≤ s.receipts.length
 
 /-- An answer heard settles a record, or was `stale` and prepares everything made. -/
 theorem heard_moves (h : Reach s) (hw : s.wire = .told c a) :
-    s.known.length < (hear s a).known.length ∨ (a.stale = true ∧ (hear s a).prep = s.made) := by
+    s.known.length < (hear s c a).known.length ∨ (a.stale = true ∧ (hear s c a).prep = s.made) := by
   cases k : a.stale
-  · have := ((reach_inv h).told c a hw).2.2 k
+  · have := ((reach_inv h).told c a hw).2.2.1 k
     left; simp only [hear, List.length_append]; omega
   · right; simp [hear, k]
 
@@ -420,6 +524,27 @@ theorem burnt_bound (h : Reach s) : s.burnt ≤ 2 * s.made + s.lone := by
   have i := reach_inv h
   have := i.burnt; have := known_le i; have := i.filed
   cases k : s.size <;> simp only [Size.pays, k] at * <;> omega
+
+/-- The records every push carried: at most seven a record made, whatever stops a push partway and
+however often, and those of pushes that carried one record and failed, or went unheard. -/
+theorem sent_bound (h : Reach s) : s.sent ≤ 7 * s.made + s.lone + s.unheard + s.wire.carries := by
+  have i := reach_inv h
+  have := i.sentBy; have := known_le i; have := i.filed; have := i.prep
+  cases k : s.size <;> simp only [Size.bears, k] at * <;> omega
+
+/-- Every push carries a record, so the pushes end with the records: no backlog keeps a device
+halving and doubling. -/
+theorem pushes_bound (h : Reach s) :
+    s.pushes ≤ 7 * s.made + s.lone + s.unheard + s.wire.carries := by
+  refine Nat.le_trans ?_ (sent_bound h)
+  induction h with
+  | init => exact Nat.le_refl _
+  | step _ st ih => cases st <;> simp only [Embedded.Batched.hear] at * <;> omega
+
+/-- While a record waits and no push is out, a push may carry it: the limit is never none. -/
+theorem admits_one (h : Reach s) : s.size.admits 1 := by
+  have := (reach_inv h).burnt
+  cases k : s.size <;> simp only [Size.pays, Size.admits, k] at * <;> omega
 
 /-- A call that is no record waits until every record made before it is filed, and no record made
 after it is filed before it runs. -/
