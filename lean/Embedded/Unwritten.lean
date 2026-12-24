@@ -31,6 +31,8 @@ says what they were shown (sync/auth/partitions.yaml, Clear). The count goes on 
 clear is a landing, and every one before it is let go, so none is named again (`cleared_unnamed`) and
 a call typed before the clear is refused. With the count begun again at 0 such a call named a
 landing taken since, and was diffed at a value its client was never shown (`restarted_deletes`).
+A field a queued record writes keeps its held state across the clear, and its own sequence judges
+such a call there (fields/base.yaml, Restart), which this model leaves out.
 
 The rule before took no landing for the page, and diffed the call at the row as it stands
 (`old_deletes`).

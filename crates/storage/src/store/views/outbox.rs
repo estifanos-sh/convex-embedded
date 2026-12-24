@@ -63,6 +63,13 @@ pub struct Waited {
     pub landed: Option<i64>,
 }
 
+impl Waited {
+    pub(crate) const LOST: Self = Self {
+        witness: Witness::Crossed,
+        landed: None,
+    };
+}
+
 #[derive(Default)]
 pub struct Requeued {
     /// docs/spec/storage/outbox.md, Reconcile
@@ -214,13 +221,7 @@ impl Outbox<'_> {
                 )?;
                 // docs/spec/fields/base.yaml, Restart
                 if witness.crossed() {
-                    txn.laid_write(
-                        mutation_id,
-                        Waited {
-                            witness,
-                            landed: None,
-                        },
-                    )?;
+                    txn.laid_write(mutation_id, Waited::LOST)?;
                 }
                 txn.origin_record_put(
                     mutation_id.as_bytes(),
@@ -243,6 +244,11 @@ impl Outbox<'_> {
                 // docs/spec/storage/outbox.md, Crossed
                 let identity = txn.identity_key.read();
                 if txn.laid_read(&identity, mutation_id)?.is_none() {
+                    // docs/spec/runtime/kernel.yaml, Passed
+                    let waited = match waited.landed {
+                        Some(landed) if !txn.landing_named(landed)? => Waited::LOST,
+                        _ => waited,
+                    };
                     txn.laid_write(mutation_id, waited)?;
                 }
                 Ok(())

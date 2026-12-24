@@ -2010,6 +2010,12 @@ impl Txn<'_> {
         Ok(awaited)
     }
 
+    /// docs/spec/runtime/kernel.yaml, Passed
+    pub(crate) fn landing_named(&self, landing: i64) -> Result<bool, StorageError> {
+        let holds = self.holds()?;
+        Ok(u64::try_from(landing).is_ok_and(|landing| holds.replaced.named(landing)))
+    }
+
     /// docs/spec/runtime/kernel.yaml, Acked, Passed
     pub(crate) fn held_names(&self, told: &[Named]) -> Result<(), StorageError> {
         let gone = self.fields_replica()?.gone;

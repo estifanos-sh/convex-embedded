@@ -93,6 +93,8 @@ const OLDER_RED: &str = "a member's app reopens, and another member's mark lands
 const STAYED_RED: &str = "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows, their core open throughout: the deployment keeps both marks (fields/base.yaml, Landed; principles.yaml, NoLoss)";
 /// The cleared part's verdict text.
 const CLEARED_RED: &str = "a member who only read a text clears their data, and another member's mark lands after it: a keystroke they typed before the clear, made after it or waiting since, is refused to the page that typed it, which types it again and it lands, or, that page gone, kept with its text across a reopen, and one typed a landing behind since lands, the deployment keeping every other mark once (sync/auth/partitions.yaml, Clear; runtime/kernel.yaml, Acked, Passed; principles.yaml, NoLoss)";
+/// The passed part's verdict text.
+const PASSED_RED: &str = "a member who only reads a text types a keystroke into one their page moved past, or read before they cleared their data, and it waits, their app reopened or not: it is refused to the page that typed it, or, the app reopened, kept with its text, and the deployment keeps the other member's every mark (runtime/kernel.yaml, Acked, Passed; sync/auth/partitions.yaml, Clear; principles.yaml, NoLoss)";
 /// The seeded part's verdict text.
 const SEEDED_RED: &str = "a member reads a text, goes offline, and types their own mark into the text they were shown while another member's mark lands: once back, the deployment and both devices keep both marks (fields/log.yaml, Unlanded; principles.yaml, NoLoss)";
 /// The outside part's verdict text.
@@ -1465,9 +1467,9 @@ fn cleared(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
             faults.extend(cleared_by(pack, program, &dir, (read, before))?);
         }
     }
-    for queued in [false, true] {
+    for queued in [Queued::Nothing, Queued::Apart, Queued::Same] {
         for maker in [Maker::Stays, Maker::Leaves, Maker::Reopens] {
-            let dir = dir.join(format!("cleared-waiting-{queued}-{maker:?}"));
+            let dir = dir.join(format!("cleared-waiting-{queued:?}-{maker:?}"));
             let by = Relaunch::Cleared { queued, maker };
             faults.extend(waited_by(pack, program, &dir, by)?);
         }
@@ -2447,7 +2449,17 @@ enum Relaunch {
     Rotated,
     /// He clears his data, a write of his own unsent or none, then Alice's mark lands on his device
     /// (docs/spec/sync/auth/partitions.yaml, Clear).
-    Cleared { queued: bool, maker: Maker },
+    Cleared { queued: Queued, maker: Maker },
+}
+
+/// The write of his own unsent when he clears his data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Queued {
+    Nothing,
+    /// Another note.
+    Apart,
+    /// The same text, whose held state its record keeps past the clear.
+    Same,
 }
 
 /// Where the page that typed a waiting keystroke is once its refusal comes.
@@ -2483,7 +2495,7 @@ fn kept_both(by: Relaunch, deployment: &str, codes: &[String]) -> Vec<String> {
 /// The second device of [`waited_by`]'s world.
 const FRESH: usize = 2;
 
-/// Alice and Bob's second device, each having marked the note's text once, and the note.
+/// Alice and Bob's second device, each reading a note's text, and the note.
 fn unapproved(pack: &str, program: &str, dir: &Path) -> Result<(World, Value), String> {
     let mut world = super::parked::booted(pack, program, dir)?;
     let id = world.socket.write("notes:create", &serde_json::json!({}))?;
@@ -2508,13 +2520,6 @@ fn unapproved(pack: &str, program: &str, dir: &Path) -> Result<(World, Value), S
         read_text(&mut world, at, &note)?;
     }
     world.settle_within(ROUNDS)?;
-    for (at, by) in [(0, 0), (FRESH, 1)] {
-        let first =
-            marked(&shown_text(&world, at)?, by, 0).ok_or("the text has no paragraph to mark")?;
-        let landed = world.peers.get(at).ok_or("no such device")?.driven.landed;
-        retitled(&mut world, at, &titled(&note, first), landed)?;
-        world.settle_within(ROUNDS)?;
-    }
     Ok((world, note))
 }
 
@@ -2531,26 +2536,40 @@ fn unapproved(pack: &str, program: &str, dir: &Path) -> Result<(World, Value), S
 )]
 fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<String>, String> {
     let (mut world, note) = unapproved(pack, program, dir)?;
+    for (at, by) in [(0, 0), (FRESH, 1)] {
+        let first =
+            marked(&shown_text(&world, at)?, by, 0).ok_or("the text has no paragraph to mark")?;
+        let landed = world.peers.get(at).ok_or("no such device")?.driven.landed;
+        retitled(&mut world, at, &titled(&note, first), landed)?;
+        world.settle_within(ROUNDS)?;
+    }
     let retitle = |title: String| object(&[("id", note.clone()), ("title", Value::String(title))]);
+    let queued = match by {
+        Relaunch::Cleared { queued, .. } => queued,
+        _ => Queued::Nothing,
+    };
+    let landed = world.peer(FRESH)?.driven.landed;
+    let made = match queued {
+        Queued::Nothing => "returned".to_owned(),
+        Queued::Apart => called(&mut world, FRESH, "notes:create", &object(&[]), landed)?.1,
+        Queued::Same => {
+            let shown = shown_text(&world, FRESH)?;
+            called(
+                &mut world,
+                FRESH,
+                "notes:retitle",
+                &ended(&note, &shown, 1, 2),
+                landed,
+            )?
+            .1
+        }
+    };
+    if made != "returned" {
+        return Err(format!("{by:?}: his unsent write answered {made:?}"));
+    }
     let shown = shown_text(&world, FRESH)?;
     let landed = world.peer(FRESH)?.driven.landed;
-    if matches!(by, Relaunch::Cleared { queued: true, .. }) {
-        let made = called(&mut world, FRESH, "notes:create", &object(&[]), landed)?.1;
-        if made != "returned" {
-            return Err(format!("{by:?}: his create answered {made:?}"));
-        }
-    }
-    let vault = object(&[
-        ("run", Value::String("waited".to_owned())),
-        (
-            "pay",
-            object(&[
-                ("owner", Value::String("bob".to_owned())),
-                ("salary", Value::Float64(1.0)),
-            ]),
-        ),
-    ]);
-    let (_, made) = called(&mut world, FRESH, "vaults:create", &vault, landed)?;
+    let made = vaulted(&mut world, landed)?;
     let his = marked(&shown, 1, 1).ok_or("the text has no paragraph to mark")?;
     let leaves = matches!(
         by,
@@ -2644,8 +2663,15 @@ fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<
                 codes.extend(heard.map(|answer| code_of(&kind_of(&answer))));
                 again(&mut world, FRESH, &note)?
             }
+            Maker::Leaves | Maker::Reopens if queued == Queued::Same && codes.is_empty() => {
+                Vec::new()
+            }
             Maker::Leaves | Maker::Reopens => unkept(&mut world, FRESH, &keystroke)?,
         });
+        faults.extend(miscounted(
+            &deployment,
+            &[("[w1r2]".to_owned(), usize::from(queued == Queued::Same))],
+        ));
     }
     world.socket.close();
     let (alice, bob) = (deployment.contains("[w0r1]"), deployment.contains("[w1r1]"));
@@ -2654,6 +2680,101 @@ fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<
         serde_json::json!({ "waited": format!("{by:?}"), "from": landed, "alice": alice, "bob": bob, "rejected": codes, "faults": faults })
     );
     faults.extend(kept_both(by, &deployment, &codes));
+    Ok(faults)
+}
+
+/// A sealed vault Bob makes on his second device, which waits for its keys: what it answered.
+fn vaulted(world: &mut World, landed: Option<i64>) -> Result<String, String> {
+    let vault = object(&[
+        ("run", Value::String("waited".to_owned())),
+        (
+            "pay",
+            object(&[
+                ("owner", Value::String("bob".to_owned())),
+                ("salary", Value::Float64(1.0)),
+            ]),
+        ),
+    ]);
+    Ok(called(world, FRESH, "vaults:create", &vault, landed)?.1)
+}
+
+/// Bob's second device only reads a text; Alice's marks land there and his page moves past the text
+/// it first showed, so nothing names that landing. A keystroke typed into that text then waits
+/// behind a sealed call, his app closing and opening again or not (runtime/kernel.yaml, Passed).
+/// Or he clears his data before her last mark, which lets that landing go too
+/// (sync/auth/partitions.yaml, Clear).
+fn passed_by(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (marks, clears, reopens): (u32, bool, bool),
+) -> Result<Vec<String>, String> {
+    let (mut world, note) = unapproved(pack, program, dir)?;
+    world.peer_mut(FRESH)?.driven.applies = true;
+    let (shown, stood) = (shown_text(&world, FRESH)?, world.peer(FRESH)?.driven.landed);
+    for round in 0..marks {
+        if clears && round + 1 == marks {
+            reset(&mut world, FRESH)?;
+            world.settle_within(ROUNDS)?;
+        }
+        let hers = ended(&note, &shown_text(&world, 0)?, 0, round);
+        let landed = world.peer(0)?.driven.landed;
+        retitled(&mut world, 0, &hers, landed)?;
+        world.settle_within(ROUNDS)?;
+    }
+    let stands = world.peer(FRESH)?.driven.landed;
+    let made = vaulted(&mut world, stands)?;
+    let typed = ended(&note, &shown, 1, 0);
+    let (call, waits) = called(&mut world, FRESH, "notes:retitle", &typed, stood)?;
+    if [made.as_str(), waits.as_str()] != ["waiting", "waiting"] {
+        return Err(format!(
+            "the calls answered {made:?} and {waits:?}, not waiting"
+        ));
+    }
+    if reopens {
+        world.restart_between(FRESH, true, &|_| Ok(()))?;
+        read_text(&mut world, FRESH, &note)?;
+        world.settle_within(ROUNDS)?;
+    }
+    super::reseated::unlocked(&mut world, FRESH, 1)?;
+    world.settle_within(ROUNDS)?;
+    let deployment = deployed(&mut world, &note)?;
+    let heard = world.peer_mut(FRESH)?.driven.settled(call);
+    let heard = heard.map(|answer| code_of(&kind_of(&answer)));
+    let kept = rejected(&mut world, FRESH)?;
+    let mut faults = if reopens {
+        unkept(&mut world, FRESH, &typed)?
+    } else {
+        again(&mut world, FRESH, &note)?
+    };
+    world.socket.close();
+    let world = format!("{marks} marks landed, clears {clears}, reopens {reopens}");
+    eprintln!(
+        "{}",
+        serde_json::json!({ "passed": world, "named": stood, "stands": stands, "heard": heard, "kept": kept })
+    );
+    if !reopens && heard.as_deref() != Some("EMBEDDED_REJECTED") {
+        faults.push(format!("his keystroke answered {heard:?}"));
+    }
+    let mut counted: Vec<_> = (0..marks)
+        .map(|round| (format!("[w0r{round}]"), 1))
+        .collect();
+    counted.push(("[w1r0]".to_owned(), 0));
+    faults.extend(miscounted(&deployment, &counted));
+    Ok(faults
+        .into_iter()
+        .map(|fault| format!("{world}: {fault}"))
+        .collect())
+}
+
+fn passed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for marks in [1, 3] {
+        for (clears, reopens) in [(false, false), (false, true), (true, false), (true, true)] {
+            let dir = dir.join(format!("passed-{marks}-{clears}-{reopens}"));
+            faults.extend(passed_by(pack, program, &dir, (marks, clears, reopens))?);
+        }
+    }
     Ok(faults)
 }
 
@@ -8444,6 +8565,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("alone") => Some((alone as Part, ALONE_RED)),
         Some("own") => Some((own as Part, OWN_RED)),
         Some("cleared") => Some((cleared as Part, CLEARED_RED)),
+        Some("passed") => Some((passed as Part, PASSED_RED)),
         Some("newer") => Some((newer as Part, NEWER_RED)),
         Some("mixed") => Some((mixed as Part, MIXED_RED)),
         Some("parked") => Some((parked as Part, PARKED_RED)),
@@ -8482,7 +8604,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|begun|cleared|idle|lagging|away|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed|barred|split <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|begun|cleared|passed|idle|lagging|away|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed|barred|split <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };

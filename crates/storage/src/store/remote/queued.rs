@@ -553,12 +553,8 @@ impl Txn<'_> {
         if let Some(waited) = self.laid_read(identity, mutation_id)? {
             return Ok(waited);
         }
-        let crossed = Waited {
-            witness: Witness::Crossed,
-            landed: None,
-        };
-        self.laid_write(mutation_id, crossed)?;
-        Ok(crossed)
+        self.laid_write(mutation_id, Waited::LOST)?;
+        Ok(Waited::LOST)
     }
 
     /// docs/spec/storage/outbox.md, Crossed
