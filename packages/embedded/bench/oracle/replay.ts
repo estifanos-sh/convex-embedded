@@ -461,8 +461,6 @@ const LEFT: readonly {
       : []),
   ];
 });
-/** {@link Replay.unsettled}'s row in `reds/`. */
-export const BACKLOGGED = "a push reads each set member before it that no settle folded";
 /** {@link Replay.overlong}'s row in `reds/`. */
 export const UNCODED = "a write a settle refused names no code";
 /** {@link Replay.overlong}: the items its list starts at. */
@@ -1376,6 +1374,75 @@ export class Replay {
             .docs(this.#store.scoped(App.TABLE))
             .find((doc) => doc.key === key);
           out.shows = valueItems(valueField(Registry.value(row?.folio), "names")).length;
+        });
+        return out;
+      } catch (error) {
+        if (error instanceof Stop) return { ...out, failure: error.failure };
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/fields/log.yaml, Stamped: a device adds a member to a set a row's logged
+   * {@link FOLIO} holds, on a snapshot taken before another added and removed it, and commits once
+   * both settled: the members the row then shows, and whether the add's stamp stands below the
+   * last folded write's commit. */
+  async overtaken(): Promise<{ failure?: Failure; names: string[]; late: boolean }> {
+    return await this.#quiet(async () => {
+      const out = { names: new Array<string>(), late: false };
+      try {
+        await this.#guard(async () => {
+          const { key, id, kind, granted } = await this.#disclosed(FOLIO, { text: "", parts: [] });
+          const fold = new Fold(kind, Fold.TOP);
+          const written = (names: string[]): Value => ({ text: "", parts: [], names });
+          let clock = 0;
+          const write = async (names: string[]): Promise<void> => {
+            const [sent, next] = this.#lay(
+              key,
+              id,
+              fold,
+              written(names),
+              clock,
+              granted,
+              REPLICA,
+              FOLIO,
+            );
+            clock = next;
+            await this.#push([sent]);
+            await this.#registry.drain(JOBS);
+            fold.settle(Writer.replica(REPLICA), sent.counter + 1, this.#store.now);
+          };
+          await write(["kept"]);
+          const from = Fold.decode(kind, Fold.TOP, fold.encode());
+          const at = this.#store.now;
+          await write(["kept", "taken"]);
+          await write(["kept"]);
+          const other = "e2".repeat(16);
+          const [sent] = this.#lay(
+            key,
+            id,
+            from,
+            written(["kept", "taken"]),
+            0,
+            granted,
+            other,
+            FOLIO,
+          );
+          await this.#push([sent], other, at);
+          const { hex } = Writer.replica(other);
+          const root = this.#store.docs("fieldRoots").find(({ upTo }) => upTo !== undefined);
+          const row = this.#store.docs("fieldLog").find(({ writer }) => writer === hex);
+          if (row === undefined || !(row.row instanceof ArrayBuffer))
+            this.#fail("threw", "the late add logged no row");
+          const upTo = valueField(Registry.value(root?.upTo), "ts");
+          out.late =
+            typeof upTo === "bigint" &&
+            BigInt(Logged.decode(new Uint8Array(row.row)).stamp) < upTo / 1000n;
+          await this.#registry.drain(JOBS);
+          const shown = this.#store
+            .docs(this.#store.scoped(App.TABLE))
+            .find((doc) => doc.key === key);
+          out.names = valueItems(valueField(Registry.value(shown?.folio), "names")).map(valueText);
         });
         return out;
       } catch (error) {

@@ -42,7 +42,7 @@ import { Insertions } from "./sequenced/insertions";
 import { Judged } from "./sequenced/judged";
 import { Handed } from "./sequenced/handed";
 import { Lineage } from "./sequenced/lineage";
-import { closedRow, logBorn, logPrior } from "./sequenced/log";
+import { closedRow, logBorn, logPrior, stamp } from "./sequenced/log";
 import { Outcome } from "./outcome";
 import { Spent } from "./spent";
 import {
@@ -61,7 +61,7 @@ import { Room as Rooms } from "./room";
 import { Stamp } from "./stamp";
 import { Tail, tailValidator } from "./sequenced/tail";
 import { View } from "./sequenced/view";
-import { stamp, Author } from "./sequenced/author";
+import { Author } from "./sequenced/author";
 import { Uploads } from "./uploads";
 import type { Carried } from "./carried";
 import { Unfiled, type Unfile } from "./unfiled";

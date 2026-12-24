@@ -633,7 +633,7 @@ export class Field {
       }
       const newest = new Newest(writes, after.knows);
       const [unreached, omitted, presence] = await Promise.all([
-        new Registers(this.db, this.ref)
+        new Registers(this.db, this.ref, this.past)
           .cuts(plain, newest)
           .then(
             async (cuts) =>
@@ -701,7 +701,7 @@ export class Field {
   async #presence(differing: readonly Write[], newest: Newest): Promise<Cut[]> {
     if (this.root?.removed !== true && differing.every(({ slot }) => slot !== PRESENCE_SLOT))
       return [];
-    const present = await new Registers(this.db, this.ref).present(newest);
+    const present = await new Registers(this.db, this.ref, this.past).present(newest);
     return [{ kind: "presence", path: [], present: present !== false, field: this.kind }];
   }
 
@@ -729,7 +729,7 @@ export class Field {
     const present = await Promise.all(
       declared.map(
         async ({ path, key }) =>
-          await new Registers(this.db, this.ref).set({ kind: "map", path }, key, newest),
+          await new Registers(this.db, this.ref, this.past).set({ kind: "map", path }, key, newest),
       ),
     );
     return declared.flatMap(({ path, key, kind }, at): Cut[] => {
@@ -744,7 +744,7 @@ export class Field {
   async presented(value: Value | undefined, rows: readonly Logged[]): Promise<Value | undefined> {
     const writes = this.#routed(rows).filter(({ slot }) => slot === PRESENCE_SLOT);
     if (this.root?.removed !== true && writes.length === 0) return value;
-    const present = await new Registers(this.db, this.ref).present(
+    const present = await new Registers(this.db, this.ref, this.past).present(
       new Newest(writes, this.shown.knows),
     );
     return presentValue(this.kind, value, present !== false);
@@ -1231,7 +1231,7 @@ export class Field {
       const newest = new Newest(writes, after.knows);
       const [registers, omitted, presence] = await Promise.all([
         this.#plain(Field.#plainly(differing), rows).then(
-          async (plain) => await new Registers(this.db, this.ref).cuts(plain, newest),
+          async (plain) => await new Registers(this.db, this.ref, this.past).cuts(plain, newest),
         ),
         this.#omitted(routes.values(), differing, newest),
         this.#presence(differing, newest),

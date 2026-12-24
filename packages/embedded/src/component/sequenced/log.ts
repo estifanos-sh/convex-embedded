@@ -17,6 +17,7 @@ import type {
   Shown,
   Slice,
   Spelled,
+  Stamped,
   Stated,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Tail } from "../../../../../docs/spec/fields/feeds.yaml";
@@ -69,6 +70,9 @@ export interface Past {
 export const OWN = 9_223_372_036_854_775_807n;
 
 export const ORIGIN: Past = { ts: 0n, seq: 0 };
+
+/** {@link Stamped} */
+export const stamp = (ts: bigint): number => Number(ts / 1000n);
 
 /** {@link Cursor} */
 export const CLOSED = Number.MAX_SAFE_INTEGER;

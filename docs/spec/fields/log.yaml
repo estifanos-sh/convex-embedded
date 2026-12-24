@@ -459,7 +459,10 @@ Containers:
 Keyed:
   rule: >-
     A map key, set member or cell is one insert-only document per write, the highest `(stamp, writer,
-    counter)` standing: no order of arrival changes the answer, and a read costs what the key holds.
+    counter)` standing: no order of arrival changes the answer, and a read costs what the key holds. Only a
+    fold stores one, moving the root's cursor to or past its row's commit in the same transaction, so no stored stamp
+    exceeds `floor(ts / 1000)` of the cursor (Stamped), and an unfolded write stamped past that is rendered without reading
+    them.
   from: [fields/conflicts.Keyed]
 
 Exact:

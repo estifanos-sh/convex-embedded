@@ -81,7 +81,11 @@ export class Render {
           const write = registerWrite(route, op, row, index);
           return write === undefined ? [] : [write];
         });
-        const winners = await new Registers(field.db, field.ref).all(route, writes, knows);
+        const winners = await new Registers(field.db, field.ref, field.past).all(
+          route,
+          writes,
+          knows,
+        );
         if (kind.kind === "cell") return winners.get(CELL)?.value;
         if (kind.kind === "set")
           return [...winners.values()].flatMap(({ value }) => (value === undefined ? [] : [value]));

@@ -60,6 +60,7 @@ import {
   logAffords,
   logFeed,
   logFirst,
+  stamp,
   logFull,
   logPast,
   logDot,
@@ -81,7 +82,7 @@ import { Display } from "./sequenced/display";
 import { Tail, type Tailed, tailValidator } from "./sequenced/tail";
 import { ownerValidator, stepValidator } from "./pushed";
 import { View } from "./sequenced/view";
-import { type Compiled, stamp, Author } from "./sequenced/author";
+import { type Compiled, Author } from "./sequenced/author";
 import type {
   Adopted,
   Collected,

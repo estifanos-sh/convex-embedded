@@ -33,16 +33,7 @@ import type { Json } from "../runner/json";
 import { Reds } from "./reds";
 import { Told } from "./told";
 import { Waited } from "./waited";
-import {
-  BACKLOGGED,
-  BURIES,
-  type Jotted,
-  LENGTHY,
-  Replay,
-  type Trailed,
-  UNCODED,
-  UNOWNED,
-} from "./replay";
+import { BURIES, type Jotted, LENGTHY, Replay, type Trailed, UNCODED, UNOWNED } from "./replay";
 import { MASK } from "./app";
 import { SAME } from "./walked";
 import { Builders } from "./builders";
@@ -2119,21 +2110,23 @@ export class Growth {
 
   /** docs/spec/principles.yaml, Cost, OnePath: a push that adds members to a logged set reads no
    * more for those pushed before it that no settle folded ({@link Replay.unsettled}): 100 of them
-   * against 1,000. `UNSETTLED` names another size of record: at 250, Convex's reads refuse the 17th. */
+   * against 1,000, and a member added on a snapshot before its removal, committed after it folded, stays
+   * removed ({@link Replay.overtaken}). `UNSETTLED` names another size of record. */
   static async unsettled(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const added = Number(process.env.UNSETTLED ?? "100");
     const records = added === 100 ? 11 : 17;
     const { failure, answers, ranges, shows } = await new Replay(SEED).unsettled(records, added);
     const wrong = failure !== undefined || shows !== records * added;
-    const grew = (ranges.at(-1) ?? 0) > 2 * (ranges[1] ?? 0);
-    const listed = Replay.listed(BACKLOGGED) !== undefined;
+    const grew = (ranges.at(-1) ?? 0) > (ranges[1] ?? 0);
     print(
-      `growth: ${wrong ? "RED " : ""}deployment ${records} records each add ${added} members to a set, none settled between: ${ranges.join()} index ranges a push, answered ${[...new Set(answers)].join(", ")}, the row shows ${shows}${failure === undefined ? "" : `, ${failure.message}`}`,
+      `growth: ${wrong || grew ? "RED " : ""}deployment ${records} records each add ${added} members to a set, none settled between: ${ranges.join()} index ranges a push, answered ${[...new Set(answers)].join(", ")}, the row shows ${shows}${failure === undefined ? "" : `, ${failure.message}`}`,
     );
-    if (grew) print(`growth: ${listed ? "listed" : "RED"} deployment ${BACKLOGGED}`);
-    else if (listed)
-      print(`growth: RED deployment ${BACKLOGGED} no longer: delete its row in bench/oracle/reds/`);
-    return { failed: Number(wrong) + Number(grew !== listed) };
+    const late = await new Replay(SEED).overtaken();
+    const lost = late.failure !== undefined || !late.late || late.names.join() !== "kept";
+    print(
+      `growth: ${lost ? "RED " : ""}deployment a member added on a snapshot before its removal, committed after it folded: ${late.late ? "stamped below the fold" : "stamped past the fold"}, the row shows ${late.names.join()}${late.failure === undefined ? "" : `, ${late.failure.message}`}`,
+    );
+    return { failed: Number(wrong || grew) + Number(lost) };
   }
 
   /** docs/spec/fields/log.yaml, Dead; docs/spec/principles.yaml, Cost: the settle that buries a

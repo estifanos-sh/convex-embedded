@@ -8,9 +8,10 @@ import type { MutationCtx, QueryCtx } from "../server";
 import type { Cut } from "./cut";
 import { pathSteps } from "./cut";
 import type { Known } from "./fragment";
+import { type Past, stamp } from "./log";
 import type { Newest } from "./newest";
 import { type Route, PRESENCE_SLOT, pathSlot } from "./route";
-import type { Adopted, Keyed, Removed } from "../../../../../docs/spec/fields/log.yaml";
+import type { Adopted, Keyed, Removed, Stamped } from "../../../../../docs/spec/fields/log.yaml";
 import type { Omitted } from "../../../../../docs/spec/fields/kinds.yaml";
 
 export interface Write {
@@ -70,12 +71,12 @@ export async function storeWrites(
   field: string,
   writes: readonly Write[],
 ): Promise<void> {
-  for (const { slot, key, stamp, writer, counter, index, value } of writes)
+  for (const { slot, key, stamp: stamped, writer, counter, index, value } of writes)
     await db.insert("fieldKeys", {
       field,
       slot,
       key,
-      stamp,
+      stamp: stamped,
       writer,
       counter,
       index,
@@ -88,13 +89,16 @@ export class Registers {
   constructor(
     private readonly db: QueryCtx["db"],
     private readonly field: string,
+    private readonly past: Past,
   ) {}
 
+  /** {@link Keyed}, {@link Stamped} */
   async #winner(
     { slot, key, route }: Pick<Write, "slot" | "key" | "route">,
     newest: Newest,
   ): Promise<Write | undefined> {
     const best = newest.get({ slot, key });
+    if (best !== undefined && best.stamp > stamp(this.past.ts)) return best;
     const { known } = newest;
     for await (const doc of this.db
       .query("fieldKeys")

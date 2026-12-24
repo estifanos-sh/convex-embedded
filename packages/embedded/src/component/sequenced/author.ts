@@ -14,7 +14,7 @@ import { Compile } from "./compile";
 import { type Cut, applyCuts, strayCuts } from "./cut";
 import { Field, type Owner } from "./field";
 import { Lineage, type Named as Pair, type Positions } from "./lineage";
-import { appendLog, logDots, logDot, logNamed } from "./log";
+import { appendLog, logDots, logDot, logNamed, stamp } from "./log";
 import { Render } from "./render";
 import type { Shows } from "./shows";
 import { Tail, type Tailed } from "./tail";
@@ -94,9 +94,6 @@ export interface Compiled {
   readonly named?: Pair[];
   readonly unstarted?: true;
 }
-
-/** {@link Stamped} */
-export const stamp = (snapshot: bigint): number => Number(snapshot / 1000n);
 
 export class Author {
   private readonly now: number;
