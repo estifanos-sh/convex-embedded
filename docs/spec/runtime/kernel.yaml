@@ -833,34 +833,42 @@ Watched:
 
 Acked:
   rule: >-
-    The floor below which the store's held fields keep no superseded landing is the least of the
-    records of its attached clients and the landings its unsettled calls name, or the head where
-    neither stands. A client's record is the latest landing it told the core it applied or a call of
-    its the core took named: a client that attaches names the landing it stands at, the last it
-    applied, and its record opens there, or at the floor where that passed it while it was away; one
-    that applied none has its record open at the first landing it is handed; and the record ends as
-    the client departs (runtime/tabs.yaml, Leave). A call names the landing its client stands at
-    (fields/base.yaml, Device; queries/watches.yaml, Taken) and holds it from the turn that takes it
-    until it settles, whatever joins, gates, orders or parks it, past its client's next landing and
-    its end, and across a reopen (storage/outbox.md, Parked), a forwarded one until the deployment
-    answers it. So a call that runs, whenever it does, finds every landing past the one it names,
-    and once every client stands at the head and no call waits the store keeps none
-    (`lean/Embedded/Acked.lean`, `named_kept`, `standing_kept`, `idle_empties`).
+    The store keeps what a landing it holds would be diffed at while the landing is named
+    (fields/base.yaml, Unwritten), and the floor below which its held fields keep no superseded
+    landing (fields/held.yaml, Floored) is the least landing named, or the head where none is. A
+    client names its record and each landing it was handed since, one that stands as none (Released)
+    naming nothing but by its calls, and an unsettled call names one. A client's record is the
+    latest landing it told the core it applied or a call of its the core took named: a client that
+    attaches names the landing it stands at, the last it applied, and its record opens there where
+    the store let go of nothing past it, else at the head; one that applied none has its record open
+    at the first landing it is handed. The record ends with its client, and a page's outlives its
+    worker, for a page that suspended still shows what it last applied: it stands until the page's
+    next worker attaches or its client ends (runtime/tabs.yaml, Leave, Carried). A value the store
+    keeps is saved with the pages that name it, so theirs outlast a worker that crashed and a leader
+    that ended, and an acknowledgement writes nothing unless it lets a value go. A call names the
+    landing its client stands at (fields/base.yaml, Device; queries/watches.yaml, Taken) and holds
+    it from the turn that takes it until it settles, whatever joins, gates, orders or parks it, past
+    its client's next landing and its end, and across a reopen (storage/outbox.md, Parked), a
+    forwarded one until the deployment answers it. So a call that runs, whenever it does, finds
+    every landing past the one it names, and once every client stands at the head and no call waits
+    the store keeps none (`lean/Embedded/Acked.lean`, `named_kept`, `standing_kept`,
+    `idle_empties`).
   from:
     [
       fields/base.Device,
       fields/base.Restart,
       queries/watches.Taken,
+      runtime/tabs.Carried,
       principles.NoLoss,
       principles.Cost,
     ]
 
 Passed:
   rule: >-
-    A call that names a landing below the floor (Acked), as a client that was away while the floor
-    passed it does, is refused `EMBEDDED_REJECTED` as one naming a state from before a reopen is
-    (fields/base.yaml, Restart), its edit kept where no caller is left to hear it, and never runs
-    at the head, whose landings its edit would take out.
+    A call that names a landing nothing kept (Acked), as one of a client whose landing was let go
+    before it attached does, is refused `EMBEDDED_REJECTED` as one naming a state from before a
+    reopen is (fields/base.yaml, Restart), its edit kept where no caller is left to hear it, and
+    never runs at the head, whose landings its edit would take out.
   from: [Acked, fields/base.Restart, principles.NoLoss, principles.Typed]
 
 Fenced:

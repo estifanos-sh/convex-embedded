@@ -7,6 +7,8 @@ applies. A client applies none while a call it made is untaken (queries/watches.
 the task in which the call read the landing it names, through its stage and its wait for a worker,
 so a call always names what its client stands at. A client that comes back names the landing it
 stands at, and its record opens there, or at the floor where that passed it while it was away. A
+page that suspends (`suspend`) is handed nothing more and shows what it last applied, so its record
+stands until it comes back or its client ends (`depart`, runtime/tabs.yaml, Carried). A
 call the core took holds the landing it names until it settles, whatever joins, gates, orders or
 parks it, past its client's next landing and its end, and across a reopen.
 
@@ -121,6 +123,8 @@ inductive Step (r : Rules) (w : World) : World → Prop where
   | settle (keep : Nat → Prop) (h : ∀ n, keep n → w.waiting n) : Step r w { w with
       waiting := keep
       held := fun m => w.held m ∧ keep m }
+  /-- A page's worker departs and the page lives on. -/
+  | suspend (c : Client) : Step r w { w with handed := put w.handed c (fun _ => False) }
   | depart (c : Client) (h : r.parts) : Step r w { w with
       record := put w.record c none
       handed := put w.handed c (fun _ => False) }
@@ -320,6 +324,12 @@ theorem step_safe {p : Prop} {w v : World} (s : Step (ruled p) w v) (i : Safe p 
   | parks n h => exact ⟨ch, rh, ar, hr, sa, ta, ah, wk, fun m hm => ⟨wh m hm, by simp⟩⟩
   | settle keep h =>
     exact ⟨ch, rh, ar, hr, sa, ta, ah, fun n k => wk n (h n k), fun n k => ⟨wh n (h n k), k⟩⟩
+  | suspend c =>
+    refine ⟨ch, rh, ar, ?_, sa, ta, ah, wk, wh⟩
+    intro x n h
+    by_cases e : x = c
+    · subst e; simp [put_at] at h
+    · simp only [put_at, e, ite_false] at h; exact hr x n h
   | depart c parts =>
     refine ⟨ch, ?_, ?_, ?_, sa, ta, ah, wk, wh⟩ <;> intro x <;> by_cases e : x = c <;>
       simp only [put_at, e, ite_true, ite_false]

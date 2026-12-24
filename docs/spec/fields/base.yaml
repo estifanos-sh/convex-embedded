@@ -73,20 +73,21 @@ Trailed:
     none. A declared write naming a landing before the row went ahead was typed into the fold its
     client still shows (queries/watches.yaml, Late), and is diffed there as any is (Device), never
     sent to the deployment, whose head holds text its client was not shown and the write would
-    delete. One naming a landing the row stood ahead at, or none, and a value the handler made,
-    commits and records nothing: the
-    device holds no state its handler read, so the items it names by `_id` and every key, count
-    or character it leaves as it read them stand in nothing a diff could author against, and a
-    diff against the head would refuse those ids or author again what others wrote. Reachable,
-    the deployment runs the call (mutations/online.yaml, Deployment), whose run reads the row
-    as the device showed it or later, so every `_id` a device's read disclosed is writable, as
-    Convex's are; out of reach the call waits for it (mutations/online.yaml, Offline), and with no
-    deployment to answer it is refused `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld), as a field
-    held only as a manifest is. While such a row is followed, its chunks are owed and
-    replication reads `queued` (sync/status.yaml, Idle). A row that leaves its follow
-    (sync/driver.yaml, Follow) is owed none and keeps the value it shows, still ahead, until a
-    page returns the row and its chunks render (`lean/Embedded/Ahead.lean`, `typed_base`,
-    `fold_runs`, `page_asks`, `old_deletes`).
+    delete; for that head holds the device's own write too, one naming a landing of a span such a
+    write ended, which only another client of the store does (queries/watches.yaml, Taken), is
+    refused `EMBEDDED_REJECTED` (Restart). Any other naming a landing the row stood ahead at, or
+    none, and a value the handler made, commits and records nothing: the device holds no state its
+    handler read, so the items it names by `_id` and every key, count or character it leaves as it
+    read them stand in nothing a diff could author against, and a diff against the head would refuse
+    those ids or author again what others wrote. Reachable, the deployment runs the call
+    (mutations/online.yaml, Deployment), whose run reads the row as the device showed it or later,
+    so every `_id` a device's read disclosed is writable, as Convex's are; out of reach the call
+    waits for it (mutations/online.yaml, Offline), and with no deployment to answer it is refused
+    `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld), as a field held only as a manifest is. While such
+    a row is followed, its chunks are owed and replication reads `queued` (sync/status.yaml, Idle).
+    A row that leaves its follow (sync/driver.yaml, Follow) is owed none and keeps the value it
+    shows, still ahead, until a page returns the row and its chunks render
+    (`lean/Embedded/Ahead.lean`, `typed_base`, `fold_runs`, `page_asks`, `old_deletes`).
   from: [Device, principles.Convex, principles.NoLoss, principles.Deterministic]
 
 Landed:
@@ -104,6 +105,27 @@ Landed:
     tab's failover, or put back by an open while it waits (storage/outbox.md, Parked), still names
     the same rows.
   from: [principles.Deterministic, principles.NoLoss]
+
+Unwritten:
+  rule: >-
+    Each value the row shows of a field the device holds no state of, for none of its writers wrote
+    it, spans the landings from its own to the next value's: a page, or a push's answer that carries
+    the row, moving the value takes the store's next landing token. The store keeps the value it
+    replaced, across a reopen, while a landing of its span is named (runtime/kernel.yaml, Acked),
+    and no other, so it keeps no more values of the field than landings are named. A declared write
+    is diffed against the value shown at the landing it names, and one naming none, or a value the
+    handler made, against the row's. The first seeds the field with that value: where a page moved
+    the row since, the field went ahead (Trailed) at the page's landing and shows the fold again
+    from the write's commit, and the values kept of the field go. A declared write another client of
+    the store typed on a value before the seed is refused `EMBEDDED_REJECTED` (Restart), its text
+    returned to it: the letters its client was not shown stand in the seed as no record of the
+    field, so no diff could leave them out, and a field seeded at the older value would author what
+    the page brought as the first writer's own. So the device's record never removes what a page
+    brought after its client read the field, and neither does the deployment where it holds the
+    seed; where it does not, the record runs at its head (fields/log.yaml, Resolved)
+    (`lean/Embedded/Unwritten.lean`, `named_value`, `never_another`, `kept_named`, `still_one`,
+    `below_refused`, `ahead_refused`, `old_deletes`).
+  from: [Device, Landed, Trailed, runtime/kernel.Acked, fields/log.Resolved, principles.NoLoss]
 
 Restart:
   rule: >-
