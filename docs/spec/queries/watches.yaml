@@ -302,7 +302,8 @@ Upgraded:
 Named:
   rule: >-
     A read by id of a hosted row the store does not hold, whether its id's mapping is known or was
-    kept past a release, refuses `EMBEDDED_UNHELD` offline and answers the deployment's copy online
+    kept past a release, or of a minted id that no replica the store keeps made and no mapping
+    names, refuses `EMBEDDED_UNHELD` offline and answers the deployment's copy online
     (Throws), a query of the device alone, with no copy to show, loading until a held query returns
     the row: no answer names a row a run read and did not return (sync/pages.yaml, Unreturned), so
     the device cannot tell such a row from one gone, and `null` would say the row is gone. A query

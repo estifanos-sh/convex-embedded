@@ -764,13 +764,27 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Located::Row(def, local))
     }
 
-    fn unstored(&self, table: &str, id: &str) -> Result<bool, Fault> {
-        self.env
-            .store
-            .remote()
-            .doc()
-            .unstored(table, id)
-            .map_err(authored)
+    /// docs/spec/queries/watches.yaml, Named; docs/spec/mutations/online.yaml, Unheld
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn unstored(&mut self, table: &str, id: &str) -> Result<bool, Fault> {
+        let store = self.env.store;
+        if store.remote().doc().unstored(table, id).map_err(authored)? {
+            return Ok(true);
+        }
+        let Some(row @ value::RowId::Minted { .. }) = value::RowId::decode(id) else {
+            return Ok(false);
+        };
+        if self.def(table)?.placement != storage::TablePlacement::Replicated {
+            return Ok(false);
+        }
+        let ids = store.id();
+        let filing = ids.resolve(table, row).map_err(authored)?;
+        Ok(matches!(filing, Locus::Unbound { .. })
+            && !ids.pending(table, &filing).map_err(authored)?
+            && ids.foreign(id).map_err(authored)?
+            && store.doc().row(table, id).map_err(authored)?.is_none())
     }
 
     /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/queries/watches.yaml, Named; docs/spec/fields/disclosure.yaml, Withheld; docs/spec/mutations/online.yaml, Unheld

@@ -120,11 +120,13 @@ Own:
 
 Unheld:
   rule: >-
-    A mutation whose arguments name, or whose run gets by id, a hosted row the store does not hold
-    (an id the deployment answered before any page delivered its row, of a table the device may
-    never have learned) runs nothing on the device: the deployment
-    decides it as it does a throwing run, in reach or out of it (Offline), and it is refused
-    `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld) only where no deployment can answer.
+    A mutation whose arguments name a hosted row the store does not hold (an id the deployment
+    answered before any page delivered its row, of a table the device may never have learned), or
+    whose run gets, patches, replaces or deletes by id such a row or a minted id that no replica
+    the store keeps made and no mapping names (queries/watches.yaml, Named), runs nothing on the
+    device: the deployment decides it as it does a throwing run, in reach or out of it (Offline),
+    and it is refused `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld) only where no deployment can
+    answer. One with a sealed argument waits or is refused instead (fields/sealed.yaml, Unkeyed).
   from: [Deployment, Offline, principles.Convex]
 
 Crossed:

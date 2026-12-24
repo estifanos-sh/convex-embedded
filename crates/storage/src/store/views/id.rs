@@ -71,6 +71,19 @@ impl Id<'_> {
         self.store.read(|txn| txn.remote_made(table, id))
     }
 
+    /// docs/spec/queries/watches.yaml, Named
+    pub fn foreign(&self, id: &str) -> Result<bool, StorageError> {
+        let Some(minted) = value::Minted::decode(id) else {
+            return Ok(false);
+        };
+        self.store.read(|txn| {
+            Ok(!txn
+                .replica_writers()?
+                .iter()
+                .any(|writer| minted.bits[..8] == writer.prefix()))
+        })
+    }
+
     pub fn pending(&self, table: &str, filing: &Locus<'_>) -> Result<bool, StorageError> {
         let local_id = filing.id();
         self.store.read(|txn| {
