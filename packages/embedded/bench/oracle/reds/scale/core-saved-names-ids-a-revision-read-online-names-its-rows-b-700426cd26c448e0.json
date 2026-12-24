@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core saved names",
+  "gate": "ids a revision read online names its rows by, other than their own",
+  "owner": "oracle reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+  "cause": "a landed revision keeps the hosted ids inside its value and its scope: the landing translates its rowId alone (crates/storage/src/store/revision.rs, rev_pulled), so get, list, newest and restore name a row by another id than its _id and scoped finds no savepoint (docs/spec/storage/ids.md, Unnamed; docs/spec/mutations/revisions.yaml, Scope)"
+}

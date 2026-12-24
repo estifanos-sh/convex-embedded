@@ -1,0 +1,233 @@
+//! `saved <pack> <socket> [dir]`: the ids a revision's value holds, over the bench application's
+//! deployment in process as `paired.rs` plays it. Alice makes two rows and one that names them by
+//! its `v.id` fields, and saves a revision of that one. Bob watches it and its revision, as
+//! `get`, `list`, `newest` and `scoped` each read it, before his device holds the rows named, then
+//! lists those. Each device then reads online and offline, and restores the revision offline.
+//! Plain Convex reads one id for a row wherever it is named, so each answer names both rows as the
+//! row beside it does (docs/spec/storage/ids.md, Unnamed), and `scoped` finds the revision by the
+//! id its reader holds (docs/spec/mutations/revisions.yaml, Scope).
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use binding::{CallKind, CoreAnswer};
+use value::Value;
+
+use super::ordered::{booted, watch};
+use super::{World, object};
+use crate::scale::scratch;
+
+const RUN: &str = "saved";
+/// Bob's watch of the row beside its revision.
+const RECORDS: u32 = 9_401;
+/// Bob's watch of every pair.
+const PAIRS: u32 = 9_402;
+/// The kind of pair the deployment refuses.
+const FLAGGED: &str = "flagged";
+const READS: [&str; 4] = ["get", "list", "newest", "scoped"];
+const NAMED: [&str; 2] = ["one", "two"];
+
+fn text(value: &str) -> Value {
+    Value::String(value.to_owned())
+}
+
+/// The ids the revisions `answer` holds under `reads` name other than `ids`, the two rows' own, and
+/// the revisions not there at all.
+fn apart(who: &str, answer: &Value, reads: &[&str], ids: &[Value; 2]) -> Vec<String> {
+    let mut apart = Vec::new();
+    for read in reads {
+        let Some(value) = answer.get(read).and_then(|revision| revision.get("value")) else {
+            apart.push(format!("{who} {read}: none"));
+            continue;
+        };
+        for (field, id) in NAMED.into_iter().zip(ids) {
+            let named = value.get(field);
+            if named != Some(id) {
+                apart.push(format!(
+                    "{who} {read} {field}: {named:?}, the row's _id {id:?}"
+                ));
+            }
+        }
+    }
+    apart
+}
+
+/// What Bob's watch last showed.
+fn shown(world: &World) -> Result<Value, String> {
+    let published = world
+        .peers
+        .get(1)
+        .and_then(|peer| peer.driven.published.as_ref())
+        .ok_or("bob publishes nothing")?;
+    match published
+        .iter()
+        .rfind(|publication| publication.subscribers.contains(&RECORDS))
+        .and_then(|publication| publication.answer.as_ref())
+    {
+        Some(CoreAnswer::Returned { value }) => {
+            Value::decode(value).map_err(|error| error.to_string())
+        }
+        _ => Err("bob's watch shows no answer".to_owned()),
+    }
+}
+
+/// The reads apart, by the state they were made in.
+#[derive(Default)]
+struct Apart {
+    unlanded: Vec<String>,
+    refused: Vec<String>,
+    watched: Vec<String>,
+    online: Vec<String>,
+    offline: Vec<String>,
+    restored: Vec<String>,
+}
+
+/// The devices of Alice and Bob, and the two rows Alice makes, which only her device holds.
+fn seeded(pack: &str, program: &str, dir: &Path) -> Result<(World, [Value; 2]), String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let seed = [
+        ("run", text(RUN)),
+        ("from", Value::Float64(0.0)),
+        ("count", Value::Float64(2.0)),
+        ("body", text("x")),
+    ];
+    world.call(0, CallKind::Mutation, "nests:seed", &object(&seed))?;
+    world.settle()?;
+    let run = object(&[("run", text(RUN))]);
+    let listed = world.call(0, CallKind::Query, "nests:list", &run)?;
+    let ids = match &listed {
+        Value::Array(rows) => rows.iter().filter_map(|row| row.get("_id")).cloned(),
+        read => return Err(format!("alice lists {read:?}")),
+    }
+    .collect::<Vec<_>>();
+    let ids = (ids.try_into()).map_err(|ids: Vec<_>| format!("alice lists {} rows", ids.len()))?;
+    Ok((world, ids))
+}
+
+fn measured(pack: &str, program: &str, dir: &Path) -> Result<Apart, String> {
+    let (mut world, ids) = seeded(pack, program, &dir.join("saved"))?;
+    let run = object(&[("run", text(RUN))]);
+    let [one, two] = &ids;
+    let pair = [
+        ("one", one.clone()),
+        ("two", two.clone()),
+        ("kind", text(RUN)),
+    ];
+    let id = world.call(0, CallKind::Mutation, "joined:named", &object(&pair))?;
+    world.settle()?;
+    let saved = object(&[("id", id.clone())]);
+    let mut found = Apart::default();
+    world.network(0, false)?;
+    let rev = world.call(0, CallKind::Mutation, "joined:recorded", &saved)?;
+    let asked = object(&[("id", id), ("revId", rev)]);
+    let read = world.call(0, CallKind::Query, "joined:records", &asked)?;
+    found.unlanded = apart("alice", &read, &READS, &ids);
+    world.network(0, true)?;
+    watch(&mut world, 1, RECORDS, "joined:records", &asked)?;
+    world.call(1, CallKind::Query, "nests:list", &run)?;
+    world.settle()?;
+    found.watched = apart("bob", &shown(&world)?, &READS, &ids);
+    for (at, user) in ["alice", "bob"].into_iter().enumerate() {
+        for _ in 0..2 {
+            let read = world.call(at, CallKind::Query, "joined:records", &asked)?;
+            found.online.extend(apart(user, &read, &READS, &ids));
+            world.settle()?;
+        }
+        world.network(at, false)?;
+        let read = world.call(at, CallKind::Query, "joined:records", &asked)?;
+        found.offline.extend(apart(user, &read, &READS, &ids));
+        let restored = world.call(at, CallKind::Mutation, "joined:reinstated", &asked)?;
+        found
+            .restored
+            .extend(apart(user, &restored, &["restore"], &ids));
+        world.network(at, true)?;
+        world.settle()?;
+    }
+    world.socket.close();
+    found.refused = refused(pack, program, &dir.join("refused"))?;
+    Ok(found)
+}
+
+/// Bob's write of a pair the deployment's own code made, refused while his device holds neither row
+/// it names, and the revision his device keeps of it, read once it lists both.
+fn refused(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut world, ids) = seeded(pack, program, dir)?;
+    let [one, two] = &ids;
+    let flag = object(&[("run", text(FLAGGED))]);
+    world.call(0, CallKind::Mutation, "notes:flag", &flag)?;
+    let pair = object(&[("one", one.clone()), ("two", two.clone())]);
+    let made = world.call(0, CallKind::Mutation, "raw:paired", &pair)?;
+    world.settle()?;
+    watch(&mut world, 1, PAIRS, "joined:pairs", &object(&[]))?;
+    let kind = object(&[("id", made.clone()), ("kind", text(FLAGGED))]);
+    world.call(1, CallKind::Mutation, "joined:kinded", &kind)?;
+    world.settle()?;
+    let run = object(&[("run", text(RUN))]);
+    world.call(1, CallKind::Query, "nests:list", &run)?;
+    world.settle()?;
+    let asked = object(&[("id", made), ("revId", text("main"))]);
+    let read = world.call(1, CallKind::Query, "joined:records", &asked)?;
+    world.socket.close();
+    Ok(apart("bob", &read, &["list", "newest", "scoped"], &ids))
+}
+
+pub(in super::super) fn run(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: bench-core scale saved <pack> <socket> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = scratch(args.get(2), RUN);
+    let measured = std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("{}: {error}", dir.display()))
+        .and_then(|()| {
+            let measured = measured(pack, program, &dir);
+            std::fs::remove_dir_all(&dir).ok();
+            measured
+        });
+    let found = match measured {
+        Ok(found) => found,
+        Err(error) => {
+            eprintln!("{RUN}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "{RUN} {}",
+        serde_json::json!({
+            "unlanded": found.unlanded, "refused": found.refused, "watched": found.watched, "online": found.online,
+            "offline": found.offline, "restored": found.restored,
+        })
+    );
+    let passes = [
+        (
+            "ids a revision its device wrote names its rows by before it lands, other than their own",
+            &found.unlanded,
+        ),
+        (
+            "ids a refused write's revision names its rows by, once they land, other than their own",
+            &found.refused,
+        ),
+        (
+            "ids a watched revision names its rows by, once they land, other than their own",
+            &found.watched,
+        ),
+        (
+            "ids a revision read online names its rows by, other than their own",
+            &found.online,
+        ),
+        (
+            "ids a revision read offline names its rows by, other than their own",
+            &found.offline,
+        ),
+        (
+            "ids a restore answers its rows by, other than their own",
+            &found.restored,
+        ),
+    ]
+    .map(|(name, apart)| bench_trace::exact("", name, "ids", apart.len() as u64, 0));
+    if passes.into_iter().all(|pass| pass) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

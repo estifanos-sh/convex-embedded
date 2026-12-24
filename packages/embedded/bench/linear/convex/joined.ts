@@ -9,6 +9,7 @@ import type { Made, Replicas } from "../../../../../docs/spec/mutations/revision
 /** The `joined` check (`bench/joined.ts`), over the `nested` check's rows. */
 
 const history = revisions("nests");
+const pairings = revisions("pairs");
 
 const written = makeFunctionReference<"mutation", { id: GenericId<"nests">; body: string }>(
   "nests:write",
@@ -243,6 +244,52 @@ export const tallied = replicated.query({
     if (held === null || named === null) return null;
     const count: unknown = held.spent?.[named._id];
     return { held, named, count: typeof count === "number" ? count : 0 };
+  },
+});
+
+/** The `saved` check's savepoint of a row that names two others: its `revId`. */
+export const recorded = replicated.mutation({
+  args: { id: v.id("pairs") },
+  handler: async (ctx, { id }) => (await pairings.create(ctx, id)).revId,
+});
+
+/** The row beside its savepoint as each read of a revision answers it. */
+export const records = replicated.query({
+  args: { id: v.id("pairs"), revId: v.string() },
+  handler: async (ctx, { id, revId }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) return null;
+    const [newest] = await pairings.newest(ctx, [id]);
+    return {
+      row,
+      get: await pairings.get(ctx, id, revId),
+      list: (await pairings.list(ctx, id, { numItems: 1, cursor: null })).page[0] ?? null,
+      newest: newest ?? null,
+      scoped: await pairings.scoped(ctx, row.one),
+    };
+  },
+});
+
+/** The savepoint restored over the row: the row then, and the revision `restore` answered. */
+export const reinstated = replicated.mutation({
+  args: { id: v.id("pairs"), revId: v.string() },
+  handler: async (ctx, { id, revId }) => {
+    const restore = await pairings.restore(ctx, id, revId);
+    return { row: await ctx.db.get(id), restore };
+  },
+});
+
+/** `kind` written to the row, refused where that kind is flagged, which only the deployment holds. */
+export const kinded = replicated.mutation({
+  args: { id: v.id("pairs"), kind: v.string() },
+  handler: async (ctx, { id, kind }) => {
+    await ctx.db.patch(id, { kind });
+    const flagged = await ctx.db
+      .query("flags")
+      .withIndex("by_run", (q) => q.eq("run", kind))
+      .first();
+    if (flagged !== null) throw new ConvexError({ refused: "flagged" });
+    return null;
   },
 });
 

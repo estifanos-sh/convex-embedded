@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core saved names",
+  "gate": "ids a refused write's revision names its rows by, once they land, other than their own",
+  "owner": "oracle reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+  "cause": "a revision the device writes notes no hosted id its value or scope names before its row lands (crates/storage/src/store/refs.rs, refs_written), so the mapping filed later renames neither (docs/spec/storage/ids.md, Unnamed)"
+}

@@ -437,7 +437,7 @@ export default defineEmbeddedSchema({
   /** The `built` check's pair of rows, each in a field of its own, and the `late` check's, by who
    * wrote it. */
   pairs: replicatedTable({
-    one: v.id("nests"),
+    one: e.scope(v.id("nests")),
     two: v.id("nests"),
     kind: v.optional(v.string()),
   }).index("by_pair", ["one", "two"]),

@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core saved names",
+  "gate": "ids a revision its device wrote names its rows by before it lands, other than their own",
+  "owner": "oracle reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+  "cause": "a device's own savepoint stores no scope: only the deployment's create derives it (packages/embedded/src/server/revision.ts, row), so scoped misses it until it lands (docs/spec/mutations/revisions.yaml, Scope)"
+}

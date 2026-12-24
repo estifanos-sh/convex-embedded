@@ -125,6 +125,12 @@ export const vaulted = mutationGeneric({
   handler: async (ctx, { run, bytes }) =>
     await ctx.db.insert("vaults", { run: `${run}${"g".repeat(bytes)}`, kind: "sealed" }),
 });
+/** A pair written around the replicated builders, so its row carries no pair of the ids it names: the
+ * `saved` gate's (docs/spec/storage/ids.md, Unnamed). */
+export const paired = mutationGeneric({
+  args: { one: v.id("nests"), two: v.id("nests") },
+  handler: async (ctx, { one, two }) => await ctx.db.insert("pairs", { one, two }),
+});
 /** Memo `id` moved into `vault` around the replicated builders: the `repointed` gate's write. */
 export const rehouse = internalMutationGeneric({
   args: { id: v.id("memos"), vault: v.id("vaults") },
