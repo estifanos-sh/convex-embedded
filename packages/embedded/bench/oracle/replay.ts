@@ -7884,8 +7884,9 @@ export class Replay {
 
   /** docs/spec/fields/log.yaml, Hold, Prepared: a run that wrote and then threw is refused, and
    * one handed a held argument staler than its crossing prepares answers stale, each one's writes
-   * rolled back with its transport; its own replay, as its replica's next record waits for the
-   * stale one's resend. */
+   * rolled back with its transport, the one call of the push that throws; sent again prepared first
+   * it files, and no call throws; its own replay, as its replica's next record waits for the stale
+   * one's resend. */
   async rolled(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
@@ -7925,6 +7926,7 @@ export class Replay {
           await this.#registry.mutation("notes:jot", { id, body: `${viewed}x` });
           const body = `${viewed}z`;
           const tagged = this.#key();
+          this.#registry.threw.length = 0;
           this.#counter += 1;
           const tag = {
             ...this.#sent(
@@ -7950,6 +7952,34 @@ export class Replay {
             this.#fail(
               "refused",
               `tag, its held body staler than its crossing prepares, answered ${answered}, left its body ${JSON.stringify(kept).slice(0, 80)} and ${tags} parent(s) it inserted, where it answers stale and its run's writes roll back`,
+            );
+          const left = this.#registry.threw.splice(0);
+          await this.#push([{ ...tag, prepared: true }]);
+          const filed = this.#answers.get(tag.counter) ?? "none";
+          const [merged, stood] = await this.#store.read(this.#store.now, async (ctx) => [
+            (await ctx.app.get("notes", id))?.["body"],
+            (await ctx.app.query(App.PARENTS).collect()).filter((row) => row["key"] === tagged)
+              .length,
+          ]);
+          if (
+            filed !== "merge" ||
+            (merged !== `${viewed}xz` && merged !== `${viewed}zx`) ||
+            stood !== 1
+          )
+            this.#fail(
+              "refused",
+              `tag, sent again prepared first, answered ${filed}, left its body ${JSON.stringify(merged).slice(0, 80)} and ${stood} parent(s) it inserted, where it files on both writes`,
+            );
+          const [outer, ...others] = left;
+          const resent = this.#registry.threw.splice(0);
+          if (
+            outer?.startsWith(`${Transport.MODULE}/`) !== true ||
+            others.length > 0 ||
+            resent.length > 0
+          )
+            this.#fail(
+              "refused",
+              `tag threw out of ${JSON.stringify(left)} answered stale and of ${JSON.stringify(resent)} sent prepared, where only its transport throws, to roll its run's writes back, and a crossing that wrote nothing answers what it found`,
             );
         });
         return undefined;

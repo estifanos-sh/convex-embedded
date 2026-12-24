@@ -245,6 +245,9 @@ export class Registry {
   crossings: Map<string, { calls: number; args: number; result: number }> | undefined;
   /** Each mutation a run calls, what it was handed and what it answered, where a check reads them. */
   handing: ((called: string, given: unknown, answered: unknown) => void) | undefined;
+  /** Each mutation a run called that threw to its caller, by name in the order they threw: Convex
+   * keeps no context of a call that threw. */
+  readonly threw: string[] = [];
   /** What the last {@link mutation} spent. */
   used: Used | undefined;
   /** Every root operation committed since {@link costs} last took them, its application's calls
@@ -700,6 +703,7 @@ export class Registry {
           return answered;
         } catch (error) {
           restore?.();
+          this.threw.push(called);
           throw error;
         } finally {
           end();
