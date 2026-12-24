@@ -1682,7 +1682,7 @@ Ordered:
     refused read of the device's own account roots nothing until an answer of it arrives. Each
     membership a device owes stays in its store until the deployment answers its append
     successfully, and each of its own sender records until the deployment files it or, refused, as long as
-    the device keeps its key, each owed or sent again at each open while unanswered, so a
+    the device keeps its key or a push names its handle, each owed or sent again at each open while unanswered, so a
     restart loses neither (principles.NoLoss), and each of its appends to an audience's log until
     the deployment answers it, sent again as it was while the log's tip is the one it was signed
     on (Succeeded), the pages staging its generation sent again ahead of it (Paged): a membership
@@ -1703,8 +1703,11 @@ Ordered:
     refusal, its device keeps it as a `rejected` revision (mutations/revisions.yaml, Kept) and the
     pushes behind it go on. An account seated again has lost the writes refused while it was out,
     and seals its next under a key of its own. A sealed value names its key by its handle alone
-    (sync/seal.yaml, Enveloped), so a draw takes no key whose handle another key this device drew
-    has, and a refused record takes no other key's writes. The component files a sender record sent again with
+    (sync/seal.yaml, Enveloped), so a draw takes no key whose handle a key the store holds a record
+    of has or a value or file of a queued push names, and a refused record takes none of the writes
+    this device sealed under another key. A push carrying another member's value under a refused
+    handle goes as a stub too: a member who learns a refused handle can have a push that copies his
+    value refused, told and kept as any other. The component files a sender record sent again with
     the bytes it holds as the one it holds. A device's sender record is ordered before any push
     that seals under it: from the device's drawing of one until the deployment answers its append,
     no push sealing under it is pushed, unless every record still unanswered is under a root that
