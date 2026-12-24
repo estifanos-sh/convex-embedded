@@ -2209,6 +2209,18 @@ struct Revert {
     landed: Option<usize>,
 }
 
+impl Revert {
+    /// Whether it deletes block `made`, of the deployment's `saved` blocks.
+    fn deletes(&self, (block, made): (usize, &Block), saved: &[serde_json::Value]) -> bool {
+        self.page == made.page
+            && self.landed.is_none_or(|made_before| block < made_before)
+            && !saved.iter().any(|row| {
+                row["revId"].as_str() == Some(self.rev.as_str())
+                    && row["key"].as_str() == Some(made.key.as_str())
+            })
+    }
+}
+
 struct Made {
     by: usize,
     call: &'static str,
@@ -3365,15 +3377,39 @@ impl Rooms {
     /// Whether a revert of block `made`'s page, not known to have landed before the block was made,
     /// names a savepoint that did not keep it, of the deployment's `saved` blocks: it deletes the
     /// block, whenever the block's making landed before it (docs/spec/mutations/revisions.yaml, Restore).
-    fn reverted(&self, (block, made): (usize, &Block), saved: &[serde_json::Value]) -> bool {
-        self.reverts.iter().any(|revert| {
-            revert.page == made.page
-                && revert.landed.is_none_or(|made_before| block < made_before)
-                && !saved.iter().any(|row| {
-                    row["revId"].as_str() == Some(revert.rev.as_str())
-                        && row["key"].as_str() == Some(made.key.as_str())
+    fn reverted(&self, made: (usize, &Block), saved: &[serde_json::Value]) -> bool {
+        self.reverts
+            .iter()
+            .any(|revert| revert.deletes(made, saved))
+    }
+
+    /// Whether a revert its device's outbox holds unanswered deletes block `made`: until the
+    /// deployment decides it, a release may show the block gone while the deployment holds it.
+    fn reverting(&self, made: usize, saved: &[serde_json::Value]) -> Result<bool, String> {
+        let Some(block) = self.blocks.get(made) else {
+            return Ok(false);
+        };
+        for revert in &self.reverts {
+            if !revert.deletes((made, block), saved) {
+                continue;
+            }
+            let (by, rev) = (revert.by, revert.rev.as_str());
+            let mut held = false;
+            self.world
+                .peer(by)?
+                .driven
+                .core
+                .outbox_calls(&mut |call| {
+                    held |= !call.answered
+                        && call.path == "rev:restore"
+                        && call.args.get("revId").and_then(Value::as_str) == Some(rev);
                 })
-        })
+                .map_err(|error| format!("device {by}'s outbox does not read: {error}"))?;
+            if held {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// What the rules make of device `at`'s call settling now, its target taken away since it was
@@ -11144,11 +11180,30 @@ impl Rooms {
         }
     }
 
+    /// The first of the blocks `left` a release dropped that the deployment holds and no
+    /// unanswered revert deletes ([`Self::reverting`]).
+    fn missed(&mut self, left: &[String]) -> Result<Option<String>, String> {
+        let held = (self.world.socket.rows("blocks"))
+            .map_err(|error| format!("the deployment's blocks could not be read: {error}"))?;
+        let saved = self.snapshots()?;
+        for key in left {
+            let stands = held
+                .iter()
+                .any(|row| row["key"].as_str() == Some(key.as_str()));
+            let made = self.blocks.iter().position(|made| made.key == *key);
+            if stands && !made.map_or(Ok(false), |made| self.reverting(made, &saved))? {
+                return Ok(Some(key.clone()));
+            }
+        }
+        Ok(None)
+    }
+
     /// Whether a block device `at`'s view of `page` listed at its last release is listed at this
     /// one, its first `upto` publications out and every page it lists answered, unless the world
-    /// took it away (its removal asked or answered, or the deployment no longer holding it): a block
-    /// a release showed leaves only once a release shows its removal or its move, never while one
-    /// page of a transition has landed and another stands at the version before (Principle 4;
+    /// took it away (its removal asked or answered, a revert deleting it unanswered
+    /// ([`Self::reverting`]), or the deployment no longer holding it): a block a release showed
+    /// leaves only once a release shows its removal or its move, never while one page of a
+    /// transition has landed and another stands at the version before (Principle 4;
     /// docs/spec/queries/watches.yaml, Landed). What it found where one vanished.
     fn vanished(&mut self, at: usize, page: usize, upto: usize) -> Option<String> {
         let view = self.pages.get(page)?.views.get(at)?.as_ref()?;
@@ -11193,18 +11248,10 @@ impl Rooms {
         if left.is_empty() {
             return None;
         }
-        let held = match self.world.socket.rows("blocks") {
-            Ok(held) => held,
-            Err(error) => {
-                return Some(format!(
-                    "the deployment's blocks could not be read: {error}"
-                ));
-            }
+        let gone = match self.missed(&left) {
+            Ok(gone) => gone?,
+            Err(error) => return Some(error),
         };
-        let gone = left.iter().find(|key| {
-            held.iter()
-                .any(|row| row["key"].as_str() == Some(key.as_str()))
-        })?;
         let reach = if self.reached(at) {
             "reaching the deployment"
         } else {
