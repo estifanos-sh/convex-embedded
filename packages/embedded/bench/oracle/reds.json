@@ -11351,5 +11351,12 @@
     "entropy": 181,
     "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
     "cause": "seed 181: a savepoint the deployment answered holds the page's space by its hosted id, and the restore's run patches it over the row as written, so the row names its space by an id no membership row is filed by, its member lookup by index misses, and the next title edit is refused NOT_FOUND to the page's owner (docs/spec/storage/ids.md, Reached)"
+  },
+  {
+    "side": "scale",
+    "harness": "core observed reports",
+    "gate": "a device whose app shows who is here and its keys keeps hearing both once its store ends and its core reopens it, a failed sync's end or a corrupt one: each report comes again, and names the room she makes next (runtime/kernel.yaml, Reported, Reopened; sync/peers.yaml, Observed; sync/keys.yaml, Observed)",
+    "owner": "left-rooms (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+    "cause": "the core reopened in place starts from default reports (crates/kernel/src/instance.rs, reopen), so it holds no host's observation, and the host, told nothing, never asks again: 1 room and 3 keyrings reported before the end, none after it (docs/spec/runtime/kernel.yaml, Reported, Reopened)"
   }
 ]

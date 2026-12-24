@@ -256,6 +256,8 @@ enum Waits {
 const WAITED: &str = "W1: a member away moves a page after a co-member's page, the order its run reads the co-member's move made away and shown by its frame, and returns alone: it does not push that move before its reconnect's answers land (sync/peers.yaml, Waited, Released)";
 /// The dismissed part's verdict text.
 const DISMISSED: &str = "a member another member removes from a shared space he joined by its link, his device online or back online after, reads of his removal: his device holds the room's log through his removal and no entry after it, and keeps no record of her frames there, only those of its own (sync/keys.yaml, Appended, Invited; sync/peers.yaml, Room)";
+/// The observed part's verdict text.
+const OBSERVED: &str = "a device whose app shows who is here and its keys keeps hearing both once its store ends and its core reopens it, a failed sync's end or a corrupt one: each report comes again, and names the room she makes next (runtime/kernel.yaml, Reported, Reopened; sync/peers.yaml, Observed; sync/keys.yaml, Observed)";
 /// The unseen part's verdict text.
 const UNSEEN: &str = "W2: a member away whose run finds a row a co-member deleted gone, or writes one the co-member wrote with no read of it, and who returns alone does not push that write before its reconnect's answers land (sync/peers.yaml, Waited)";
 const PLACED: &str = "P1: a member's write to a co-member's block waits for the block's held field, never pushed keyed on a seed while no answer reached it, and lands merged once one does (storage/ids.md, Settled; fields/log.yaml, Unlanded)";
@@ -5944,6 +5946,58 @@ fn kept(world: &mut World) -> Result<usize, String> {
     Ok(hers)
 }
 
+/// The faults of [`OBSERVED`]: what Alice's reports name once her store ended with nothing asking
+/// her core to observe again, after she makes a second room. A store that did not end would send
+/// the rooms that moved before a whole report, which [`Peer::report`] refuses.
+fn observed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for (at, end) in [Driven::unsynced as fn(&Driven), Driven::corrupted]
+        .into_iter()
+        .enumerate()
+    {
+        let ended = ["a failed sync's end", "a corrupt end"][at];
+        let (mut world, ..) = space(pack, program, &dir.join(at.to_string()), 0)?;
+        let rooms = |world: &World| {
+            let alice = world.peers.first();
+            alice.map_or((0, 0), |peer| (peer.seats().count(), peer.rings.len()))
+        };
+        let before = rooms(&world);
+        let alice = world.peers.first_mut().ok_or("no such device")?;
+        (alice.reported, alice.rings) = (None, Vec::new());
+        end(&alice.driven);
+        alice.driven.drive(Vec::new())?;
+        world.settle()?;
+        world.call(
+            0,
+            CallKind::Mutation,
+            "spaces:create",
+            &object(&[
+                ("kind", Value::String("shared".to_owned())),
+                ("name", Value::String("Second".to_owned())),
+            ]),
+        )?;
+        world.settle()?;
+        let after = rooms(&world);
+        eprintln!(
+            "observed: {ended}: rooms and keyrings reported {} and {}, then {} and {}",
+            before.0, before.1, after.0, after.1
+        );
+        if before.0 == 0 || after.0 != before.0 + 1 {
+            faults.push(format!(
+                "{ended}: her peers report names {} rooms, where it named {} before she made one more",
+                after.0, before.0
+            ));
+        }
+        if before.1 == 0 || after.1 != before.1 + 1 {
+            faults.push(format!(
+                "{ended}: her keys report names {} keyrings, where it named {} before she made one more",
+                after.1, before.1
+            ));
+        }
+    }
+    Ok(faults)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one row: its depths, its scenarios and their gates"
@@ -5977,12 +6031,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("waited") => Some((waited as Part, WAITED)),
         Some("unseen") => Some((unseen as Part, UNSEEN)),
         Some("dismissed") => Some((dismissed as Part, DISMISSED)),
+        Some("observed") => Some((observed as Part, OBSERVED)),
         _ => None,
     };
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|continued|unnamed|obliged|backlog|undeleted|waited|unseen|dismissed <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|continued|unnamed|obliged|backlog|undeleted|waited|unseen|dismissed|observed <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };
