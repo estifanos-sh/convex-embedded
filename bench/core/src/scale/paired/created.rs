@@ -370,6 +370,21 @@ fn pressed(
              in its transaction, writing {shares} mints row(s)",
             press + 1
         );
+        let ranged = &push["tabled"]["ranged"];
+        let [claims, blocks, amends] =
+            ["claims", "mints", "amends"].map(|table| counted(ranged, table));
+        println!(
+            "created {label} push {}: ranges read claims {claims}, mints {blocks}, amends {amends}",
+            press + 1
+        );
+        if press > 0 && claims + blocks + amends > 0 {
+            past.push(format!(
+                "{label} push {}: read {claims} claims, {blocks} mints and {amends} amends \
+                 range(s), which its writer's marks say hold nothing of it \
+                 (docs/spec/mutations/admission.yaml, Marked)",
+                press + 1
+            ));
+        }
         if keyrings > 1 || entries + mints > 0 {
             past.push(format!(
                 "{label} push {}: read keyrings {keyrings}, entries {entries} and mints {mints} in \

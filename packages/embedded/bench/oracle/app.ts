@@ -428,6 +428,7 @@ const NAMES = [
   "bumped",
   "repointed",
   "orphaned",
+  "coupled",
   "besided",
   "kindred",
   "housed",
@@ -2824,6 +2825,15 @@ const notes = {
       else await ctx.db.delete("parents", parent);
       if (adopts) await ctx.runMutation(adoptedRef, { parent, key });
       else await ctx.db.insert("parents", { key, n: 2, up: parent });
+      return null;
+    },
+  }),
+  /** docs/spec/mutations/admission.yaml, Marked: one record's inserts into two tables. */
+  coupled: replicated.mutation({
+    args: { key: v.string() },
+    handler: async (ctx, { key }) => {
+      await ctx.db.insert("notes", { key, ...FIRST });
+      await ctx.db.insert("parents", { key, n: 0 });
       return null;
     },
   }),

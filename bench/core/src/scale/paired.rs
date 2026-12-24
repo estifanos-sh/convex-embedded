@@ -81,6 +81,7 @@ pub(super) mod terminal;
 pub(super) mod trailed;
 pub(super) mod twice;
 pub(super) mod undone;
+pub(super) mod unfiled;
 pub(super) mod unopened;
 
 /// The lineage the deployment's `row` pairs `hosted`, an id of `table`, with

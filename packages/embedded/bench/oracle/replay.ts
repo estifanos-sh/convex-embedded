@@ -18,6 +18,7 @@ import { Addressed } from "../../src/component/chunked/addressed";
 import { Field, PENDING, type Row as Opened } from "../../src/component/chunked/field";
 import { Log } from "../../src/component/chunked/log";
 import { ConvexReads } from "../../src/component/chunked/reads";
+import { Amends } from "../../src/component/sequenced/amends";
 import { Admissions } from "../../src/component/sequenced/admissions";
 import type { Frame } from "../../src/component/viewed";
 import { writerTie } from "../../src/component/chunked/records";
@@ -4111,6 +4112,182 @@ export class Replay {
         if (error instanceof Stop) return error.failure;
         throw error;
       }
+    });
+  }
+
+  /** docs/spec/mutations/admission.yaml, Marked: what each skipped read would have found is found.
+   * `reads`: the `mints` and `amends` ranges the second insert of a writer reads, its first
+   * acknowledged. Then a minted id filed by a writer's first push, by another writer of its root,
+   * by one a second move away, or beside a lower counter of another table, claimed again by the
+   * writer that minted it, is refused; and the amend of a record a writer's first push logged goes
+   * once `acked` covers it, across a reset too. Each red names its case. */
+  async marked(): Promise<{ failed: string[]; reads: { mints: number; amends: number } }> {
+    return await this.#quiet(async () => {
+      const failed: string[] = [];
+      let epoch: string | undefined;
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      await this.#registry.drain(JOBS);
+      const pushed = async (
+        replicaId: string,
+        counter: number,
+        sent: {
+          readonly name?: string;
+          readonly args?: Record<string, Value>;
+          readonly ids?: readonly string[];
+          readonly root?: string;
+          readonly acked?: number;
+          readonly moved?: { readonly from: number; readonly succeeds: string };
+        },
+      ): Promise<string> => {
+        const answer = await this.#registry
+          .mutation(App.PUSH, {
+            request: {
+              kind: "push",
+              contract: CURRENT_WIRE_CONTRACT_ID,
+              replicaId,
+              replicaRoot: sent.root ?? replicaId,
+              partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+              ...(sent.acked === undefined ? {} : { acked: sent.acked }),
+              ...(epoch === undefined ? {} : { epoch }),
+              ...sent.moved,
+              record: {
+                n: `notes:${sent.name ?? "insert"}`,
+                a: sent.args ?? { key: this.#key() },
+                c: counter,
+                k: counter * MINTING * MINTING,
+                s: "0".repeat(32),
+                t: EPOCH + counter,
+                p: new ArrayBuffer(8),
+                ...(sent.ids === undefined ? {} : { i: sent.ids.join(","), m: MINTING }),
+              },
+            },
+          })
+          .then(
+            (value) => valueItems(valueField(Registry.value(value), "answers"))[0] ?? null,
+            (error: unknown) => {
+              if (!(error instanceof ConvexError)) throw error;
+              return { outcome: "rejected", error: error.data } satisfies Value;
+            },
+          );
+        return ["outcome", "code"]
+          .map((name) =>
+            valueText(
+              valueField(name === "code" ? (valueField(answer, "error") ?? null) : answer, name),
+            ),
+          )
+          .join(" ")
+          .trim();
+      };
+      const applied = async (what: string, answer: Promise<string>): Promise<void> => {
+        const said = await answer;
+        if (!/^(?:merge|head|none)$/u.test(said)) failed.push(`${what} answered ${said}`);
+      };
+      const again = async (what: string, replica: string, counter: number, id: string) => {
+        const said = await pushed(replica, counter, { ids: [id] });
+        if (!said.startsWith("rejected"))
+          failed.push(`${what}, claimed again by the writer that minted it, answered ${said}`);
+      };
+      const hex = (replica: string): string => Hex.encode(Writer.replica(replica).bytes);
+      const id = (replica: string, low: number, table: string = App.TABLE): string =>
+        Replay.#minted(table, replica, low);
+      const [plain, first, left, moved, far, wide, taker] = [
+        "a1",
+        "a2",
+        "a3",
+        "a4",
+        "a5",
+        "a6",
+        "a7",
+      ].map((each) => each.repeat(16));
+
+      await applied("a first insert", pushed(plain, 0, { ids: [id(plain, 1)] }));
+      await applied("a second insert", pushed(plain, 1, { ids: [id(plain, 401)], acked: 0 }));
+      const reads = {
+        mints: this.#store.tabled.ranged["mints"] ?? 0,
+        amends: this.#store.tabled.ranged["amends"] ?? 0,
+      };
+
+      await applied("a writer's first push", pushed(first, 0, { ids: [id(first, 7)] }));
+      await again("an id a writer's first push filed", first, 1, id(first, 7));
+
+      await applied("a writer's insert", pushed(left, 0, { ids: [id(left, 1)] }));
+      await applied(
+        "a moved record",
+        pushed(moved, 0, {
+          root: left,
+          ids: [id(left, 9)],
+          moved: { from: 0, succeeds: hex(left) },
+        }),
+      );
+      await again("an id a record moved off a writer filed", left, 1, id(left, 9));
+      await applied(
+        "a record moved twice",
+        pushed(far, 0, {
+          root: left,
+          ids: [id(left, 11)],
+          moved: { from: 0, succeeds: hex(moved) },
+        }),
+      );
+      await again("an id a record moved twice filed", left, 2, id(left, 11));
+
+      await applied("a writer's insert", pushed(wide, 0, { ids: [id(wide, 1)] }));
+      await applied(
+        "a moved record of two tables",
+        pushed(taker, 0, {
+          root: wide,
+          name: "coupled",
+          ids: [id(wide, 40), id(wide, 20, App.PARENTS)],
+          moved: { from: 0, succeeds: hex(wide) },
+        }),
+      );
+      await again("an id a moved record filed beside a lower one", wide, 1, id(wide, 40));
+
+      const key = this.#key();
+      await this.#registry.mutation("notes:insert", { key });
+      await this.#registry.drain(JOBS);
+      const rowId = this.#row(key)._id;
+      for (const [at, reset] of [false, true].entries()) {
+        const replica = `b${at + 1}`.repeat(16);
+        const writer = hex(replica);
+        await applied(
+          "a first push of a list",
+          pushed(replica, 0, {
+            name: "lay",
+            args: { id: rowId, field: REFS, value: [{ t: `r${at}` }] },
+          }),
+        );
+        if (!this.#store.docs("fieldLog").some((logged) => logged.writer === writer))
+          failed.push("a first push of a list logged no row");
+        await this.#store.write(async (ctx) => {
+          const amends: Amends = Reflect.construct(Amends, [ctx.db]);
+          await amends.file({ writer, counter: 0, kind: "flipped", code: "EMBEDDED_REJECTED" });
+        });
+        if (reset) {
+          await this.#store.write(async (ctx) => {
+            const stamp = await ctx.db.query("contracts").first();
+            if (stamp !== null)
+              await ctx.db.patch("contracts", stamp._id, { wire: "another contract" });
+          });
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          await this.#registry.drain(JOBS);
+          const [stamp] = this.#store.docs("contracts");
+          const begun = valueField(Registry.value(stamp?.status ?? null), "epoch");
+          if (typeof begun !== "string") throw new TypeError("a reset began no epoch");
+          epoch = begun;
+        }
+        await applied("a push acknowledging it", pushed(replica, 1, { acked: 0 }));
+        const kept = this.#store.docs("amends").filter((amend) => amend.writer === writer).length;
+        if (kept > 0)
+          failed.push(
+            `an amend of a writer's first push${reset ? ", a reset between," : ""} stood once acked covered it`,
+          );
+      }
+      await again("an id filed before a reset", first, 2, id(first, 7));
+      return { failed, reads };
     });
   }
 

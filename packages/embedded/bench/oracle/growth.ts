@@ -1627,6 +1627,21 @@ export class Growth {
     return { failed };
   }
 
+  /** docs/spec/mutations/admission.yaml, Marked: {@link Replay.marked}. */
+  static async marked(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const { failed, reads } = await new Replay(SEED).marked();
+    const red = reads.mints + reads.amends > 0;
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} a writer's second insert, its first acknowledged: mints ranges read ${reads.mints}, amends ranges ${reads.amends}, none past its marks`,
+    );
+    for (const line of failed) print(`growth: RED deployment ${line}`);
+    if (failed.length === 0)
+      print(
+        "growth: deployment every id and amend filed behind a mark was found: a first push's, a moved record's, one moved twice, one beside a lower counter, an amend's across a reset",
+      );
+    return { failed: failed.length + (red ? 1 : 0) };
+  }
+
   /** docs/spec/sync/peers.yaml, Superseded: a room record's admission ends the claims on it, its
    * superseded and passed cells alike, and the release of the record claimed ends them, each by one
    * range of claims, never one a kind. */
@@ -5441,6 +5456,7 @@ export class Growth {
       const tallied = await Growth.tallied(report, print);
       reds += tallied.failed;
       reds += (await Growth.refiled(print)).failed;
+      reds += (await Growth.marked(print)).failed;
       reds += (await Growth.stamping(print)).failed;
       reds += (await Growth.unnamed(print)).failed;
       reds += (await Growth.placed(print)).failed;
