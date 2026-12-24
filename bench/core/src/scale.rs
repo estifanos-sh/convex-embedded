@@ -260,6 +260,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("overlaid") => paired::overlaid::run(&args[1..]),
         Some("repointed") => paired::repointed::run(&args[1..]),
         Some("spelled") => paired::spelled::run(&args[1..]),
+        Some("trailed") => paired::trailed::run(&args[1..]),
         Some("twice") => paired::twice::run(&args[1..]),
         Some("scrolled") => paired::scrolled::run(&args[1..]),
         Some("grown") => paired::grown::run(&args[1..]),

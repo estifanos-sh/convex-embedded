@@ -76,6 +76,7 @@ pub(super) mod stored;
 pub(super) mod swung;
 pub(super) mod tampered;
 pub(super) mod terminal;
+pub(super) mod trailed;
 pub(super) mod twice;
 pub(super) mod undone;
 pub(super) mod unopened;
@@ -299,6 +300,8 @@ struct Peer {
     /// next close loses and its next turn takes before any frame sent after them.
     withheld: Vec<CoreInput<'static>>,
     inbox: Vec<CoreInput<'static>>,
+    /// The status the device last emitted (docs/spec/sync/status.yaml, Emitted).
+    status: Option<binding::Status>,
 }
 
 /// A `peers` report: its head, and each room's part by its scope's table and row.
@@ -448,6 +451,7 @@ impl Peer {
             posting: None,
             withheld: Vec::new(),
             inbox: Vec::new(),
+            status: None,
         }
     }
 
@@ -1054,6 +1058,7 @@ impl World {
                         code: None,
                     });
                 }
+                CoreEffect::Status { status } => peer.status = Some(status),
                 CoreEffect::Trace { span, failure } => {
                     peer.traces.push(format!("{span}: {}", failure.message));
                 }

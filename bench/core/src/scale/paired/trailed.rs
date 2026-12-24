@@ -1,0 +1,231 @@
+//! `trailed <pack> <socket> [dir]`: a query closed while the chunks of a row it showed are still
+//! read, over the bench application's deployment in process as `paired.rs` plays it. Alice's second
+//! device watches a title both devices type into and types once: its page shows the row past the
+//! chunks it holds, and its read of them is on the wire. Her first device types into the title, so
+//! that read answers `renew` (docs/spec/fields/feeds.yaml, Renewed), and the query closes before a
+//! page can hand the capability it asks under next. The row leaves its follow
+//! (docs/spec/sync/driver.yaml, Follow), so no answer brings its chunks, and no wait may name one:
+//! gated, the device reads idle, and a mutation the deployment runs for it, of another title it
+//! holds none of, resolves (docs/spec/sync/hosted.yaml, Resolved; docs/spec/sync/status.yaml, Idle).
+//!
+//! The title keeps the text its page showed, which the head the device holds trails, so a write of
+//! it stays the deployment's to run (docs/spec/fields/base.yaml, Trailed). Gated: the second device
+//! types into it with the query closed, and both devices then read one text holding every edit once.
+//!
+//! Not gated: an answered edit of the device's own on a row a watched page lists that stands
+//! unfollowed holds `queued` until the page lands it (docs/spec/fields/sequencer.yaml, Lag). No
+//! schedule here reaches it, for a push folds its own record.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use binding::{CallKind, CoreEffect, CoreInput};
+use value::Value;
+
+use super::{Driven, Peer, World, object, page_rows, paginated};
+use crate::scale::device::request;
+use crate::scale::scratch;
+
+const LIST: u32 = 40;
+/// The run of the title both devices type into, and of the one the second never held.
+const RUNS: [&str; 2] = ["left", "other"];
+const TITLE: &str = "one two three";
+/// Every edit of the shared title, each typed at its start, in order.
+const TYPED: [&str; 4] = ["held ", "own ", "first ", "later "];
+
+fn list(run: &str) -> Value {
+    paginated(&[("run", Value::String(run.to_owned()))])
+}
+
+/// The one title of `run` as device `at` reads it: its id and its text.
+fn title(world: &mut World, at: usize, run: &str) -> Result<(Value, String), String> {
+    let page = (world.loaded(at, CallKind::Query, "titles:paged", &list(run))?)
+        .ok_or_else(|| format!("device {at}'s {run} never loads"))?;
+    let rows = page_rows(page).ok_or("titles:paged answered no page")?;
+    let row = rows
+        .first()
+        .ok_or_else(|| format!("{run} lists no title"))?;
+    let text = row.get("title").and_then(Value::as_str);
+    row.get("_id")
+        .cloned()
+        .zip(text.map(str::to_owned))
+        .ok_or_else(|| format!("{run}'s title reads {row:?}"))
+}
+
+/// `text` typed at the start of title `id`.
+fn typed(id: &Value, text: &str) -> Value {
+    object(&[
+        ("id", id.clone()),
+        ("pos", Value::Float64(0.0)),
+        ("remove", Value::Float64(0.0)),
+        ("text", Value::String(text.to_owned())),
+    ])
+}
+
+/// Device `at`'s call of `titles:edit`, its frames unanswered.
+fn types(world: &mut World, at: usize, args: &Value) -> Result<(), String> {
+    let driven = &mut world.peer_mut(at)?.driven;
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: request(CallKind::Mutation, "titles:edit", args),
+    }])
+}
+
+/// Whether `effect` sends a mutation.
+fn pushes(effect: &CoreEffect) -> bool {
+    matches!(effect, CoreEffect::Send { message, .. } if message.starts_with(r#"{"type":"Mutation""#))
+}
+
+/// What the second device did once its query closed.
+struct Measured {
+    /// Whether it still read `queued` with nothing left to answer.
+    queued: bool,
+    /// Whether the mutation of the other title resolved.
+    resolved: bool,
+    /// Whether its edit of the title whose query it closed did.
+    merged: bool,
+    /// The shared title as each device reads it.
+    texts: [String; 2],
+}
+
+/// Whether `text` holds the title and every edit typed into it once: the two devices' edits at one
+/// place land in either order.
+fn whole(text: &str) -> bool {
+    let typed: usize = TYPED.iter().map(|edit| edit.len()).sum();
+    text.ends_with(TITLE)
+        && text.len() == typed + TITLE.len()
+        && TYPED.iter().all(|edit| text.matches(edit).count() == 1)
+}
+
+fn measured(pack: &str, program: &str, dir: &Path) -> Result<Measured, String> {
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
+    let mut second = Peer::new("alice", 2, Driven::apart(pack, &dir.join("second"))?);
+    second.boot()?;
+    world.peers.push(second);
+    world.settle()?;
+    let mut ids = Vec::new();
+    for run in RUNS {
+        let seed = [
+            ("run", Value::String(run.to_owned())),
+            ("n", Value::Float64(0.0)),
+            ("title", Value::String(TITLE.to_owned())),
+        ];
+        world.call(0, CallKind::Mutation, "titles:seed", &object(&seed))?;
+        world.settle()?;
+        ids.push(title(&mut world, 0, run)?.0);
+    }
+    let [shared, other] = ids.as_slice() else {
+        return Err("two titles".to_owned());
+    };
+    let peer = world.peer_mut(1)?;
+    let provider = peer.provider;
+    peer.driven.drive(vec![CoreInput::Watch {
+        watch: LIST,
+        provider,
+        request: request(CallKind::Query, "titles:paged", &list(RUNS[0])),
+        hosted: true,
+    }])?;
+    world.settle()?;
+    let [held, own, first, later] = TYPED;
+    world.call(1, CallKind::Mutation, "titles:edit", &typed(shared, held))?;
+    world.settle()?;
+    // Its push answered and its page landed, the read of the row's chunks unanswered.
+    types(&mut world, 1, &typed(shared, own))?;
+    world.socket.seat(2);
+    let peer = world.peers.get_mut(1).ok_or("no second device")?;
+    while peer.driven.wire.iter().any(pushes) {
+        world.socket.step(&mut peer.driven)?;
+    }
+    if peer.driven.wire.is_empty() {
+        return Err("the second device reads no chunks once its page landed".to_owned());
+    }
+    types(&mut world, 0, &typed(shared, first))?;
+    world.socket.seat(1);
+    let peer = world.peers.first_mut().ok_or("no first device")?;
+    world.socket.answer(&mut peer.driven)?;
+    // The query closed, then every frame answered in the order it was sent.
+    world.socket.seat(2);
+    let peer = world.peers.get_mut(1).ok_or("no second device")?;
+    peer.driven
+        .drive(vec![CoreInput::Unwatch { watch: LIST }])?;
+    while world.socket.step(&mut peer.driven)? {}
+    world.settle()?;
+    let status = world.peer(1)?.status.as_ref();
+    let queued = status.ok_or("the second device emitted no status")?.queued;
+    let resolved = world
+        .loaded(1, CallKind::Mutation, "titles:edit", &typed(other, own))?
+        .is_some();
+    let merged = world
+        .loaded(1, CallKind::Mutation, "titles:edit", &typed(shared, later))?
+        .is_some();
+    world.settle()?;
+    let texts =
+        [0, 1].map(|at| title(&mut world, at, RUNS[0]).map_or_else(|error| error, |read| read.1));
+    world.socket.close();
+    Ok(Measured {
+        queued,
+        resolved,
+        merged,
+        texts,
+    })
+}
+
+pub(in super::super) fn run(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: bench-core scale trailed <pack> <socket> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = scratch(args.get(2), "trailed");
+    let measured = std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("{}: {error}", dir.display()))
+        .and_then(|()| {
+            let measured = measured(pack, program, &dir);
+            std::fs::remove_dir_all(&dir).ok();
+            measured
+        });
+    let Measured {
+        queued,
+        resolved,
+        merged,
+        texts,
+    } = match measured {
+        Ok(measured) => measured,
+        Err(error) => {
+            eprintln!("trailed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "trailed {}",
+        serde_json::json!({ "queued": queued, "resolved": resolved, "merged": merged, "texts": texts })
+    );
+    let passes = [
+        (
+            "devices that never read idle once a query closed with a row's chunks unread",
+            u64::from(queued),
+        ),
+        (
+            "mutations of another row that never resolve once a query closed with a row's chunks unread",
+            u64::from(!resolved),
+        ),
+        (
+            "edits of the row whose query closed with its chunks unread that never resolve",
+            u64::from(!merged),
+        ),
+        (
+            "devices whose text of the row never loads, lacks or repeats an edit, or differs from the other's",
+            texts
+                .iter()
+                .filter(|text| !whole(text) || **text != texts[0])
+                .count() as u64,
+        ),
+    ]
+    .map(|(gate, missed)| bench_trace::exact("", gate, "count", missed, 0));
+    if passes.into_iter().all(|pass| pass) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

@@ -812,6 +812,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core swung pairs", core, ["scale", "swung", pack, socket, dir("swung")], "costs"],
     ["core overlaid rows", core, ["scale", "overlaid", pack, socket, dir("overlaid")], "costs"],
     ["core spelled reads", core, ["scale", "spelled", pack, socket, dir("spelled")], "costs"],
+    ["core trailed close", core, ["scale", "trailed", pack, socket, dir("trailed")], "costs"],
     ["core twice keyed", core, ["scale", "twice", pack, socket, dir("twice")], "costs"],
     ["core restored replay", core, ["scale", "restored", pack, socket, dir("restored")], "costs"],
     ["core copied replay", core, ["scale", "copied", pack, socket, dir("copied")], "costs"],
