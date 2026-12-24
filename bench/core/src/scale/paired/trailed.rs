@@ -39,7 +39,7 @@ const LIST: u32 = 40;
 const RUNS: [&str; 2] = ["left", "other"];
 const TITLE: &str = "one two three";
 /// Every edit of the shared title, each typed at its start, in order.
-const TYPED: [&str; 4] = ["held ", "own ", "first ", "later "];
+const TYPED: [&str; 5] = ["held ", "lead ", "own ", "first ", "later "];
 
 fn list(run: &str) -> Value {
     paginated(&[("run", Value::String(run.to_owned()))])
@@ -136,11 +136,18 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Measured, String> {
         hosted: true,
     }])?;
     world.settle()?;
-    let [held, own, first, later] = TYPED;
+    let [held, lead, own, first, later] = TYPED;
     world.call(1, CallKind::Mutation, "titles:edit", &typed(shared, held))?;
     world.settle()?;
-    // Its push answered and its page landed, the read of the row's chunks unanswered.
+    // The first device's edit lands before the second's push is answered, so that push's page
+    // shows the row past the chunks the second holds: a page landing a lone own record reads no
+    // chunk (docs/spec/fields/log.yaml, Issued).
     types(&mut world, 1, &typed(shared, own))?;
+    types(&mut world, 0, &typed(shared, lead))?;
+    world.socket.seat(1);
+    let peer = world.peers.first_mut().ok_or("no first device")?;
+    world.socket.answer(&mut peer.driven)?;
+    // Its push answered and its page landed, the read of the row's chunks unanswered.
     world.socket.seat(2);
     let peer = world.peers.get_mut(1).ok_or("no second device")?;
     while peer.driven.wire.iter().any(pushes) {
