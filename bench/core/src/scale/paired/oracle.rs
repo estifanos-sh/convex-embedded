@@ -10342,7 +10342,10 @@ impl Rooms {
                 continue;
             };
             for at in 0..DEVICES {
-                if self.pages[made.page].views[at].is_none() || !self.shows(at, made.page) {
+                if self.pages[made.page].views[at].is_none()
+                    || !self.shows(at, made.page)
+                    || self.withholding(at)
+                {
                     continue;
                 }
                 // A mark's value is the block's content's, rendered in its row
@@ -10379,7 +10382,11 @@ impl Rooms {
         for page in 0..self.pages.len() {
             for at in 0..DEVICES {
                 let made = &self.pages[page];
-                if made.views[at].is_none() || made.bin != Bin::Out || !self.shows(at, page) {
+                if made.views[at].is_none()
+                    || made.bin != Bin::Out
+                    || !self.shows(at, page)
+                    || self.withholding(at)
+                {
                     continue;
                 }
                 if let Some(found) = self.bodied((at, page), &pages, &blocks) {
@@ -11030,6 +11037,24 @@ impl Rooms {
         self.world
             .peer(at)
             .is_ok_and(|peer| peer.keychain == Keychain::Refused)
+    }
+
+    /// Whether device `at`'s outbox holds a call of `path`, any call where none.
+    fn queued(&self, at: usize, path: Option<&str>) -> bool {
+        let mut held = false;
+        self.world.peer(at).is_ok_and(|peer| {
+            peer.driven
+                .core
+                .outbox_calls(&mut |call| held |= path.is_none_or(|path| call.path == path))
+                .is_ok()
+        }) && held
+    }
+
+    /// Whether device `at`, its keychain refusing its slot, holds calls unsent: a push sealed
+    /// under a root whose records trail until its keys load holds every call behind it until it
+    /// opens again (docs/spec/sync/keys.yaml, Borne, Withheld).
+    fn withholding(&self, at: usize) -> bool {
+        self.unslotted(at) && self.queued(at, None)
     }
 
     /// The savepoints block `block`'s page took so far.

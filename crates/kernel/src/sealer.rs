@@ -175,6 +175,8 @@ enum Unready {
     },
     /// docs/spec/storage/end.md, Failed; docs/spec/sync/sealer.yaml, Stood
     Unread,
+    /// docs/spec/runtime/kernel.yaml, Slotted
+    Unslotted,
 }
 
 impl Default for Held {
@@ -2722,6 +2724,13 @@ impl Sealer {
     }
 
     /// docs/spec/sync/sealer.yaml, Stood; docs/spec/errors/codes.yaml, Invariant
+    pub(crate) fn unslotted(&mut self) {
+        if self.sealing() && self.held.keys().is_none() {
+            self.held.wait(Unready::Unslotted);
+        }
+    }
+
+    /// docs/spec/sync/sealer.yaml, Stood
     pub(crate) fn seedless(&mut self, failure: &Failure) {
         if self.sealing() {
             self.fail(INVARIANT, failure.clone());
