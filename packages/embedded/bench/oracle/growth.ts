@@ -1488,11 +1488,14 @@ export class Growth {
    * its writer passed have stood and gone, reads that cell's passed rows and no other cell's, and
    * stands the one passed row it touches while another writer's stay; a row the record inserted
    * reads none. */
-  /** docs/spec/sync/peers.yaml, Filed: a record's room frame, sent twice in its push, is held
-   * once, and admitting it reads no room record of the deployment's, for no earlier call admitted
-   * that record's counter. */
-  static async #frame(this: void): Promise<{
-    frame: { room: string; header: ArrayBuffer; signature: ArrayBuffer };
+  /** One room author's frames, of its writer's records 1 to `count`, each at the turn `turns`
+   * gives past its counter. */
+  static async #frames(
+    this: void,
+    count: number,
+    turns: readonly number[] = [0],
+  ): Promise<{
+    frames: { room: string; header: ArrayBuffer; signature: ArrayBuffer }[];
     writer: string;
     signer: Signer;
   }> {
@@ -1505,57 +1508,95 @@ export class Growth {
     const log = new Uint8Array(32).fill(3);
     const era = { successions: 0, removals: 0 };
     const author = { account: 1, device: 1 };
-    const header = new Header(
-      author,
-      1,
-      0,
-      log,
-      era,
-      new Uint8Array(32),
-      writer,
-      commit,
-      1n,
-      new Uint8Array(32),
-      true,
-      [],
-      [],
-      new Uint8Array(32),
-    ).encode();
-    const digest = Room.digest(room, header);
-    const signature = await crypto.subtle.sign("Ed25519", pair.privateKey, digest.slice());
-    const frame = { room, header: header.slice().buffer, signature };
+    const frames = [];
+    for (const [counter, past] of Array.from({ length: count }, (_, at) => at + 1).flatMap((each) =>
+      turns.map((turn): [number, number] => [each, turn]),
+    )) {
+      const header = new Header(
+        author,
+        counter + past,
+        0,
+        log,
+        era,
+        new Uint8Array(32),
+        writer,
+        commit,
+        BigInt(counter),
+        new Uint8Array(32),
+        true,
+        [],
+        [],
+        new Uint8Array(32),
+      ).encode();
+      const digest = Room.digest(room, header);
+      const signature = await crypto.subtle.sign("Ed25519", pair.privateKey, digest.slice());
+      frames.push({ room, header: header.slice().buffer, signature });
+    }
     return {
-      frame,
+      frames,
       writer: Hex.encode(writer),
       signer: { room, anchor: 0, log: Hex.encode(log), ...author, key: key.slice().buffer, era },
     };
   }
 
+  /** docs/spec/sync/peers.yaml, Filed: admitting a record's room frames, each sent twice in its
+   * push, writes no document and reads none, however many records its writer had admitted; and
+   * Verified: a record carrying two frames of one room that differ is refused. */
   static async framed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const { frame, writer, signer } = await Growth.#frame();
-    const store = new Versions();
-    const ranges = store.tabled.ranged.roomRecords ?? 0;
-    const admitted = await store.write(async (ctx) => {
-      const rooms: Room = Reflect.construct(Room, [ctx]);
-      const verified = await rooms.admit({ writer, counter: 1 }, [frame, frame], signer);
-      return verified.length;
-    });
-    const ranged = (store.tabled.ranged.roomRecords ?? 0) - ranges;
-    const held = await store.write(
-      async (ctx) => (await ctx.db.query("roomRecords").collect()).length,
-    );
-    const red = admitted !== 2 || held !== 1 || ranged > 0;
+    let failed = 0;
+    const sum = (tables: Readonly<Record<string, number>>): number =>
+      Object.values(tables).reduce((total, each) => total + each, 0);
+    for (const records of [10, 100]) {
+      const { frames, writer, signer } = await Growth.#frames(records);
+      const store = new Versions();
+      let admitted = 0;
+      let written = 0;
+      let ranged = 0;
+      for (const [at, frame] of frames.entries()) {
+        admitted += await store.write(async (ctx) => {
+          const rooms: Room = Reflect.construct(Room, [ctx]);
+          return (await rooms.admit({ writer, counter: at + 1 }, [frame, frame], signer)).length;
+        });
+        written += sum(store.tabled.written);
+        ranged += sum(store.tabled.ranged);
+      }
+      const red = admitted !== 2 * records || written > 0 || ranged > 0;
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED deployment" : "deployment"} ${records} records' room frames, each sent twice in its push: frames admitted ${admitted} of ${2 * records}, documents written ${written} of 0, ranges read ${ranged} of 0`,
+      );
+    }
+    const {
+      frames: [one, other],
+      writer,
+      signer,
+    } = await Growth.#frames(1, [0, 1]);
+    if (one === undefined || other === undefined) throw new TypeError("two turns made no frames");
+    const code = await new Versions()
+      .write(async (ctx) => {
+        const rooms: Room = Reflect.construct(Room, [ctx]);
+        await rooms.admit({ writer, counter: 1 }, [one, other, one], signer);
+        return "none";
+      })
+      .catch((error: unknown) => String(Object(Object(error).data).code));
+    const refused = code === "EMBEDDED_INVALID_ARGUMENT";
+    if (!refused) failed += 1;
     print(
-      `growth: ${red ? "RED deployment" : "deployment"} a record's room frame sent twice in its push: frames admitted ${admitted} of 2, room records held ${held} of 1, room record ranges read ${ranged}`,
+      `growth: ${refused ? "deployment" : "RED deployment"} a record carrying two different frames of one room, the first sent again after the second: refused ${code}`,
     );
-    return { failed: red ? 1 : 0 };
+    return { failed };
   }
 
   /** docs/spec/sync/peers.yaml, Superseded: a room record's admission ends the claims on it, its
    * superseded and passed cells alike, and the release of the record claimed ends them, each by one
    * range of claims, never one a kind. */
   static async claimed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const { frame, writer, signer } = await Growth.#frame();
+    const {
+      frames: [frame],
+      writer,
+      signer,
+    } = await Growth.#frames(1);
+    if (frame === undefined) throw new TypeError("one record made no frame");
     const claimer = "d4".repeat(17);
     const store = new Versions();
     const tables = ["claims"];

@@ -142,7 +142,7 @@ const HELD: u64 = 3;
 /// records and how far it folded its writer in the head it writes (fields/merge.yaml, Floor;
 /// sync/peers.yaml, Placed), and writes a name only for another device it takes the head from
 /// (sync/peers.yaml, Indexed).
-const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 13] = [
+const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 12] = [
     (
         "blocks",
         [2, 0, 1],
@@ -156,12 +156,6 @@ const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 13] = [
         [1, 0, 0],
         [0, 0, 0],
         "fields/sealed.yaml, Audience",
-    ),
-    (
-        "roomRecords",
-        [1, 0, 0],
-        [1, 0, 0],
-        "sync/peers.yaml, Ranked",
     ),
     (
         "chunkHeads",
