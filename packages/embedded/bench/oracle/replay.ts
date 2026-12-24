@@ -6999,6 +6999,71 @@ export class Replay {
     });
   }
 
+  /** docs/spec/fields/log.yaml, Reseeded: a device's push onto a held text a plain patch wrote since
+   * its last fold is filed at once, whether the device edited it before the patch reached it or
+   * after, or handed it back unedited; none is answered `held`, since nothing would end that wait. An
+   * edit of a text the device had folded, or whose patch it saw, stands beside the patch; one keyed on
+   * the seed the patch replaced is its handler's whole write (docs/spec/fields/log.yaml, Unlanded). */
+  async outside(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          for (const grown of [false, true])
+            for (const seen of [false, true])
+              for (const typing of ["x", ""]) {
+                const { key, id } = grown ? await this.#grown() : await this.#inserted();
+                const early = seen ? undefined : await this.#jot(key, ["body"], typing);
+                await this.#store.write(async (ctx) => {
+                  await ctx.app.patch(App.TABLE, id, { body: "outside" });
+                });
+                const sent = early ?? (await this.#jot(key, ["body"], typing));
+                const shown = seen || grown ? `outside${typing}` : typing;
+                const filed = async (record: Sent): Promise<void> => {
+                  await this.#push([
+                    {
+                      ...record,
+                      apply: (model) => {
+                        const row = model.get(key);
+                        if (row !== undefined) model.set(key, { ...row, body: shown });
+                      },
+                    },
+                  ]);
+                };
+                const held = this.#waited.size;
+                if (grown && !seen) {
+                  const refused = await filed(sent).then(
+                    () => undefined,
+                    (error: unknown) => message(error),
+                  );
+                  if (refused?.includes(Transport.REKEY) !== true)
+                    this.#fail(
+                      "refused",
+                      `an edit keyed on the text a patch replaced answered ${refused ?? "applied"}, not ${Transport.REKEY}`,
+                    );
+                  const viewed = await this.#view(key, "body", new Map(), new Map());
+                  await filed({
+                    ...sent,
+                    args: { ...sent.args, body: shown },
+                    held: [
+                      {
+                        ...(await this.#held(viewed, "body", shown, sent.counter)),
+                        argument: "body",
+                      },
+                    ],
+                  });
+                } else await filed(sent);
+                if (this.#waited.size > held)
+                  this.#fail("threw", "a push onto a text patched outside was answered held");
+              }
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   /** docs/spec/storage/ids.md, Behind; docs/spec/sync/pages.yaml, Transport: a page's read and a
    * forwarded call handed the id a device minted for a row answer as the row's hosted id does,
    * and one no replay inserted as a deleted row's, each paying one component call past the hosted
