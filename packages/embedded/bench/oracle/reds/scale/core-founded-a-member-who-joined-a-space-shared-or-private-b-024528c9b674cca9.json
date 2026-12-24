@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core founded",
+  "gate": "a member who joined a space, shared or private, by its link through the application's join, and whom its owner removes, reads nothing of the space's log past his removal under that link, nor who a generation wraps to, nor the link's escrow: the deployment answers him as one naming no link, the log through his Remove, and a second link opens to him while the first stays shut (sync/keys.yaml, Invited, Appended)",
+  "owner": "left-rooms (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+  "cause": "a Remove voids the invites of its keyring that stand open, filed or admitted and passes over one a join spent (packages/embedded/src/component/keyring.ts, #void), a read naming a spent invite's token is answered to the account that spent it (#opens), and so is its escrow: bob, removed at entry 3 of a shared space's log and 4 of a private one's, reads each to its newest, 4 and 6, and in the private one who its newest generation wraps to and the wrap of an older generation, which the link opens"
+}

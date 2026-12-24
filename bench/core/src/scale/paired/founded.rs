@@ -49,6 +49,20 @@
 //! - Removed: alice's first device owes bob's `Add` when her second device removes it from her
 //!   account (`keys.remove`): once it learns of its removal it appends nothing, and alice's trust
 //!   of bob there is refused (docs/spec/sync/keys.yaml, Leave, Anchored).
+//! - Spent: bob joins alice's space by her link through the application's join (`spaces:join`),
+//!   and she removes him and invites again. Read as bob by another client under that link, the
+//!   deployment answers no entry past his `Remove` and no recipient of a generation
+//!   (docs/spec/sync/keys.yaml, Invited, Appended), nor the escrow, and a second link opens to him.
+//! - Entered: bob's join is ordered as his app is killed, its answer lost: reopened, his device
+//!   opens the space, and so does a second device of his that opens the link
+//!   (docs/spec/sync/keys.yaml, Invited, Join).
+//! - Ended: the same with bob removed before his app opens again: his join ends unanswered by the
+//!   escrow, and a second link opens to him.
+//! - Returned: bob, removed, joins again by a second link on the same device.
+//! - Dead: the demo's own reads of an invite (`invites:get`, `invites:members`) answer bob, joined
+//!   by the link and then removed, as they answer a link that never existed.
+//! - Minted: the same under a link bob mints, alice having added him herself and he holding her
+//!   fingerprint; before his removal the link opens the log to carol, who is in no space.
 //! - Heard: a second device of Bob's, in the bench application, holds no key of his account, its
 //!   keys `locked` (docs/spec/sync/keys.yaml, Unlocked). It creates a sealed vault (`vaults:create`)
 //!   while its keys load, and goes offline with its app alive: the call waits, its caller
@@ -78,6 +92,12 @@ const RACED: &str = "the same, with bob's third device starting him over online 
 const RETRIED: &str = "the same, with the second device retrying the same invite once the deployment handed it the invite's escrow and while its stale start-over's append is unanswered: the retry answers once its device runs the application's join, starting him over from the root it shows, its caller never hearing the stale one's refusal, and the escrow handed before it files his join, so it reads alice's space by name (sync/keys.yaml, Unlock, Appended, Invited; lean/Embedded/OneRoot.lean, retry_admitted, escrow_stays)";
 const OWED: &str = "alice adds bob to her private space and unlocks his fingerprint, and her device is killed once that unlock is answered and before the Add it owes him lands: once her device reopens the Add lands and bob opens the space by name (sync/keys.yaml, Added, Trusted; sync/sealer.yaml, Owes; lean/Embedded/Rode.lean, owed_ends)";
 const REMOVED: &str = "alice's first device owes bob's Add when her second device removes it from her account: once it learns of its removal it appends nothing, refusing alice's trust of bob (sync/keys.yaml, Leave, Anchored; lean/Embedded/Rode.lean, owed_leaves)";
+const SPENT: &str = "a member who joined a space, shared or private, by its link through the application's join, and whom its owner removes, reads nothing of the space's log past his removal under that link, nor who a generation wraps to, nor the link's escrow: the deployment answers him as one naming no link, the log through his Remove, and a second link opens to him while the first stays shut (sync/keys.yaml, Invited, Appended)";
+const MINTED: &str = "a member the owner added to a space, shared or private, who mints a link of his own and is then removed reads nothing of the space's log past his removal under his link, nor who a generation wraps to: the deployment answers him as one naming no link, the log through his Remove (sync/keys.yaml, Invited, Appended)";
+const ENTERED: &str = "a join by a space's link, shared or private, ordered as the joiner's app is killed before it hears so: reopened, his device is in by his seat and reads the space by name, and a second device of his that opens the link is told the space admits him already and reads it by name (sync/keys.yaml, Invited, Join)";
+const ENDED: &str = "the same join, the joiner removed before his app is opened again: his device is answered no escrow, its join ends, and a second link opens to him while the first stays shut (sync/keys.yaml, Invited, Join)";
+const DEAD: &str = "the notes demo answers whoever joined by a link, still in the space or removed from it, as it answers a link that never existed: no invite, and no list of who is in the space, his join having answered the space he opens as a member (sync/keys.yaml, Invited)";
+const RETURNED: &str = "a member removed from a space, shared or private, joins it again by a second link on the device he first joined on: the deployment takes his join and he reads the space by name (sync/keys.yaml, Invited, Admitted; sync/push.yaml, Answered)";
 const HEARD: &str = "a sealed vault created while its keys load on a device holding no key of its account, locked, which then goes offline with its app alive: the call waits, its caller unanswered, its outbox holding it once with its run, and the device keeps no revision of it, and no vault lands (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; mutations/revisions.yaml, Called)";
 const HALTED: &str = "proposed, changing fields/sealed.yaml, Laid: the same call with its app killed and opened offline still waits as it waited with the app alive, for a relaunch moves no fact it waits on, its outbox holding it once with its run and its sealed pay as an envelope its rerun can open, never a stand-in, which would lose the pay the user gave (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; principles.NoLoss)";
 const NAME: &str = "Founded";
@@ -189,6 +209,23 @@ fn member(space: &Value) -> Value {
     ])
 }
 
+/// Alice watches the members of `space`, as the demo's member list does.
+fn listed(world: &mut World, space: &Value) -> Result<(), String> {
+    let alice = world.peers.first_mut().ok_or("no alice")?;
+    let provider = alice.provider;
+    alice.driven.drive(vec![CoreInput::Watch {
+        watch: MEMBERS,
+        provider,
+        request: request(
+            CallKind::Query,
+            "members:list",
+            &paginated(&[("space", space.clone())]),
+        ),
+        hosted: true,
+    }])?;
+    Ok(())
+}
+
 /// Alice invites bob to `space` by link and bob unlocks it, alice watching the space's members as
 /// the demo's member list does, and adds him (`members:create`), his `Add` owed until she trusts
 /// him (docs/spec/sync/keys.yaml, Unverified, Trusted): the `keys.unlock` arguments that trust him.
@@ -212,18 +249,7 @@ fn invited(world: &mut World, space: &Value) -> Result<Value, String> {
         "_embedded/keys:unlock",
         &object(&[("value", Value::String(link))]),
     )?;
-    let alice = world.peers.first_mut().ok_or("no alice")?;
-    let provider = alice.provider;
-    alice.driven.drive(vec![CoreInput::Watch {
-        watch: MEMBERS,
-        provider,
-        request: request(
-            CallKind::Query,
-            "members:list",
-            &paginated(&[("space", space.clone())]),
-        ),
-        hosted: true,
-    }])?;
+    listed(world, space)?;
     world.settle()?;
     world.call(0, CallKind::Mutation, "members:create", &member(space))?;
     let state = world.call(1, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
@@ -644,14 +670,18 @@ fn link(world: &mut World, space: &Value) -> Result<(String, Value), String> {
     Ok((link, token))
 }
 
-/// Device `at` runs the application's join of the invite `token` (`spaces:join`) once its watch of
+/// Device `at` runs the application's join of the invite `token` (`spaces:join`) once its `watch` of
 /// the app's row of the invite (`invites:get`) holds that row, as the demo's Join page does: what
 /// the join answered.
-fn watched_join(world: &mut World, at: usize, token: &Value) -> Result<Value, String> {
+fn watched_join(
+    world: &mut World,
+    (at, watch): (usize, u32),
+    token: &Value,
+) -> Result<Value, String> {
     let peer = world.peers.get_mut(at).ok_or("no device")?;
     let provider = peer.provider;
     peer.driven.drive(vec![CoreInput::Watch {
-        watch: 0,
+        watch,
         provider,
         request: CallRequest {
             stand: Stand::Provider { provider },
@@ -874,7 +904,7 @@ fn rejoined(
             "bob's second device's retry of the same invite answers {answered:?} before the application's join, not the invite's token and alice's space"
         ));
     }
-    if let Err(error) = watched_join(world, 2, joined) {
+    if let Err(error) = watched_join(world, (2, 0), joined) {
         faults.push(format!(
             "bob's second device's spaces:join of the invite it retried answers {error}"
         ));
@@ -1182,6 +1212,540 @@ fn removed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
     ran
 }
 
+/// How the deployment answers the query `path` of `args` asked by another client of `user`.
+fn queried(
+    world: &mut World,
+    user: &'static str,
+    path: &str,
+    args: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let frame = serde_json::json!({
+        "type": "ModifyQuerySet",
+        "baseVersion": 1,
+        "newVersion": 2,
+        "modifications": [{
+            "type": "Add",
+            "queryId": 0,
+            "udfPath": path,
+            "args": [args],
+        }],
+    });
+    world
+        .socket
+        .read_as(Some(&token(user)), &frame.to_string())?
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .find_map(|told| {
+            let told = told["modifications"].as_array()?;
+            told.iter().find(|told| told["queryId"] == 0).cloned()
+        })
+        .ok_or_else(|| format!("the deployment answered no {path}"))
+}
+
+/// What the deployment answers the read `kind` of `args` asked by another client of `user`.
+fn asked(
+    world: &mut World,
+    user: &'static str,
+    kind: &str,
+    args: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let reads = serde_json::json!({
+        "reads": [{ "key": kind, "read": { "kind": kind, "args": args } }],
+    });
+    queried(world, user, "_embedded/keyrings:reads", &reads)?["value"]
+        .get(0)
+        .cloned()
+        .ok_or_else(|| format!("the deployment answered no {kind} read"))
+}
+
+/// The faults of the demo's two reads of an invite (`invites:get`, `invites:members`) as bob asks
+/// them of `token`, each answering other than it answers a link that never existed.
+fn dead(world: &mut World, when: &str, token: &Value) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    let paged = serde_json::json!({ "numItems": 10, "cursor": null });
+    for path in ["invites:get", "invites:members"] {
+        let mut said = |token: &str| -> Result<(serde_json::Value, serde_json::Value), String> {
+            let mut args = serde_json::json!({ "token": token });
+            if path == "invites:members" {
+                args["paginationOpts"] = paged.clone();
+            }
+            let told = queried(world, "bob", path, &args)?;
+            Ok((told["value"].clone(), told["errorData"]["code"].clone()))
+        };
+        let (never, spent) = (said(&"0".repeat(32))?, said(token_of(token))?);
+        if spent != never {
+            faults.push(format!(
+                "{when}, {path} of the link he joined by answers {spent:?}, not {never:?} as of no link"
+            ));
+        }
+    }
+    Ok(faults)
+}
+
+/// The faults of [`DEAD`] for a space of `kind`.
+fn forgotten(
+    (notes, program): (&str, &str),
+    dir: &Path,
+    kind: &str,
+) -> Result<Vec<String>, String> {
+    let mut world = World::on(Socket::serving(program, "notes", 0)?);
+    let ran = (|| -> Result<Vec<String>, String> {
+        let (id, space) = shared(&mut world, notes, dir, kind)?;
+        listed(&mut world, &space)?;
+        let (spent, token) = link(&mut world, &space)?;
+        world.call(
+            1,
+            CallKind::Mutation,
+            "_embedded/keys:unlock",
+            &object(&[("value", text(&spent))]),
+        )?;
+        let joined = watched_join(&mut world, (1, 0), &token)?;
+        world.settle()?;
+        let mut faults = dead(&mut world, "once in", &token)?;
+        if joined != id && joined != space {
+            faults.push(format!("his join answers {joined:?}, not the space"));
+        }
+        let name = shown(&mut world, 1, &joined);
+        if !name.contains(NAME) {
+            faults.push(format!(
+                "the space his join answers shows its name as {name}"
+            ));
+        }
+        dismissed(&mut world, &space)?;
+        faults.extend(dead(&mut world, "once removed", &token)?);
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran.map(|faults| {
+        faults
+            .into_iter()
+            .map(|fault| format!("{kind}: {fault}"))
+            .collect()
+    })
+}
+
+/// The faults of [`RETURNED`] for a space of `kind`.
+fn returned((notes, program): (&str, &str), dir: &Path, kind: &str) -> Result<Vec<String>, String> {
+    let mut world = World::on(Socket::serving(program, "notes", 0)?);
+    let ran = (|| -> Result<Vec<String>, String> {
+        let (id, space) = shared(&mut world, notes, dir, kind)?;
+        listed(&mut world, &space)?;
+        for watch in [0, 1] {
+            let (text_of, token) = link(&mut world, &space)?;
+            world.call(
+                1,
+                CallKind::Mutation,
+                "_embedded/keys:unlock",
+                &object(&[("value", text(&text_of))]),
+            )?;
+            watched_join(&mut world, (1, watch), &token)?;
+            world.settle()?;
+            if watch == 0 {
+                dismissed(&mut world, &space)?;
+            }
+        }
+        let mut faults = Vec::new();
+        for refused in world.socket.rejected()? {
+            faults.push(format!(
+                "the deployment refuses his {} {}, his device having inserted {}",
+                refused["path"], refused["code"], refused["inserts"]
+            ));
+        }
+        let name = shown(&mut world, 1, &id);
+        if !name.contains(NAME) {
+            faults.push(format!("he reads the space's name as {name}"));
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran.map(|faults| {
+        faults
+            .into_iter()
+            .map(|fault| format!("{kind}: {fault}"))
+            .collect()
+    })
+}
+
+/// Alice, bob and her space of `kind`: its id and its hosted id.
+fn shared(
+    world: &mut World,
+    notes: &str,
+    dir: &Path,
+    kind: &str,
+) -> Result<(Value, Value), String> {
+    for (user, session) in [("alice", 1), ("bob", 2)] {
+        let mut peer = Peer::new(
+            user,
+            session,
+            Driven::apart(notes, &dir.join(format!("{kind}-{user}")))?,
+        );
+        peer.token = token(user);
+        peer.boot()?;
+        world.peers.push(peer);
+        world.settle()?;
+    }
+    let id = world.call(
+        0,
+        CallKind::Mutation,
+        "spaces:create",
+        &object(&[("kind", text(kind)), ("name", text(NAME))]),
+    )?;
+    world.settle()?;
+    let space = hosted(world, &id)?;
+    Ok((id, space))
+}
+
+/// Alice removes bob from `space`, as the demo's member list does.
+fn dismissed(world: &mut World, space: &Value) -> Result<(), String> {
+    let member = rows_where(&mut world.socket, "members", "user", &"bob".into())?
+        .into_iter()
+        .find(|row| row["space"].as_str() == space.as_str())
+        .and_then(|row| row["_id"].as_str().map(text))
+        .ok_or("the deployment holds no membership of bob's")?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "members:remove",
+        &object(&[("id", member)]),
+    )?;
+    world.settle()
+}
+
+fn token_of(token: &Value) -> &str {
+    token.as_str().unwrap_or_default()
+}
+
+/// What device `at` shows of the space `id`: its row's name, or the refusal of its read.
+fn shown(world: &mut World, at: usize, id: &Value) -> String {
+    match world.call(
+        at,
+        CallKind::Query,
+        "spaces:get",
+        &object(&[("id", id.clone())]),
+    ) {
+        Ok(got) => format!("{:?}", got.get("name")),
+        Err(error) => error,
+    }
+}
+
+/// Whether the deployment refuses bob, asking from another client, the escrow of the invite
+/// `token` and, naming that token, the entries of the keyring `root`.
+fn shut(world: &mut World, root: &serde_json::Value, token: &Value) -> Result<bool, String> {
+    let escrow = serde_json::json!({ "token": token_of(token) });
+    let entries =
+        serde_json::json!({ "root": root, "from": 0, "count": 100, "token": token_of(token) });
+    Ok(asked(world, "bob", "escrow", &escrow)?
+        .get("refused")
+        .is_some()
+        && asked(world, "bob", "entries", &entries)?
+            .get("refused")
+            .is_some())
+}
+
+/// The faults of a second invite of bob, removed, to the space `id` (its hosted id `space`), whose
+/// first link was `spent` of token `token`: the first link opening once the second is minted, or
+/// the second not opening.
+fn again(
+    world: &mut World,
+    (id, space): (&Value, &Value),
+    (spent, token): (&str, &Value),
+) -> Result<Vec<String>, String> {
+    let row = serde_json::Value::String(token_of(id).to_owned());
+    let mut faults = Vec::new();
+    let (second, fresh) = link(world, space)?;
+    world.settle()?;
+    let ring = rows_where(&mut world.socket, "keyrings", "row", &row)?
+        .pop()
+        .ok_or("the space has no keyring")?;
+    if !shut(world, &ring["root"], token)? {
+        faults.push("the first link opens the keyring again once a second is minted".to_owned());
+    }
+    let unlock = |world: &mut World, value: &str| {
+        world.call(
+            1,
+            CallKind::Mutation,
+            "_embedded/keys:unlock",
+            &object(&[("value", text(value))]),
+        )
+    };
+    match unlock(world, spent) {
+        Err(error) if error.contains("EMBEDDED_INVALID_ARGUMENT") => {}
+        answer => faults.push(format!(
+            "bob's device, removed, unlocks the first link: {answer:?}, not EMBEDDED_INVALID_ARGUMENT"
+        )),
+    }
+    match unlock(world, &second) {
+        Ok(opened) if opened.get("token") == Some(&fresh) => {}
+        answer => faults.push(format!(
+            "bob's device, removed, unlocks a second link: {answer:?}, not its token"
+        )),
+    }
+    Ok(faults)
+}
+
+/// The faults of [`ENTERED`], or of [`ENDED`] once `removed`, for a space of `kind`: bob's join by
+/// alice's link is ordered as his app is killed, so his device never hears its append answered.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: the join, its lost answer, and what each of his devices then does"
+)]
+fn unheard(
+    (notes, program): (&str, &str),
+    dir: &Path,
+    kind: &str,
+    removed: bool,
+) -> Result<Vec<String>, String> {
+    let mut world = World::on(Socket::serving(program, "notes", 0)?);
+    let ran = (|| -> Result<Vec<String>, String> {
+        let (id, space) = shared(&mut world, notes, dir, kind)?;
+        listed(&mut world, &space)?;
+        let (spent, token) = link(&mut world, &space)?;
+        world.call(
+            1,
+            CallKind::Mutation,
+            "_embedded/keys:unlock",
+            &object(&[("value", text(&spent))]),
+        )?;
+        world.socket.withhold(APPEND);
+        watched_join(&mut world, (1, 0), &token)?;
+        world.settle()?;
+        if world.socket.withholds() == 0 {
+            return Err(format!("{kind}: bob's device appends no `Invited`"));
+        }
+        let before = entries(&mut world.socket, &space)?;
+        world.relaunched(1, !removed, &mut |driven| driven.relaunch_crashed(true))?;
+        let bob = world.peers.get_mut(1).ok_or("no bob")?;
+        let session = bob.session;
+        world.socket.seat(session);
+        world.socket.unwithhold(&mut bob.driven)?;
+        if entries(&mut world.socket, &space)? <= before {
+            return Err(format!("{kind}: bob's join is not ordered"));
+        }
+        let mut faults = Vec::new();
+        if removed {
+            dismissed(&mut world, &space)?;
+            let before = world.socket.escrowed(session, token_of(&token))?;
+            let bob = world.peers.get_mut(1).ok_or("no bob")?;
+            bob.online = true;
+            bob.driven
+                .drive(vec![CoreInput::Network { online: true }])?;
+            world.settle()?;
+            let handed = world.socket.escrowed(session, token_of(&token))? - before;
+            if handed != 0 {
+                faults.push(format!(
+                    "the deployment answers his reopened device the escrow {handed} times"
+                ));
+            }
+            faults.extend(again(&mut world, (&id, &space), (&spent, &token))?);
+            return Ok(faults);
+        }
+        world.settle()?;
+        if world.socket.escrowed(session, token_of(&token))? == 0 {
+            faults.push("his reopened device is answered no escrow".to_owned());
+        }
+        let first = shown(&mut world, 1, &id);
+        if !first.contains(NAME) {
+            faults.push(format!(
+                "his reopened device reads the space's name as {first}"
+            ));
+        }
+        let mut second = Peer::new(
+            "bob",
+            3,
+            Driven::apart(notes, &dir.join(format!("{kind}-bob-2")))?,
+        );
+        second.token = super::token("bob");
+        second.boot()?;
+        world.peers.push(second);
+        world.settle()?;
+        let state = world.call(2, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
+        let request = state
+            .get("request")
+            .cloned()
+            .ok_or("bob's second device shows no request")?;
+        world.call(
+            1,
+            CallKind::Mutation,
+            "_embedded/keys:unlock",
+            &object(&[("value", request)]),
+        )?;
+        world.settle()?;
+        match world.call(
+            2,
+            CallKind::Mutation,
+            "_embedded/keys:unlock",
+            &object(&[("value", text(&spent))]),
+        ) {
+            Err(error) if error.contains("admits this account already") => {}
+            answer => faults.push(format!(
+                "his second device's unlock of the link answers {answer:?}, not that he is in"
+            )),
+        }
+        let other = shown(&mut world, 2, &id);
+        if !other.contains(NAME) {
+            faults.push(format!(
+                "his second device reads the space's name as {other}"
+            ));
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran.map(|faults| {
+        faults
+            .into_iter()
+            .map(|fault| format!("{kind}: {fault}"))
+            .collect()
+    })
+}
+
+/// The faults of [`MINTED`], or of [`SPENT`] unless `minted`, for a space of `kind`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: the member, his link, his removal and his reads"
+)]
+fn linked(
+    (notes, program): (&str, &str),
+    dir: &Path,
+    kind: &str,
+    minted: bool,
+) -> Result<Vec<String>, String> {
+    let mut world = World::on(Socket::serving(program, "notes", 0)?);
+    let ran = (|| -> Result<Vec<String>, String> {
+        let (id, space) = shared(&mut world, notes, dir, kind)?;
+        let invite = object(&[("audience", space.clone()), ("url", text(URL))]);
+        let mut spent = None;
+        let link = if minted {
+            joined(&mut world, &space, &mut |world, args| {
+                world
+                    .call(0, CallKind::Mutation, "_embedded/keys:unlock", &args)
+                    .map(drop)
+            })?;
+            let state = world.call(0, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
+            let hers = state.get("fingerprint").cloned().ok_or("no fingerprint")?;
+            world.call(
+                1,
+                CallKind::Mutation,
+                "_embedded/keys:unlock",
+                &object(&[("value", hers)]),
+            )?;
+            world.settle()?;
+            world
+                .call(1, CallKind::Mutation, "_embedded/keys:invite", &invite)?
+                .get("token")
+                .cloned()
+                .ok_or("bob's invite has no token")?
+        } else {
+            listed(&mut world, &space)?;
+            let (link, token) = link(&mut world, &space)?;
+            world.call(
+                1,
+                CallKind::Mutation,
+                "_embedded/keys:unlock",
+                &object(&[("value", text(&link))]),
+            )?;
+            watched_join(&mut world, (1, 0), &token)?;
+            spent = Some(link);
+            token
+        };
+        world.settle()?;
+
+        let row = serde_json::Value::String(id.as_str().unwrap_or_default().to_owned());
+        let held = rows_where(&mut world.socket, "keyrings", "row", &row)?
+            .pop()
+            .ok_or("the space has no keyring")?;
+        let mut read = serde_json::json!({
+            "root": held["root"], "from": 0, "count": 100, "token": link.as_str(),
+        });
+        if minted {
+            let told = asked(&mut world, "carol", "entries", &read)?;
+            if told.get("value").is_none() {
+                return Err(format!("{kind}: bob's link opens no log to carol: {told}"));
+            }
+        }
+        let session = world.peers.get(1).ok_or("no bob")?.session;
+        let escrowed = world.socket.escrowed(session, token_of(&link))?;
+        dismissed(&mut world, &space)?;
+        world.call(0, CallKind::Mutation, "_embedded/keys:invite", &invite)?;
+        world.settle()?;
+
+        let ring = rows_where(&mut world.socket, "keyrings", "row", &row)?
+            .pop()
+            .ok_or("the space has no keyring")?;
+        let mut entries = rows_where(&mut world.socket, "entries", "keyring", &ring["_id"])?;
+        entries.retain(|entry| entry["staged"].is_null());
+        let at = |entry: &serde_json::Value| entry["at"].as_f64().unwrap_or(-1.0);
+        let removal = entries
+            .iter()
+            .filter(|entry| entry["removed"] == true)
+            .map(at)
+            .reduce(f64::max)
+            .ok_or("alice's device appended no Remove of bob")?;
+        let newest = entries.iter().map(at).fold(-1.0, f64::max);
+        if newest <= removal {
+            return Err(format!("{kind}: the log takes no entry past his removal"));
+        }
+        let mut faults = Vec::new();
+        read["root"] = ring["root"].clone();
+        let told = asked(&mut world, "bob", "entries", &read)?;
+        let refused = told.get("refused").is_some();
+        let log = told
+            .get("value")
+            .unwrap_or_else(|| &told["refused"]["data"]["removed"]);
+        let last = log["entries"]
+            .as_array()
+            .and_then(|entries| entries.last())
+            .map_or(-1.0, at);
+        if !refused || last > removal {
+            faults.push(format!(
+                "{kind}: a removed member reads the log to entry {last} of {newest} under the link, his removal at {removal}"
+            ));
+        } else if last < removal {
+            faults.push(format!(
+                "{kind}: a removed member naming the link is not told of his removal: {told}"
+            ));
+        }
+        if let Some(key) = ring["status"]["key"].as_str() {
+            let read = serde_json::json!({
+                "root": ring["root"], "key": key, "after": "", "count": 100, "token": link.as_str(),
+            });
+            let told = asked(&mut world, "bob", "recipients", &read)?;
+            if told.get("refused").is_none() {
+                faults.push(format!(
+                    "{kind}: a removed member reads who the newest generation wraps to under the link"
+                ));
+            }
+        }
+        if let Some(spent) = spent {
+            if !shut(&mut world, &ring["root"], &link)? {
+                faults.push(format!(
+                    "{kind}: a removed member is answered the escrow or the log under the link"
+                ));
+            }
+            let handed = world.socket.escrowed(session, token_of(&link))? - escrowed;
+            if handed != 0 {
+                faults.push(format!(
+                    "{kind}: his device is answered the escrow {handed} times once removed"
+                ));
+            }
+            faults.extend(
+                again(&mut world, (&id, &space), (&spent, &link))?
+                    .into_iter()
+                    .map(|fault| format!("{kind}: {fault}")),
+            );
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The faults of `case` for a shared space and a private one.
+fn both(case: &dyn Fn(&str) -> Result<Vec<String>, String>) -> Result<Vec<String>, String> {
+    let mut faults = case("shared")?;
+    faults.extend(case("private")?);
+    Ok(faults)
+}
+
 /// The entries the deployment's keyring of the space `space` (its hosted id) holds.
 fn entries(socket: &mut Socket, space: &Value) -> Result<usize, String> {
     let lineage = socket
@@ -1388,7 +1952,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("founded"),
         PathBuf::from,
     );
-    let cases: [(&str, Case<'_>); 12] = [
+    let cases: [(&str, Case<'_>); 18] = [
         (SPACE, &|at| space(notes, program, at)),
         (FIRST, &|at| first(notes, program, at, false)),
         (UNREACHED, &|at| first(notes, program, at, true)),
@@ -1399,6 +1963,24 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         (RETRIED, &|at| resumed(notes, program, at, Over::Retried)),
         (OWED, &|at| owed(notes, program, at)),
         (REMOVED, &|at| removed(notes, program, at)),
+        (SPENT, &|at| {
+            both(&|kind| linked((notes, program), at, kind, false))
+        }),
+        (MINTED, &|at| {
+            both(&|kind| linked((notes, program), at, kind, true))
+        }),
+        (ENTERED, &|at| {
+            both(&|kind| unheard((notes, program), at, kind, false))
+        }),
+        (ENDED, &|at| {
+            both(&|kind| unheard((notes, program), at, kind, true))
+        }),
+        (DEAD, &|at| {
+            both(&|kind| forgotten((notes, program), at, kind))
+        }),
+        (RETURNED, &|at| {
+            both(&|kind| returned((notes, program), at, kind))
+        }),
         (HEARD, &|at| halted(pack, program, at, false)),
         (HALTED, &|at| halted(pack, program, at, true)),
     ];
@@ -1415,6 +1997,12 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             RETRIED => "retried",
             OWED => "owed",
             REMOVED => "removed",
+            SPENT => "spent",
+            MINTED => "minted",
+            ENTERED => "entered",
+            ENDED => "ended",
+            DEAD => "dead",
+            RETURNED => "returned",
             HEARD => "heard",
             _ => "halted",
         });
