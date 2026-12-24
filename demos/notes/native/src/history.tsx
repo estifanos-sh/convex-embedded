@@ -8,7 +8,17 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { named } from "./commands";
 import { navigator, failures } from "./client";
-import { keptTitle, strip, unexplained, why, type Revision } from "../../lib/refused";
+import {
+  called,
+  keptText,
+  keptTitle,
+  strip,
+  unexplained,
+  unsavedTitle,
+  why,
+  type Revision,
+  type Unsaved,
+} from "../../lib/refused";
 import { what } from "./refusal";
 import { Sheet } from "./screens";
 import { corner, ios, palettes, space, text, useScheme, type Palette } from "./theme";
@@ -43,6 +53,8 @@ export function HistorySheet({
   const held = useQuery(api.spaces.get, { id: space });
   const read = useQuery(api.pages.get, { id: page });
   const revisions = usePaginatedQuery(api.rev.list, { id: page }, { initialNumItems: PAGE });
+  const refused = usePaginatedQuery(api.rev.refused, { place: page }, { initialNumItems: PAGE });
+  const loading = revisions.status === "LoadingFirstPage" || refused.status === "LoadingFirstPage";
   const save = useMutation(api.rev.create);
   const restore = useMutation(api.rev.restore);
   const [chosen, setChosen] = useState<string | null>(null);
@@ -57,7 +69,7 @@ export function HistorySheet({
   const current = read === undefined || read === null ? "" : named(read.page);
   const now = useNow();
   const footer =
-    revisions.status === "LoadingFirstPage" || shown === undefined ? null : (
+    loading || shown === undefined ? null : (
       <Strip
         busy={step.kind === "asked"}
         chosen={shown}
@@ -75,7 +87,7 @@ export function HistorySheet({
   return (
     <Sheet detents={[1]} done footer={footer} full screen={screen} title="History">
       {step.kind === "failed" ? <Banner failure={step.failure} /> : null}
-      {revisions.status === "LoadingFirstPage" ? (
+      {loading ? (
         <Loading />
       ) : shown === undefined && revisions.status !== "Exhausted" ? (
         // A first page holding only the active revision: earlier ones may still be behind it.
@@ -89,8 +101,8 @@ export function HistorySheet({
         </View>
       ) : shown === undefined ? (
         <Empty
-          body="A saved version keeps the page as it is now. A change to the page’s title or settings the server doesn’t accept is kept here too."
-          title="No history yet"
+          body="A saved version keeps the page as it is now. An edit the server doesn’t accept is kept here too."
+          title={refused.results.length === 0 ? "No history yet" : "No versions yet"}
         >
           {editor ? (
             <Button
@@ -123,7 +135,46 @@ export function HistorySheet({
           ) : null}
         </View>
       )}
+      {loading || refused.results.length === 0 ? null : (
+        <View accessibilityLabel="Edits that weren’t saved" style={[styles.page, styles.preview]}>
+          {refused.results.map((refusal) => (
+            <Refused key={refusal.revId} now={now} refusal={refusal} />
+          ))}
+          {refused.status === "Exhausted" ? null : (
+            <Button
+              busy={refused.status === "LoadingMore"}
+              kind={ios ? "secondary" : "tonal"}
+              label="Show earlier edits"
+              onPress={() => refused.loadMore(PAGE)}
+            />
+          )}
+        </View>
+      )}
     </Sheet>
+  );
+}
+
+/**
+ * One edit of the page or its blocks the deployment refused, dismissed or not (`rev:refused`): when,
+ * why, and the text it kept, selectable to copy.
+ */
+function Refused({ refusal, now }: { refusal: Unsaved; now: number }) {
+  const styles = sheets[useScheme()];
+  const kept = keptText(refusal);
+  const code = unexplained(called(refusal));
+  return (
+    <View style={styles.refusal}>
+      <Text style={[text.body, styles.ink]}>{unsavedTitle(refusal)}</Text>
+      <Text style={[text.footnote, styles.muted]}>
+        {`${opening(ago(refusal.createdAt, now))}. ${why(called(refusal))}`}
+      </Text>
+      {kept === undefined ? null : (
+        <Text selectable style={[text.body, styles.ink]}>
+          {kept}
+        </Text>
+      )}
+      {code === undefined ? null : <Details code={code} />}
+    </View>
   );
 }
 
@@ -253,6 +304,7 @@ function sheet(colors: Palette) {
     meta: { marginTop: space.xs },
     save: { marginTop: space.xl, alignSelf: "flex-start" },
     preview: { marginTop: space.xl },
+    refusal: { marginBottom: space.lg, gap: 2 },
     strip: {
       marginHorizontal: space.md,
       padding: space.lg,

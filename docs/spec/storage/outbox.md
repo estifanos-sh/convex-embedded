@@ -717,7 +717,10 @@ from a keep before an emptying of a store this build reads.
 
 A commit that writes a local table's row carries the row's item, its values as the commit left
 them, one that leaves a revision `rejected` or `replaced` its `rejected` item, one that deletes such a row
-its `gone`, one that moves a revision out of both or removes it its `retracted`, one that cancels,
+its `gone`, one that moves a revision out of both or removes it its `retracted`, but where a call
+the commit queues changed or removed such a revision the settlement lays that item instead
+once the deployment applied the call, so an emptying before it leaves the revision as it stood
+(mutations/revisions.yaml, Refused), one that cancels,
 completes or fails a job whose scheduling call the outbox holds or the commit queues its `job`,
 the job as it ended and the call it names, and the settlement of that call the `gone` of each job
 it scheduled whose row ended or expired, each a record
@@ -845,7 +848,9 @@ the store neither files a row under nor holds an entry of is filed as its lineag
 it; a pair of a table the schema no longer replicates stays kept, as such a row does. A row the
 store holds stands over every item, an earlier restore's write or the application's since, but for a
 job it holds pending, over which a `job` item stands, writing it as it ended or, past its retention (mutations/scheduler.yaml, Retention),
-deleting it (mutations/scheduler.yaml, Ended). Only
+deleting it (mutations/scheduler.yaml, Ended). A `rejected` item that holds no `code` keeps an applied
+write, and is written `replaced`; one that holds a `code` and no `place` is written with its own
+(mutations/revisions.yaml, Origin, Refused). Only
 once a fence made those writes durable does a kept index without each file and pair of the
 partition the store holds land, synced before any later write: an index a power cut kept ahead of
 its write would drop the item, and a write a power cut kept ahead of its index finds it held. A

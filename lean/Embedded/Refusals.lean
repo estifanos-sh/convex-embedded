@@ -29,19 +29,19 @@ pages in turn are the list (`pages_all`).
 
 The deployment holds no refusal, so a run it refuses has no copy there to return to: the first run
 that writes a refusal keeps the row as it found it, and the settlement of the run that wrote it
-last restores that row when refused and drops it either way. A settlement reaches only rows whose
-last writer it settles. A run writes nothing to a refusal already gone, nor dismisses one twice. A
-refusal then goes only by a removal that waits or was applied (`gone_removed`), so once nothing
-waits, one whose every removal was refused is held (`refused_held`).
+last restores that row, undismissed, when refused and drops it either way. A settlement reaches only
+rows whose last writer it settles. A run writes nothing to a refusal already gone, nor dismisses one
+twice. A refusal then goes only by a removal that waits or was applied (`gone_removed`), so once
+nothing waits, one whose every removal was refused is held (`refused_held`).
 
 ## A place's card is an index of its refusals
 
 Home lists cards, so it cannot page refusals: past `m` of one place's it has read `m` and shown one
 card (`every_reads`). Each place keeps one entry, its card (`noted`), and Home pages the entries,
-two documents a card however many refusals stand behind it (`home_reads`, `home_two`). The
-entry is written only by reading the place's first refusal again, in the transaction of every change there: a
-refusal written, dismissed or removed, a settlement, and an emptying's replay. So it is the card in
-every state (`noted_card`): it never names a refusal that is gone (`card_names`), and is missing
+two documents a card however many refusals stand behind it (`home_reads`, `home_two`). The entry is
+written only by reading the place's first refusal again, in the transaction of every change there:
+a refusal written, dismissed or removed, a settlement, and an emptying's replay. So it is the card
+in every state (`noted_card`): it never names a refusal that is gone (`card_names`), and is missing
 only where none is held or the newest is dismissed (`card_empty`). Two other designs hide a
 refusal:
 
@@ -56,9 +56,13 @@ stepped back. Under a dismissed first it would have no card (`late_hides`), so a
 clears the dismissal of its place's first, and the place then has a card (`arrived_shows`). An
 emptying's replay writes back refusals already kept, and clears none.
 
+A refused removal gives back a refusal that can be newer than one written while it waited, so it
+comes back undismissed: with the dismissal it had, the later one would have no card
+(`marked_hides`, `returned_shows`).
+
 Three cards come back where a person cleared one, and no refusal is lost: removing the dismissed
-newest shows the next one's card (`uncovers`); a dismissal applied goes with a removal of the same
-refusal that already waited and is refused (`dismissal_returns`); and of two dismissals of one
+newest shows the next one's card (`uncovers`); a refused removal drops the dismissal its refusal
+had, one applied while it waited among them (`dismissal_returns`); and of two dismissals of one
 refusal, the second writes nothing, so the first refused undoes both (`dismissed_twice`).
 
 The model leaves out a page of the read that changes as it is paged, the order Home pages entries
@@ -278,9 +282,16 @@ def Cell.write (c : Cell) (run : Nat) (o : Op) : Cell :=
   | .held _, .remove => c.put run .gone
   | _, _ => c
 
+/-- A refused run gives the row back as the first one found it, undismissed. -/
+def Row.back : Row → Row
+  | .gone => .gone
+  | .held _ => .held false
+
+theorem Row.back_held {r : Row} (h : r ≠ .gone) : r.back ≠ .gone := by cases r <;> simp_all [back]
+
 def Cell.settle (c : Cell) (run : Nat) (applied : Bool) : Cell :=
   match c.waiting with
-  | some w => if w.last = run then ⟨if applied then c.row else w.before, none⟩ else c
+  | some w => if w.last = run then ⟨if applied then c.row else w.before.back, none⟩ else c
   | none => c
 
 /-! ## A refusal goes only by its removal -/
@@ -342,7 +353,7 @@ theorem Sound.step (s : Sound w) (h : Step w w') : Sound w' := by
         by_cases hx : x.last = n
         · obtain ⟨hb, hg⟩ := image hr.1 x rfl
           cases applied
-          · simp [Cell.settle, hx, hb]
+          · simpa [Cell.settle, hx] using Row.back_held hb
           · simp only [Cell.settle, hx, ite_true]
             intro _ hrow
             rcases List.mem_cons.1 (hg hrow) with he | he
@@ -553,6 +564,14 @@ theorem inherit_hides :
     let newer := (((Cell.new.write 1 .dismiss).write 2 .remove).settle 1 false).settle 2 true
     let marked := ((Cell.new.write 2 .dismiss).settle 1 false).settle 2 true
     card [newer, marked] = none ∧ card [newer, Cell.new] = some 1 := by decide
+
+/-- Dismissed, then removed, and an older one written while the removal waits: refused, the removal
+would return the dismissed one over it. -/
+theorem marked_hides : card [⟨.held true, none⟩, .new] = none := by decide
+
+theorem returned_shows :
+    card [((((Cell.new.write 1 .dismiss).settle 1 true).write 2 .remove).settle 2 false), .new] =
+      some 0 := by decide
 
 /-! ## The cards that come back -/
 

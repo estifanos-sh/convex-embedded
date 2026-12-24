@@ -82,7 +82,6 @@ import { History as HistoryPanel } from "./history";
 import {
   RECENT,
   called,
-  inHistory,
   keptText,
   noticeLine,
   unexplained,
@@ -412,9 +411,9 @@ const Opened = memo(function Opened(props: {
 });
 
 /**
- * The page's card of Home's "Not saved" (`rev:notice`), while it shows: a refused title or setting
- * opens History, where it is kept; a refused block edit shows the text it kept, to copy. Dismiss
- * clears this banner and Home's card alike.
+ * The page's card of Home's "Not saved" (`rev:notice`), while it shows: a refused block edit shows
+ * the text it kept, to copy, and any other has Review, which opens the History that keeps both.
+ * Dismiss clears this banner and Home's card alike.
  */
 function Refusal(props: { page: Id<"pages"> }): ReactElement | null {
   const shell = useShell();
@@ -434,12 +433,11 @@ function Refusal(props: { page: Id<"pages"> }): ReactElement | null {
         {code === undefined ? null : <Details code={code} />}
       </AlertDescription>
       <AlertAction>
-        {inHistory(notice) ? (
+        {kept === undefined ? (
           <Button variant="outline" size="sm" onClick={() => shell.inspect("history")}>
             Review
           </Button>
-        ) : null}
-        {kept === undefined ? null : (
+        ) : (
           <Button
             variant="outline"
             size="sm"

@@ -401,11 +401,8 @@ sealed interface Unsaved {
     /** Why the deployment refused it, in one plain sentence. */
     fun reason(): String = named()?.let(Sentences.refused::get) ?: Sentences.REFUSED_OTHER
 
-    /** Whether History holds it: a write of the page row itself (demos/notes/lib/refused.ts, inHistory). */
-    fun inHistory(): Boolean = this is Row && table == "pages"
-
     /** Its page banner's line (demos/notes/lib/refused.ts, noticeLine). */
-    fun line(): String = if (inHistory()) "${reason()} It’s kept in the page’s history." else reason()
+    fun line(): String = "${reason()} It’s kept in the page’s history."
 
     /**
      * The text a refused block edit kept, to show and copy, a keystroke's call by the text it typed;

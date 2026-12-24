@@ -12,6 +12,7 @@ export const list = query(functions.list);
 export const newest = query(functions.newest);
 export const scoped = query(functions.scoped);
 export const refused = query(functions.refused);
+export const placed = query(functions.placed);
 export const notice = query(functions.notice);
 export const restore = mutation(functions.restore);
 export const remove = mutation(functions.remove);

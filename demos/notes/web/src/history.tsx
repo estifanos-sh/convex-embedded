@@ -12,8 +12,18 @@ import { numbers } from "../../lib/kinds";
 import { body, PAGE } from "../../lib/workspace";
 import { dayOf } from "../../lib/when";
 
-import { keptTitle, strip, unexplained, why } from "../../lib/refused";
-import { Banner, Details, Loading, when } from "./ui";
+import {
+  called,
+  keptText,
+  keptTitle,
+  strip,
+  unexplained,
+  unsavedTitle,
+  why,
+  type Unsaved,
+} from "../../lib/refused";
+import { useShell } from "./shell";
+import { Banner, Details, Loading, More, when } from "./ui";
 import { failures } from "./lib/client";
 import { Submission } from "../../lib/submission";
 import { useSignal } from "../../lib/hooks";
@@ -52,6 +62,35 @@ function Kept(props: { page: Id<"pages">; revId: string }): ReactElement {
   );
 }
 
+/** One edit of the page the deployment refused: when, why, and the text it kept, to copy. */
+function Refused(props: { refusal: Unsaved }): ReactElement {
+  const shell = useShell();
+  const { refusal } = props;
+  const kept = keptText(refusal);
+  const code = unexplained(called(refusal));
+  return (
+    <li className="py-2">
+      <p className="font-medium">{unsavedTitle(refusal)}</p>
+      <p className="text-muted-foreground">
+        {when(refusal.createdAt)}. {why(called(refusal))}
+      </p>
+      {kept === undefined ? null : (
+        <div className="mt-1 flex items-start justify-between gap-2">
+          <span className="whitespace-pre-wrap">{kept}</span>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => navigator.clipboard.writeText(kept).catch(shell.report)}
+          >
+            Copy
+          </Button>
+        </div>
+      )}
+      {code === undefined ? null : <Details code={code} />}
+    </li>
+  );
+}
+
 /** What the panel says of one revision: a line naming it, and a line on what restoring does. */
 function described(revision: EmbeddedRowRevision): { what: string; why: string; verb: string } {
   if (revision.origin === "rejected")
@@ -84,7 +123,8 @@ function described(revision: EmbeddedRowRevision): { what: string; why: string; 
  * A page's history as a strip along time under the page: each saved version and each write of it
  * the deployment refused, kept as a revision rather than lost (Principle 5). Choosing one says what
  * it is; restoring writes its values back as an ordinary replicated mutation, so every device
- * converges on it. No API names the device that wrote a revision, so its tick carries no colour.
+ * converges on it. Under the strip is every edit of the page and its blocks that wasn't saved,
+ * dismissed or not, one of a block since deleted among them (`rev:refused`). No API names the device that wrote a revision, so its tick carries no colour.
  */
 /** How many revisions a page of the history reads. */
 
@@ -97,7 +137,12 @@ export function History(props: {
   onClose: () => void;
 }): ReactElement {
   const listed = usePaginatedQuery(api.rev.list, { id: props.page }, { initialNumItems: PAGE });
-  const loading = listed.status === "LoadingFirstPage";
+  const refused = usePaginatedQuery(
+    api.rev.refused,
+    { place: props.page },
+    { initialNumItems: PAGE },
+  );
+  const loading = listed.status === "LoadingFirstPage" || refused.status === "LoadingFirstPage";
   const [chosen, setChosen] = useState<string | null>(null);
   const save = useMutation(api.rev.create);
   const restore = useMutation(api.rev.restore);
@@ -136,7 +181,7 @@ export function History(props: {
               (loading
                 ? ""
                 : empty
-                  ? "Save a version to come back to. A change to the page's title or settings that can't be saved is kept here too."
+                  ? "Save a version to come back to. An edit that can't be saved is kept here too."
                   : revisions.length === 0
                     ? "Earlier versions are kept further back."
                     : "Choose a mark on the line to see what it holds.")}
@@ -193,6 +238,14 @@ export function History(props: {
       selected.origin === "rejected" ||
       selected.deleted ? null : (
         <Kept page={props.page} revId={selected.revId} />
+      )}
+      {loading || refused.results.length === 0 ? null : (
+        <ul className="kept" aria-label="Edits that weren’t saved">
+          {refused.results.map((refusal) => (
+            <Refused key={refusal.revId} refusal={refusal} />
+          ))}
+          <More status={refused.status} onMore={() => refused.loadMore(PAGE)} />
+        </ul>
       )}
       {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
       {props.editable ? (

@@ -4,12 +4,17 @@ import { type Infer, v } from "convex/values";
 import { EMBEDDED_ERROR_CODES } from "./codes";
 
 /** {@link Validators} */
-export const revisionOriginValidator = v.union(
+export const revisionStandingValidator = v.union(
   v.literal("savepoint"),
-  v.literal("rejected"),
   v.literal("replaced"),
   v.literal("displaced"),
   v.literal("delete"),
+);
+
+/** {@link Validators} */
+export const revisionOriginValidator = v.union(
+  v.literal("rejected"),
+  ...revisionStandingValidator.members,
 );
 
 /** {@link Validators} */
@@ -79,6 +84,12 @@ export const revisionNoticeValidator = v.object({ place: v.string(), refusal: re
 export const revisionRefusedPageValidator = v.object({
   ...revisionPageValidator.fields,
   page: v.array(revisionNoticeValidator),
+});
+
+/** {@link Validators} */
+export const revisionPlacedPageValidator = v.object({
+  ...revisionPageValidator.fields,
+  page: v.array(revisionValidator),
 });
 
 /** {@link Validators} */

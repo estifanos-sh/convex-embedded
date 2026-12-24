@@ -138,7 +138,7 @@ private struct PageNotice: View {
         VStack(alignment: .leading, spacing: Theme.spaceSm) {
           Notice(
             title: "Your edit wasn't saved", detail: refusal.line, unread: true, code: refusal.unexplained,
-            open: refusal.inHistory ? { page.history = true } : nil)
+            open: { page.history = true })
           if let kept = refusal.kept {
             Text(kept).font(.body).foregroundStyle(Theme.contentPrimary).textSelection(.enabled)
           }
@@ -378,10 +378,14 @@ private struct HistorySheet: View {
   }
 
   @ViewBuilder private func content(_ revisions: [Revision]) -> some View {
-    if revisions.isEmpty {
+    if revisions.isEmpty, page.refused?.status == .loadingFirstPage {
+      LoadingState()
+    } else if revisions.isEmpty, let refused = page.refused, !refused.results.isEmpty {
+      ScrollView { RefusedEdits(pages: refused) }
+    } else if revisions.isEmpty {
       EmptyState(
         title: "No versions yet",
-        message: "Save a version to come back to it. A change to the page's title or settings that couldn't be saved is kept here too.",
+        message: "Save a version to come back to it. An edit that couldn't be saved is kept here too.",
         action: page.space.editable ? ("Save this version", { save() }) : nil)
     } else {
       let shown = revisions.first { $0.revId == picked } ?? revisions[revisions.count - 1]
@@ -397,6 +401,7 @@ private struct HistorySheet: View {
         if previewed(shown) {
           Kept(page: page, revision: shown.revId).id(shown.revId)
         }
+        if let refused = page.refused { RefusedEdits(pages: refused) }
       }
       .safeAreaBar(edge: .bottom) {
         Card(revision: shown, revisions: revisions, busy: busy, editable: page.space.editable, picked: $picked) {
@@ -421,6 +426,34 @@ private struct HistorySheet: View {
       await page.savepoint()
       writing = nil
     }
+  }
+}
+
+/// Every edit of the page and its blocks the deployment refused, dismissed or not: when, why, and the
+/// text it kept, to copy.
+private struct RefusedEdits: View {
+  let pages: Pages<Unsaved>
+
+  var body: some View {
+    LazyVStack(alignment: .leading, spacing: Theme.spaceLg) {
+      ForEach(pages.results) { refusal in
+        VStack(alignment: .leading, spacing: 2) {
+          Text(refusal.title).font(.body.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
+          Text("From \(when(refusal.createdAt)). \(refusal.why)")
+            .font(.subheadline).foregroundStyle(Theme.contentSecondary)
+          if let kept = refusal.kept {
+            Text(kept).font(.body).foregroundStyle(Theme.contentPrimary).textSelection(.enabled)
+            Button("Copy") { UIPasteboard.general.string = kept }
+          }
+          if let code = refusal.unexplained { Details(code: code) }
+        }
+      }
+      if pages.status == .canLoadMore {
+        Button("Show earlier edits") { pages.loadMore() }
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(Theme.spaceXl)
   }
 }
 

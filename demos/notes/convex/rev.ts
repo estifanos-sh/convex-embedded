@@ -212,6 +212,19 @@ export const notice = replicated.query({
 });
 
 /**
+ * Every write of this person's refused at a place, newest first, one of a block since deleted among
+ * them: a page's History lists its own here, dismissed or not
+ * (docs/spec/mutations/revisions.yaml, Refused).
+ */
+export const refused = replicated.query({
+  args: { place: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { place, paginationOpts }) => {
+    const listed = await revisions.refused.at(ctx, place, paginationOpts);
+    return { ...listed, page: listed.page.map((refusal) => ({ ...refusal, place })) };
+  },
+});
+
+/**
  * The page a card of {@link unsaved} names and opens: null where it is gone or its caller is no
  * longer a member of its space, so a card never names a page its reader lost.
  */

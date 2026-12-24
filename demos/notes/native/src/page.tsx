@@ -29,7 +29,7 @@ import { client, menus, navigator, failures } from "./client";
 import { named } from "./commands";
 import { ICONS, spaceTitle, unsealed, type Space } from "../../lib/workspace";
 import { detail, saying, type Failure } from "../../lib/failure";
-import { called, inHistory, keptText, noticeLine, unexplained } from "../../lib/refused";
+import { called, keptText, noticeLine, unexplained } from "../../lib/refused";
 import { Icon } from "./icon";
 import { Sheet } from "./screens";
 import { TRASHED } from "./space";
@@ -464,8 +464,8 @@ function Head({ body, space }: { body: Body; space: Held["space"] }) {
 
 /**
  * The page's card of Home's "Not saved" (`rev:notice`), while it shows, as the web, Swift and
- * Android pages show it: a refused title or setting opens History, where it is kept; a refused
- * block edit shows the text it kept, selectable to copy. Dismiss clears this banner and Home's card
+ * Android pages show it: Review opens History, which keeps it, and a refused block edit shows the
+ * text it kept, selectable to copy. Dismiss clears this banner and Home's card
  * alike.
  */
 function Refusal({ page, space }: { page: Id<"pages">; space: Id<"spaces"> }) {
@@ -478,7 +478,7 @@ function Refusal({ page, space }: { page: Id<"pages">; space: Id<"spaces"> }) {
   return (
     <View style={styles.failure}>
       <Banner
-        action={inHistory(notice) ? "Review" : undefined}
+        action="Review"
         failure={saying(`Your edit wasn’t saved. ${noticeLine(notice)}`)}
         onPress={() => navigator.push({ kind: "history", space, page })}
       />

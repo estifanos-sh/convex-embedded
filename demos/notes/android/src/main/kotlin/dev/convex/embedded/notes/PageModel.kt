@@ -149,6 +149,9 @@ class PageModel(
         mapOf("id" to id.raw, "paginationOpts" to mapOf("numItems" to Lists.PAGE, "cursor" to null)),
     )
 
+    /** Every edit of the page and its blocks that wasn't saved, newest first, dismissed or not. */
+    val refused = client.pages<Unsaved>(scope, "rev:refused", mapOf("place" to id.raw), numItems = Lists.PAGE)
+
     /** The page's card of Home's "Not saved" (`rev:notice`), held while the page is. */
     private val notice = client.live<Unsaved?>(scope, "rev:notice", mapOf("place" to id.raw))
 
@@ -343,6 +346,7 @@ class PageModel(
         entry.reopen()
         body.reopen()
         revisions.reopen()
+        refused.reopen()
         notice.reopen()
         val current = _overlay.value
         if (current is PageOverlay.Comments) current.reopen()
@@ -355,6 +359,7 @@ class PageModel(
         entry.close()
         body.close()
         revisions.close()
+        refused.close()
         notice.close()
         show(PageOverlay.None)
     }

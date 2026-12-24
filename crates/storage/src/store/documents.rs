@@ -858,7 +858,7 @@ impl Txn<'_> {
             Ident::decode(&mapping.table)?;
         }
         if options.kept == CommitKept::Carried {
-            self.items_carry(batch)?;
+            self.items_carry(batch, options.push.is_some())?;
         }
         let (written, rows) = self.rows_write(batch, options.source)?;
         for mapping in &written.id_mappings {
@@ -916,7 +916,7 @@ impl Txn<'_> {
 
     /// docs/spec/storage/outbox.md, Kept
     #[inline(never)]
-    fn items_carry(&self, batch: &WriteBatch) -> Result<(), StorageError> {
+    fn items_carry(&self, batch: &WriteBatch, asks: bool) -> Result<(), StorageError> {
         let mut items: BTreeMap<(&str, &str), Carry<'_>> = BTreeMap::new();
         for write in &batch.doc_writes {
             if write.table != REVISIONS {
@@ -937,27 +937,22 @@ impl Txn<'_> {
                 .transpose()
                 .map_err(unread)?;
             if alone(origin.as_ref()) {
+                // docs/spec/mutations/revisions.yaml, Refused
+                if asks && self.alone_held(&write.id)? {
+                    continue;
+                }
                 items.insert(
                     ("", &write.id),
                     Carry::Rejected(write.creation_time, &write.data),
                 );
-            } else if !write.insert
-                && alone(
-                    self.doc_before(REVISIONS, &write.id)?
-                        .as_ref()
-                        .and_then(|fields| fields.get("origin")),
-                )
-            {
+            } else if !write.insert && self.alone_held(&write.id)? {
                 items.insert(("", &write.id), Carry::Retracted);
             }
         }
         for delete in &batch.deletes {
             if delete.table == REVISIONS {
-                if alone(
-                    self.doc_before(REVISIONS, &delete.id)?
-                        .as_ref()
-                        .and_then(|fields| fields.get("origin")),
-                ) {
+                // docs/spec/mutations/revisions.yaml, Refused
+                if !asks && self.alone_held(&delete.id)? {
                     items.insert(("", &delete.id), Carry::Retracted);
                 }
             } else if self.store().def(&delete.table)?.placement == TablePlacement::Device {
@@ -965,6 +960,14 @@ impl Txn<'_> {
             }
         }
         self.items_lay(&items)
+    }
+
+    fn alone_held(&self, id: &str) -> Result<bool, StorageError> {
+        Ok(alone(
+            self.doc_before(REVISIONS, id)?
+                .as_ref()
+                .and_then(|fields| fields.get("origin")),
+        ))
     }
 
     /// docs/spec/storage/outbox.md, Kept, Restored

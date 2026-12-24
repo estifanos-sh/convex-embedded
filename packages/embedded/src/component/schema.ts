@@ -8,7 +8,11 @@ import { admittedValidator, receiptValidator } from "./sequenced/answers";
 import { showsValidator } from "./sequenced/shows";
 import { containerValidator, entryValidator } from "./sequenced/tree";
 import { versionValidator } from "./chunked/version";
-import { revisionCalledValidator, revisionFields } from "../contract/revision";
+import {
+  revisionCalledValidator,
+  revisionFields,
+  revisionStandingValidator,
+} from "../contract/revision";
 import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
 import type {
   Bound,
@@ -63,6 +67,25 @@ const claimValidator = () =>
     v.object({ kind: v.literal("vault"), table: v.string(), row: v.string() }),
     v.object({ kind: v.literal("open"), user: v.string() }),
   );
+
+/** docs/spec/mutations/revisions.yaml, Validators */
+const revisionRow = {
+  ...revisionFields,
+  subject: v.literal("row"),
+  table: v.string(),
+  rowId: v.string(),
+  value: v.bytes().optional(),
+  deleted: v.boolean(),
+  /** docs/spec/mutations/revisions.yaml, Scope */
+  scope: v.string().optional(),
+};
+
+/** docs/spec/mutations/revisions.yaml, Refused */
+const revisionRefusal = {
+  origin: v.literal("rejected"),
+  place: v.string(),
+  dismissed: v.literal(true).optional(),
+};
 
 /** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Listed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Hold}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Reappended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Housed}, {@link Verified}, {@link SupersededLaw}, {@link Signed}, {@link Retired}, {@link Sealed}, {@link Validated}, {@link Published}, {@link Requested} */
 export default defineSchema({
@@ -400,26 +423,18 @@ export default defineSchema({
   /** docs/spec/mutations/revisions.yaml, Validators, Called, Refused */
   revisions: defineTable(
     v.union(
+      v.object({ ...revisionRow, origin: revisionStandingValidator }),
       v.object({
-        ...revisionFields,
-        subject: v.literal("row"),
-        table: v.string(),
-        rowId: v.string(),
-        value: v.bytes().optional(),
-        deleted: v.boolean(),
+        ...revisionRow,
+        ...revisionRefusal,
         /** docs/spec/mutations/revisions.yaml, Called */
         call: revisionCalledValidator.optional(),
-        /** docs/spec/mutations/revisions.yaml, Scope */
-        scope: v.string().optional(),
-        /** docs/spec/mutations/revisions.yaml, Refused */
-        place: v.string().optional(),
       }),
       v.object({
         ...revisionFields,
+        ...revisionRefusal,
         subject: v.literal("call"),
         path: v.string(),
-        /** docs/spec/mutations/revisions.yaml, Refused */
-        place: v.string().optional(),
       }),
       /** docs/spec/mutations/revisions.yaml, Refused */
       v.object({

@@ -86,12 +86,20 @@ the write but not as its device showed it.
 `revisions.refused.list(ctx, paginationOpts)` pages the places where this device's signed-in user
 has refusals they have not dismissed, newest first: one item per page (a row's `e.scope`, else the
 row) with the newest refusal there, and one per refused call, each `{ place, refusal }`. Ten thousand
-refused keystrokes on one page are one item, read as one. `revisions.refused.get(ctx, place)`
-returns that item for one place, or `null` once its place has nothing left to show, one lookup, so a
-page's own banner and Home's card read the same fact. `revisions.refused.remove(ctx, revId)`
-takes the `revId` of the refusal you showed and clears its place, unless a newer refusal arrived
-there since. A row's refusals stay in its history; a refused call has no row, so nothing lists it
-once it is dismissed.
+refused keystrokes on one page are one item, read as one.
+
+- `revisions.refused.at(ctx, place, paginationOpts)` pages every refusal at one place, newest first,
+  dismissed or not. Each carries what was typed, and one whose row was deleted since is listed too,
+  which no row's `list` can reach. Show it where a page shows its history, and check access to the
+  place first: a refusal's `value` is the row whole, what others wrote in it included, and its
+  reader may have lost the page since.
+- `revisions.refused.get(ctx, place)` returns the item `list` shows for one place, or `null` once it
+  has nothing left to show, one lookup, so a page's own banner and Home's card read the same fact.
+- `revisions.refused.remove(ctx, revId)` takes the `revId` of the refusal you showed and clears its
+  place, unless a newer refusal arrived there since. It deletes nothing: `at` still lists every
+  refusal. A cleared place shows again when another write there is refused, when you `remove` the
+  refusal you dismissed and an older one is behind it, or when your deployment refuses the call that
+  dismissed or removed it.
 
 Find a refused write through `revisions.refused`, never by walking the rows it may be on: a query
 that walks rows and does not return them shows the deployment's answer, and the deployment holds no

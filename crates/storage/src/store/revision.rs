@@ -45,6 +45,47 @@ fn hashed(rev_id: &str) -> String {
 }
 
 /// docs/spec/mutations/revisions.yaml, Refused
+fn noticed(place: &str) -> String {
+    format!("notice:{place}")
+}
+
+/// docs/spec/mutations/revisions.yaml, Refused
+pub(super) type Places = std::collections::BTreeMap<String, Option<(f64, String)>>;
+
+/// docs/spec/mutations/revisions.yaml, Refused
+const DISMISSED: &str = "dismissed";
+
+/// docs/spec/mutations/revisions.yaml, Refused
+fn undismissed(row: value::Value) -> Option<value::Object> {
+    let value::Value::Object(mut row) = row else {
+        return None;
+    };
+    row.remove(DISMISSED);
+    Some(row)
+}
+
+/// docs/spec/storage/outbox.md, Restored
+pub(super) fn kept(row: &mut value::Object) {
+    if row.get("origin").and_then(value::Value::as_str) != Some("rejected") {
+        return;
+    }
+    if row.get("code").is_none() {
+        row.insert("origin", value::Value::String("replaced".to_owned()));
+        row.remove("place");
+        return;
+    }
+    if row.get("place").is_none() {
+        let place = match row.get("subject").and_then(value::Value::as_str) {
+            Some(CALLED) => row.get("revId"),
+            _ => row.get("scope").or_else(|| row.get("rowId")),
+        };
+        if let Some(place) = place.cloned() {
+            row.insert("place", place);
+        }
+    }
+}
+
+/// docs/spec/mutations/revisions.yaml, Refused
 #[cfg(feature = "counters")]
 pub(crate) fn refused_all(txn: &Txn<'_>) -> Result<Vec<value::Value>, StorageError> {
     let runtime = txn.store().runtime(REVISIONS)?;
@@ -358,7 +399,7 @@ impl Txn<'_> {
     ) -> Result<Option<CommitResult>, StorageError> {
         let def = self.store().def(REVISIONS)?;
         let mut doc_writes = Vec::with_capacity(retained.len());
-        let mut places = Vec::with_capacity(retained.len());
+        let mut places = Places::new();
         let data = archive.refused.and_then(Refused::data);
         // docs/spec/mutations/revisions.yaml, Called
         let mut called = called.zip(
@@ -390,7 +431,10 @@ impl Txn<'_> {
                     _ => revision.local_document_id.clone(),
                 };
                 row.insert("place".to_owned(), value::Value::String(place.clone()));
-                places.push((place, rev_id.to_owned(), archive.time));
+                let newest = places.entry(place).or_default();
+                if (newest.as_ref()).is_none_or(|(_, held)| held.as_str() < rev_id) {
+                    *newest = Some((archive.time, rev_id.to_owned()));
+                }
             }
             let id = self.rev_local_id(rev_id)?;
             doc_writes.push(DocWrite::encoded(
@@ -400,12 +444,10 @@ impl Txn<'_> {
                 now_ms,
             )?);
         }
-        doc_writes.extend(self.rev_noticed(&def, places, now_ms)?);
+        let mut batch = self.rev_carded(places, now_ms)?;
+        batch.doc_writes.append(&mut doc_writes);
         self.commit(
-            &mut WriteBatch {
-                doc_writes,
-                ..WriteBatch::default()
-            },
+            &mut batch,
             &CommitOptions {
                 source: CommitSource::Remote,
                 ..CommitOptions::default()
@@ -451,19 +493,19 @@ impl Txn<'_> {
         }
         row.insert("data".to_owned(), value::Value::Object(data));
         let id = self.rev_local_id(&rev_id)?;
-        let mut doc_writes = vec![DocWrite::encoded(
+        let mut batch = self.rev_carded(
+            Places::from([(rev_id.clone(), Some((created, rev_id)))]),
+            now_ms,
+        )?;
+        batch.doc_writes.push(DocWrite::encoded(
             &def,
             &id,
             std::borrow::Cow::Owned(value::Value::Object(row).encode()),
             now_ms,
-        )?];
-        doc_writes.extend(self.rev_noticed(&def, [(rev_id.clone(), rev_id, created)], now_ms)?);
+        )?);
         // docs/spec/errors/codes.yaml, Settled
         self.commit(
-            &mut WriteBatch {
-                doc_writes,
-                ..WriteBatch::default()
-            },
+            &mut batch,
             &CommitOptions {
                 source: CommitSource::Remote,
                 ..CommitOptions::default()
@@ -566,53 +608,6 @@ impl Txn<'_> {
             .map_or_else(|| hashed(rev_id), |hit| hits.id(hit).to_owned()))
     }
 
-    /// docs/spec/mutations/revisions.yaml, Refused
-    pub(super) fn rev_noticed(
-        &self,
-        def: &crate::types::TableDef,
-        refusals: impl IntoIterator<Item = (String, String, f64)>,
-        now_ms: i64,
-    ) -> Result<Vec<DocWrite<'_>>, StorageError> {
-        let mut newest: std::collections::BTreeMap<String, (String, f64)> =
-            std::collections::BTreeMap::new();
-        for (place, rev_id, created) in refusals {
-            match newest.get(&place) {
-                Some((held, at)) if (*at, held.as_str()) > (created, rev_id.as_str()) => {}
-                _ => {
-                    newest.insert(place, (rev_id, created));
-                }
-            }
-        }
-        let mut writes = Vec::with_capacity(newest.len());
-        for (place, (rev_id, created)) in newest {
-            let notice = format!("notice:{place}");
-            let id = hashed(&notice);
-            let held = self.doc_before(REVISIONS, &id)?;
-            let field = |name: &str| held.as_ref().and_then(|row| row.get(name));
-            if let (Some(value::Value::Float64(at)), Some(value::Value::String(refused))) =
-                (field("createdAt"), field("refused"))
-                && (*at, refused.as_str()) > (created, rev_id.as_str())
-            {
-                continue;
-            }
-            let text = |text: &str| value::Value::String(text.to_owned());
-            let mut row = Fields::new();
-            row.insert("revId".to_owned(), text(&notice));
-            row.insert("origin".to_owned(), text("unseen"));
-            row.insert("subject".to_owned(), text("notice"));
-            row.insert("place".to_owned(), value::Value::String(place));
-            row.insert("refused".to_owned(), value::Value::String(rev_id));
-            row.insert("createdAt".to_owned(), value::Value::Float64(created));
-            writes.push(DocWrite::encoded(
-                def,
-                &id,
-                std::borrow::Cow::Owned(value::Value::Object(row).encode()),
-                now_ms,
-            )?);
-        }
-        Ok(writes)
-    }
-
     /// docs/spec/storage/ids.md, Unnamed; docs/spec/mutations/revisions.yaml, Stored, Scope
     #[cold]
     #[optimize(size)]
@@ -642,8 +637,14 @@ impl Txn<'_> {
         }
         if let Some(scope) = fields.get_mut("scope")
             && let Some(walk) = (runtime.def.scope.as_deref()).and_then(|name| walk.field(name))
+            && walk.rewrite(scope, bind)?
         {
-            changed |= walk.rewrite(scope, bind)?;
+            changed = true;
+            // docs/spec/mutations/revisions.yaml, Refused
+            let scope = scope.clone();
+            if let Some(place) = fields.get_mut("place") {
+                *place = scope;
+            }
         }
         Ok(changed)
     }
@@ -699,6 +700,99 @@ impl Txn<'_> {
             Err(StorageError::InvalidIdent(_)) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Refused
+    pub(super) fn rev_carded(
+        &self,
+        places: Places,
+        now_ms: i64,
+    ) -> Result<WriteBatch<'static>, StorageError> {
+        let def = self.store().def(REVISIONS)?;
+        let runtime = self.store().runtime(REVISIONS)?;
+        let mut batch = WriteBatch::default();
+        for (place, arrived) in places {
+            let equal = |text: &str| Bound::Eq {
+                value: ColValue::Text(text.to_owned()),
+            };
+            let scan = super::documents::doc_scan(
+                &runtime,
+                Some("by_origin_and_place_and_createdat_and_revid"),
+                &[equal("rejected"), equal(&place)],
+                true,
+            )?;
+            let hits =
+                super::documents::doc_scan_run(self, &runtime, scan, 1, 0, &mut |_, _, _| {
+                    Ok(true)
+                })?;
+            let mut named = arrived.clone();
+            if let Some(hit) = hits.hits.first()
+                && let Some(mut first) = self.doc_before(REVISIONS, hits.id(hit))?
+                && let (Some(value::Value::Float64(at)), Some(value::Value::String(rev_id))) =
+                    (first.get("createdAt"), first.get("revId"))
+                && (arrived.as_ref())
+                    .is_none_or(|(on, held)| (*on, held.as_str()) < (*at, rev_id.as_str()))
+            {
+                named = Some((*at, rev_id.clone()));
+                if first.remove(DISMISSED).is_some() {
+                    if arrived.is_some() {
+                        batch.doc_writes.push(DocWrite::encoded(
+                            &def,
+                            hits.id(hit),
+                            std::borrow::Cow::Owned(value::Value::Object(first).encode()),
+                            now_ms,
+                        )?);
+                    } else {
+                        named = None;
+                    }
+                }
+            }
+            let entry = self.rev_local_id(&noticed(&place))?;
+            if let Some((created, rev_id)) = named {
+                let text = |text: &str| value::Value::String(text.to_owned());
+                let row = value::Object::from([
+                    ("createdAt", value::Value::Float64(created)),
+                    ("origin", text("unseen")),
+                    ("refused", value::Value::String(rev_id)),
+                    ("revId", text(&noticed(&place))),
+                    ("subject", text("notice")),
+                    ("place", value::Value::String(place)),
+                ]);
+                batch.doc_writes.push(DocWrite::encoded(
+                    &def,
+                    &entry,
+                    std::borrow::Cow::Owned(value::Value::Object(row).encode()),
+                    now_ms,
+                )?);
+            } else if self.doc_has(REVISIONS, &entry)? {
+                batch.deletes.push(crate::types::DeleteIn {
+                    table: REVISIONS.to_owned(),
+                    id: entry,
+                });
+            }
+        }
+        Ok(batch)
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Refused
+    pub(super) fn rev_recarded(
+        &self,
+        places: impl IntoIterator<Item = String>,
+        now_ms: i64,
+    ) -> Result<Option<CommitResult>, StorageError> {
+        let places = places.into_iter().map(|place| (place, None)).collect();
+        let mut batch = self.rev_carded(places, now_ms)?;
+        if batch.doc_writes.is_empty() && batch.deletes.is_empty() {
+            return Ok(None);
+        }
+        self.commit(
+            &mut batch,
+            &CommitOptions {
+                source: CommitSource::Remote,
+                ..CommitOptions::default()
+            },
+        )
+        .map(Some)
     }
 
     #[cold]
@@ -797,36 +891,38 @@ impl Txn<'_> {
             return Ok(committed);
         }
         let def = self.store().def(REVISIONS)?;
+        let mut places = std::collections::BTreeSet::new();
         for row in &rows {
-            // docs/spec/mutations/revisions.yaml, Refused
-            let applied = matches!(
-                outcome,
-                crate::types::RemoteSettlementOutcome::Applied { .. }
-            );
-            if let Some(mut notice) = self
-                .doc_before(REVISIONS, &row.document_id)?
-                .filter(|_| applied)
-                .filter(|fields| {
-                    matches!(fields.get("origin"), Some(value::Value::String(origin)) if origin == "unseen")
-                })
-            {
-                notice.remove("_id");
-                notice.remove("_creationTime");
-                self.origin_device_take(REVISIONS, &row.document_id)?;
-                let notice = value::Value::Object(notice.into_iter().collect());
-                committed.push(self.rev_returned(&def, &row.document_id, &notice, now_ms)?);
-                continue;
-            }
             let head = self.remote_doc_read(REVISIONS, &row.document_id)?;
-            let before = if head.is_none() {
-                self.origin_device_take(REVISIONS, &row.document_id)?
-            } else {
-                None
-            };
             // docs/spec/mutations/revisions.yaml, Refused
-            if let Some(before) = before.filter(|_| !applied) {
-                committed.push(self.rev_returned(&def, &row.document_id, &before, now_ms)?);
-                continue;
+            if head.is_none() {
+                let before = self.origin_device_take(REVISIONS, &row.document_id)?;
+                let stands = self.doc_before(REVISIONS, &row.document_id)?;
+                let text = |name: &str| {
+                    let of = |row: &value::Value| row.get(name)?.as_str().map(str::to_owned);
+                    (before.as_ref().and_then(of))
+                        .or_else(|| stands.as_ref()?.get(name)?.as_str().map(str::to_owned))
+                };
+                let origin = text("origin");
+                if matches!(origin.as_deref(), Some("rejected" | "replaced" | "unseen")) {
+                    places.extend(text("place"));
+                    self.clear_pending_row(REVISIONS, &row.document_id)?;
+                    if origin.as_deref() != Some("unseen") {
+                        let refusal = match outcome {
+                            crate::types::RemoteSettlementOutcome::Applied { .. } => stands,
+                            crate::types::RemoteSettlementOutcome::Rejected { .. } => {
+                                before.and_then(undismissed).or(stands)
+                            }
+                        };
+                        committed.extend(self.rev_decided(
+                            &def,
+                            &row.document_id,
+                            refusal,
+                            now_ms,
+                        )?);
+                    }
+                    continue;
+                }
             }
             if let crate::types::RemoteSettlementOutcome::Applied { committed_at, .. } = outcome {
                 let fresh = head.as_ref().zip(*committed_at);
@@ -883,24 +979,31 @@ impl Txn<'_> {
                 },
             )?);
         }
+        committed.extend(self.rev_recarded(places, now_ms)?);
         Ok(committed)
     }
 
     /// docs/spec/mutations/revisions.yaml, Refused
-    fn rev_returned(
+    fn rev_decided(
         &self,
         def: &crate::types::TableDef,
         id: &str,
-        row: &value::Value,
+        row: Option<value::Object>,
         now_ms: i64,
-    ) -> Result<CommitResult, StorageError> {
-        self.clear_pending_row(REVISIONS, id)?;
+    ) -> Result<Option<CommitResult>, StorageError> {
+        let Some(row) = row else {
+            self.items_lay(&std::collections::BTreeMap::from([(
+                ("", id),
+                super::documents::Carry::Retracted,
+            )]))?;
+            return Ok(None);
+        };
         self.commit(
             &mut WriteBatch {
                 doc_writes: vec![DocWrite::encoded(
                     def,
                     id,
-                    std::borrow::Cow::Owned(row.encode()),
+                    std::borrow::Cow::Owned(value::Value::Object(row).encode()),
                     now_ms,
                 )?],
                 ..WriteBatch::default()
@@ -910,6 +1013,7 @@ impl Txn<'_> {
                 ..CommitOptions::default()
             },
         )
+        .map(Some)
     }
 
     fn rev_await(&self, row: &RowKey, committed_at: i64, now_ms: i64) -> Result<(), StorageError> {

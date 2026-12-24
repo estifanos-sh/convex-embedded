@@ -2,10 +2,11 @@ import { type ObjectType, v } from "convex/values";
 
 import {
   revisionNoticeValidator,
-  revisionOriginValidator,
   revisionPageValidator,
+  revisionPlacedPageValidator,
   revisionRefusedPageValidator,
   revisionRowValidator,
+  revisionStandingValidator,
 } from "../contract/revision";
 import { paginationOptsValidator } from "./model";
 import { Revisions } from "./revision";
@@ -33,7 +34,7 @@ const row = {
 const replay = v.object({ mutationId: v.string(), createdAt: v.number() });
 // docs/spec/mutations/revisions.yaml, Content
 const created = { ...row, revId: v.optional(v.string()), replay: replay.optional() };
-const retained = { ...created, origin: revisionOriginValidator };
+const retained = { ...created, origin: revisionStandingValidator };
 const listed = {
   // docs/spec/fields/lineage.yaml, Row
   where: v.object({ table: v.string(), rowId: v.string(), lineage: v.optional(v.string()) }),
@@ -46,6 +47,7 @@ const scoped = { table: v.string(), scope: v.string() };
 // docs/spec/mutations/revisions.yaml, Refused
 const refused = { paginationOpts: paginationOptsValidator() };
 const noticed = { place: v.string() };
+const placed = { place: v.string(), paginationOpts: paginationOptsValidator() };
 /** docs/spec/mutations/revisions.yaml, Replicas */
 const disclose = { disclose: v.optional(v.boolean()) };
 const disclosed = v.object({
@@ -114,6 +116,14 @@ export const revisionFunctions = {
     returns: revisionRefusedPageValidator,
     handler: (ctx: QueryCtx, args: ObjectType<typeof refused>) =>
       new Revisions(ctx).refused(args.paginationOpts),
+  },
+
+  /** docs/spec/mutations/revisions.yaml, Refused */
+  placed: {
+    args: placed,
+    returns: revisionPlacedPageValidator,
+    handler: (ctx: QueryCtx, args: ObjectType<typeof placed>) =>
+      new Revisions(ctx).placed(args.place, args.paginationOpts),
   },
 
   /** docs/spec/mutations/revisions.yaml, Refused */

@@ -1,0 +1,68 @@
+{
+  "side": "planted",
+  "class": "called | device #'s Not saved list shows None at #, where its newest refusal is archive:# and its card stands",
+  "steps": [
+    {
+      "op": "network",
+      "at": 1,
+      "online": false
+    },
+    {
+      "op": "role",
+      "at": 0,
+      "viewer": true
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "title",
+      "at": 1,
+      "page": 0
+    },
+    {
+      "op": "title",
+      "at": 1,
+      "page": 0
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "role",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    },
+    {
+      "op": "unrefuse",
+      "at": 1
+    },
+    {
+      "op": "withhold",
+      "at": 1,
+      "push": true
+    },
+    {
+      "op": "unrefuse",
+      "at": 1
+    },
+    {
+      "op": "role",
+      "at": 0,
+      "viewer": true
+    },
+    {
+      "op": "serve",
+      "at": 0
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 0,
+  "owner": "oracle (T-01a29263-1ba9)",
+  "cause": "two refusals of one page removed, the first removal applied and the second refused: the notice, restored from an image of its own, named the refusal that went, so the one its device kept had no card (docs/spec/mutations/revisions.yaml, Refused; docs/spec/principles.yaml, NoLoss; lean/Embedded/Refusals.lean, imaged_hides)"
+}

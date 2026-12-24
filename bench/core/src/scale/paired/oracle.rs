@@ -657,9 +657,13 @@ pub(super) enum Act {
     /// The deployment fails every record of `blocks:type` untyped, as Convex fails a mutation
     /// whose handler crosses a transaction limit, a stub's aside, which runs no handler: each such
     /// record goes alone and then as a stub, refused `EMBEDDED_REJECTED`
-    /// (docs/spec/sync/push.yaml, Resent; docs/spec/mutations/settlement.yaml, Outcomes).
-    Fail,
-    /// The deployment's `blocks:type` runs again, as a release mending its handler does.
+    /// (docs/spec/sync/push.yaml, Resent; docs/spec/mutations/settlement.yaml, Outcomes). With
+    /// `dismissal` it fails `rev:dismiss` so instead, offered to tapes alone.
+    Fail {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dismissal: bool,
+    },
+    /// The failed mutation runs again, as a release mending its handler does.
     Mend,
     /// A cell of table block `block` set to new text (`blocks:cell`), as its table editor writes
     /// one: the row and the column the block's edits so far pick in turn.
@@ -773,7 +777,7 @@ impl Act {
             Self::Revert { .. } => 76,
             Self::Lapse { .. } => 77,
             Self::Unflush { .. } => 78,
-            Self::Fail => 79,
+            Self::Fail { .. } => 79,
             Self::Mend => 80,
             Self::Cell { .. } => 81,
             Self::Uncut { .. } => 82,
@@ -1198,13 +1202,11 @@ enum Then {
         key: String,
         bytes: Vec<u8>,
     },
-    /// The card showing refused revision `rev`, which names `refusal`, dismissed.
-    Dismissed {
-        refusal: Refusal,
+    /// What was asked of refused revision `rev`.
+    Asked {
         rev: String,
+        asked: Asked,
     },
-    /// A refusal removed.
-    Unrefused(Removed),
     /// A pin toggled on `page`, named `id` as its device named it: its answer whether the page
     /// is pinned now.
     Pinned {
@@ -1936,40 +1938,71 @@ type SignedOff = (usize, String, String, String);
 enum Refusal {
     Call(String),
     Row(String),
-    Card(String),
+    /// The revision itself, removed from a store no emptying met since it was asked, so no outbox
+    /// brings it back (docs/spec/mutations/revisions.yaml, Refused).
+    Revision(String),
+}
+
+/// A card whose dismissal the deployment accepted: `crossed` where the store was emptied or rewound
+/// since it was asked, so it stands or does not, and `beneath` the refusals its place kept as it was
+/// asked, since one written there later brings it back
+/// (docs/spec/mutations/revisions.yaml, Refused).
+#[derive(Clone)]
+struct Cleared {
+    crossed: bool,
+    beneath: BTreeSet<String>,
 }
 
 /// One device's refusals read once: its Not saved list's first page as the app's watch asks it and
-/// every card it shows, each refused row, by table and id, of a place one shows, the revisions that
-/// keep a call (each one a card shows, and each row's), and every `rejected` revision its
+/// every card it shows; each refusal the app lists at a place a card gave it (`rev:refused`), its
+/// rows by table and id and the revisions that keep a call; and every `rejected` revision its
 /// partition keeps, reached or not (docs/spec/mutations/revisions.yaml, Refused, Kept).
 struct Unsaved {
     first: Value,
     cards: Vec<Value>,
+    listed: Vec<Value>,
     rows: BTreeSet<(String, String)>,
     calls: Vec<Value>,
     kept: Vec<Value>,
 }
 
-/// A removal of a refusal whose device run returned: its device and that device's seat, which no
-/// relaunch changes, and what it removed.
+/// What a call on a refusal asked: its row's refusal removed (`rev:remove`), or the card showing it
+/// cleared (`rev:dismiss`), `beneath` the refusals its place kept then.
+enum Asked {
+    Removed { row: String, mutation: String },
+    Dismissed { beneath: BTreeSet<String> },
+}
+
+impl Asked {
+    const fn path(&self) -> &'static str {
+        match self {
+            Self::Removed { .. } => "rev:remove",
+            Self::Dismissed { .. } => "rev:dismiss",
+        }
+    }
+}
+
+/// A removal or dismissal of refusal `rev` whose device run returned: its device and that device's
+/// seat, which no relaunch changes, the emptyings its store had met, and whether a backup older
+/// than it has come back since.
 struct Unrefused {
     at: usize,
     seat: u64,
-    removed: Removed,
-}
-
-/// Refused revision `rev` of row `row`, a write of `mutation`, `next` the newest refusals left at
-/// its place once it goes.
-struct Removed {
-    row: String,
     rev: String,
-    mutation: String,
-    next: Vec<String>,
+    emptied: u64,
+    rewound: bool,
+    asked: Asked,
 }
 
-/// A device's [`SignedOff`] entries, dismissed refusals and replayed calls as its backup held them.
-type SignedBackup = (Vec<SignedOff>, Vec<(usize, Refusal)>, Vec<(usize, String)>);
+/// A device's [`SignedOff`] entries, removed refusals, cleared cards and replayed calls as its
+/// backup held them.
+#[derive(Clone, Default)]
+struct SignedBackup {
+    signed: Vec<SignedOff>,
+    removed: Vec<(usize, Refusal)>,
+    cleared: Vec<((usize, String), Cleared)>,
+    replayed: Vec<(usize, String)>,
+}
 
 /// Where `revision`'s card stands: a row's scope, else its row; a call's, its own revision
 /// (docs/spec/mutations/revisions.yaml, Refused).
@@ -2078,11 +2111,13 @@ enum Scheduler {
     Lagged,
 }
 
-/// Whether the deployment's `blocks:type` fails every record untyped ([`Act::Fail`]).
+/// Whether the deployment's `blocks:type` or `rev:dismiss` fails every record untyped
+/// ([`Act::Fail`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Handler {
     Sound,
     Failed,
+    Undismissed,
 }
 
 /// Where a page stands in the trash, as the calls that returned left it.
@@ -2454,9 +2489,9 @@ pub(super) struct Rooms {
     pins: [BTreeMap<usize, (bool, Value)>; DEVICES],
     /// Each savepoint taken that returned: the device that took it, its page and its `revId`.
     savepoints: Vec<(usize, usize, String)>,
-    /// Removals of refusals whose device run returned, judged once quiet.
+    /// Removals and dismissals of refusals whose device run returned, judged once quiet.
     removals: Vec<Unrefused>,
-    /// The deployment's refusals of `rev:remove` already judged, by mutation.
+    /// The deployment's decisions of `rev:remove` and `rev:dismiss` already judged, by mutation.
     unrefuses: BTreeSet<String>,
     /// Each revert made, landed or not.
     reverts: Vec<Revert>,
@@ -2484,8 +2519,12 @@ pub(super) struct Rooms {
     trashes: [Option<u32>; DEVICES],
     /// The mark each block's writes made since the last quiet (**marked**).
     formatted: BTreeMap<usize, Formatted>,
-    /// Each refused revision a device dismissed, by its device and what it names (**called**).
-    dismissed: BTreeSet<(usize, Refusal)>,
+    /// Each refusal a device removed, by its device and what it names (**called**).
+    withdrawn: BTreeSet<(usize, Refusal)>,
+    /// Each card a device's app cleared, by the refusal it showed.
+    cleared: BTreeMap<(usize, String), Cleared>,
+    /// The places each device's cards ever gave its app, a dismissed one's among them.
+    places: [BTreeSet<String>; DEVICES],
     /// Each call a device's outbox replayed after its store was emptied, by its device and mutation
     /// id (**called**; docs/spec/storage/outbox.md, Reconcile).
     replayed: BTreeSet<(usize, String)>,
@@ -2641,7 +2680,9 @@ impl Rooms {
             unanswered_splits: Vec::new(),
             trashes: Default::default(),
             formatted: BTreeMap::new(),
-            dismissed: BTreeSet::new(),
+            withdrawn: BTreeSet::new(),
+            cleared: BTreeMap::new(),
+            places: Default::default(),
             replayed: BTreeSet::new(),
             bound: BTreeMap::new(),
             setup,
@@ -3260,11 +3301,18 @@ impl Rooms {
                 let Ok(value) = Value::decode(&value) else {
                     return Ok(None);
                 };
-                // A removal's device run returns before the deployment decides it, so it is
+                // The device's run returns before the deployment decides the call, so it is
                 // judged once quiet (docs/spec/mutations/revisions.yaml, Refused).
-                if let Then::Unrefused(removed) = then {
+                if let Then::Asked { rev, asked } = then {
                     let seat = u64::from(self.world.peer(at)?.session);
-                    self.removals.push(Unrefused { at, seat, removed });
+                    self.removals.push(Unrefused {
+                        at,
+                        seat,
+                        rev,
+                        emptied,
+                        rewound: false,
+                        asked,
+                    });
                     return Ok(Some(value));
                 }
                 self.made(at, then, value.clone())?;
@@ -4191,7 +4239,7 @@ impl Rooms {
                 }
                 if typed.contains('z') {
                     match self.handler {
-                        Handler::Sound => {
+                        Handler::Sound | Handler::Undismissed => {
                             self.typed.push((at, block, Ledger::edit(&typed), saved));
                         }
                         Handler::Failed => {
@@ -4226,10 +4274,6 @@ impl Rooms {
                     key,
                     bytes,
                 });
-            }
-            Then::Dismissed { refusal, rev } => {
-                self.dismissed.insert((at, refusal));
-                self.dismissed.insert((at, Refusal::Card(rev)));
             }
             Then::Saved { page } => {
                 if let Some(Value::String(rev)) = value.get("revId") {
@@ -4420,7 +4464,7 @@ impl Rooms {
                 }
             }
             Then::Reverted
-            | Then::Unrefused(_)
+            | Then::Asked { .. }
             | Then::Intruded
             | Then::Dragged { .. }
             | Then::Seated
@@ -4589,6 +4633,7 @@ impl Rooms {
             let mut list = Unsaved {
                 first: Value::Null,
                 cards: Vec::new(),
+                listed: Vec::new(),
                 rows: BTreeSet::new(),
                 calls: Vec::new(),
                 kept: Vec::new(),
@@ -4622,7 +4667,7 @@ impl Rooms {
             };
             let read = match read {
                 Some(mut list) => {
-                    let kept = self
+                    list.kept = self
                         .world
                         .peer(at)?
                         .driven
@@ -4630,35 +4675,27 @@ impl Rooms {
                         .refused_all()
                         .map_err(|error| format!("device {at}'s refusals do not read: {error}"))?;
                     let text = |revision: &Value, field: &str| {
-                        revision
-                            .get(field)
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
+                        Some(revision.get(field)?.as_str()?.to_owned())
                     };
-                    let places: BTreeSet<_> = list
-                        .cards
-                        .iter()
-                        .filter_map(|card| text(card, "place"))
-                        .collect();
-                    for revision in &kept {
-                        if places.contains(&place_of(revision))
-                            && let (Some(table), Some(id)) =
-                                (text(revision, "table"), text(revision, "rowId"))
-                        {
-                            list.rows.insert((table, id));
-                        }
+                    self.places[at]
+                        .extend(list.cards.iter().filter_map(|card| text(card, "place")));
+                    for place in self.places[at].clone() {
+                        self.history(
+                            at,
+                            ("rev:refused", &[("place", Value::String(place))]),
+                            &mut |revision| {
+                                list.listed.push(revision.clone());
+                                false
+                            },
+                        )?;
                     }
-                    list.calls = list
-                        .cards
-                        .iter()
-                        .filter(|card| text(card, "subject").as_deref() == Some("call"))
-                        .chain(
-                            kept.iter()
-                                .filter(|revision| revision.get("call").is_some()),
-                        )
+                    list.rows = (list.listed.iter())
+                        .filter_map(|row| Some((text(row, "table")?, text(row, "rowId")?)))
+                        .collect();
+                    list.calls = (list.listed.iter())
+                        .filter(|revision| call_of(revision).is_some())
                         .cloned()
                         .collect();
-                    list.kept = kept;
                     Some(list)
                 }
                 None => None,
@@ -4669,72 +4706,129 @@ impl Rooms {
     }
 
     /// Device `at`'s cards are its notices: one at each place where it keeps a refusal, showing the
-    /// newest there, unless its app dismissed that card (**called**;
-    /// docs/spec/mutations/revisions.yaml, Refused).
+    /// newest there, and none its app dismissed, across an emptying too, unless a refusal was
+    /// written there since; and its app lists every refusal it keeps, newest first a place
+    /// (**called**; docs/spec/mutations/revisions.yaml, Refused).
     fn noticed(&mut self, at: usize, list: &Unsaved) {
         let created = |revision: &Value| match revision.get("createdAt") {
             Some(Value::Float64(at)) => *at,
             _ => f64::NAN,
         };
-        let mut newest: BTreeMap<String, (f64, BTreeSet<String>)> = BTreeMap::new();
+        let named = |revision: &Value, field: &str| {
+            (revision.get(field).and_then(Value::as_str))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let mut kept: BTreeMap<String, Vec<(f64, String)>> = BTreeMap::new();
         for revision in &list.kept {
-            let Some(rev) = revision.get("revId").and_then(Value::as_str) else {
+            kept.entry(place_of(revision))
+                .or_default()
+                .push((created(revision), named(revision, "revId")));
+        }
+        for (place, (_, rev)) in (kept.iter())
+            .flat_map(|(place, refusals)| refusals.iter().map(move |refusal| (place, refusal)))
+        {
+            if self.withdrew(at, &Refusal::Revision(rev.clone())) {
+                self.failed.push((
+                    "called",
+                    format!(
+                        "device {at} keeps a refusal whose removal the deployment applied\n  {rev} at {place}"
+                    ),
+                ));
+            }
+        }
+        for refusals in kept.values_mut() {
+            refusals.sort_by(|(at, rev), (on, other)| on.total_cmp(at).then(other.cmp(rev)));
+        }
+        let mut listed: BTreeMap<String, Vec<(f64, String)>> = BTreeMap::new();
+        for revision in &list.listed {
+            listed
+                .entry(place_of(revision))
+                .or_default()
+                .push((created(revision), named(revision, "revId")));
+        }
+        if listed != kept {
+            self.failed.push((
+                "called",
+                format!(
+                    "device {at}'s app lists other refusals at the places its cards named than its device keeps, newest first\n  lists {listed:?}\n  keeps {kept:?}"
+                ),
+            ));
+        }
+        let mut shown = BTreeMap::new();
+        for card in &list.cards {
+            let (rev, place) = (named(card, "revId"), named(card, "place"));
+            if shown.insert(place.clone(), rev.clone()).is_some() {
+                self.failed.push((
+                    "called",
+                    format!("device {at}'s Not saved list shows a place twice\n  {rev} at {place}"),
+                ));
+            }
+        }
+        let emptied = self.emptied.get(&at).map_or(0, |met| met.count);
+        for (place, refusals) in &kept {
+            let Some((_, newest)) = refusals.first() else {
                 continue;
             };
-            let at_place = newest
-                .entry(place_of(revision))
-                .or_insert((f64::NEG_INFINITY, BTreeSet::new()));
-            let time = created(revision);
-            if time > at_place.0 {
-                *at_place = (time, BTreeSet::new());
-            }
-            if time >= at_place.0 {
-                at_place.1.insert(rev.to_owned());
-            }
-        }
-        let mut shown = BTreeSet::new();
-        for card in &list.cards {
-            let rev = card
-                .get("revId")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let place = card
-                .get("place")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let newest_there = newest
-                .get(&place)
-                .is_some_and(|(_, revs)| revs.contains(rev));
-            if !newest_there || !shown.insert(place.clone()) {
+            let waits = self.removals.iter().find_map(|asked| match &asked.asked {
+                Asked::Dismissed { beneath } if asked.at == at && asked.rev == *newest => {
+                    Some(Cleared {
+                        crossed: asked.rewound || emptied > asked.emptied,
+                        beneath: beneath.clone(),
+                    })
+                }
+                _ => None,
+            });
+            let cleared = waits.or_else(|| self.cleared.get(&(at, newest.clone())).cloned());
+            let stands = match cleared {
+                Some(Cleared { crossed: true, .. }) => None,
+                Some(Cleared { beneath, .. }) => {
+                    Some(refusals.iter().any(|(_, rev)| !beneath.contains(rev)))
+                }
+                None => Some(true),
+            };
+            let card = shown.remove(place);
+            if card.as_ref().is_some_and(|rev| rev != newest)
+                || stands.is_some_and(|stands| stands != card.is_some())
+            {
                 self.failed.push((
                     "called",
                     format!(
-                        "device {at}'s Not saved list shows a refusal that is not the newest its device keeps at its place, or shows a place twice\n  {rev} at {place}"
+                        "device {at}'s Not saved list shows {card:?} at {place}, where its newest refusal is {newest} and its card {}",
+                        if stands == Some(false) { "was dismissed" } else { "stands" }
                     ),
                 ));
             }
         }
-        for (place, (_, revs)) in newest {
-            let dismissed = revs
-                .iter()
-                .any(|rev| self.dismissed.contains(&(at, Refusal::Card(rev.clone()))));
-            if !dismissed && !shown.contains(&place) {
-                self.failed.push((
-                    "called",
-                    format!(
-                        "device {at} keeps refusals at a place it never dismissed, and its Not saved list shows no card there\n  {place}, newest {revs:?}"
-                    ),
-                ));
-            }
+        for (place, rev) in shown {
+            self.failed.push((
+                "called",
+                format!(
+                    "device {at}'s Not saved list shows a refusal its device does not keep\n  {rev} at {place}"
+                ),
+            ));
         }
     }
 
+    /// Whether device `at`'s app removed `refusal`: the deployment accepted it, or its call still
+    /// waits in the outbox, the refusal gone by the device's own run.
+    fn withdrew(&self, at: usize, refusal: &Refusal) -> bool {
+        self.withdrawn.contains(&(at, refusal.clone()))
+            || self.removals.iter().any(|waits| {
+                waits.at == at
+                    && match (&waits.asked, refusal) {
+                        (Asked::Removed { row, .. }, Refusal::Row(of)) => row == of,
+                        (Asked::Removed { mutation, .. }, Refusal::Call(of)) => mutation == of,
+                        (Asked::Dismissed { .. }, _) | (_, Refusal::Revision(_)) => false,
+                    }
+            })
+    }
+
     /// Whether device `at` kept the refusal of `table`'s row `id`: its Not saved list `lists` it,
-    /// or its app dismissed it there (docs/spec/mutations/revisions.yaml, Refused, Kept).
+    /// or its app removed it there (docs/spec/mutations/revisions.yaml, Refused, Kept).
     fn refused_kept(&self, lists: &[Option<Unsaved>], at: usize, table: &str, id: &Value) -> bool {
         id.as_str().is_some_and(|id| {
-            self.dismissed.contains(&(at, Refusal::Row(id.to_owned())))
+            self.withdrew(at, &Refusal::Row(id.to_owned()))
                 || lists
                     .get(at)
                     .and_then(Option::as_ref)
@@ -4766,21 +4860,22 @@ impl Rooms {
         Ok(())
     }
 
-    /// At a settled quiet each removal of a refusal has one outcome, read from the deployment's
-    /// answers to its device's seat and from its device's outbox: applied, its refusal gone, a
-    /// dismissed card staying dismissed since the notice it cleared names none of the older ones;
-    /// refused, its whole run undone so its device holds the refusal again; or still in its
-    /// device's outbox, judged at a later quiet. Any other removal, and any refusal of a removal
-    /// no removal claims, fails (**kept**; docs/spec/mutations/revisions.yaml, Refused, Kept;
-    /// principles.NoLoss).
+    /// At a settled quiet each removal or dismissal of a refusal has one outcome, read from the
+    /// deployment's answers to its device's seat and from its device's outbox: applied, its refusal
+    /// gone or its card cleared; refused, its whole run undone so its device holds the refusal
+    /// again and its card may show it; or still in its device's outbox, judged at a later quiet. Any
+    /// other, but one a rewound store lost, and any refusal no device's call claims, fails (**kept**;
+    /// docs/spec/mutations/revisions.yaml, Refused, Kept; principles.NoLoss).
     fn unrefused(&mut self) -> Result<(), String> {
         self.captured()?;
         let decided = self.world.socket.decided()?;
         for removal in std::mem::take(&mut self.removals) {
-            let Unrefused { at, seat, .. } = removal;
-            let rev = &removal.removed.rev;
+            let Unrefused {
+                at, seat, ref rev, ..
+            } = removal;
+            let path = removal.asked.path();
             let claimed = decided.iter().find(|record| {
-                record["path"].as_str() == Some("rev:remove")
+                record["path"].as_str() == Some(path)
                     && record["seat"].as_u64() == Some(seat)
                     && record["args"]["revId"].as_str() == Some(rev.as_str())
                     && record["mutation"]
@@ -4795,17 +4890,17 @@ impl Rooms {
                     .core
                     .outbox_calls(&mut |call| {
                         held |= !call.answered
-                            && call.path == "rev:remove"
+                            && call.path == path
                             && call.args.get("revId").and_then(Value::as_str) == Some(rev.as_str());
                     })
                     .map_err(|error| format!("device {at}'s outbox does not read: {error}"))?;
                 if held {
                     self.removals.push(removal);
-                } else {
+                } else if !removal.rewound {
                     self.failed.push((
                         "kept",
                         format!(
-                            "device {at}'s removal of a refusal is neither decided by the deployment nor held in its outbox once the world is quiet\n  {rev}"
+                            "device {at}'s {path} of a refusal is neither decided by the deployment nor held in its outbox once the world is quiet\n  {rev}"
                         ),
                     ));
                 }
@@ -4826,34 +4921,38 @@ impl Rooms {
                     .any(|revision| {
                         revision.get("revId").and_then(Value::as_str) == Some(rev.as_str())
                     });
+                // docs/spec/mutations/revisions.yaml, Refused
+                self.cleared.remove(&(at, rev.clone()));
                 if !held {
                     self.failed.push((
                         "kept",
                         format!(
-                            "device {at}'s removal of a refusal was refused, and its device no longer holds the refusal\n  {rev}"
+                            "device {at}'s {path} of a refusal was refused, and its device no longer holds the refusal\n  {rev}"
                         ),
                     ));
                 }
                 continue;
             }
-            let Removed {
-                row,
-                rev,
-                mutation,
-                next,
-            } = removal.removed;
-            for kept in self.kept[at].values_mut() {
-                kept.rows.remove(&rev);
-            }
-            self.dismissed.insert((at, Refusal::Row(row)));
-            self.dismissed.insert((at, Refusal::Call(mutation)));
-            if self.dismissed.contains(&(at, Refusal::Card(rev))) {
-                self.dismissed
-                    .extend(next.into_iter().map(|rev| (at, Refusal::Card(rev))));
+            let crossed = removal.rewound || self.emptied(at)? > removal.emptied;
+            let Unrefused { rev, asked, .. } = removal;
+            match asked {
+                Asked::Dismissed { beneath } => {
+                    self.cleared.insert((at, rev), Cleared { crossed, beneath });
+                }
+                Asked::Removed { row, mutation } => {
+                    for kept in self.kept[at].values_mut() {
+                        kept.rows.remove(&rev);
+                    }
+                    self.withdrawn.insert((at, Refusal::Row(row)));
+                    if !crossed {
+                        self.withdrawn.insert((at, Refusal::Revision(rev)));
+                    }
+                    self.withdrawn.insert((at, Refusal::Call(mutation)));
+                }
             }
         }
         for record in &decided {
-            if let (Some(id), Some("rev:remove"), Some(outcome)) = (
+            if let (Some(id), Some(path @ ("rev:remove" | "rev:dismiss")), Some(outcome)) = (
                 record["mutation"].as_str(),
                 record["path"].as_str(),
                 record["outcome"].as_str(),
@@ -4863,7 +4962,7 @@ impl Rooms {
                 self.failed.push((
                     "kept",
                     format!(
-                        "the deployment refused a removal of a refusal that no device's removal claims\n  {record}"
+                        "the deployment refused a {path} of a refusal that no device's call claims\n  {record}"
                     ),
                 ));
             }
@@ -4871,8 +4970,8 @@ impl Rooms {
         Ok(())
     }
 
-    /// The newest refusal of a page row device `at` keeps.
-    fn unrefusable(&self, at: usize) -> Result<Option<Removed>, String> {
+    /// The newest refusal of a page row device `at` keeps: its row, its revision and its call.
+    fn unrefusable(&self, at: usize) -> Result<Option<(String, String, String)>, String> {
         let kept = self
             .world
             .peer(at)?
@@ -4896,7 +4995,11 @@ impl Rooms {
                 text(revision, "subject").as_deref() == Some("row")
                     && text(revision, "table").as_deref() == Some("pages")
             })
-            .max_by(|left, right| created(left).total_cmp(&created(right)))
+            .max_by(|left, right| {
+                created(left)
+                    .total_cmp(&created(right))
+                    .then_with(|| text(left, "revId").cmp(&text(right, "revId")))
+            })
         else {
             return Ok(None);
         };
@@ -4907,33 +5010,12 @@ impl Rooms {
         ) else {
             return Ok(None);
         };
-        let left: Vec<&Value> = kept
-            .iter()
-            .filter(|revision| {
-                place_of(revision) == place_of(removed)
-                    && text(revision, "revId").as_deref() != Some(&rev)
-            })
-            .collect();
-        let newest = left
-            .iter()
-            .map(|revision| created(revision))
-            .fold(f64::NEG_INFINITY, f64::max);
-        let next = left
-            .iter()
-            .filter(|revision| created(revision) >= newest)
-            .filter_map(|revision| text(revision, "revId"))
-            .collect();
-        Ok(Some(Removed {
-            row,
-            rev,
-            mutation,
-            next,
-        }))
+        Ok(Some((row, rev, mutation)))
     }
 
-    /// The refusals device `at`'s "Not saved" list shows now, each its revision's id and what it
-    /// names: `None` while it shows no answer.
-    fn unsaved_shown(&self, at: usize) -> Option<Vec<(String, Refusal)>> {
+    /// The refusals device `at`'s "Not saved" list shows now, each its revision's id and its place:
+    /// `None` while it shows no answer.
+    fn unsaved_shown(&self, at: usize) -> Option<Vec<(String, String)>> {
         let watch = *self.unsaved.get(at)?;
         let (rows, _) = self.answered_page(at, watch, usize::MAX)?;
         Some(
@@ -4945,12 +5027,7 @@ impl Rooms {
                             .unwrap_or_default()
                             .to_owned()
                     };
-                    let refusal = if text("subject") == "row" {
-                        Refusal::Row(text("rowId"))
-                    } else {
-                        Refusal::Call(text("mutationId"))
-                    };
-                    (text("revId"), refusal)
+                    (text("revId"), text("place"))
                 })
                 .collect(),
         )
@@ -6131,7 +6208,11 @@ impl Rooms {
             Act::Rotate => {
                 self.world.socket.rotate()?;
             }
-            Act::Fail => {
+            Act::Fail { dismissal: true } => {
+                self.world.socket.fail(Some("rev:dismiss"))?;
+                self.handler = Handler::Undismissed;
+            }
+            Act::Fail { dismissal: false } => {
                 self.world.socket.fail(Some(TYPED))?;
                 self.handler = Handler::Failed;
                 for pending in &self.pending {
@@ -6175,21 +6256,33 @@ impl Rooms {
             Act::Trashes { at, open } => self.trashes(at, open)?,
             Act::Hold { at, held } => self.world.hold_uploads(at, held)?,
             Act::Dismiss { at } => {
-                let Some((rev, refusal)) = self
+                let Some((rev, place)) = self
                     .unsaved_shown(at)
                     .and_then(|shown| shown.into_iter().next())
                 else {
                     self.untaken(act, "its Not saved list shows no refusal");
                     return Ok(());
                 };
+                let beneath = self
+                    .world
+                    .peer(at)?
+                    .driven
+                    .core
+                    .refused_all()
+                    .map_err(|error| format!("device {at}'s refusals do not read: {error}"))?
+                    .iter()
+                    .filter(|revision| place_of(revision) == place)
+                    .filter_map(|revision| Some(revision.get("revId")?.as_str()?.to_owned()))
+                    .collect();
+                self.places[at].insert(place);
                 self.call(
                     at,
                     "rev:dismiss",
                     &object(&[("revId", Value::String(rev.clone()))]),
                     false,
-                    Then::Dismissed {
-                        refusal,
+                    Then::Asked {
                         rev: rev.clone(),
+                        asked: Asked::Dismissed { beneath },
                     },
                 )?;
                 // A device's own write reads back at once, online and offline
@@ -6207,7 +6300,7 @@ impl Rooms {
                 }
             }
             Act::Unrefuse { at } => {
-                let Some(removed) = self.unrefusable(at)? else {
+                let Some((row, rev, mutation)) = self.unrefusable(at)? else {
                     self.untaken(act, "its device keeps no refusal of a page row");
                     return Ok(());
                 };
@@ -6215,11 +6308,14 @@ impl Rooms {
                     at,
                     "rev:remove",
                     &object(&[
-                        ("id", Value::String(removed.row.clone())),
-                        ("revId", Value::String(removed.rev.clone())),
+                        ("id", Value::String(row.clone())),
+                        ("revId", Value::String(rev.clone())),
                     ]),
                     false,
-                    Then::Unrefused(removed),
+                    Then::Asked {
+                        rev,
+                        asked: Asked::Removed { row, mutation },
+                    },
                 )?;
             }
             Act::Search { at, page } => {
@@ -7371,11 +7467,18 @@ impl Rooms {
                 self.backed[at] |= backed;
                 if backed {
                     let signed = self.signed_off.iter().filter(|(of, ..)| *of == at).cloned();
-                    let dismissed = self.dismissed.iter().filter(|(of, _)| *of == at).cloned();
+                    let removed = self.withdrawn.iter().filter(|(of, _)| *of == at).cloned();
                     let replayed = self.replayed.iter().filter(|(of, _)| *of == at).cloned();
+                    let cleared = self.cleared.iter().filter(|((of, _), _)| *of == at);
+                    let cleared = cleared.map(|(card, cleared)| (card.clone(), cleared.clone()));
                     self.signed_backup.insert(
                         at,
-                        (signed.collect(), dismissed.collect(), replayed.collect()),
+                        SignedBackup {
+                            signed: signed.collect(),
+                            removed: removed.collect(),
+                            cleared: cleared.collect(),
+                            replayed: replayed.collect(),
+                        },
                     );
                 }
                 // docs/spec/mutations/online.yaml, Crossed
@@ -7385,14 +7488,23 @@ impl Rooms {
                 self.replaced.remove(&at);
                 if rewound {
                     self.forget(at);
-                    let (signed, dismissed, replayed) =
-                        self.signed_backup.get(&at).cloned().unwrap_or_default();
+                    let SignedBackup {
+                        signed,
+                        removed,
+                        cleared,
+                        replayed,
+                    } = self.signed_backup.get(&at).cloned().unwrap_or_default();
                     self.signed_off.retain(|(of, ..)| *of != at);
                     self.signed_off.extend(signed);
-                    self.dismissed.retain(|(of, _)| *of != at);
-                    self.dismissed.extend(dismissed);
+                    self.withdrawn.retain(|(of, _)| *of != at);
+                    self.withdrawn.extend(removed);
                     self.replayed.retain(|(of, _)| *of != at);
                     self.replayed.extend(replayed);
+                    self.cleared.retain(|(of, _), _| *of != at);
+                    self.cleared.extend(cleared);
+                    for asked in self.removals.iter_mut().filter(|asked| asked.at == at) {
+                        asked.rewound = true;
+                    }
                 }
                 // A device standing in an account it never rooted has no slot of that account's
                 // code (docs/spec/sync/keys.yaml, Slot): its other device approves it.
@@ -8159,10 +8271,8 @@ impl Rooms {
             }
             self.reached_calls(at, &listed)?;
             for (mutation, record) in &replays {
-                let dismissed = self
-                    .dismissed
-                    .contains(&(at, Refusal::Call((*mutation).to_owned())));
-                if !signed_out && !dismissed && !kept.contains(*mutation) {
+                let gone = self.withdrew(at, &Refusal::Call((*mutation).to_owned()));
+                if !signed_out && !gone && !kept.contains(*mutation) {
                     self.failed.push((
                         "called",
                         format!(
@@ -8187,10 +8297,7 @@ impl Rooms {
                     .called_signed_out(mutation, path)
                     .map_err(unread)?
                     .is_some();
-                let dismissed = self
-                    .dismissed
-                    .contains(&(at, Refusal::Call(mutation.clone())));
-                if leaked || !kept && !dismissed {
+                if leaked || !kept {
                     self.failed.push((
                         "called",
                         format!(
@@ -8217,9 +8324,7 @@ impl Rooms {
                     .iter()
                     .filter(|mutation| {
                         kept.contains(**mutation)
-                            || self
-                                .dismissed
-                                .contains(&(at, Refusal::Call((**mutation).clone())))
+                            || self.withdrew(at, &Refusal::Call((**mutation).clone()))
                     })
                     .count();
                 if held + usize::try_from(heard).unwrap_or(usize::MAX) < mutations.len() {
@@ -8235,19 +8340,14 @@ impl Rooms {
         Ok(())
     }
 
-    /// Each call a row's refusal keeps on device `at` holds the arguments its device pushed, and its
-    /// app reaches it where the app lists that row's history, a page's (`rev:list`) or a block's
-    /// (`rev:block`), its own access check allowing the read (**called**;
-    /// docs/spec/mutations/revisions.yaml, Called; principles.NoLoss).
-    fn reached_calls(&mut self, at: usize, listed: &Unsaved) -> Result<(), String> {
+    /// Each call a row's refusal keeps on device `at` holds the arguments its device pushed, as its
+    /// app lists it (**called**; docs/spec/mutations/revisions.yaml, Called; principles.NoLoss).
+    fn reached_calls(&mut self, at: usize, list: &Unsaved) -> Result<(), String> {
         let decided = self.world.socket.decided()?;
-        for kept in &listed.kept {
-            let text = |field: &str| kept.get(field).and_then(Value::as_str);
-            let (Some(call), Some(mutation), Some(rev), Some(row)) = (
-                kept.get("call"),
-                text("mutationId"),
-                text("revId"),
-                text("rowId"),
+        for listed in &list.listed {
+            let (Some(call), Some(mutation)) = (
+                listed.get("call"),
+                listed.get("mutationId").and_then(Value::as_str),
             ) else {
                 continue;
             };
@@ -8264,33 +8364,10 @@ impl Rooms {
                     self.failed.push((
                         "called",
                         format!(
-                            "device {at} keeps call {mutation} with the {field} {typed:?} where it pushed {sent:?}"
+                            "device {at} lists call {mutation} with the {field} {typed:?} where it pushed {sent:?}"
                         ),
                     ));
                 }
-            }
-            let row = Value::String(row.to_owned());
-            let (query, args) = match (text("table"), text("scope")) {
-                (Some("pages"), _) => ("rev:list", vec![("id", row)]),
-                (Some("blocks"), Some(page)) => (
-                    "rev:block",
-                    vec![("id", Value::String(page.to_owned())), ("block", row)],
-                ),
-                _ => continue,
-            };
-            let mut found = false;
-            let read = self.history(at, (query, &args), &mut |revision| {
-                found |= revision.get("revId").and_then(Value::as_str) == Some(rev)
-                    && revision.get("call") == Some(call);
-                found
-            });
-            if read == Ok(true) && !found {
-                self.failed.push((
-                    "called",
-                    format!(
-                        "device {at} keeps call {mutation} on revision {rev}, and {query} lists no such call"
-                    ),
-                ));
             }
         }
         Ok(())
@@ -8673,6 +8750,9 @@ impl Rooms {
             .is_some_and(|shown| !shown.is_empty())
         {
             offered.push((Act::Dismiss { at }, 4));
+        }
+        // A dismissed refusal stays in its place's History, where the app offers its removal.
+        if matches!(self.unrefusable(at), Ok(Some(_))) {
             offered.push((Act::Unrefuse { at }, 1));
         }
         if first {
@@ -8898,12 +8978,14 @@ impl Rooms {
         }
         choices.extend((self.scheduler == Scheduler::Prompt).then_some((Act::Lag, 1)));
         choices.push(match self.handler {
-            Handler::Sound => (Act::Fail, 1),
-            Handler::Failed => (Act::Mend, 2),
+            Handler::Sound => (Act::Fail { dismissal: false }, 1),
+            Handler::Failed | Handler::Undismissed => (Act::Mend, 2),
         });
         // Offered unweighted: a history's draw never takes it, so a seed's history stays what it
         // was; its reset tape appends it after the history (tape.rs, `drawn`).
         choices.push((Act::Rotate, 0));
+        choices
+            .extend((self.handler == Handler::Sound).then_some((Act::Fail { dismissal: true }, 0)));
         if self.world.peers.len() == DEVICES {
             choices.push((Act::Launch, 1));
         }
@@ -9498,7 +9580,7 @@ impl Rooms {
             - kept;
         // An orphaned page its device refused is kept as a `rejected` revision of its own call in
         // its maker's partition, which `rev:unsaved` lists once that account stands again, or the
-        // signed-out one where no read named its account, unless the app dismissed it (docs/spec/mutations/revisions.yaml, Called;
+        // signed-out one where no read named its account (docs/spec/mutations/revisions.yaml, Called;
         // docs/spec/runtime/kernel.yaml, Gated).
         let mut landing = 0;
         for at in 0..DEVICES {
@@ -9558,9 +9640,7 @@ impl Rooms {
                 .iter()
                 .filter(|(mutation, unread)| {
                     mutation.is_none_or(|mutation| {
-                        !(self
-                            .dismissed
-                            .contains(&(at, Refusal::Call(mutation.to_owned())))
+                        !(self.withdrew(at, &Refusal::Call(mutation.to_owned()))
                             || if *unread {
                                 signed_out(mutation)
                             } else {

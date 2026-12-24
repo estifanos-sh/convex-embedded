@@ -58,18 +58,11 @@ export function keptTitle(revision: Pick<Revision, "value">): string | undefined
 }
 
 /**
- * Why a page's write was refused, in the sentences its banner says, and that History keeps it where
- * it does: History lists the page row's revisions (`rev:list`), never its blocks'.
+ * Why an edit of a page was refused, in the sentences its banner says, and that History keeps it:
+ * History lists every refusal at the page, its blocks' too (`rev:refused`).
  */
 export function noticeLine(unsaved: Unsaved): string {
-  return inHistory(unsaved)
-    ? `${why(called(unsaved))} It’s kept in the page’s history.`
-    : why(called(unsaved));
-}
-
-/** Whether History holds the refusal: a write of the page row itself, its title or settings. */
-export function inHistory(unsaved: Unsaved): boolean {
-  return unsaved.subject === "row" && unsaved.table === "pages";
+  return `${why(called(unsaved))} It’s kept in the page’s history.`;
 }
 
 /**

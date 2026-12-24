@@ -913,6 +913,8 @@ class Socket {
     }
     this.#store.lost = undefined;
     this.#registry.applied.splice(0);
+    if (own && name === "embedded:push")
+      this.#recorded(Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request"));
     let response: Record<string, JSONValue>;
     try {
       if (name === this.#failing || Socket.#failed(args, this.#failing))
@@ -1255,20 +1257,30 @@ class Socket {
     });
   }
 
+  /** The record a push carries, kept before it runs: a stub names a record that failed, whose
+   * arguments only its first push carried (docs/spec/sync/push.yaml, Untyped). */
+  #recorded(request: unknown): void {
+    const record: unknown = Reflect.get(Object(request), "record");
+    if (record === undefined) return;
+    const at = `${String(Reflect.get(Object(request), "replicaId"))} ${String(Reflect.get(Object(record), "c"))}`;
+    this.#records.set(at, {
+      mutation: String(Reflect.get(Object(record), "s")),
+      path: String(Reflect.get(Object(record), "n")),
+      args:
+        Reflect.get(Object(record), "x") === undefined
+          ? (Reflect.get(Object(record), "a") ?? null)
+          : (this.#records.get(at)?.args ?? null),
+      inserts: String(Reflect.get(Object(record), "i") ?? "")
+        .split(",")
+        .filter((id) => id !== ""),
+    });
+  }
+
   /** A push's answers, the asked counters' in order and then its record's: each decided one of a
    * record its writer pushed is {@link Socket.decided}, each refused one {@link Socket.rejected}. */
   #answered(request: unknown, value: unknown): void {
     const writer = String(Reflect.get(Object(request), "replicaId"));
     const record: unknown = Reflect.get(Object(request), "record");
-    if (record !== undefined)
-      this.#records.set(`${writer} ${String(Reflect.get(Object(record), "c"))}`, {
-        mutation: String(Reflect.get(Object(record), "s")),
-        path: String(Reflect.get(Object(record), "n")),
-        args: Reflect.get(Object(record), "a") ?? null,
-        inserts: String(Reflect.get(Object(record), "i") ?? "")
-          .split(",")
-          .filter((id) => id !== ""),
-      });
     const asked: unknown = Reflect.get(Object(request), "asked");
     const counters = (Array.isArray(asked) ? asked : []).map((each: unknown) =>
       Number(Reflect.get(Object(each), "counter")),

@@ -310,13 +310,8 @@ struct Unsaved: Decodable, Equatable, Identifiable {
   /// Why the deployment refused it, in one plain sentence.
   var why: String { Revision.explain(named) }
 
-  /// Whether History holds it: a write of the page row itself (demos/notes/lib/refused.ts, inHistory).
-  var inHistory: Bool {
-    if case .row("pages", _) = subject { true } else { false }
-  }
-
   /// Its page banner's line (demos/notes/lib/refused.ts, noticeLine).
-  var line: String { inHistory ? "\(why) It’s kept in the page’s history." : why }
+  var line: String { "\(why) It’s kept in the page’s history." }
 
   /// The text a refused block edit kept, to show and copy, a keystroke's call by the text it typed;
   /// a sealed block's reads locked (demos/notes/lib/refused.ts, keptText).

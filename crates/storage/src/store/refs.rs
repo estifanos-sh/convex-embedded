@@ -261,11 +261,30 @@ impl Txn<'_> {
                 },
                 &mut rows,
             )?;
+            // docs/spec/mutations/revisions.yaml, Refused
+            if (rows.iter()).any(|row| row.table == super::revision::REVISIONS) {
+                self.refs_carded([hosted, minted], &mut rows)?;
+            }
         }
         if rows.is_empty() {
             return Ok(None);
         }
         self.refs_commit(rows).map(Some)
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Refused
+    fn refs_carded(&self, places: [String; 2], rows: &mut Vec<RowKey>) -> Result<(), StorageError> {
+        let now_ms = self.store().clock.lock().reading.now_ms();
+        let places = places.into_iter().map(|place| (place, None)).collect();
+        let mut batch = self.rev_carded(places, now_ms)?;
+        let written = batch.doc_writes.iter().map(|write| &write.id);
+        rows.extend(
+            (written.chain(batch.deletes.iter().map(|delete| &delete.id))).map(|id| RowKey {
+                table: super::revision::REVISIONS.to_owned(),
+                document_id: id.clone(),
+            }),
+        );
+        self.rows_write(&mut batch, CommitSource::Remote).map(drop)
     }
 
     /// docs/spec/storage/ids.md, Unnamed

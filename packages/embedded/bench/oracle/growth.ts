@@ -1774,8 +1774,9 @@ export class Growth {
 
   /**
    * Home's cards beside many refusals on one page: a page of `refused` reads the notices it shows
-   * and their newest refusals, and a dismiss removes the one notice, at 1 as at 10,000 refusals and
-   * beside 100 savepoints, keeping every refusal (docs/spec/mutations/revisions.yaml, Refused).
+   * and their newest refusals, a page of `placed` the refusals it returns, and a dismiss removes the
+   * one notice and marks the one refusal it showed, at 1 as at 10,000 refusals and beside 100
+   * savepoints, keeping every refusal (docs/spec/mutations/revisions.yaml, Refused).
    */
   static async refusals(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const measured = async (refusals: number) => {
@@ -1825,6 +1826,9 @@ export class Growth {
           return {
             notices: all.filter((row) => row.subject === "notice").length,
             refusals: all.filter((row) => row.origin === "rejected").length,
+            marked: all.flatMap((row) =>
+              row.origin === "rejected" && row.dismissed === true ? [row.revId] : [],
+            ),
           };
         });
       store.unlimited = false;
@@ -1835,6 +1839,21 @@ export class Growth {
       });
       const cost = { read: store.counted.read - read, ranges: store.counted.ranges - ranges };
       const shown = page.page.map((card) => `${card.place}:${card.refusal.revId}`).join();
+      const placed = async (numItems: number, cursor: string | null) => {
+        const [read, ranges] = [store.counted.read, store.counted.ranges];
+        const listed = await store.write(async (ctx) => {
+          const revisions: Revisions = Reflect.construct(Revisions, [ctx]);
+          return await revisions.placed("p1", { numItems, cursor });
+        });
+        return {
+          read: store.counted.read - read,
+          ranges: store.counted.ranges - ranges,
+          revs: listed.page.map((refusal) => refusal.revId),
+          next: listed.continueCursor,
+        };
+      };
+      const first = await placed(1, null);
+      const ten = await placed(10, first.next);
       store.unlimited = true;
       const before = await counts();
       const dismiss = async (revId: string) => {
@@ -1885,20 +1904,27 @@ export class Growth {
       const unnoticed = lone.notices - (await counts()).notices;
       return {
         ...cost,
+        first,
+        ten,
         shown,
         expected: `p1:${newest}`,
         stale: before.notices - stale.notices,
         removed: before.notices - dismissed.notices,
-        kept: dismissed.refusals === refusals,
+        kept: dismissed.refusals === refusals && dismissed.marked.join() === newest,
         removal,
         unnoticed,
       };
     };
     const one = await measured(1);
     const many = await measured(10_000);
+    const behind = Array.from({ length: 10 }, (_, at) => `rejected${9_999 - at}`).join();
     const red =
       many.read !== one.read ||
       many.ranges !== one.ranges ||
+      many.first.read !== one.first.read ||
+      many.first.revs.join() !== "rejected10000" ||
+      many.ten.read !== 10 * one.first.read ||
+      many.ten.revs.join() !== behind ||
       one.shown !== one.expected ||
       many.shown !== many.expected ||
       many.stale !== 0 ||
@@ -1911,7 +1937,7 @@ export class Growth {
       one.unnoticed !== 1 ||
       many.unnoticed !== 1;
     print(
-      `growth: ${red ? "RED deployment" : "deployment"} Home's card for 1 -> 10,000 refusals on one page: documents read ${one.read} -> ${many.read} in ${one.ranges} -> ${many.ranges} ranges, shown ${one.shown} | ${many.shown}; dismiss removes ${one.removed} -> ${many.removed} notice, an older refusal's ${many.stale}, every refusal kept ${one.kept && many.kept}; removing another page's lone refusal reads ${one.removal.read} -> ${many.removal.read} documents in ${one.removal.ranges} -> ${many.removal.ranges} ranges and removes ${one.unnoticed} -> ${many.unnoticed} notice`,
+      `growth: ${red ? "RED deployment" : "deployment"} Home's card for 1 -> 10,000 refusals on one page: documents read ${one.read} -> ${many.read} in ${one.ranges} -> ${many.ranges} ranges, shown ${one.shown} | ${many.shown}; a page of one of its refusals reads ${one.first.read} -> ${many.first.read}, of the ten behind it ${many.ten.read} in ${many.ten.ranges} ranges; dismiss removes ${one.removed} -> ${many.removed} notice, an older refusal's ${many.stale}, every refusal kept and the shown one alone marked ${one.kept && many.kept}; removing another page's lone refusal reads ${one.removal.read} -> ${many.removal.read} documents in ${one.removal.ranges} -> ${many.removal.ranges} ranges and removes ${one.unnoticed} -> ${many.unnoticed} notice`,
     );
     return { failed: red ? 1 : 0 };
   }

@@ -51,7 +51,7 @@ final class PageModel {
   /// phone), or a sheet: its comments, its icon or its tags.
   private enum Panel {
     case none
-    case history(Live<PageResult<Revision>>)
+    case history(Live<PageResult<Revision>>, refused: Pages<Unsaved>)
     case comments(Pages<CommentRow>, draft: Live<String>, drafts: Drafts)
     case icon
     case tags
@@ -70,6 +70,11 @@ final class PageModel {
   var comments: Pages<CommentRow>? {
     if case .comments(let read, _, _) = panel { read } else { nil }
   }
+  /// Every edit of the page and its blocks that wasn't saved, newest first, dismissed or not
+  /// (`rev:refused`), while the history shows.
+  var refused: Pages<Unsaved>? {
+    if case .history(_, let refused) = panel { refused } else { nil }
+  }
   /// This device's unsent comment on the page (`local/comments:draft`), while the comments show.
   var draft: Live<String>? {
     if case .comments(_, let draft, _) = panel { draft } else { nil }
@@ -79,7 +84,12 @@ final class PageModel {
     set {
       guard newValue != history else { return }
       let options: [String: ConvexEncodable?] = ["numItems": Lists.page, "cursor": nil]
-      show(newValue ? .history(Live(client, "rev:list", ["id": id, "paginationOpts": options])) : .none)
+      show(
+        newValue
+          ? .history(
+            Live(client, "rev:list", ["id": id, "paginationOpts": options]),
+            refused: Pages(client, "rev:refused", ["place": id], numItems: Lists.page))
+          : .none)
     }
   }
   var sheet: Sheet? {

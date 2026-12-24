@@ -387,38 +387,45 @@ Called:
 
 Refused:
   rule: >-
-    A refusal is a `rejected` revision, never a `replaced` one, whose write stands (Origin). A
-    device keeps, beside its refusals, one notice for each place where its maker has some they have
-    not dismissed: a refused row's place is its scope (Scope), else its row, and a refused call's is
-    its own `revId`, since no row's history lists it, so two such calls never share a card; each is
-    written on the refusal as its `place`. A notice is a row of the revisions table, its subject
-    `notice`, its origin `unseen` and its `revId` `notice:` then its place, naming the newest
-    refusal there, the greatest `createdAt` and then `revId`, by the two. The transaction that writes a
-    refusal looks its place's notice up once and writes it once, made or moved to the
-    newer refusal; a write the deployment applies touches no notice, so it adds no read and no
-    write. Every path that keeps a refusal writes its notice in that transaction: a settled
-    refusal, a call refused offline once no caller is left (Called), a replay archived from its
-    after-image (Archive), and a refusal of a row the device no longer holds, whose deleted image
-    has no scope, so its place is its row. A notice is kept on its device alone and never in the
-    outbox: an emptying writes each place's notice again from the refusals it replays
-    (Kept), so a card dismissed before an emptying comes back once. Removing a refusal its place's
-    notice names moves the notice in that transaction to the newest refusal left there, one read of
-    the index led by origin and place, or deletes it when none is left; the deployment holds no notice, so settling the run that moved it keeps the run's
-    notice as its device's own. A run the deployment refuses leaves no write behind, these rows
-    too: the first run that writes a revision row only its device holds keeps the row as it found
-    it as an accepted row (storage/layout.md, Accepted), which the row's settlement restores when
-    the deployment refused the run and drops either way.
-    `revisions.refused.list(ctx, paginationOpts)` pages the notices newest first by the index led
-    by origin, each with its place and its newest refusal, so a page costs the notices it returns,
-    never the refusals behind them, and a notice whose refusal the application removed lists
-    nothing. `revisions.refused.get(ctx, place)` answers one place's entry of that list, or null,
-    by one lookup of its notice. `revisions.refused.remove(ctx, revId)` names the refusal its
-    reader was shown and deletes that place's notice while it still names it; a refusal that arrived
-    since keeps the notice, and no revision is removed (Kept): a row's refusals stay in its history,
-    and a refused call's, which its notice alone lists, stays kept unlisted. A place is the
-    application's to name: the list returns places, and the application names one only through a
-    read its handler may make now, so the notice of a page its reader can no longer read names no
-    page.
+    A refusal is a `rejected` revision, never a `replaced` one, whose write stands (Origin), and
+    names its `place`: a row's is its scope (Scope), else its row, and a call's, which no row's
+    history lists, its own `revId`. `revisions.refused.at(ctx, place, paginationOpts)` pages a
+    place's refusals newest first, the greatest `createdAt` and then `revId`, by the index led by
+    origin and place, so a page costs the refusals it returns and lists one whose row is gone,
+    which no row's history can name.
+    A place has one card, its newest refusal unless that one is `dismissed`, kept as a notice so
+    a list of cards costs its cards (`lean/Embedded/Refusals.lean`, `home_reads`): a row of the
+    revisions table, its subject `notice`, its origin `unseen` and its `revId` `notice:` then
+    its place, naming that refusal and sorted by its `createdAt`. A notice is written only by
+    reading its place's first refusal again, in the transaction of every change there: a refusal
+    written, dismissed or removed, the settlement of a run that did either, a filed id that
+    renames the place (storage/ids.md, Unnamed), and a restore (storage/outbox.md, Restored). So
+    it is the card in every state, never names a refusal that is gone, and is missing only where
+    the place holds none or its newest is dismissed (`noted_card`, `card_names`, `card_empty`).
+    It is kept on its device alone and never in the outbox.
+    Dismissing a card marks the refusal it showed and deletes nothing, a call's revision
+    neither: the mark covers every refusal its place holds then. A refusal written there later
+    clears the mark of the place's first, in its transaction and in the outbox with it, so one
+    with an older `createdAt` than a dismissed one has a card, which sorts where that first
+    refusal does (`arrived_shows`). A restore writes back refusals already kept and clears none.
+    The deployment holds neither notice nor refusal, nor a `replaced` revision, so the first run
+    that writes one of the last two keeps the row as it found it as an accepted row
+    (storage/layout.md, Accepted), and the settlement of the run that wrote it last restores that
+    row, its mark dropped, where the deployment refused the run, and drops it either way. A dismissal or a removal reaches the
+    outbox only once the deployment applied its run, so an emptying before the answer brings the
+    revision, and a refusal's card, back, whatever the answer, and a refused run has lost nothing
+    (`refused_held`). A cleared card can therefore come back, and no refusal is lost: removing a
+    dismissed refusal shows the next older one's; a refused removal returns its refusal
+    undismissed, though a dismissal of it was applied before; and a second dismissal of a
+    refusal writes nothing, so the first refused undoes both.
+    `revisions.refused.list(ctx, paginationOpts)` pages the notices newest first by the index
+    led by origin, each with its place and its refusal, two documents a card however many
+    refusals stand behind it. `revisions.refused.get(ctx, place)` answers one place's entry of
+    that list, or null, by one lookup of its notice. `revisions.refused.remove(ctx, revId)`
+    names the refusal its reader was shown and dismisses it while its place's notice still names
+    it, so a refusal that arrived since keeps the card. A place is the application's to name:
+    the list returns places, and the application names one only through a read its handler may
+    make now, so the notice of a page its reader can no longer read names no page.
   from: [Kept, Called, Scope, Archive, principles.NoLoss, principles.Cost, principles.Authorization]
 
 Validators:

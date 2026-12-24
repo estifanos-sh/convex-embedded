@@ -1,6 +1,6 @@
 import type { GenericDataModel, PaginationOptions, PaginationResult } from "convex/server";
 
-import type { EmbeddedNotice } from "../contract/revision";
+import type { EmbeddedNotice, EmbeddedRevision } from "../contract/revision";
 import type { Installation } from "./installation";
 import type { EmbeddedMutationCtx, EmbeddedQueryCtx } from "./replicated";
 import type { Refused as Listed } from "../../../../docs/spec/mutations/revisions.yaml";
@@ -15,6 +15,15 @@ export class Refused<DataModel extends GenericDataModel> {
     paginationOpts: PaginationOptions,
   ): Promise<PaginationResult<EmbeddedNotice>> {
     return await ctx.runQuery(this.installation.component.rev.refused, { paginationOpts });
+  }
+
+  /** {@link Listed} */
+  async at(
+    ctx: EmbeddedQueryCtx<DataModel>,
+    place: string,
+    paginationOpts: PaginationOptions,
+  ): Promise<PaginationResult<EmbeddedRevision>> {
+    return await ctx.runQuery(this.installation.component.rev.placed, { place, paginationOpts });
   }
 
   /** {@link Listed} */

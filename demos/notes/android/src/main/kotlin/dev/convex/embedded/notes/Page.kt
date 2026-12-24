@@ -63,6 +63,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.InputChip
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -79,6 +80,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -669,12 +671,9 @@ private fun PageHeader(
                 title = "Your edit wasn’t saved",
                 line = kept?.let { "${refused.line()}\n\n$it" } ?: refused.line(),
                 code = refused.unexplained(),
-                action = when {
-                    refused.inHistory() -> "Review" to { page.review(refused) }
-                    kept != null -> "Copy" to { scope.launch { clipboard.setClipEntry(plainClip(kept)) }; Unit }
-                    else -> dismiss
-                },
-                other = dismiss.takeIf { refused.inHistory() || kept != null },
+                action = kept?.let { "Copy" to { scope.launch { clipboard.setClipEntry(plainClip(it)) }; Unit } }
+                    ?: ("Review" to { page.review(refused) }),
+                other = dismiss,
             )
         }
 
@@ -753,6 +752,7 @@ fun HistoryScreen(workspace: Workspace, page: PageModel, previewId: RevisionId?)
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     val revisionsState by page.revisions.state.collectAsStateWithLifecycle()
+    val refusedState by page.refused.state.collectAsStateWithLifecycle()
     val spacesState by workspace.spaces.state.collectAsStateWithLifecycle()
     val spaceHeld by workspace.space(page.space).heldFlow().collectAsStateWithLifecycle()
     val keysState by workspace.keys.state.collectAsStateWithLifecycle()
@@ -784,10 +784,18 @@ fun HistoryScreen(workspace: Workspace, page: PageModel, previewId: RevisionId?)
             )
             is QueryState.Ready -> {
                 val versions = state.value.page.filter { it.status == "retained" }.sortedBy { it.createdAt }
+                if (versions.isEmpty() && refusedState is PagesState.LoadingFirst) {
+                    Waiting(Modifier.weight(1f))
+                    return@Column
+                }
+                if (versions.isEmpty() && refusedState.items.isNotEmpty()) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { RefusedEdits(page.refused) }
+                    return@Column
+                }
                 if (versions.isEmpty()) {
                     Empty(
                         "No versions yet",
-                        "Savepoints, and changes to the page’s title or settings that weren’t saved, appear here.",
+                        "Savepoints, and edits that weren’t saved, appear here.",
                         Modifier.weight(1f),
                         action = if (editable) "Take a savepoint" to { scope.launch { page.savepoint() } } else null,
                     )
@@ -819,6 +827,7 @@ fun HistoryScreen(workspace: Workspace, page: PageModel, previewId: RevisionId?)
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    RefusedEdits(page.refused)
                 }
                 Versions(
                     versions = versions,
@@ -838,6 +847,36 @@ fun HistoryScreen(workspace: Workspace, page: PageModel, previewId: RevisionId?)
             }
         }
     }
+}
+
+/**
+ * Every edit of the page and its blocks the deployment refused, dismissed or not: when, why, and the
+ * text it kept, to copy.
+ */
+@Composable
+private fun RefusedEdits(refused: Pages<Unsaved>) {
+    val state by refused.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboard.current
+    for (refusal in state.items) key(refusal.revId) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+            Text(refusal.title(), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+            Text(
+                "${relative(refusal.createdAt)}. ${refusal.reason()}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            refusal.kept()?.let { kept ->
+                Text(kept, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                TextButton(
+                    onClick = { scope.launch { clipboard.setClipEntry(plainClip(kept)) } },
+                    contentPadding = PaddingValues(0.dp),
+                ) { Text("Copy") }
+            }
+            refusal.unexplained()?.let { Details(it) }
+        }
+    }
+    MoreRow("Show earlier edits", refused, ListItemDefaults.colors())
 }
 
 @Composable
