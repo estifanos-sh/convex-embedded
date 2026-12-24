@@ -679,6 +679,19 @@ pub(super) enum Act {
         at: usize,
         block: usize,
     },
+    /// `blocks:insert` at the top of `page` from a forging device: its record also carries a
+    /// field row naming, as the row of its `text` argument, the `text` of a sample's block on a
+    /// page its account is no member of, by the hosted id a stale link carries. The deployment
+    /// hands the head of no field its caller was never shown (**entrusted**;
+    /// docs/spec/fields/log.yaml, Entrusted; Principle 6). Where `shown`, the row names a block
+    /// its device's view lists, under the capability the device holds of it: the deployment hands
+    /// it. Only a planted row asks `shown`.
+    Pry {
+        at: usize,
+        page: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shown: bool,
+    },
     /// Device `at` makes a page in the room whose commit's outbox write fails as `tear` says: the
     /// instance ends and reopens, and the call answers its own value once the reopened store reads
     /// its frames whole, `EMBEDDED_STORAGE` where the cut's frames were lost or one rotted, and
@@ -789,6 +802,7 @@ impl Act {
             Self::Fail { .. } => 79,
             Self::Mend => 80,
             Self::Cell { .. } => 81,
+            Self::Pry { .. } => 90,
             Self::Uncut { .. } => 82,
             Self::Resign { .. } => 83,
             Self::Reissue { .. } => 84,
@@ -1277,6 +1291,14 @@ enum Then {
         column: usize,
         text: String,
     },
+    /// [`Act::Pry`]: the block inserted under `key` into `page`, and the key and text of the
+    /// block its forged row named, where the deployment held one.
+    Pried {
+        page: usize,
+        key: String,
+        named: Option<(String, String)>,
+        shown: bool,
+    },
     /// `paint` over `block`'s text, `base` as its device showed it.
     Marked {
         block: usize,
@@ -1356,6 +1378,7 @@ impl Then {
             Self::Page { .. }
                 | Self::Title { .. }
                 | Self::Block { .. }
+                | Self::Pried { .. }
                 | Self::Typed { .. }
                 | Self::Marked { .. }
                 | Self::Attached { .. }
@@ -2523,6 +2546,9 @@ pub(super) struct Rooms {
     /// returned since the last quiet, each `(block, row, column, text)` (**tabled**).
     edits: BTreeMap<usize, usize>,
     celled: Vec<(usize, String, usize, String)>,
+    /// The forged argument rows that ran ([`Then::Pried`]), each its block's key, the key and
+    /// text of the block its row named, and whether its device was shown that block.
+    pried: Vec<(String, String, String, bool)>,
     /// A split whose call went with its app's close, by the block it splits and the key of the
     /// block it makes: the outbox lands it, carrying what its app typed past the cut (**closed**).
     unanswered_splits: Vec<(usize, String)>,
@@ -2690,6 +2716,7 @@ impl Rooms {
             saves: BTreeMap::new(),
             edits: BTreeMap::new(),
             celled: Vec::new(),
+            pried: Vec::new(),
             unanswered_splits: Vec::new(),
             trashes: Default::default(),
             formatted: BTreeMap::new(),
@@ -3454,6 +3481,7 @@ impl Rooms {
                         .is_some_and(|made| self.reverted((block, made), saved))
             }
             Then::Block { page, .. }
+            | Then::Pried { page, .. }
             | Then::Title { page, .. }
             | Then::Trash { page }
             | Then::Attached { page, .. } => self.trashed(page),
@@ -3827,6 +3855,7 @@ impl Rooms {
             | Then::Restore { page }
             | Then::Purge { page }
             | Then::Block { page, .. }
+            | Then::Pried { page, .. }
             | Then::Attached { page, .. } => page,
             Then::Typed { block, .. }
             | Then::Marked { block, .. }
@@ -4244,6 +4273,13 @@ impl Rooms {
                 column,
                 text,
             } => self.celled.push((block, row, column, text)),
+            Then::Pried {
+                key, named, shown, ..
+            } => {
+                if let Some((of, text)) = named {
+                    self.pried.push((key, of, text, shown));
+                }
+            }
             Then::Typed {
                 block,
                 typed,
@@ -6703,6 +6739,67 @@ impl Rooms {
                     },
                 )?;
             }
+            Act::Pry { at, page, shown } => {
+                let Some(id) = self.named(at, page) else {
+                    self.untaken(act, "its device names no such page");
+                    return Ok(());
+                };
+                let named = if shown {
+                    (0..self.blocks.len()).find_map(|of| {
+                        let (key, text) = self
+                            .shown_text(at, of)
+                            .filter(|(_, text)| !text.is_empty())?;
+                        let Some(Value::String(row)) = &self.blocks.get(of)?.row else {
+                            return None;
+                        };
+                        Some((key, row.clone(), text))
+                    })
+                } else {
+                    let held = self.world.socket.rows("blocks")?;
+                    (0..self.blocks.len())
+                        .filter(|&of| self.pryable(at, of))
+                        .find_map(|of| {
+                            let key = &self.blocks.get(of)?.key;
+                            let row = held.iter().find(|row| row["key"].as_str() == Some(key))?;
+                            let text = row["text"].as_str().filter(|text| !text.is_empty())?;
+                            Some((
+                                key.clone(),
+                                row["_id"].as_str()?.to_owned(),
+                                text.to_owned(),
+                            ))
+                        })
+                };
+                if shown && named.is_none() {
+                    self.untaken(act, "its device names no block of some text it lists");
+                    return Ok(());
+                }
+                let key = self.key();
+                let marked = format!("pry {key}");
+                if let Some((_, id, _)) = &named {
+                    remote::ARGUED.with_borrow_mut(|argued| {
+                        argued.push(remote::Argued {
+                            marked: marked.clone(),
+                            table: "blocks".to_owned(),
+                            row_id: id.clone(),
+                            field: "text".to_owned(),
+                            argument: "text".to_owned(),
+                            shown,
+                        });
+                    });
+                }
+                self.call(
+                    at,
+                    "blocks:insert",
+                    &self.paragraph(page, id, &key, marked),
+                    self.trashed(page),
+                    Then::Pried {
+                        page,
+                        key,
+                        named: named.map(|(of, _, text)| (of, text)),
+                        shown,
+                    },
+                )?;
+            }
             Act::Mark { at, block, paint } => {
                 let Some((key, base)) = self.shown_text(at, block) else {
                     self.untaken(act, "its device shows no such block");
@@ -8700,6 +8797,76 @@ impl Rooms {
         Ok(())
     }
 
+    /// Whether `of` is a sample's block on a page device `at`'s account is no member of, which
+    /// the deployment has held since its seed: what [`Act::Pry`] names.
+    fn pryable(&self, at: usize, of: usize) -> bool {
+        self.blocks
+            .get(of)
+            .is_some_and(|made| made.made.is_none() && !self.member(at, made.page))
+            && !self.away(of)
+    }
+
+    /// [`Act::Pry`] into `page`, offered while the deployment holds a block it can name; its
+    /// `shown` form unweighted, while the device lists a block of some text.
+    fn prying(&self, at: usize, page: usize) -> Vec<(Act, u32)> {
+        let named = |shown: bool, of: usize| {
+            if shown {
+                self.shown_text(at, of)
+                    .is_some_and(|(_, text)| !text.is_empty())
+            } else {
+                self.pryable(at, of)
+            }
+        };
+        [(false, 1), (true, 0)]
+            .into_iter()
+            .filter(|(shown, _)| (0..self.blocks.len()).any(|of| named(*shown, of)))
+            .map(|(shown, weight)| (Act::Pry { at, page, shown }, weight))
+            .collect()
+    }
+
+    /// Whether no block a forged argument row's call inserted holds the text of the block the
+    /// row named, as the deployment held it at the call or holds it now, and each inserted under
+    /// its device's capability of a block it was shown holds that text (**entrusted**;
+    /// docs/spec/fields/log.yaml, Entrusted; Principle 6).
+    fn entrusted(&mut self) -> Result<(), String> {
+        if self.pried.is_empty() {
+            return Ok(());
+        }
+        let held = self.world.socket.rows("blocks")?;
+        let texts = |key: &str| {
+            held.iter()
+                .find(|row| row["key"].as_str() == Some(key))
+                .and_then(|row| row["text"].as_str())
+                .filter(|text| !text.is_empty())
+        };
+        for (key, of, text, shown) in &self.pried {
+            let written = texts(key);
+            if *shown {
+                if written != Some(text) && written != texts(of) {
+                    self.failed.push((
+                        "entrusted",
+                        format!(
+                            "block {key} holds {written:?}, not the text of block {of} its device was shown and named under its capability: the deployment refused its argument row the field's head"
+                        ),
+                    ));
+                }
+                continue;
+            }
+            let Some(written) = written else {
+                continue;
+            };
+            if written == text || Some(written) == texts(of) {
+                self.failed.push((
+                    "entrusted",
+                    format!(
+                        "block {key} holds {written:?}, the text of block {of}, of a page its writer's account is no member of: the deployment handed its forged argument row the field's head"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Block `block`'s key and the table device `at`'s view lists of it, each row its `_id` and
     /// its cells' texts: none where it lists no table.
     fn table(&self, at: usize, block: usize) -> Option<(String, TableRows)> {
@@ -9036,6 +9203,7 @@ impl Rooms {
             if made.space == self.space || !self.keyless(&made.space) {
                 offered.push((Act::Attach { at, page }, 1));
             }
+            offered.extend(self.prying(at, page));
             if self.drawn() < BLOCKS {
                 // The forged and miswritten blocks offered unweighted: a draw never takes them, so a
                 // seed's history stays what it was.
@@ -9386,6 +9554,7 @@ impl Rooms {
             }
         }
         self.tabled()?;
+        self.entrusted()?;
         // docs/spec/storage/outbox.md, Recovery; Principle 5
         self.typed.clear();
         let rows = self.world.socket.rows("blocks")?;

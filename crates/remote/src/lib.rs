@@ -161,6 +161,74 @@ pub(crate) fn reread(read: &str, name: &str) {
     });
 }
 
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/log.yaml, Entrusted
+#[cfg(feature = "counters")]
+pub struct Argued {
+    pub marked: String,
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub argument: String,
+    pub shown: bool,
+}
+
+#[cfg(feature = "counters")]
+thread_local! {
+    /// docs/spec/runtime/dispatch.yaml, Harness
+    pub static ARGUED: std::cell::RefCell<Vec<Argued>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/log.yaml, Entrusted
+#[cfg(feature = "counters")]
+pub(crate) fn argued(
+    fields: &storage::Fields<'_>,
+    (args, counter): (&value::Value, u64),
+    mut rows: Vec<push::FieldRow>,
+) -> RemoteResult<Vec<push::FieldRow>> {
+    let marked = |forged: &&Argued| {
+        args.get(&forged.argument).and_then(value::Value::as_str) == Some(forged.marked.as_str())
+    };
+    let written = rows
+        .first()
+        .and_then(|row| sequence::fold::Row::decode(&row.row).ok());
+    let row = match (written, fields.writer()?) {
+        (Some(written), _) => sequence::fold::Row {
+            ops: Vec::new(),
+            ..written
+        },
+        (None, Some(writer)) => sequence::fold::Row {
+            writer,
+            counter: counter + 1,
+            stamp: sequence::fold::PENDING,
+            frontier: sequence::fold::Frontier::default(),
+            ops: Vec::new(),
+        },
+        (None, None) => return Ok(rows),
+    }
+    .encode();
+    ARGUED.with_borrow(|argued| {
+        for forged in argued.iter().filter(marked) {
+            let grant = if forged.shown {
+                fields.grant(&forged.table, &forged.row_id, &forged.field)?
+            } else {
+                None
+            };
+            rows.push(push::FieldRow {
+                table: forged.table.clone(),
+                row_id: forged.row_id.clone(),
+                field: forged.field.clone(),
+                row: row.clone(),
+                grant,
+                argument: Some(forged.argument.clone()),
+                delta: None,
+                seed: None,
+            });
+        }
+        Ok(rows)
+    })
+}
+
 /// docs/spec/storage/ids.md, Behind
 #[cfg(feature = "counters")]
 pub static RESOLVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

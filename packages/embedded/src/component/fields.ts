@@ -106,6 +106,7 @@ import type {
   Stated,
   Wedged,
   Outrun,
+  Entrusted,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Compared } from "../../../../docs/spec/fields/cost.yaml";
@@ -129,6 +130,15 @@ const askValidator = () =>
     owner: v.optional(rowValidator()),
     at: v.optional(v.int64()),
     framed: v.optional(v.literal(true)),
+    /** {@link Entrusted} */
+    entrusted: v.optional(
+      v.object({
+        identity: v.optional(v.string()),
+        owner: ownerValidator(),
+        cap: v.optional(v.string()),
+        upTo: v.optional(v.int64()),
+      }),
+    ),
     holds: v.optional(
       v.object({
         digest: v.string(),
@@ -161,6 +171,8 @@ const seenValidator = () =>
     named: v.optional(v.array(namedValidator())),
     handed: v.optional(tailValidator()),
     chained: v.optional(v.literal(true)),
+    /** {@link Entrusted} */
+    ungranted: v.optional(v.literal(true)),
   });
 
 /**
@@ -689,8 +701,28 @@ export const view = query({
       ? []
       : await new Controls(ctx.db).started(fields.map(({ owner }) => owner));
     let before = Meter.UNREAD;
+    let capabilities: Capabilities | undefined;
+    /** {@link Entrusted} */
+    const ungranted = async ({ entrusted }: (typeof fields)[number]) => {
+      if (entrusted === undefined) return undefined;
+      capabilities ??= new Capabilities(await Secret.find(ctx.db));
+      const { identity, owner, cap, upTo } = entrusted;
+      return capabilities.refusal(identity, owner, upTo, cap) === undefined
+        ? undefined
+        : {
+            tail: new Tail().delta,
+            started: false,
+            cuts: [],
+            full: false,
+            unstated: false,
+            lagged: false,
+            below: false,
+            ungranted: true as const,
+          };
+    };
     for (const [at, ask] of fields.entries()) {
-      const answered = await viewed(ctx, entered, ask, own, started[at]);
+      const answered =
+        (await ungranted(ask)) ?? (await viewed(ctx, entered, ask, own, started[at]));
       if (entered) {
         seen.push(answered);
         continue;

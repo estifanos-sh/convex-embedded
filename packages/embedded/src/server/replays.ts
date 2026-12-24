@@ -502,6 +502,7 @@ export class Replays {
             async (table: string, rowId: string) => await capture().base(table, rowId),
             new Inserts(pushed.inserts).minted,
             snapped,
+            async () => (await Principal.open(ctx))?.key,
           ),
       },
       undefined,

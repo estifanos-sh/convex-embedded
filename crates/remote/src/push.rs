@@ -148,6 +148,8 @@ impl PushEnvelope {
                 })
             })
             .collect::<RemoteResult<Vec<_>>>()?;
+        #[cfg(feature = "counters")]
+        let rows = crate::argued(fields, (&push.args, push.counter), rows)?;
         let held = push
             .held
             .into_iter()

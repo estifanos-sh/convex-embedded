@@ -30,6 +30,7 @@ import type { Viewed } from "../component/viewed";
 import { Unminted } from "./unminted";
 import type {
   Adopted,
+  Entrusted,
   Faithful,
   Hold,
   Reads,
@@ -48,6 +49,7 @@ type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery"
 type Viewer = Installation["component"]["fields"]["view"];
 export type Seen = FunctionReturnType<Viewer>["fields"][number] & { readonly unseeded?: true };
 type Ask = FunctionArgs<Viewer>["fields"][number];
+type Entrust = NonNullable<Ask["entrusted"]>;
 
 export interface RecordField {
   readonly table: string;
@@ -61,6 +63,8 @@ export interface RecordField {
   readonly tail?: Tailed | undefined;
   /** {@link Digested} */
   readonly seed?: string | undefined;
+  /** {@link Entrusted} */
+  readonly argued?: { readonly cap?: string | undefined; readonly upTo?: bigint | undefined };
 }
 
 /** {@link Reads} */
@@ -110,6 +114,8 @@ export class Bases {
   /** {@link Digested} */
   readonly #unseeded = new Set<string>();
   #asked: Promise<void> | undefined;
+  /** {@link Entrusted} */
+  #identity: Promise<string | undefined> | undefined;
   /** {@link Snapshot} */
   readonly #written = new Rows<true>();
   #seated = false;
@@ -129,6 +135,8 @@ export class Bases {
     private readonly row: (table: string, rowId: string) => Promise<GenericDocument | null>,
     private readonly inserting: string[],
     private readonly snapped: Snapped,
+    /** {@link Entrusted} */
+    private readonly identity: () => Promise<string | undefined>,
   ) {
     this.#filed = { form: "first", fields: Bases.#grouped(fields) };
     for (const one of Bases.beside(installation, fields))
@@ -160,9 +168,12 @@ export class Bases {
       row: ArrayBuffer;
       delta?: ArrayBuffer | undefined;
       seed?: string | undefined;
+      argument?: string | undefined;
+      cap?: string | undefined;
+      upTo?: bigint | undefined;
     }[],
   ): RecordField[] {
-    return fields.map(({ table, rowId, field, row, delta, seed }) => {
+    return fields.map(({ table, rowId, field, row, delta, seed, argument, cap, upTo }) => {
       const ref = Lineage.ref(table, rowId, field);
       const decoded = Bases.#decode(row, (bytes) => Row.decode(bytes));
       return {
@@ -176,6 +187,7 @@ export class Bases {
           ? {}
           : { delta: Bases.#decode(delta, (bytes) => Delta.decode(bytes, decoded)) }),
         ...(seed === undefined ? {} : { seed }),
+        ...(argument === undefined ? {} : { argued: { cap, upTo } }),
       };
     });
   }
@@ -369,15 +381,24 @@ export class Bases {
 
   /** {@link Calls}, {@link Reads} */
   async #ask(): Promise<void> {
-    const asked: { named: Asked; value: Value | undefined; row: boolean }[] = [];
+    const asked: {
+      named: Asked;
+      value: Value | undefined;
+      row: boolean;
+      entrusted?: Entrust;
+    }[] = [];
     const beside = this.#besides.map((field) => ({ ...field, ranged: false, row: undefined }));
     for (const named of [...this.fields, ...beside]) {
       const row = await this.row(named.table, named.rowId);
       if (row === null && named.row === undefined) continue;
+      const value = row === null ? undefined : Bases.#value(row, named.field);
+      const entrusted =
+        row === null || value === undefined ? undefined : await this.#entrust(named, row);
       asked.push({
         named,
-        value: row === null ? undefined : Bases.#value(row, named.field),
+        value,
         row: row !== null,
+        ...(entrusted === undefined ? {} : { entrusted }),
       });
     }
     const based = await this.#views(asked);
@@ -388,6 +409,31 @@ export class Bases {
 
   static #missing(this: void): never {
     throw hostedError("EMBEDDED_INVARIANT", "a field view answered fewer fields than it was asked");
+  }
+
+  /** {@link Entrusted} */
+  async #entrust(
+    { table, rowId, field }: Asked,
+    row: GenericDocument,
+  ): Promise<Entrust | undefined> {
+    const argued = this.#named(table, rowId, field)?.argued;
+    if (argued === undefined) return undefined;
+    const identity = await (this.#identity ??= this.identity());
+    const { cap, upTo } = argued;
+    return {
+      ...(identity === undefined ? {} : { identity }),
+      owner: { table, rowId: typeof row._id === "string" ? row._id : rowId, name: field },
+      ...(cap === undefined ? {} : { cap }),
+      ...(upTo === undefined ? {} : { upTo }),
+    };
+  }
+
+  /** {@link Entrusted} */
+  static #unentrusted(this: void, { table, field, rowId }: Asked): Error {
+    return hostedError(
+      "EMBEDDED_REJECTED",
+      `${table}.${field} of ${rowId} was named as an argument its caller was never shown.`,
+    );
   }
 
   async #base(
@@ -561,10 +607,19 @@ export class Bases {
   }
 
   /** {@link Stated}, {@link Adopted}, {@link Unplaced}, {@link Calls} */
-  async #views(first: readonly { named: Asked; value: Value | undefined }[]): Promise<Based[]> {
+  async #views(
+    first: readonly { named: Asked; value: Value | undefined; entrusted?: Entrust }[],
+  ): Promise<Based[]> {
     let asked = first;
+    /** {@link Entrusted} */
+    const unshown = new Set<(typeof asked)[number]>();
     const ask = (entered: boolean, of: typeof asked) =>
-      of.map(({ named, value }) => this.#asking(entered, named, value));
+      of.map((entry) => ({
+        ...this.#asking(entered, entry.named, entry.value),
+        ...(entry.entrusted === undefined || (entered && !unshown.has(entry))
+          ? {}
+          : { entrusted: entry.entrusted }),
+      }));
     const answered = new Map<(typeof asked)[number], Seen>();
     let pending = asked;
     let entered = false;
@@ -575,6 +630,14 @@ export class Bases {
       let lacks = false;
       for (const [at, entry] of pending.entries()) {
         const view = views[at] ?? Bases.#missing();
+        /** {@link Entrusted} */
+        if (view.ungranted === true) {
+          if (entered) throw Bases.#unentrusted(entry.named);
+          this.#kept(view);
+          unshown.add(entry);
+          again.push(entry);
+          continue;
+        }
         this.named(view.named ?? []);
         if (view.differs === true) this.#take(entry.named.ref, this.#kept(view).tail);
         const unheld = view.unstated || (either && view.unplaced === true);
@@ -584,9 +647,10 @@ export class Bases {
       }
       if (lacks) {
         this.#lower();
-        asked = asked.map(({ named, value }) => ({
-          named: this.#named(named.table, named.rowId, named.field) ?? named,
-          value,
+        asked = asked.map((entry) => ({
+          ...entry,
+          named:
+            this.#named(entry.named.table, entry.named.rowId, entry.named.field) ?? entry.named,
         }));
         answered.clear();
         pending = asked;

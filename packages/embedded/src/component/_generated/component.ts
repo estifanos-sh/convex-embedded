@@ -698,6 +698,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           fields: Array<{
             at?: bigint;
             dot?: { counter: number; writer: ArrayBuffer };
+            entrusted?: {
+              cap?: string;
+              identity?: string;
+              owner: { name: string; rowId: string; table: string };
+              upTo?: bigint;
+            };
             field: string;
             framed?: true;
             holds?: {
@@ -985,6 +991,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   present: boolean;
                 }
             >;
+            ungranted?: true;
             unplaced?: true;
             unseeded?: true;
             unstated: boolean;
