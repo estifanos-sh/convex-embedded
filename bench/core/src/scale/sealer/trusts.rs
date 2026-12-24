@@ -3,6 +3,7 @@
 //! tenfold, verified whole or one entry at a time (docs/spec/sync/keys.yaml, Trusted, Anchored;
 //! docs/spec/sync/peers.yaml, Room; Principle 7).
 
+use crate::scale::scratch;
 use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Wrap};
 use seal::{Device, Entropy, SealError};
 use storage::{EmbeddedStore, KeyringEntry, KeyringJoin, KeyringWrap, KeyringsHeld};
@@ -944,7 +945,7 @@ fn joined(
 /// stood: every row's audience holding a root reads it by the token of the join whose escrow names
 /// it, and by none once the escrow names another or the join ends.
 fn rejoined(lines: &mut Vec<String>) -> Result<bool, String> {
-    let dir = std::env::temp_dir().join("device-harness");
+    let dir = scratch(None, "trusts");
     let store = blank(&dir, "scale-sealer-rejoined").map_err(|error| error.to_string())?;
     let (first, second, third) = (row(1), row(2), row(3));
     let (one, two) = ([1; 32], [2; 32]);

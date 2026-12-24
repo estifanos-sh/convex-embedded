@@ -7,13 +7,14 @@
 //! settled on her store, the deployment admits it there, once, and the world quiets
 //! (docs/spec/mutations/admission.yaml, Gap; docs/spec/sync/drift.yaml, Diverged).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::CallKind;
 use value::Value;
 
 use super::{World, object};
+use crate::scale::scratch;
 
 const RUN: &str = "restored";
 
@@ -63,12 +64,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale restored <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("restored"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "restored");
     let measured = measured(pack, program, &dir);
-    std::fs::remove_dir_all(&dir).ok();
     let restored = match measured {
         Ok(restored) => restored,
         Err(error) => {

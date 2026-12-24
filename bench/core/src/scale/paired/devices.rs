@@ -28,7 +28,7 @@
 //! device writes its row again at the moved relay (Listed).
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_driver::scale::driver::{base64, unbase64};
@@ -36,6 +36,7 @@ use bench_trace::gate;
 use binding::{CallKind, CoreInput};
 
 use super::{Driven, Peer, Socket, World, paginated, request, token};
+use crate::scale::scratch;
 
 const DEVICES: u64 = 5;
 const SPACES: u32 = 41;
@@ -357,10 +358,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale devices <notes pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/devices"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "devices");
     let relayed_late = |at| Some(relayed(if at <= LATE { 2_080 } else { 900_000 }));
     let planted: Result<Vec<bool>, String> = [
         retired(pack, program, &dir),

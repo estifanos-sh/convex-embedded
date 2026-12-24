@@ -12,6 +12,7 @@ use value::Value;
 
 use super::attacks::vault;
 use super::{MEMBERS, TABLE, blank};
+use crate::scale::scratch;
 use kernel::Sealing;
 
 /// The membership rows one queued push inserts, at `n` and `10n`.
@@ -91,7 +92,7 @@ fn seated_read(wrapped: bool) -> Result<u64, String> {
 }
 
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
-    let dir = std::env::temp_dir().join("device-harness");
+    let dir = scratch(None, "queued");
     let (unwrapped, wrapped) = (seated_read(false)?, seated_read(true)?);
     let read = unwrapped == 1 && wrapped == 0;
     lines.push(super::super::gate(

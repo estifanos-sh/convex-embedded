@@ -27,6 +27,7 @@ use value::{Object, Value};
 use super::Listed;
 use super::device::{Driven, Host, place, remote_options, request};
 use crate::HEAP;
+use crate::scale::scratch;
 
 /// The shapes measured, as stored rows and watches: the stored sweep under 10 watches, then the
 /// watch sweep over 1,000 stored rows.
@@ -395,10 +396,7 @@ pub(crate) fn inserts(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale inserts <pack> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(1).map_or_else(
-        || std::env::temp_dir().join("inserts"),
-        std::path::PathBuf::from,
-    );
+    let dir = scratch(args.get(1), "inserts");
     match inserted(pack, &dir) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
@@ -481,10 +479,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    let dir = args.get(1).map_or_else(
-        || std::env::temp_dir().join("bounded"),
-        std::path::PathBuf::from,
-    );
+    let dir = scratch(args.get(1), "bounded");
     let one = match (args.get(2), args.get(3)) {
         (Some(stored), Some(watches)) => stored.parse().ok().zip(watches.parse().ok()),
         _ => None,

@@ -8,7 +8,7 @@
 //! names Bob, each is answered from its receipt and runs nothing. A laid call settled leaves no
 //! row behind it, on the live core or after a relaunch (docs/spec/storage/outbox.md, Parked, Live).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Replay, Replays, Stand};
@@ -16,6 +16,7 @@ use value::Value;
 
 use super::parked::{booted, text};
 use super::{World, object, request};
+use crate::scale::scratch;
 
 pub(super) const RUN: &str = "rejoined";
 const CLIENT: &str = "page";
@@ -217,12 +218,9 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale rejoined <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("rejoined"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "rejoined");
     let n = 100;
-    std::fs::create_dir_all(&dir).ok();
+    std::fs::create_dir_all(&*dir).ok();
     let private = dir.join(format!("run-{}", std::process::id()));
     if let Err(error) = std::fs::create_dir(&private) {
         eprintln!("rejoined: {}: {error}", private.display());

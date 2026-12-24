@@ -93,7 +93,7 @@ mod walked;
 mod watched;
 mod withheld;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bench_driver::scale::driver;
@@ -192,13 +192,30 @@ fn rejoins() -> ExitCode {
     }
 }
 
+/// A run's own directory, removed as the run ends.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
 /// A run's own directory under the one its caller names, else the harness's.
-fn scratch(dir: Option<&String>, name: &str) -> PathBuf {
-    dir.map_or_else(
+fn scratch(dir: Option<&String>, name: &str) -> Scratch {
+    let parent = dir.map_or_else(
         || std::env::temp_dir().join("device-harness"),
         PathBuf::from,
-    )
-    .join(format!("{name}-{}", std::process::id()))
+    );
+    Scratch(parent.join(format!("{name}-{}", std::process::id())))
 }
 
 /// What runs one measure over the arguments after its name.

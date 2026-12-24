@@ -17,6 +17,8 @@ use storage::{
 };
 use value::{Digest, Hex, Value, Writer};
 
+use crate::scale::scratch;
+
 mod attacks;
 mod brought;
 mod drawn;
@@ -1018,7 +1020,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
 /// behind on every one of n logs visit each log's own sender records and wraps, never every
 /// log's for each (principles.Cost).
 fn tipped(lines: &mut Vec<String>) -> Result<bool, String> {
-    let dir = std::env::temp_dir().join("scale-sealer-tips");
+    let dir = scratch(None, "scale-sealer-tips");
     let visited = |rings: u64| -> Result<u64, String> {
         let store = keyed(&dir, &format!("tips-{rings}"), &Sealing::tipping(rings)?)?;
         Ok(Sealing::tipped(&store)? / rings)
@@ -1041,7 +1043,7 @@ fn tipped(lines: &mut Vec<String>) -> Result<bool, String> {
 /// of n logs' sender records, one a log as the link's range round asks them, visit each log's own
 /// keyring entries, never every log's for each (principles.Cost).
 fn ranged(lines: &mut Vec<String>) -> Result<bool, String> {
-    let dir = std::env::temp_dir().join("scale-sealer-ranges");
+    let dir = scratch(None, "scale-sealer-ranges");
     let visited = |rings: u64| -> Result<u64, String> {
         let store = keyed(&dir, &format!("ranges-{rings}"), &Sealing::tipping(rings)?)?;
         Ok(Sealing::ranged(&store)? / rings)

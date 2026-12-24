@@ -8,6 +8,7 @@ use seal::{Device, Request};
 use storage::KeyringsHeld;
 
 use super::{blank, fail};
+use crate::scale::scratch;
 use kernel::Sealing;
 
 /// docs/spec/sync/keys.yaml, Rooted: twice a signed entry's 512 bytes.
@@ -29,7 +30,7 @@ fn approved(dir: &Path) -> Result<u64, String> {
 }
 
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
-    let dir = std::env::temp_dir().join("device-harness");
+    let dir = scratch(None, "unrootable");
     let waited = approved(&dir)?;
     lines.push(super::super::gate(
         "sealer: an approval on keys no root entry holds",

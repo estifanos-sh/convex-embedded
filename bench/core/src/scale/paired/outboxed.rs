@@ -27,6 +27,7 @@ use value::Value;
 use super::spaced::{id, space};
 use super::{Driven, Peer, Socket, World, object, token};
 use crate::HEAP;
+use crate::scale::scratch;
 use bench_trace::phases;
 
 /// The writes a session queues: `n` and `10n`, a write one call.
@@ -630,10 +631,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale outboxed <notes pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("bench-outboxed"),
-        std::path::PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "bench-outboxed");
     bench_trace::phased();
     let mut red = Vec::new();
     stand(pack, program, &dir, &mut red);

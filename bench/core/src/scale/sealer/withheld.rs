@@ -11,6 +11,7 @@ use storage::{RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, Stora
 use value::Value;
 
 use super::{MEMBERS, TABLE, blank};
+use crate::scale::scratch;
 use kernel::{Carriers, Withholder};
 
 /// The pushes queued, at `n` and `10n`.
@@ -172,7 +173,7 @@ fn prepared(dir: &Path, pushes: u64) -> Result<u64, String> {
 }
 
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
-    let dir = std::env::temp_dir().join("device-harness");
+    let dir = scratch(None, "withheld");
     let counts = (turned(&dir, PUSHES.0)?, turned(&dir, PUSHES.1)?);
     let flat = counts.1 <= 2 * counts.0.max(1);
     lines.push(super::super::gate(

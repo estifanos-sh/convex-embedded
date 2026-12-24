@@ -19,6 +19,7 @@ use value::{Object, Value};
 use super::answered::held;
 use super::device::{Driven, request};
 use super::heavy::Socket;
+use crate::scale::scratch;
 
 const KEYSTROKES: u64 = 10;
 const QUEUED: u64 = 19;
@@ -145,12 +146,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale queried <pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/queried"),
-        std::path::PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "queried");
     let ran = counted(pack, program, &dir)
-        .and_then(|counted| Ok((counted, mixed(pack, program, &dir.with_extension("mixed"))?)));
+        .and_then(|counted| Ok((counted, mixed(pack, program, &dir.join("mixed"))?)));
     let ((typed, reconnect, emptied), mixed) = match ran {
         Ok(ran) => ran,
         Err(error) => {

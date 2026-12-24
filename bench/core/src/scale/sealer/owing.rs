@@ -13,6 +13,7 @@ use super::needed::keyless;
 use super::{
     Account, MEMBERS, TABLE, audience, blank, delivered, delivered_store, fail, members_store,
 };
+use crate::scale::scratch;
 use kernel::Sealing;
 
 /// The memberships owed, or audiences held, at `n` and `10n`.
@@ -159,7 +160,7 @@ fn gated(lines: &mut Vec<String>, item: &str, (small, large): ((u64, u64), (u64,
 }
 
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
-    let dir = std::env::temp_dir().join("device-harness");
+    let dir = scratch(None, "owing");
     let owing = gated(
         lines,
         "sealer: a keys turn over n memberships owed offline",

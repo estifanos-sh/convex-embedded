@@ -15,6 +15,7 @@ use super::{
     Account, Deployment, FIELD, MEMBERS, TABLE, audience, audience_with, copied, decoded, deleted,
     encoded, entry_answer, fail, keyed, members_store, number, restart, writer,
 };
+use crate::scale::scratch;
 use kernel::Sealing;
 
 /// What one size of the attacks counted: each a case the device must refuse, then the controls a
@@ -1526,7 +1527,7 @@ fn attacked(seed: u8, n: usize, dir: &Path) -> Result<Attacked, String> {
 
 /// The attacks' gate and counted lines, and whether they hold.
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
-    let dir = std::env::temp_dir().join("device-harness");
+    let dir = scratch(None, "attacks");
     let sizes = (attacked(40, 10, &dir)?, attacked(60, 100, &dir)?);
     let (first, second) = recovery([80; 32]).map_err(fail)?;
     let faults = (sizes.0.faults() + second, sizes.1.faults() + second);

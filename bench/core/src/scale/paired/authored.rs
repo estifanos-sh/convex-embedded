@@ -604,7 +604,6 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         "{}",
         gate(ITEM, row, "publications", (1, 1), (at, at), &bound, held)
     );
-    std::fs::remove_dir_all(&dir).ok();
     if pass {
         ExitCode::SUCCESS
     } else {

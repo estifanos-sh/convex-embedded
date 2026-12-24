@@ -32,6 +32,8 @@ use value::{Message, Value, Writer};
 
 use crate::HEAP;
 
+use crate::scale::scratch;
+
 const PERFORMED: u32 = 4;
 
 fn turn(effects: u32, rows: usize) -> Vec<u8> {
@@ -675,8 +677,8 @@ pub(crate) fn run() -> ExitCode {
         few_blocks,
         many_blocks / 10,
     );
-    let dir = std::env::temp_dir().join("host-untaken");
-    std::fs::create_dir_all(&dir).ok();
+    let dir = scratch(None, "host-untaken");
+    std::fs::create_dir_all(&*dir).ok();
     let (Ok(dropped), Ok(refused)) = (untaken(&dir, false), untaken(&dir, true)) else {
         eprintln!("the untaken store never opened");
         return ExitCode::FAILURE;

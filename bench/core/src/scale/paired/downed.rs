@@ -43,7 +43,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -55,6 +55,7 @@ use value::Value;
 use super::followed::alone;
 use super::grown::{answer, answers};
 use super::{World, object, page_rows, paginated, request};
+use crate::scale::scratch;
 
 const ROOMS: u64 = 300;
 /// The rooms the landings are counted from.
@@ -651,10 +652,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     storage::PHASES.get_or_init(|| (Maintained::enter, Maintained::leave));
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/downed"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "downed");
     let sizes = downed(pack, program, &dir, ROOMS)
         .and_then(|small| Ok((small, downed(pack, program, &dir, 10 * ROOMS)?)));
     let (small, large) = match sizes {

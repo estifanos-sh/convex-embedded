@@ -7,7 +7,7 @@
 //! and the call's `rejected` revision, which with the core's trace carries the failure's code alone
 //! (docs/spec/fields/sealed.yaml, Quoted). A caller left hears the error as the handler threw it.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
@@ -15,6 +15,7 @@ use value::Value;
 
 use super::parked::{Tab, booted, gated, pay, pushes, text};
 use super::{World, base64, object, request};
+use crate::scale::scratch;
 
 /// The run the deployment flagged, which its refusal of a `vaults:repay` names.
 const FLAGGED: &str = "quoted-flagged";
@@ -614,10 +615,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale quoted <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("quoted"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "quoted");
     let mut passed = settled_later(pack, program, &dir);
     for (name, coded, left, caught) in [
         ("ConvexError heard", true, false, false),

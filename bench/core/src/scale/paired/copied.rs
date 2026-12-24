@@ -16,13 +16,14 @@
 //! (docs/spec/sync/reclaim.yaml, Copies, Taken).
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::CallKind;
 use value::Value;
 
 use super::{Peer, World, object};
+use crate::scale::scratch;
 
 /// What the world showed once the copy replayed.
 struct Copied {
@@ -280,12 +281,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale copied <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("copied"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "copied");
     let measured = measured(pack, program, &dir);
-    std::fs::remove_dir_all(&dir).ok();
     let copied = match measured {
         Ok(copied) => copied,
         Err(error) => {
@@ -304,7 +301,6 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let mut twice = Vec::new();
     for (queued, held) in [(false, "nothing queued"), (true, "a write queued")] {
         let world = copies(pack, program, &dir, queued);
-        std::fs::remove_dir_all(&dir).ok();
         let world = match world {
             Ok(world) => world,
             Err(error) => {

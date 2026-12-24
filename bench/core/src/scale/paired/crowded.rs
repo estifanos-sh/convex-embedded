@@ -6,13 +6,14 @@
 //! names its parent on her device and on Bob's (docs/spec/fields/lineage.yaml, Inline).
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::CallKind;
 use value::Value;
 
 use super::{Driven, Peer, World, object};
+use crate::scale::scratch;
 
 const RUN: &str = "crowded";
 /// One more than the entries a Convex record holds.
@@ -131,13 +132,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale crowded <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args
-        .get(2)
-        .map_or_else(
-            || std::env::temp_dir().join("device-harness"),
-            PathBuf::from,
-        )
-        .join(format!("crowded-{}", std::process::id()));
+    let dir = scratch(args.get(2), RUN);
     let mut passes = true;
     for (what, shape) in [
         ("one parent at 1,025 paths", (1, NAMED - 1)),
@@ -151,7 +146,6 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             Ok(found) => found,
             Err(error) => {
                 eprintln!("crowded {what}: {error}");
-                std::fs::remove_dir_all(&dir).ok();
                 return ExitCode::FAILURE;
             }
         };
@@ -195,7 +189,6 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             );
         }
     }
-    std::fs::remove_dir_all(&dir).ok();
     if passes {
         ExitCode::SUCCESS
     } else {

@@ -12,13 +12,14 @@
 //! also writes what a handler caught reaching a device-only table, which the deployment's run writes
 //! alike (docs/spec/mutations/replay.yaml, Deployment; docs/spec/search/vector.yaml, Surface).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
 use super::{Socket, World, object, request};
+use crate::scale::scratch;
 
 const RUN: &str = "closed";
 /// docs/spec/errors/codes.yaml, Rethrown; docs/spec/errors/names.yaml, Embedded
@@ -232,12 +233,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale closed <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("closed"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "closed");
     let measured = measured(pack, program, &dir);
-    std::fs::remove_dir_all(&dir).ok();
     let closed = match measured {
         Ok(closed) => closed,
         Err(error) => {

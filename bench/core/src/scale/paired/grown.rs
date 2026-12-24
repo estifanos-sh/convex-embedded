@@ -2800,7 +2800,6 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             eprintln!("RED grown {name}: {fault}");
         }
     }
-    std::fs::remove_dir_all(&dir).ok();
     for (gate, pass) in [
         ("grown", settled),
         ("grown continuous", continuous),

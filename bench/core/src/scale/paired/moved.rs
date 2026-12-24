@@ -23,7 +23,7 @@
 //! opened again (Projected). Every such write reaches the deployment.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
@@ -32,6 +32,7 @@ use value::Value;
 use super::audiences::{joined, listed, opened, vaults};
 use super::ordered::watch;
 use super::{World, object, request};
+use crate::scale::scratch;
 
 /// The labels Bob writes in the vault before its frames fall behind: his next frame there ranks
 /// above any a quiet vault's members write.
@@ -2720,11 +2721,8 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale moved <pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/moved"),
-        PathBuf::from,
-    );
-    let at = (pack.as_str(), program.as_str(), dir.as_path());
+    let dir = scratch(args.get(2), "moved");
+    let at = (pack.as_str(), program.as_str(), &*dir);
     // Printed before the moves run, which end the whole run where one fails.
     let mut pass = match turned(at) {
         Ok(found) => bench_trace::exact(
@@ -2759,7 +2757,6 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         gates.extend(sealed_apart(at)?);
         Ok(gates)
     });
-    std::fs::remove_dir_all(&dir).ok();
     let gates = match ran {
         Ok(gates) => gates,
         Err(error) => {

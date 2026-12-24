@@ -3,13 +3,14 @@
 //! revision of the page by its `revId` once (docs/spec/sync/pages.yaml, Unreturned;
 //! principles.Cost). Red when a revision allocates more than twice as much at 1,000.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::CallKind;
 use value::{Object, Value};
 
 use super::device::Driven;
+use crate::scale::scratch;
 
 const SIZES: [u32; 2] = [100, 1_000];
 
@@ -55,13 +56,9 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale revised <pack> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(1).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("revised"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(1), "revised");
     let measured: Result<Vec<(u64, usize)>, String> =
         SIZES.iter().map(|&n| listed(pack, &dir, n)).collect();
-    std::fs::remove_dir_all(&dir).ok();
     let measured = match measured {
         Ok(measured) => measured,
         Err(error) => {

@@ -45,7 +45,7 @@
 //! 1000 pages are within 2x of those at 20.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
@@ -53,6 +53,7 @@ use value::Value;
 
 use super::spaced::id;
 use super::{Driven, Peer, Socket, World, object, request, token};
+use crate::scale::scratch;
 
 const LIST: u32 = 40;
 const REOPENED: u32 = 41;
@@ -1127,13 +1128,9 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale followed [settled] <notes pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/followed"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "followed");
     if only {
         let settle = settles(pack, program, &dir);
-        std::fs::remove_dir_all(&dir).ok();
         return match settle {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => {
@@ -1165,7 +1162,6 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             settles(pack, program, &dir)?,
         ))
     });
-    std::fs::remove_dir_all(&dir).ok();
     let (
         counted,
         (edited, sibling),

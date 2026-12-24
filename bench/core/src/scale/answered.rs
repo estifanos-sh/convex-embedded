@@ -20,6 +20,7 @@ use value::{Object, Value};
 
 use super::device::{Driven, request};
 use super::heavy::Socket;
+use crate::scale::scratch;
 
 const N: u64 = 20;
 
@@ -138,13 +139,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale answered <pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/answered"),
-        std::path::PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "answered");
     let sizes = [(N, false), (10 * N, false), (N, true), (10 * N, true)]
         .map(|pushes| answered(pack, program, &dir, pushes));
-    std::fs::remove_dir_all(&dir).ok();
     let [Ok(small), Ok(large), Ok(emptied), Ok(emptied_large)] = sizes else {
         for error in sizes.into_iter().filter_map(Result::err) {
             eprintln!("answered: {error}");

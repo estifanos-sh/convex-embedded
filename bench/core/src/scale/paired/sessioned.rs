@@ -4,13 +4,14 @@
 //! it first, answering her own session, then the deployment as her push carries it: each refuses
 //! the call, as plain Convex's does (docs/spec/sync/auth/partitions.yaml, Principal).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::CallKind;
 use value::Value;
 
 use super::{World, object};
+use crate::scale::scratch;
 
 /// The `run` the device's run returned and the one the deployment's run left on the note.
 fn measured(pack: &str, program: &str, dir: &Path) -> Result<[Option<String>; 2], String> {
@@ -40,16 +41,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale sessioned <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || {
-            std::env::temp_dir()
-                .join("device-harness")
-                .join("sessioned")
-        },
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "sessioned");
     let measured = measured(pack, program, &dir);
-    std::fs::remove_dir_all(&dir).ok();
     let [device, deployment] = match measured {
         Ok(runs) => runs,
         Err(error) => {

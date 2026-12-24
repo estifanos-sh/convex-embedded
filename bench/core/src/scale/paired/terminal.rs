@@ -6,13 +6,14 @@
 //! Untyped), and her driver dials nothing while it stays ended, though the deployment takes pushes
 //! again. The network coming back meets the deployment again: the write lands once.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::CallKind;
 use value::Value;
 
 use super::{World, object};
+use crate::scale::scratch;
 
 const RUN: &str = "terminal";
 
@@ -92,12 +93,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale terminal <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("terminal"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "terminal");
     let measured = measured(pack, program, &dir);
-    std::fs::remove_dir_all(&dir).ok();
     let counted = match measured {
         Ok(counted) => counted,
         Err(error) => {

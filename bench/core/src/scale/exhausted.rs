@@ -19,6 +19,7 @@ use binding::{CallKind, CoreAnswer, CoreInput};
 use value::{Object, Value};
 
 use super::device::{Driven, request};
+use crate::scale::scratch;
 
 /// Convex's own words for a run past its memory limit (`OutOfMemoryError`, convex-backend
 /// `crates/isolate/src/termination.rs`).
@@ -210,12 +211,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale exhausted <pack> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(1).map_or_else(
-        || std::env::temp_dir().join("exhausted-scale"),
-        std::path::PathBuf::from,
-    );
+    let dir = scratch(args.get(1), "exhausted-scale");
     let measured = exhausted(pack, &dir);
-    std::fs::remove_dir_all(&dir).ok();
     match measured {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

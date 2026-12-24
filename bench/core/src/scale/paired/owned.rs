@@ -16,7 +16,7 @@
 //! answer until its next, so a page made offline has no last edit there rather than a wrong one.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
@@ -24,6 +24,7 @@ use value::{Object, Value};
 
 use super::spaced::id;
 use super::{Driven, Peer, Socket, World, object, paginated, request, token};
+use crate::scale::scratch;
 
 /// The first of the client's watches, numbered as [`Stage::watches`] lists them.
 const BASE: u32 = 40;
@@ -345,12 +346,8 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale owned <notes pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/owned"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "owned");
     let found = found(pack, program, &dir);
-    std::fs::remove_dir_all(&dir).ok();
     let Found { hidden, early } = match found {
         Ok(found) => found,
         Err(error) => {

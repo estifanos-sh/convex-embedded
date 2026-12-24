@@ -59,7 +59,7 @@
 //!   does (`convex/src/browser/sync/request_manager.ts`, `restart`); one asked offline is refused
 //!   `EMBEDDED_OFFLINE` and never sent once the device is back (docs/spec/sync/hosted.yaml, Action).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
@@ -70,6 +70,7 @@ use super::moved::{memos, pair, read, refusals};
 use super::ordered::watch;
 use super::reseated::approved;
 use super::{Cut, Dies, Severs, World, object, request};
+use crate::scale::scratch;
 
 const RUN: &str = "lost";
 const TITLE: &str = "a title written offline";
@@ -1209,10 +1210,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale lost <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("lost"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "lost");
     let cases: [Case; 10] = [
         ("core lost answer", answer),
         ("core lost forward", forward),

@@ -75,7 +75,7 @@
 
 mod ranged;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::{exact, gate};
@@ -85,6 +85,7 @@ use value::{Object, Value};
 
 use super::device::{Driven, request};
 use super::heavy::{Severs, Socket};
+use crate::scale::scratch;
 
 const RUN: &str = "withheld-exists";
 const BODY: &str = "withheld-body";
@@ -1655,10 +1656,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale withheld <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("withheld"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "withheld");
     let measured = measured(pack, program, &dir);
     let returned = listed(pack, program, &dir);
     let uncovered: Result<Vec<_>, String> = ["reads:flagged", "reads:counted", "reads:counting"]
@@ -1675,7 +1673,6 @@ pub(super) fn run(args: &[String]) -> ExitCode {
     let told = told(pack, program, &dir) & foreign(pack, program, &dir);
     let held = thrown(pack, program, &dir, RERUNS)
         .and_then(|small| Ok((small, thrown(pack, program, &dir, 10 * RERUNS)?)));
-    std::fs::remove_dir_all(&dir).ok();
     let held = match held {
         Ok(held) => held,
         Err(error) => {

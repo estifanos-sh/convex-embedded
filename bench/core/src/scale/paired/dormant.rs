@@ -10,7 +10,7 @@
 //! paginated query's page array is an ordinary answer, served whole once it lands
 //! (docs/spec/queries/pagination.yaml, Unnamed).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::gate;
@@ -18,6 +18,7 @@ use binding::{CallKind, CoreAnswer, CoreInput};
 use value::Value;
 
 use super::{Driven, Peer, World, object, request, token};
+use crate::scale::scratch;
 
 const LIST: u32 = 31;
 const VIEW: u32 = 32;
@@ -411,10 +412,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale dormant <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("dormant"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "dormant");
     let mut passes = Vec::new();
     for (name, list, roused) in [
         ("dormant", "reads:under", false),

@@ -9,7 +9,7 @@
 //! held in the row's reserved field, and so reads no document more (docs/spec/runtime/schema.yaml,
 //! Versioned; docs/spec/sync/peers.yaml, Scope, Housed; principles.Cost; owner ruling 12-10).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::{flat, one, within};
@@ -17,6 +17,7 @@ use binding::{CallKind, CoreInput};
 use value::Value;
 
 use super::{World, object, request};
+use crate::scale::scratch;
 
 const N: u64 = 2;
 const UNTOUCHED: (&str, u32) = ("untouched", 21);
@@ -132,12 +133,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale answers <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("answers"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "answers");
     let measured = measured(pack, program, &dir);
-    std::fs::remove_dir_all(&dir).ok();
     let ([[small, large], [framed_small, framed_large]], units) = match measured {
         Ok(measured) => measured,
         Err(error) => {

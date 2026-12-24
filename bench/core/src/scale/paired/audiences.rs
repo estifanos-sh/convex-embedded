@@ -22,7 +22,7 @@
 //! where one read of that row fits, and is refused typed once the deployment grew a read past it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::{flat, gate, one};
@@ -30,6 +30,7 @@ use binding::CallKind;
 use value::Value;
 
 use super::{World, object};
+use crate::scale::scratch;
 
 const RUN: &str = "audiences";
 /// The vaults `vaults:nine` writes: 8.35 MiB, read once within Convex's 16 MiB, twice past it.
@@ -736,15 +737,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale audiences <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || {
-            std::env::temp_dir()
-                .join("device-harness")
-                .join("audiences")
-        },
-        PathBuf::from,
-    );
-    let at = (pack.as_str(), program.as_str(), dir.as_path());
+    let dir = scratch(args.get(2), "audiences");
+    let at = (pack.as_str(), program.as_str(), &*dir);
     let padded = measured(pack, program, &dir);
     let small = nine(at, "vaults:nine", BYTES / 10);
     let large = nine(at, "vaults:nine", BYTES);
@@ -759,7 +753,6 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let [caught, queried] = catches(at);
     let forged = super::forged::forgeries(at) & super::bound::bindings(at);
     let referenced = references(at).into_iter().chain(lines(at));
-    std::fs::remove_dir_all(&dir).ok();
     let ((n, answered, ended), small, large, both) = match (padded, small, large, both) {
         (Ok(padded), Ok(small), Ok(large), Ok(both)) => (padded, small, large, both),
         (Err(error), ..) | (_, Err(error), ..) | (_, _, Err(error), _) | (.., Err(error)) => {

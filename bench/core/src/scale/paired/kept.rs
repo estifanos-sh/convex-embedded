@@ -10,7 +10,7 @@
 //! shared space holding its top level, keeps as few of the bodies of Alice's `n` and `10n` creates
 //! there once they settled (docs/spec/sync/peers.yaml, Released, Frame; principles.Cost).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::gate;
@@ -19,6 +19,7 @@ use value::Value;
 
 use super::spaced::{id, json, space};
 use super::{Driven, Peer, Socket, World, object, paginated, request, token};
+use crate::scale::scratch;
 
 const LIST: u32 = 41;
 const PAGES: u32 = 42;
@@ -165,10 +166,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale kept <notes pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/kept"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "kept");
     let [small, large] = SIZES;
     let mut held = true;
     for (who, measure, gated) in [

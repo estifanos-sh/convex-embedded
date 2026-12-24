@@ -24,7 +24,7 @@
 //! (docs/spec/queries/watches.yaml, Online, `OwnWrites`).
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CoreAnswer, CoreInput};
@@ -32,6 +32,7 @@ use value::Value;
 
 use super::spaced::id;
 use super::{Driven, Peer, Socket, World, object, paginated, request, token};
+use crate::scale::scratch;
 
 const ME: u32 = 40;
 const SPACES: u32 = 41;
@@ -404,10 +405,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale created <notes pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/created"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "created");
     let mut failures = Vec::new();
     let mut read = Vec::new();
     for device in [Device::First, Device::Second] {
@@ -424,7 +422,6 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             }
         }
     }
-    std::fs::remove_dir_all(&dir).ok();
     println!(
         "gate {}",
         serde_json::json!({ "gate": PUSHED, "pass": read.is_empty() })

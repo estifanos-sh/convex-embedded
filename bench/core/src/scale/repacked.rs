@@ -24,7 +24,7 @@
 //! - `answered`: the entries a store of `50n` rows reads and writes from the second pack's arrival
 //!   until the first 20 rows are answered (principles.Cost).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CoreAnswer, CoreInput};
@@ -32,7 +32,7 @@ use pack::{Digest, Manifest, Section};
 use value::Value;
 
 use super::device::{Driven, now, place, request};
-use super::{flat, none};
+use super::{flat, none, scratch};
 
 const N: u32 = 20;
 /// The call number the host resets under.
@@ -49,11 +49,8 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale repacked <pack> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(1).map_or_else(
-        || std::env::temp_dir().join("device-harness"),
-        PathBuf::from,
-    );
-    match cases(pack, &dir.join("repacked")) {
+    let dir = scratch(args.get(1), "repacked");
+    match cases(pack, &dir) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {

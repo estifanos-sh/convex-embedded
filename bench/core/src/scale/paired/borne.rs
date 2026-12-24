@@ -654,17 +654,15 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     };
     let dir = scratch(args.get(2), "borne");
     let measured = std::fs::create_dir_all(dir.parent().unwrap_or(&dir))
-        .and_then(|()| std::fs::create_dir(&dir))
+        .and_then(|()| std::fs::create_dir(&*dir))
         .map_err(|error| format!("{}: {error}", dir.display()))
         .and_then(|()| {
-            let measured = offline(pack, program, &dir)
+            offline(pack, program, &dir)
                 .and_then(|mosts| online(pack, program, &dir).map(|landed| (mosts, landed)))
                 .and_then(|measured| sealed(pack, program, &dir).map(|sealed| (measured, sealed)))
                 .and_then(|measured| {
                     written(pack, program, &dir).map(|written| (measured, written))
-                });
-            std::fs::remove_dir_all(&dir).ok();
-            measured
+                })
         });
     let (
         (

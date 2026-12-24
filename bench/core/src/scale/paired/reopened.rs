@@ -39,7 +39,7 @@
 //! docs/spec/storage/end.md, Reopen).
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::gate;
@@ -48,6 +48,7 @@ use value::Value;
 
 use super::super::device::Publication;
 use super::{Driven, Socket, World, object, request};
+use crate::scale::scratch;
 
 const RUN: &str = "reopened";
 
@@ -1070,10 +1071,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale reopened <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("reopened"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "reopened");
     let shown = match measured_all(pack, program, &dir) {
         Ok(shown) => shown,
         Err(error) => {
@@ -1094,7 +1092,6 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             false
         })
     });
-    std::fs::remove_dir_all(&dir).ok();
     if forwarding(&shown) && grows(pack, program, &dir) && again == [true; 5] {
         ExitCode::SUCCESS
     } else {

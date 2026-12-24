@@ -469,7 +469,6 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         let told = told(pack, program, &at("told")?)?;
         Ok::<_, String>((plain, sealed, [bytes, left], peeked, callers, told))
     })();
-    std::fs::remove_dir_all(&dir).ok();
     let (plain, sealed, [bytes, left], peeked, callers, told) = match measured {
         Ok(measured) => measured,
         Err(error) => {

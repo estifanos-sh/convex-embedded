@@ -77,7 +77,7 @@
 //!   (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Seals;
 //!   `lean/Embedded/Rode.lean`, Kept). Reopened is its control: the same with her store kept.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
@@ -86,6 +86,7 @@ use value::Value;
 
 use super::parked::{booted, text};
 use super::{Driven, Peer, Socket, URL, World, object, paginated, request, token};
+use crate::scale::scratch;
 
 const SPACE: &str = "proposed, changing fields/sealed.yaml, Laid: a private space created while its creator's keys load, its app killed and opened again, is held once by the deployment once the keys land, its root carrying its first Key, and a member added after opens it (runtime/kernel.yaml, Loaded; sync/keys.yaml, Borne, Added; storage/outbox.md, Parked; principles.NoLoss)";
 const FIRST: &str = "a private space created on a new account's first device straight after its user signs up, before the account's root is appended, waits in memory while the deployment can answer and runs again once the root's append is answered: its caller hears no answer before then and the space's id after, and the deployment holds the space once, its keyring ordering its first Key right after its root (fields/sealed.yaml, Unkeyed; sync/keys.yaml, Recovery, Borne)";
@@ -2022,10 +2023,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale founded <notes pack> <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(3).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("founded"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(3), "founded");
     let cases: [(&str, Case<'_>); 20] = [
         (SPACE, &|at| space(notes, program, at)),
         (FIRST, &|at| first(notes, program, at, false)),
@@ -2084,7 +2082,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             REOPENED => "reopened",
             _ => "halted",
         });
-        let faults = match std::fs::create_dir_all(&dir).and_then(|()| std::fs::create_dir(&at)) {
+        let faults = match std::fs::create_dir_all(&*dir).and_then(|()| std::fs::create_dir(&at)) {
             Ok(()) => {
                 let ran = case(&at);
                 std::fs::remove_dir_all(&at).ok();

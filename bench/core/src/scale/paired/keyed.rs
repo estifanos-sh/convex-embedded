@@ -21,13 +21,14 @@
 //!   land the copy is put back and opens online, pushing them again: each is applied once.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::CallKind;
 use value::Value;
 
 use super::{Driven, Keychain, Peer, Socket, World, object};
+use crate::scale::scratch;
 
 const RUN: &str = "keyed";
 
@@ -255,10 +256,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale keyed <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("keyed"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "keyed");
     let mut pass = true;
     for (item, after) in [
         ("core first key", After::Nothing),

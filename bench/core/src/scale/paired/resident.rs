@@ -43,7 +43,7 @@
 //! first's own request, all of a client whose provider has no source, add none: each keeps
 //! only what it was made as, until that provider's first source makes it again.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::{HEAP, gate};
@@ -52,6 +52,7 @@ use value::Value;
 
 use super::followed::{alone, seeded};
 use super::{World, object, request};
+use crate::scale::scratch;
 
 const SIZES: [usize; 2] = [500, 5_000];
 const PAGE: f64 = 64.0;
@@ -512,10 +513,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale resident <notes pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/resident"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "resident");
     let outcome = SIZES
         .iter()
         .map(|n| scrolled(pack, program, &dir, *n))
@@ -525,7 +523,6 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Ok(bytes) => println!("resident {}", serde_json::json!({ "bytes a watch": bytes })),
         Err(error) => eprintln!("resident holding: {error}"),
     }
-    std::fs::remove_dir_all(&dir).ok();
     let once = match once {
         Ok(once) => once,
         Err(error) => {

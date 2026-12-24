@@ -44,6 +44,7 @@ use super::{
     App, Cut, Dies, Driven, Peer, Severs, Socket, URL, World, object, page_rows, paginated,
     request, token,
 };
+use crate::scale::scratch;
 
 const DEPTHS: [u64; 3] = [1, 19, 1_000];
 /// The rounds of the two part, each both members typing at once.
@@ -8041,10 +8042,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale spaced [switched] <notes pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/spaced"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "spaced");
     let ran = switched(pack, program, &dir, Return::After).and_then(|after| {
         let before = switched(pack, program, &dir, Return::Before)?;
         let (unstood, runs) = apart(&dir, "reacted", |dir| reacted(pack, program, dir, &[]))?;
@@ -8165,7 +8163,6 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             return stopped("cut", &error);
         }
     };
-    std::fs::remove_dir_all(&dir).ok();
     let (mut conflicts, mut calls, mut landed) = (true, true, true);
     for spaced in &measured {
         let keystrokes = 2 * spaced.depth;

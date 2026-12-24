@@ -32,7 +32,7 @@
 //! **unopened**: the relaunched device's key slot fails, so no answer can come and the first call
 //! is refused, never sent, and the second goes on.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CoreAnswer, CoreInput};
@@ -40,6 +40,7 @@ use value::Value;
 
 use super::parked::{booted, drive, text};
 use super::{World, object, token};
+use crate::scale::scratch;
 
 const SHELVE: &str = "vaults:shelve";
 const PADDED: &str = "vaults:padded";
@@ -658,10 +659,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale resealed <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join(RUN),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), RUN);
     let mut passed = true;
     for case in Case::ALL {
         let name = case.name();

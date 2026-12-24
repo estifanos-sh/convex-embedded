@@ -197,7 +197,6 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             );
         }
     }
-    std::fs::remove_dir_all(&dir).ok();
     if held {
         ExitCode::SUCCESS
     } else {

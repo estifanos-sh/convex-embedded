@@ -21,13 +21,14 @@
 //! token visits none of them, at `n` and `10n` alike (docs/spec/runtime/kernel.yaml, Gated, Loaded).
 
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
 use value::{Hex, Value};
 
 use super::{Driven, Hears, Peer, World, again, object, request, token};
+use crate::scale::scratch;
 
 const RUN: &str = "parked";
 const LATER: &str = "parked-later";
@@ -2712,10 +2713,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale parked <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("parked"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "parked");
     let runs = [
         Close::Kept,
         Close::Crashed,

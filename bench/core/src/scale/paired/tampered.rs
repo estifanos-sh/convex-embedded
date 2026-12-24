@@ -16,7 +16,7 @@
 
 #![expect(clippy::use_debug, reason = "a red row says what each list answered")]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;
 
@@ -28,6 +28,7 @@ use value::Value;
 use super::ordered::{Vault, apart, booted, filed, member, opened, watch};
 use super::parked::drive;
 use super::{World, object};
+use crate::scale::scratch;
 
 const ITEM: &str = "core tampered file";
 const RUN: &str = "tampered";
@@ -1223,10 +1224,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale tampered <bench pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("tampered"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "tampered");
     let played = [
         apart(&dir, "listed", |dir| listed(pack, program, dir)),
         apart(&dir, "unpushed", |dir| unpushed(pack, program, dir)),

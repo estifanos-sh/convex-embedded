@@ -111,13 +111,9 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let dir = scratch(args.get(2), "late");
-    let measured = std::fs::create_dir_all(&dir)
+    let measured = std::fs::create_dir_all(&*dir)
         .map_err(|error| format!("{}: {error}", dir.display()))
-        .and_then(|()| {
-            let measured = measured(pack, program, &dir);
-            std::fs::remove_dir_all(&dir).ok();
-            measured
-        });
+        .and_then(|()| measured(pack, program, &dir));
     let missed = match measured {
         Ok(missed) => missed,
         Err(error) => {

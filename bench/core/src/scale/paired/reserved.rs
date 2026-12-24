@@ -7,7 +7,7 @@
 //! room for it and less than leaves twice an earlier one: the batch answers a prefix of its reads,
 //! never failing whole (sync/remote.yaml, Keyrings).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_driver::scale::driver::base64;
@@ -15,6 +15,7 @@ use bench_trace::gate;
 
 use super::devices::{join, reached, world};
 use super::token;
+use crate::scale::scratch;
 
 /// The published keys before the late one, as many as leave less of Convex's 16 MiB read limit
 /// than the late one reads and more than twice one of them reads.
@@ -88,10 +89,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale reserved <notes pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/reserved"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "reserved");
     let pass = match keyrings(pack, program, &dir) {
         Ok(pass) => pass,
         Err(error) => {

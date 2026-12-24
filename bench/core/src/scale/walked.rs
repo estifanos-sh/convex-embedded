@@ -6,13 +6,14 @@
 //! Two gates: a byte of the page at 100 rows costs no more than `BOUND` engine bytes, and a byte
 //! costs no more at 1,000 rows than twice what it does at 100 (principles.Typed).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::CallKind;
 use value::{Object, Value};
 
 use super::device::Driven;
+use crate::scale::scratch;
 
 const SIZES: [usize; 2] = [100, 1_000];
 /// The engine bytes a byte of the page at 100 rows may cost its run: the walk's 23 rounded up.
@@ -80,13 +81,9 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale walked <pack> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(1).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("walked"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(1), "walked");
     let measured: Result<Vec<(u64, usize, usize)>, String> =
         SIZES.iter().map(|&n| walked(pack, &dir, n)).collect();
-    std::fs::remove_dir_all(&dir).ok();
     let measured = match measured {
         Ok(measured) => measured,
         Err(error) => {

@@ -18,7 +18,7 @@
 //! later frames, and a restored copy's call none again. And while the deployment refuses a device,
 //! its linked device is handed no write queued behind a call that waits.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CoreAnswer};
@@ -28,6 +28,7 @@ use super::carried::unprovided;
 use super::parked::{booted, drive, text};
 use super::reseated::approved;
 use super::{Peer, World, object, token};
+use crate::scale::scratch;
 
 const RUN: &str = "belated";
 const LATER: &str = "belated-later";
@@ -919,10 +920,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale belated <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join(RUN),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), RUN);
     let mut passed = true;
     for case in &CASES {
         let at = dir.join(case.name);

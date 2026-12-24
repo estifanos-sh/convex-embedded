@@ -318,13 +318,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     };
     let dir = scratch(args.get(2), "handed");
     let ran = std::fs::create_dir_all(dir.parent().unwrap_or(&dir))
-        .and_then(|()| std::fs::create_dir(&dir))
+        .and_then(|()| std::fs::create_dir(&*dir))
         .map_err(|error| format!("{}: {error}", dir.display()))
-        .and_then(|()| {
-            let ran = handed(pack, program, &dir);
-            std::fs::remove_dir_all(&dir).ok();
-            ran
-        });
+        .and_then(|()| handed(pack, program, &dir));
     let made = match ran {
         Ok(made) => made,
         Err(error) => {

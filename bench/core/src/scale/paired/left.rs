@@ -14,13 +14,14 @@
 //! waiting for the deployment's first answer, leaves the core no record of it, and a mutation
 //! abandoned behind that token keeps its own (docs/spec/runtime/calls.yaml, Call).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
 use super::{Driven, Peer, Socket, World, object, request};
+use crate::scale::scratch;
 
 const RUN: &str = "left";
 
@@ -281,10 +282,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale left <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("left"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "left");
     let read = object(&[("run", Value::String(RUN.to_owned()))]);
     let mutation = claim(Value::String("first".to_owned()), false);
     let measured = measured(pack, program, &dir).and_then(|left| {
@@ -295,7 +293,6 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             withdrawn(pack, program, &dir, &read, &mutation)?,
         ))
     });
-    std::fs::remove_dir_all(&dir).ok();
     let (left, retired, wrong, withdrawn) = match measured {
         Ok(measured) => measured,
         Err(error) => {

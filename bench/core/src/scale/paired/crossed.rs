@@ -16,7 +16,7 @@
 //!   (docs/spec/mutations/revisions.yaml, Called; docs/spec/fields/sealed.yaml, Relaid).
 
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::CallKind;
@@ -24,6 +24,7 @@ use value::Value;
 
 use super::parked::{booted, drive, pay, replaced, seated, text};
 use super::{World, object, token};
+use crate::scale::scratch;
 
 const MEMO: &str = "vaults:memo";
 const NOTE: &str = "crossed memo the store never holds in plaintext";
@@ -213,10 +214,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale crossed <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("crossed"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "crossed");
     let [relaunched, entered, emptied] = [Run::Relaunched, Run::Entered, Run::Emptied].map(|run| {
         let at = dir.join(run.name());
         let measured = measured(pack, program, &at, run);

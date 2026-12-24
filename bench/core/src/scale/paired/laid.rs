@@ -25,7 +25,7 @@
 //!
 //! In each but resealed, the store Bob's device closes holds no plaintext of the pay.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
@@ -33,6 +33,7 @@ use value::Value;
 
 use super::parked::{booted, gated, pay, plaintext, pushes, text};
 use super::{Keychain, World, object};
+use crate::scale::scratch;
 
 const ANY: &str = "vaults:repay";
 
@@ -480,10 +481,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale laid <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("laid"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "laid");
     let [
         kept,
         standin,

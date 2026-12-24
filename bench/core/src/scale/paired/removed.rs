@@ -13,13 +13,14 @@
 //! of hers pending: each write reaches the deployment once or is kept `rejected`, and her reads go
 //! on answering (docs/spec/sync/driver.yaml, Follow).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CoreInput};
 use value::Value;
 
 use super::{World, object, request};
+use crate::scale::scratch;
 
 const FIELDS: [&str; 4] = ["text", "doc", "count", "tag"];
 const HOWS: [&str; 2] = ["patch", "replace"];
@@ -1022,10 +1023,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale removed <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("removed"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "removed");
     let mut pass = true;
     for offline in [false, true] {
         let at = dir.join(if offline { "offline" } else { "online" });

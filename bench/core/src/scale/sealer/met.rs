@@ -5,6 +5,7 @@
 
 use super::opened::{Ended, Fault, Opened, Ordered, Prepared, prepared};
 use super::{FIELD, TABLE};
+use crate::scale::scratch;
 use value::{Hex, Value};
 
 /// Where an envelope names its generation, and its nonce past its sender's handle.
@@ -344,7 +345,7 @@ fn linked(lines: &mut Vec<String>, whole: bool) -> Result<bool, String> {
         shown(&mut prepared, &value, true);
     }
     let mut seen = vec![shown(&mut prepared, &value, true)];
-    let dir = std::env::temp_dir().join("device-harness");
+    let dir = scratch(None, "met");
     let store = super::blank(&dir, "scale-sealer-linked").map_err(|error| error.to_string())?;
     let records = prepared.records(whole)?;
     prepared.device.linked(&store, vec![records])?;

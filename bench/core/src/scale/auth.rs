@@ -38,6 +38,7 @@ use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Reply, Stand};
 
 use super::device::{Driven, now, request, watch_args};
 use crate::HEAP;
+use crate::scale::scratch;
 
 #[derive(Default)]
 struct Switched {
@@ -670,12 +671,8 @@ pub(crate) fn auth(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale auth <pack> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(1).map_or_else(
-        || std::env::temp_dir().join("auth-scale"),
-        std::path::PathBuf::from,
-    );
+    let dir = scratch(args.get(1), "auth-scale");
     let measured = laws(pack, &dir);
-    std::fs::remove_dir_all(&dir).ok();
     match measured {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

@@ -10,6 +10,7 @@ use storage::{KeyringUnsent, KeyringsHeld};
 use value::Value;
 
 use super::{Account, FIELD, TABLE, audience, copied, fail, keyed};
+use crate::scale::scratch;
 
 const ROW: &str = "drawn";
 
@@ -37,7 +38,7 @@ fn reads(held: &KeyringsHeld, whole: bool) -> Result<bool, String> {
     if !whole {
         kept.senders.clear();
     }
-    let dir = std::env::temp_dir().join("scale-sealer-drawn");
+    let dir = scratch(None, "drawn");
     let store = keyed(&dir, &format!("unanswered-{whole}"), &kept)?;
     match store.keyrings().held("bench") {
         Ok(_) => Ok(true),

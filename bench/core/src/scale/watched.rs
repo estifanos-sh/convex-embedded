@@ -27,6 +27,7 @@ use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use value::{Minted, Object, Value};
 
 use super::device::{Driven, id, request, watch_args};
+use crate::scale::scratch;
 
 fn watch(driven: &mut Driven, at: u32, name: &str, args: &Value) -> Result<(), String> {
     driven.drive(vec![CoreInput::Watch {
@@ -440,10 +441,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale watched <pack> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(1).map_or_else(
-        || std::env::temp_dir().join("watched-scale"),
-        std::path::PathBuf::from,
-    );
+    let dir = scratch(args.get(1), "watched-scale");
     let measured = (|| -> Result<bool, String> {
         let (jobs, jobs_large) = (job_write(pack, &dir, 20)?, job_write(pack, &dir, 200)?);
         let mut pass = super::none(
@@ -527,7 +525,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         );
         Ok(pass)
     })();
-    std::fs::remove_dir_all(&dir).ok();
     match measured {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

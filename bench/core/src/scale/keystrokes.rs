@@ -43,6 +43,7 @@ use value::{Object, Value};
 
 use super::device::{Driven, request};
 use super::heavy::Socket;
+use crate::scale::scratch;
 use bench_trace::phases;
 
 use crate::HEAP;
@@ -1180,12 +1181,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale keystrokes <pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("typing-harness"),
-        std::path::PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "typing-harness");
     let gated = gates(pack, program, &dir);
-    std::fs::remove_dir_all(&dir).ok();
     match gated {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

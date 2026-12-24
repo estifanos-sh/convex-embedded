@@ -10,6 +10,7 @@ use storage::KeyringsHeld;
 use value::Value;
 
 use super::{Account, FIELD, MEMBERS, TABLE, blank, fail, members_store};
+use crate::scale::scratch;
 use kernel::Sealing;
 
 /// The rootless audiences a device owes its membership of, at `n` and `10n`.
@@ -135,7 +136,7 @@ fn visited(dir: &Path, n: u64) -> Result<(u64, u64), String> {
 }
 
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
-    let dir = std::env::temp_dir().join("device-harness");
+    let dir = scratch(None, "unborne");
     let (sent, unrefused) = uncarried(&dir)?;
     let item = "sealer: a root owed for a membership of a row the deployment holds unrooted";
     for (gate, unit, count) in [

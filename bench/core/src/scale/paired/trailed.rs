@@ -317,16 +317,14 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let dir = scratch(args.get(2), "trailed");
-    let measured = std::fs::create_dir_all(&dir)
+    let measured = std::fs::create_dir_all(&*dir)
         .map_err(|error| format!("{}: {error}", dir.display()))
         .and_then(|()| {
-            let measured = measured(pack, program, &dir).and_then(|closed| {
+            measured(pack, program, &dir).and_then(|closed| {
                 let unread = |listed| unread(pack, program, &dir.join("unread"), listed);
                 let first = first(pack, program, &dir.join("first"))?;
                 Ok((closed, unread(false)?, unread(true)?, first))
-            });
-            std::fs::remove_dir_all(&dir).ok();
-            measured
+            })
         });
     let (
         Measured {

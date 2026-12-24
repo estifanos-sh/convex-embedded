@@ -8,7 +8,7 @@
 //! holds no more once the deployment answers it. Then what he writes next lands, and he, his app
 //! opened again too, holds the rows the deployment does.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::CallKind;
@@ -17,6 +17,7 @@ use value::Value;
 use super::parked::{booted, drive, text};
 use super::reseated::approved;
 use super::{World, object};
+use crate::scale::scratch;
 
 const RUN: &str = "unmade";
 
@@ -167,16 +168,13 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale unmade <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join(RUN),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), RUN);
     let mut passed = true;
     for claimed in [Claimed::One, Claimed::Edited, Claimed::Two, Claimed::Linked] {
         let name = claimed.name();
         let wrong = measured(pack, program, &dir, claimed)
             .unwrap_or_else(|error| vec![format!("the row failed: {error}")]);
-        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&*dir).ok();
         for wrong in &wrong {
             eprintln!("unmade: {name}: {wrong}");
         }

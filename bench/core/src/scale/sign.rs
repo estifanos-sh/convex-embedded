@@ -13,7 +13,7 @@
 //!
 //! Then one verification's allocations for the pack's sections and for ten times as many.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::CallKind;
@@ -23,6 +23,7 @@ use value::{Object, Value};
 use super::device::Driven;
 use super::{flat, gate};
 use crate::HEAP;
+use crate::scale::scratch;
 
 const SEED: [u8; 32] = *b"the developer's signing key seed";
 const OTHER: [u8; 32] = *b"a key the application never knew";
@@ -32,10 +33,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale sign <pack> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(1).map_or_else(
-        || std::env::temp_dir().join("device-harness"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(1), "sign");
     match cases(pack, &dir.join("sign")).and_then(|held| Ok(held && cost()?)) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

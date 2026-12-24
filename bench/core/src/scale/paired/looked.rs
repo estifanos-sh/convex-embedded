@@ -17,13 +17,14 @@
 //! hers that holds neither row seals a pay to each: the lookup of the vault answers its lineage, and
 //! that of the copy, which no keyring roots, answers `null`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
 use super::{Driven, Peer, World, object, request};
+use crate::scale::scratch;
 
 const RUN: &str = "looked";
 /// More rows than `bytesRead` / `documentBytes` whole documents, each a small one.
@@ -261,15 +262,11 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale looked <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("looked"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "looked");
     let measured = measured(pack, program, &dir.join("named")).and_then(|looked| {
         let shared = shared(pack, program, &dir.join("shared"))?;
         Ok((looked, shared, copied(pack, program, &dir.join("copied"))?))
     });
-    std::fs::remove_dir_all(&dir).ok();
     let (looked, [every, one], ([honest, copy], lineage)) = match measured {
         Ok(measured) => measured,
         Err(error) => {

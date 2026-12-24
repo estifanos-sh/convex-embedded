@@ -5,7 +5,7 @@
 //! `EMBEDDED_INADMISSIBLE` as its push is minted, kept on the device as a whole `rejected`
 //! revision, and the deployment fails and steps none of it (docs/spec/fields/held.yaml, Sized).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CoreAnswer, CoreInput};
@@ -14,6 +14,7 @@ use value::{Limits, Object, Value};
 use super::answered::held;
 use super::device::{Driven, request};
 use super::heavy::Socket;
+use crate::scale::scratch;
 
 /// Under the bound a field's value is held to (`value::Large`), past the bound its row is.
 const TYPED: usize = Limits::DOCUMENT_BYTES - 256;
@@ -118,12 +119,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale sized <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("sized"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "sized");
     let measured = measured(pack, program, &dir);
-    std::fs::remove_dir_all(dir.join("sized")).ok();
     let sized = match measured {
         Ok(sized) => sized,
         Err(error) => {

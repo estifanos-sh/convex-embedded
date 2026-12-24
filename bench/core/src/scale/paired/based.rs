@@ -314,7 +314,6 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             passed &= bench_trace::exact("", &gate, "count", missed, 0);
         }
     }
-    std::fs::remove_dir_all(&dir).ok();
     if passed {
         ExitCode::SUCCESS
     } else {

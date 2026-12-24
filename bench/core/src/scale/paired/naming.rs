@@ -6,7 +6,7 @@
 //! settled: every device and the deployment read the hosted id with each edit once, an edit placed
 //! past the hosted id's end standing at the end, as its handler places it there.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::CallKind;
@@ -14,6 +14,7 @@ use value::Value;
 
 use super::parked::{booted, drive, text};
 use super::{World, object, page_rows, paginated};
+use crate::scale::scratch;
 
 const RUN: &str = "naming";
 const NAMED: &str = "naming-named";
@@ -136,16 +137,12 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale naming <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join(RUN),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), RUN);
     let mut passed = true;
     for case in [Typed::Settled, Typed::Queued, Typed::Ahead] {
         let when = case.when();
         let wrong = measured(pack, program, &dir, case)
             .unwrap_or_else(|error| vec![format!("the row failed: {error}")]);
-        std::fs::remove_dir_all(&dir).ok();
         for wrong in &wrong {
             eprintln!("naming: {when}: {wrong}");
         }

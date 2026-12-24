@@ -261,11 +261,11 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let dir = scratch(args.get(2), "guessed");
-    let measured = std::fs::create_dir_all(&dir)
+    let measured = std::fs::create_dir_all(&*dir)
         .map_err(|error| format!("{}: {error}", dir.display()))
         .and_then(|()| {
             let aside = dir.join("counted");
-            let measured = measured(pack, program, &dir).and_then(|named| {
+            measured(pack, program, &dir).and_then(|named| {
                 std::fs::create_dir_all(&aside).map_err(|error| error.to_string())?;
                 let files = dir.join("files");
                 std::fs::create_dir_all(&files).map_err(|error| error.to_string())?;
@@ -274,9 +274,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
                     reached(pack, program, &aside)?,
                     opened(pack, program, &files)?,
                 ))
-            });
-            std::fs::remove_dir_all(&dir).ok();
-            measured
+            })
         });
     let (
         Named {

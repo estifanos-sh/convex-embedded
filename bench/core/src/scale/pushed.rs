@@ -36,6 +36,7 @@ use value::{Object, Value};
 use super::answered::{held, watched};
 use super::device::Driven;
 use super::heavy::Socket;
+use crate::scale::scratch;
 
 /// The queue depths a device returns with: one keystroke, the 19 of a short offline burst, and a
 /// long offline session's 1,000.
@@ -751,10 +752,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale pushed <pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/pushed"),
-        std::path::PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "pushed");
     let mut measured = Vec::new();
     for shape in SHAPES {
         for depth in DEPTHS {
@@ -774,7 +772,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    std::fs::remove_dir_all(&dir).ok();
     let mut passed = [true; GATES.len()];
     for pushed in &measured {
         let warm = measured

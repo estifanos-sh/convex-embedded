@@ -221,7 +221,6 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ))
     };
     let seen = seen(N).and_then(|small| Ok((small, seen(10 * N)?)));
-    std::fs::remove_dir_all(&dir).ok();
     let (small, large) = match seen {
         Ok(seen) => seen,
         Err(error) => {

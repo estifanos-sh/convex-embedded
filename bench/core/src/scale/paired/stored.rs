@@ -6,7 +6,7 @@
 //! push names (docs/spec/files/storage.yaml, Replayed; docs/spec/sync/push.yaml, Sent): the
 //! deployment holds the row, naming the file.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::gate;
@@ -14,6 +14,7 @@ use binding::CallKind;
 use value::Value;
 
 use super::{World, object};
+use crate::scale::scratch;
 
 const RUN: &str = "stored";
 
@@ -48,12 +49,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale stored <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("stored"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "stored");
     let measured = measured(pack, program, &dir);
-    std::fs::remove_dir_all(&dir).ok();
     let filed = match measured {
         Ok(filed) => filed,
         Err(error) => {

@@ -22,6 +22,7 @@ use super::{
     Account, Deployment, MEMBERS, TABLE, audience, copied, delivered, encoded, entry_answer, fail,
     members_store, number, rekeys,
 };
+use crate::scale::scratch;
 use kernel::Sealing;
 
 /// What one case counted before its event and after it.
@@ -351,7 +352,7 @@ fn vouched(dir: &Path) -> Result<Woke, String> {
 }
 
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
-    let dir = std::env::temp_dir().join("device-harness");
+    let dir = scratch(None, "woken");
     let mut held = true;
     for (item, woke) in [
         ("sealer: an owed add paid once lodged", lodged(&dir)?),

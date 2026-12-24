@@ -329,13 +329,9 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     };
     let dir = scratch(args.get(2), "spelled");
     let measured = std::fs::create_dir_all(dir.parent().unwrap_or(&dir))
-        .and_then(|()| std::fs::create_dir(&dir))
+        .and_then(|()| std::fs::create_dir(&*dir))
         .map_err(|error| format!("{}: {error}", dir.display()))
-        .and_then(|()| {
-            let measured = measured(pack, program, &dir);
-            std::fs::remove_dir_all(&dir).ok();
-            measured
-        });
+        .and_then(|()| measured(pack, program, &dir));
     let found = match measured {
         Ok(found) => found,
         Err(error) => {

@@ -10,13 +10,14 @@
 //! Back online, her insert is refused and kept as a `rejected` revision, the deployment files no
 //! row of it, and the edit of another note she makes next lands.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CoreInput};
 use value::Value;
 
 use super::{World, object};
+use crate::scale::scratch;
 
 #[derive(Clone, Copy)]
 enum Run {
@@ -167,10 +168,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale unfiled <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("unfiled"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "unfiled");
     let mut green = true;
     for run in [Run::Duplicate, Run::Shared] {
         let dir = dir.join(run.name());

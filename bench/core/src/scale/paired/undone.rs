@@ -23,7 +23,7 @@
 //! that syncs on a thread and on one that syncs in the core's turn
 //! (docs/spec/storage/durability.md, Sent).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CoreInput};
@@ -33,6 +33,7 @@ use super::oracle::backup;
 use super::parked::{booted, drive, pay, seated, text};
 use super::reseated::approved;
 use super::{World, object, rejoined};
+use crate::scale::scratch;
 
 const FIRST: &str = "undone-first";
 const PLAIN: &str = "undone-plain";
@@ -669,10 +670,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale undone <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("undone"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "undone");
     let passed = [waited(pack, program, &dir), sent(pack, program, &dir)];
     if passed.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS

@@ -13,6 +13,7 @@ use binding::CallKind;
 use value::{Object, Value};
 
 use super::device::Driven;
+use crate::scale::scratch;
 
 const PAGE: f64 = 20.0;
 
@@ -225,10 +226,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale searched <pack> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(1).map_or_else(
-        || std::env::temp_dir().join("searched-scale"),
-        std::path::PathBuf::from,
-    );
+    let dir = scratch(args.get(1), "searched-scale");
     let measured = (|| -> Result<bool, String> {
         let wrong = pinned(pack, &dir)?;
         for wrong in &wrong {
@@ -274,7 +272,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 large.0,
             ))
     })();
-    std::fs::remove_dir_all(&dir).ok();
     match measured {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

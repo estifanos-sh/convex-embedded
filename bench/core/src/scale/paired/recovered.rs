@@ -10,7 +10,7 @@
 //! offline and its reopened store fails, and the reopen after it fails too: the claim answers
 //! `EMBEDDED_COMMIT_INDETERMINATE`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::gate;
@@ -18,6 +18,7 @@ use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
 use super::{Driven, Peer, World, object, request};
+use crate::scale::scratch;
 
 /// What one device's claim answered.
 struct Recovered {
@@ -123,14 +124,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale recovered <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || {
-            std::env::temp_dir()
-                .join("device-harness")
-                .join("recovered")
-        },
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "recovered");
     let cases = [
         ("unwatched", None),
         ("corrupt", Some(kernel::Reend::Corrupt)),
@@ -148,7 +142,6 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             }
         }
     }
-    std::fs::remove_dir_all(&dir).ok();
     let [unwatched, corrupt, failed] = answers.as_slice() else {
         return ExitCode::FAILURE;
     };

@@ -12,7 +12,7 @@
 //! shows the edit, then a newer answer shows the row's first body again, and no failure is traced
 //! (docs/spec/sync/pages.yaml, Known; principles.Cost).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::gate;
@@ -20,6 +20,7 @@ use binding::{CallKind, CoreAnswer, CoreInput};
 use value::Value;
 
 use super::{Driven, Peer, Socket, World, object, paginated, request, token};
+use crate::scale::scratch;
 
 const SPACES: u32 = 41;
 const LIST: u32 = 42;
@@ -196,10 +197,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale known <notes pack> <pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(3).map_or_else(
-        || std::env::temp_dir().join("device-harness/known"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(3), "known");
     let measured = reopened(notes, program, &dir, SPACED)
         .and_then(|bytes| Ok((bytes, reverted(pack, program, &dir)?)));
     let (

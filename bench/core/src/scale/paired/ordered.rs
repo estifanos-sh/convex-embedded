@@ -804,7 +804,6 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             held
         )
     );
-    std::fs::remove_dir_all(&dir).ok();
     if pass {
         ExitCode::SUCCESS
     } else {

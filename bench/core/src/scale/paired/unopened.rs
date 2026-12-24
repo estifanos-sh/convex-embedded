@@ -17,7 +17,7 @@
 //! dial says the deployment is out of reach and its list answers from the store then, never after
 //! a second dial the reconnect clock waits for (docs/spec/runtime/dispatch.yaml, Reach).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::gate;
@@ -26,6 +26,7 @@ use value::Value;
 
 use super::spaced::id;
 use super::{Driven, Peer, ROUNDS, Socket, World, object, page_rows, paginated, request, token};
+use crate::scale::scratch;
 
 const SPACES: u32 = 41;
 const PAGES: u32 = 42;
@@ -262,10 +263,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale unopened <notes pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/unopened"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "unopened");
     let ([online, offline, undeployed], (refusing, first), (fell, refreshed)) =
         match shown(pack, program, &dir) {
             Ok(shown) => shown,

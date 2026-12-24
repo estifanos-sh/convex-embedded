@@ -12,6 +12,7 @@ use value::{Hex, Value};
 
 use super::attacks::{Vault, sealed, vault};
 use super::{TABLE, copied, fail};
+use crate::scale::scratch;
 
 const ROW: &str = "brought";
 /// How often one forged wrap is brought again.
@@ -221,7 +222,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             at == 0,
         ));
     }
-    let dir = std::env::temp_dir().join("device-harness");
+    let dir = scratch(None, "brought");
     let [offered, own, holding, standing_marked, gone] = standing(&dir)?;
     for (case, unit, at, bound) in [
         (

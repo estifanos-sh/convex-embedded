@@ -414,10 +414,10 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     };
     let dir = scratch(args.get(2), "repointed");
     let measured = std::fs::create_dir_all(dir.parent().unwrap_or(&dir))
-        .and_then(|()| std::fs::create_dir(&dir))
+        .and_then(|()| std::fs::create_dir(&*dir))
         .map_err(|error| format!("{}: {error}", dir.display()))
         .and_then(|()| {
-            let measured = measured(pack, program, &dir).and_then(|found| {
+            measured(pack, program, &dir).and_then(|found| {
                 let direct = rehoused(pack, program, &dir.join("direct"), false)?;
                 let nested = rehoused(pack, program, &dir.join("nested"), true)?;
                 let mut carried = Vec::new();
@@ -428,9 +428,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
                     }
                 }
                 Ok((found, [("", direct), ("nested ", nested)], carried))
-            });
-            std::fs::remove_dir_all(&dir).ok();
-            measured
+            })
         });
     let (found, rehoused, carried) = match measured {
         Ok(measured) => measured,

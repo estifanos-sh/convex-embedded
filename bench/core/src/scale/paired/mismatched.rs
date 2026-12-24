@@ -5,7 +5,7 @@
 //! Bob's device reads its identity no further time, sends no `reset`, keeps its writer and delivers
 //! the write it held unsent and one made after, each once.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CoreAnswer, CoreInput};
@@ -14,6 +14,7 @@ use value::Value;
 use super::belated::{epoch, holding, requests};
 use super::object;
 use super::parked::{booted, drive, text};
+use crate::scale::scratch;
 
 const RUN: &str = "mismatched";
 /// A run only Alice wrote, so Bob's device holds no row of it and hears the deployment's answer.
@@ -180,16 +181,12 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale mismatched <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join(RUN),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), RUN);
     let mut passed = true;
     for how in THROWN {
         for (names, expected) in EXPECTED {
             let wrong = thrown(pack, program, &dir, (how, expected))
                 .unwrap_or_else(|error| vec![format!("the row failed: {error}")]);
-            std::fs::remove_dir_all(&dir).ok();
             for wrong in &wrong {
                 eprintln!("mismatched: {}, {names}: {wrong}", how.0);
             }

@@ -7,7 +7,7 @@
 //! also waits through each of the other ways an emptying and a send can meet ([`Way`]). He also
 //! makes notes, whose declared titles stand for no value another member wrote.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
@@ -18,6 +18,7 @@ use super::belated::forwards;
 use super::parked::{booted, drive};
 use super::{Cut, Dies, Driven, Peer, Severs, World, request, token};
 use crate::scale::driver::SIGNED_OUT;
+use crate::scale::scratch;
 
 const ITEM: &str = "core carried calls";
 const RUN: &str = "carried";
@@ -1063,10 +1064,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale carried <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("carried"),
-        PathBuf::from,
-    );
+    let dir = scratch(args.get(2), "carried");
     let fielded = fielded(pack, program, &dir);
     let plain = plain(pack, program, &dir);
     let made = made(pack, program, &dir);
