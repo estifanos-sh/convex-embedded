@@ -19,8 +19,9 @@
 //!   opened with nothing queued and with one push queued, which the driver sends before its first
 //!   turn of the held fields. The driver reads the status of the co-member's writer either way
 //!   (docs/spec/sync/peers.yaml, Placed).
-//! - `drain-fields`: the turn that settles one push while `n` other fields are followed: it
-//!   releases the fields the push resolved, whatever else is followed.
+//! - `drain-fields`: the turn that settles one insert, answered as the deployment answers it, while
+//!   `n` other fields are followed: it releases the fields the push resolved, whatever else is
+//!   followed.
 //! - `open`: a store following past the array limit of fields no page granted: each `open` names at
 //!   most the limit, and every field once.
 //! - `answers`: a watch's page of `n` rows arriving and its reader taking it up, as the rows lane
@@ -3212,7 +3213,7 @@ fn reopened(dir: &Path, queued: bool) -> Result<usize, String> {
         .count())
 }
 
-/// The gates of the turn that settles one push while `n` other fields are followed, and its
+/// The gates of the turn that settles one insert while `n` other fields are followed, and its
 /// allocations by phase.
 fn drained(dir: &Path, n: usize) -> Result<bool, String> {
     let mut held = true;
@@ -3226,7 +3227,7 @@ fn drained(dir: &Path, n: usize) -> Result<bool, String> {
         }
     }
     held &= report(
-        "drain-fields: a settled push",
+        "drain-fields: a settled insert",
         "allocations",
         n,
         at(small),
@@ -3234,16 +3235,16 @@ fn drained(dir: &Path, n: usize) -> Result<bool, String> {
         "<= 2x",
         large <= 2 * small.max(1),
     );
-    let held_total = small <= 48 && large <= 48;
+    let held_total = small <= 210 && large <= 210;
     println!(
         "{}",
         super::gate(
             "S8",
-            "drain-fields: a settled push (floor 30, 1.6x)",
+            "drain-fields: a settled insert",
             "allocations",
             (n as u64, 10 * n as u64),
             (small, large),
-            "<= 48",
+            "<= 210",
             held_total,
         )
     );
@@ -3421,7 +3422,7 @@ pub fn granted(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageEr
     store.fields().grant_all(&grants)
 }
 
-/// The allocations of the turn that settles one push, and the allocations of its phases: the
+/// The allocations of the turn that settles one insert, and the allocations of its phases: the
 /// driver's dispatch of the answer, its settlement, and the store's.
 fn settled(dir: &Path, n: usize) -> Result<(u64, bench_trace::phases::Totals), String> {
     bench_trace::phased();
@@ -3429,7 +3430,12 @@ fn settled(dir: &Path, n: usize) -> Result<(u64, bench_trace::phases::Totals), S
     granted(&store, n).map_err(|error| error.to_string())?;
     let (mut driver, socket, flight) = linked(store, entropy)?;
     let request = requested(&flight).ok_or("the driver sent no push")?;
-    let text = response(request, NONE);
+    // docs/spec/sync/push.yaml, Answered
+    let text = format!(
+        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{{"effects":{{"inserts":[["{}"]]}},"outcome":"none","same":[[0,1]],"stamp":1000}}],{TRACE}}},"ts":"{}"}}"#,
+        super::store::convex_id(n + 1),
+        timestamp(5)
+    );
     bench_trace::phases::clear();
     let (usage, ()) = HEAP.measure(|| {
         driver.input(
