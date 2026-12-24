@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core based edit",
+  "gate": "another device's edits undone, of a row another device typed into that a query still lists, the store emptied since",
+  "owner": "recorded writes (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
+  "cause": "a store emptied with edits queued replays each as its call alone, without the ops its run made or the version it made them on, so the deployment runs the handler at head and diffs the whole value against a text the device never saw (docs/spec/storage/outbox.md, Reconcile, Decided; docs/spec/fields/merge.yaml, Head): what another device typed since is deleted and what it deleted is back, the loss a crossed call's declared write is refused for where its device had not run it yet (docs/spec/fields/base.yaml, Restart). Restart is the rule that stands: such an edit is refused and kept, and Decided is corrected with the fix; a query that lists the row changes nothing, for the call is sent as it was laid"
+}
