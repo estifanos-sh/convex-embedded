@@ -3997,39 +3997,33 @@ fn accompanied(dir: &Path) -> Result<(usize, usize), String> {
 
 /// The verdicts of [`sized`]: whether each holds.
 fn sizes(dir: &Path) -> Result<bool, String> {
-    let sizes = sized(dir, "halved", (8, 5), &[None, None])?;
-    let halved = report(
-        "resent: a push of 8 records failed whole twice, 5 more made between, then every push answered",
-        "records each push carried, fewest and most once it failed",
+    let sizes = sized(dir, "made", (8, 5))?;
+    let made = report(
+        "batch: 8 records queued, 5 more made before the second call was answered",
+        "calls, and the most records one carried",
         1,
-        as_i64(sizes.iter().skip(2).copied().min().unwrap_or(0)),
-        as_i64(sizes.iter().skip(2).copied().max().unwrap_or(0)),
-        "8, 4, then 2 a push until all 13 are filed",
-        sizes == [8, 4, 2, 2, 2, 2, 2, 2, 1],
+        as_i64(sizes.len()),
+        as_i64(sizes.iter().copied().max().unwrap_or(0)),
+        "13 calls of 1",
+        sizes == [1; 13],
     );
-    let sizes = sized(dir, "fitted", (40, 0), &[Some(3), Some(3)])?;
-    let fitted = report(
-        "sized: a push of 40 records filed 3, the next filed 3, then every push filed whole",
-        "records the push after the first carried, and the last",
+    let sizes = sized(dir, "queued", (40, 0))?;
+    let queued = report(
+        "batch: 40 records queued, every call answered",
+        "calls, and the most records one carried",
         1,
-        as_i64(sizes.get(1).copied().unwrap_or(0)),
-        as_i64(sizes.last().copied().unwrap_or(0)),
-        "40, then twice what the last filed: 6, 6, 12, and the 16 left",
-        sizes == [40, 6, 6, 12, 16],
+        as_i64(sizes.len()),
+        as_i64(sizes.iter().copied().max().unwrap_or(0)),
+        "40 calls of 1",
+        sizes == [1; 40],
     );
-    Ok(halved && fitted)
+    Ok(made && queued)
 }
 
 /// The records each push carried of a device that queued `queued.0`, and `queued.1` more before its
-/// second push was answered: the deployment filed as many of the first pushes' records as `filed`
-/// says, none where it failed the push whole, and every record of each push after those
-/// (docs/spec/sync/push.yaml, Sized).
-fn sized(
-    dir: &Path,
-    name: &str,
-    queued: (usize, usize),
-    filed: &[Option<usize>],
-) -> Result<Vec<usize>, String> {
+/// second push was answered, the deployment filing every record of each
+/// (docs/spec/sync/push.yaml, Batch).
+fn sized(dir: &Path, name: &str, queued: (usize, usize)) -> Result<Vec<usize>, String> {
     let (store, entropy) = laid(dir, name)?;
     let fill = |from: usize, to: usize| {
         (from..to).try_for_each(|at| {
@@ -4042,25 +4036,19 @@ fn sized(
     while let Some(request) = requested(&flight) {
         let carried = records(&flight);
         sizes.push(carried.len());
-        let filed = filed.get(sizes.len() - 1).copied();
-        let result = if let Some(None) = filed {
-            r#""success":false,"result":"Server Error""#.to_owned()
-        } else {
-            let answers: Vec<String> = carried
-                .iter()
-                .take(filed.flatten().unwrap_or(usize::MAX))
-                .map(|record| {
-                    let counter = record["c"].as_i64().unwrap_or(-1);
-                    format!(
-                        r#"{{"outcome":"none","readyThrough":{counter},"effects":{{"inserts":[["hosted{counter}"]]}}}}"#
-                    )
-                })
-                .collect();
-            format!(
-                r#""success":true,"result":{{"answers":[{}],{TRACE}}}"#,
-                answers.join(",")
-            )
-        };
+        let answers: Vec<String> = carried
+            .iter()
+            .map(|record| {
+                let counter = record["c"].as_i64().unwrap_or(-1);
+                format!(
+                    r#"{{"outcome":"none","readyThrough":{counter},"effects":{{"inserts":[["hosted{counter}"]]}}}}"#
+                )
+            })
+            .collect();
+        let result = format!(
+            r#""success":true,"result":{{"answers":[{}],{TRACE}}}"#,
+            answers.join(",")
+        );
         if sizes.len() == 2 {
             fill(queued.0, queued.0 + queued.1)?;
         }
