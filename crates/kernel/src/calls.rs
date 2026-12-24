@@ -1365,11 +1365,6 @@ impl Calls {
         self.stands = stands;
         if moved || named {
             for waiting in self.unready(None) {
-                // docs/spec/runtime/kernel.yaml, Gated
-                if self.outlived(&waiting) {
-                    outbox.settle((store, &mut *broken), waiting.call, signed_out());
-                    continue;
-                }
                 self.arrive(waiting, (store, &mut *broken), outbox);
             }
         }
