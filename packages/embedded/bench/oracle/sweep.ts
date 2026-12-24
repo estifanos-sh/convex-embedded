@@ -58,6 +58,8 @@ if (kind === "listed") {
   process.exitCode = (await Growth.stood(say)).failed === 0 ? 0 : 1;
 } else if (kind === "narrowed") {
   process.exitCode = (await Growth.narrowed(say)).failed === 0 ? 0 : 1;
+} else if (kind === "unowned") {
+  process.exitCode = (await Growth.unowned(say)).failed === 0 ? 0 : 1;
 } else if (kind === "respaced") {
   process.exitCode = (await Growth.respaced(say)).failed === 0 ? 0 : 1;
 } else if (kind === "resumed") {

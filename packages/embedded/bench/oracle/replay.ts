@@ -33,7 +33,7 @@ import { Hasher, Hex } from "../../src/lib/digest";
 import { Domain } from "../../src/lib/domain";
 import { hashValue } from "../../src/lib/hash";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
-import { EmbeddedInvariantError } from "../../src/lib/error";
+import { EmbeddedInvariantError, errorMessage } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
 import { OWN, ROWS } from "./appending";
@@ -102,6 +102,7 @@ import {
   GLOSSES,
   column,
   typed,
+  OUTLINE,
   TASKS,
   ending,
   optioned,
@@ -325,6 +326,120 @@ const SHARED: ReadonlySet<string> = new Set([
 ]);
 /** {@link Replay.strewn}'s rows one record starts, few enough that every limit holds it. */
 const STARTING = 100;
+/** {@link Replay.unowned}'s rows in `reds/`, by when the write comes that a plain write's ids stop. */
+export const UNOWNED = {
+  hosted: "a replicated write after a plain write's ids",
+  written: "a replicated write of ids its field does not hold",
+  returned: "a replicated write of an item another write deleted",
+  after: "a device's record after a plain write's ids",
+  before: "a device's record a settle refuses beside a plain write's ids",
+  wedged: "a row a plain write's ids wedged",
+} as const;
+type Unowned = keyof typeof UNOWNED;
+/** An item of what a value must leave: its text, the held item whose `_id` it keeps or none, and
+ * the place in `gives` of the node it stands under. */
+type Given = readonly [text: string, kept?: number | undefined, under?: number | undefined];
+/** {@link Replay.unowned}: a value written over a list or a tree's two items, `a` then `b`, and the
+ * items docs/spec/fields/kinds.yaml, Opaque leaves of it, in the order a read gives them. */
+const LEFT: readonly {
+  readonly name: string;
+  readonly field: string;
+  readonly value: (held: readonly Value[]) => Value[];
+  readonly gives: readonly Given[];
+}[] = [REFS, TASKS, OUTLINE].flatMap((field) => {
+  const A: Given = ["a", 0];
+  const B: Given = ["b", 1];
+  const at = (held: readonly Value[], index: number): Value => held[index] ?? null;
+  const under = (item: Value, parent: Value) => ({
+    ...record(item),
+    parent: valueField(parent, "_id") ?? null,
+  });
+  return [
+    {
+      name: "an item more",
+      field,
+      value: (held) => [...held, { t: "c" }],
+      gives: [A, B, ["c"]],
+    },
+    {
+      name: "an item copied with its _id",
+      field,
+      value: (held) => [...held, at(held, 0)],
+      gives: [A, B, ["a"]],
+    },
+    {
+      name: "an item copied before its place",
+      field,
+      value: (held) => [at(held, 1), ...held],
+      gives: [B, A, ["b"]],
+    },
+    {
+      name: "an unknown _id",
+      field,
+      value: (held) => [...held, { _id: "none", t: "c" }],
+      gives: [A, B, ["c"]],
+    },
+    {
+      name: "an unknown _id twice",
+      field,
+      value: (held) => [{ _id: "none", t: "c" }, ...held, { _id: "none", t: "d" }],
+      gives: [["c"], A, B, ["d"]],
+    },
+    ...(field === OUTLINE
+      ? [
+          {
+            name: "a parent naming no node",
+            field,
+            value: (held: readonly Value[]) => [...held, { t: "c", parent: "none" }],
+            gives: [A, B, ["c"]] as const,
+          },
+          {
+            name: "a node its own parent",
+            field,
+            value: (held: readonly Value[]) => held.map((item) => under(item, item)),
+            gives: [A, B] as const,
+          },
+          {
+            name: "two nodes each the other's parent",
+            field,
+            value: (held: readonly Value[]) =>
+              held.map((item, index) => under(item, at(held, 1 - index))),
+            gives: [A, ["b", 1, 0]] as const,
+          },
+          {
+            name: "a node under a cycle, written first",
+            field,
+            value: (held: readonly Value[]) => [
+              under({ t: "c" }, at(held, 0)),
+              under(at(held, 1), at(held, 0)),
+              under(at(held, 0), at(held, 1)),
+            ],
+            gives: [B, ["a", 0, 0], ["c", undefined, 1]] as const,
+          },
+          {
+            name: "a child of a node copied with its _id",
+            field,
+            value: (held: readonly Value[]) => [
+              ...held,
+              at(held, 0),
+              under({ t: "c" }, at(held, 0)),
+            ],
+            gives: [A, ["c", undefined, 0], B, ["a"]] as const,
+          },
+          {
+            name: "a child of a node of an unknown _id",
+            field,
+            value: (held: readonly Value[]) => [
+              ...held,
+              { _id: "none", t: "c" },
+              { t: "d", parent: "none" },
+            ],
+            gives: [A, B, ["c"], ["d", undefined, 2]] as const,
+          },
+        ]
+      : []),
+  ];
+});
 /** {@link Replay.argued}'s row in `reds/`: a mutation handed arguments that are no object. */
 const ARGUED = "argued mutation no object";
 /** Arguments a query declaring none never named. */
@@ -1181,6 +1296,142 @@ export class Replay {
       } finally {
         Object.defineProperty(LogField.prototype, "fold", folds);
       }
+    });
+  }
+
+  /** docs/spec/fields/log.yaml, Adopted; docs/spec/fields/kinds.yaml, Diff: a plain mutation leaves
+   * a list or a tree as {@link LEFT} says, each value one its validator takes. A replicated mutation
+   * then writes back what it read and an item more; a device's record pushed before it, unsettled,
+   * or after it, folds beside it; and a row such a value wedged before a deploy takes the next
+   * write. A replicated mutation writes such a value itself, and one writes back an item another
+   * write deleted. Answers what each {@link UNOWNED} got wrong. */
+  async unowned(): Promise<{ failures: Failure[]; wrong: Map<Unowned, string[]> }> {
+    const failures: Failure[] = [];
+    const wrong = new Map<Unowned, string[]>();
+    for (const { name, field, value, gives } of LEFT)
+      for (const way of field === REFS
+        ? (["hosted", "written", "returned", "before", "after", "wedged"] as const)
+        : (["hosted", "written", "returned"] as const)) {
+        if (way === "returned" && name !== "an item more") continue;
+        const said = await new Replay(this.seed).#unowned(field, value, gives, way);
+        if (said.failure !== undefined) failures.push(said.failure);
+        if (said.wrong !== undefined)
+          wrong.set(way, [...(wrong.get(way) ?? []), `${name} in ${field}: ${said.wrong}`]);
+      }
+    return { failures, wrong };
+  }
+
+  async #unowned(
+    field: string,
+    value: (held: readonly Value[]) => Value[],
+    gives: readonly Given[],
+    way: Unowned,
+  ): Promise<{ failure?: Failure; wrong?: string }> {
+    return await this.#quiet(async () => {
+      let wrong: string | undefined;
+      try {
+        await this.#guard(async () => {
+          const { key, id, kind, granted } = await this.#disclosed();
+          const items = () =>
+            valueItems(
+              Registry.value(
+                this.#store.docs(this.#store.scoped(App.TABLE)).find((doc) => doc._id === id)?.[
+                  field
+                ],
+              ),
+            );
+          const outside = async (): Promise<void> => {
+            await this.#store.write(async (ctx) => {
+              await ctx.app.patch(App.TABLE, id, { [field]: value(items()) });
+            });
+          };
+          const lay = async (written: Value): Promise<void> => {
+            await this.#registry
+              .mutation("notes:lay", { id, field, value: written })
+              .catch((error: unknown) => {
+                wrong = `a replicated write threw ${errorMessage(error)}`;
+              });
+            await this.#registry.drain(JOBS);
+          };
+          const two = [{ t: "a" }, { t: "b" }];
+          const typed = (text: unknown) => items().some((item) => valueField(item, "t") === text);
+          const left = (held: readonly Value[], given: readonly Given[]): void => {
+            const now = items();
+            const ids = now.map((item) => valueField(item, "_id"));
+            const kept = held.map((item) => valueField(item, "_id"));
+            const stands = given.every(([text, own, under], at) => {
+              const id = ids[at];
+              const parent = valueField(now[at] ?? null, "parent");
+              return (
+                valueField(now[at] ?? null, "t") === text &&
+                typeof id === "string" &&
+                ids.indexOf(id) === at &&
+                (own === undefined ? id !== "none" && !kept.includes(id) : id === kept[own]) &&
+                parent === (under === undefined ? undefined : ids[under])
+              );
+            });
+            if (wrong === undefined && (!stands || now.length !== given.length))
+              wrong = `the row holds ${JSON.stringify(now)}`;
+          };
+          if (way === "hosted" || way === "written" || way === "returned") await lay(two);
+          else {
+            const fold = new Fold(kind, Fold.TOP);
+            const [first, clock] = this.#lay(key, id, fold, two, 0, granted);
+            await this.#push([first]);
+            await this.#registry.drain(JOBS);
+            const edited = valueItems(fold.value(undefined)).map((item, at) =>
+              at === 1 ? { ...record(item), t: "typed" } : item,
+            );
+            const [second] = this.#lay(key, id, fold, edited, clock, granted);
+            if (way === "after") await outside();
+            await this.#push([{ ...second, asked: true as const }]);
+            if (way !== "after") await outside();
+            if (way === "wedged")
+              await this.#store.write(async (ctx) => {
+                const control = this.#store.docs("rowControls").find((doc) => doc.rowId === id);
+                if (control === undefined) return this.#fail("threw", "the row holds no control");
+                const link = { kind: "wedged", code: "EMBEDDED_INVARIANT", message: "" } as const;
+                await ctx.db.patch("rowControls", control._id, {
+                  link: { ...link, digest: "an older deploy" },
+                });
+              });
+            else await this.#registry.drain(JOBS);
+            const answered = this.#answers.get(second.counter) ?? "nothing";
+            if (answered !== "merge") wrong = `the device's record was answered ${answered}`;
+            else if (way !== "wedged" && !typed("typed"))
+              wrong = "the device's record is not in the row";
+          }
+          if (way === "written") {
+            const held = items();
+            await lay(value(held));
+            left(held, gives);
+          }
+          if (way === "returned") {
+            const held = items();
+            await lay(held.slice(0, 1));
+            await lay([...held]);
+            left(held, [["a", 0], ["b"]]);
+          }
+          if (way === "hosted" || way === "wedged") {
+            const before = items();
+            if (way === "hosted") await outside();
+            const held = items();
+            await lay([...held, { t: "more" }]);
+            if (wrong === undefined && (items().length !== held.length + 1 || !typed("more")))
+              wrong = `the row holds ${items().length} items, not ${held.length + 1}`;
+            if (way === "hosted") left(before, [...gives, ["more"]]);
+          }
+          const link = Registry.value(
+            this.#store.docs("rowControls").find((doc) => doc.rowId === id)?.link,
+          );
+          if (valueField(link, "kind") === "wedged")
+            wrong = `${wrong ?? "every record landed"}, and the row stands wedged: ${valueText(valueField(link, "message"))}`;
+        });
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure };
+        throw error;
+      }
+      return wrong === undefined ? {} : { wrong };
     });
   }
 

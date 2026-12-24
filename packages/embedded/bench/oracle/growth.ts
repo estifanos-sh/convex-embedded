@@ -32,7 +32,7 @@ import { Bearer } from "./bearer";
 import type { Json } from "../runner/json";
 import { Reds } from "./reds";
 import { Waited } from "./waited";
-import { type Jotted, Replay, type Trailed } from "./replay";
+import { type Jotted, Replay, type Trailed, UNOWNED } from "./replay";
 import { MASK } from "./app";
 import { Builders } from "./builders";
 import { Transport } from "../../src/server/transport";
@@ -2034,6 +2034,24 @@ export class Growth {
       print(
         `growth: ${wrong ? "RED " : ""}deployment ${n} logged records, ${most} a fold, ${poison === undefined ? "none refused" : `#${poison} refused by every fold`}: ${settles} settles, refused ${JSON.stringify(refused)}${failure === undefined ? "" : `, ${failure.message}`}`,
       );
+    }
+    return { failed };
+  }
+
+  /** docs/spec/fields/log.yaml, Adopted: a list or tree a plain mutation left with ids its field
+   * does not hold still takes every write ({@link Replay.unowned}). */
+  static async unowned(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const { failures, wrong } = await new Replay(SEED).unowned();
+    let failed = failures.length;
+    for (const { message } of failures) print(`growth: RED deployment unowned: ${message}`);
+    for (const way of ["hosted", "written", "returned", "after", "before", "wedged"] as const) {
+      const listed = Replay.listed(UNOWNED[way]) !== undefined;
+      const lines = wrong.get(way) ?? [];
+      for (const line of lines)
+        print(`growth: ${listed ? "listed" : "RED"} deployment ${UNOWNED[way]}: ${line}`);
+      if (listed && lines.length === 0)
+        print(`growth: RED deployment delete the row "${UNOWNED[way]}" in bench/oracle/reds/`);
+      if (listed !== lines.length > 0) failed += 1;
     }
     return { failed };
   }

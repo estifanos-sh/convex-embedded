@@ -1,0 +1,6 @@
+{
+  "side": "replay",
+  "check": "a row a plain write's ids wedged",
+  "owner": "push rebuild (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+  "cause": "a plain mutation, a migration or a dashboard edit left the field with an item copied along with its `_id`, an `_id` the field never held, a tree parent naming no node, or a cycle of parents, each a value Convex and the field's validator take, and a settle wedged the row on it before a deploy: the field's next write throws, so nothing recovers it but a plain write that repairs the value"
+}

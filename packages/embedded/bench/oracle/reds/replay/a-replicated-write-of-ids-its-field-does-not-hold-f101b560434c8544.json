@@ -1,0 +1,6 @@
+{
+  "side": "replay",
+  "check": "a replicated write of ids its field does not hold",
+  "owner": "push rebuild (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+  "cause": "a replicated mutation writes a list or a tree holding an item copied along with its `_id`, an `_id` its field never held, a parent naming no node, or a cycle of parents, each a value Convex and the field's validator take: the write throws EMBEDDED_INVALID_ARGUMENT, where Convex stores it, and in a list held as chunks a write of an item copied along with its `_id` commits, its row holding the two first items in the other order and no copy, a lost write (packages/embedded/src/sequence/diff.ts, #nodes; flat.ts; chunk/, the same in crates/sequence; packages/embedded/src/component/chunked/field.ts, #corrected)"
+}
