@@ -1781,6 +1781,13 @@ impl Log {
             .map(|span| span.0)
     }
 
+    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/peers.yaml, Admitted
+    #[must_use]
+    pub fn added(&self, device: &[u8; 32]) -> Option<&Digest> {
+        let (from, _) = self.tenure.get(device)?.last()?;
+        self.tips.get(usize::try_from(*from).ok()?)
+    }
+
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/peers.yaml, Room
     pub fn vacated(&self) -> impl Iterator<Item = u64> + '_ {
         let spans = self.tenure.values().flatten();

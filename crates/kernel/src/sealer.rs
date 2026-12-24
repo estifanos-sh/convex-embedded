@@ -2983,6 +2983,11 @@ impl Sealer {
         self.held.keys()?.account(device, self.own())
     }
 
+    /// docs/spec/sync/peers.yaml, Admitted
+    pub(crate) fn added(&self, device: &[u8; 32]) -> Option<value::Digest> {
+        self.held.keys()?.added(device)
+    }
+
     /// docs/spec/sync/peers.yaml, Scope, Checked, Projected
     pub(crate) fn own(&self) -> (remote::link::room::Tables, remote::link::room::Rule) {
         let audiences: BTreeSet<&str> = self

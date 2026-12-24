@@ -446,8 +446,9 @@ Admitted:
     (sync/seal.yaml, Requested); a directory write of a key whose seat in an account log of the
     caller's own user is not joined is refused `EMBEDDED_PEER_REFUSED` with reason `identity`,
     whatever seat another principal's log gives the key, which neither lists it nor refuses it,
-    and a later `Add` that seats the key again lets its device list it again
-    (`lean/Embedded/RoomRemove.lean`, `listed_seated`, `unlisted_while_removed`, `relisted`).
+    and a later `Add` seats the key again and lists nothing: its device, once it reads that `Add`,
+    writes its row again, the refusal it met before it over (sync/remote.yaml, Listed;
+    `lean/Embedded/RoomRemove.lean`, `listed_seated`, `unlisted_while_removed`, `relisted`, `refused_once`).
     Admission spends the relay and never grants a session: a member refuses a removed device's
     links all the same (Members). A device closes its endpoint at every relay on the event that
     orders its own `Remove` or answers its pull refused as a retired replica's, and an answer that

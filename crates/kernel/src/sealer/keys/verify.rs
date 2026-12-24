@@ -332,6 +332,12 @@ impl Keys {
         })
     }
 
+    /// docs/spec/sync/peers.yaml, Admitted
+    pub(crate) fn added(&self, device: &[u8; 32]) -> Option<Digest> {
+        let root = self.account.as_ref()?.root;
+        self.holdings.accounts.get(&root)?.added(device).copied()
+    }
+
     /// docs/spec/sync/peers.yaml, Scope; docs/spec/sync/keys.yaml, Approved
     pub(crate) fn account(
         &self,

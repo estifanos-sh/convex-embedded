@@ -4,7 +4,7 @@ use crate::store::Access::Partition;
 use std::collections::{BTreeMap, BTreeSet};
 
 use storage::{Member, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
-use value::Hex;
+use value::{Digest, Hex};
 
 use crate::codec::Object;
 use crate::sync::{FunctionResult, QueryId, SubscriberId, Value};
@@ -22,6 +22,8 @@ pub struct Card {
     pub proof: [u8; 64],
     /// docs/spec/sync/seal.yaml, Published
     pub published: Box<[u8]>,
+    /// docs/spec/sync/peers.yaml, Admitted
+    pub added: Option<Digest>,
 }
 
 /// docs/spec/sync/peers.yaml, Homes

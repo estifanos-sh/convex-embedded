@@ -28,7 +28,7 @@ deployment's order; no provisional generation), R8 and L12.
   at or below its holder's log (`Inv.anchor_le`), which Room's rule that an end relays no frame
   anchored past the log it holds keeps. A split is raised, never a proof
   (`RoomOrder.honest_count_unrefuted`); a re-added account is a new room author.
-* **Unlisted** (`unlisted_while_removed`, `relisted`).
+* **Unlisted** (`unlisted_while_removed`, `relisted`, `refused_once`).
 -/
 
 namespace Embedded
@@ -378,8 +378,8 @@ structure Dir where
   conns : List Nat
 
 inductive DStep : Dir → Dir → Prop where
-  /-- An `Add` seats a key and lists it in the same transaction. -/
-  | add (s : Dir) (k : Nat) : DStep s ⟨upd s.seat k (some true), k :: s.rows, s.conns⟩
+  /-- An `Add` seats a key and lists nothing: the device writes its own row. -/
+  | add (s : Dir) (k : Nat) : DStep s ⟨upd s.seat k (some true), s.rows, s.conns⟩
   /-- A `Remove` keeps the seat as `joined: false` and deletes the row in the same transaction;
   the relay's subscription to `listed(k)` fires and disconnects it. -/
   | remove (s : Dir) (k : Nat) :
@@ -405,13 +405,11 @@ theorem listed_seated {s : Dir} (h : DReach s) :
     obtain ⟨h1, h2⟩ := ih
     cases hs with
     | add k =>
-      refine ⟨fun k' hk => ?_, fun k' hk => List.mem_cons_of_mem _ (h2 k' hk)⟩
+      refine ⟨fun k' hk => ?_, h2⟩
       simp only [upd]
-      rcases List.mem_cons.mp hk with rfl | hk
-      · simp
-      · split
-        · rfl
-        · exact h1 k' hk
+      split
+      · rfl
+      · exact h1 k' hk
     | remove k =>
       refine ⟨fun k' hk => ?_, fun k' hk => ?_⟩
       · simp only [List.mem_filter, bne_iff_ne, ne_eq] at hk
@@ -430,18 +428,17 @@ theorem listed_seated {s : Dir} (h : DReach s) :
       · exact h2 k' hc
 
 /-- **Unlisted while removed** (R1). After a key's `Remove`, no step but an `Add` of that key
-lists or connects it again. -/
+seats it, and none lists or connects it before. -/
 theorem unlisted_while_removed {s t : Dir} (hs : DStep s t) {k : Nat}
     (hseat : s.seat k ≠ some true) (hrow : k ∉ s.rows) (hc : k ∉ s.conns)
-    (hn : ∀ k', t ≠ ⟨upd s.seat k' (some true), k' :: s.rows, s.conns⟩ ∨ k' ≠ k) :
+    (hn : ∀ k', t ≠ ⟨upd s.seat k' (some true), s.rows, s.conns⟩ ∨ k' ≠ k) :
     t.seat k ≠ some true ∧ k ∉ t.rows ∧ k ∉ t.conns := by
   cases hs with
   | add k' =>
     rcases hn k' with h | h
     · exact absurd rfl h
-    · refine ⟨?_, ?_, hc⟩
-      · simp only [upd, Ne.symm h, ↓reduceIte]; exact hseat
-      · simp only [List.mem_cons, not_or]; exact ⟨Ne.symm h, hrow⟩
+    · refine ⟨?_, hrow, hc⟩
+      simp only [upd, Ne.symm h, ↓reduceIte]; exact hseat
   | remove k' =>
     refine ⟨?_, ?_, ?_⟩
     · simp only [upd]; split <;> simp_all
@@ -456,12 +453,23 @@ theorem unlisted_while_removed {s t : Dir} (hs : DStep s t) {k : Nat}
     simp only [List.mem_cons, not_or]
     exact ⟨fun he => hrow (he ▸ h), hc⟩
 
-/-- **Relisted** (L12). From any state, a later `Add` of the key seats and lists it again,
-and the relay admits it. -/
-theorem relisted (s : Dir) (k : Nat) :
-    ∃ t u, DStep s t ∧ DStep t u ∧ u.seat k = some true ∧ k ∈ u.rows ∧ k ∈ u.conns :=
-  ⟨_, _, .add s k, .connect _ k List.mem_cons_self, by simp [upd], List.mem_cons_self,
-    List.mem_cons_self⟩
+/-- Whether a device whose log last added it at `added` writes the row the directory lacks:
+`refused` is the `Add` its last refused write was made under, none while no refusal stands. -/
+def relists (refused : Option Nat) (added : Nat) : Bool := refused != some added
+
+/-- **Relisted** (L12). From any state, whatever refusal the device holds from before it, a later
+`Add` of the key (`before < again`, its place in the log) has the device write its row, which the
+component takes, and the relay admits it. -/
+theorem relisted (s : Dir) (k before again : Nat) (later : before < again) :
+    relists (some before) again = true ∧
+      ∃ t u v, DStep s t ∧ DStep t u ∧ DStep u v ∧
+        v.seat k = some true ∧ k ∈ v.rows ∧ k ∈ v.conns := by
+  refine ⟨by simp [relists]; omega, _, _, _, .add s k, .write _ k (by simp [upd]),
+    .connect _ k List.mem_cons_self, by simp [upd], List.mem_cons_self, List.mem_cons_self⟩
+
+/-- **Refused once.** While the log adds the device no later, the refusal stands and it writes no
+row again: its `Remove` moves the seat and not the `Add`. -/
+theorem refused_once (added : Nat) : relists (some added) added = false := by simp [relists]
 
 /-! ## The owed `Remove` (review 6, F6)
 

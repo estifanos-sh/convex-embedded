@@ -1082,7 +1082,7 @@ Appended:
     keeps, found by one indexed read of each member joined and never a walk of the log, so an `Add`
     of a device it dropped is admitted again. A `Remove` of a device, or a `Reset` for each device it
     dismisses, keeps that member's seat as `joined: false` and deletes, in the same transaction, the
-    directory row listing its key, which a later `Add` lists again (sync/peers.yaml, Admitted).
+    directory row listing its key, which its device writes again after a later `Add` (sync/peers.yaml, Admitted).
     Whether a device is a current member is one indexed read of its own seat, never a read of the
     keyring's seats, so a keyring's cost does not grow with its membership; whether a user is, one
     indexed read of its accounts' rows and one of the keyring's entries naming each (Headed), never

@@ -77,6 +77,7 @@ impl Read {
             key: KEY,
             proof: [0; 64],
             published: Box::default(),
+            added: None,
         };
         deployment.driver.list(value::Time::ZERO, Some(&card));
         let mut read = Self {

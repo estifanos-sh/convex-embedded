@@ -15,7 +15,7 @@ use crate::client::Client;
 use crate::outbox::Outbox;
 use crate::replication::Replication;
 use crate::rooms::{Reach, Rooms, Seats};
-use crate::sealer::Seen;
+use crate::sealer::{Sealer, Seen};
 use crate::slot::Slot;
 
 /// docs/spec/runtime/kernel.yaml, Listened
@@ -445,7 +445,7 @@ impl Peers {
 
     /// docs/spec/runtime/kernel.yaml, Listened
     #[inline(never)]
-    fn list(&mut self, slot: &Slot) -> bool {
+    fn list(&mut self, slot: &Slot, sealer: &Sealer) -> bool {
         let listed = match (self.endpoint.reach(), slot.listed()) {
             (Reach::Open(_), Some(listed)) => Some(listed),
             _ => None,
@@ -466,10 +466,16 @@ impl Peers {
                 key: *key,
                 proof: *proof,
                 published: published.into(),
+                added: None,
             });
             self.stale = true;
         }
-        !same
+        // docs/spec/sync/peers.yaml, Admitted
+        let added = self.listing.as_mut().is_some_and(|listing| {
+            let added = sealer.added(&listing.key);
+            std::mem::replace(&mut listing.added, added) != added
+        });
+        !same || added
     }
 
     /// docs/spec/runtime/kernel.yaml, Listened
@@ -534,7 +540,7 @@ impl Peers {
         runtime: Option<(&str, &str)>,
         (outbox, covers): (&mut Outbox, Option<&dyn storage::room::Covers>),
     ) -> Result<bool, StorageError> {
-        let moved = self.list(slot);
+        let moved = self.list(slot, &outbox.sealer);
         let derived = self.stale || self.opened;
         if derived {
             self.rooms.principal = self.listing.as_ref().map(|card| card.principal.clone());

@@ -473,7 +473,8 @@ Listed:
     asking from the change its last answer reached, replaced when an answer moves it, and the
     device's row is written only when the book lacks the listing's key at the home relay the
     answer names, read only once the answer completes the sync it pages (sync/peers.yaml,
-    Members); a refused row is not written again until the listing or that relay changes, a row
+    Members). The listing names the entry of the account log that last added the device
+    (sync/peers.yaml, Admitted); a refused row is not written again until the listing or that relay changes, a row
     answered after either changed is checked against the latest answer again, and a write ends
     on the watch answering with the row. Each
     held room's ask of its co-members' home relays is one subscription, replaced when its keys move;
