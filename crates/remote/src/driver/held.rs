@@ -393,6 +393,8 @@ struct RowFollow {
     names: Vec<Name>,
     follow: Follow,
     cost: Option<Cost>,
+    /// docs/spec/fields/feeds.yaml, Renewed
+    spent: Vec<Grant>,
 }
 
 /// docs/spec/sync/driver.yaml, Follow
@@ -780,6 +782,14 @@ impl Watch {
             // docs/spec/fields/feeds.yaml, Renewed
             if matches!(response, Response::Renewed) {
                 let names: Vec<Name> = self.names(&row).collect();
+                let spent = names
+                    .iter()
+                    .flat_map(|name| self.chunks_of(*name))
+                    .filter_map(|(_, open)| open.grant.clone())
+                    .collect();
+                if let Some(followed) = self.follows.get_mut(&row) {
+                    followed.spent = spent;
+                }
                 self.deferred.extend(names);
                 self.reasked.insert(std::sync::Arc::clone(&row));
             }
@@ -1998,6 +2008,17 @@ impl Watch {
             };
             Ok((placements, page))
         })?;
+        // docs/spec/fields/feeds.yaml, Renewed
+        if let Some(followed) = self.follows.get(&row)
+            && matches!(followed.follow, Follow::Unasked | Follow::Renewed { .. })
+            && placements.iter().all(|placed| {
+                (placed.as_ref())
+                    .and_then(|(_, _, grant, ..)| grant.as_ref())
+                    .is_some_and(|grant| followed.spent.contains(grant))
+            })
+        {
+            return Ok(None);
+        }
         let mut fields = Vec::with_capacity(versions.len());
         let mut grants = Vec::with_capacity(versions.len());
         let mut asked_id = None;
@@ -2114,6 +2135,10 @@ impl Watch {
                 | Follow::Ungranted { waits, .. },
             ) => Some(Unhanded::Waits(std::sync::Arc::clone(row), waits)),
             Some(Follow::Unasked) | None => {
+                // docs/spec/sync/remote.yaml, Keyless
+                if let Some(followed) = self.follows.get_mut(row) {
+                    followed.spent.clear();
+                }
                 self.reasked.insert(std::sync::Arc::clone(row));
                 Some(Unhanded::Asks)
             }
