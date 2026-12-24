@@ -11,15 +11,33 @@ read has that field's head handed into an argument its handler can store or thro
 disclosure (principles.yaml, Authorization).
 
 The gate serves two kinds of row, and sits before the read for each: a field-log row in
-`Bases.authored` before the `based` read, and a held row in the crossing's `#record` before
-`heads.prepare` reads the field. A held row's read feeds three channels, so a gate after it closes
-none: `prepared.argued` hands the head into the argument (the same disclosure), `#stale` compares
-the head with the argument as sent and answers `stale` or files (an equality oracle: a cap-less
-caller learns whether a foreign field equals its guess, the value never handed), and the ops are
-judged against the head (refusal codes and the rekey answer reveal its structure). Verifying the cap
-before `heads.prepare` closes all three, because the gate's decision reads only the cap, never the
-head (`foreign_hides_head`). A held row with no argument is gated the same way; an honest held write
-holds a cap of the field it writes, so only a forged or foreign one is refused.
+`Bases.authored` before the `based` read, and a held row in `Push.prepare`, per row, before `#open`
+(`chunked/push.ts`) — `gone`, `restored`, `replaced` (rekey) and the render all follow `#open`,
+which has no other caller. A held row's read feeds three channels, so a gate after it closes none:
+`prepared.argued` hands the head into the argument (the same disclosure), `#stale` compares the head
+with the argument as sent and answers `stale` or files (an equality oracle: a cap-less caller learns
+whether a foreign field equals its guess, the value never handed), and the ops are judged against
+the head (refusal codes and the rekey answer reveal its structure). The gate's decision reads only
+the cap, never the head (`foreign_hides_head`), so it closes all three.
+
+Two held-row subtleties (E1):
+
+- **The own exemption is from the run's taken inserts, never the record's claim.** `#born` is filled
+  from `#inserted`, which `crossing.ts` seeds from the record's claimed `inserts` before anything
+  runs, so taking `own` from it lets the client name its own exemption. Exempt only ids a run in this
+  push actually took; a row this record is about to insert has no head, so it needs no exemption.
+- **A no-argument write to an absent field holds no capability** (disclosure.yaml, Absent: it is
+  written under none). Two devices each adding the first tag, or the first increment, to an absent
+  optional field: the second holds no cap and the field now has a head. Refusing the whole call
+  would drop its plain writes, where it should merge. Nothing was handed by that row (no argument),
+  so a cap-less held row with no argument on a started field is answered the existing rekey
+  (`Transport.REKEY`) before the head is read, not `EMBEDDED_REJECTED`: it reveals only that the
+  field exists, a member gets a cap from a page and resends, and a stranger never does (its wait
+  ends by Unshown's refusal). Conditional on the device's rekey path handling a field it never saw;
+  if it does not, these rows stay ungated and the op-judgment codes are a residual.
+
+`mutations/admission.yaml`, Based says "A record is never refused for them" (the cap and bound); that
+rule changes with this gate, which refuses a record for a missing or foreign cap.
 
 A design that hands only a value the caller's cap is minted over closes the disclosure but does not
 converge: a current member saving a field another writer typed has a stale digest, so it renews
@@ -83,7 +101,12 @@ structure Row where
   headAt : Nat
   born : Option Nat
   cap : Option Cap
+  /-- The run in this push actually took this insert (`inserts.taken`), never the record's claimed
+  `inserts`, which the client chooses. -/
   ownInsert : Bool
+  /-- The row names an argument its run reads the field as (a declared hand-off). A row with no
+  argument is a plain op write, nothing handed. -/
+  hasArgument : Bool
   wroteNamed : Bool
   appAllows : Bool
 deriving DecidableEq, Repr
@@ -126,6 +149,10 @@ inductive Ran where
   /-- Guarded, the run did not write the named field, or the application refused: a plain
   `EMBEDDED_REJECTED` carrying no handler data, committing nothing. -/
   | plainRefused
+  /-- A cap-less held row with no argument on a started field: answered the existing rekey before the
+  head is read. It reveals only that the field exists; a member re-pages and resends, a stranger
+  never does. -/
+  | rekeyed
 deriving DecidableEq, Repr
 
 /-- Whether the field's head could reach the caller. -/
@@ -150,19 +177,20 @@ def before (r : Row) : Ran :=
     else if r.withinBound then .handedHeld
     else if r.verifyingCap || r.ownInsert then
       if r.wroteNamed && r.appAllows then .committedHead else .plainRefused
-    else .refusedBeforeRead
+    else if r.hasArgument then .refusedBeforeRead
+    else .rekeyed
 
 /-- A cross-field attacker, or a member adding an optional field another writer started: no cap, not
 its own insert. It is refused before the read and kept, never reaching the head. -/
 def foreign : Row where
   caller := 1; field := 7; head := some 42; headAt := 5; born := none; cap := none
-  ownInsert := false; wroteNamed := true; appAllows := true
+  ownInsert := false; hasArgument := true; wroteNamed := true; appAllows := true
 
 /-- A member removed since its last page: its cap verifies, but the application refuses its write. -/
 def removed : Row where
   caller := 1; field := 7; head := some 99; headAt := 5; born := none
   cap := some { identity := 1, field := 7, disclosed := 42, upTo := 9 }
-  ownInsert := false; wroteNamed := true; appAllows := false
+  ownInsert := false; hasArgument := true; wroteNamed := true; appAllows := false
 
 /-- A current member saving a field another writer typed: its cap verifies though its digest is
 stale (a plain write moved the value within the position bound, feeds.yaml, Renewed), it wrote the
@@ -170,31 +198,37 @@ named field, and the application allows it. -/
 def member : Row where
   caller := 1; field := 7; head := some 99; headAt := 5; born := none
   cap := some { identity := 1, field := 7, disclosed := 42, upTo := 9 }
-  ownInsert := false; wroteNamed := true; appAllows := true
+  ownInsert := false; hasArgument := true; wroteNamed := true; appAllows := true
 
 /-- A guarded caller whose handler returned without writing the named field from the argument
 (condition 1): it commits nothing, even though the application allowed the call. -/
 def quiet : Row where
   caller := 1; field := 7; head := some 99; headAt := 5; born := none
   cap := some { identity := 1, field := 7, disclosed := 42, upTo := 9 }
-  ownInsert := false; wroteNamed := false; appAllows := true
+  ownInsert := false; hasArgument := true; wroteNamed := false; appAllows := true
 
 /-- An honest member whose cap is minted over the head within the bound: it holds the exact value. -/
 def honest : Row where
   caller := 1; field := 7; head := some 42; headAt := 5; born := none
   cap := some { identity := 1, field := 7, disclosed := 42, upTo := 9 }
-  ownInsert := false; wroteNamed := true; appAllows := true
+  ownInsert := false; hasArgument := true; wroteNamed := true; appAllows := true
 
 /-- A row this run inserted that another writer has since written (a split push): own, but not fresh
 (the head is not the born value). It takes the guarded path, not a refusal (condition 4b). -/
 def split : Row where
   caller := 1; field := 7; head := some 99; headAt := 5; born := some 42; cap := none
-  ownInsert := true; wroteNamed := true; appAllows := true
+  ownInsert := true; hasArgument := true; wroteNamed := true; appAllows := true
 
 /-- A field with no head. -/
 def absent : Row where
   caller := 1; field := 7; head := none; headAt := 0; born := none; cap := none
-  ownInsert := false; wroteNamed := false; appAllows := false
+  ownInsert := false; hasArgument := false; wroteNamed := false; appAllows := false
+
+/-- Two devices each add the first tag to an absent optional field: the second holds no cap, the
+field now has a head, and its row carries no argument (a plain op write). -/
+def concurrentAdd : Row where
+  caller := 1; field := 7; head := some 42; headAt := 5; born := none; cap := none
+  ownInsert := false; hasArgument := false; wroteNamed := true; appAllows := true
 
 /-- Today commits the head of a field its caller never held: a disclosure. -/
 theorem today_discloses : ¬ foreign.verifyingCap ∧ (today foreign).observesHead :=
@@ -238,6 +272,12 @@ theorem split_guarded : split.guarded ∧ before split = .committedHead := ⟨by
 /-- A field with no head is handed nothing, needing no cap. -/
 theorem absent_ok : before absent = .noHead := by decide
 
+/-- An honest concurrent add of an optional field, no cap and no argument, is answered the rekey,
+not a refusal, so its plain writes merge (coordinator, 2026-12-24), and it observes nothing of the
+head. -/
+theorem concurrent_add_rekeys :
+    before concurrentAdd = .rekeyed ∧ ¬ (before concurrentAdd).observesHead := ⟨by decide, by decide⟩
+
 /-- The gate's refusal of a cap-less, non-own caller does not depend on the head: for any head
 value the outcome is the same, so the caller learns nothing of the head — not its value, and not
 whether it equals a guess (the held-row `#stale` equality oracle E1 found). The read that would feed
@@ -268,6 +308,8 @@ theorem before_discloses_only_entitled {r : Row} (h : (before r).observesHead) :
         · split at hc
           · next ha => exact Or.inr ((Bool.and_eq_true _ _).mp ha)
           · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
-        · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
+        · split at hc
+          · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
+          · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
 
 end Embedded.Argued
