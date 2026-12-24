@@ -861,6 +861,76 @@ fn withdrawn(at: (&str, &str, &Path), shared: Shared) -> Result<String, String> 
     Ok(left)
 }
 
+/// What Alice shows, away and linked to Bob, once he added "2" to `shared` and once she added "3",
+/// device `wrote` having written its "0" and "1" while the other only showed them
+/// (docs/spec/sync/peers.yaml, Placed). Both show every edit once both are back.
+fn showed(at: (&str, &str, &Path), shared: Shared, wrote: usize) -> Result<[String; 2], String> {
+    std::fs::remove_dir_all(at.2).ok();
+    let (mut world, [vault, _], [memo, _]) = pair(at, "showed")?;
+    let query = format!("vaults:{}", shared.field());
+    let shows = |world: &mut World, at: usize| read(world, at, &query, (&vault, &memo));
+    let listed = object(&[("vault", Value::String(vault.clone()))]);
+    watch(&mut world, 0, WATCH, "vaults:memos", &listed)?;
+    watch(&mut world, 0, WATCH + 1, "vaults:members", &listed)?;
+    watch(&mut world, 1, WATCH, "vaults:memos", &listed)?;
+    for text in ["0", "1"] {
+        shared.append(&mut world, wrote, (&memo, text), false)?;
+        world.settle()?;
+    }
+    for at in 0..2 {
+        world.refuse(at, true)?;
+    }
+    shared.append(&mut world, 1, (&memo, "2"), false)?;
+    world.settle()?;
+    let heard = shows(&mut world, 0)?;
+    shared.append(&mut world, 0, (&memo, "3"), false)?;
+    world.settle()?;
+    let over = shows(&mut world, 0)?;
+    for at in [1, 0] {
+        world.refuse(at, false)?;
+        world.settle()?;
+    }
+    let held = shared.deployed(&mut world)?;
+    let back = [shows(&mut world, 0)?, shows(&mut world, 1)?];
+    if held != "0,1,2,3" || back.iter().any(|shown| *shown != held) {
+        return Err(format!("back online, {held} is shown as {back:?}"));
+    }
+    world.socket.close();
+    Ok([heard, over])
+}
+
+/// [`showed`]: the edits the link leaves off her screen, and her screen out of order.
+fn unheard(at: (&str, &str, &Path)) -> Result<Counted, String> {
+    let (mut unsent, mut unplaced, mut unordered) = (0, 0, 0);
+    for shared in [Shared::Marks, Shared::Lines] {
+        for (wrote, late) in [(0, &mut unsent), (1, &mut unplaced)] {
+            let [heard, over] = showed(at, shared, wrote)?;
+            *late += u64::from(!heard.contains('2'));
+            unordered += u64::from(!over.starts_with("0,1"));
+        }
+    }
+    Ok(vec![
+        (
+            "offline edits of a field a peer only showed missing from her screen, linked to him",
+            "reads",
+            unsent,
+            0,
+        ),
+        (
+            "offline edits of a peer's missing from her screen, linked to him, of a field she only showed",
+            "reads",
+            unplaced,
+            0,
+        ),
+        (
+            "fields out of order on her screen once she wrote over a peer's edit, linked to him",
+            "reads",
+            unordered,
+            0,
+        ),
+    ])
+}
+
 /// Alice's second device, approved before she makes the vault, adds "2" to `shared` away from the
 /// deployment, linked to her first: what the first shows.
 fn linked((pack, program, dir): (&str, &str, &Path), shared: Shared) -> Result<String, String> {
@@ -1037,6 +1107,7 @@ fn stood(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
         0,
     ));
     counted.extend(away((pack, program, dir))?);
+    counted.extend(unheard((pack, program, dir))?);
     let line = linked((pack, program, dir), Shared::Lines)?;
     if line != "0,1,2" {
         return Err(format!(
