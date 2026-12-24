@@ -1,4 +1,4 @@
-//! docs/spec/sync/keys.yaml, Added, Slot, Leave
+//! docs/spec/sync/keys.yaml, Removed, Slot, Leave
 
 use std::collections::BTreeSet;
 
@@ -10,7 +10,7 @@ use value::Digest;
 use super::Keys;
 
 impl Keys {
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Deleted
     fn holds(&self, name: &(String, String), own: &Digest) -> bool {
         self.audiences.get(name).is_some_and(|audience| {
             matches!(
@@ -20,7 +20,7 @@ impl Keys {
         })
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Removed
     pub(crate) fn withheld(&self) -> Option<u64> {
         let own = self.account.as_ref()?.root;
         let removals = self
@@ -154,7 +154,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Healed
     pub(super) fn heals(&mut self, heals: Vec<KeyringHeal>) {
         for heal in heals {
             self.healing
@@ -162,7 +162,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Healed
     fn begin_heal(&mut self, name: (String, String), roots: (Digest, Digest)) {
         if self.healing.insert(name.clone(), roots) != Some(roots) {
             self.unkept.heals.push(KeyringHeal {
@@ -174,7 +174,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Healed
     fn end_heal(&mut self, name: &(String, String)) {
         if self.healing.remove(name).is_some() {
             self.unkept.healed.push(KeyringAudience {
@@ -195,7 +195,7 @@ impl Keys {
         self.predecessors.keys().copied().collect()
     }
 
-    /// docs/spec/sync/keys.yaml, Added, Trusted
+    /// docs/spec/sync/keys.yaml, Healed, Trusted
     pub(super) fn heal(&mut self, entropy: &mut Entropy) -> bool {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return false;

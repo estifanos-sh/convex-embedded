@@ -91,7 +91,7 @@ Noted:
   rule: >-
     Every membership row a turn changes is noted, by table and hosted id, with the audience row
     and user it names, and kept in the store when it moved, so a restart forgets none
-    (sync/keys.yaml, Added); a row delivered live ends a pending delete of another row of that
+    (sync/keys.yaml, Deleted); a row delivered live ends a pending delete of another row of that
     user in that audience. A row only a deployment's record delivered deleted is a delete: one a
     settlement or a release stops holding is none (storage/ids.md, Settled). Deletes delivered
     while no keys are held are kept and handed to the keys once they load.

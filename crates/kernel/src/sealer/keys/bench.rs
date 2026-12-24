@@ -1116,7 +1116,7 @@ impl Bench {
         self.keys.resolving.get()
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Removed
     #[must_use]
     pub fn withheld(&self) -> Option<u64> {
         self.keys.withheld()
@@ -1197,7 +1197,7 @@ impl Bench {
         self.keys.anchors.len()
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Healed
     pub fn heal(&mut self) -> bool {
         self.keys.heal(&mut self.entropy)
     }

@@ -2,7 +2,7 @@
 //! as the memberships a device owes offline, or the audiences it holds, grow tenfold; what the
 //! trust check of one woken debt visits stays flat as the debts and audiences grow, and so do the
 //! store operations of one withheld floor as the memberships it owes grow (docs/spec/sync/keys.yaml,
-//! Added, Hosted, Trusted, Borne; docs/spec/sync/sealer.yaml, Owes; Principle 7).
+//! Owed, Hosted, Trusted, Borne; docs/spec/sync/sealer.yaml, Owes; Principle 7).
 
 use std::path::Path;
 

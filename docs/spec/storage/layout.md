@@ -660,7 +660,7 @@ The keyrings a device holds, each as the deployment answered it and the device v
 - deleted: `[Keyrings][6][principal][table][row][user]` → the membership row delivered deleted
   and the audience log's length when it was, none while no log was held: nothing is sealed to
   that audience until its log removes the user past that length (docs/spec/sync/keys.yaml,
-  Added);
+  Owed);
 - members: `[Keyrings][7][principal][members][member]` → the audience row and user the membership
   row `member` of the membership table `members` named as this device last held it, so a delete
   delivered after a restart still names its user;

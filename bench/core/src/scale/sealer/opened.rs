@@ -1059,7 +1059,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "<= NameOpen.lean's 76 and 6,530",
         counted,
     ));
-    // docs/spec/sync/keys.yaml, Added, Split, Anchored: a page continuing the log past the ring
+    // docs/spec/sync/keys.yaml, Judged, Split, Anchored: a page continuing the log past the ring
     // that forges or leaves out an entry, or a member's account log that leaves one out, splits
     // that log, and the open is refused unheld, never a wait no event ends.
     let mut refused = 0_u64;
@@ -1357,7 +1357,7 @@ fn warm(lines: &mut Vec<String>) -> Result<bool, String> {
     Ok(warm)
 }
 
-/// docs/spec/sync/keys.yaml, Added, Anchored, Sender: an account log verified as a prefix and then
+/// docs/spec/sync/keys.yaml, Judged, Anchored, Sender: an account log verified as a prefix and then
 /// continued past a skipped place splits, and an open waiting on it past that prefix, an audience's
 /// anchor or a sender record's signer, is refused unheld, never a wait no event ends; the answer
 /// that holds the kept tip and skips no place heals it and the value opens.

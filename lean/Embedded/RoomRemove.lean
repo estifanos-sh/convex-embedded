@@ -465,7 +465,8 @@ theorem relisted (s : Dir) (k : Nat) :
 
 /-! ## The owed `Remove` (review 6, F6)
 
-Every device holding a membership delete its log does not order owes the user's `Remove`, as Added
+Every device holding a membership delete its log does not order owes the user's `Remove`, as
+Inherited
 owes one for an `Add` ordered after a held delete, the component keeping the first. So a remover
 convicted or removed before it appended strands nothing: the hold ends once any holder its account
 keeps appends. -/

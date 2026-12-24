@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Added
+//! docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Learned
 
 use storage::room::{DELETED, Fact, Keep, Order, Room};
 
@@ -8,7 +8,7 @@ use super::wired::Wired;
 use super::{Deleted, Digest, Key, Moved, Out, Stream, Writer};
 
 impl Stream {
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Learned
     pub fn deleted(
         &mut self,
         root: &Key,

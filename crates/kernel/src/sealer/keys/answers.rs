@@ -441,7 +441,7 @@ impl Keys {
                 }
                 continue;
             }
-            // docs/spec/sync/keys.yaml, Added
+            // docs/spec/sync/keys.yaml, Judged
             let twice = answer.get(next).is_some_and(|(place, _)| *place == at);
             if at != ring.length() || twice {
                 break;
@@ -789,7 +789,7 @@ impl Keys {
         moved |= self.relabel(entropy).unwrap_or(false);
         moved |= self.joined(entropy).unwrap_or(false);
         moved |= self.reroot(entropy).unwrap_or(false);
-        // docs/spec/sync/keys.yaml, Added
+        // docs/spec/sync/keys.yaml, Owed
         if self.owed.woke() {
             moved |= self.add(store, entropy)?;
         }

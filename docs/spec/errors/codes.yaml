@@ -148,7 +148,8 @@ Unheld:
     refuses online only once the deployment answered, for good, that the device holds no key it
     needs (fields/sealed.yaml, Unkeyed); a sealed value read then is delivered as its envelope in
     place and refuses nothing (fields/sealed.yaml, Delivered). A run that inserts or deletes a membership row the
-    deployment may not decide refuses online too (sync/keys.yaml, Added), on the device or on the
+    deployment may not decide refuses online too (sync/keys.yaml, Forwarded, Refused),
+    on the device or on the
     deployment.
   from: [Typed, principles.Deterministic]
 

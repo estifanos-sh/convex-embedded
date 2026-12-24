@@ -93,7 +93,7 @@ impl Keys {
         Ok(out)
     }
 
-    /// docs/spec/fields/sealed.yaml, Unkeyed
+    /// docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/sync/keys.yaml, Waited
     pub(crate) fn sealing(
         &mut self,
         entropy: &mut Entropy,

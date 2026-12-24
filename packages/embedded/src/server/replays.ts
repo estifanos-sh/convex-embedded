@@ -87,7 +87,11 @@ import type { Bounded } from "../../../../docs/spec/runtime/kernel.yaml";
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
-import type { Added, Borne, Invited } from "../../../../docs/spec/sync/keys.yaml";
+import type {
+  Borne,
+  Invited,
+  Forwarded as ForwardedRule,
+} from "../../../../docs/spec/sync/keys.yaml";
 import type { Audience, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type {
   Scope,
@@ -270,7 +274,7 @@ export class Replays {
     return { roots: roots.map((call) => ({ principal: principal.name, ...call })), stood };
   }
 
-  /** {@link ForwardLaw} {@link Added}; docs/spec/storage/outbox.md, Twice */
+  /** {@link ForwardLaw} {@link ForwardedRule}; docs/spec/storage/outbox.md, Twice */
   async forwarded(
     ctx: Ctx,
     authored: unknown,

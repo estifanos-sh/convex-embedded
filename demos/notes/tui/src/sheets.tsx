@@ -88,7 +88,7 @@ type Verifying =
  * and, for an owner, a fresh invite link that adds one person (`i` as editor, `v` as viewer),
  * shown as text and as a code a phone scans (docs/spec/sync/keys.yaml, Invited). In a private
  * space a member this device has not verified is marked, and `f` verifies the one chosen by their
- * fingerprint (docs/spec/sync/keys.yaml, Added, Trusted).
+ * fingerprint (docs/spec/sync/keys.yaml, Unverified, Trusted).
  */
 export function Share(props: {
   space: Space;

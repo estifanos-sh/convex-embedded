@@ -131,7 +131,7 @@ impl Core {
         self.renamed();
     }
 
-    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/keys.yaml, Added
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/keys.yaml, Loaded
     fn waits(&self) -> bool {
         self.reaches() || matches!(self.outbox.sealer.status(&self.store), Ok(None))
     }
@@ -1164,7 +1164,7 @@ pub(crate) struct Read {
     images: Vec<Option<Value>>,
     /// docs/spec/sync/keys.yaml, Ordered
     seq: Option<i64>,
-    /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
+    /// docs/spec/sync/keys.yaml, Owed; docs/spec/sync/sealer.yaml, Owes
     hosts: crate::sealer::Hosts,
 }
 

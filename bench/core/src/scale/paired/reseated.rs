@@ -1,5 +1,5 @@
 //! `reseated <bench pack> <socket> [dir]`: a removal is owed once, for the membership it removes
-//! (docs/spec/sync/keys.yaml, Added, Generation), over the bench application's deployment in
+//! (docs/spec/sync/keys.yaml, Removed, Generation), over the bench application's deployment in
 //! process as `paired.rs` plays it. Alice creates a sealed vault and seats Bob, whose laptop his
 //! phone approves. Alice removes Bob, then invites him again and his laptop seats him: the keyring
 //! holds one Remove of Bob, and he stays seated. Beside it: removed a second time, he is removed
@@ -180,7 +180,7 @@ fn twice(pack: &str, program: &str, dir: &Path) -> Result<(Ring, Ring), String> 
 
 /// Alice removes Bob offline while his laptop writes his member row again online, before her
 /// Remove lands: the ring, the deployment holding the member row of Bob he wrote, which no
-/// `Invited` backs (docs/spec/sync/keys.yaml, Added, Invited).
+/// `Invited` backs (docs/spec/sync/keys.yaml, Admitted, Invited).
 fn offline(pack: &str, program: &str, dir: &Path) -> Result<Ring, String> {
     let (mut world, vault, bob) = seated(pack, program, dir)?;
     world.network(0, false)?;
@@ -209,7 +209,7 @@ fn offline(pack: &str, program: &str, dir: &Path) -> Result<Ring, String> {
 
 /// Bob sits in vault A and was removed from vault B; Alice, offline, moves his membership row
 /// from A to B and deletes it there before the `Add` the move owes in B is appended: the rings of A
-/// and of B, neither of which may seat him (docs/spec/sync/keys.yaml, Added).
+/// and of B, neither of which may seat him (docs/spec/sync/keys.yaml, Moved).
 fn moved(pack: &str, program: &str, dir: &Path) -> Result<(Ring, Ring), String> {
     let (mut world, vault, bob) = seated(pack, program, dir)?;
     let other = opened(&mut world, 1, RUN)?;

@@ -41,7 +41,7 @@ import { type Entry, Writes } from "./writes";
 import type { Atomicity, Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Faithful, Hosted, Removed } from "../../../../docs/spec/fields/log.yaml";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
-import type { Added } from "../../../../docs/spec/sync/keys.yaml";
+import type { Refused } from "../../../../docs/spec/sync/keys.yaml";
 import type { Unframed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Hosted as HostedReset, Minted } from "../../../../docs/spec/sync/reset.md";
 import type { RefusalCodes } from "../../../../docs/spec/queries/watches.yaml";
@@ -108,7 +108,7 @@ export class Mutation {
     return this.declaration.kinds;
   }
 
-  /** {@link Added} */
+  /** {@link Refused} */
   async hosted(ctx: Ctx, authored: unknown): Promise<unknown> {
     const { result, capture } = await this.run(ctx, authored);
     await capture.decides(new Digests(undefined, new Map(), "", new Map()));

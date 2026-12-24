@@ -1324,7 +1324,7 @@ Room:
     member and the deployment alike, which a successor root keeps (sync/keys.yaml, Succeeded): its
     members are the devices each member account's verified log names, of the accounts the verified
     audience log names a member by an `Add` or an `Invited` less those it removed and those a
-    membership delete this end holds removed (sync/keys.yaml, Added), read from the logs this end
+    membership delete this end holds removed (sync/keys.yaml, Learned), read from the logs this end
     verified alone and never from a directory
     row, so a key only entries no member device signed vouch for is never a room's
     (`lean/Embedded/Room.lean`, `injected_refused`, `foreign_from_logs`, `directory_free`). An
@@ -1365,7 +1365,7 @@ Room:
     end crosses no frame to an account a delete it holds removed, so a removed member receives
     nothing written after its removal reached the writer, and an end that took any frame carrying a
     delete carries it in every frame it writes after (`lean/Embedded/RoomRemove.lean`,
-    `removal_withheld`, `writer_carries`; sync/keys.yaml, Added). Once the anchor's log orders the
+    `removal_withheld`, `writer_carries`; sync/keys.yaml, Learned). Once the anchor's log orders the
     `Remove`, a frame no longer carries the delete and its anchor does: a relayer streams the log's
     entries before a frame anchored past what the far end holds, and crosses no frame to an account
     its log removed, so a frame written after its author's log ordered a removal never reaches the
@@ -1594,7 +1594,7 @@ Headed:
     counter)`, whether the record is whole, writing beyond standing plain cells of existing rows (an
     insert, a delete, a schedule or its cancel, an upload, a stored file or its delete, a held or
     collaborative field, a count), the record's id with the digest of each of its parts (Placed),
-    the membership deletes it carries (Room; sync/keys.yaml, Added), and at most two references:
+    the membership deletes it carries (Room; sync/keys.yaml, Learned), and at most two references:
     `prev`, its author's previous room frame, and `top`, the deepest frame of its era its author
     knew as it wrote, one it placed, one of its own or a cell's source in the answer it held. A
     reference is the named header's own `(room author, room turn, digest, era, depth)`, 60 B, copied
@@ -1936,7 +1936,7 @@ Checked:
     render differently (`clamp_splits`); and waiting for the header is the stall a reference no end
     holds never ends (`rev3_waits_now_places`). The window needs a member to lie, shows only offline
     and loses no write; a membership delete held offline withholds from the liar at once
-    (sync/keys.yaml, Added) but restarts no rank space, for a frame's era is the ordered log's at
+    (sync/keys.yaml, Removed) but restarts no rank space, for a frame's era is the ordered log's at
     its anchor (Eras).
   from:
     [
@@ -2013,7 +2013,8 @@ Forked:
     in answer to a `hello` whose vector names the chain, a proof of a lower cut going again: its
     frames below the cut are one copy at every end and stay; the membership
     deletes its frames at or past the cut carried stay held, fail-closed, for each stands on its
-    remover's own signature, and every device holding one owes its `Remove` (sync/keys.yaml, Added),
+    remover's own signature, and every device holding one owes its `Remove` (sync/keys.yaml,
+    Inherited),
     so a remover convicted before it appended strands none (`lean/Embedded/RoomRemove.lean`,
     `owed_survives`); its undecided frames at or past the
     cut leave the offline view once, in one commit, as a `rejected` verdict takes them back
@@ -2129,13 +2130,13 @@ Projected:
     what it projects, until it holds the removal: an ordered `Remove`, or the membership delete a
     frame carries, which withholds at once (Room; `lean/Embedded/Room.lean`, `stale_crosses`,
     `heard_withholds`; `lean/Embedded/RoomRemove.lean`, `removal_withheld`, `ordered_withheld`;
-    sync/keys.yaml, Added). Offline every end seals under the newest ordered generation until the
+    sync/keys.yaml, Residual). Offline every end seals under the newest ordered generation until the
     deployment orders the `Remove` and its `Key`: a sealed value written offline before that is
     under the generation the removed account holds, which receives no frame of it from an end that
     held the delete as it wrote or relayed it, and reads it only by the deployment's order, where
     the value commits before the `Remove` does and the account is still a member, as online Convex
     would show it, or where the deployment colludes and serves the envelope outside the
-    application's queries (sync/keys.yaml, Added).
+    application's queries (sync/keys.yaml, Residual).
   from:
     [
       Room,
@@ -2366,7 +2367,7 @@ Observed:
     it as a source and its carrier otherwise (Checked), `convicted`, each room's convicted
     authors, each the account and device a proof convicted, Checked, and `removals`, each
     membership removal pending at this device with the count of the room's member devices whose
-    frames show they hold it, sync/keys.yaml, Added, and `rooms`, each room by its audience
+    frames show they hold it, sync/keys.yaml, Counted, and `rooms`, each room by its audience
     row's id with each member account but this device alone, named by the user its verified
     account log roots, never the deployment's word: the turns `held` and `heard` of its devices
     this end has, summed, and `via`, the user whose device it takes them from, the member itself
@@ -2394,7 +2395,7 @@ Observed:
       Fingers,
       Checked,
       Gated,
-      sync/keys.Added,
+      sync/keys.Counted,
       principles.Cost,
       principles.Events,
     ]

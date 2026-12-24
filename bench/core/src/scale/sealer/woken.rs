@@ -4,7 +4,7 @@
 //! its member's account read, its audience's log answered, and a delivery deleting its membership.
 //! Two removals wait the same way: one on its membership's delete push settling, one on another
 //! audience's log vouching for the account that admitted the device (docs/spec/sync/keys.yaml,
-//! Added, Trusted; docs/spec/sync/push.yaml, Settles; docs/spec/sync/sealer.yaml, Owes;
+//! Owed, Trusted; docs/spec/sync/push.yaml, Settles; docs/spec/sync/sealer.yaml, Owes;
 //! Principle 7).
 
 use std::path::Path;

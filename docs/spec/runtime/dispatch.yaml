@@ -333,7 +333,7 @@ Run:
     query reads one page and a mutation any number); the effects a mutation defers to its outermost
     commit (jobs, cancels, file deletes, files stored, upload URLs) in a keyed record that answers
     each id in O(1) by the first pushed under it and truncates only what it drops; the membership
-    and audience rows it moved as they stood before (sync/keys.yaml, Added;
+    and audience rows it moved as they stood before (sync/keys.yaml, Moved;
     sync/peers.yaml, Departed); and a refusal that fails the run whole whatever its handler caught
     (runtime/limits/transactions.yaml, Carried).
   from: [principles.Explicit, mutations/nested.Framed, Nested]

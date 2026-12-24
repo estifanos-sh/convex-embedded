@@ -66,7 +66,7 @@ struct Readers {
 }
 
 impl Readers {
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Moved
     fn moves(&self, before: &Value, after: &Value) -> bool {
         [&self.field, &self.audience]
             .into_iter()
@@ -320,10 +320,10 @@ pub(crate) struct Sealer {
     asking: storage::Owed<()>,
 }
 
-/// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
+/// docs/spec/sync/keys.yaml, Owed; docs/spec/sync/sealer.yaml, Owes
 pub(crate) type Hosts = BTreeMap<(String, String), String>;
 
-/// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
+/// docs/spec/sync/keys.yaml, Owed; docs/spec/sync/sealer.yaml, Owes
 type Resolver<'a, E> = dyn Fn(&str, &str) -> Result<Option<String>, E> + 'a;
 
 /// docs/spec/sync/sealer.yaml, Asked; docs/spec/sync/keys.yaml, Held
@@ -736,7 +736,7 @@ impl Sealer {
         false
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Removed
     pub(crate) fn withheld(
         &mut self,
         store: &storage::Step<'_>,
@@ -829,7 +829,7 @@ impl Sealer {
         }
     }
 
-    /// docs/spec/sync/sealer.yaml, Owes, Needed; docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/sealer.yaml, Owes, Needed; docs/spec/sync/keys.yaml, Owed
     fn queued(&mut self, store: &storage::Step<'_>) -> Result<(), storage::StorageError> {
         if let Some(keys) = self.held.keys_mut() {
             queued((&self.readers, &*self.audiences), store, keys)?;
@@ -2459,7 +2459,7 @@ impl Sealer {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Owed
     pub(crate) fn owable(&self, store: &EmbeddedStore) -> Result<bool, Failure> {
         if !self.sealing() || self.held.keys().is_some() {
             return Ok(true);
@@ -2472,7 +2472,7 @@ impl Sealer {
         self.held.keys().is_some()
     }
 
-    /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
+    /// docs/spec/sync/keys.yaml, Owed; docs/spec/sync/sealer.yaml, Owes
     pub(crate) fn hosts(
         &self,
         store: &storage::Step<'_>,
@@ -2522,7 +2522,7 @@ impl Sealer {
         Ok(hosts)
     }
 
-    /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
+    /// docs/spec/sync/keys.yaml, Owed; docs/spec/sync/sealer.yaml, Owes
     pub(crate) fn committed(
         &mut self,
         hosts: &Hosts,
@@ -3279,7 +3279,7 @@ fn written<'a>(
     written
 }
 
-/// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
+/// docs/spec/sync/keys.yaml, Owed; docs/spec/sync/sealer.yaml, Owes
 fn queued(
     tables: Tables<'_>,
     store: &storage::Step<'_>,
@@ -3443,7 +3443,7 @@ fn need(
     Ok(())
 }
 
-/// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
+/// docs/spec/sync/keys.yaml, Owed; docs/spec/sync/sealer.yaml, Owes
 fn owe<E>(
     keys: &mut Keys,
     hosted: &Resolver<'_, E>,
@@ -3661,7 +3661,7 @@ impl Withholder {
         Self(Sealer::new(Some(schema)))
     }
 
-    /// docs/spec/sync/keys.yaml, Added, Borne
+    /// docs/spec/sync/keys.yaml, Removed, Borne
     pub fn withheld(&mut self, store: &EmbeddedStore) -> Result<Option<u64>, StorageError> {
         crate::broken::stepped(store, |step| self.0.withheld(step))
     }

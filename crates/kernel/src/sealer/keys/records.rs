@@ -165,7 +165,7 @@ impl Keys {
         Ok(())
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Deleted
     pub(super) fn undeleted(&mut self, held: Vec<KeyringDeleted>) {
         for deleted in held {
             self.named_user(&deleted.user);
@@ -183,7 +183,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Deleted
     pub(crate) fn deleted(
         &mut self,
         table: &str,
@@ -195,7 +195,7 @@ impl Keys {
         self.unrow(table, row, user, member);
         self.wake_row(table, row);
         self.pruning.insert((table.to_owned(), row.to_owned()));
-        // docs/spec/sync/keys.yaml, Added
+        // docs/spec/sync/keys.yaml, Deleted
         let at = self
             .settled
             .range(
@@ -219,7 +219,7 @@ impl Keys {
         );
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Deleted
     pub(super) fn pend(
         &mut self,
         key: (String, String, String),
@@ -258,7 +258,7 @@ impl Keys {
         });
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Deleted
     pub(crate) fn delivered(&mut self, table: &str, row: &str, user: &str, member: &str) {
         self.wake_row(table, row);
         let key = (table.to_owned(), row.to_owned(), user.to_owned());

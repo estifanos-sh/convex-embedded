@@ -21,7 +21,7 @@ against are opaque to the machine and are not modelled.
   stopped one stopped; only `Declared` takes a stopped keyring to an active one.
 * **An answer judged whole** (`looped_order_free`, `sorted_order_free`): an answer is taken in
   the order of its entries' places, whatever order they came in, and judged against the kept log
-  before any entry is taken (`Added`). So every answer leaves one condition and one log in every
+  before any entry is taken (`Judged`). So every answer leaves one condition and one log in every
   order of its entries, entries past the kept tip and all. Its judgement gives the condition, or
   a keyring it left active stops (`looped_judged`), and the kept log is only ever extended
   (`taken_extends`).
@@ -43,7 +43,7 @@ against are opaque to the machine and are not modelled.
   passed included; one starting at it is taken exactly as the serial answer from the kept tip
   is. The transition that leaves the keyring split or stopped drops every hold, and a keyring
   not active holds none; it takes only a page from its kept tip, as its standing read's answer,
-  so an answer that agrees ends an account's split as it does without holds (`Added`).
+  so an answer that agrees ends an account's split as it does without holds (`Judged`).
 * **Order free** (`arrive_drain`, `arrive_comm`): an arrival after a walk is the walk of the holds
   with that page put among them, so two pages of different starts, neither held, leave an active
   ring one ring and one set of holds in either order, whatever it held. A ring not active drops a
@@ -479,7 +479,7 @@ def drain (account : Bool) (r : Ring) : List Held → Ahead
 
 /-- A page answered from `start`. An active keyring puts it among its holds and walks them. One
 split or stopped holds none and takes only a page from its kept tip, as the standing read's
-answer is taken, which ends an account's split when it agrees (`Added`). -/
+answer is taken, which ends an account's split when it agrees (`Judged`). -/
 def arrive (account : Bool) (p : Ahead) (start : Nat) (page : List Entry) : Ahead :=
   if p.ring.cond = .Active then drain account p.ring (put (start, page) p.held)
   else if start + 1 = p.ring.stored.length then
@@ -772,7 +772,7 @@ theorem inactive_holds_none (account : Bool) (p : Ahead) (start : Nat) (page : L
   · split <;> rfl
 
 /-- A split account log is taken, at its kept tip, by an answer that agrees exactly as an active
-one is: its split ends (`Added`), the page from the tip its standing read. -/
+one is: its split ends (`Judged`), the page from the tip its standing read. -/
 theorem split_healed (p : Ahead) (start : Nat) (page : List Entry) (hs : p.ring.cond = .Split)
     (ht : start + 1 = p.ring.stored.length)
     (hj : judged true p.ring.stored (dedup (sorted page)) = some .Agreed) :

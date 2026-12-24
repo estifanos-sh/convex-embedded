@@ -897,7 +897,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Some(row))
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Owed
     fn owing(&mut self, table: &str, write: &str) -> Result<(), Fault> {
         self.state.members = true;
         if self.state.forwarded {
@@ -914,7 +914,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(())
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Moved
     fn moving(
         &mut self,
         def: &TableDef,

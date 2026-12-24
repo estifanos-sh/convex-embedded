@@ -453,6 +453,7 @@ export class Keyrings {
             );
         }
         fields = { member: hex };
+        // docs/spec/sync/keys.yaml, Once
         if (!deferred.delete(hex) && (await named.add(hex))) members += 1;
         known.members.set(hex, true);
       } else if (hex !== undefined && audience && op.op === "remove") {

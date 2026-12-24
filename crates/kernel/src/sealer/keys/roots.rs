@@ -402,7 +402,7 @@ impl Keys {
         Some((*root, *public))
     }
 
-    /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
+    /// docs/spec/sync/keys.yaml, Owed; docs/spec/sync/sealer.yaml, Owes
     #[expect(
         clippy::too_many_lines,
         reason = "one pass over every woken membership, each the root, removal, pending or add it owes"
@@ -525,7 +525,7 @@ impl Keys {
                     if member.0 == account && !current(&account) {
                         continue;
                     }
-                    // docs/spec/sync/keys.yaml, Added
+                    // docs/spec/sync/keys.yaml, Owed
                     let since = log.admitted(&member.0).is_some_and(|(_, at)| at >= each.at)
                         || log.removed(&member.0).is_some_and(|at| at >= each.at);
                     let joined = if sealer {
@@ -804,7 +804,7 @@ impl Keys {
         moved
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Deleted
     pub(super) fn delivered_deleted(
         &self,
         store: &storage::Step<'_>,

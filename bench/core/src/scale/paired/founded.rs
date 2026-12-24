@@ -191,7 +191,7 @@ fn member(space: &Value) -> Value {
 
 /// Alice invites bob to `space` by link and bob unlocks it, alice watching the space's members as
 /// the demo's member list does, and adds him (`members:create`), his `Add` owed until she trusts
-/// him (docs/spec/sync/keys.yaml, Added, Trusted): the `keys.unlock` arguments that trust him.
+/// him (docs/spec/sync/keys.yaml, Unverified, Trusted): the `keys.unlock` arguments that trust him.
 fn invited(world: &mut World, space: &Value) -> Result<Value, String> {
     world.call(
         0,

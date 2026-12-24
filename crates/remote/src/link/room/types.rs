@@ -73,7 +73,7 @@ pub struct Member {
     pub devices: Vec<Device>,
 }
 
-/// docs/spec/sync/keys.yaml, Added; docs/spec/sync/peers.yaml, Room
+/// docs/spec/sync/keys.yaml, Learned; docs/spec/sync/peers.yaml, Room
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Deletion {
     pub root: Key,
@@ -130,7 +130,7 @@ pub enum Message {
         log: (u32, u32),
         first: u32,
     },
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Learned
     Delete { deletion: Deletion },
     /// docs/spec/sync/peers.yaml, Projected, Forked
     Frame {

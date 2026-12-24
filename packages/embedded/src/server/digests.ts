@@ -10,7 +10,7 @@ import { Veiled } from "./veiled";
 import type { changeValidator } from "../component/model";
 import type { Installation, Referenced } from "./installation";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
-import type { Added } from "../../../../docs/spec/sync/keys.yaml";
+import type { Forwarded } from "../../../../docs/spec/sync/keys.yaml";
 import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 
 export type Change = Infer<ReturnType<typeof changeValidator>>;
@@ -93,7 +93,7 @@ export class Digests {
     return Digests.#key(this.digest(rowId, Digests.#named(row, refs), omitted), 0);
   }
 
-  /** {@link Added} */
+  /** {@link Forwarded} */
   holds(
     installation: Installation,
     table: string,

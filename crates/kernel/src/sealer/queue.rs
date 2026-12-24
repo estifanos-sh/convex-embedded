@@ -22,12 +22,12 @@ pub(crate) struct Queue {
     rows: BTreeSet<Carrier>,
     /// docs/spec/sync/keys.yaml, Borne
     unrooted: BTreeMap<i64, Vec<Carrier>>,
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Removed
     deleted: BTreeMap<i64, Vec<Carrier>>,
 }
 
 impl Queue {
-    /// docs/spec/sync/keys.yaml, Borne, Added
+    /// docs/spec/sync/keys.yaml, Borne, Preceded
     pub(crate) fn caught(
         &mut self,
         store: &storage::Step<'_>,

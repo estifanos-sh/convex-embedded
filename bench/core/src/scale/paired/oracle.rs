@@ -48,7 +48,7 @@
 //! **keyed**, the deployment holds a keyring of every private space (docs/spec/sync/keys.yaml,
 //! Borne); **excluded**, a device removed from a private space holds no wrap of its newest
 //! generation, and its core opens no block a co-member made there after the removal, at `quiet`
-//! and at `gather` (docs/spec/sync/keys.yaml, Added); **retired**, no forwarded
+//! and at `gather` (docs/spec/sync/keys.yaml, Forwarded); **retired**, no forwarded
 //! call's receipt its writer acknowledged, and no writer's receipts collected by two passes at
 //! once (docs/spec/mutations/admission.yaml, Retired); **online**, each device's open view shows
 //! its page, and its blocks as the deployment holds them, every level of its body in order; **answered**, each view of a room page
@@ -193,7 +193,7 @@ pub(super) enum Act {
     },
     /// Device `at` removes its co-member from the space it shared with them (`members:remove`
     /// from its Members sheet), keyless or sealed as it made it (docs/spec/sync/keys.yaml,
-    /// Added). Where `named`, the co-member's id comes from `members:named`, as a removal
+    /// Removed). Where `named`, the co-member's id comes from `members:named`, as a removal
     /// offered beside a mention finds it, which returns no `readers` row, so the device holds none.
     Expel {
         at: usize,
@@ -457,7 +457,7 @@ pub(super) enum Act {
         at: usize,
     },
     /// Carol, a new account, launches the demo on a fresh device and creates a space in the turn
-    /// she signs in, as a sign-up that makes a note at once (docs/spec/sync/keys.yaml, Added).
+    /// she signs in, as a sign-up that makes a note at once (docs/spec/sync/keys.yaml, Founded).
     Launch,
     /// Device `at`'s file system refuses its host's next marker write, as a full or failing disk
     /// does, offered while the device is linked, so the write it refuses holds room frames
@@ -2742,7 +2742,7 @@ impl Rooms {
     }
 
     /// Whether a device removed from a private space opens a block a co-member made in it after
-    /// the removal, from its own core's store (**excluded**, docs/spec/sync/keys.yaml, Added;
+    /// the removal, from its own core's store (**excluded**, docs/spec/sync/keys.yaml, Removed;
     /// docs/spec/sync/peers.yaml, Room).
     fn opened(&mut self) -> Result<(), String> {
         let private: Vec<serde_json::Value> = self
@@ -3431,7 +3431,7 @@ impl Rooms {
             }
             Then::Space | Then::Left if !self.own(at) => Expect::Refuses {
                 codes: UNHELD,
-                rule: "docs/spec/sync/keys.yaml, Added",
+                rule: "docs/spec/sync/keys.yaml, Forwarded",
             },
             // The handler runs before its sealed arguments seal at the commit, so the
             // application's own refusal of a caller it does not admit comes first.
@@ -9527,7 +9527,7 @@ impl Rooms {
                 }
             }
         }
-        // docs/spec/sync/keys.yaml, Added, Generation
+        // docs/spec/sync/keys.yaml, Removed, Generation
         let (accounts, wraps) = (
             self.world.socket.rows("accounts")?,
             self.world.socket.rows("wraps")?,

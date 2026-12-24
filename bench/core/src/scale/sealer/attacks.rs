@@ -472,7 +472,7 @@ fn inflated(deployment: &Deployment) -> Value {
 
 /// N3 and N15: a removal owed, unanswered, answered with an error and with an inflated head, each
 /// time sealing at once under the newest ordered generation, as a removal the deployment has not
-/// ordered holds nothing back (docs/spec/sync/keys.yaml, Added); then a read, the removal signed
+/// ordered holds nothing back (docs/spec/sync/keys.yaml, Residual); then a read, the removal signed
 /// again and ordered, sealing under its generation.
 fn pending(seed: Digest, n: usize, attacked: &mut Attacked) -> Result<(), String> {
     let mut vault = vault(seed, "pending", n)?;

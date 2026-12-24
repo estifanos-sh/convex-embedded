@@ -1,4 +1,4 @@
-//! docs/spec/sync/keys.yaml, Added, Generation
+//! docs/spec/sync/keys.yaml, Removed, Detached, Generation
 
 use super::{
     Account, Anchor, BTreeMap, BTreeSet, Digest, Draft, Entropy, Entry, Generation, KEY_ID, Key,
@@ -112,7 +112,7 @@ impl Keys {
             .find_map(|member| self.rings.get(member)?.unsuited())
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Removed
     pub(super) fn remove(
         &mut self,
         entropy: &mut Entropy,
@@ -135,7 +135,7 @@ impl Keys {
         let user = Name::Account {
             user: owed.user.clone(),
         };
-        // docs/spec/sync/keys.yaml, Added
+        // docs/spec/sync/keys.yaml, Removed
         let removed: Vec<Digest> = audience
             .ring
             .named
@@ -152,7 +152,7 @@ impl Keys {
             .collect();
         let newest = audience.opened.keys().next_back().copied();
         if removed.is_empty() {
-            // docs/spec/sync/keys.yaml, Added
+            // docs/spec/sync/keys.yaml, Removed
             let cleared = audience.ring.named.iter().any(|root| {
                 log.removed(root).is_some_and(|at| at >= owed.at)
                     && self
@@ -161,18 +161,18 @@ impl Keys {
                         .get(root)
                         .is_some_and(|account| account.names(&user))
             });
-            // docs/spec/sync/keys.yaml, Added
+            // docs/spec/sync/keys.yaml, Removed
             if (cleared && !log.removing()) || log.rooted(named, &own).is_err() {
                 self.pay(owed);
             } else if gone {
-                // docs/spec/sync/keys.yaml, Added
+                // docs/spec/sync/keys.yaml, Owed
                 let key = (name.0.clone(), name.1.clone(), owed.user.clone());
                 self.pend(key, &owed.member, Some(owed.at), owed.push);
                 self.pay(owed);
             }
             return Ok(false);
         }
-        // docs/spec/sync/keys.yaml, Added, Generation
+        // docs/spec/sync/keys.yaml, Departed, Generation
         if removed.contains(&own) || matches!(named, Name::Row { keyed: false, .. }) {
             return self.depart(name, &removed, owed);
         }
@@ -190,7 +190,7 @@ impl Keys {
         self.rekey(entropy, name, &removed, vec![owed], None)
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Departed
     fn depart(
         &mut self,
         name: &(String, String),
@@ -324,7 +324,7 @@ impl Keys {
                     && !dropped.contains(*member)
                     && log.rooted(named, member).is_ok())
         }) {
-            // docs/spec/sync/keys.yaml, Added, Generation
+            // docs/spec/sync/keys.yaml, Judged, Generation
             if self.rings.get(member).is_some_and(|ring| !ring.active()) {
                 return Ok(false);
             }
@@ -510,7 +510,7 @@ impl Keys {
         Ok(true)
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Requeued
     /// docs/spec/sync/keys.yaml, Anchored, Trusted
     fn rejoining(
         &self,

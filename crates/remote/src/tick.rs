@@ -160,7 +160,7 @@ pub struct ChangedRow {
     pub fields: Vec<String>,
     /// docs/spec/queries/watches.yaml, Paged
     pub paged: bool,
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Deleted
     pub deleted: bool,
 }
 

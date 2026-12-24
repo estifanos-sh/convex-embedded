@@ -54,7 +54,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Owed
     pub(crate) fn owe(&mut self, owed: Owed) {
         if owed.user != self.user {
             self.named_user(&owed.user);
@@ -98,7 +98,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Owed
     pub(super) fn names(&self, name: &(String, String), user: &str) -> Option<bool> {
         let audience = self.audiences.get(name)?;
         let (log, named) = (audience.ring.log.as_ref()?, audience.ring.name()?);
@@ -137,7 +137,7 @@ impl Keys {
         rows
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Owed
     pub(crate) fn length(&self, table: &str, row: Option<String>) -> u64 {
         row.and_then(|row| self.audiences.get(&(table.to_owned(), row)))
             .and_then(|audience| audience.ring.log.as_ref())
@@ -192,12 +192,12 @@ impl Keys {
         Some(owed)
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Owed
     pub(crate) fn wake_row(&mut self, table: &str, row: &str) {
         self.owed.wake_row(&(table.to_owned(), row.to_owned()));
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Owed
     pub(super) fn concerns(&self, answers: &[remote::KeyringAnswer]) -> Vec<Concern> {
         let rooted = |id: u64| {
             self.sent_call(id)
@@ -230,7 +230,7 @@ impl Keys {
             .collect()
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Unpaid
     pub(super) fn concerned(&mut self, concerns: Vec<Concern>) {
         for concern in concerns {
             match concern {
@@ -253,12 +253,12 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Unpaid
     pub(super) fn under(&mut self, under: Option<(Digest, u64)>) {
         self.owed.under(under);
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Owed
     pub(super) fn owed_woken(&mut self) -> Vec<Owed> {
         self.owed.take()
     }
@@ -285,7 +285,7 @@ impl Keys {
         self.unkept.owed.push(owed);
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Requeued
     pub(super) fn readd(&mut self, removed: &Owed, length: u64) {
         self.seats
             .touch(&(removed.table.clone(), removed.row.clone()));
@@ -752,7 +752,7 @@ pub(crate) fn kept_calls(staged: &[Vec<u8>], append: &[u8]) -> Option<Vec<Object
         .collect()
 }
 
-/// docs/spec/sync/keys.yaml, Added
+/// docs/spec/sync/keys.yaml, Owed
 pub(super) enum Concern {
     Row((String, String)),
     Root(Digest),
@@ -760,7 +760,7 @@ pub(super) enum Concern {
     Every,
 }
 
-/// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
+/// docs/spec/sync/keys.yaml, Owed; docs/spec/sync/sealer.yaml, Owes
 #[derive(Default)]
 pub(super) struct Ledger {
     debts: BTreeMap<Debt, Lodged>,
@@ -886,7 +886,7 @@ impl Ledger {
         self.woken.extend(self.debts.keys().cloned());
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Unpaid
     fn under(&mut self, under: Option<(Digest, u64)>) {
         if self.under != under {
             self.under = under;
@@ -948,7 +948,7 @@ impl Ledger {
             .map(|(key, lodged)| (key, &lodged.owed))
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Owed
     pub(super) fn range_mut(
         &mut self,
         from: std::ops::RangeFrom<Debt>,

@@ -825,7 +825,7 @@ pub struct AuthoritativeApplyResult {
     pub reroots: Vec<RetainedRevision>,
     /// docs/spec/queries/watches.yaml, Paged
     pub disclosed: FxHashSet<super::doc::RowKey>,
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Deleted
     pub deleted: FxHashSet<super::doc::RowKey>,
     /// docs/spec/queries/watches.yaml, `OwnWrites`
     pub kept: Vec<super::doc::RowKey>,

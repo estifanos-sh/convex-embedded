@@ -68,7 +68,7 @@ async function readerOf(ctx: QueryCtx, space: GenericId<"spaces">, user: string)
  * Seats the caller, a member of `space` whom no `readers` row names, in the space's keyring: their
  * own device inserts the row, as the keyring's membership is only ever a member's own write, and
  * where no device seated the space yet, as for a space the deployment's own code made
- * (`samples.ts`), that insert roots its keyring (docs/spec/sync/keys.yaml, Added, Borne). Every
+ * (`samples.ts`), that insert roots its keyring (docs/spec/sync/keys.yaml, Founded, Borne). Every
  * app calls it as a space opens that `get` answers unseated; a caller already seated writes nothing.
  */
 export const seat = replicated.mutation({
@@ -131,7 +131,7 @@ export const join = replicated.mutation({
 
 /**
  * Deletes a space, which only an owner may, at once and for good. Its `readers` go in this call:
- * only a member's own device deletes a keyring's membership (docs/spec/sync/keys.yaml, Added), so
+ * only a member's own device deletes a keyring's membership (docs/spec/sync/keys.yaml, Refused), so
  * the owner's run removes every member from the space's keyring. Its `members`, its name and the
  * space row go with them, so every access check refuses what is left; `sweep` deletes the rest,
  * as many pages a transaction as its limits have room for, since a space's pages have no bound

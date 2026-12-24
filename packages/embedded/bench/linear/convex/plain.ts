@@ -116,7 +116,7 @@ export const nests = mutationGeneric({
 /**
  * A membership row of `user` in `vault` written around the replicated builders, as a dashboard
  * edit is: the forgery the `sealed` check delivers, which wraps nobody
- * (docs/spec/sync/keys.yaml, Added).
+ * (docs/spec/sync/keys.yaml, Refused).
  */
 export const forge = mutationGeneric({
   args: { vault: v.id("vaults"), user: v.string() },

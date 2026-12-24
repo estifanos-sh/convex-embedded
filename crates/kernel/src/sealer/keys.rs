@@ -605,7 +605,7 @@ impl Ring {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Judged
     fn agree(&mut self, root: Digest, unkept: &mut KeyringsHeld) {
         if self.split() {
             self.condition = Condition::default();
@@ -1212,7 +1212,7 @@ impl Audience {
     }
 }
 
-/// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
+/// docs/spec/sync/keys.yaml, Owed; docs/spec/sync/sealer.yaml, Owes
 type Owed = KeyringOwed;
 
 /// docs/spec/sync/sealer.yaml, Owes
@@ -1257,7 +1257,7 @@ pub(crate) struct Seated {
     pub(crate) before: Vec<Vec<(Digest, room::Era)>>,
     /// docs/spec/sync/peers.yaml, Room
     pub(crate) read: bool,
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Deleted
     pub(crate) deleted: Vec<(Digest, u32)>,
     /// docs/spec/sync/peers.yaml, Checked
     pub(crate) tables: room::Tables,
@@ -1347,15 +1347,15 @@ pub(crate) struct Keys {
     audiences: Stamped<(String, String), Tended>,
     /// docs/spec/sync/keys.yaml, Trusted
     users: Stamped<String, Option<Vec<Digest>>>,
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Deleted
     deleted: BTreeMap<(String, String, String), Deleted>,
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Unverified
     unknown: BTreeSet<(String, String, String)>,
     /// docs/spec/sync/keys.yaml, Anchored
     rows: BTreeMap<(String, String, String), BTreeSet<String>>,
     /// docs/spec/sync/keys.yaml, Added
     unadded: BTreeSet<(String, String, String)>,
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Owed
     pruning: BTreeSet<(String, String)>,
     named: BTreeSet<String>,
     /// docs/spec/sync/keys.yaml, Appended, Trusted
@@ -1492,7 +1492,7 @@ pub(crate) struct Keys {
     convicted: BTreeSet<[u8; 32]>,
     /// docs/spec/sync/keys.yaml, Borne
     borne: BTreeMap<Digest, (String, String)>,
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Healed
     healing: BTreeMap<(String, String), (Digest, Digest)>,
     /// docs/spec/sync/keys.yaml, Recovery
     confirmed: Option<Digest>,
@@ -1588,7 +1588,7 @@ pub(crate) struct Counted {
     pub(crate) restaled: u64,
     /// docs/spec/sync/keys.yaml, Trusted; docs/spec/sync/sealer.yaml, Counted
     pub(crate) leaned: u64,
-    /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Counted
+    /// docs/spec/sync/keys.yaml, Owed; docs/spec/sync/sealer.yaml, Counted
     pub(crate) owing: u64,
     /// docs/spec/sync/keys.yaml, Hosted; docs/spec/sync/sealer.yaml, Counted
     pub(crate) unminting: u64,
@@ -2117,7 +2117,7 @@ impl Keys {
 /// docs/spec/sync/keys.yaml, Succeeded
 type Branch = (u64, Digest, [u8; 32]);
 
-/// docs/spec/sync/keys.yaml, Added
+/// docs/spec/sync/keys.yaml, Judged
 fn placed(entries: &[Value]) -> Vec<(u64, &[u8])> {
     let mut read: Vec<(u64, &[u8])> = entries
         .iter()
@@ -2131,7 +2131,7 @@ fn placed(entries: &[Value]) -> Vec<(u64, &[u8])> {
     read
 }
 
-/// docs/spec/sync/keys.yaml, Added
+/// docs/spec/sync/keys.yaml, Judged
 fn agrees(ring: &Ring, read: &[(u64, &[u8])]) -> bool {
     read.iter().any(|&(at, bytes)| {
         let held = usize::try_from(at).ok().and_then(|at| ring.stored.get(at));
@@ -2139,7 +2139,7 @@ fn agrees(ring: &Ring, read: &[(u64, &[u8])]) -> bool {
     })
 }
 
-/// docs/spec/sync/keys.yaml, Added
+/// docs/spec/sync/keys.yaml, Judged
 fn apart(ring: &Ring, read: &[(u64, &[u8])]) -> bool {
     let twice = read
         .windows(2)
@@ -2294,12 +2294,12 @@ fn keyed(bytes: &[Vec<u8>], keyed: Option<(usize, &[KeyringRecipient])>) -> Vec<
         .collect()
 }
 
-/// docs/spec/sync/keys.yaml, Added
+/// docs/spec/sync/keys.yaml, Deleted
 struct Deleted {
     member: String,
     at: Option<u64>,
     accounts: Option<Vec<Digest>>,
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Deleted
     queued: u64,
 }
 
@@ -2312,7 +2312,7 @@ fn audience_name(name: &(String, String)) -> Name {
     }
 }
 
-/// docs/spec/sync/keys.yaml, Added
+/// docs/spec/sync/keys.yaml, Deleted
 fn pending(name: &(String, String), log: &Log, accounts: &[Digest], at: u64) -> bool {
     let named = audience_name(name);
     accounts.iter().any(|root| {
@@ -2320,14 +2320,14 @@ fn pending(name: &(String, String), log: &Log, accounts: &[Digest], at: u64) -> 
     })
 }
 
-/// docs/spec/sync/keys.yaml, Added
+/// docs/spec/sync/keys.yaml, Deleted
 fn removed_since(log: &Log, accounts: &[Digest], at: u64) -> bool {
     accounts
         .iter()
         .any(|root| log.removed(root).is_some_and(|removed| removed >= at))
 }
 
-/// docs/spec/sync/keys.yaml, Added
+/// docs/spec/sync/keys.yaml, Deleted
 fn deleted(store: &storage::Step<'_>, table: &str, id: &str) -> Result<bool, StorageError> {
     let Some(row) = RowId::decode(id) else {
         return Ok(false);
@@ -2337,7 +2337,7 @@ fn deleted(store: &storage::Step<'_>, table: &str, id: &str) -> Result<bool, Sto
         && store.remote().doc().base(table, filing.id())?.is_some())
 }
 
-/// docs/spec/sync/keys.yaml, Added
+/// docs/spec/sync/keys.yaml, Deleted
 fn gone(store: &storage::Step<'_>, table: &str, id: &str) -> Result<bool, StorageError> {
     let Some(row) = RowId::decode(id) else {
         return Ok(true);

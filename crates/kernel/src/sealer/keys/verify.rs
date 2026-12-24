@@ -358,7 +358,7 @@ impl Keys {
         ))
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Inherited
     pub(super) fn own_deletes(
         &self,
         name: &(String, String),

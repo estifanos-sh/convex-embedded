@@ -366,7 +366,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Owed
     pub(super) fn wake_user(&mut self, user: &str) {
         self.owed.wake_user(user);
     }

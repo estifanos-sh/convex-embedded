@@ -788,7 +788,7 @@ export const named = replicated.query({
 });
 
 /** `vault`'s memberships: the `moved` row's member sheet, held by the member who removes another,
- * so its own run deletes the row it reads (docs/spec/sync/keys.yaml, Added). */
+ * so its own run deletes the row it reads (docs/spec/sync/keys.yaml, Removed). */
 export const members = replicated.query({
   args: { vault: v.id("vaults") },
   handler: async (ctx, { vault }) =>

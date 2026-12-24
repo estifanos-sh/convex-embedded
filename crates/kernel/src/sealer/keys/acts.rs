@@ -281,7 +281,7 @@ impl Keys {
         })
     }
 
-    /// docs/spec/sync/keys.yaml, Added, Unlocked
+    /// docs/spec/sync/keys.yaml, Unverified, Unlocked
     fn unverified(&self) -> Vec<(String, Unverified)> {
         let mut users: BTreeMap<String, Unverified> = BTreeMap::new();
         for owed in self.owed.values() {

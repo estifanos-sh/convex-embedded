@@ -21,7 +21,7 @@ import { Lineages } from "./lineage";
 import { Reads } from "./reads";
 import { Watched, type Cell } from "./watched";
 import type { Bases } from "./bases";
-import type { Added, Gone } from "../../../../docs/spec/sync/keys.yaml";
+import type { Gone, Forwarded } from "../../../../docs/spec/sync/keys.yaml";
 import type { Installation } from "./installation";
 import type { Minted, Paginated, QueryRow } from "./query";
 import { Bounds } from "./bounds";
@@ -162,7 +162,7 @@ export class Capture implements HostedReader {
   readonly #restoring = new Rows<true>();
   /** {@link Patch} */
   readonly #restores = new Cells();
-  /** {@link Added} */
+  /** {@link Forwarded} */
   readonly #moved = new Rows<true>();
   /** {@link Accessors} */
   readonly #returned = new Returned();
@@ -544,7 +544,7 @@ export class Capture implements HostedReader {
     }
   }
 
-  /** {@link Added} */
+  /** {@link Forwarded} */
   async decides(digests: Digests): Promise<void> {
     if (await this.#decided(digests))
       throw hostedError(
@@ -566,7 +566,7 @@ export class Capture implements HostedReader {
     return false;
   }
 
-  /** {@link Added} */
+  /** {@link Forwarded} */
   protected move(
     table: string,
     id: string,

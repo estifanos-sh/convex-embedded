@@ -19,7 +19,7 @@ impl Keys {
         (answered.is_some() || !roots.is_empty()).then_some(roots)
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Deleted
     pub(super) fn prune(&mut self) {
         let mut keys = BTreeSet::new();
         for (table, row) in std::mem::take(&mut self.pruning) {
@@ -74,7 +74,7 @@ impl Keys {
                 if !pending(&name, log, &accounts, at) && removed_since(log, &accounts, at) {
                     return self.undelete(key);
                 }
-                // docs/spec/sync/keys.yaml, Added
+                // docs/spec/sync/keys.yaml, Deleted
                 if pending(&name, log, &accounts, at) {
                     self.unadded.insert(key.clone());
                 }
@@ -115,7 +115,7 @@ impl Keys {
             || self.vouched(name, log, account, resolve)
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Owed
     pub(super) fn joins(&self, owed: &Owed, name: &(String, String), resolve: Resolve<'_>) -> bool {
         !owed.removed
             && owed.user == self.user
@@ -203,7 +203,7 @@ impl Keys {
         })
     }
 
-    /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Unverified
     pub(super) fn fitting(&self, log: &Log, named: &Name, root: &Digest) -> Option<Vec<Digest>> {
         if self.direct(root) {
             return Some(Vec::new());

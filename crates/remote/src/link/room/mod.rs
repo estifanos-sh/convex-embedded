@@ -54,13 +54,13 @@ pub type Rule =
 /// docs/spec/storage/ids.md, Decoded
 pub type Resolve<'r> = dyn Fn(&str, value::RowId<'_>) -> Result<Option<String>, StorageError> + 'r;
 
-/// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Added
+/// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Learned
 enum Deleted {
-    /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Learned
     Refused,
-    /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Learned
     Held,
-    /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Learned
     New([u8; 32]),
 }
 

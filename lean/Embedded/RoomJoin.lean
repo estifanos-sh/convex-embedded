@@ -189,7 +189,7 @@ def admits (L : List J) (e x : Nat) : Bool :=
 inductive Step : List J → List J → Prop where
   | mint (L : List J) (e : Nat) (h : L.contains (.invite e) = false) : Step L (L ++ [.invite e])
   | file (L : List J) (e x : Nat) (h : live L e = true) : Step L (L ++ [.join e x])
-  /-- The application's join mutation, refused under no kept join of its caller (Added). -/
+  /-- The application's join mutation, refused under no kept join of its caller (Admitted). -/
   | admit (L : List J) (e x : Nat) (h : live L e = true) (hk : kept e L = some x) :
       Step L (L ++ [.admitted e x])
   | release (L : List J) (e x : Nat) (h : live L e = true) (ha : L.contains (.admitted e x)) :
