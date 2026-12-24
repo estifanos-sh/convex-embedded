@@ -10,6 +10,17 @@ nothing checks that the caller may read the field, so a record naming a field it
 read has that field's head handed into an argument its handler can store or throw: a cross-field
 disclosure (principles.yaml, Authorization).
 
+The gate serves two kinds of row, and sits before the read for each: a field-log row in
+`Bases.authored` before the `based` read, and a held row in the crossing's `#record` before
+`heads.prepare` reads the field. A held row's read feeds three channels, so a gate after it closes
+none: `prepared.argued` hands the head into the argument (the same disclosure), `#stale` compares
+the head with the argument as sent and answers `stale` or files (an equality oracle: a cap-less
+caller learns whether a foreign field equals its guess, the value never handed), and the ops are
+judged against the head (refusal codes and the rekey answer reveal its structure). Verifying the cap
+before `heads.prepare` closes all three, because the gate's decision reads only the cap, never the
+head (`foreign_hides_head`). A held row with no argument is gated the same way; an honest held write
+holds a cap of the field it writes, so only a forged or foreign one is refused.
+
 A design that hands only a value the caller's cap is minted over closes the disclosure but does not
 converge: a current member saving a field another writer typed has a stale digest, so it renews
 forever as the head keeps moving, and one unanswered push blocks every later write (principles.yaml,
@@ -226,6 +237,15 @@ theorem split_guarded : split.guarded ∧ before split = .committedHead := ⟨by
 
 /-- A field with no head is handed nothing, needing no cap. -/
 theorem absent_ok : before absent = .noHead := by decide
+
+/-- The gate's refusal of a cap-less, non-own caller does not depend on the head: for any head
+value the outcome is the same, so the caller learns nothing of the head — not its value, and not
+whether it equals a guess (the held-row `#stale` equality oracle E1 found). The read that would feed
+every channel never runs. -/
+theorem foreign_hides_head (u v : Nat) :
+    before { foreign with head := some u } = before { foreign with head := some v } := by
+  unfold before Row.ownFresh Row.withinBound Row.verifyingCap
+  simp [foreign]
 
 /-- The disclosure is closed: the head could reach the caller only within the bound (a value it
 holds) or as a guarded member who wrote the named field and whom the application allowed. A caller
