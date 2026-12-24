@@ -8,6 +8,13 @@
 //! file, whose sender handle only the file's own bytes carry, drawn offline and still unanswered
 //! once Alice removed him, while a file named after his record was answered goes out with no append
 //! ahead of it. A push sealing nothing reads no sender record to decide its order.
+//!
+//! A record the deployment refuses refuses the writes sealed under it, and those alone. Bob's first
+//! sealed write to a vault waits offline while Alice removes him from it: his write to another
+//! vault, made behind it, lands; once she seats him again his next write lands; and seated again
+//! before he reconnects, the waiting write itself lands. An append that fails untyped decides
+//! nothing: the write waits, and lands once the append is answered. Neither does a reset
+//! (docs/spec/sync/reset.md, Refused), beside a write whose record was filed before it.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -465,6 +472,163 @@ fn answered(pack: &str, program: &str, dir: &Path) -> Result<Option<bool>, Strin
     ))
 }
 
+/// What became of Bob's writes: the refused ones his device tells of, the calls his outbox still
+/// holds, and whether Alice reads the pay his last one set.
+#[derive(Debug, PartialEq, Eq)]
+struct Told {
+    refused: usize,
+    queued: usize,
+    landed: bool,
+}
+
+/// The pay of every write [`Told`] names as Bob's last.
+const LAST: f64 = 7.0;
+
+/// Bob's device relaunched, then what became of his writes, the last to `vault`.
+fn told(world: &mut World, vault: &Vault) -> Result<Told, String> {
+    world.restart_between(1, true, &|_| Ok(()))?;
+    world.settle()?;
+    let refused = world.call(1, CallKind::Query, "vaults:refusedPays", &object(&[]))?;
+    let refused = refused.as_array().ok_or("no list of refused pays")?.len();
+    let mut queued = 0;
+    world
+        .peer(1)?
+        .driven
+        .core
+        .outbox_calls(&mut |_| queued += 1)
+        .map_err(|error| error.to_string())?;
+    Ok(Told {
+        refused,
+        queued,
+        landed: landed(world, vault)?,
+    })
+}
+
+/// Whether Alice reads the pay Bob's last write to `vault` set.
+fn landed(world: &mut World, vault: &Vault) -> Result<bool, String> {
+    let read = object(&[("secret", vault.secret.clone())]);
+    watch(world, 0, PAID, "vaults:secret", &read)?;
+    let row = world.call(0, CallKind::Query, "vaults:secret", &read)?;
+    let salary = row.get("pay").and_then(|pay| pay.get("salary"));
+    Ok(salary == Some(&Value::Float64(LAST)))
+}
+
+/// Bob, offline, makes his first sealed write to `vault`, and Alice removes him from it.
+fn outed(world: &mut World, vault: &Vault) -> Result<(), String> {
+    let bob = member(world, &vault.local, "bob")?;
+    world.network(1, false)?;
+    repay(world, 1, vault, "ordered", 2.0)?;
+    let gone = object(&[("vault", vault.local.clone()), ("user", Value::String(bob))]);
+    world.call(0, CallKind::Mutation, "vaults:remove", &gone)?;
+    world.settle()
+}
+
+/// Bob writes to two vaults offline, and is removed from the first.
+fn spaces(pack: &str, program: &str, dir: &Path) -> Result<Told, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let other = opened(&mut world, 1, "other")?;
+    let vault = opened(&mut world, 1, "ordered")?;
+    let secret = object(&[("secret", vault.secret.clone())]);
+    watch(&mut world, 1, PAID + 10, "vaults:secret", &secret)?;
+    let named = object(&[("vault", vault.hosted.clone())]);
+    watch(&mut world, 1, VAULT + 10, "vaults:named", &named)?;
+    let members = object(&[("vault", vault.local.clone())]);
+    watch(&mut world, 0, MEMBERS + 10, "vaults:members", &members)?;
+    outed(&mut world, &vault)?;
+    repay(&mut world, 1, &other, "ordered", LAST)?;
+    world.network(1, true)?;
+    world.settle()?;
+    told(&mut world, &other)
+}
+
+/// Bob is removed, reconnects, and is seated again before he writes once more.
+fn reseated(pack: &str, program: &str, dir: &Path) -> Result<Told, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let vault = opened(&mut world, 1, "ordered")?;
+    outed(&mut world, &vault)?;
+    world.network(1, true)?;
+    world.settle()?;
+    seated(&mut world, 1, &vault.local)?;
+    repay(&mut world, 1, &vault, "ordered", LAST)?;
+    world.settle()?;
+    told(&mut world, &vault)
+}
+
+/// Bob's sealed write waits offline as the deployment's state comes to stand under another wire
+/// contract, his sender record `filed` by an earlier write or refused `EMBEDDED_PROTOCOL_MISMATCH`
+/// ahead of the reset his return begins (docs/spec/sync/reset.md, Refused).
+fn reset(pack: &str, program: &str, dir: &Path, filed: bool) -> Result<Told, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let vault = opened(&mut world, 1, "ordered")?;
+    if filed {
+        repay(&mut world, 1, &vault, "ordered", 2.0)?;
+        world.settle()?;
+    }
+    world.network(1, false)?;
+    repay(&mut world, 1, &vault, "ordered", LAST)?;
+    world.socket.rotate()?;
+    let frames = heard(&mut world, 1, |world| {
+        world.network(1, true)?;
+        world.settle()
+    })?;
+    if filed == mismatched(&frames) {
+        return Err(format!(
+            "his record's append refused by the reset: {}",
+            !filed
+        ));
+    }
+    told(&mut world, &vault)
+}
+
+/// Whether an append carrying a sender record was refused `EMBEDDED_PROTOCOL_MISMATCH`.
+fn mismatched(frames: &[String]) -> bool {
+    let parsed: Vec<serde_json::Value> = frames
+        .iter()
+        .filter_map(|frame| serde_json::from_str(frame).ok())
+        .collect();
+    parsed
+        .iter()
+        .filter(|frame| {
+            frame["udfPath"] == "_embedded/keyrings:append"
+                && frame["args"][0]["senders"]
+                    .as_array()
+                    .is_some_and(|senders| !senders.is_empty())
+        })
+        .any(|append| {
+            parsed.iter().any(|frame| {
+                frame["type"] == "MutationResponse"
+                    && frame["requestId"] == append["requestId"]
+                    && frame["result"]
+                        .as_str()
+                        .is_some_and(|result| result.contains("EMBEDDED_PROTOCOL_MISMATCH"))
+            })
+        })
+}
+
+/// [`reset`], his record refused by it.
+fn unfiled(pack: &str, program: &str, dir: &Path) -> Result<Told, String> {
+    reset(pack, program, dir, false)
+}
+
+/// [`reset`], his record filed before it.
+fn refiled(pack: &str, program: &str, dir: &Path) -> Result<Told, String> {
+    reset(pack, program, dir, true)
+}
+
+/// Bob's first sealed write, its record's append failing untyped until he reconnects.
+fn undecided(pack: &str, program: &str, dir: &Path) -> Result<Told, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let vault = opened(&mut world, 1, "ordered")?;
+    world.socket.fail(Some("_embedded/keyrings:append"))?;
+    repay(&mut world, 1, &vault, "ordered", LAST)?;
+    world.settle()?;
+    if landed(&mut world, &vault)? {
+        return Err("his write went out ahead of its record".to_owned());
+    }
+    world.socket.fail(None)?;
+    told(&mut world, &vault)
+}
+
 /// Plays `scenario` in a directory of its own under `dir`, removed after.
 pub(super) fn apart<T>(
     dir: &Path,
@@ -480,6 +644,9 @@ pub(super) fn apart<T>(
 
 /// One play of the row: whether its push went out after its record's append was answered.
 type Scenario = fn(&str, &str, &Path) -> Result<Option<bool>, String>;
+
+/// One play of a refusal's row: what became of the writes.
+type Refusal = fn(&str, &str, &Path) -> Result<Told, String>;
 
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
@@ -528,6 +695,55 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         println!(
             "{}",
             gate(ITEM, row, "pushes ahead", (1, 1), (at, at), &bound, held)
+        );
+    }
+    let refusals: [(&str, &str, Refusal, usize); 5] = [
+        (
+            "spaces",
+            "a member removed from one vault while his first sealed write to it waited hears that write refused, and his write to another vault behind it lands",
+            spaces,
+            1,
+        ),
+        (
+            "reseated",
+            "a member removed while his first sealed write waited, then seated again, hears that write refused, and his next one lands",
+            reseated,
+            1,
+        ),
+        (
+            "undecided",
+            "a first sealed write whose record's append failed untyped waits, and lands once the append is answered",
+            undecided,
+            0,
+        ),
+        (
+            "reset",
+            "a first sealed write whose record a reset refused is not refused with it, and lands and opens once the reset ends",
+            unfiled,
+            0,
+        ),
+        (
+            "refiled",
+            "a sealed write waiting as a reset begins, its record filed before, lands and opens once the reset ends",
+            refiled,
+            0,
+        ),
+    ];
+    for (name, row, scenario, refused) in refusals {
+        let expected = Told {
+            refused,
+            queued: 0,
+            landed: true,
+        };
+        let (held, bound) = match apart(&dir, name, |dir| scenario(pack, program, dir)) {
+            Ok(told) => (told == expected, format!("{told:?}")),
+            Err(error) => (false, error),
+        };
+        pass &= held;
+        let at = u64::from(!held);
+        println!(
+            "{}",
+            gate(ITEM, row, "writers misled", (1, 1), (at, at), &bound, held)
         );
     }
     let row = "a push sealing nothing reads no sender record to decide its order";

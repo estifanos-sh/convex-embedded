@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core ordered record",
+  "gate": "a first sealed write whose record a reset refused is not refused with it, and lands and opens once the reset ends",
+  "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+  "cause": "outbox format 25 keeps no sender record with its call: the reset empties the store, the unanswered record with it, and the write lands under a key no record names. The same write opens where its record was filed before the reset (the row beside it)"
+}
