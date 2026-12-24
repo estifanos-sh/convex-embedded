@@ -116,7 +116,7 @@ impl Identity<'_> {
 
     /// docs/spec/storage/outbox.md, Stale; docs/spec/sync/auth/partitions.yaml, Clear;
     /// docs/spec/sync/peers.yaml, Forked
-    pub fn clear(&self, rooms: &[(String, sequence::room::Author)]) -> Result<(), StorageError> {
+    pub fn clear(&self, rooms: &[(String, sequence::room::Author)]) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             let identity_key = txn.identity_key.read();
             if txn.bootstrap_i64_read(crate::keyspace::bootstrap::ACTIVE_GENERATION_KEY)?
@@ -190,7 +190,7 @@ impl Identity<'_> {
             if !kept {
                 txn.store().reset_commit_seq_cache(0);
             }
-            Ok(())
+            Ok(kept)
         })
     }
 }

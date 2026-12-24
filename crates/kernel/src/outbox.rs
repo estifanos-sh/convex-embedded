@@ -635,6 +635,22 @@ impl Outbox {
         }
     }
 
+    /// docs/spec/storage/outbox.md, Crossed; docs/spec/sync/auth/partitions.yaml, Clear
+    pub(crate) fn cleared(&mut self, queued: bool) {
+        if !queued {
+            return self.emptied();
+        }
+        self.acks.emptied();
+        for call in self.tracking.clone() {
+            if !matches!(
+                self.tracked(call),
+                Some(Tracked::Forwarded(_) | Tracked::Reopened(_))
+            ) {
+                self.cross(call);
+            }
+        }
+    }
+
     /// docs/spec/storage/outbox.md, Crossed
     pub(crate) fn witness(&self, call: CallId) -> storage::Witness {
         self.calls

@@ -53,10 +53,11 @@ Clear:
     (storage/outbox.md, Kept, Restored). Its rooms' records go with it, but for each room's own last header, so the
     device's room chain continues when its logs seat it again (sync/peers.yaml, Room, Forked).
     Its count of landings goes on: the clear takes the next, and lets every one before it go
-    (fields/base.yaml, Unwritten), so a declared write typed before the clear, whether made after it
-    or waiting since, is refused (runtime/kernel.yaml, Passed) (`lean/Embedded/Unwritten.lean`,
-    `cleared_unnamed`, `restarted_deletes`), except one of a field whose held state a queued record
-    keeps here, which that field's own sequence judges (fields/base.yaml, Restart).
+    (fields/base.yaml, Unwritten), so a declared write typed before the clear is refused: one that
+    waited across it is crossed (storage/outbox.md, Crossed), and one made after it names a landing
+    let go (runtime/kernel.yaml, Passed) (`lean/Embedded/Unwritten.lean`, `cleared_unnamed`,
+    `restarted_deletes`), except of a field whose held state a queued record keeps here, which that
+    field's own sequence judges (fields/base.yaml, Restart).
     With nothing queued it takes a new replica at once; else its replica is reclaimed
     through the queue's last counter, so the queued records go under it until answered, a push
     the clear met on the wire landing once, and it then takes a new replica (sync/reclaim.yaml,

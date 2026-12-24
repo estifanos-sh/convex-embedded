@@ -231,7 +231,7 @@ impl Bench {
     /// docs/spec/sync/auth/partitions.yaml, Clear
     pub fn cleared(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         let anchors = self.rooms.clear();
-        store.identity().clear(&anchors)
+        store.identity().clear(&anchors).map(drop)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Keyrings

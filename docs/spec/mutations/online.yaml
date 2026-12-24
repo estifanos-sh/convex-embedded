@@ -133,21 +133,22 @@ Unheld:
 
 Crossed:
   rule: >-
-    A store just emptied holds no evidence of absence, so a sealed call its outbox carried across
-    the emptying, crossed (storage/outbox.md, Crossed), whose run throws after a read the store
-    holds no evidence for, is refused `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld) in place of its
-    throw: a sealed call is never handed to the deployment (fields/sealed.yaml, Unkeyed), so its
-    throw would be final and could be false. A read has evidence when the store holds the row a
-    `get` found, or holds its whole range, which only a table the device keeps (a local table,
-    which the outbox restores whole) is; a stream, page, search page or count over a replicated
-    table, or a missed `get` of one, has none, whether the call reads it or a query it nests does.
-    The refusal is the one a waiting call refused meets: it answers its caller, or a laid call with
-    none left is kept as a `rejected` revision of the call holding its arguments as laid
-    (mutations/revisions.yaml, Called; fields/sealed.yaml, Relaid), never the opened text, and an
-    unlaid call with none left keeps nothing, as it was never accepted. A throw after reads that
-    all have evidence keeps the application's error, a run that returns commits, and a call not
-    sealed or not crossed runs as every call does (`lean/Embedded/Crossed.lean`, `crossed_unheld`,
-    `held_kept`, `unsealed_kept`, `uncrossed_kept`).
+    A store just emptied, or cleared (sync/auth/partitions.yaml, Clear), holds no evidence of
+    absence, so a sealed call that waited across it, crossed (storage/outbox.md, Crossed), whose run
+    throws after a read the store holds no evidence for, is refused `EMBEDDED_UNHELD`
+    (errors/codes.yaml, Unheld) in place of its throw: a sealed call is never handed to the
+    deployment (fields/sealed.yaml, Unkeyed), so its throw would be final and could be false. A read
+    has evidence when the store holds the row a `get` found, or holds its whole range, which only a
+    table the device keeps (a local table, which the outbox restores whole) is; a stream, page,
+    search page or count over a replicated table, or a missed `get` of one, has none, whether the
+    call reads it or a query it nests does. The refusal is the one a waiting call refused meets: it
+    answers its caller, or a laid call with none left is kept as a `rejected` revision of the call
+    holding its arguments as laid (mutations/revisions.yaml, Called; fields/sealed.yaml, Relaid),
+    never the opened text, and an unlaid call with none left keeps nothing, as it was never
+    accepted. A throw after reads that all have evidence keeps the application's error, a run that
+    returns commits, and a call not sealed or not crossed runs as every call does
+    (`lean/Embedded/Crossed.lean`, `crossed_unheld`, `held_kept`, `unsealed_kept`,
+    `uncrossed_kept`).
   from:
     [
       Unheld,

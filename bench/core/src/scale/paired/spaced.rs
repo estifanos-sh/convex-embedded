@@ -95,6 +95,8 @@ const STAYED_RED: &str = "a member whose page was handed a landing before anothe
 const CLEARED_RED: &str = "a member who only read a text clears their data, and another member's mark lands after it: a keystroke they typed before the clear, made after it or waiting since, is refused to the page that typed it, which types it again and it lands, or, that page gone, kept with its text across a reopen, and one typed a landing behind since lands, the deployment keeping every other mark once (sync/auth/partitions.yaml, Clear; runtime/kernel.yaml, Acked, Passed; principles.yaml, NoLoss)";
 /// The passed part's verdict text.
 const PASSED_RED: &str = "a member who only reads a text types a keystroke into one their page moved past, or read before they cleared their data, and it waits, their app reopened or not: it is refused to the page that typed it, or, the app reopened, kept with its text, and the deployment keeps the other member's every mark (runtime/kernel.yaml, Acked, Passed; sync/auth/partitions.yaml, Clear; principles.yaml, NoLoss)";
+/// The removed part's verdict text.
+const REMOVED_RED: &str = "a member makes a sealed memo in their own vault that waits for their device's keys, and clears their data, which removes the vault's rows: the memo, run over a store that no longer holds them, is refused EMBEDDED_UNHELD, never answered that they are no member (storage/outbox.md, Crossed; mutations/online.yaml, Crossed; principles.yaml, NoLoss)";
 /// The seeded part's verdict text.
 const SEEDED_RED: &str = "a member reads a text, goes offline, and types their own mark into the text they were shown while another member's mark lands: once back, the deployment and both devices keep both marks (fields/log.yaml, Unlanded; principles.yaml, NoLoss)";
 /// The outside part's verdict text.
@@ -2792,6 +2794,56 @@ fn passed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
             let dir = dir.join(format!("passed-{marks}-{clears}-{reopens}"));
             faults.extend(passed_by(pack, program, &dir, (marks, clears, reopens))?);
         }
+    }
+    Ok(faults)
+}
+
+/// Bob makes a vault, and his network drops and comes back, so a sealed memo he makes in it waits for
+/// his keys. He clears his data or not, which removes the vault's rows, before his keys are answered.
+fn removed_by(pack: &str, program: &str, dir: &Path, clears: bool) -> Result<Vec<String>, String> {
+    let mut world = super::parked::booted(pack, program, dir)?;
+    let (vault, _) = super::parked::seated(&mut world)?;
+    let memo = object(&[
+        ("vault", vault),
+        ("n", Value::Float64(0.0)),
+        ("text", Value::String("memo".to_owned())),
+    ]);
+    let (call, waits) = called(&mut world, 1, "vaults:memo", &memo, None)?;
+    if waits != "waiting" {
+        return Err(format!("his memo answered {waits:?}, not waiting"));
+    }
+    if clears {
+        reset(&mut world, 1)?;
+    }
+    world.settle_within(ROUNDS)?;
+    let heard = world.peer_mut(1)?.driven.settled(call);
+    let heard = heard.map(|answer| kind_of(&answer));
+    let memos = world.socket.rows("memos")?.len();
+    world.socket.close();
+    eprintln!(
+        "{}",
+        serde_json::json!({ "removed": clears, "heard": heard, "memos": memos })
+    );
+    let wanted = if clears {
+        "EMBEDDED_UNHELD"
+    } else {
+        "returned"
+    };
+    let told = heard.as_deref().map(code_of).as_deref() == Some(wanted);
+    Ok(if told && memos == usize::from(!clears) {
+        Vec::new()
+    } else {
+        vec![format!(
+            "clears {clears}: his memo answered {heard:?}, and the deployment holds {memos} memos"
+        )]
+    })
+}
+
+fn removed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for clears in [false, true] {
+        let dir = dir.join(format!("removed-{clears}"));
+        faults.extend(removed_by(pack, program, &dir, clears)?);
     }
     Ok(faults)
 }
@@ -8628,6 +8680,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("own") => Some((own as Part, OWN_RED)),
         Some("cleared") => Some((cleared as Part, CLEARED_RED)),
         Some("passed") => Some((passed as Part, PASSED_RED)),
+        Some("removed") => Some((removed as Part, REMOVED_RED)),
         Some("newer") => Some((newer as Part, NEWER_RED)),
         Some("mixed") => Some((mixed as Part, MIXED_RED)),
         Some("parked") => Some((parked as Part, PARKED_RED)),
@@ -8667,7 +8720,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|begun|cleared|passed|idle|lagging|away|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|issued|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed|barred|split <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|begun|cleared|passed|removed|idle|lagging|away|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|issued|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed|barred|split <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };

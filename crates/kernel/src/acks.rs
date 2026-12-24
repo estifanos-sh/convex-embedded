@@ -80,7 +80,7 @@ impl Acks {
         }
     }
 
-    /// docs/spec/storage/outbox.md, Crossed; docs/spec/sync/auth/partitions.yaml, Clear
+    /// docs/spec/storage/outbox.md, Crossed
     pub(crate) fn emptied(&mut self) {
         *self = Self {
             partition: std::mem::take(&mut self.partition),

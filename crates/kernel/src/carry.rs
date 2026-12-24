@@ -734,12 +734,12 @@ impl Core {
                         let anchors = self.peers.cleared();
                         self.stored(&mut |store| store.identity().clear(&anchors))
                     }
-                    .map(|()| {
+                    .map(|queued| {
                         self.schedule.cleared();
                         let rereads = self.watches.cleared(&mut self.outbox);
                         self.tally.reread(rereads);
                         self.restart();
-                        self.outbox.acks.emptied();
+                        self.outbox.cleared(queued);
                         self.carry();
                         CoreAnswer::Done
                     }),
