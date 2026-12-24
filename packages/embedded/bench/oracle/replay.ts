@@ -342,6 +342,7 @@ export const BURIES = "a settle that buries a deleted text reads each device tha
 /** {@link Replay.unowned}'s rows in `reds/`, by when the write comes that a plain write's ids stop. */
 export const UNOWNED = {
   hosted: "a replicated write after a plain write's ids",
+  reordered: "a replicated write after a plain write of a child before its parent",
   written: "a replicated write of ids its field does not hold",
   returned: "a replicated write of an item another write deleted",
   after: "a device's record after a plain write's ids",
@@ -352,6 +353,8 @@ type Unowned = keyof typeof UNOWNED;
 /** An item of what a value must leave: its text, the held item whose `_id` it keeps or none, and
  * the place in `gives` of the node it stands under. */
 type Given = readonly [text: string, kept?: number | undefined, under?: number | undefined];
+/** {@link LEFT}'s value no `_id` or parent of which is in doubt, only its order, a row of its own. */
+const CHILD_FIRST = "a child written before its parent";
 /** {@link Replay.unowned}: a value written over a list or a tree's two items, `a` then `b`, and the
  * items docs/spec/fields/kinds.yaml, Opaque leaves of it, in the order a read gives them. */
 const LEFT: readonly {
@@ -400,6 +403,12 @@ const LEFT: readonly {
     },
     ...(field === OUTLINE
       ? [
+          {
+            name: CHILD_FIRST,
+            field,
+            value: (held: readonly Value[]) => [under({ t: "c" }, at(held, 0)), ...held],
+            gives: [A, ["c", undefined, 0], B] as const,
+          },
           {
             name: "a parent naming no node",
             field,
@@ -1390,7 +1399,9 @@ export class Replay {
    * then writes back what it read and an item more; a device's record pushed before it, unsettled,
    * or after it, folds beside it; and a row such a value wedged before a deploy takes the next
    * write. A replicated mutation writes such a value itself, and one writes back an item another
-   * write deleted. Answers what each {@link UNOWNED} got wrong. */
+   * write deleted. A tree a plain mutation listed child first keeps every node through the next
+   * replicated write (docs/spec/fields/log.yaml, Spliced). Answers what each {@link UNOWNED} got
+   * wrong. */
   async unowned(): Promise<{ failures: Failure[]; wrong: Map<Unowned, string[]> }> {
     const failures: Failure[] = [];
     const wrong = new Map<Unowned, string[]>();
@@ -1401,8 +1412,9 @@ export class Replay {
         if (way === "returned" && name !== "an item more") continue;
         const said = await new Replay(this.seed).#unowned(field, value, gives, way);
         if (said.failure !== undefined) failures.push(said.failure);
+        const row = way === "hosted" && name === CHILD_FIRST ? "reordered" : way;
         if (said.wrong !== undefined)
-          wrong.set(way, [...(wrong.get(way) ?? []), `${name} in ${field}: ${said.wrong}`]);
+          wrong.set(row, [...(wrong.get(row) ?? []), `${name} in ${field}: ${said.wrong}`]);
       }
     return { failures, wrong };
   }

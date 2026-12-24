@@ -2105,7 +2105,15 @@ export class Growth {
     const { failures, wrong } = await new Replay(SEED).unowned();
     let failed = failures.length;
     for (const { message } of failures) print(`growth: RED deployment unowned: ${message}`);
-    for (const way of ["hosted", "written", "returned", "after", "before", "wedged"] as const) {
+    for (const way of [
+      "hosted",
+      "reordered",
+      "written",
+      "returned",
+      "after",
+      "before",
+      "wedged",
+    ] as const) {
       const listed = Replay.listed(UNOWNED[way]) !== undefined;
       const lines = wrong.get(way) ?? [];
       for (const line of lines)

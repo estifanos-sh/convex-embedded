@@ -1,0 +1,6 @@
+{
+  "side": "replay",
+  "check": "a replicated write after a plain write of a child before its parent",
+  "owner": "push rebuild (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+  "cause": "a lost write: a plain mutation, a migration or a dashboard edit leaves a tree held as a log with a child listed before its parent, a value Convex and the field's validator take. The next replicated write adopts it, and the field renders the parent first (docs/spec/fields/kinds.yaml, Diff). A tree's cut is a splice by index between two renderings (docs/spec/fields/log.yaml, Spliced), and the row still holds the plain write's order, so the splice takes out the parent and leaves the child twice, one of them with no `_id`. No call is refused, and the row a query reads holds no parent. The adoption is to bring the row to its own rendering first (packages/embedded/src/component/sequenced/author.ts, compile; sequenced/cut.ts, applyCuts)"
+}
