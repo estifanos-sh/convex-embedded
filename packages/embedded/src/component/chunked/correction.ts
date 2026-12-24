@@ -163,7 +163,7 @@ export class Correction {
     counter: { next: number },
     nested: boolean,
   ): Edited[] {
-    const reader = new Engine().call("correct", (out) => {
+    const reader = Engine.correct((out) => {
       writeKind(out, this.kind);
       out.bool(this.born);
       out.bool(nested);

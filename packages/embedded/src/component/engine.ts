@@ -52,6 +52,7 @@ export const writeKind = (out: Bytes, kind: Kind): void => {
 
 export class Engine {
   static #module: WebAssembly.Module | undefined;
+  static #kept: Engine | undefined;
 
   readonly #memory: WebAssembly.Memory;
   readonly #room: (length: number) => unknown;
@@ -72,6 +73,15 @@ export class Engine {
     this.#memory = memory;
     this.#room = (length) => room(length);
     this.#answer = () => call();
+  }
+
+  /** {@link Listed} */
+  static correct(this: void, write: (out: Bytes) => void): Reader {
+    const engine = Engine.#kept ?? new Engine();
+    Engine.#kept = undefined;
+    const answered = engine.call("correct", write);
+    Engine.#kept = engine;
+    return answered;
   }
 
   /** {@link Typed} */
