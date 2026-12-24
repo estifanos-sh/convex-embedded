@@ -62,6 +62,7 @@ const $transports = new Transports($app, "vaults").register([
   "place",
   "placed",
   "quoted",
+  "racked",
   "referenced",
   "refused",
   "rehome",
@@ -87,6 +88,7 @@ const $transports = new Transports($app, "vaults").register([
   "stock",
   "swapped",
   "thrown",
+  "unfile",
   "unlink",
 ]);
 
@@ -145,6 +147,7 @@ export const {
   place,
   placed,
   quoted,
+  racked,
   referenced,
   refused,
   rehome,
@@ -170,6 +173,7 @@ export const {
   stock,
   swapped,
   thrown,
+  unfile,
   unlink,
 } = $transports;
 

@@ -11,9 +11,12 @@
 
 use std::path::Path;
 
-use binding::{CallKind, CoreEffect, CoreInput, Outcome, TickEvent};
+use binding::{
+    CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Outcome, Stand, TickEvent,
+};
 use value::Value;
 
+use super::super::paired::token;
 use super::{Driven, Severs, Socket, object, published, request};
 
 const RUN: &str = "ranged";
@@ -558,6 +561,115 @@ fn agreed(mut on: Device) -> Result<Vec<String>, String> {
     on.end()
 }
 
+/// Answers each token read the core asked with `user`'s token; how many it asked.
+fn vouched(on: &mut Device, user: &str) -> Result<usize, String> {
+    let asked = on.driven.heard.replace(Vec::new()).unwrap_or_default();
+    let answers: Vec<_> = (asked.into_iter())
+        .filter_map(|effect| match effect {
+            CoreEffect::Auth { op, .. } => Some(CoreInput::Token {
+                op,
+                token: Some(token(user)),
+                failure: None,
+            }),
+            _ => None,
+        })
+        .collect();
+    let count = answers.len();
+    if count > 0 {
+        on.driven.drive(answers)?;
+    }
+    Ok(count)
+}
+
+/// `Device::network`, the token reads it starts answered as `user`.
+fn reached(on: &mut Device, online: bool, user: &str) -> Result<(), String> {
+    on.network(online)?;
+    while vouched(on, user)? > 0 {
+        on.answered()?;
+    }
+    Ok(())
+}
+
+/// `provider`'s source set to `user`'s.
+fn signed(on: &mut Device, provider: u32, user: &str) -> Result<(), String> {
+    on.driven.heard = Some(Vec::new());
+    let call = on.driven.next_call();
+    on.driven.drive(vec![CoreInput::Auth {
+        call,
+        provider,
+        source: true,
+        fresh: true,
+    }])?;
+    if vouched(on, user)? == 0 {
+        return Err(format!("{user}'s token was never read"));
+    }
+    Ok(())
+}
+
+/// `opened` on a device two accounts share, its watch made as the provider that signs them in: Bob turns the query to a range his copy never read, then Alice signs in and writes a child,
+/// then Bob signs in again over her answer, his write's push unanswered.
+fn switched(mut on: Device) -> Result<Vec<String>, String> {
+    on.placed(0)?;
+    let parent = on.placed(1)?;
+    let arrive = on.driven.next_call();
+    on.driven.drive(vec![CoreInput::Arrive {
+        call: arrive,
+        hosted: true,
+    }])?;
+    let Some(CoreAnswer::Provider { provider }) = on.driven.settled(arrive) else {
+        return Err("arrive numbered no provider".to_owned());
+    };
+    signed(&mut on, provider, "bob")?;
+    reached(&mut on, true, "bob")?;
+    on.driven.published = Some(Vec::new());
+    let asked = request(CallKind::Query, on.query, &object(&[("run", text(RUN))]));
+    on.driven.drive(vec![CoreInput::Watch {
+        watch: WATCH,
+        provider,
+        request: CallRequest {
+            stand: Stand::Provider { provider },
+            ..asked
+        },
+        hosted: true,
+    }])?;
+    on.answered()?;
+    on.note();
+    reached(&mut on, false, "bob")?;
+    on.write(
+        "reads:turn",
+        &[("n", Value::Float64(0.0)), ("status", text("on"))],
+    )?;
+    on.note();
+    signed(&mut on, provider, "alice")?;
+    let turned = |status: &str| serde_json::json!({ "run": RUN, "n": 0, "status": status });
+    on.socket.write("reads:turn", &turned("on"))?;
+    reached(&mut on, true, "alice")?;
+    on.note();
+    reached(&mut on, false, "alice")?;
+    on.write(
+        "reads:put",
+        &[("parent", text(&parent)), ("body", text("alice's"))],
+    )?;
+    on.note();
+    on.socket.write("reads:turn", &turned("off"))?;
+    let alices = on.driven.core.standing();
+    signed(&mut on, provider, "bob")?;
+    on.socket.withhold(PUSH);
+    reached(&mut on, true, "bob")?;
+    if on.driven.core.standing() == alices {
+        return Err("bob's partition was never entered".to_owned());
+    }
+    if on.socket.withholds() == 0 {
+        return Err("bob's push was never sent".to_owned());
+    }
+    on.note();
+    on.socket.unwithhold(&mut on.driven)?;
+    reached(&mut on, true, "bob")?;
+    on.note();
+    on.socket.close();
+    Ok(on.shown)
+}
+
 /// The runs without the device's writes `topped` takes: over inserts after an answer, once an
 /// answer lands over a waiting one, over four writes after that, and opened again, its count anew.
 fn based(mut on: Device) -> Result<Vec<String>, String> {
@@ -691,7 +803,20 @@ type Row = (
     &'static [&'static str],
 );
 
-const ROWS: [Row; 19] = [
+const ROWS: [Row; 20] = [
+    (
+        "once another account was signed in between and this one is admitted again online, its unsent write turning the query to a range its copy never covered, the watch keeps the deployment's answer until the write's push is answered",
+        "reads:opened",
+        switched,
+        &[
+            "0off:1off:",
+            "0off:1off:",
+            "0on:1off:theirs",
+            "0on:1off:theirs,alice's",
+            "0off:1off:",
+            "0on:1off:theirs",
+        ],
+    ),
     (
         "a savepoint the deployment accepted stays in a kept answer until it lands, and the answer then ends though a later write is unsent",
         "reads:saved",
@@ -895,9 +1020,15 @@ pub(super) fn run(pack: &str, program: &str, dir: &Path) -> bool {
                     "<= 32",
                     [BESIDE, BESIDE],
                 ),
+                (
+                    "store reads of an own insert in a watched list ten times as long, whose handler runs over the whole list again",
+                    "<= 2x",
+                    [u64::MAX, 2 * small[0]],
+                ),
             ];
             let mut pass = true;
             for (at, (gate, bound, [least, most])) in rows.into_iter().enumerate() {
+                let at = at % 2;
                 let within = small[at] <= least && large[at] <= most;
                 pass &= within;
                 println!(

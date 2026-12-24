@@ -6543,34 +6543,6 @@
   },
   {
     "side": "scale",
-    "harness": "core withheld rows",
-    "gate": "reads:flagged: a device's own offline write that turns a query to an index range the deployment's run never read, where the deployment holds a row the device lacks, keeps the deployment's last answer until the next lands, never a run over the rows the device holds (docs/spec/queries/watches.yaml, Unreturned, Holds; principles.Deterministic)",
-    "owner": "withheld rows (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
-    "cause": "the device runs a query over its own write where the range the write turns it to was never read by the deployment's run: it compares only the hidden rows it can see with the asked digest (crates/kernel/src/watches/hosted/serve.rs, landed, unreturned), both name row 0, so reads:flagged shows the device's count of 0 offline where the deployment answers 1, never keeping its \"off\""
-  },
-  {
-    "side": "scale",
-    "harness": "core withheld rows",
-    "gate": "reads:counted: a device's own offline write that turns a query to an index range the deployment's run never read, where the deployment holds a row the device lacks, keeps the deployment's last answer until the next lands, never a run over the rows the device holds (docs/spec/queries/watches.yaml, Unreturned, Holds; principles.Deterministic)",
-    "owner": "withheld rows (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
-    "cause": "a query returning its rows whole runs over the device's own write with nothing checking that the store covers the range the write turns it to (crates/kernel/src/watches/hosted/form.rs, values pass through hosted and only failures through landed; tracker.rs; retained.rs; serve.rs): reads:counted shows {flag: on, count: 0} offline where the deployment answers count 1"
-  },
-  {
-    "side": "scale",
-    "harness": "core withheld rows",
-    "gate": "reads:counting: a device's own offline write that turns a query to an index range the deployment's run never read, where the deployment holds a row the device lacks, keeps the deployment's last answer until the next lands, never a run over the rows the device holds (docs/spec/queries/watches.yaml, Unreturned, Holds; principles.Deterministic)",
-    "owner": "withheld rows (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
-    "cause": "as reads:counted, and the run's refusal over the uncovered range reaches serve.rs, landed, which keeps no copy for it: reads:counting throws `uncounted` offline where the deployment answers {flag: on, count: 1}"
-  },
-  {
-    "side": "scale",
-    "harness": "core withheld rows",
-    "gate": "a client that paid no ask gets one answer whatever digest of the withheld set it names (docs/spec/sync/pages.yaml, Unreturned; principles.Authorization)",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "an open names its own withheld digest and the deployment compares it with no paid ask (packages/embedded/src/server/bounds.ts, withheld, falls back to the argued digest; answer.ts, unreturned): a client opening reads:exists's page read with the digest of the row the run withholds is answered asked, with another digest withheld, so each guess at the withheld set is free (principles.Authorization)"
-  },
-  {
-    "side": "scale",
     "harness": "core audience rows",
     "gate": "calls writing only collaborative fields of one row, placed in no hold, held as chunks, both in one patch or two held in one patch, after reads of 16 vaults of 950 KiB, leaving the read limit more and less than its row, that the device holds and the deployment lands",
     "owner": "read limit (T-01a2a392-de73-7196-bd0e-c997387fb416)",
@@ -6687,9 +6659,7 @@
       }
     ],
     "entropy": 226,
-    "seeds": [
-      226
-    ],
+    "seeds": [226],
     "owner": "lost spaces (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
     "cause": "an unslot leaves device 1's borne keyless root unsent, its append in flight when the reset ends the session; the emptying reopen keeps no proposal of it, so no later driver sends the root and the page it roots never shows (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Kept). Read at quiet (audit, T-01a29208-74ac): device 1 stands in its own partition and its outbox there still holds the invite space's spaces:create unanswered, so no call waits on another account's session; not the partitioned wait of entropy 96 and 178"
   },
@@ -9007,9 +8977,7 @@
       }
     ],
     "entropy": 2,
-    "seeds": [
-      2
-    ],
+    "seeds": [2],
     "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42), sealing (T-01a29208-8234-7692-980d-dcae0bac257d): format 26",
     "cause": "the private space's keyring root is a borne append (_embedded/keyrings:append carried by spaces:create) its device's held keys sent and the reset's session end answered unanswered; retype and visit keep spaces:create unsent behind them, and after the emptying reopen the outbox replays it with empty seals, since production writes Seals::default() (crates/kernel/src/handlers/state.rs, pushed; crates/kernel/src/hosted.rs) and no driver reads them, so no driver is handed the root again and the space's keyring is never filed (docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne)"
   },
@@ -10128,9 +10096,7 @@
       }
     ],
     "entropy": 70,
-    "seeds": [
-      70
-    ],
+    "seeds": [70],
     "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
     "cause": "seed 70: device 0, unslotted after making a private space, holds its queue until its keys load: the space's first Key trails until they do, and the device's sender record under that generation trails the Key (docs/spec/sync/keys.yaml, Borne), so the page made in the space, which seals under that record, and the retype queued behind it wait (docs/spec/sync/keys.yaml, Ordered) and land after the relaunch; to end: an unslotted device sends its root's trailing calls from the bytes it signed and kept (coordinator, 2026-12-23, once E1 agrees)"
   },
@@ -10325,9 +10291,7 @@
       }
     ],
     "entropy": 128,
-    "seeds": [
-      128
-    ],
+    "seeds": [128],
     "owner": "display redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
     "cause": "seed 128: a refused keystroke on a page with an earlier savepoint is kept, but online the page never says it was refused. rev:newest reads the savepoint and the newer refusal and returns the refusal, so the savepoint joins the rows the device's run read and did not return, though this page's own answer returned it whole; the digest of that set then never matches the deployment's, whose run returns the savepoint, and its copy answers instead (docs/spec/queries/watches.yaml, Unreturned; docs/spec/mutations/revisions.yaml, Listed, Own; crates/kernel/src/watches/hosted/serve.rs, digest). With revision rows left out of the digest the tape holds; without the savepoint it holds too"
   },
@@ -10610,9 +10574,7 @@
       }
     ],
     "entropy": 163,
-    "seeds": [
-      163
-    ],
+    "seeds": [163],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a deployment mutation carried across the emptying stays carried while the reopened store reads the unauthenticated partition before its account is admitted again (docs/spec/sync/auth/switch.yaml, PartitionedLane; docs/spec/sync/reset.md, Carried); was: seed 163: a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -10639,9 +10601,7 @@
       }
     ],
     "entropy": 163,
-    "seeds": [
-      163
-    ],
+    "seeds": [163],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a deployment mutation carried across the emptying stays carried while the reopened store reads the unauthenticated partition before its account is admitted again (docs/spec/sync/auth/switch.yaml, PartitionedLane; docs/spec/sync/reset.md, Carried); was: seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -11331,5 +11291,26 @@
     "entropy": 283,
     "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
     "cause": "seed 283: a deployment mutation waiting at its barrier behind the device's earlier push, its fence asked on the store a contract rotation empties: the ending instance anchors its barriers, so the call is placing, not deferred, when the reopen carries it, and the carry clears the fence only of deferred calls, so the reopened store's fences, counted from none, never reach the number the call holds and it is never sent (docs/spec/storage/durability.md, Sent)"
+  },
+  {
+    "side": "scale",
+    "harness": "core withheld rows",
+    "gate": "reads:opened: once another account was signed in between and this one is admitted again online, its unsent write turning the query to a range its copy never covered, the watch keeps the deployment's answer until the write's push is answered (docs/spec/queries/watches.yaml, Rebuilt, Stood, Unseen)",
+    "owner": "withheld rows (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "the account's first run comes before its copy lands in the new session, so unreturned skips the range check (crates/kernel/src/watches/hosted/serve.rs: online, a copy counts only once its scope landed) and serve answers with the device's own run: reads:opened shows `on` and no child, where the deployment holds one. That run also writes the watch's record, so when the copy lands and the check rejects the run, stood finds the record and keeps the wrong answer until the push is answered. Main showed the same wrong count before Rebuilt"
+  },
+  {
+    "side": "scale",
+    "harness": "core withheld rows",
+    "gate": "withheld store reads of an own insert in a watched list ten times as long, whose handler runs over the whole list again",
+    "owner": "withheld rows (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "a device's own insert runs the watched query's handler again whole, so an insert in a list the handler collects whole reads every row again: 1,016 store reads at 1,000 rows and 10,019 at 10,000 on main 9d92c83d400e, 1,020 and 10,023 with Rebuilt, and 8 at both sizes for an insert beside the list"
+  },
+  {
+    "side": "scale",
+    "harness": "core withheld rows",
+    "gate": "a client that paid no ask gets one answer whatever digest of the withheld set it names (docs/spec/sync/pages.yaml, Unreturned; principles.Authorization)",
+    "owner": "withheld rows (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "an open names its own withheld digest and the deployment compares it with no paid ask (packages/embedded/src/server/bounds.ts, withheld, falls back to the argued digest; answer.ts, unreturned): a client opening reads:exists's page read with the digest of the row the run withholds is answered asked, with another digest withheld, so each guess at the withheld set is free (principles.Authorization)"
   }
 ]
