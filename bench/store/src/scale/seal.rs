@@ -395,8 +395,13 @@ impl Account {
     /// device removes the spent link, seals the next one under the newest key and labels itself;
     /// the key wrapped to it and to the next link.
     fn linked(&mut self, acts: &mut Acts) -> Result<(), SealError> {
-        let root = self.root()?;
         let device = acts.device()?;
+        self.joined(acts, device)
+    }
+
+    /// [`Account::linked`], of `device`.
+    fn joined(&mut self, acts: &mut Acts, device: Device) -> Result<(), SealError> {
+        let root = self.root()?;
         let public3 = acts.publish(device.holder());
         acts.entry(
             &self.link,
@@ -422,7 +427,13 @@ impl Account {
             },
         )?;
         let (code, next) = acts.code(&device, &mut self.log, &root, &self.key)?;
-        acts.label(&device, &mut self.log, &root, &self.key)?;
+        // A log keeps one label a device key (docs/spec/sync/keys.yaml, Labeled).
+        let labeled = self.log.iter().any(|entry| {
+            entry.body.signer == device.key() && matches!(entry.body.op, Op::Labeled { .. })
+        });
+        if !labeled {
+            acts.label(&device, &mut self.log, &root, &self.key)?;
+        }
         acts.count.appends += 1;
         for member in [&device, &next] {
             let wrap = acts.wrap(&root, member.holder().public(), &self.key)?;
@@ -1231,6 +1242,24 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         refusals,
         retained,
     })
+}
+
+/// An account's verified log as its first device linked `device`, as it removed it, and as it
+/// linked the same key again.
+pub(super) fn relinked(device: Device) -> Result<[Log; 3], SealError> {
+    let mut acts = Acts {
+        entropy: Entropy::new([5; 32]),
+        count: Count::default(),
+        published: BTreeMap::new(),
+    };
+    let mut account = Account::new(&mut acts, "relinked", 1)?;
+    let read = |account: &Account| Log::verify(&account.log, &Holdings::default());
+    account.joined(&mut acts, device)?;
+    let linked = read(&account)?;
+    let device = account.revoke(&mut acts)?;
+    let removed = read(&account)?;
+    account.joined(&mut acts, device)?;
+    Ok([linked, removed, read(&account)?])
 }
 
 /// What an account's codes and labels refuse (docs/spec/sync/keys.yaml, Codes, Linked, Labeled):

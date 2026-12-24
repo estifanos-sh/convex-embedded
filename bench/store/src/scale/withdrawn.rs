@@ -83,18 +83,28 @@ struct Peer {
     path: String,
     stream: Option<Stream>,
     refused: BTreeSet<&'static str>,
-    /// Whether the device has read the log that removed the writer's device from its account.
-    dropped: bool,
+    /// The room's accounts as the logs the device read last seat them.
+    roster: Vec<Member>,
 }
 
 impl Peer {
     fn open(dir: &Path, case: &str, device: u8) -> Result<Self, StorageError> {
+        Self::seated(dir, case, device, members(false))
+    }
+
+    /// [`Peer::open`], over the logs that seat `roster`.
+    fn seated(
+        dir: &Path,
+        case: &str,
+        device: u8,
+        roster: Vec<Member>,
+    ) -> Result<Self, StorageError> {
         let mut peer = Self {
             device,
             path: crate::fixture::fresh(dir, &format!("withdrawn-{case}-{device}")),
             stream: None,
             refused: BTreeSet::new(),
-            dropped: false,
+            roster,
         };
         peer.reopen()?;
         Ok(peer)
@@ -135,13 +145,31 @@ impl Peer {
             (store, scope),
             [0; 32],
             seed(self.device).key(),
-            author(self.device),
+            self.author(),
             seed(self.device).bytes(),
-            &members(self.dropped),
+            &self.roster,
             (merged, std::rc::Rc::new(|_, _, _, _| Ok(true))),
         );
         drop(stream.restore(None)?);
         self.stream = Some(stream);
+        Ok(())
+    }
+
+    /// The place the logs the device read give its key.
+    fn author(&self) -> Author {
+        let key = seed(self.device).key();
+        self.roster
+            .iter()
+            .flat_map(|member| &member.devices)
+            .find(|device| device.key == key)
+            .map_or_else(|| author(self.device), |device| device.author)
+    }
+
+    /// Reads the logs that seat `roster`.
+    fn reads(&mut self, roster: Vec<Member>) -> Result<(), StorageError> {
+        self.roster = roster;
+        let (me, roster) = (self.author(), self.roster.clone());
+        drop(self.stream()?.seat(me, &roster, None)?);
         Ok(())
     }
 
@@ -458,10 +486,7 @@ fn died(dir: &Path, rows: usize, ended: Ended) -> Result<u64, StorageError> {
 
 /// Reads, on `peer`, the log that removed the writer's device from its account, its sibling seated.
 fn drops(peer: &mut Peer) -> Result<(), StorageError> {
-    peer.dropped = true;
-    let me = author(peer.device);
-    drop(peer.stream()?.seat(me, &members(true), None)?);
-    Ok(())
+    peer.reads(members(true))
 }
 
 /// The author's account removes its device while a member holds its undecided frame.
@@ -502,6 +527,78 @@ fn returned(dir: &Path, rows: usize) -> Result<u64, StorageError> {
         faults += unread(&mut member, rows)?;
     }
     Ok(faults)
+}
+
+/// The room's accounts, the writer's as its verified log `log` seats and vacates its devices.
+fn logged(log: &seal::Log) -> Vec<Member> {
+    let at = |from: u64| Author {
+        account: u32::from(WRITER),
+        device: u32::try_from(from + 1).unwrap_or(u32::MAX),
+    };
+    let mut roster = members(false);
+    for member in roster.iter_mut().filter(|one| one.root == [WRITER; 32]) {
+        member.devices = log
+            .devices()
+            .filter_map(|key| {
+                Some(Device {
+                    key: *key,
+                    author: at(log.seated(key)?),
+                })
+            })
+            .collect();
+        member.removed = log.vacated().map(at).collect();
+    }
+    roster
+}
+
+/// The writer's account removes its device, whose frame of every row a member holds undecided, and
+/// links the same key again, which writes half the rows: the units that stand wrongly at a member
+/// that read each log, one that read the last alone and one the first linked, over a reopen too.
+fn relinked(dir: &Path, rows: usize) -> Result<u64, StorageError> {
+    let case = format!("relinked-{rows}");
+    let failed = |error: seal::SealError| StorageError::Invariant(format!("the log: {error:?}"));
+    let device = seal::Device::new(seed(WRITER).bytes()).map_err(failed)?;
+    let [linked, removed, again] = super::seal::relinked(device).map_err(failed)?;
+    let mut writer = Peer::seated(dir, &case, WRITER, logged(&linked))?;
+    let before = writer.author();
+    framed(&mut writer, rows)?;
+    let mut near = Peer::seated(dir, &case, 2, logged(&linked))?;
+    let mut far = Peer::seated(dir, &case, 3, logged(&linked))?;
+    for member in [&mut near, &mut far] {
+        member.meets(&mut writer)?;
+        member.parts(&mut writer)?;
+        stands(member, rows)?;
+    }
+    near.reads(logged(&removed))?;
+    let mut strays = near.strays(rows, &whole(rows))?;
+    for peer in [&mut writer, &mut near, &mut far] {
+        peer.reads(logged(&again))?;
+    }
+    strays += u64::from(writer.author() == before);
+    let half = rows / 2;
+    let kept = writes(half);
+    let second = Principal {
+        counter: 2,
+        ..principal()
+    };
+    writer
+        .stream()?
+        .frame((&kept, true), second, &mut |digest| {
+            seed(WRITER).roomed(digest)
+        })?
+        .ok_or_else(|| StorageError::Invariant("the room took no second frame".to_owned()))?;
+    near.meets(&mut writer)?;
+    near.parts(&mut writer)?;
+    far.meets(&mut near)?;
+    far.parts(&mut near)?;
+    let taken: BTreeSet<u32> = whole(rows).difference(&whole(half)).copied().collect();
+    for member in [&mut near, &mut far] {
+        strays += member.strays(rows, &taken)?;
+        member.reopen()?;
+        strays += member.strays(rows, &taken)?;
+        strays += u64::from(!member.refused.is_empty());
+    }
+    Ok(strays)
 }
 
 /// Lands, at `peer`, the page of its own read that answers the frame's rows.
@@ -713,7 +810,7 @@ fn frame(dir: &Path, case: &str, rows: usize, places: &[u32]) -> Result<Strays, 
 type Case = fn(&Path, usize) -> Result<u64, StorageError>;
 
 /// What each case holds and the units, links or messages it counts against it.
-const CASES: [(&str, Case); 13] = [
+const CASES: [(&str, Case); 14] = [
     (
         "withdrawn acknowledged: a member that acknowledged one verdict of a frame receives the other at its next link",
         acknowledged,
@@ -749,6 +846,10 @@ const CASES: [(&str, Case); 13] = [
     (
         "withdrawn returned: the rows of an applied frame show as the member's own read answers them once its author's device is removed",
         returned,
+    ),
+    (
+        "withdrawn relinked: a device's frames before its removal fall at every member and those its key writes once linked again stand",
+        relinked,
     ),
     (
         "withdrawn crossed: a member that read the removal of a frame's author keeps its link to one that sends it the author's verdict",
