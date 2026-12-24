@@ -63,9 +63,18 @@ Device:
 
 Trailed:
   rule: >-
-    A write of a held field whose row shows a value its head trails (no record of the device's
-    pending, a head a started answer laid, and the row holding a value not alike that head's
-    render, which stands until the field's chunks land: Device) commits and records nothing: the
+    A page, or a push's answer that carries the row, shows a held field before the chunks holding
+    what it shows render, so the row stands ahead of its head (no record of the device's pending, a
+    head a started answer laid, and the row holding a value not alike that head's render: Device)
+    until it shows the fold again: its chunks render, never their answer alone (fields/log.yaml,
+    Unrendered), a page shows that render, or a write typed into the fold commits. Going ahead takes
+    the store's next landing token, which the field keeps while it lasts, across a reopen too, and
+    showing the fold again takes another; a page that moves the row while it stands ahead takes
+    none. A declared write naming a landing before the row went ahead was typed into the fold its
+    client still shows (queries/watches.yaml, Late), and is diffed there as any is (Device), never
+    sent to the deployment, whose head holds text its client was not shown and the write would
+    delete. One naming a landing the row stood ahead at, or none, and a value the handler made,
+    commits and records nothing: the
     device holds no state its handler read, so the items it names by `_id` and every key, count
     or character it leaves as it read them stand in nothing a diff could author against, and a
     diff against the head would refuse those ids or author again what others wrote. Reachable,
@@ -75,10 +84,9 @@ Trailed:
     deployment to answer it is refused `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld), as a field
     held only as a manifest is. While such a row is followed, its chunks are owed and
     replication reads `queued` (sync/status.yaml, Idle). A row that leaves its follow
-    (sync/driver.yaml, Follow) is owed none and trails nothing: it keeps the value it shows, and
-    a write of it is still the deployment's to run, until a page returns the row and its chunks
-    land. So a write after `idle` meets the head of such a row, or of a field a reopen holds no
-    record of (Device), and no other trailing head.
+    (sync/driver.yaml, Follow) is owed none and keeps the value it shows, still ahead, until a
+    page returns the row and its chunks render (`lean/Embedded/Ahead.lean`, `typed_base`,
+    `fold_runs`, `page_asks`, `old_deletes`).
   from: [Device, principles.Convex, principles.NoLoss, principles.Deterministic]
 
 Landed:
@@ -111,7 +119,8 @@ Restart:
     fewer. It
     never reads a version before a landing the store kept, for a write diffed there would author
     that landing's change again (a count's increment). The store keeps with the field the token of
-    its last landing that carried another writer's record, beside the device's own or not, for a
+    its last landing that carried another writer's record, beside the device's own or not, or that
+    ended a row's standing ahead (Trailed), for a
     landing of the device's own records alone moves nothing its client was not shown (a landing of
     whole chunks files each character under the author its run names and each delete, whose author
     no chunk names, as another writer's), and a token
