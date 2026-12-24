@@ -3374,6 +3374,10 @@ const notes = {
           case "mark":
             await ctx.db.patch("notes", id, { label: `${label}m` });
             break;
+          // Convex writes no document for a patch that changes nothing.
+          case "same":
+            await ctx.db.patch("notes", id, { n: row.n, label: row.label });
+            break;
           case "add":
             await ctx.db.patch("notes", id, { n: row.n + 1 });
             break;

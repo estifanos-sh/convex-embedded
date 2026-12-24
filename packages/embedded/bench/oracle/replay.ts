@@ -572,6 +572,7 @@ const LADEN = { rows: 25, label: 400_000 } as const;
 const SEQUENCES = 400;
 const STEPS = [
   "mark",
+  "same",
   "add",
   "copy",
   "append",
@@ -589,6 +590,14 @@ const STEPS = [
   "drop",
 ] as const;
 const STRODE = 6;
+/** Sequences run before the drawn ones: a record that patches a row to what it holds, then one that
+ * writes and is refused, or that ends the pass before itself having written. */
+const UNCHANGING: readonly (readonly (readonly (typeof STEPS)[number][])[])[] = [
+  [["same"], ["insert", "refused"]],
+  [["same"], ["insert", "keep"]],
+  [["same"], ["insert", "ask", "keep"]],
+  [["same"], ["find", "keep"]],
+];
 /** The rows one `fill` call of {@link Replay.absorbed} inserts. */
 const ABSORBED = 500;
 
@@ -5413,7 +5422,7 @@ export class Replay {
   }
 
   /** docs/spec/sync/push.yaml, Batch, Refused: what one push of 1, 8 and 100 inserts, and of as
-   * many edits of one held text, crosses into the component and reads; and {@link SEQUENCES} drawn
+   * many edits of one held text, crosses into the component and reads; and {@link UNCHANGING} and {@link SEQUENCES} drawn
    * sequences of `stride` records, each pushed one record a call on one row and whole on its twin,
    * the two rows, what each record answered and the rows each inserted held equal. */
   async passed(): Promise<{
@@ -5668,13 +5677,18 @@ export class Replay {
       const draws = new Random(this.seed);
       const pick = <T>(from: readonly T[]): T | undefined =>
         from[Math.floor(draws.next() * from.length)];
-      for (let sequence = 0; sequence < SEQUENCES; sequence += 1) {
+      for (let sequence = 0; sequence < UNCHANGING.length + SEQUENCES; sequence += 1) {
         const stored = draws.next() < 0.5;
         const holding = draws.next() < 0.5;
-        const drawn = Array.from({ length: 2 + Math.floor(draws.next() * (STRODE - 1)) }, () => ({
-          steps: Array.from({ length: Math.floor(draws.next() * 4) }, () => pick(STEPS) ?? "mark"),
-          typed: holding && draws.next() < 0.5,
-        }));
+        const drawn =
+          UNCHANGING[sequence]?.map((steps) => ({ steps: [...steps], typed: false })) ??
+          Array.from({ length: 2 + Math.floor(draws.next() * (STRODE - 1)) }, () => ({
+            steps: Array.from(
+              { length: Math.floor(draws.next() * 4) },
+              () => pick(STEPS) ?? "mark",
+            ),
+            typed: holding && draws.next() < 0.5,
+          }));
         const left = async (whole: boolean): Promise<string> => {
           const replicaId = replica();
           const at = await row();

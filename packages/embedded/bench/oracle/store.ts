@@ -1214,6 +1214,7 @@ class Txn {
           Reflect.deleteProperty(doc, key);
         } else doc[key] = next;
       if (this.versions.applied(table)) Refusals.system(id, held._creationTime, doc);
+      // convex-backend `database/src/transaction.rs`, `patch_inner`: an equal document is no write.
       if (Value.equal(doc, held)) return;
       const refused = this.versions.validator?.(Versions.named(table), doc);
       // Convex's validator refuses a patch with a plain `Error`, which a settle tells from its own
