@@ -5241,7 +5241,11 @@ impl Outbox {
         pieces: Vec<(usize, Piece<'a>)>,
         records: Vec<(usize, usize, Taken<'a>)>,
     ) -> Result<Staged<'a>, StorageError> {
-        let mut staged = Staged::new(frames.len() + 3, pieces, records);
+        let mut staged = Staged::new(
+            frames.len() + 2 + usize::from(kept.is_some()),
+            pieces,
+            records,
+        );
         if let Some(kept) = kept {
             staged.begin(KEPT, Taken::Kept(kept))?;
             Plain::Kept(Cow::Borrowed(kept)).payload(&mut staged.text);
