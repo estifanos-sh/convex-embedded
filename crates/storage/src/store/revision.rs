@@ -587,10 +587,8 @@ impl Txn<'_> {
         let Some(table) = fields.get("table").and_then(value::Value::as_str) else {
             return Ok(false);
         };
-        let runtime = match self.store().runtime(table) {
-            Ok(runtime) => runtime,
-            Err(StorageError::InvalidIdent(_)) => return Ok(false),
-            Err(error) => return Err(error),
+        let Some(runtime) = self.rev_runtime(table)? else {
+            return Ok(false);
         };
         let Some(walk) = runtime.walk.as_ref() else {
             return Ok(false);
@@ -610,6 +608,59 @@ impl Txn<'_> {
             changed |= walk.rewrite(scope, bind)?;
         }
         Ok(changed)
+    }
+
+    /// docs/spec/storage/ids.md, Unnamed; docs/spec/principles.yaml, Cost
+    #[inline(never)]
+    pub(super) fn rev_rebound(
+        &self,
+        row: &[u8],
+        bind: &mut super::walk::Bind<'_>,
+    ) -> Result<(), StorageError> {
+        let unread = |refusal: value::Refusal| StorageError::unread("a revision", &refusal);
+        let entries = value::Entries::new(row).map_err(unread)?;
+        let field = |name: &str| {
+            (entries.clone())
+                .find(|(held, _)| *held == name)
+                .map(|(_, bytes)| bytes)
+        };
+        let Some(table) = field("table")
+            .map(value::Value::spelled)
+            .transpose()
+            .map_err(unread)?
+            .flatten()
+        else {
+            return Ok(());
+        };
+        let Some(runtime) = self.rev_runtime(&table)? else {
+            return Ok(());
+        };
+        let Some(walk) = runtime.walk.as_ref() else {
+            return Ok(());
+        };
+        if let Some(value) = field("value") {
+            let mut input = value::Reader::new(value);
+            if input.byte().map_err(unread)? == value::Tag::BYTES {
+                walk.rebound(input.slice().map_err(unread)?, bind)?;
+            }
+        }
+        if let Some(scope) = field("scope")
+            && let Some(walk) = (runtime.def.scope.as_deref()).and_then(|name| walk.field(name))
+        {
+            walk.rewrite(&mut value::Value::decode(scope).map_err(unread)?, bind)?;
+        }
+        Ok(())
+    }
+
+    fn rev_runtime(
+        &self,
+        table: &str,
+    ) -> Result<Option<std::sync::Arc<super::documents::TableRuntime>>, StorageError> {
+        match self.store().runtime(table) {
+            Ok(runtime) => Ok(Some(runtime)),
+            Err(StorageError::InvalidIdent(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     #[cold]

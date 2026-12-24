@@ -172,9 +172,7 @@ impl Txn<'_> {
                     Ok(None)
                 };
                 if revisions {
-                    let mut fields = value::Value::decode(&write.data)
-                        .map_err(|refusal| StorageError::unread("a revision", &refusal))?;
-                    self.rev_rewrite(&mut fields, note)?;
+                    self.rev_rebound(&write.data, note)?;
                 } else if let Some(walk) = runtime.walk.as_ref() {
                     walk.rebound(&write.data, note)?;
                 }
