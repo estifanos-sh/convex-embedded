@@ -745,10 +745,13 @@ impl Core {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Stored; docs/spec/storage/durability.md, Edges, Marker
+    /// docs/spec/runtime/kernel.yaml, Stored, Fenced; docs/spec/storage/durability.md, Edges, Marker
     pub(super) fn edge(&mut self) -> Result<(), StorageError> {
+        let copying = self.copying();
         self.stored(&mut |store| {
-            store.mutation().receipt().flush()?;
+            if !copying {
+                store.mutation().receipt().flush()?;
+            }
             store.replica().edge()
         })
     }

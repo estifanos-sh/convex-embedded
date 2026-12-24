@@ -114,6 +114,13 @@ impl Txn<'_> {
         Ok(resume.map(|(candidate_generation, _)| candidate_generation))
     }
 
+    /// docs/spec/storage/durability.md, Marker; docs/spec/storage/migration.md, Abandoned
+    pub(crate) fn candidate_stands(&self) -> Result<bool, StorageError> {
+        Ok(self.bootstrap_i64_read(CANDIDATE_GENERATION_KEY)?.is_some()
+            && self.bootstrap_read(CANDIDATE_DELETE_STATE_KEY)?.as_deref()
+                != Some(DeleteState::Authorized.bytes()))
+    }
+
     pub(crate) fn candidate_stale(
         &self,
         active_generation: i64,

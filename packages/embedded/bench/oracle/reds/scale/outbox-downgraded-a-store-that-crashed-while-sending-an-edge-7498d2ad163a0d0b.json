@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "outbox downgraded",
-  "gate": "a store that crashed while sending, an edge or a close amid an upgrade resumed from the crashed instance's copy: stores that keep the crashed writer",
-  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-  "cause": "the candidate holds the crashed writer's replica, marked, and an edge or a close while it is bound clears that marker (crates/storage/src/store/replica.rs, replica_disarm)"
-}

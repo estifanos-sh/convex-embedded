@@ -61,7 +61,10 @@ store's marker and its writer; a batch fence keeps the marker, and only an edge'
 `flush` (the browser's hidden page and departing worker, Android's and React Native's background,
 an application's own `flush()`), or iOS's suspension, the store's letting its lease go, which
 fences first: each clears the marker with its fence, so a process ended after an edge reopens under
-its writer, and only one ended in a foreground stretch that sent takes a fresh one. A store that
+its writer, and only one ended in a foreground stretch that sent takes a fresh one. An edge or
+a `close` clears it only for an instance that has taken its writer, and none while an upgrade's
+candidate stands (storage/migration.md, Candidate), whose copy of the replica may be a writer that
+crashed: it fences and leaves the marker, so the store takes a fresh writer once the upgrade ends. A store that
 opens with its marker set was sending when it ended, and takes a fresh writer
 (sync/reclaim.yaml, Fresh). The marker is set in the commit the stretch's first fence covers and
 costs no fence of its own before a push (Sent); a call that names a retired writer sealed follows

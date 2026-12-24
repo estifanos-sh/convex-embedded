@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "outbox downgraded",
-  "gate": "a store that crashed while sending, an edge or a close amid an upgrade then refused: stores that keep the crashed writer",
-  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-  "cause": "an edge or a close clears the marker of a store that has not taken its fresh writer, or of the candidate that is bound (crates/storage/src/store/replica.rs, replica_disarm), so the store opened again on its own schema finds no marker"
-}

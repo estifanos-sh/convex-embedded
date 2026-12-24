@@ -69,7 +69,7 @@ turn after the last deletion takes the maintenance's step (storage/maintenance.m
 
 A candidate copies from its source generation, entry for entry, the tables whose keys name every
 partition, table, row and field by ordinals every generation shares, so only the generation in front
-changes: the field store, the id mappings with the synced rows' heads they hold and the rows'
+changes: each partition's replica, the field store, the id mappings with the synced rows' heads they hold and the rows'
 lineages, scheduled jobs, uploads, stored files, page memberships and retained results, the address
 book, which no browse rebuilds on a schema change, the keyrings a device verified, and a session's
 state, whose cells stand on the rows the copy carries; and of the counts and the meta, only the

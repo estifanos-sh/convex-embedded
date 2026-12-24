@@ -154,6 +154,9 @@ impl Txn<'_> {
 
     /// docs/spec/storage/durability.md, Marker
     pub(super) fn replica_disarm(&self) -> Result<bool, StorageError> {
+        if self.store().replica_id.lock().is_none() || self.candidate_stands()? {
+            return Ok(false);
+        }
         let identity = self.identity_key.read();
         let Some(mut replica) = self.read_replica_for_identity(&identity)? else {
             return Ok(false);
