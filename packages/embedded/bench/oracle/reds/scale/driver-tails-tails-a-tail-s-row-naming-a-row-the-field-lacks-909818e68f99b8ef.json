@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "driver tails",
+  "gate": "tails: a tail's row naming a row the field lacks, brought again to each read: reads asked again unchanged, then the row it lacked brought: the cursor followed from, whether it is read on from there (docs/spec/fields/feeds.yaml, Tail, CapabilityRefused, Unrevoked, Walked)",
+  "owner": "nested-inputs (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
+  "cause": "a tail holding rows is read again once its write lands unless a push's answer is what it waits for, so one stopped before a row that names a row the field lacks, its cursor kept, is asked again at that cursor, answers the same, and is asked again without end (crates/remote/src/driver/tails.rs, taken; rows.rs, tail_landed; docs/spec/fields/feeds.yaml, Tail). An honest deployment sends none: its log names only logged rows (fields/log.yaml, Stated) and what the device knows never falls below what its feed passed (sync/reclaim.yaml, Filed)"
+}

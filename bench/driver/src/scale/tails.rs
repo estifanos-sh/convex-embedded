@@ -42,6 +42,8 @@
 //! - `undeleted`: a member's delete of a row the device wrote a field of, taken back. Gated: the
 //!   row shows the write again.
 //! - `failed`: a tail read the deployment fails whole. Gated: the driver reports it.
+//! - `stalled`: tails bringing a row made over one the log never brought, then both. Gated: no read
+//!   is asked again unchanged, and the standing read's next answer files both and reads on.
 //! - `rotated`: two pages of two fields each; each round answers every tail `more` with its cursor
 //!   moved, then both pages again in one transition. Gated: each tail read a page sends over the
 //!   same fields starts one field further on than the last that page sent.
@@ -1643,6 +1645,50 @@ fn brought(dir: &Path, cut: bool) -> Result<(Option<i64>, Option<&'static str>),
     Ok((cursor.map(|cursor| cursor.ts), deployment.exit))
 }
 
+/// The answers a deployment gives [`stalled`]'s field, each bringing the same row.
+const STALLS: usize = 4;
+
+/// A field's tail bringing, answer after answer, a row made over another the log never brought: the
+/// reads asked in place of one naming the same; then the row it lacked and the row again, the log
+/// holding more: the cursor the field is read from next, and whether another read asks from it.
+fn stalled(dir: &Path) -> Result<(usize, Option<i64>, bool), String> {
+    let store = settled(dir, "stalled", 1)?;
+    let mut deployment = held(Arc::clone(&store), 1, "A")?;
+    let mut fold = blank();
+    let under = authored(&mut fold, 3, &["u"])?;
+    let over = authored(&mut fold, 2, &["u", "m"])?;
+    let bases = sequence::fold::Bases::default();
+    let [under, over] = [bases.spell(&under), bases.spell(&over)];
+    let mut again = 0;
+    for _ in 0..STALLS {
+        let asked = tails(&deployment);
+        if asked.len() != 1 {
+            return Err(format!("{} tail reads of one page", asked.len()));
+        }
+        answer(&mut deployment, &|follow| brings(follow, &over))?;
+        let next = tails(&deployment);
+        again += usize::from(next[0].0 != asked[0].0 && next[0].1 == asked[0].1);
+    }
+    let asked = tails(&deployment);
+    answer(&mut deployment, &|follow| {
+        let mut tail = brings(follow, &under);
+        if let Some(rows) = tail["rows"].as_array_mut() {
+            rows.push(serde_json::json!({ "row": { "$bytes": super::driver::base64(&over) } }));
+        }
+        tail["prefix"] = 2.into();
+        tail["more"] = true.into();
+        tail
+    })?;
+    let row = crate::fixture::minted(TABLE, 0);
+    let follows = store.fields().follows(&[(TABLE, &row)]).map_err(failed)?;
+    let cursor = follows.first().and_then(|follow| follow.cursor);
+    Ok((
+        again,
+        cursor.map(|cursor| cursor.ts),
+        tails(&deployment) != asked,
+    ))
+}
+
 type Verdict = (&'static str, String, bool);
 
 fn refusals(dir: &Path) -> Result<Vec<Verdict>, String> {
@@ -1809,6 +1855,7 @@ fn batches(dir: &Path) -> Result<Vec<Verdict>, String> {
     let near = crowded(dir, CROWD)?;
     let far = crowded(dir, 10 * CROWD)?;
     let [judged, starts] = rotated(dir)?;
+    let lacking = stalled(dir)?;
     let idle = [unwritten(dir, BURST)?, unwritten(dir, 10 * BURST)?];
     Ok(vec![
         (
@@ -1841,6 +1888,11 @@ fn batches(dir: &Path) -> Result<Vec<Verdict>, String> {
             "successive tail reads of a page over the same fields alike: pairs starting at the same field",
             format!("{starts} of {judged}"),
             judged >= 2 && starts == 0,
+        ),
+        (
+            "a tail's row naming a row the field lacks, brought again to each read: reads asked again unchanged, then the row it lacked brought: the cursor followed from, whether it is read on from there",
+            format!("{lacking:?}"),
+            lacking == (0, Some(1), true),
         ),
     ])
 }
