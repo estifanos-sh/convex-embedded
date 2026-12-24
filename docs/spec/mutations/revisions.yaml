@@ -341,8 +341,8 @@ Called:
     A revision's subject is a row or a call, each holding only its own fields: a row's names its
     table, row and whether the row was deleted; a call's names its function path. A notice
     (Refused) is the revisions table's third subject and no revision. A parked or
-    forwarded call refused once no caller is left (mutations/online.yaml, Offline) wrote no row and
-    names none, and a call an outbox replayed holds in no image what it wrote to a collaborative
+    forwarded call refused once no caller is left (mutations/online.yaml, Offline), or one
+    refused as its account was given up (sync/auth/switch.yaml, Refused), wrote no row and names none, and a call an outbox replayed holds in no image what it wrote to a collaborative
     field (storage/outbox.md, Rejected), so each keeps a `rejected` revision of the call, keyed by its
     path and the mutation id
     it was laid under, its `revId` a hash of the two: `code` the refusal's typed code, the handler's
@@ -355,7 +355,7 @@ Called:
     in its maker's partition, whichever the store stands in then or stood in when the call was laid
     (storage/outbox.md, Parked): the bound account's once a read named it, so whoever made the call
     sees its refusal and no other account does (sync/auth/partitions.yaml, Partition). A call no
-    read named, made under a token the core never read, was made as no account: its revision is
+    read named, or refused as an account the store never held was given up, has no account's partition: its revision is
     filed in the signed-out partition and keeps its arguments, which no read returns, so the
     signed-out list shows its function path, code and failure with `data.args` null. Its maker
     cannot list those arguments either, a known limit until a refusal is kept under the sign-in it

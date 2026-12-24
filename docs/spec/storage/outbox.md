@@ -126,7 +126,8 @@ its client's replay joins it, naming the landing its client named (fields/base.y
 the store keeps in the call's witness record (Crossed); a close answers its caller and keeps it, and with no caller left its
 answer goes where a relaunched forwarded call's does (mutations/online.yaml, Offline). A
 mutation its token provider's admission binds (runtime/kernel.yaml, Gated) is laid the same way,
-marked gated with the account it is bound to, or none while its provider's token is unread, before
+marked gated with the account it is bound to, or none while its provider's token is unread or
+names no one, before
 it waits; the read that names the account, never renamed after, and the turn the store moves
 partition lay it again under the same mutation id in the place it held, the move in the partition
 entered, for a call keeps its place among the calls until it first runs (Named), so an open

@@ -41,10 +41,15 @@ identity key, which only a carrier reads.
   the first refusal, so a save made under an expired cached token is a `rejected`
   revision though a fresh token is accepted as the same person (`old_retried`, E7 round 1 of this
   design); `agrees` holds either way, and the trace shows the fault.
-- `unheld`: the give-up of any person moves the store off whoever it holds, as the socket reopens
-  under no token (crates/kernel/src/identity.rs, `refused` and `sync`), so the run gate, which reads
-  the store's identity as it stands, no longer accepts them. Its replacement keeps the held
-  identity, so a call Ada makes after her give-up runs offline as her (`old_unheld`, E1 round 2).
+- `heard`: the give-up of any person moves the store to signed out, as the socket reopens under no
+  token, and the page, told of it, clears its source as Convex's `tryToReauthenticate` does
+  (`clearAuth`; packages/embedded/src/client/client.ts, `install`). A call the core takes before
+  that clear was made while the page still stood as the person given up and is refused; one it takes
+  after belongs to no one and runs signed out (`new_out`). Its replacement makes every call after
+  the give-up no one's, so Ada's save crossing the give-up runs signed out (`old_heard`).
+- `nobody`: a call made after a read naming no one belongs to no one, waits for the store to move to
+  signed out and runs there. Its replacement refuses it until the store has moved, so one call is
+  refused just before the move and runs just after it (`old_nobody`).
 - `unpromoted`: a guess is laid naming no account, so a relaunch before any read ends the call as
   it ends an unread one (crates/kernel/src/calls.rs, `Account::record`). Its replacement lays the
   guess as a binding, which a relaunch then keeps though no read named the person
@@ -54,29 +59,30 @@ identity key, which only a carrier reads.
 under where there was one, and the core ran it only as a person accepted, by the deployment or by
 the store's hold. The kernel checks it over two searches of reads, each the core's or the link's,
 answered, failed, refused and admitted in any order, each search ending a run once the call is
-refused or run: `new_safe`, two reads with each refusal giving the source up at once, `move`, `run`
-and `relaunch` aside (2,848 states), and `new_confirmed_safe`, one read with both confirmation
-attempts from a store holding Ada, every event included (1,018 states). Two reads with
-confirmations are an `#eval` of the search (19,596 states, and 49,658 from a held store with every
-event), all agreeing. Without `linkReads`, `noRead` or `reasked` that search finds 3,569, 4,280 and
-1,184 states that do not agree, and without `unpromoted`, over every event, 345.
+refused or run: `new_safe`, two reads with each refusal giving the source up at once, `move`, `run`,
+`relaunch` and `leave` aside (3,946 states), and `new_confirmed_safe`, one read with both
+confirmation attempts from a store holding Ada, every event included (1,272 states). Two reads with
+confirmations are an `#eval` of the search (22,096 states, and 65,420 from a held store with every
+event), all agreeing. Without `linkReads`, `noRead` or `reasked` that search finds 3,624, 3,720 and
+480 states that do not agree, without `heard` the first finds 284, and without `unpromoted`, over
+every event, 315.
 Every counterexample to the settled stamp design replays as a
 case: a call waiting across an account switch (`new_switched`, E1 round 2), a late admission of
 an older read (`new_late`, E7 round 2), an unforced empty answer (`new_forced`, finding 3), a
 token refused past the confirmation attempts (`new_refused`, E7 round 3), an expired token
 refused once and its fresh one accepted (`new_retried`), a held store's offline save (`new_held`),
-a held person's give-up ending the store's hold (`new_unheld`), a fresh token refused once more
+a fresh token refused once more
 and the next accepted (`new_skewed`), a forced read naming no one after a refusal (`new_signedout`),
 the link's
 unforced empty answer (`new_reasked`), a guess across a relaunch (`new_relaunched`), another person's
-give-up (`new_left`), two reads in flight (`new_two`, E7 round 1), and a format-1
+give-up (`new_left`), a read naming a person before the store has moved to signed out
+(`new_crossed`), two reads in flight (`new_two`, E7 round 1), and a format-1
 store stamp across a store move (`new_moved`).
 
-Outside the model: a read naming no one is that account's signout on its provider and ends the
-calls waiting there (docs/spec/runtime/kernel.yaml, Gated), as the code keeps doing; the model keeps
-such a call bound to its person, or to no one, the permissive side, so `agrees` covers the code either way, and
-a trace where a save bound to Ada runs after a read naming no one is not the rule (E7 round 3). A
-carried frame stamped with the store's identity key, which a carrier runs as
+A read naming no one is that account's signout on its provider: it ends the calls waiting there as
+a person, unread or guessed (docs/spec/runtime/kernel.yaml, Gated), and never makes one no one's.
+
+Outside the model: a carried frame stamped with the store's identity key, which a carrier runs as
 the store's person whoever's source made it (`outlived`, the stage's next format), and more than
 one source generation (Binding.lean).
 -/
@@ -127,6 +133,8 @@ inductive Phase where
 inductive Msg where
   | ans (t : Who) (a : Ask)
   | post (s : Stamp)
+  /-- The page, told of the give-up, cleared its source. -/
+  | clear
   deriving DecidableEq, Repr
 
 structure Rule where
@@ -134,7 +142,8 @@ structure Rule where
   noRead : Bool := true
   reasked : Bool := true
   retried : Bool := true
-  unheld : Bool := true
+  heard : Bool := true
+  nobody : Bool := true
   unpromoted : Bool := true
   /-- How many refusals the link confirms by asking again forced before it gives the provider up
   (`AUTH_CONFIRMATION_ATTEMPTS`, Convex's `MAX_TOKEN_CONFIRMATION_ATTEMPTS`). -/
@@ -150,6 +159,12 @@ structure State where
   toCore : List Msg := []
   /-- The person the source's last read named; `none` before any. -/
   named : Option Who := none
+  /-- The link gave up the person the last read named, and no read or clear followed. -/
+  given : Bool := false
+  /-- The give-up's report the page has not heard. -/
+  report : Bool := false
+  /-- The page heard one and cleared its source, which answers no ask after. -/
+  cleared : Bool := false
   /-- The core's own last read failed. -/
   failed : Bool := false
   /-- The link's reads the core heard whose session the deployment has not yet answered, each
@@ -185,12 +200,16 @@ inductive Event where
   | move
   | run
   | relaunch
+  /-- The page hears the give-up. -/
+  | hear
+  /-- The store, its source naming no one, moves to signed out once nothing exclusive holds it. -/
+  | leave
   deriving DecidableEq, Repr
 
 def events : List Event :=
   [.ask, .dial] ++ ([0, 1].flatMap fun i => [none, some .ada, some .bob].map (.answer i)) ++
     [.fail 0, .fail 1, .make, .core] ++ ([0, 1].flatMap fun i => [true, false].map (.admit i)) ++
-    [.move, .run, .relaunch]
+    [.move, .run, .relaunch, .hear, .leave]
 
 /-- The page posts a call made under its read `l`. -/
 def State.post (s : State) (l : Last) : State :=
@@ -201,37 +220,59 @@ def State.post (s : State) (l : Last) : State :=
   | .failed => { s with phase := .posted, toCore := s.toCore ++ [.post .store] }
 
 /-- The core hears a read naming `w`: a waiting call binds to it, a guessed one only if it names
-the guess. -/
+the guess. One naming no one ends the calls made before it, and one naming a person ends a call
+still waiting as no one's. -/
 def State.read (s : State) (w : Who) : State :=
-  let phase := match s.phase with
-    | .guessed p => if w = some p then Phase.bound w else .refused
-    | .unread => .bound w
-    | ph => ph
+  let phase := match s.phase, w with
+    | .guessed p, _ => if w = some p then Phase.bound w else .refused
+    | .unread, none => .refused
+    | .unread, _ => .bound w
+    | .bound (some _), none => .refused
+    | .bound none, some _ => .refused
+    | ph, _ => ph
   let bond := match s.phase, phase with
     | .bound _, _ => s.bond
     | _, .bound _ => some w
     | _, _ => s.bond
-  { s with named := some w, failed := false, phase, bond }
+  { s with named := some w, given := false, failed := false, phase, bond }
 
 /-- The core may guess once its own read failed and none of its own is in flight. -/
 def State.guessable (s : State) : Bool :=
   s.failed && !(s.asks.any Ask.isOwn) &&
-    !(s.toCore.any fun | .ans _ a => a.isOwn | .post _ => false)
+    !(s.toCore.any fun | .ans _ a => a.isOwn | .post _ | .clear => false)
 
 /-- The deployment accepted a session as `w`, or the store holds `w`'s identity. -/
 def State.accepts (s : State) (w : Who) : Bool :=
   s.admitted = some w || (s.held && w = some s.stand)
 
 /-- The link gives up the source after refusing `w`'s token (`Session::refuse`, `Effect::Refused`;
-docs/spec/sync/auth/switch.yaml, Refused): the calls bound to `w` end `signedOut`, and the socket
+docs/spec/sync/auth/switch.yaml, Refused): the calls bound to `w` end `signedOut`, the socket
 reopens under no token, a session no read was dialed with, whose identity moves the store off
-whoever it holds, `w` or not. -/
-def State.giveUp (r : Rule) (s : State) (w : Who) : State :=
+whoever it holds, `w` or not, and the page is told. -/
+def State.giveUp (s : State) (w : Who) : State :=
   let phase := match s.phase with
     | .bound v => if v = w && w.isSome then Phase.refused else .bound v
+    | .unread | .guessed _ => .refused
     | ph => ph
-  let held := s.held && !r.unheld
-  { s with admitted := some none, phase, held, rejections := 0, refusing := none }
+  { s with
+    admitted := some none, phase, held := false, rejections := 0, refusing := none
+    given := s.named.any Option.isSome, report := true }
+
+/-- The core takes the page's clear: its source names no one, and no ask or session of it counts. -/
+def State.clear (s : State) : State :=
+  { s.read none with asks := [], pending := [], refusing := none, rejections := 0 }
+
+/-- The core takes a call: refused while the person its source named stands given up and the page
+has not said it heard, else its source's last read's. -/
+def State.take (r : Rule) (s : State) : State :=
+  if s.given then
+    if r.heard then { s with phase := .refused }
+    else { s with phase := .bound none, bond := some none }
+  else match s.named with
+    | some w =>
+      if w = none && !r.nobody && s.admitted ≠ some none then { s with phase := .refused }
+      else { s with phase := .bound w, bond := some w }
+    | none => { s with phase := if s.guessable then .guessed s.stand else .unread }
 
 /-- The call is refused or ran: nothing after changes whom it ran as. -/
 def State.decided (s : State) : Bool :=
@@ -241,12 +282,13 @@ def State.decided (s : State) : Bool :=
 
 def act (r : Rule) (s : State) : Event → Option State
   | .ask =>
-    if s.ops ≥ r.budget then none
+    if s.ops ≥ r.budget || s.given || s.cleared then none
     else some { s with asks := s.asks ++ [.own false], ops := s.ops + 1 }
   | .dial =>
-    if s.ops ≥ r.budget then none
+    if s.ops ≥ r.budget || s.given || s.cleared then none
     else some { s with asks := s.asks ++ [.link false], ops := s.ops + 1 }
   | .answer i t =>
+    if s.cleared then none else
     match s.asks[i]? with
     | none => none
     | some a =>
@@ -256,6 +298,7 @@ def act (r : Rule) (s : State) : Event → Option State
         let s := { s with last := .token t }
         if s.phase = .held then some (s.post s.last) else some s
   | .fail i =>
+    if s.cleared then none else
     match s.asks[i]? with
     | none => none
     | some a =>
@@ -277,17 +320,15 @@ def act (r : Rule) (s : State) : Event → Option State
         else
           match a, s.refusing with
           | .link true, some p =>
-            if t = none then some ((s.read t).giveUp r p)
+            if t = none then some ((s.read t).giveUp p)
             else
               let s := { s with pending := s.pending ++ [(t, true)] }
               if r.linkReads then some (s.read t) else some s
           | _, _ =>
             let s := if a.isOwn then s else { s with pending := s.pending ++ [(t, a.forced)] }
             if a.isOwn || r.linkReads then some (s.read t) else some s
-      | .post _ =>
-        match s.named with
-        | some w => some { s with phase := .bound w, bond := some w }
-        | none => some { s with phase := if s.guessable then .guessed s.stand else .unread }
+      | .post _ => some (s.take r)
+      | .clear => some s.clear
   | .admit i accepted =>
     match s.pending[i]? with
     | none => none
@@ -295,12 +336,13 @@ def act (r : Rule) (s : State) : Event → Option State
       let s := { s with pending := s.pending.eraseIdx i }
       if !accepted then
         let rejections := s.rejections + 1
-        if !r.retried || rejections > r.attempts then some (s.giveUp r w)
+        if !r.retried || rejections > r.attempts then some (s.giveUp w)
         else
           let asks := s.asks ++ [.link true]
           some { s with asks, ops := s.ops + 1, rejections, refusing := some w }
       else
-        let s := { s with admitted := some w, rejections := 0, refusing := none }
+        let s := { s with
+          admitted := some w, held := s.held && w.isSome, rejections := 0, refusing := none }
         if !r.linkReads && s.phase = .unread then some { s with phase := .bound w } else some s
   | .move => if s.moved then none else some { s with stand := .bob, moved := true }
   | .run =>
@@ -311,12 +353,22 @@ def act (r : Rule) (s : State) : Event → Option State
     let fresh (phase : Phase) (bond : Option Who) : Option State :=
       some { s with
         phase, bond, asks := [], last := .unread, toCore := [], named := none, failed := false,
+        given := false, report := false, cleared := false,
         pending := [], rejections := 0, refusing := none, admitted := none }
     match s.phase with
+    | .bound none => fresh .refused s.bond
     | .bound _ => fresh s.phase s.bond
     | .unread => fresh .refused s.bond
     | .guessed p => if r.unpromoted then fresh .refused s.bond else fresh (.bound (some p)) s.bond
     | _ => none
+  | .hear =>
+    if !s.report then none
+    else some { s with
+      report := false, cleared := true, last := .token none, toCore := s.toCore ++ [.clear] }
+  | .leave =>
+    if s.named = some none && (s.held || s.admitted ≠ some none) then
+      some { s with admitted := some none, held := false }
+    else none
 
 def step (r : Rule) (s : State) (e : Event) : Option State :=
   if s.decided then none else act r s e
@@ -345,7 +397,8 @@ def State.mix (s : State) : Nat :=
   let last := match s.last with
     | .unread => 0 | .token w => 1 + who (some w) | .failed => 5
   [phase, last, if s.held then 1 else 0, s.ops, s.asks.length, s.toCore.length, s.pending.length, who s.named,
-    who s.admitted, who s.owner, who s.bond, if s.failed then 1 else 0, if s.moved then 1 else 0].foldl
+    who s.admitted, who s.owner, who s.bond, if s.failed then 1 else 0, if s.moved then 1 else 0,
+    if s.given then 1 else 0, if s.report then 1 else 0, if s.cleared then 1 else 0].foldl
     (fun h x => h * 11 + x) 0
 
 /-- The states seen, filed in 32 × 32 bins by their mix. -/
@@ -371,8 +424,9 @@ def reach (r : Rule) (es : List Event) : Nat → List State → Seen → Option 
       ([], seen)
     if next.isEmpty then some seen else reach r es n next seen
 
-/-- Every event but `move`, `run` and `relaunch`. -/
-def calm : List Event := events.filter fun e => e ≠ .move && e ≠ .run && e ≠ .relaunch
+/-- Every event but `move`, `run`, `relaunch` and `leave`. -/
+def calm : List Event :=
+  events.filter fun e => e ≠ .move && e ≠ .run && e ≠ .relaunch && e ≠ .leave
 
 /-- Whether the search over `es` closed, and every state it reached agrees. -/
 def safe (r : Rule) (s0 : State) (es : List Event) : Option Bool :=
@@ -387,7 +441,7 @@ theorem new_safe : safe { attempts := 0 } {} calm = some true := by
 
 /-- Every interleaving of one read with the link's confirmation attempts, from a store holding
 Ada, `move`, `run` and `relaunch` included. The two searches together leave out two reads with confirmations,
-which an `#eval` of the search closes at 19,596 states from a store holding no one and 49,658 from
+which an `#eval` of the search closes at 22,096 states from a store holding no one and 65,420 from
 one holding Ada with every event, all agreeing. -/
 theorem new_confirmed_safe : safe { budget := 1 } { held := true } events = some true := by
   decide +kernel
@@ -520,22 +574,49 @@ theorem new_left :
         !s.held && s.admitted == some none) = some true := by
   decide +kernel
 
-/-- E1 round 2: the store holds Ada; her tokens are refused past the confirmation attempts, the
-link gives up, and she then saves. Keeping the held identity, the save runs offline as Ada. -/
-theorem old_unheld :
-    ((run { unheld := false } { held := true } [.dial, .answer 0 (some .ada), .core,
-      .admit 0 false, .answer 0 (some .ada), .core, .admit 0 false, .answer 0 (some .ada), .core,
-      .admit 0 false, .make, .core, .run]).map
-        fun s => s.phase == .ran (some .ada)) = some true := by
+/-- Ada's source given up, every call after it no one's: the save she made before her page heard,
+crossing the give-up, runs signed out. -/
+theorem old_heard :
+    ((run { heard := false, attempts := 0 } { held := true } [.dial, .answer 0 (some .ada), .core,
+      .make, .admit 0 false, .core, .run]).map fun s =>
+        s.phase == .ran none && !agrees s) = some true := by
   decide +kernel
 
-/-- The give-up moves the store off Ada: the save made after it never runs, offline or on a
-session dialed with no token. -/
-theorem new_unheld :
-    ((run {} { held := true } [.dial, .answer 0 (some .ada), .core, .admit 0 false,
-      .answer 0 (some .ada), .core, .admit 0 false, .answer 0 (some .ada), .core, .admit 0 false,
-      .make, .core]).map fun s =>
-        !s.held && (step {} s .run).isNone) = some true := by
+/-- That save is refused, never run signed out; one made once the page heard runs signed out. -/
+theorem new_out :
+    ((run { attempts := 0 } { held := true } [.dial, .answer 0 (some .ada), .core, .make,
+      .admit 0 false, .core]).map fun s => agrees s && s.phase == .refused) = some true ∧
+    ((run { attempts := 0 } { held := true } [.dial, .answer 0 (some .ada), .core, .admit 0 false,
+      .hear, .make, .core, .core, .run]).map fun s =>
+        agrees s && s.phase == .ran none) = some true := by
+  decide +kernel
+
+/-- Refusing a call until the store has moved: made after the read naming no one, it is refused
+just before the move and runs signed out just after it. -/
+theorem old_nobody :
+    ((run { nobody := false } { held := true } [.ask, .answer 0 none, .core, .answer 0 none, .core,
+      .make, .core]).map fun s => s.phase == .refused) = some true ∧
+    ((run { nobody := false } { held := true } [.ask, .answer 0 none, .core, .answer 0 none, .core,
+      .leave, .make, .core, .run]).map fun s => s.phase == .ran none) = some true := by
+  decide +kernel
+
+/-- It waits for the move, never running on the store's hold of Ada, and runs signed out; one made
+after the move does too. -/
+theorem new_nobody :
+    ((run {} { held := true } [.ask, .answer 0 none, .core, .answer 0 none, .core, .make,
+      .core]).map fun s => s.phase == .bound none && (step {} s .run).isNone) = some true ∧
+    ((run {} { held := true } [.ask, .answer 0 none, .core, .answer 0 none, .core, .make, .core,
+      .leave, .run]).map fun s => agrees s && s.phase == .ran none) = some true ∧
+    ((run {} { held := true } [.ask, .answer 0 none, .core, .answer 0 none, .core, .leave, .make,
+      .core, .run]).map fun s => agrees s && s.phase == .ran none) = some true := by
+  decide +kernel
+
+/-- A read naming Bob before the store has moved ends the call that waits as no one's: it never runs
+as Bob. -/
+theorem new_crossed :
+    ((run {} { held := true } [.ask, .dial, .answer 1 none, .core, .answer 1 none, .core, .make,
+      .core, .answer 0 (some .bob), .core]).map fun s =>
+        agrees s && s.phase == .refused) = some true := by
   decide +kernel
 
 /-- E7 round 2: Ada's expired token refused, and the fresh one refused too (clock skew, or a key

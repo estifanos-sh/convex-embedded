@@ -184,20 +184,21 @@ Gated:
     which its next read binds; and once the core's own read failed with none of its own asked, the
     person the store stands for as a guess, which the next read binds when it names that person
     and refuses `signedOut` when it names another (a fresh store stands for no one, so there the
-    call waits unread). A read naming no one ends the source's unread and guessed calls, and a call
-    made after it that cannot run signed out at once is refused `signedOut`, so no later read binds
-    either. An unread or guessed call runs only once a read binds it, and a bound one only as the
+    call waits unread). A read naming no one, or a `clear`, ends the source's unread and guessed
+    calls, and a call made after it belongs to no one: it runs signed out, waiting where the store
+    has yet to move there, and is refused `signedOut` once a later read or `set` of its provider
+    names a source or person first, or the provider retires. An unread or guessed call runs only once a read binds it, and a bound one only as the
     deployment's accepted identity or the store's held one as the call runs, never as a token's
-    claims. The turn that binds it lays it in the outbox naming that account, or none while unread
-    or guessed, before it waits (storage/outbox.md, Parked); a close, an emptying or a relaunch
+    claims. The turn that binds it lays it in the outbox naming that account, or none while unread,
+    guessed or no one's, before it waits (storage/outbox.md, Parked); a close, an emptying or a relaunch
     keeps it with its account. A later event moves it to another provider, never to another
     subject: it runs only as its account, on its provider while that provider names it and the
     store stands in that account, else on another live provider naming it, else on the next whose
     token names it, in arrival order and ahead of the calls made since. A call no admission can now
     bind ends: one whose source is replaced, cleared, retired or admitted signed out before its
     token named anyone; one the link's give-up of its source ends (sync/auth/switch.yaml, Refused),
-    its unread and guessed calls, those bound to the person given up and those made as it after,
-    and no other person's, though the give-up ends the store's hold of whomever it stands for; and
+    its unread and guessed calls, those bound to the person given up and those it takes before the
+    host clears the source, and no other person's, though the give-up ends the store's hold of whomever it stands for; and
     one an open finds laid naming no account whose source did not survive the open, its read lost
     with the process, never guessed from the partition or whoever signs in next. A reopen in place
     (storage/end.md, Reopen) loses no read: its source resumes the read, and the core keeps one

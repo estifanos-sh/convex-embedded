@@ -44,7 +44,8 @@ Signed:
     `setAuth` sets the source the token provider reads, as Convex's: the core numbers the provider,
     reads its token, admits the identity it names, decides which provider the replication session
     takes its tokens from and reports `onChange` once, `true` once an identity is admitted, `false`
-    when the provider names no one or the deployment refuses its token; every call and watch made
+    when the provider names no one or the deployment refuses its token, the source cleared as by
+    `clearAuth` first; every call and watch made
     after waits for that, and what the client ran as is withdrawn the moment it is called. A token
     naming the user the store already holds is admitted offline at once; any other waits for the
     deployment. The core fetches a token when the deployment asks for one and never pauses the
