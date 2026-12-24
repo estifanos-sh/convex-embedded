@@ -1606,6 +1606,9 @@ const stampedRows = (events: readonly Record<string, unknown>[]): void => {
       const sessions = targets.map(
         (each) => each.filter((target) => target.includes("auth/public/getSession")).length,
       );
+      // docs/spec/mutations/admission.yaml, Session
+      const asks = SHAPES.find((each) => each.name === shape)?.checked === true ? 1 : 0;
+      const read = per(sessions);
       report({
         axis: axis === "pages" ? "crossings" : "shapes",
         size,
@@ -1615,10 +1618,15 @@ const stampedRows = (events: readonly Record<string, unknown>[]): void => {
           componentCallsPerRun: per(targets.map((each) => each.length)),
           embeddedCallsPerRun: per(embedded),
           embeddedMost: Math.max(...embedded),
-          sessionsPerRun: per(sessions),
+          sessionsPerRun: read,
           // A run the stamps never reached counts no crossing, which is no evidence of one.
           unstamped: runs.filter((event) => stamps(event).length === 0).length,
         },
+        ...(axis === "shapes" && name === "embedded:push" && read > asks
+          ? {
+              red: `its pushes read their session ${read} times a call, where their handler asks for its user ${asks} times`,
+            }
+          : {}),
       });
     }
     if (axis !== "pages") continue;
