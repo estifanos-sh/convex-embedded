@@ -1519,14 +1519,14 @@ fn ended(
 
 /// Ledger rows one query reads, each naming vault B [`NAMED`] times beside a pad. Plain Convex on a
 /// local backend reads them beside a pad of 952,738 and refuses 952,739, so it charges a row its pad
-/// and 34,157 bytes; the device's query is held to Convex's read limit less the 809 bytes its page's
+/// and 34,157 bytes; the device's query is held to Convex's read limit less the 512 bytes its page's
 /// run reads past its handler (docs/spec/runtime/limits/transactions.yaml, Query), so it reads them
-/// beside 952,690 and refuses 952,691.
+/// beside 952,707 and refuses 952,708.
 const ROWS: u32 = 17;
 
 const NAMED: usize = 1_000;
 
-const READS: [(u32, bool); 2] = [(952_690, true), (952_691, false)];
+const READS: [(u32, bool); 2] = [(952_707, true), (952_708, false)];
 
 /// Each of [`READS`] Alice's device decides other than plain Convex does, named: [`ROWS`] ledger
 /// rows she inserts offline into a vault of their own, then reads in one query, once a ledger row
