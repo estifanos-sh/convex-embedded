@@ -199,7 +199,8 @@ export const restore = replicated.mutation({
  * device's own revisions alone, so it answers offline as online, and costs the cards it returns
  * however many refusals stand behind one (docs/spec/mutations/revisions.yaml, Refused). A row's
  * values can hold what others wrote on a page this person has since lost, so a card never carries
- * them; the call it keeps is what this person typed.
+ * them. The call it keeps is what this person typed: an app whose calls pass values it read, such as
+ * a whole row saved back, leaves the call's `args` out too.
  */
 export const unsaved = replicated.query({
   args: { paginationOpts: paginationOptsValidator },

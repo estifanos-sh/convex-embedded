@@ -423,7 +423,10 @@ export default defineSchema({
   /** docs/spec/mutations/revisions.yaml, Validators, Called, Refused */
   revisions: defineTable(
     v.union(
-      v.object({ ...revisionRow, origin: revisionStandingValidator }),
+      v.object({
+        ...revisionRow,
+        origin: v.union(...revisionStandingValidator.members, v.literal("replaced")),
+      }),
       v.object({
         ...revisionRow,
         ...revisionRefusal,

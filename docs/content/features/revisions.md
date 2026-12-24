@@ -89,7 +89,9 @@ the write but not as its device showed it.
 `revisions.refused.list(ctx, paginationOpts)` pages the places where this device's signed-in user
 has refusals they have not dismissed, newest first: one item per page (a row's `e.scope`, else the
 row) with the newest refusal there, and one per refused call, each `{ place, refusal }`. Ten thousand
-refused keystrokes on one page are one item, read as one.
+refused keystrokes on one page are one item, read as one. A refusal may stand on a page its reader
+has lost since, so leave a row's `value` out of a list like this one, and a `call`'s `args` where your
+app passes values it read.
 
 - `revisions.refused.at(ctx, place, paginationOpts)` pages every refusal at one place, newest first,
   dismissed or not. Each carries what was typed, and one whose row was deleted since is listed too,

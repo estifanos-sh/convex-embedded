@@ -93,7 +93,7 @@ Origin:
     settling transaction, `code` and `data`: the thrown `ConvexError` data, or
     `{ refusal: "limitExceeded" }` when inadmissible. One an applied write keeps (Archive) has
     origin `replaced`: the deployment's value stands in place of the one its device showed, so it
-    is no refusal.
+    is no refusal. A device's store alone writes either: the component's `retain` takes neither.
   from: [Archive, principles.Typed]
 
 Sequenced:

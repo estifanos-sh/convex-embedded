@@ -38,7 +38,7 @@ type RowRevision = Extract<Revision, { subject: "row" }>;
 type CallRevision = Extract<Revision, { subject: "call" }>;
 type Notice = Extract<Revision, { subject: "notice" }>;
 type Refusal = Extract<Revision, { origin: "rejected" }>;
-type Origin = Exclude<Revision["origin"], "rejected" | "unseen">;
+type Origin = Exclude<Revision["origin"], "rejected" | "replaced" | "unseen">;
 type Where = { table: string; rowId: string; lineage?: string };
 /** docs/spec/mutations/revisions.yaml, Kept */
 type Of = { subject: "row"; table: string; rowId: string };

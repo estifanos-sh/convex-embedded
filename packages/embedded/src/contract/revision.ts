@@ -6,7 +6,6 @@ import { EMBEDDED_ERROR_CODES } from "./codes";
 /** {@link Validators} */
 export const revisionStandingValidator = v.union(
   v.literal("savepoint"),
-  v.literal("replaced"),
   v.literal("displaced"),
   v.literal("delete"),
 );
@@ -14,6 +13,7 @@ export const revisionStandingValidator = v.union(
 /** {@link Validators} */
 export const revisionOriginValidator = v.union(
   v.literal("rejected"),
+  v.literal("replaced"),
   ...revisionStandingValidator.members,
 );
 
