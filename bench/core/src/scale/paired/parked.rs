@@ -1189,9 +1189,9 @@ enum Given {
     Own,
 }
 
-/// A vault Bob makes on a second tab of his device he signs in, `keyed` or keyless.
-fn vaulted(world: &mut World, keyed: bool) -> Result<Value, String> {
-    let (name, args) = if keyed {
+/// The call that makes its caller a vault, `keyed` or keyless.
+fn vault_call(keyed: bool) -> (&'static str, Value) {
+    if keyed {
         (
             "vaults:rooted",
             object(&[
@@ -1201,7 +1201,12 @@ fn vaulted(world: &mut World, keyed: bool) -> Result<Value, String> {
         )
     } else {
         ("vaults:keyless", object(&[("run", text(RUN))]))
-    };
+    }
+}
+
+/// A vault Bob makes on a second tab of his device he signs in, `keyed` or keyless.
+fn vaulted(world: &mut World, keyed: bool) -> Result<Value, String> {
+    let (name, args) = vault_call(keyed);
     let made = gated(world, (1, Tab::Signed("bob")), name, &args)?;
     world.settle()?;
     let peer = world.peers.get_mut(1).ok_or("no bob")?;
@@ -1209,6 +1214,25 @@ fn vaulted(world: &mut World, keyed: bool) -> Result<Value, String> {
         return Err("Bob's vault never landed".to_owned());
     };
     Value::decode(&value).map_err(|error| format!("{error:?}"))
+}
+
+/// The device's own provider's save of a pay sealed to `vault`, handed to its core: its call.
+fn stocked(peer: &mut Peer, vault: Value) -> Result<u32, String> {
+    let call = peer.driven.next_call();
+    let provider = peer.provider;
+    let args = object(&[
+        ("vault", vault),
+        ("count", Value::Float64(1.0)),
+        ("pay", pay()),
+    ]);
+    peer.driven.drive(vec![CoreInput::Call {
+        call,
+        request: CallRequest {
+            stand: Stand::Provider { provider },
+            ..request(CallKind::Mutation, STOCKED, &args)
+        },
+    }])?;
+    Ok(call)
 }
 
 /// The faults of the `pay` kept of a save Bob did not make: plain, or sealed under one of the
@@ -1282,22 +1306,7 @@ fn withheld(
                 peer.driven.given_up(peer.provider)
             ));
         }
-        let call = peer.driven.next_call();
-        peer.driven.drive(vec![CoreInput::Call {
-            call,
-            request: CallRequest {
-                stand: Stand::Provider { provider },
-                ..request(
-                    CallKind::Mutation,
-                    STOCKED,
-                    &object(&[
-                        ("vault", vault),
-                        ("count", Value::Float64(1.0)),
-                        ("pay", pay()),
-                    ]),
-                )
-            },
-        }])?;
+        let call = stocked(peer, vault)?;
         peer.hears = Hears::Promptly;
         world.settle()?;
         let runs = ran(&mut world, &mut seen)?;
@@ -1347,6 +1356,176 @@ fn withheld(
         Ok(Withheld {
             faults,
             lost: *pay == Value::Null,
+        })
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The sealed pay of the one [`STOCKED`] call the closed store at `path` holds waiting, under the
+/// partition its core stood in, `standing`.
+fn waiting_pay(path: &Path, standing: &str) -> Result<Value, String> {
+    let store = storage::EmbeddedStore::open(
+        &path.to_string_lossy(),
+        "",
+        standing,
+        super::super::device::entropy(),
+        crate::KEY,
+        super::super::device::now(1),
+    )
+    .map_err(|error| error.to_string())?;
+    let requeued = store
+        .outbox()
+        .carry(&[], &[])
+        .map_err(|error| error.to_string())?;
+    store.close().map_err(|error| error.to_string())?;
+    let held: Vec<Value> = (requeued.waiting.iter().map(|(carried, ..)| carried))
+        .chain(requeued.loading.iter().map(|(carried, _)| carried))
+        .filter(|carried| carried.path == STOCKED)
+        .filter_map(|carried| carried.args.get("pay")?.get(storage::LAID).cloned())
+        .collect();
+    match <[Value; 1]>::try_from(held) {
+        Ok([pay]) => Ok(pay),
+        Err(held) => Err(format!("the outbox holds {} of the save", held.len())),
+    }
+}
+
+/// How a [`lent`] save's wait ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    /// Carol's tab comes back into view and Bob's leaves it while the app runs on.
+    Shown,
+    /// The device relaunches, Carol its one tab.
+    Relaunched,
+}
+
+/// A vault of `owner`'s, `keyed` or keyless, on Bob's device, left with Carol signed in on its own
+/// hidden tab and Bob on a second, which holds the store.
+fn lending(world: &mut World, owner: &str, keyed: bool) -> Result<Value, String> {
+    let vault = if owner == "bob" {
+        vaulted(world, keyed)?
+    } else {
+        sourced(world, token("carol"))?;
+        let (name, args) = vault_call(keyed);
+        let vault = world.call(1, CallKind::Mutation, name, &args)?;
+        world.settle()?;
+        let flag = object(&[("run", text(RUN))]);
+        gated(world, (1, Tab::Signed("bob")), FLAG, &flag)?;
+        world.settle()?;
+        vault
+    };
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    let provider = peer.provider;
+    peer.driven.drive(vec![CoreInput::Visibility {
+        provider,
+        visible: false,
+    }])?;
+    world.settle()?;
+    if owner == "bob" {
+        sourced(world, token("carol"))?;
+    }
+    Ok(vault)
+}
+
+/// The faults of the waiting `call` once Carol's tab shows and Bob's hides: it lands once with its
+/// pay, and its caller hears its result.
+fn landed(world: &mut World, call: u32) -> Result<Vec<String>, String> {
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    let (tab, _) = peer.tab.clone().ok_or("no tab")?;
+    let turns = [(tab, false), (peer.provider, true)]
+        .map(|(provider, visible)| CoreInput::Visibility { provider, visible });
+    peer.driven.drive(turns.into())?;
+    world.settle()?;
+    let sent = world.socket.rows("secrets")?;
+    let heard = world.peers.get_mut(1).ok_or("no bob")?.driven.settled(call);
+    let whole = matches!(sent.as_slice(), [row] if !row["pay"].is_null());
+    Ok(
+        if whole && matches!(heard, Some(CoreAnswer::Returned { .. })) {
+            Vec::new()
+        } else {
+            vec![format!(
+                "the save landed {sent:?}, its caller heard {heard:?}"
+            )]
+        },
+    )
+}
+
+/// Carol's sealed save on Bob's device while his second tab holds the store, his keys loaded, so it
+/// waits for hers, its audience a vault of `owner`'s, `keyed` or keyless. The outbox holds it
+/// neither sealed under a sender of Bob's nor plain, and his device signs no sender for it. Shown
+/// again while the app runs, she sends it once with what she typed. Relaunched, it is never sent
+/// without it: it ends refused, kept in her partition as a `rejected` revision
+/// (docs/spec/fields/sealed.yaml, Laid; docs/spec/storage/outbox.md, Parked).
+fn lent(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    ((owner, keyed), wait): ((&str, bool), Wait),
+) -> Result<Withheld, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Withheld, String> {
+        let vault = lending(&mut world, owner, keyed)?;
+        let before = world.socket.rows("senders")?.len();
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let standing = peer.driven.core.standing();
+        let call = stocked(peer, vault)?;
+        world.settle()?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        if let Some(heard) = peer.driven.settled(call) {
+            return Err(format!("the save never waited, its caller heard {heard:?}"));
+        }
+        let senders = world.socket.rows("senders")?;
+        let mut faults = Vec::new();
+        if wait == Wait::Shown {
+            faults.extend(landed(&mut world, call)?);
+            return Ok(Withheld {
+                faults,
+                lost: false,
+            });
+        }
+        let laid = std::cell::RefCell::new(Value::Null);
+        world.peers.get_mut(1).ok_or("no bob")?.tab = None;
+        world.restart_between(1, true, &|path| {
+            *laid.borrow_mut() = waiting_pay(path, &standing)?;
+            Ok(())
+        })?;
+        world.settle()?;
+        faults.extend(disclosed(&laid.into_inner(), &senders, before)?);
+        let sent = world.socket.rows("secrets")?;
+        if !sent.is_empty() {
+            faults.push(format!("the save was sent past its text's loss: {sent:?}"));
+        }
+        let kept: Vec<(Option<Value>, Option<Value>)> = world
+            .peers
+            .get(1)
+            .ok_or("no bob")?
+            .driven
+            .core
+            .refused_all()
+            .map_err(|error| error.to_string())?
+            .iter()
+            .filter(|revision| revision.get("path").and_then(Value::as_str) == Some(STOCKED))
+            .map(|revision| {
+                let pay = |data: &Value| data.get("args")?.get("pay").cloned();
+                (
+                    revision.get("code").cloned(),
+                    revision.get("data").and_then(pay),
+                )
+            })
+            .collect();
+        let [(Some(Value::String(code)), pay)] = kept.as_slice() else {
+            faults.push(format!(
+                "the device keeps {} refusals of the save",
+                kept.len()
+            ));
+            return Ok(Withheld { faults, lost: true });
+        };
+        if code != "EMBEDDED_UNHELD" {
+            faults.push(format!("the save is kept refused with {code}"));
+        }
+        Ok(Withheld {
+            faults,
+            lost: matches!(pay, None | Some(Value::Null)),
         })
     })();
     world.socket.close();
@@ -1838,6 +2017,59 @@ fn refusals(pack: &str, program: &str, dir: &Path) -> bool {
         .all(|pass| pass)
 }
 
+/// [`lent`] for each audience and each end of its wait, each a row, beside the saves whose text a
+/// relaunch lost.
+fn lends(pack: &str, program: &str, dir: &Path) -> bool {
+    let lost = std::cell::Cell::new(0);
+    let rows = [
+        (
+            "lent",
+            "a sealed save waiting on its account is never laid under the keys of the store's account",
+            (("bob", true), Wait::Relaunched),
+        ),
+        (
+            "lent-keyless",
+            "a sealed save waiting on its account is never laid plain by the store account's view",
+            (("bob", false), Wait::Relaunched),
+        ),
+        (
+            "lent-own",
+            "a sealed save relaunched without its text is never sent and is kept refused",
+            (("carol", true), Wait::Relaunched),
+        ),
+        (
+            "lent-own-keyless",
+            "a keyless save relaunched without its text is never sent and is kept refused",
+            (("carol", false), Wait::Relaunched),
+        ),
+        (
+            "lent-shown",
+            "a sealed save waiting on its account lands whole once its tab shows again",
+            (("carol", true), Wait::Shown),
+        ),
+        (
+            "lent-shown-keyless",
+            "a keyless save waiting on its account lands whole once its tab shows again",
+            (("carol", false), Wait::Shown),
+        ),
+    ]
+    .map(|(name, gate, made)| {
+        row(dir, name, gate, &|at| {
+            let kept = lent(pack, program, at, made)?;
+            lost.set(lost.get() + u64::from(kept.lost));
+            Ok(kept.faults)
+        })
+    });
+    let kept = bench_trace::exact(
+        "",
+        "sealed saves waiting under another account relaunched without what was typed",
+        "saves",
+        lost.get(),
+        0,
+    );
+    rows.into_iter().chain([kept]).all(|pass| pass)
+}
+
 /// [`given`] for each save beside a give-up, [`withheld`] for each audience, and [`cleared`], each a
 /// row, beside the sealed saves kept without what was typed.
 fn signouts(pack: &str, program: &str, dir: &Path) -> bool {
@@ -1960,6 +2192,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let guesses = guesses(pack, program, &dir);
     let refusals = refusals(pack, program, &dir);
     let signouts = signouts(pack, program, &dir);
+    let lends = lends(pack, program, &dir);
     let awaited = row(
         &dir,
         "awaiting",
@@ -2008,6 +2241,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         && guesses
         && refusals
         && signouts
+        && lends
         && awaited
         && reinstated
         && resigned
