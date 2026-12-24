@@ -1,5 +1,5 @@
 /-!
-# A waiting forward goes in plain only where its audience is known keyless
+# A forward goes in plain only where its audience is known keyless
 
 The model of the design for `docs/spec/storage/outbox.md, Forwarded, Twice, Late` where a call was
 laid to be forwarded with an argument in plain, for no declaration sealed it or its audience is
@@ -242,13 +242,30 @@ example : ((trace .design { keyless := true } [.relaunch false, .learn false, .f
     .hear false .ran]).map fun w => (w.a.call, w.applied, w.leaked)) = some (.ran, 1, false) := by
   decide
 
-/-- A copy whose pack seals the argument from the first, its keys answered. -/
-def Copy.checked : Copy := { updated := true, keys := .answered }
+/-- Whether a device hands the deployment a call whose own run met a row it lacks, or threw, its
+pack sealing an argument of it or not (`docs/spec/runtime/kernel.yaml, Decided`). Where it does not,
+the call ends on the device: nothing is laid and nothing is sent. -/
+def decides (r : Rule) (keyless sealed : Bool) (keys : Keys) : Bool :=
+  !sealed || r = .loose || (r ≠ .blind && keyless && keys = .answered)
 
-/-- The call is laid by a pack that seals its argument only where the audience is known keyless. -/
+/-- The call as a copy lays it to be forwarded. -/
+def Copy.laid (sealed : Bool) : Copy := if sealed then { updated := true, keys := .answered } else {}
+
+/-- A rule that hands over no call with a sealed argument refuses one a keyless audience leaves
+plain. -/
+example : decides .blind true true .answered = false := by decide
+
+/-- One that asks nothing hands over a keyed audience's, in plain. -/
+example : decides .loose false true .answered = true := by decide
+
+/-- A call whose argument a keyless audience leaves plain is handed over once the keys answered. -/
+theorem handed (sealed : Bool) : decides .design true sealed .answered = true := by
+  cases sealed <;> decide
+
+/-- Every call the device hands over, and what comes after. -/
 inductive Reach : World → Prop where
-  | made (k : Bool) : Reach { keyless := k }
-  | plain : Reach { keyless := true, a := Copy.checked, b := Copy.checked }
+  | decided {k s : Bool} {keys : Keys} : decides .design k s keys = true →
+      Reach { keyless := k, a := Copy.laid s, b := Copy.laid s }
   | step {w v : World} (o : Op) : Reach w → step .design w o = some v → Reach v
 
 structure Own (w : World) (c other : Copy) : Prop where
@@ -296,9 +313,10 @@ theorem step_inv {w v : World} (i : Inv w) (o : Op) (h : step .design w o = some
 
 theorem reach_inv {w : World} (h : Reach w) : Inv w := by
   induction h with
-  | made | plain =>
+  | @decided k s keys d =>
+    cases k <;> cases s <;> cases keys <;> simp [decides] at d <;>
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩,
-      ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩⟩ <;> simp [Call.over, Copy.checked]
+      ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩⟩ <;> simp [Call.over, Copy.laid]
   | step o _ e i => exact step_inv i o e
 
 /-- In any order of forward runs, refusals, relaunches, cuts, resets, seals and a removal, over both

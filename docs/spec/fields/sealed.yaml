@@ -404,8 +404,12 @@ Unkeyed:
     sender key the device does not hold commits nothing, and is never handed to the deployment,
     which would carry its plaintext: where a device run would let the deployment decide a call
     (mutations/online.yaml, Unheld; fields/disclosure.yaml, Forwarded), one with a sealed argument
-    waits or refuses as this rule states instead. While the deployment is reachable it waits in
-    memory, its plaintext held there alone (Laid), and runs again at each event that moves what it waits on:
+    goes only where every audience it names is verified keyless (Audience), as its plaintext is
+    that audience's, and otherwise waits or refuses as this rule states instead, its run's throw
+    the answer only where the deployment answered for the audience. A store read that fails as the
+    device asks leaves a call the outbox holds waiting, the read owed (storage/end.md, Failed).
+    While the deployment is reachable it waits in memory, its plaintext held there alone (Laid),
+    and runs again at each event that moves what it waits on:
     an answer of the device's keyrings or of the directory, the lookup of a hosted id it names that
     the store maps to no row (Looked), the last page of a `Key`'s recipients
     read (sync/keys.yaml, Staged), the answer of an append this device owes, a held file's bytes landing, or reachability

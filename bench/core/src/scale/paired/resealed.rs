@@ -37,6 +37,16 @@
 //! calls still run once, in order, and no caller is told his failed. Failed twice, the read ends the
 //! store, and the next core over it runs both (docs/spec/storage/end.md, Failed;
 //! docs/spec/mutations/online.yaml, Barrier).
+//!
+//! And **unmet**: a call of Bob's whose run throws for it finds no vault Alice made, his device
+//! lacking it. The deployment runs it once where its `pay` is sealed to a keyless vault, made
+//! online or **offline**, or as his keys are **loading**. Its throw is his device's answer where
+//! that vault is **keyed**, or a second one its arguments name is, as in **mixed**. Offline it is
+//! refused `EMBEDDED_UNHELD` where his device cannot tell whether the vault is keyless, his store
+//! **cleared** and filled again or a new one, as in **unknown** (docs/spec/runtime/kernel.yaml,
+//! Decided; docs/spec/fields/sealed.yaml, Unkeyed). The read by which his device asks that failing,
+//! **unread**, refuses a call just made; it keeps one already waiting, **reread**, and failing
+//! twice, **ended**, ends the store (docs/spec/storage/end.md, Failed).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -50,7 +60,10 @@ use crate::scale::scratch;
 
 const SHELVE: &str = "vaults:shelve";
 const PADDED: &str = "vaults:padded";
+const RAISE: &str = "vaults:raise";
 const RUN: &str = "resealed";
+/// The run of the vault [`super::quoted::unheld`] has Alice make.
+const UNHELD: &str = "unheld0";
 const FIRST: &str = "first";
 const LAST: &str = "last";
 const REJECTED: &str = "EMBEDDED_REJECTED";
@@ -536,76 +549,291 @@ fn kept_refused(world: &mut World) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// How Bob makes the call whose run throws for a vault his device does not hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unmet {
+    Online,
+    Offline,
+    /// Sealed to a keyed vault of his.
+    Keyed,
+    /// One argument sealed to a keyless vault of his, the next to a keyed one.
+    Mixed,
+    /// As the deployment's answer to his device's read of its keys is late.
+    Unlanded,
+    /// Offline, his store emptied and filled again, its key of the vault not yet asked.
+    Cleared,
+    /// Offline over a new store, which holds no key of the vault.
+    Unknown,
+    /// The device's read of whether the vault is keyless failing.
+    Unread,
+    /// As `Unlanded`, that read failing once.
+    Reread,
+    /// As `Unlanded`, that read failing twice.
+    Ended,
+}
+
+impl Unmet {
+    const ALL: [Self; 10] = [
+        Self::Online,
+        Self::Offline,
+        Self::Keyed,
+        Self::Mixed,
+        Self::Unlanded,
+        Self::Cleared,
+        Self::Unknown,
+        Self::Unread,
+        Self::Reread,
+        Self::Ended,
+    ];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Online => "unmet",
+            Self::Offline => "unmet offline",
+            Self::Keyed => "unmet keyed",
+            Self::Mixed => "unmet mixed",
+            Self::Unlanded => "unmet loading",
+            Self::Cleared => "unmet cleared",
+            Self::Unknown => "unmet unknown",
+            Self::Unread => "unmet unread",
+            Self::Reread => "unmet reread",
+            Self::Ended => "unmet ended",
+        }
+    }
+
+    const fn late(self) -> bool {
+        matches!(self, Self::Unlanded | Self::Reread | Self::Ended)
+    }
+
+    const fn fault(self) -> Fault {
+        match self {
+            Self::Unread | Self::Reread => Some(("handed", 1)),
+            Self::Ended => Some(("handed", 2)),
+            _ => None,
+        }
+    }
+
+    /// The code its caller hears, where his device answers the call.
+    const fn code(self) -> Option<&'static str> {
+        match self {
+            Self::Keyed | Self::Mixed => Some("NO_VAULT"),
+            Self::Cleared | Self::Unknown => Some("EMBEDDED_UNHELD"),
+            Self::Unread => Some("EMBEDDED_STORAGE"),
+            _ => None,
+        }
+    }
+}
+
+/// What [`unmet`] leaves.
+struct Met {
+    /// The code its caller heard, if it was refused.
+    code: Option<String>,
+    answered: bool,
+    /// The forwards of it sent before the late answer landed.
+    early: u64,
+    forwards: u64,
+    /// The writes of it the deployment holds.
+    landed: u64,
+    /// The codes of the `rejected` revisions his device keeps.
+    kept: Vec<String>,
+    /// Whether the read that failed ended the store.
+    ended: bool,
+}
+
+/// A vault of Bob's whose `pay` is sealed.
+fn keyed(world: &mut World) -> Result<Value, String> {
+    let made = object(&[("run", text(RUN)), ("pay", super::parked::pay())]);
+    let vault = world
+        .call(1, CallKind::Mutation, "vaults:create", &made)?
+        .get("vault")
+        .cloned()
+        .ok_or("vaults:create answered no vault")?;
+    world.settle()?;
+    Ok(vault)
+}
+
+/// The store at `path` removed with the files beside it that are its own.
+fn unmade(path: &Path) -> Result<(), String> {
+    let name = path.file_name().ok_or("a store of no name")?;
+    let name = name.to_string_lossy();
+    let beside = path.parent().ok_or("a store in no directory")?;
+    for file in std::fs::read_dir(beside).map_err(|error| error.to_string())? {
+        let file = file.map_err(|error| error.to_string())?;
+        if file.file_name().to_string_lossy().starts_with(&*name) {
+            std::fs::remove_file(file.path()).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// docs/spec/mutations/online.yaml, Unheld; docs/spec/runtime/kernel.yaml, Decided: what Bob's
-/// `vaults:padded` leaves, sealed to his keyless vault, whose run patches by id a secret Alice
-/// inserted and his device does not hold: the code its caller heard and the forwards it sent.
-fn unmet(pack: &str, program: &str, dir: &Path) -> Result<(Option<String>, u64), String> {
+/// call leaves, sealed to vaults of his, whose run throws for it finds no vault Alice inserted, which
+/// his device does not hold.
+fn unmet(pack: &str, program: &str, dir: &Path, case: Unmet) -> Result<Met, String> {
     let mut world = booted(pack, program, dir)?;
     let ran = (|| {
-        let made = object(&[("run", text(RUN)), ("pay", super::parked::pay())]);
-        let secret = world
-            .call(0, CallKind::Mutation, "vaults:create", &made)?
-            .get("secret")
-            .cloned()
-            .ok_or("vaults:create answered no secret")?;
-        world.settle()?;
-        let vault = world.call(
-            1,
-            CallKind::Mutation,
-            "vaults:keyless",
-            &object(&[("run", text(RUN))]),
-        )?;
-        world.settle()?;
+        let (_, args, _) = keyless(&mut world)?;
+        let open = args.get("vault").cloned().ok_or("no keyless vault")?;
+        let (vault, other) = match case {
+            Unmet::Keyed => {
+                let vault = keyed(&mut world)?;
+                (vault.clone(), vault)
+            }
+            Unmet::Mixed => (open, keyed(&mut world)?),
+            _ => (open.clone(), open),
+        };
         let args = object(&[
-            ("secret", secret),
+            ("run", text(UNHELD)),
             ("vault", vault),
             ("pay", super::parked::pay()),
-            ("pad", text("")),
+            ("other", other),
+            ("rest", super::parked::pay()),
         ]);
+        if case == Unmet::Cleared {
+            world.network(1, false)?;
+            world.socket.rotate()?;
+            world.restart_between(1, true, &|_| Ok(()))?;
+        }
+        if case == Unmet::Unknown {
+            world.network(1, false)?;
+            world.restart_between(1, false, &unmade)?;
+        }
+        if matches!(case, Unmet::Offline | Unmet::Cleared) {
+            world.network(1, false)?;
+        }
+        if case.late() {
+            world.peer_mut(1)?.driven.drive(vec![
+                CoreInput::Network { online: false },
+                CoreInput::Network { online: true },
+            ])?;
+            world.late = Some((1, "query", Vec::new()));
+            while world.serve(1)? {}
+        }
         world.socket.heard = Some(Vec::new());
-        let call = drive(&mut world, CallKind::Mutation, PADDED, &args)?;
+        let mut call = 0;
+        let fresh = if case.late() { None } else { case.fault() };
+        faulted(&mut world, fresh, |world| {
+            call = drive(world, CallKind::Mutation, RAISE, &args)?;
+            Ok(())
+        })?;
+        let mut early = 0;
+        if case.late() {
+            while world.serve(1)? {}
+            early = asked(world.socket.heard.as_deref().unwrap_or_default(), "forward").len();
+            let kept = world.late.take().map_or_else(Vec::new, |(.., kept)| kept);
+            if kept.is_empty() {
+                return Err("the deployment's answer was not late".to_owned());
+            }
+            if world.peer_mut(1)?.driven.settled(call).is_some() {
+                return Err("the call did not wait for its keys".to_owned());
+            }
+            let ended = faulted(&mut world, case.fault(), |world| {
+                world.peer_mut(1)?.driven.drive(kept)?;
+                world.settle()
+            })?;
+            if ended {
+                world.settle()?;
+                return left(&mut world, (call, early as u64), true);
+            }
+        }
         world.settle()?;
-        let code = heard(&mut world, call)?;
-        let sent = world.socket.heard.take().unwrap_or_default();
-        Ok((code, asked(&sent, "forward").len() as u64))
+        if matches!(case, Unmet::Offline | Unmet::Cleared | Unmet::Unknown) {
+            if case.code().is_none()
+                && let Some(answer) = world.peer_mut(1)?.driven.settled(call)
+            {
+                return Err(format!(
+                    "the call was answered offline: {:?}",
+                    heard(Some(answer))
+                ));
+            }
+            world.network(1, true)?;
+            world.settle()?;
+        }
+        left(&mut world, (call, early as u64), false)
     })();
     world.socket.close();
     ran
 }
 
-/// The gates of [`unmet`]: whether each passed.
-fn unsent(pack: &str, program: &str, dir: &Path) -> bool {
-    let measured = unmet(pack, program, dir);
+fn left(world: &mut World, (call, early): (u32, u64), ended: bool) -> Result<Met, String> {
+    let answer = world.peer_mut(1)?.driven.settled(call);
+    let sent = world.socket.heard.take().unwrap_or_default();
+    Ok(Met {
+        answered: answer.is_some(),
+        code: heard(answer),
+        early,
+        forwards: asked(&sent, "forward").len() as u64,
+        landed: world
+            .socket
+            .rows("secrets")?
+            .iter()
+            .filter(|row| row["n"] == 1.0)
+            .count() as u64,
+        kept: kept_refused(world)?,
+        ended,
+    })
+}
+
+/// The gates of [`unmet`]: whether each passed. What becomes of a call the next core reads back is
+/// `docs/spec/fields/sealed.yaml, Laid`'s, not gated here.
+fn sent(pack: &str, program: &str, dir: &Path, case: Unmet) -> bool {
+    let name = case.name();
+    let measured = unmet(pack, program, dir, case);
     std::fs::remove_dir_all(dir).ok();
-    let (code, forwards) = match measured {
+    let left = match measured {
         Ok(left) => left,
         Err(error) => {
-            eprintln!("resealed unmet: {error}");
+            eprintln!("resealed {name}: {error}");
             return false;
         }
     };
     println!(
-        "resealed unmet {}",
-        serde_json::json!({ "code": code, "forwards": forwards })
+        "resealed {name} {}",
+        serde_json::json!({ "code": left.code, "answered": left.answered, "early": left.early, "forwards": left.forwards, "landed": left.landed, "kept": left.kept, "ended": left.ended })
     );
-    bench_trace::exact(
-        "unmet",
-        "sealed calls over a row another device inserted not refused EMBEDDED_UNHELD",
-        "calls",
-        u64::from(code.as_deref() != Some("EMBEDDED_UNHELD")),
-        0,
-    ) & bench_trace::exact(
-        "unmet",
-        "forwards of a sealed call over a row another device inserted",
-        "forwards",
-        forwards,
-        0,
-    )
+    let runs = u64::from(case.code().is_none());
+    let mut passed = true;
+    for (gate, unit, count, bound) in [
+        (
+            "sealed calls over a row another device inserted whose caller hears another outcome",
+            "calls",
+            u64::from(
+                left.answered == left.ended
+                    || left.ended != (case == Unmet::Ended)
+                    || left.code.as_deref() != case.code(),
+            ),
+            0,
+        ),
+        (
+            "forwards of a sealed call over a row another device inserted sent before its keys answered",
+            "forwards",
+            left.early,
+            0,
+        ),
+        (
+            "forwards of a sealed call over a row another device inserted",
+            "forwards",
+            left.forwards,
+            runs,
+        ),
+        (
+            "writes of a sealed call over a row another device inserted",
+            "writes",
+            left.landed,
+            runs,
+        ),
+    ]
+    .into_iter()
+    .take(if left.ended { 2 } else { 4 })
+    {
+        passed &= bench_trace::exact(name, gate, unit, count, bound);
+    }
+    passed
 }
 
-/// The code device 1's caller heard of `call`.
-fn heard(world: &mut World, call: u32) -> Result<Option<String>, String> {
-    Ok(match world.peer_mut(1)?.driven.settled(call) {
+/// The code `answer` gives its caller.
+fn heard(answer: Option<CoreAnswer>) -> Option<String> {
+    match answer {
         Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => failure
             .data
             .as_ref()
@@ -614,7 +842,7 @@ fn heard(world: &mut World, call: u32) -> Result<Option<String>, String> {
             .map(str::to_owned)
             .or(failure.code),
         _ => None,
-    })
+    }
 }
 
 /// What the call past a Convex limit left.
@@ -633,7 +861,7 @@ fn limited(pack: &str, program: &str, dir: &Path) -> Result<Limited, String> {
         world.socket.heard = Some(Vec::new());
         let call = drive(&mut world, CallKind::Mutation, SHELVE, &args)?;
         world.settle()?;
-        let code = heard(&mut world, call)?;
+        let code = heard(world.peer_mut(1)?.driven.settled(call));
         let sent = super::belated::forwards(&mut world, SHELVE);
         let [(frame, mutation)] = sent.as_slice() else {
             return Err(format!("not one forward went: {sent:?}"));
@@ -840,7 +1068,9 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         }
     }
     passed &= bounded(pack, program, &dir.join("limited"));
-    passed &= unsent(pack, program, &dir.join("unmet"));
+    for case in Unmet::ALL {
+        passed &= sent(pack, program, &dir.join(case.name()), case);
+    }
     for case in Kept::ALL {
         passed &= kept(pack, program, &dir.join(case.name()), (case, None));
     }

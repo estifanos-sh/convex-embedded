@@ -1087,6 +1087,33 @@ export const padded = replicated.mutation({
 const sealedTo = (vault: string) =>
   e.sealed(v.object({ owner: v.string(), salary: v.any() }), vault);
 
+/** The secret of the vault made by `run` marked 1, by a call with a pay sealed to `vault` and one sealed
+ * to `other`: the `resealed` check's, which a device lacking that vault throws at
+ * (docs/spec/fields/sealed.yaml, Unkeyed). */
+export const raise = replicated.mutation({
+  args: {
+    run: v.string(),
+    vault: v.id("vaults"),
+    pay: sealedPay,
+    other: v.id("vaults"),
+    rest: sealedTo("other"),
+  },
+  handler: async (ctx, { run }) => {
+    const named = await ctx.db
+      .query("vaults")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .unique();
+    if (named === null) throw new ConvexError({ code: "NO_VAULT" });
+    const secret = await ctx.db
+      .query("secrets")
+      .withIndex("by_vault", (q) => q.eq("vault", named._id))
+      .unique();
+    if (secret === null) throw new ConvexError({ code: "NO_SECRET" });
+    await ctx.db.patch("secrets", secret._id, { n: 1 });
+    return null;
+  },
+});
+
 /**
  * Each of nine vaults' `pages` written, each vault named by an argument a sealed pay is sealed to:
  * the `audiences` check's call, which plain Convex runs reading each vault once, by its patch

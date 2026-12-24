@@ -128,7 +128,8 @@ Unheld:
     the store keeps made and no mapping names (queries/watches.yaml, Named), runs nothing on the
     device: the deployment decides it as it does a throwing run, in reach or out of it (Offline),
     and it is refused `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld) only where no deployment can
-    answer. One with a sealed argument waits or is refused instead (fields/sealed.yaml, Unkeyed).
+    answer. One with a sealed argument goes, waits or is refused as fields/sealed.yaml,
+    Unkeyed states.
   from: [Deployment, Offline, principles.Convex]
 
 Crossed:
@@ -136,8 +137,8 @@ Crossed:
     A store just emptied, or cleared (sync/auth/partitions.yaml, Clear), holds no evidence of
     absence, so a sealed call that waited across it, crossed (storage/outbox.md, Crossed), whose run
     throws after a read the store holds no evidence for, is refused `EMBEDDED_UNHELD`
-    (errors/codes.yaml, Unheld) in place of its throw: a sealed call is never handed to the
-    deployment (fields/sealed.yaml, Unkeyed), so its throw would be final and could be false. A read
+    (errors/codes.yaml, Unheld) in place of its throw where it may not be handed to the deployment
+    (fields/sealed.yaml, Unkeyed, Laid), since that throw would be final and could be false. A read
     has evidence when the store holds the row a `get` found, or holds its whole range, which only a
     table the device keeps (a local table, which the outbox restores whole) is; a stream, page,
     search page or count over a replicated table, or a missed `get` of one, has none, whether the

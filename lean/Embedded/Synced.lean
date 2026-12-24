@@ -55,8 +55,8 @@ Dispatch then decides the call as it does today, over the rows the store holds a
 membership row stays while a held page lists it, a page the app unsubscribed keeping its rows and
 a refused page holding none (sync/pages.yaml, Release). A run that holds it commits; a throw is the
 deployment's for a plain call while one can answer (mutations/online.yaml, Deployment), and final
-for a sealed call, which is never handed to the deployment, or once replication ended. A final
-denial is stored as mutations/revisions.yaml, Called stores it today, in one of three cases: a
+for a call sealed to a keyed audience, which is never handed to the deployment, or once replication
+ended. A final denial is stored as mutations/revisions.yaml, Called stores it today, in one of three cases: a
 waiting caller gets the refusal; a laid call with no caller left gets a `rejected` revision keyed
 by its laid arguments; a sealed call held in memory is never written (all three `settles`), which
 keeping a revision for every denial would break (`kept_plaintext`). Two policy exceptions refuse a

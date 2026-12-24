@@ -80,6 +80,15 @@ pub(crate) fn answer_of(done: Done) -> CoreAnswer {
     }
 }
 
+/// docs/spec/runtime/kernel.yaml, Decided
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Handed {
+    Goes,
+    Stays,
+    /// docs/spec/storage/end.md, Failed
+    Waits,
+}
+
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Dispatched
     pub(crate) fn serve_calls(&mut self, now: Time) {
@@ -182,8 +191,10 @@ impl Core {
                 .settled
                 .iter_mut()
                 .find(|settled| settled.runner == Runner::Call(call));
+            let mut handed = Handed::Stays;
             if let Some(settled) = settled.as_mut() {
                 self.crossed(call, &request, &mut settled.ran);
+                handed = self.hands(call, &request, &mut settled.ran);
             }
             let verdict = settled
                 .as_ref()
@@ -202,7 +213,8 @@ impl Core {
             let parks = verdict == Some(Parks::Parked);
             let waited =
                 self.outbox.waited(call).is_some() && self.terminal().is_none() && !self.reaches();
-            if parks || waited && ran.is_some_and(unheld) {
+            let waits = handed == Handed::Waits;
+            if parks || waits || waited && ran.is_some_and(unheld) {
                 if parks && matches!(loading, Some(crate::handlers::Unready::Unmapped(_))) {
                     self.hosted.stir();
                 }
@@ -210,7 +222,13 @@ impl Core {
                     .settled
                     .retain(|settled| settled.runner != Runner::Call(call));
                 self.load(call, request, arrival, None, account);
-            } else if let Some(ran) = ran.filter(|ran| self.decides(&request, ran)) {
+                // docs/spec/storage/end.md, Failed
+                if waits && matches!(self.budgets.handed, Owed::Again { .. }) {
+                    self.calls.landed();
+                }
+            } else if let Some(ran) =
+                ran.filter(|ran| handed == Handed::Goes && self.decides(&request, ran))
+            {
                 let refusal = match &ran.done {
                     _ if ran.unheld() => "unheld",
                     Done::Threw(failure) | Done::Failed(failure) | Done::Kept(failure) => {
@@ -385,7 +403,59 @@ impl Core {
         true
     }
 
-    /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Deployment, Offline, Unheld, Own; docs/spec/fields/disclosure.yaml, Forwarded; docs/spec/fields/base.yaml, Trailed; docs/spec/fields/sealed.yaml, Unkeyed, Laid
+    /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/storage/end.md, Failed
+    fn hands(&mut self, call: CallId, request: &CallRequest, ran: &mut Ran) -> Handed {
+        if !self.decides(request, ran) {
+            return Handed::Stays;
+        }
+        let Some(handlers) = self
+            .handlers
+            .as_ref()
+            .filter(|handlers| handlers.seals(&request.name, &request.args))
+        else {
+            return Handed::Goes;
+        };
+        let Ok(args) = Value::decode(&request.args) else {
+            return Handed::Stays;
+        };
+        let waited = self.outbox.waited(call).is_some();
+        let asked = if waited {
+            crate::broken::Asked::Nobody
+        } else {
+            crate::broken::Asked::Somebody
+        };
+        let sealer = &mut self.outbox.sealer;
+        let mut keyless = Ok(false);
+        let read = self
+            .broken
+            .own(&self.store, asked, &mut self.budgets.handed, |step| {
+                #[cfg(feature = "counters")]
+                storage::owed("handed")?;
+                keyless = handlers.keyless((step, sealer), &request.name, &args);
+                Ok(())
+            });
+        if let Err(error) = crate::broken::Broken::held(read) {
+            if waited {
+                return Handed::Waits;
+            }
+            ran.done = Done::Unread(error.unwrap_or(StorageError::Ended));
+            ran.unready = None;
+            return Handed::Stays;
+        }
+        match keyless {
+            Ok(true) => Handed::Goes,
+            Ok(false) => Handed::Stays,
+            Err(unsealed) => {
+                if !self.reaches() {
+                    ran.done = Done::Failed(unsealed.failure);
+                }
+                ran.unready = ran.unready.take().or(unsealed.unready);
+                Handed::Stays
+            }
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Deployment, Offline, Unheld, Own; docs/spec/fields/disclosure.yaml, Forwarded; docs/spec/fields/base.yaml, Trailed; docs/spec/fields/sealed.yaml, Laid
     fn decides(&self, request: &CallRequest, ran: &Ran) -> bool {
         const UNHELD: Option<&str> = Some("EMBEDDED_UNHELD");
         let deployment = ran.unheld()
@@ -407,11 +477,10 @@ impl Core {
             && !request.internal
             && request.job.is_none()
             && !crate::sealer::Sealer::marked(&request.args)
-            && self.handlers.as_ref().is_some_and(|handlers| {
-                handlers.replicated(&request.name)
-                    && (matches!(ran.unready, Some(crate::handlers::Unready::Unheld))
-                        || !handlers.seals(&request.name, &request.args))
-            })
+            && self
+                .handlers
+                .as_ref()
+                .is_some_and(|handlers| handlers.replicated(&request.name))
     }
 
     /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Offline
