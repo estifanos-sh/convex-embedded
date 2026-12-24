@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { named } from "./commands";
 import { navigator, failures } from "./client";
-import { keptTitle, strip, unexplained, why, type Revision } from "../../lib/refused";
+import { keptTitle, refused, strip, unexplained, why, type Revision } from "../../lib/refused";
 import { what } from "./refusal";
 import { Sheet } from "./screens";
 import { corner, ios, palettes, space, text, useScheme, type Palette } from "./theme";
@@ -174,7 +174,7 @@ function Strip({
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
   const [width, setWidth] = useState(0);
-  const refused = chosen.origin === "rejected";
+  const unsaved = refused(chosen);
   const pick = (x: number) => {
     if (width === 0 || revisions.length === 0) return;
     const at = Math.min(
@@ -192,11 +192,11 @@ function Strip({
     <View style={[styles.strip, { marginBottom: insets.bottom + space.sm }]}>
       <Text style={[text.body, styles.what]}>{what(chosen)}</Text>
       <Text style={[text.subhead, styles.muted]}>
-        {refused
+        {unsaved
           ? `Not saved: ${why(chosen)} It’s kept here, as you wrote it.`
           : `${opening(ago(chosen.createdAt, now))}.`}
       </Text>
-      {refused && unexplained(chosen) !== undefined ? <Details code={unexplained(chosen)} /> : null}
+      {unsaved && unexplained(chosen) !== undefined ? <Details code={unexplained(chosen)} /> : null}
       <View
         accessibilityHint="Drag along to move through the versions"
         accessibilityLabel={`Version ${revisions.indexOf(chosen) + 1} of ${revisions.length}`}
@@ -234,7 +234,7 @@ function Strip({
         <View style={styles.restore}>
           <Button
             busy={busy}
-            label={refused ? "Save it again" : "Restore this version"}
+            label={unsaved ? "Save it again" : "Restore this version"}
             onPress={onRestore}
           />
         </View>

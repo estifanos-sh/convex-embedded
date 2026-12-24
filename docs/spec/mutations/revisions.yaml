@@ -376,21 +376,22 @@ Called:
 
 Refused:
   rule: >-
-    A device keeps, beside its `rejected` revisions, one notice for each place where its maker has
-    refusals they have not dismissed: a refused row's place is its scope (Scope), else its row, and
+    A refusal is a `rejected` revision holding the `code` it was refused with; one a replay applied
+    as Head left (Archive) holds none, for its write stands. A device keeps, beside its refusals,
+    one notice for each place where its maker has some they have not dismissed: a refused row's place is its scope (Scope), else its row, and
     a refused call's is the place of its row where the call kept that row's refusal too (Called), so
     one refusal shows one card, the call's, which holds what was typed, and else its own `revId`,
     since no row's history lists it, so two such calls never share a card; each is written on the
     refusal as its `place`. A notice is a row of the revisions table, its subject
     `notice`, its origin `unseen` and its `revId` `notice:` then its place, naming the newest
     refusal there by its `revId` and `createdAt`. The transaction that writes a
-    `rejected` revision looks its place's notice up once and writes it once, made or moved to the
+    refusal looks its place's notice up once and writes it once, made or moved to the
     newer refusal; a write the deployment applies touches no notice, so it adds no read and no
     write. Every path that keeps a refusal writes its notice in that transaction: a settled
     refusal, a call refused offline once no caller is left (Called), a replay archived from its
     after-image (Archive), and a refusal of a row the device no longer holds, whose deleted image
     has no scope, so its place is its row. A notice is kept on its device alone and never in the
-    outbox: an emptying writes each place's notice again from the `rejected` revisions it replays
+    outbox: an emptying writes each place's notice again from the refusals it replays
     (Kept), so a card dismissed before an emptying comes back once. Removing a refusal its place's
     notice names moves the notice in that transaction to the newest refusal left there, one read of
     the index led by origin and place, or deletes it when none is left; the deployment holds no notice, so settling the run that moved it keeps the run's

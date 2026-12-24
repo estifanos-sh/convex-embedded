@@ -85,7 +85,8 @@ export const refused = replicated.query({
         const row = id === null ? null : await ctx.db.get(id);
         if (row === null || row.space !== space) continue;
         const [kept = null] = await history.newest(ctx, [row._id]);
-        if (kept?.origin === "rejected") return { member: row._id, revision: kept };
+        if (kept?.origin === "rejected" && kept.code !== undefined)
+          return { member: row._id, revision: kept };
       }
       ({ continueCursor: cursor, isDone: done } = listed);
     }

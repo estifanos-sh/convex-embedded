@@ -358,12 +358,14 @@ impl Txn<'_> {
             let rev_id = revision.archived_rev_id.as_str();
             let mut row = self.rev_listing(archive, images, revision, rev_id, "rejected")?;
             // docs/spec/mutations/revisions.yaml, Refused
-            let place = match row.get("scope") {
-                Some(value::Value::String(scope)) => scope.clone(),
-                _ => revision.local_document_id.clone(),
-            };
-            row.insert("place".to_owned(), value::Value::String(place.clone()));
-            places.push((place, rev_id.to_owned(), archive.time));
+            if archive.refused.is_some() {
+                let place = match row.get("scope") {
+                    Some(value::Value::String(scope)) => scope.clone(),
+                    _ => revision.local_document_id.clone(),
+                };
+                row.insert("place".to_owned(), value::Value::String(place.clone()));
+                places.push((place, rev_id.to_owned(), archive.time));
+            }
             let id = self.rev_local_id(rev_id)?;
             doc_writes.push(DocWrite::encoded(
                 &def,

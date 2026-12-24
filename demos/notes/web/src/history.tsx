@@ -12,7 +12,7 @@ import { numbers } from "../../lib/kinds";
 import { body, PAGE } from "../../lib/workspace";
 import { dayOf } from "../../lib/when";
 
-import { keptTitle, strip, unexplained, why } from "../../lib/refused";
+import { keptTitle, refused, strip, unexplained, why } from "../../lib/refused";
 import { Banner, Details, Loading, when } from "./ui";
 import { failures } from "./lib/client";
 import { Submission } from "../../lib/submission";
@@ -54,10 +54,16 @@ function Kept(props: { page: Id<"pages">; revId: string }): ReactElement {
 
 /** What the panel says of one revision: a line naming it, and a line on what restoring does. */
 function described(revision: EmbeddedRowRevision): { what: string; why: string; verb: string } {
-  if (revision.origin === "rejected")
+  if (refused(revision))
     return {
       what: `Your edit from ${when(revision.createdAt)} wasn't saved`,
       why: `Not saved. ${why(revision)} Restoring writes it again.`,
+      verb: "Restore this edit",
+    };
+  if (revision.origin === "rejected")
+    return {
+      what: `Your edit from ${when(revision.createdAt)}, as you typed it`,
+      why: "Saved, merged with another change. Restoring writes what you typed.",
       verb: "Restore this edit",
     };
   if (revision.deleted)
@@ -135,7 +141,7 @@ export function History(props: {
                     ? "Earlier versions are kept further back."
                     : "Choose a mark on the line to see what it holds.")}
           </p>
-          {selected?.origin === "rejected" && unexplained(selected) !== undefined ? (
+          {selected !== null && refused(selected) && unexplained(selected) !== undefined ? (
             <Details code={unexplained(selected)} />
           ) : null}
         </div>
@@ -153,7 +159,7 @@ export function History(props: {
                 key={revision.revId}
                 className="tick"
                 type="button"
-                data-refused={revision.origin === "rejected" ? "" : undefined}
+                data-refused={refused(revision) ? "" : undefined}
                 aria-pressed={selected?.revId === revision.revId}
                 aria-label={described(revision).what}
                 title={described(revision).what}

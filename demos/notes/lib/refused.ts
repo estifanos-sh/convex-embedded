@@ -16,6 +16,15 @@ export type Revision = FunctionReturnType<typeof api.rev.list>["page"][number];
  */
 export type Unsaved = FunctionReturnType<typeof api.rev.unsaved>["page"][number];
 
+/**
+ * Whether a revision keeps a write that was refused, which holds the code it was refused with: one
+ * kept as it was typed, where it was saved merged with another's, holds none
+ * (docs/spec/mutations/revisions.yaml, Refused, Archive).
+ */
+export function refused(revision: Pick<Revision, "origin" | "code">): boolean {
+  return revision.origin === "rejected" && revision.code !== undefined;
+}
+
 /** The handler's own code where it threw one, else the refusal's. */
 function codeOf(revision: Pick<Revision, "code" | "data">): string | undefined {
   const code = field(revision.data, "code");
