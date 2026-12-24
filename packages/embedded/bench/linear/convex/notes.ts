@@ -136,6 +136,15 @@ export const retitleWith = replicated.mutation({
   },
 });
 
+/** A note born with `title` from a handler that reads the note `other`, as {@link retitleWith}'s does. */
+export const createWith = replicated.mutation({
+  args: { title: e.text(), other: v.id("notes") },
+  handler: async (ctx, { title, other }) => {
+    if ((await ctx.db.get(other)) === null) throw new Error(`note ${other} not found`);
+    return await ctx.db.insert("notes", { body: { text: "", marks: [] }, plain: title, doc: {} });
+  },
+});
+
 /** Write a note's plain text whole: the `large` check's pastes. */
 export const set = replicated.mutation({
   args: { id: v.id("notes"), plain: v.string() },

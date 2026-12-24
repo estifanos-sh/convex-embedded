@@ -4,12 +4,13 @@
 //! one collaborative field; he writes it whole with his addition through `kinds:put`, which names
 //! a note his device was never handed, so the deployment decides the call, and another member adds
 //! to the same field while it waits. The field is a text, a set, a list or a map; the set's call
-//! also waits through each of the other ways an emptying and a send can meet ([`Way`]).
+//! also waits through each of the other ways an emptying and a send can meet ([`Way`]). He also
+//! makes notes, whose declared titles stand for no value another member wrote.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreAnswer, CoreInput};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use serde_json::{Value as Json, json};
 use value::Value;
 
@@ -764,6 +765,160 @@ fn fielded(pack: &str, program: &str, dir: &Path) -> bool {
     pass
 }
 
+/// Where Bob's store empties among the calls titling a note he made offline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Empties {
+    /// Never: his app closes and opens with its store whole.
+    Never,
+    /// Once he made them all.
+    After,
+    /// After the note and its first title.
+    Between,
+}
+
+/// Bob's call of `name`, made as his app's provider makes it.
+fn asked(world: &mut World, name: &str, args: &Json) -> Result<(), String> {
+    let args = Value::parse(&args.to_string())?;
+    let peer = world.peer_mut(1)?;
+    let stand = Stand::Provider {
+        provider: peer.provider,
+    };
+    let call = peer.driven.next_call();
+    peer.driven.drive(vec![CoreInput::Call {
+        call,
+        request: CallRequest {
+            stand,
+            ..request(CallKind::Mutation, name, &args)
+        },
+    }])?;
+    world.settle()
+}
+
+/// The faults of a note Bob makes offline and titles three times, each title its argument's
+/// declared whole value, by calls his device runs or, `sent`, ones the deployment decides: the note
+/// other than once at the deployment, a last title it lacks, and each call refused
+/// (docs/spec/fields/base.yaml, Restart).
+fn titled(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (empties, sent): (Empties, bool),
+) -> Result<u64, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<u64, String> {
+        let (named, _) = shown(&mut world)?;
+        world.settle()?;
+        let before = world.socket.rows("notes")?;
+        world.network(1, false)?;
+        let none = Value::parse("{}")?;
+        let made = world
+            .peer_mut(1)?
+            .driven
+            .call(CallKind::Mutation, "notes:create", &none)?;
+        let id = made.ok_or("bob's device did not make his note")?;
+        let id = id.as_str().ok_or("bob's note has no id")?.to_owned();
+        for title in ["a", "ab", "abc"] {
+            if sent {
+                let args = json!({ "id": id, "title": title, "other": named["by"] });
+                asked(&mut world, "notes:retitleWith", &args)?;
+            } else {
+                let args = json!({ "id": id, "title": title });
+                asked(&mut world, "notes:retitle", &args)?;
+            }
+            if title == "a" && empties == Empties::Between {
+                emptied(&mut world)?;
+            }
+        }
+        match empties {
+            Empties::Never => world.restart_between(1, false, &|_| Ok(()))?,
+            Empties::After => emptied(&mut world)?,
+            Empties::Between => {}
+        }
+        world.network(1, true)?;
+        world.settle()?;
+        let mut rows = world.socket.rows("notes")?;
+        rows.retain(|row| before.iter().all(|old| old["_id"] != row["_id"]));
+        let titles: Vec<&Json> = rows.iter().map(|row| &row["plain"]).collect();
+        let core = &world.peer(1)?.driven.core;
+        let kept = core.refused_all().map_err(|error| error.to_string())?;
+        let refused: Vec<_> = kept.iter().filter_map(super::oracle::rejected).collect();
+        eprintln!(
+            "{}",
+            json!({ "titled": format!("{empties:?}"), "sent": sent, "titles": titles, "refused": refused })
+        );
+        Ok(u64::from(titles != ["abc"]) + refused.len() as u64)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The faults of a note born with a declared title by a call the deployment decides, Bob's store
+/// emptied in place while the call waited: the note other than once, and a caller who did not hear
+/// it return (docs/spec/fields/base.yaml, Restart).
+fn born(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<u64, String> {
+        let (named, _) = shown(&mut world)?;
+        world.settle()?;
+        let args = json!({ "title": "his", "other": named["by"] });
+        let args = Value::parse(&args.to_string())?;
+        let call = ("notes:createWith", &[args][..]);
+        let calls = carried(&mut world, Way::Corrupt, call, None)?;
+        let rows = world.socket.rows("notes")?;
+        let made = rows.iter().filter(|row| row["plain"] == "his").count();
+        let heard = heard(&mut world, *calls.first().ok_or("no call")?)?;
+        eprintln!("{}", json!({ "born": made, "heard": heard }));
+        Ok(u64::from(made != 1) + u64::from(heard.as_deref() != Some("")))
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The rows of a note Bob makes, which no other member can have written.
+fn made(pack: &str, program: &str, dir: &Path) -> bool {
+    let mut pass = true;
+    for (runs, sent, name) in [
+        (
+            &[Empties::Never][..],
+            true,
+            "titled: a note he made offline keeps the last of three titles by calls the deployment decides",
+        ),
+        (
+            &[Empties::After, Empties::Between],
+            false,
+            "titled, emptied: the same of titles his device ran before his store emptied, or some after",
+        ),
+        (
+            &[Empties::After, Empties::Between],
+            true,
+            "titled, sent, emptied: the same of titles waiting for the deployment as his store emptied",
+        ),
+    ] {
+        let count = runs
+            .iter()
+            .map(|empties| {
+                let at = dir.join(format!("titled-{empties:?}-{sent}"));
+                let count = titled(pack, program, &at, (*empties, sent));
+                std::fs::remove_dir_all(&at).ok();
+                count
+            })
+            .sum::<Result<u64, String>>()
+            .unwrap_or_else(|error| {
+                eprintln!("carried: {name}: {error}");
+                u64::MAX
+            });
+        pass &= bench_trace::exact(ITEM, name, "faults", count, 0);
+    }
+    let name = "born: a note only the deployment can make is made once with its declared title, his store emptied as the call waited";
+    let at = dir.join("born");
+    let count = born(pack, program, &at).unwrap_or_else(|error| {
+        eprintln!("carried: {name}: {error}");
+        u64::MAX
+    });
+    std::fs::remove_dir_all(&at).ok();
+    pass & bench_trace::exact(ITEM, name, "faults", count, 0)
+}
+
 /// The rows of calls that append to a plain text, each to run once.
 fn plain(pack: &str, program: &str, dir: &Path) -> bool {
     let mut pass = true;
@@ -871,7 +1026,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     );
     let fielded = fielded(pack, program, &dir);
     let plain = plain(pack, program, &dir);
-    if fielded && plain {
+    let made = made(pack, program, &dir);
+    if fielded && plain && made {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
