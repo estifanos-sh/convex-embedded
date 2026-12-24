@@ -32,16 +32,37 @@ size claim depends on (`spike-method`) is the one exception to the lane's build 
 ## Land (the coordinator)
 
 A branch lands when its reviews and its own rows pass; only a lost write or a disclosure holds one.
-The oracle's seeds, the planted guards, the sweeps, repeat runs and the Swift and Kotlin builds run
-behind `main`, and what they find is fixed after.
+The oracle's seeds and the scale gates (`--race gates`), by one runner, the planted guards, the
+sweeps, repeat runs and the Swift and Kotlin builds run behind `main`, and what they find is fixed
+after.
 
-The coordinator lands reviewed commits in one pass, about 5 minutes a batch: stacks them on `main`,
-regenerates (`node tools/generate.ts`) and runs 13 checks once: fmt, gen, cargo, shipped, pack,
-check, shape, spec, clippy, android, dead, dupes, lean. `main` moves only when all are green, then
-is pushed to `origin` and mirrored to GitHub (`estifanos-sh/convex-embedded`).
+The coordinator lands reviewed commits from the integration workspace:
 
-- A hand-written conflict goes back to its lane. Generated files and the `tools/dupes` baselines are
-  regenerated (`node tools/dupes.ts --baseline`), never hand-merged.
+```sh
+node tools/land.ts <commits, oldest first>
+```
+
+It stacks the commits on `main`, regenerates and runs 13 checks once: fmt, gen, cargo, shipped,
+pack, check, shape, spec, clippy, android, dead, dupes, lean. When all are green, and they wrote no
+tracked file, it moves `main`, pushes it to `origin` and mirrors it to GitHub
+(`estifanos-sh/convex-embedded`); a red batch leaves `main` where it was, its logs in
+`target/land/`. It needs `git-filter-repo` and `flock`, and sets
+cargo's and lake's jobs from the machine's memory and cores.
+
+It refuses a batch, before any check runs, for:
+
+- a local `main` that holds what `origin`'s does not;
+- a title over 72 characters, or a co-author trailer;
+- `Review: 5` or higher;
+- a dropped planted guard (`DROPS_OK=1` when the drop is meant);
+- a commit already on `main`, or a conflict it cannot settle, which goes back to its lane. It
+  settles generated files, the `tools/dupes` baselines and additions beside each other;
+- a commit that moves the wire or link identity or a record layout with neither a change under
+  `lean/` nor a `Model: none, because …` line.
+
+A second call waits its turn, but only on the same machine with the same `TMPDIR`, where the lock
+is. From anywhere else, `origin` refuses the push that lost the race.
+
 - A listed red is one file, `packages/embedded/bench/oracle/reds/<side>/<name>.json`
   (`packages/embedded/bench/SPEC.md`), with an owner whose fix deletes it. No listed red ships in
   the beta.

@@ -242,6 +242,8 @@ export default defineConfig({
             "lean/lake-manifest.json",
             "lean/lean-toolchain",
           ],
+          // How many proofs `lake` checks at once, which `tools/land.ts` sets for the machine.
+          untrackedEnv: ["LEAN_NUM_THREADS"],
         },
       },
       // The crate half of `no-core-async` (`deny.toml`): no executor or channel crate ships.

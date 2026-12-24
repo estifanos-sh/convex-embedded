@@ -42,13 +42,15 @@ Claude Code under `.claude/skills`); load the ones your task touches:
    Four rounds of review are the most one piece of work gets, counted across every renamed branch
    (owner, 2026-12-23): a fourth that finds a fault means the core design is wrong, so the work
    stops, its failing traces become the new design's cases, and no fifth patch is written.
+   A commit counts its rounds in a `Review: <n>` trailer, and one that moves the wire or link
+   identity or a record layout carries its Lean change or a line `Model: none, because …`.
    Anything else: write the change.
 3. Compile once, at the end: `cargo fmt`, `vp fmt`, `cargo clippy -p <touched crate>
    --all-features`, `vp check`. A failing build is fixed and built once more. A check that passed is
    not run again on code that hasn't changed.
 4. Red first, green after: the lane's own row, once before the change and once after. Beyond it, only
    the rows your task names, likewise, and at most your domain's `--race gates --rows <group>`. A red
-   row is reported, not chased. The oracle's seeds run behind `main`.
+   row is reported, not chased. The oracle's seeds and the scale gates run behind `main`.
 5. Never run the oracle or another race, a sweep, `vp run checks`, `node tools/generate.ts`, a
    platform build, a simulator, a live run on cloud previews (the release audit's alone) or a deploy,
    and leave generated files out, `node tools/spec/emit.ts`'s Lean among them: the landing
