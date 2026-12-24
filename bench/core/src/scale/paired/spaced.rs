@@ -254,6 +254,8 @@ enum Waits {
 
 /// The waited part's verdict text.
 const WAITED: &str = "W1: a member away moves a page after a co-member's page, the order its run reads the co-member's move made away and shown by its frame, and returns alone: it does not push that move before its reconnect's answers land (sync/peers.yaml, Waited, Released)";
+/// The dismissed part's verdict text.
+const DISMISSED: &str = "a member another member removes from a shared space he joined by its link, his device online or back online after, reads of his removal: his device holds the room's log through his removal and no entry after it, and keeps no record of her frames there, only those of its own (sync/keys.yaml, Appended, Invited; sync/peers.yaml, Room)";
 /// The unseen part's verdict text.
 const UNSEEN: &str = "W2: a member away whose run finds a row a co-member deleted gone, or writes one the co-member wrote with no read of it, and who returns alone does not push that write before its reconnect's answers land (sync/peers.yaml, Waited)";
 const PLACED: &str = "P1: a member's write to a co-member's block waits for the block's held field, never pushed keyed on a seed while no answer reached it, and lands merged once one does (storage/ids.md, Settled; fields/log.yaml, Unlanded)";
@@ -5826,6 +5828,122 @@ fn stopped(step: &str, error: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// The faults of [`DISMISSED`]: the records of Alice's frames Bob's store keeps before she removes
+/// him and after.
+fn dismissed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for away in [false, true] {
+        let when = if away { "back online" } else { "online" };
+        let (mut world, space, _) = space(pack, program, &dir.join(when.replace(' ', "-")), 0)?;
+        world.call(
+            0,
+            CallKind::Mutation,
+            "pages:create",
+            &object(&[
+                ("space", space.clone()),
+                ("parent", Value::Null),
+                ("after", Value::Null),
+                ("title", Value::String("Note".to_owned())),
+            ]),
+        )?;
+        world.settle()?;
+        let before = kept(&mut world)?;
+        let root = world
+            .peers
+            .get(1)
+            .and_then(|bob| bob.rings.iter().find(|ring| ring.starts_with("spaces:")))
+            .and_then(|ring| Some(ring.split_once(" len ")?.0.to_owned()))
+            .ok_or("bob's device reports no log of the space")?;
+        let member = world
+            .socket
+            .rows("members")?
+            .into_iter()
+            .find(|row| {
+                row["user"] == "bob"
+                    && matches!(&space, Value::String(space) if row["space"] == space.as_str())
+            })
+            .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())))
+            .ok_or("the deployment holds no membership of bob's")?;
+        if away {
+            world.network(1, false)?;
+        }
+        world.call(
+            0,
+            CallKind::Mutation,
+            "members:remove",
+            &object(&[("id", member)]),
+        )?;
+        world.settle()?;
+        let removal = logged(&world, 0, &root);
+        world.call(
+            0,
+            CallKind::Mutation,
+            "_embedded/keys:invite",
+            &object(&[("audience", space), ("url", Value::String(URL.to_owned()))]),
+        )?;
+        world.settle()?;
+        if away {
+            world.network(1, true)?;
+            world.settle()?;
+        }
+        let after = kept(&mut world)?;
+        let (hers, his) = (logged(&world, 0, &root), logged(&world, 1, &root));
+        eprintln!(
+            "dismissed: {when}: records kept of alice's frames {before}, then {after}; the log's entries at his removal {removal}, then hers {hers} and his {his}"
+        );
+        if before == 0 {
+            return Err(format!(
+                "{when}: bob's store kept no record of alice's frames"
+            ));
+        }
+        if hers <= removal {
+            return Err(format!(
+                "{when}: alice's log took no entry after the removal"
+            ));
+        }
+        if his != removal {
+            faults.push(format!(
+                "{when}: bob's device holds {his} entries of the log, where his removal is entry {removal}"
+            ));
+        }
+        if after > 0 {
+            faults.push(format!(
+                "{when}: bob's store keeps {after} records of alice's frames, where it kept {before} before she removed him"
+            ));
+        }
+    }
+    Ok(faults)
+}
+
+/// How many entries of the log `root` names device `at` last reported, none where it names no such
+/// log.
+fn logged(world: &World, at: usize, root: &str) -> u64 {
+    let rings = world.peers.get(at).map_or(&[][..], |peer| &peer.rings);
+    let mut logs = rings.iter().filter_map(|ring| ring.split_once(" len "));
+    logs.find(|(named, _)| *named == root)
+        .and_then(|(_, rest)| rest.split(' ').next()?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// How many records of Alice's frames Bob's store keeps, the root of the one room seating her
+/// account at place 1 (docs/spec/sync/peers.yaml, Forked).
+fn kept(world: &mut World) -> Result<usize, String> {
+    let bob = world.peers.get_mut(1).ok_or("no such device")?;
+    let mut hers = 0;
+    bob.driven
+        .core
+        .store_held(&mut |store| {
+            let rooms = store.rooms();
+            for room in rooms.framed()? {
+                let kept = rooms.read(&room)?.frames;
+                hers += kept.iter().filter(|kept| kept.author >> 32 == 1).count();
+            }
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(hers)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one row: its depths, its scenarios and their gates"
@@ -5858,12 +5976,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("undeleted") => Some((undeleted as Part, UNDELETED_RED)),
         Some("waited") => Some((waited as Part, WAITED)),
         Some("unseen") => Some((unseen as Part, UNSEEN)),
+        Some("dismissed") => Some((dismissed as Part, DISMISSED)),
         _ => None,
     };
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|continued|unnamed|obliged|backlog|undeleted|waited|unseen <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|continued|unnamed|obliged|backlog|undeleted|waited|unseen|dismissed <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };
