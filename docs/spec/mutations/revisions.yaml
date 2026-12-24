@@ -359,7 +359,7 @@ Called:
     filed in the signed-out partition and keeps its arguments, which no read returns, so the
     signed-out list shows its function path, code and failure with `data.args` null. Its maker
     cannot list those arguments either, a known limit until a refusal is kept under the sign-in it
-    was made with.
+    was made with. No revision is ever run again.
   from:
     [
       principles.NoLoss,

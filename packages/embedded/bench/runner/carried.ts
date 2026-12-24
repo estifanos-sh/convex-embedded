@@ -412,9 +412,10 @@ export class CarriedCheck {
           `staged ${staged} offline, then ${answered}`,
         );
       }
-      // Ada signed in on this profile, which opens again offline and writes while its source fails;
-      // Bob's token comes when the network does, then Ada signs in again
-      // (docs/spec/storage/stage.yaml, Stamped; docs/spec/sync/auth/partitions.yaml, Unpushed).
+      // Ada signed in on this profile, which opens again offline and writes while its source fails,
+      // on the guess of the store's person; Bob's token comes when the network does, a read naming
+      // another, which refuses the call signed out (Guessed call binding;
+      // docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/stage.yaml, Stamped).
       {
         const run = "rebound";
         const profile = mkdtempSync(join(tmpdir(), "carried-"));
@@ -433,29 +434,28 @@ export class CarriedCheck {
         await device.offline(true);
         await device.page.evaluate(() => globalThis.typist.sign(true));
         await pause(500);
-        device.page.evaluate((to) => globalThis.typist.add(to), run).catch(() => undefined);
+        const answer = device.page
+          .evaluate((to) => globalThis.typist.add(to), run)
+          .catch((error: unknown) => String(error));
         await pause(500);
         session = bob;
         online = true;
         await device.offline(false);
-        await pause(SETTLE);
-        const others = await landed(bob, run);
-        const early = await landed(ada, run);
-        const kept = await device.stages(run);
-        gate(
-          "call kept for the store's account stays while another account signs in",
-          others === 0 && early === 0 && kept === 1,
-          `landed as the other ${others}, as its own ${early}, staged ${kept}`,
-        );
-        session = ada;
-        await device.sign();
-        await pause(SETTLE);
-        const [rows, staged] = [await landed(ada, run), await device.stages(run)];
+        const answered = await Promise.race([answer, pause(SETTLE).then(() => "unanswered")]);
+        const [others, own, kept] = [
+          await landed(bob, run),
+          await landed(ada, run),
+          await device.stages(run),
+        ];
         await device.close();
         gate(
-          "that call lands once when its account signs in again",
-          rows === 1 && staged === 0 && (await landed(bob, run)) === 0,
-          `landed ${rows}, staged ${staged}`,
+          "call made on the store's guess is refused when a read names another account",
+          others === 0 &&
+            own === 0 &&
+            kept === 0 &&
+            answered.includes("EMBEDDED_REJECTED") &&
+            answered.includes("signed out"),
+          `${answered}, landed as the other ${others}, as its own ${own}, staged ${kept}`,
         );
       }
       // Ada's store opens again offline under Bob's failing source, whose page calls once its

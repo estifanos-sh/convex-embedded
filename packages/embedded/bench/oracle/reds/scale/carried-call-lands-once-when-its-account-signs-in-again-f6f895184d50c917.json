@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "carried",
+  "gate": "call lands once when its account signs in again",
+  "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+  "cause": "a staged call is bound to its token's issuer and subject (crates/kernel/src/identity/token.rs, Subject), and Convex Auth's subject is the session, so Ada's later sign-in names another subject and never frees it, though the store's partition is keyed by the user (docs/spec/sync/auth/partitions.yaml, Principal); the parked gate's admitted waiting writes pushed once their account signed in again is the same cause"
+}

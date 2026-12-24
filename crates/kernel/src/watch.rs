@@ -217,6 +217,17 @@ impl Core {
             self.session_token = token.clone().filter(|token| !token.is_empty());
         }
         let Some(provider) = operations(&mut self.client).admitted(op) else {
+            let link = match &mut self.client {
+                ClientState::Active(client) => client.answered(op),
+                ClientState::Idle(_) => None,
+            };
+            if failure.is_none()
+                && let Some((source, forced)) = link
+            {
+                let named = token.as_deref().filter(|token| !token.is_empty());
+                self.judged(|identity, stage| identity.linked(source, (forced, named), stage));
+                self.renamed();
+            }
             return self.give(CoreInput::Token { op, token, failure });
         };
         let deployed = self.configured();

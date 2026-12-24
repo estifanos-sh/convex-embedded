@@ -79,6 +79,8 @@ pub(crate) struct Client {
     provider: Option<(u32, u32)>,
     /// docs/spec/runtime/kernel.yaml, Driven
     authenticates: VecDeque<Option<(u32, u32)>>,
+    /// docs/spec/runtime/kernel.yaml, Gated
+    asked: BTreeMap<u32, ((u32, u32), bool)>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
     actions: BTreeMap<CallId, (String, Option<u32>)>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
@@ -232,6 +234,7 @@ impl Client {
             state: State::Live,
             provider,
             authenticates: VecDeque::new(),
+            asked: BTreeMap::new(),
             actions: BTreeMap::new(),
             mutations: BTreeMap::new(),
             queries: BTreeMap::new(),
@@ -424,6 +427,11 @@ impl Client {
     /// docs/spec/runtime/kernel.yaml, Counted
     pub(crate) fn inflight(&self) -> (usize, usize, Option<f64>) {
         self.driver.inflight()
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
+    pub(crate) fn answered(&mut self, op: u32) -> Option<((u32, u32), bool)> {
+        self.asked.remove(&op)
     }
 
     pub(crate) const fn operations(&self) -> &Operations {
@@ -893,11 +901,16 @@ impl Client {
                 op,
                 provider,
                 force_refresh,
-            } => CoreEffect::Auth {
-                op,
-                provider,
-                force_refresh_token: force_refresh,
-            },
+            } => {
+                if let Some(source) = self.provider {
+                    self.asked.insert(op, (source, force_refresh));
+                }
+                CoreEffect::Auth {
+                    op,
+                    provider,
+                    force_refresh_token: force_refresh,
+                }
+            }
             Effect::Upload { op, request } => CoreEffect::Upload {
                 op,
                 upload: Upload {

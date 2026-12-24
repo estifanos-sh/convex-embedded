@@ -84,6 +84,12 @@ pub(crate) enum Account {
     /// docs/spec/runtime/kernel.yaml, Gated
     Unread { provider: u32, generation: u32 },
     /// docs/spec/runtime/kernel.yaml, Gated
+    Guessed {
+        provider: u32,
+        generation: u32,
+        subject: Subject,
+    },
+    /// docs/spec/runtime/kernel.yaml, Gated
     Named(Subject),
 }
 
@@ -92,7 +98,15 @@ impl Account {
     pub(crate) fn record(&self) -> Option<(String, String)> {
         match self {
             Self::Named(subject) => Some(subject.record()),
-            Self::Unread { .. } => None,
+            Self::Unread { .. } | Self::Guessed { .. } => None,
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
+    const fn unread(&self) -> Option<u32> {
+        match self {
+            Self::Unread { provider, .. } | Self::Guessed { provider, .. } => Some(*provider),
+            Self::Named(_) => None,
         }
     }
 }
@@ -122,8 +136,36 @@ impl Ticket {
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
-    const fn unread(&self, provider: u32, generation: u32) -> bool {
-        matches!(self.account, Some(Account::Unread { provider: of, generation: at }) if of == provider && at == generation)
+    fn read(
+        &mut self,
+        (provider, generation): (u32, u32),
+        named: Option<&Subject>,
+        outbox: &mut Outbox,
+    ) -> Option<bool> {
+        let bound = match &self.account {
+            Some(Account::Unread {
+                provider: of,
+                generation: at,
+            }) if *of == provider && *at == generation => {
+                let Some(subject) = named else {
+                    return Some(false);
+                };
+                subject.clone()
+            }
+            Some(Account::Guessed {
+                provider: of,
+                generation: at,
+                subject: guess,
+            }) if *of == provider && *at == generation => {
+                if named != Some(guess) {
+                    return Some(false);
+                }
+                guess.clone()
+            }
+            _ => return None,
+        };
+        self.bind(Account::Named(bound), outbox);
+        Some(true)
     }
 }
 
@@ -139,10 +181,11 @@ struct Waits {
 impl Waits {
     fn providers(waiting: &Ticket) -> impl Iterator<Item = u32> {
         let stand = crate::provider_of(&waiting.request.stand);
-        let unread = match waiting.account {
-            Some(Account::Unread { provider, .. }) if Some(provider) != stand => Some(provider),
-            _ => None,
-        };
+        let unread = waiting
+            .account
+            .as_ref()
+            .and_then(Account::unread)
+            .filter(|provider| Some(*provider) != stand);
         stand.into_iter().chain(unread)
     }
 
@@ -883,7 +926,7 @@ impl Calls {
             };
             let named = match &account {
                 Account::Named(subject) => Some(subject.clone()),
-                Account::Unread { .. } => None,
+                Account::Unread { .. } | Account::Guessed { .. } => None,
             };
             if named.is_some() {
                 request.stand = Stand::Any;
@@ -921,42 +964,64 @@ impl Calls {
         outbox: &mut Outbox,
     ) {
         let naming = self.naming(live, Some(provider));
-        if let Some(subject) = named {
-            for waiting in self
-                .blocked
-                .by_provider
-                .range_mut((provider, (Origin::Relaunched, 0))..)
-                .take_while(|((of, _), _)| *of == provider)
-                .map(|(_, waiting)| waiting)
-            {
-                if waiting.unread(provider, generation) {
-                    waiting.bind(Account::Named(subject.clone()), outbox);
-                    self.renamed.insert(waiting.call);
+        let (mut bound, mut refused) = (Vec::new(), Vec::new());
+        for waiting in self
+            .blocked
+            .by_provider
+            .range_mut((provider, (Origin::Relaunched, 0))..)
+            .take_while(|((of, _), _)| *of == provider)
+            .map(|(_, waiting)| waiting)
+        {
+            match waiting.read((provider, generation), named, outbox) {
+                Some(true) => bound.push(waiting.call),
+                Some(false) => refused.push(waiting.call),
+                None => {}
+            }
+        }
+        for call in refused {
+            self.blocked.remove(call);
+            outbox.settle((store, &mut *broken), call, signed_out());
+        }
+        self.renamed.extend(bound.iter().copied());
+        // docs/spec/runtime/kernel.yaml, Gated
+        if self.gates.get(&provider) != Some(&Gate::Awaited) {
+            for call in bound {
+                if let Some(waiting) = self.blocked.remove(call) {
+                    self.arrive(waiting, (store, &mut *broken), outbox);
                 }
             }
-            let on = self.loading.on(provider);
-            #[cfg(feature = "counters")]
-            self.visited(on.len());
-            for arrival in on {
-                let Some(mut waiting) = self.loading.take(arrival) else {
+        }
+        let on = self.loading.on(provider);
+        #[cfg(feature = "counters")]
+        self.visited(on.len());
+        for arrival in on {
+            let Some(mut waiting) = self.loading.take(arrival) else {
+                continue;
+            };
+            match waiting.read((provider, generation), named, outbox) {
+                Some(true) => {
+                    self.renamed.insert(waiting.call);
+                }
+                Some(false) => {
+                    outbox.settle((store, &mut *broken), waiting.call, signed_out());
+                    continue;
+                }
+                None => {}
+            }
+            if let Some(subject) = named
+                && let Some(Account::Named(of)) = &waiting.account
+                && of != subject
+                && crate::provider_of(&waiting.request.stand) == Some(provider)
+            {
+                let Some(other) = naming.get(of) else {
+                    self.unbound.push(waiting, true);
                     continue;
                 };
-                if waiting.unread(provider, generation) {
-                    waiting.bind(Account::Named(subject.clone()), outbox);
-                    self.renamed.insert(waiting.call);
-                }
-                if let Some(Account::Named(of)) = &waiting.account
-                    && of != subject
-                    && crate::provider_of(&waiting.request.stand) == Some(provider)
-                {
-                    let Some(other) = naming.get(of) else {
-                        self.unbound.push(waiting, true);
-                        continue;
-                    };
-                    waiting.request.stand = Stand::Provider { provider: *other };
-                }
-                self.wait_loading(waiting);
+                waiting.request.stand = Stand::Provider { provider: *other };
             }
+            self.wait_loading(waiting);
+        }
+        if let Some(subject) = named {
             let of = self.loading.of(subject);
             #[cfg(feature = "counters")]
             self.visited(of.len());
@@ -1025,17 +1090,59 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
-        let unread = |waiting: &Ticket| matches!(waiting.account, Some(Account::Unread { provider: of, .. }) if of == provider);
-        let mut ended = self.blocked.take_if(provider, &unread);
+        let unread =
+            |waiting: &Ticket| waiting.account.as_ref().and_then(Account::unread) == Some(provider);
+        self.end(provider, &unread, (store, broken), outbox);
+    }
+
+    /// docs/spec/sync/auth/switch.yaml, Refused
+    pub(crate) fn given_up(
+        &mut self,
+        provider: u32,
+        given: Option<&Subject>,
+        (store, broken): (&EmbeddedStore, &mut Broken),
+        outbox: &mut Outbox,
+    ) {
+        if let Some(subject) = given {
+            for arrival in self.unbound.of(subject) {
+                if self
+                    .unbound
+                    .by_arrival
+                    .get(&arrival)
+                    .is_some_and(|waiting| {
+                        crate::provider_of(&waiting.request.stand) == Some(provider)
+                    })
+                    && let Some(waiting) = self.unbound.take(arrival)
+                {
+                    outbox.settle((store, &mut *broken), waiting.call, signed_out());
+                }
+            }
+        }
+        let ended = |waiting: &Ticket| match &waiting.account {
+            Some(Account::Named(subject)) => Some(subject) == given,
+            account => account.as_ref().and_then(Account::unread) == Some(provider),
+        };
+        self.end(provider, &ended, (store, broken), outbox);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
+    fn end(
+        &mut self,
+        provider: u32,
+        ended: &dyn Fn(&Ticket) -> bool,
+        (store, broken): (&EmbeddedStore, &mut Broken),
+        outbox: &mut Outbox,
+    ) {
+        let mut taken = self.blocked.take_if(provider, ended);
         let on = self.loading.on(provider);
         #[cfg(feature = "counters")]
         self.visited(on.len());
         for arrival in on {
-            if self.loading.by_arrival.get(&arrival).is_some_and(unread) {
-                ended.extend(self.loading.take(arrival));
+            if self.loading.by_arrival.get(&arrival).is_some_and(ended) {
+                taken.extend(self.loading.take(arrival));
             }
         }
-        for waiting in ended {
+        for waiting in taken {
             outbox.settle((store, &mut *broken), waiting.call, signed_out());
         }
     }
@@ -1098,8 +1205,17 @@ impl Calls {
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
-    pub(crate) fn gates(&self, stand: &Stand) -> bool {
-        matches!(self.verdict(stand), Verdict::Wait(_))
+    pub(crate) fn gates(&self, stand: &Stand, made: Option<&Account>) -> bool {
+        match self.verdict(stand) {
+            Verdict::Wait(_) => true,
+            Verdict::Serve => match made {
+                Some(Account::Named(_)) => self.misbound(made),
+                Some(Account::Guessed { .. }) => true,
+                Some(Account::Unread { .. }) => self.stands.identity.is_some(),
+                None => false,
+            },
+            Verdict::Offline | Verdict::Left => false,
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
@@ -1230,6 +1346,22 @@ impl Calls {
                 self.arrive(waiting, (store, &mut *broken), outbox);
             }
         }
+        if named
+            && !moved
+            && let Some(subject) = self.stands.identity.as_ref().and_then(Subject::decode)
+        {
+            for arrival in self.unbound.of(&subject) {
+                if self
+                    .unbound
+                    .by_arrival
+                    .get(&arrival)
+                    .is_some_and(|waiting| crate::provider_of(&waiting.request.stand).is_some())
+                    && let Some(waiting) = self.unbound.take(arrival)
+                {
+                    self.arrive(waiting, (store, &mut *broken), outbox);
+                }
+            }
+        }
         moved
     }
 
@@ -1349,7 +1481,7 @@ impl Calls {
                     let to = naming.get(subject).copied();
                     self.rehome(waiting, to, (store, &mut *broken), outbox);
                 }
-                Some(Account::Unread { .. }) => {
+                Some(Account::Unread { .. } | Account::Guessed { .. }) => {
                     outbox.settle((store, &mut *broken), waiting.call, signed_out());
                 }
                 None => self.arrive(waiting, (store, &mut *broken), outbox),
@@ -1434,7 +1566,16 @@ impl Calls {
     ) {
         #[cfg(feature = "counters")]
         self.visit();
-        match self.verdict(&waiting.request.stand) {
+        let verdict = self.verdict(&waiting.request.stand);
+        // docs/spec/runtime/kernel.yaml, Gated
+        if matches!(verdict, Verdict::Serve)
+            && let Some(provider) = waiting.account.as_ref().and_then(Account::unread)
+        {
+            let call = waiting.call;
+            self.blocked.push(provider, waiting);
+            return self.wait(call, Wait::Provider);
+        }
+        match verdict {
             Verdict::Serve if self.misbound(waiting.account.as_ref()) => {
                 self.unbound.push(waiting, true);
             }
@@ -1498,7 +1639,7 @@ fn unordered(ready: &[Ready]) -> u64 {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn signed_out() -> CoreAnswer {
+pub(crate) fn signed_out() -> CoreAnswer {
     let mut failure = binding::Failure::coded(
         "EMBEDDED_REJECTED",
         "The account this call was made as signed out on this device before the call ran.",

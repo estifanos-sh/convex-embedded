@@ -151,18 +151,38 @@ impl Core {
             };
         }
         let before = self.calls.moves();
-        let refused = (self.phase != Phase::Open).then(|| failed(&self.refused().into()));
+        let mut refused = (self.phase != Phase::Open).then(|| failed(&self.refused().into()));
         let mut bound = None;
+        let made = match &input {
+            CoreInput::Call { request, .. } if refused.is_none() => {
+                crate::provider_of(&request.stand).and_then(|provider| {
+                    self.identity
+                        .account(provider, self.calls.standing().identity.as_ref())
+                })
+            }
+            _ => None,
+        };
+        // docs/spec/sync/auth/switch.yaml, Refused; docs/spec/runtime/kernel.yaml, Gated
+        if refused.is_none()
+            && let CoreInput::Call { request, .. } = &input
+            && request.kind == binding::CallKind::Mutation
+            && let Some(provider) = crate::provider_of(&request.stand)
+            && self
+                .identity
+                .ends(provider, self.calls.gates(&request.stand, made.as_ref()))
+            && self.replicated(request)
+        {
+            refused = Some(crate::calls::signed_out());
+        }
         // docs/spec/runtime/kernel.yaml, Gated, Admitted; docs/spec/storage/outbox.md, Parked
         if refused.is_none()
             && let CoreInput::Call { call, request } = &input
             && request.kind == binding::CallKind::Mutation
-            && (self.calls.gates(&request.stand)
+            && (self.calls.gates(&request.stand, made.as_ref())
                 || (self.halted() && self.calls.refuses(&request.stand)))
-            && let Some(provider) = crate::provider_of(&request.stand)
+            && crate::provider_of(&request.stand).is_some()
         {
             let call = CallId::Made(*call);
-            let made = self.identity.account(provider);
             let account = made.as_ref().and_then(crate::calls::Account::record);
             if !self.lay((call, made.as_ref()), request, &|receipt| {
                 storage::Outcome::Gated {

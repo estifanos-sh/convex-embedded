@@ -800,7 +800,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
   protected installing(_source: AuthSource | undefined): void {}
 
   /** {@link Signed} */
-  protected tokened(_token: string | null): void {}
+  protected tokened(_token: string | null, _forced: boolean): void {}
 
   /** {@link Stamped} */
   protected untokened(_error: Error): void {}
@@ -1032,7 +1032,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
       .then(
         (token) => {
           source?.take(token);
-          if (source === this.installed?.source) this.tokened(token);
+          if (source === this.installed?.source) this.tokened(token, forceRefreshToken);
           answer({ authRequestId, op: "auth", token });
         },
         (error) => {

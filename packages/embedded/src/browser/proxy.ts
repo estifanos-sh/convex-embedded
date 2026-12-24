@@ -302,7 +302,8 @@ export class WorkerRunner extends PortRunner<Link> {
   }
 
   /** {@link Stamped} */
-  protected override tokened(token: string | null): void {
+  protected override tokened(token: string | null, forced: boolean): void {
+    if ((token === null || token === "") && !forced) return;
     const stamp = (token === null ? undefined : Stage.bearer(token)) ?? { out: true as const };
     const { stance } = this;
     if (stance.kind !== "stamped" || !Stage.same(stance.stamp, stamp)) {

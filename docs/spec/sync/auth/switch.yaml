@@ -147,14 +147,16 @@ Refused:
     Once the deployment refuses its tokens past Convex's confirmation attempts, the session runs
     signed out as Convex's client does (`tryToReauthenticate`: `clearAuth`, then
     `onAuthChange(false)`): the source `onChange` had reported signed in reports signed out, the
-    deployment's own calls go on unauthenticated, and the push and upload lanes hold, sending
-    nothing and withholding what a socket still owes, until the session authenticates again or its
-    store leaves the partition. Its socket reopens under no token, so the identity read on it names
-    no one and, from a user's partition, moves the store to the signed-out one and ends the session
-    (Refreshed, Ends): the writes made before the move land under the user once it signs in again,
-    and those made after are the signed-out partition's (sync/auth/partitions.yaml, Unpushed). No
-    later session asks the refused source for a token: as Convex's cleared auth, the next runs under
-    none until the application sets a source.
+    calls bound to the person given up, and no other's, end `signedOut` (runtime/kernel.yaml,
+    Gated), the deployment's own calls go on unauthenticated, and the push and upload lanes hold,
+    sending nothing and withholding what a socket still owes, until the session authenticates again
+    or its store leaves the partition. Its socket reopens under no token, so the identity read on
+    it names no one and, from any user's partition, the refused person's or another's, moves the
+    store to the signed-out one and ends the session (Refreshed, Ends): the writes made before the
+    move land under the user once it signs in again, and those made after are the signed-out
+    partition's (sync/auth/partitions.yaml, Unpushed). No later session asks the refused source for
+    a token: as Convex's cleared auth, the next runs under none until the application sets a
+    source.
   from:
     [
       Paused,
