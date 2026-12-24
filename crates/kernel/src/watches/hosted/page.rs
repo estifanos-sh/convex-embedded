@@ -43,6 +43,8 @@ impl Watches {
         };
         // docs/spec/queries/watches.yaml, Rebuilt
         kept.reads.proved = crate::handlers::Walked::default();
+        // docs/spec/queries/watches.yaml, Kept
+        kept.reads.foreign |= written;
         let based = self.finished(
             watch,
             kept.run,
@@ -160,7 +162,9 @@ impl Watches {
     pub(super) fn whole(&mut self, watch: Watch, broken: &mut crate::broken::Broken) -> bool {
         let store = Arc::clone(&self.store);
         let mut whole = false;
-        let Some(entry) = self.watched.get_mut(&watch) else {
+        let Some(entry) =
+            (self.watched.get_mut(&watch)).filter(|entry| !entry.view.edits.archived())
+        else {
             return false;
         };
         let Some(key) = entry

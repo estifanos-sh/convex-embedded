@@ -20,7 +20,11 @@ Kept:
     for an id the run met unnamed moves what it rendered, so the query runs again (storage/ids.md,
     Unnamed). A run that read a table holding a sealed file field never answers as kept: the copy
     names its URL of the envelope, which only the device's own run serves opened, so the query runs
-    again (fields/sealed.yaml, Served).
+    again (fields/sealed.yaml, Served). A run kept until a copy that first disclosed a row
+    answers that copy and never its own result, without running again, though every row both return
+    agrees (Rewritten): the run read nothing of that row, and a revision is no row the readback
+    compares. Such a run that read a refused write's revision, which no copy lists
+    (mutations/revisions.yaml, Own), runs again instead.
   from: [Online, principles.Cost, fields/sealed.Served]
 
 Paged:

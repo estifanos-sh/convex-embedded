@@ -371,6 +371,12 @@ impl Edits {
         self.rows().map(|(number, _)| number)
     }
 
+    /// docs/spec/queries/watches.yaml, Kept; docs/spec/mutations/revisions.yaml, Own
+    pub(super) fn archived(&self) -> bool {
+        self.rows()
+            .any(|(_, edit)| edit.hold == Some(Hold::Archived))
+    }
+
     fn rows(&self) -> impl Iterator<Item = (u32, &Edit)> {
         self.rows
             .iter()
