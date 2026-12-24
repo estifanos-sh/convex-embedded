@@ -68,6 +68,13 @@ type Queued = Box<Writer<'static>>;
 /// docs/spec/mutations/online.yaml, Offline
 pub(crate) enum Ended {
     Called(CallId),
+    /// docs/spec/storage/outbox.md, Late
+    Heard(CallId),
+    /// docs/spec/storage/outbox.md, Late
+    Answered {
+        call: CallId,
+        durable: Option<String>,
+    },
     Forwarded {
         call: CallId,
         durable: String,
@@ -98,6 +105,8 @@ enum Tracked {
     Forwarded(String),
     /// docs/spec/storage/outbox.md, Forwarded, Reconcile
     Reopened(String),
+    /// docs/spec/storage/outbox.md, Late
+    Answered { reopened: bool },
     /// docs/spec/storage/outbox.md, Parked; docs/spec/fields/sealed.yaml, Laid
     Parked { durable: String, laid: Value },
     /// docs/spec/storage/outbox.md, Parked, Reconcile; docs/spec/fields/sealed.yaml, Laid
@@ -108,7 +117,7 @@ impl Tracked {
     /// docs/spec/storage/outbox.md, Parked, Forwarded
     fn durable(&self) -> Option<&str> {
         match self {
-            Self::Called => None,
+            Self::Called | Self::Answered { .. } => None,
             Self::Forwarded(durable)
             | Self::Reopened(durable)
             | Self::Parked { durable, .. }
@@ -475,11 +484,20 @@ impl Outbox {
         let told = Told::of(answer, sealed);
         let reopened = matches!(
             tracked,
-            Some(Tracked::Reopened(_) | Tracked::Reparked { .. })
+            Some(
+                Tracked::Reopened(_)
+                    | Tracked::Answered { reopened: true }
+                    | Tracked::Reparked { .. }
+            )
         );
         if let Some(tracked) = tracked {
             let durable = match tracked {
                 Tracked::Called => None,
+                // docs/spec/storage/outbox.md, Late
+                Tracked::Answered { .. } => {
+                    self.ended.push(Ended::Heard(call));
+                    return self.forwarded(call, told, reopened);
+                }
                 Tracked::Forwarded(durable) | Tracked::Reopened(durable) => Some(durable),
                 // docs/spec/storage/outbox.md, Parked
                 Tracked::Parked { durable, .. } | Tracked::Reparked { durable, .. } => {
@@ -595,7 +613,8 @@ impl Outbox {
             .iter()
             .filter_map(|call| self.tracked(*call)?.durable())
             .chain(self.ended.iter().filter_map(|ended| match ended {
-                Ended::Called(_) => None,
+                Ended::Called(_) | Ended::Heard(_) => None,
+                Ended::Answered { durable, .. } => durable.as_deref(),
                 Ended::Forwarded { durable, .. } => Some(durable.as_str()),
             }))
             .collect()
@@ -644,7 +663,7 @@ impl Outbox {
         for call in self.tracking.clone() {
             if !matches!(
                 self.tracked(call),
-                Some(Tracked::Forwarded(_) | Tracked::Reopened(_))
+                Some(Tracked::Forwarded(_) | Tracked::Reopened(_) | Tracked::Answered { .. })
             ) {
                 self.cross(call);
             }
@@ -726,7 +745,10 @@ impl Outbox {
             Tracked::Parked { durable, laid, .. } | Tracked::Reparked { durable, laid, .. } => {
                 Some((durable, laid))
             }
-            Tracked::Called | Tracked::Forwarded(_) | Tracked::Reopened(_) => None,
+            Tracked::Called
+            | Tracked::Forwarded(_)
+            | Tracked::Reopened(_)
+            | Tracked::Answered { .. } => None,
         }
     }
 
@@ -737,14 +759,20 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/mutations/online.yaml, Offline
     pub(crate) fn lays(&self, call: CallId) -> bool {
-        matches!(self.tracked(call), Some(tracked) if !matches!(tracked, Tracked::Called))
+        !matches!(
+            self.tracked(call),
+            None | Some(Tracked::Called | Tracked::Answered { .. })
+        )
     }
 
     /// docs/spec/storage/outbox.md, Parked
     pub(crate) fn waited(&self, call: CallId) -> Option<&str> {
         match self.tracked(call)? {
             Tracked::Parked { durable, .. } | Tracked::Reparked { durable, .. } => Some(durable),
-            Tracked::Called | Tracked::Forwarded(_) | Tracked::Reopened(_) => None,
+            Tracked::Called
+            | Tracked::Forwarded(_)
+            | Tracked::Reopened(_)
+            | Tracked::Answered { .. } => None,
         }
     }
 
@@ -777,14 +805,39 @@ impl Outbox {
         if self.least(client).is_none_or(|oldest| oldest > at) {
             self.settle((store, &mut *broken), call, answer);
         } else {
-            if let On::Device(Some(mutation)) = &on {
-                self.pushes.entry(mutation.clone()).or_insert(Push::Held);
+            match &on {
+                On::Device(Some(mutation)) => {
+                    self.pushes.entry(mutation.clone()).or_insert(Push::Held);
+                }
+                On::Device(None) => {}
+                On::Deployment => self.undelivered(call),
             }
             self.held
                 .entry(client)
                 .or_default()
                 .push_back((at, call, answer, on));
         }
+    }
+
+    /// docs/spec/storage/outbox.md, Forwarded, Late; docs/spec/runtime/kernel.yaml, Barred
+    fn undelivered(&mut self, call: CallId) {
+        let tracked = self
+            .calls
+            .get_mut(&call)
+            .and_then(|record| record.tracked.as_mut());
+        let durable = tracked.and_then(|tracked| {
+            let (durable, reopened) = match tracked {
+                Tracked::Forwarded(durable) => (std::mem::take(durable), false),
+                Tracked::Reopened(durable) => (std::mem::take(durable), true),
+                Tracked::Called
+                | Tracked::Answered { .. }
+                | Tracked::Parked { .. }
+                | Tracked::Reparked { .. } => return None,
+            };
+            *tracked = Tracked::Answered { reopened };
+            Some(durable)
+        });
+        self.ended.push(Ended::Answered { call, durable });
     }
 
     /// docs/spec/storage/durability.md, Marker

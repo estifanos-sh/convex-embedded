@@ -7,7 +7,7 @@ use crate::quoted::Recorded;
 use crate::receipts::Receipt;
 use crate::scope::{Attachment, Claim};
 use binding::{CoreAnswer, CoreInput, Failure};
-use value::Time;
+use value::{Time, Value};
 
 use super::{Core, Phase, Phased, Stored, done, failed, provider_of, scope, signed};
 
@@ -151,10 +151,57 @@ impl Core {
             .placed(&kept, &mut self.outbox, &mut self.broken);
     }
 
+    /// docs/spec/storage/outbox.md, Forwarded; docs/spec/mutations/revisions.yaml, Called
+    fn row_answered(
+        &mut self,
+        durable: &str,
+        refused: Option<(&str, Option<(&str, &Value)>)>,
+    ) -> bool {
+        let signed_out = self.identity.signed_out().to_owned();
+        let held = std::sync::Arc::clone(self.calls.held());
+        let kept = self.stored(&mut |step| {
+            step.outbox()
+                .forwarded(durable, refused, (&held, &signed_out))
+        });
+        match kept {
+            Ok(kept) => {
+                self.outbox.ungive(durable);
+                self.rows_kept(kept);
+                true
+            }
+            Err(error) => {
+                self.outbox.effect(&binding::CoreEffect::Trace {
+                    span: "store.forwarded".to_owned(),
+                    failure: Failure::from(error),
+                });
+                false
+            }
+        }
+    }
+
     pub(super) fn coordinate(&mut self) {
         for ended in self.outbox.ended() {
             let call = match ended {
-                Ended::Called(call) => call,
+                Ended::Called(call) => {
+                    self.unbar(&[call]);
+                    call
+                }
+                // docs/spec/storage/outbox.md, Late
+                Ended::Heard(call) => call,
+                // docs/spec/storage/outbox.md, Late
+                Ended::Answered { call, durable } => {
+                    if let Some(durable) = durable
+                        && (self.phase != Phase::Open || !self.row_answered(&durable, None))
+                    {
+                        self.outbox.unsettled(Ended::Answered {
+                            call,
+                            durable: Some(durable),
+                        });
+                        continue;
+                    }
+                    self.unbar(&[call]);
+                    continue;
+                }
                 // docs/spec/mutations/online.yaml, Offline
                 Ended::Forwarded {
                     call,
@@ -171,50 +218,28 @@ impl Core {
                     let error = told
                         .recorded()
                         .map(|recorded| crate::handlers::record(&recorded.clone().failure()));
-                    let open = self.phase == Phase::Open;
-                    let signed_out = self.identity.signed_out().to_owned();
-                    let kept = if open {
-                        let held = std::sync::Arc::clone(self.calls.held());
-                        self.stored(&mut |step| {
-                            step.outbox().forwarded(
-                                &durable,
-                                error.as_deref().map(|error| {
-                                    let kept = refused.as_ref();
-                                    (error, kept.map(|(code, failure)| (*code, failure)))
-                                }),
-                                (&held, &signed_out),
-                            )
-                        })
-                    } else {
-                        Ok(Vec::new())
-                    };
-                    let kept = match kept {
-                        Ok(kept) => {
-                            if open {
-                                self.outbox.ungive(&durable);
-                            }
-                            kept
-                        }
-                        Err(error) => {
-                            self.outbox.effect(&binding::CoreEffect::Trace {
-                                span: "store.forwarded".to_owned(),
-                                failure: Failure::from(error),
-                            });
-                            self.outbox.unsettled(Ended::Forwarded {
-                                call,
-                                durable,
-                                told,
-                                reopened,
-                            });
-                            continue;
-                        }
-                    };
-                    self.rows_kept(kept);
+                    if self.phase == Phase::Open
+                        && !self.row_answered(
+                            &durable,
+                            error.as_deref().map(|error| {
+                                let kept = refused.as_ref();
+                                (error, kept.map(|(code, failure)| (*code, failure)))
+                            }),
+                        )
+                    {
+                        self.outbox.unsettled(Ended::Forwarded {
+                            call,
+                            durable,
+                            told,
+                            reopened,
+                        });
+                        continue;
+                    }
                     self.outbox.forwarded(call, told, reopened);
+                    self.unbar(&[call]);
                     call
                 }
             };
-            self.unbar(&[call]);
             if let Some(client) = self.scope.settled(call) {
                 self.receipts(Receipt::Clear { client });
             }
