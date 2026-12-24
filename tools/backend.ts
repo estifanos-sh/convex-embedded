@@ -255,13 +255,22 @@ export class Backend {
       this.#state = { kind: "ready", process: child };
   }
 
-  /** A counter `/metrics` serves since the backend started, its series summed. */
-  async metric(name: string): Promise<number> {
+  /**
+   * A counter `/metrics` serves since the backend started, its series carrying `labels` summed. No
+   * such series is a counter or label the backend renamed, never a count of 0.
+   */
+  async metric(name: string, labels: Readonly<Record<string, string>> = {}): Promise<number> {
     if (this.#state.kind !== "ready")
       throw new Error(`convex-local-backend is ${this.#state.kind}, not ready`);
     const text = await (await fetch(`${this.url}/metrics`)).text();
-    const sample = new RegExp(`^convex_local_backend_${name}(?:\\{[^}]*\\})? (\\S+)$`, "gm");
-    return [...text.matchAll(sample)].reduce((sum, [, value]) => sum + Number(value), 0);
+    const sample = new RegExp(`^convex_local_backend_${name}(?:\\{([^}]*)\\})? (\\S+)$`, "gm");
+    const carried = Object.entries(labels).map(([label, value]) => `${label}="${value}"`);
+    const series = [...text.matchAll(sample)].filter(([, held = ""]) =>
+      carried.every((label) => held.split(",").includes(label)),
+    );
+    if (series.length === 0)
+      throw new Error(`convex-local-backend serves no ${name}{${carried.join(",")}}`);
+    return series.reduce((sum, [, , value]) => sum + Number(value), 0);
   }
 
   /** Stop the backend and start it again on its ports and what it persisted, as a deployment restarts. */

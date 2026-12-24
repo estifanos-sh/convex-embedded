@@ -58,6 +58,13 @@ groups; the default is `parity,store,crypto,costs,peer`.
 | `slow`       | the fold's gate at 2000 steps over 2, 3 and 10 writers (over 40 CPU-minutes) and the LSM's scale rows (over 8 minutes), at the sizes that fix their verdicts: the integrator's scale gates run them once on main                                                                                                                                                                                                                                  |
 | `enterprise` | the notes demo at enterprise scale on a private local backend (`scale.ts`): each size axis at `N` and `10N`, each count a unit a `gate` line red where it grows more than twofold                                                                                                                                                                                                                                                                 |
 
+`enterprise` restarts its backend after the deploy, and `shapes` is red where a window still reads a
+component's modules from the database. A backend keeps a component's modules in memory only if the
+component was there when its process started. By its source, a Convex deployment that installs
+Embedded for the first time runs slower until Convex next restarts its process. No run has measured
+that: the release audit, on cloud previews, can time a fresh install's first calls beside a later
+deploy's.
+
 The merge engine has two ports, `crates/sequence` and `packages/embedded/src/sequence`, held to one
 output; the TypeScript half of every parity row is `walker.ts` (`walker/chunk*.ts`, `fold.ts`,
 `named.ts`, `layouts.ts`). The QuickJS-ng runtime against Convex's V8 is `compat/`

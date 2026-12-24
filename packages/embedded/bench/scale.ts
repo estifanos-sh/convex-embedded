@@ -669,6 +669,13 @@ await exec(CONVEX, ["dev", "--once", "--typecheck", "disable", "--codegen", "dis
 // this deploy installed reads every one of that component's modules from the database.
 await backend.restart();
 
+/** The reads of a component's module rows that function runs sent to the database. */
+const moduleScans = async (): Promise<number> =>
+  await backend.metric("persistence_index_scans_total", {
+    caller: "function_runner",
+    table: "_modules",
+  });
+
 /**
  * Redeploys the demo with the linear bench's call stamps (`linear/convex/calls.ts`) on, or as it
  * was: on, every module installs them and the pull is wrapped, so each component call a write or
@@ -4760,6 +4767,7 @@ const shapesAxis = async (size: number): Promise<void> => {
       });
     };
 
+    const scanned: [window: string, scans: number][] = [];
     for (const shape of shapes) {
       if (shape.typing !== undefined) {
         await typing(shape, shape.typing.every, shape.typing.lag, shape.typing.beside);
@@ -4771,7 +4779,9 @@ const shapesAxis = async (size: number): Promise<void> => {
       }
       for (const arm of ["device", "plain", "unreused"] as const) {
         const window = `shapes ${size} ${shape.name} ${arm}`;
+        const before = await moduleScans();
         const { ms, local, offline } = await measured(shape, arm, SAMPLES, window);
+        scanned.push([window, (await moduleScans()) - before]);
         // `local`: from the call until the device committed the write to its store and outbox.
         const committed = spread(local);
         report(
@@ -4798,6 +4808,18 @@ const shapesAxis = async (size: number): Promise<void> => {
           });
       }
     }
+    // A window that reads any ran on a backend not restarted since the deploy, so its times hold the
+    // reads a warm deployment does not make.
+    const cold = scanned.filter(([, scans]) => scans > 0);
+    report({
+      axis: "shapes",
+      size,
+      operation: "reads of a component's modules from the database",
+      counted: { windows: scanned.length, scans: cold.reduce((sum, [, scans]) => sum + scans, 0) },
+      ...(cold.length === 0
+        ? {}
+        : { red: cold.map(([window, scans]) => `${window}: ${scans}`).join("; ") }),
+    });
     const written = shapes.filter(({ write }) => write !== undefined);
     // The time until the device's own watch of the row shows its write, apart from the counted
     // windows, since that watch's reruns are no shape's calls. A shape of several writers has no

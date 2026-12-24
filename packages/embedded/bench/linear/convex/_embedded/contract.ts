@@ -687,13 +687,26 @@ const entries = {
   },
   vaults: {
     addLine: { kind: "mutation", placement: "replicated", visibility: "public" },
+    annotate: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { vault: "vaults" },
+    },
     append: { kind: "mutation", placement: "replicated", visibility: "public" },
     attach: { kind: "mutation", placement: "replicated", visibility: "public" },
     attached: { kind: "query", placement: "replicated", visibility: "public" },
+    bare: { kind: "mutation", placement: "replicated", visibility: "public" },
     born: { kind: "mutation", placement: "replicated", visibility: "public" },
     both: { kind: "mutation", placement: "replicated", visibility: "public" },
     called: { kind: "query", placement: "replicated", visibility: "public" },
     caught: { kind: "mutation", placement: "replicated", visibility: "public" },
+    churn: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { vault: "vaults" },
+    },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
     createFlagged: { kind: "mutation", placement: "replicated", visibility: "public" },
     discard: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -751,6 +764,12 @@ const entries = {
     moveFiled: { kind: "mutation", placement: "replicated", visibility: "public" },
     moveLike: { kind: "mutation", placement: "replicated", visibility: "public" },
     moveNested: { kind: "mutation", placement: "replicated", visibility: "public" },
+    movePaid: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { vault: "vaults" },
+    },
     moveRemade: { kind: "mutation", placement: "replicated", visibility: "public" },
     moveUnder: { kind: "mutation", placement: "replicated", visibility: "public" },
     moveUnless: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -783,6 +802,7 @@ const entries = {
     paid: { kind: "query", placement: "replicated", visibility: "public" },
     place: { kind: "mutation", placement: "replicated", visibility: "internal" },
     placed: { kind: "query", placement: "replicated", visibility: "public" },
+    pluck: { kind: "mutation", placement: "replicated", visibility: "internal" },
     quoted: {
       kind: "mutation",
       placement: "replicated",
@@ -889,9 +909,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "c3fb38f1d00121954071fba01adc0a67b1d1dd704720850d0b1e9f1f204d86e9";
+export const moduleGraphHash = "45568fb69c788fd689ad8c38e220d0ddc483138eb8616cdd0b7389b7efac6ae1";
 
-export const schemaHash = "5f672ddb121d7170ca2ff6dcc3c03e49576856040fcb5b7302c38b9ef4fe9c2f";
+export const schemaHash = "dd96d2b8ebcbd95b8bb0c555eec8024d8141563570384994bbe194d66e5ef00c";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
