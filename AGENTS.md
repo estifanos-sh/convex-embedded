@@ -250,9 +250,9 @@ service or credential, or shared infrastructure goes to the owner.
     valid only after another is a state or a typestate; a consumer requiring a prerequisite
     receives it from the state that holds it, never by reading an unset slot; a derived value is
     derived, never stored beside its source, save a derived index or cache, which belongs to its
-    source version and is updated atomically with it or invalidated. Every other hold, cache or wait
-    belongs to the state variant whose exit drops it; no transition leaves a hold of an ended phase
-    alive. A count may saturate; an identity is minted once, and a call's subject is bound once, by
+    source version and is updated atomically with it or invalidated. Every other hold ends with the
+    scope its fact is about: the watched query, the partition, the deployment or the session. A count
+    may saturate; an identity is minted once, and a call's subject is bound once, by
     its admission: what replays a call replays its ids, record, seed and subject, and no change of
     provider, partition, key or process rebinds them. Protocol state whose invariant spans a push, a
     reconnect or a restart is persisted in the store or re-derived from it on open, never held only

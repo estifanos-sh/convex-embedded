@@ -180,12 +180,11 @@ Explicit:
     in a derived index or cache. A derived index or cache belongs to its source version and is
     updated atomically or invalidated when it changes, and a cursor belongs to the version of the
     collection it indexes: it keys progress by an order no removal or append shifts, never a
-    position or length. Every other hold, cache, wait or freshness
-    verdict (such as an audience read whole) belongs to the phase or session that produced it and
-    ends when that phase or session ends; no transition leaves a hold of an ended phase alive. A
-    count may saturate; an identity is minted once, and a call's subject is bound once, by its
-    admission: what replays a call replays its ids, record, seed and subject, and no change of
-    provider, partition, key or process rebinds them.
+    position or length. Every other hold ends with the scope its fact is
+    about: the watched query, the partition, the deployment or the session. A count may saturate; an
+    identity is minted once, and a call's subject is bound once, by its admission: what replays a
+    call replays its ids, record, seed and subject, and no change of provider, partition, key or
+    process rebinds them.
     Protocol state whose invariant spans a push, a reconnect or a restart is never held only in
     memory: state the deployment can rebuild lives in the store; state no deployment answer rebuilds
     and an emptying must survive (unsent writes, local rows, `rejected` revisions, trust pins,

@@ -61,7 +61,7 @@ store's marker and its writer; a batch fence keeps the marker, and only an edge'
 an application's own `flush()`), or iOS's suspension, the store's letting its lease go, which
 fences first: each clears the marker with its fence, so a process ended after an edge reopens under
 its writer, and only one ended in a foreground stretch that sent takes a fresh one. A store that
-opens with its marker set may have sent records a power cut took back, and takes a fresh writer
+opens with its marker set was sending when it ended, and takes a fresh writer
 (sync/reclaim.yaml, Fresh). The marker is set in the commit the stretch's first fence covers and
 costs no fence of its own before a push (Sent); a call that names a retired writer sealed follows
 one of its own (sync/reclaim.yaml, Sealed);
