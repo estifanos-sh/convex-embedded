@@ -4986,6 +4986,9 @@ fn unseeing(
             let landed = to(&memo, "pad", &"p".repeat(pad));
             world.loaded(0, CallKind::Mutation, "vaults:given", &landed)?;
         }
+        if unseen == Unseen::Withdrawn {
+            super::moved::another(&mut world, &other)?;
+        }
         world.settle()?;
         for at in 0..2 {
             world.network(at, false)?;
@@ -5025,16 +5028,7 @@ fn unseeing(
         }
         world.settle()?;
         if unseen == Unseen::Withdrawn {
-            let id = world
-                .socket
-                .rows("memos")?
-                .into_iter()
-                .find(|row: &serde_json::Value| row["n"] == 0.0)
-                .map(|row| row["_id"].clone());
-            world.socket.write(
-                "vaults:place",
-                &serde_json::json!({ "memo": id, "vault": other }),
-            )?;
+            super::moved::place(&mut world, &other)?;
         }
         let before = memo_texts(&mut world)?;
         let frames = returning(&mut world)?;

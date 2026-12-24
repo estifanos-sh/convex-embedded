@@ -204,6 +204,15 @@ export const memoRevisions = replicated.query({
     (await revisions("memos").list(ctx, memo, { numItems: 10, cursor: null })).page.map(spelled),
 });
 
+/** Each of the file row `file`'s revisions, as {@link memoRevisions}. */
+export const fileRevisions = replicated.query({
+  args: { file: v.id("sealedFiles") },
+  handler: async (ctx, { file }) =>
+    (await revisions("sealedFiles").list(ctx, file, { numItems: 10, cursor: null })).page.map(
+      spelled,
+    ),
+});
+
 /** `memo`'s plain `pad` rewritten, by itself or by a nested call of this. */
 export const repad = replicated.mutation({
   args: { memo: v.id("memos"), pad: v.string(), nested: v.boolean() },
@@ -292,6 +301,25 @@ export const moveFile = replicated.mutation({
   },
 });
 
+/** {@link moveFile}, the row given `file`, sealed to `vault`. */
+export const moveFiled = replicated.mutation({
+  args: { id: v.id("sealedFiles"), vault: v.id("vaults"), file: attachment },
+  handler: async (ctx, { id, vault, file }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id });
+    await member(ctx, row.vault);
+    await member(ctx, vault);
+    await ctx.db.patch(id, { vault, file });
+    return null;
+  },
+});
+
+/** Row `n` of `vault`'s files, naming none yet. */
+export const fileless = replicated.mutation({
+  args: { vault: v.id("vaults"), n: v.number() },
+  handler: async (ctx, { vault, n }) => await ctx.db.insert("sealedFiles", { vault, n }),
+});
+
 /** A vault of `run` that seals nothing, its caller its one member. */
 export const keyless = replicated.mutation({
   args: { run: v.string() },
@@ -351,11 +379,13 @@ export const moveUnless = replicated.mutation({
 });
 
 /** Moves `memo` into `vault` as the deployment's own mutation, which no device frames
- * (docs/spec/sync/peers.yaml, Unframed). */
+ * (docs/spec/sync/peers.yaml, Ranked), under the sealed text of `like`, a memo of `vault`, where
+ * named, so its members open it. */
 export const place = replicated.internalMutation({
-  args: { memo: v.id("memos"), vault: v.id("vaults") },
-  handler: async (ctx, { memo, vault }) => {
-    await ctx.db.patch(memo, { vault });
+  args: { memo: v.id("memos"), vault: v.id("vaults"), like: v.optional(v.id("memos")) },
+  handler: async (ctx, { memo, vault, like }) => {
+    const held = like === undefined ? null : await ctx.db.get(like);
+    await ctx.db.patch(memo, held === null ? { vault } : { vault, memo: held.memo });
     return null;
   },
 });
@@ -1249,7 +1279,7 @@ export const files = replicated.query({
       .query("reads")
       .withIndex("by_run", (q) => q.eq("run", run).lt("n", 10))
       .collect();
-    return { url: first === null ? null : await ctx.storage.getUrl(first.file), rows };
+    return { url: first?.file === undefined ? null : await ctx.storage.getUrl(first.file), rows };
   },
 });
 
@@ -1322,7 +1352,7 @@ export const linked = replicated.query({
     const urls: Array<string | null> = [];
     for (const { file } of rows)
       try {
-        urls.push(await ctx.storage.getUrl(file));
+        urls.push(file === undefined ? null : await ctx.storage.getUrl(file));
       } catch (error) {
         if (!caught) throw error;
         urls.push(null);
@@ -1343,7 +1373,7 @@ export const racked = replicated.query({
     return await Promise.all(
       rows.map(async (row) => {
         try {
-          return { row, url: await ctx.storage.getUrl(row.file) };
+          return { row, url: row.file === undefined ? null : await ctx.storage.getUrl(row.file) };
         } catch {
           throw new ConvexError({ code: "UNOPENED" });
         }
@@ -1363,7 +1393,7 @@ export const leafed = replicated.query({
     const page = await Promise.all(
       rows.page.map(async ({ file }) => {
         try {
-          return await ctx.storage.getUrl(file);
+          return file === undefined ? null : await ctx.storage.getUrl(file);
         } catch {
           return null;
         }
@@ -1386,7 +1416,7 @@ export const swapped = replicated.query({
     const files = [];
     for (const row of rows)
       try {
-        files.push(await ctx.storage.getUrl(row.file));
+        files.push(row.file === undefined ? null : await ctx.storage.getUrl(row.file));
       } catch {
         if (thrown) throw new ConvexError(row);
         files.push(row);
@@ -1407,7 +1437,7 @@ export const forgiven = replicated.query({
     const urls: Array<string | null> = [];
     for (const { file } of rows)
       try {
-        urls.push(await ctx.storage.getUrl(file));
+        urls.push(file === undefined ? null : await ctx.storage.getUrl(file));
       } catch (error) {
         if (!(error instanceof ConvexError && error.data.code === "EMBEDDED_SEALED")) throw error;
         urls.push(null);

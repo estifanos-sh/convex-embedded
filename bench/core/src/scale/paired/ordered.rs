@@ -376,8 +376,8 @@ fn plain(pack: &str, program: &str, dir: &Path) -> Result<(u64, u64), String> {
     Ok((plain, sealed))
 }
 
-/// Device `at` stores a file and names it in row `n` of the vault's sealed files.
-pub(super) fn filed(world: &mut World, at: usize, vault: &Vault, n: f64) -> Result<(), String> {
+/// The file device `at` stores, named by no call yet.
+pub(super) fn stored(world: &mut World, at: usize) -> Result<Value, String> {
     let upload = world.call(
         at,
         CallKind::Mutation,
@@ -386,7 +386,16 @@ pub(super) fn filed(world: &mut World, at: usize, vault: &Vault, n: f64) -> Resu
     )?;
     let upload = upload.as_str().ok_or("no upload URL")?.to_owned();
     let peer = world.peers.get_mut(at).ok_or("no such device")?;
-    let file = Value::String(peer.driven.uploaded(&upload, b"a file", "text/plain")?);
+    Ok(Value::String(peer.driven.uploaded(
+        &upload,
+        b"a file",
+        "text/plain",
+    )?))
+}
+
+/// Device `at` stores a file and names it in row `n` of the vault's sealed files.
+pub(super) fn filed(world: &mut World, at: usize, vault: &Vault, n: f64) -> Result<(), String> {
+    let file = stored(world, at)?;
     world.call(
         at,
         CallKind::Mutation,

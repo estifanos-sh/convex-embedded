@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core moved rows",
+  "gate": "P5 a row naming a sealed file is refused a move to another vault, on its mover's device, handed to the deployment, or once a co-member named the file while the move waited",
+  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+  "cause": "a person moves a row holding a sealed file to another vault, and the members of that vault cannot open the file. 3 moves not refused: on the mover's device, by the deployment for a device that does not hold the row, and where another member named the file while the move waited: a move seals a row's values again and passes its files by (crates/kernel/src/sealer.rs, reseal), and nothing on the deployment checks one (docs/spec/fields/sealed.yaml, File, Audience)"
+}

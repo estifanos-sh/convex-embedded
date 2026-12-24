@@ -408,7 +408,7 @@ export default defineEmbeddedSchema({
   sealedFiles: replicatedTable({
     vault: v.id("vaults"),
     n: v.number(),
-    file: attachment,
+    file: v.optional(attachment),
     also: v.optional(also),
     plain: v.optional(v.id("_storage")),
   }).index("by_vault", ["vault", "n"]),
