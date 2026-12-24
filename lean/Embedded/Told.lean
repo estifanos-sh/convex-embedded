@@ -1629,6 +1629,462 @@ theorem follow_sound {D : Type} {apply : D → List Op → D} {head : Kept D} (s
   rw [← lands.2.1]
   exact follow_untold lands.2.2 all
 
+/-! ### A list, a tree, a keyed field, and the texts in their items
+
+Such a field is slots, each named by its path: an item's place, its parent, one of its values, a map's entry
+and a text housed in an item. An item is named by its id, which no re-key moves, so only the texts' own
+characters are named by keys. An edit puts a value in slots, adds to a count or clears all at and under a path.
+A follow is handed folds where no two of their edits touch one slot: what was put and changed since, taken away
+and put back, or counted up and down again is a history the pages do not show. An op of a text goes by the
+text's rule (`whole`) among its text's own, and none touches a text an edit clears.
+
+A fold in which any text of the field was re-keyed is kept as one that did not take effect whole
+(`rekeyed_tells`), so no two folds handed name a character by two keys. -/
+
+abbrev Slot := List Nat
+
+inductive Touch where
+  | put (slot : Slot) (value : Nat)
+  | add (slot : Slot) (more : Int)
+  | clear (path : Slot)
+deriving DecidableEq
+
+abbrev Slots := Slot → Option Int
+
+def Touch.covers : Touch → Slot → Bool
+  | .put slot _, at_ => slot = at_
+  | .add slot _, at_ => slot = at_
+  | .clear path, at_ => path.isPrefixOf at_
+
+def Touch.clears : Touch → Slot → Bool
+  | .clear path, at_ => path.isPrefixOf at_
+  | _, _ => false
+
+def Touch.act (touch : Touch) (at_ : Slot) (held : Option Int) : Option Int :=
+  if touch.covers at_ then
+    match touch with
+    | .put _ value => some value
+    | .add _ more => some (held.getD 0 + more)
+    | .clear _ => none
+  else held
+
+/-- Whether no slot is touched by both. -/
+def Touch.apart : Touch → Touch → Bool
+  | .clear a, .clear b => !(a.isPrefixOf b || b.isPrefixOf a)
+  | .clear a, .put b _ => !a.isPrefixOf b
+  | .clear a, .add b _ => !a.isPrefixOf b
+  | .put a _, other => !other.covers a
+  | .add a _, other => !other.covers a
+
+/-- The touch changed what it met. -/
+def Touch.met (held : Slots) : Touch → Prop
+  | .put slot value => held slot ≠ some (value : Int)
+  | .add _ more => more ≠ 0
+  | .clear path => ∃ at_, path.isPrefixOf at_ = true ∧ (held at_).isSome = true
+
+/-- What a touch handed to a device tells it, over what it holds and what the documents show. -/
+def Touch.tells (held now : Slots) : Touch → Prop
+  | .put slot value => held slot ≠ some (value : Int) ∧ now slot = some (value : Int)
+  | .add slot more => more ≠ 0 ∧ now slot = some ((held slot).getD 0 + more)
+  | .clear path => (∃ at_, path.isPrefixOf at_ = true ∧ (held at_).isSome = true) ∧
+      ∀ at_, path.isPrefixOf at_ = true → now at_ = none
+
+/-- One edit of a record: an op of the text housed at a path, or a touch. -/
+inductive Edit where
+  | text (at_ : Slot) (op : Op)
+  | touch (touch : Touch)
+deriving DecidableEq
+
+structure Listed where
+  texts : Slot → Cells
+  slots : Slots
+
+def Edit.act (st : Listed) : Edit → Listed
+  | .text at_ op => ⟨fun b => if b = at_ then after [op] (st.texts b) else st.texts b, st.slots⟩
+  | .touch t => ⟨fun b => if t.clears b then fun _ => .gone else st.texts b, fun s => t.act s (st.slots s)⟩
+
+def edited (edits : List Edit) (st : Listed) : Listed := edits.foldl Edit.act st
+
+def Edit.met (st : Listed) : Edit → Prop
+  | .text at_ op => Took (st.texts at_) [op]
+  | .touch t => t.met st.slots
+
+/-- Each edit took effect whole. -/
+def Meets (st : Listed) : List Edit → Prop
+  | [] => True
+  | edit :: later => edit.met st ∧ Meets (edit.act st) later
+
+def Edit.apart : Edit → Edit → Bool
+  | .text _ _, .text _ _ => true
+  | .text at_ _, .touch t => !t.clears at_
+  | .touch t, .text at_ _ => !t.clears at_
+  | .touch a, .touch b => a.apart b
+
+def opsAt (at_ : Slot) (edits : List Edit) : List Op :=
+  edits.filterMap fun | .text b op => if b = at_ then some op else none | .touch _ => none
+
+def housed (edits : List Edit) : List Slot :=
+  edits.filterMap fun | .text b _ => some b | .touch _ => none
+
+def allApart : List Edit → Bool
+  | [] => true
+  | edit :: later => later.all edit.apart && allApart later
+
+/-- What a follow asks of the folds it hands. -/
+def alone (edits : List Edit) : Bool :=
+  allApart edits && (housed edits).all fun at_ => whole (opsAt at_ edits)
+
+theorem apart_uncovered {a b : Touch} (free : a.apart b = true) {at_ : Slot} (on : a.covers at_ = true) :
+    b.covers at_ = false := by
+  cases a with
+  | put slot value =>
+    simp only [Touch.covers, decide_eq_true_eq] at on; subst on
+    cases b <;> simpa [Touch.apart] using free
+  | add slot more =>
+    simp only [Touch.covers, decide_eq_true_eq] at on; subst on
+    cases b <;> simpa [Touch.apart] using free
+  | clear path =>
+    simp only [Touch.covers] at on
+    cases b with
+    | put slot value =>
+      simp only [Touch.covers, decide_eq_false_iff_not]
+      intro eq; subst eq; simp [Touch.apart, on] at free
+    | add slot more =>
+      simp only [Touch.covers, decide_eq_false_iff_not]
+      intro eq; subst eq; simp [Touch.apart, on] at free
+    | clear other =>
+      simp only [Touch.covers]
+      cases both : other.isPrefixOf at_ with
+      | false => rfl
+      | true =>
+        rw [List.isPrefixOf_iff_prefix] at on both
+        simp only [Touch.apart, Bool.not_eq_true', Bool.or_eq_false_iff] at free
+        rcases Nat.le_total path.length other.length with le | le
+        · have := List.isPrefixOf_iff_prefix.mpr (List.prefix_of_prefix_length_le on both le)
+          rw [this] at free; exact absurd free.1 (by simp)
+        · have := List.isPrefixOf_iff_prefix.mpr (List.prefix_of_prefix_length_le both on le)
+          rw [this] at free; exact absurd free.2 (by simp)
+
+/-- A slot none of `edits` touches holds what it held. -/
+theorem untouched_slot {at_ : Slot} (edits : List Edit) {st : Listed}
+    (free : ∀ t, Edit.touch t ∈ edits → t.covers at_ = false) : (edited edits st).slots at_ = st.slots at_ := by
+  induction edits generalizing st with
+  | nil => rfl
+  | cons edit later ih =>
+    show (edited later (edit.act st)).slots at_ = _
+    rw [ih fun t mem => free t (List.mem_cons_of_mem _ mem)]
+    cases edit with
+    | text b op => rfl
+    | touch t => simp [Edit.act, Touch.act, free t (List.mem_cons_self ..)]
+
+/-- **A touch handed is one change between what the device holds and what the pages show.** -/
+theorem touch_untold {st : Listed} {edits : List Edit} (met : Meets st edits) (free : allApart edits = true) :
+    ∀ t, Edit.touch t ∈ edits → t.tells st.slots (edited edits st).slots := by
+  induction edits generalizing st with
+  | nil => simp
+  | cons edit later ih =>
+    simp only [allApart, Bool.and_eq_true, List.all_eq_true] at free
+    intro t mem
+    have now : edited (edit :: later) st = edited later (edit.act st) := rfl
+    rw [now]
+    rcases List.mem_cons.mp mem with here | past
+    · subst here
+      have rest : ∀ at_, t.covers at_ = true →
+          (edited later (Edit.act st (.touch t))).slots at_ = t.act at_ (st.slots at_) := by
+        intro at_ on
+        rw [untouched_slot later fun other mem => apart_uncovered (free.1 _ mem) on]; rfl
+      have was := met.1
+      cases t with
+      | put slot value => exact ⟨was, by rw [rest slot (by simp [Touch.covers])]; simp [Touch.act, Touch.covers]⟩
+      | add slot more => exact ⟨was, by rw [rest slot (by simp [Touch.covers])]; simp [Touch.act, Touch.covers]⟩
+      | clear path => exact ⟨was, fun at_ on => by rw [rest at_ on]; simp [Touch.act, Touch.covers, on]⟩
+    · have told := ih met.2 free.2 t past
+      have same : ∀ at_, t.covers at_ = true → (edit.act st).slots at_ = st.slots at_ := by
+        intro at_ on
+        cases edit with
+        | text b op => rfl
+        | touch first =>
+          have off : first.covers at_ = false := by
+            cases hit : first.covers at_ with
+            | false => rfl
+            | true => rw [apart_uncovered (free.1 _ past) hit] at on; cases on
+          simp [Edit.act, Touch.act, off]
+      cases t with
+      | put slot value => exact ⟨by rw [← same slot (by simp [Touch.covers])]; exact told.1, told.2⟩
+      | add slot more => exact ⟨told.1, by rw [← same slot (by simp [Touch.covers])]; exact told.2⟩
+      | clear path =>
+        obtain ⟨⟨at_, on, stood⟩, gone⟩ := told
+        exact ⟨⟨at_, on, by rw [← same at_ on]; exact stood⟩, gone⟩
+
+/-- A text no edit clears goes by its own ops alone. -/
+theorem text_alone {at_ : Slot} (edits : List Edit) {st : Listed}
+    (free : ∀ t, Edit.touch t ∈ edits → t.clears at_ = false) :
+    (edited edits st).texts at_ = after (opsAt at_ edits) (st.texts at_) ∧
+      (Meets st edits → Took (st.texts at_) (opsAt at_ edits)) := by
+  induction edits generalizing st with
+  | nil => exact ⟨rfl, fun _ => trivial⟩
+  | cons edit later ih =>
+    obtain ⟨on, took⟩ := @ih (edit.act st) fun t mem => free t (List.mem_cons_of_mem _ mem)
+    have now : edited (edit :: later) st = edited later (edit.act st) := rfl
+    rw [now, on]
+    cases edit with
+    | touch t =>
+      have same : (Edit.act st (.touch t)).texts at_ = st.texts at_ := by
+        simp [Edit.act, free t (List.mem_cons_self ..)]
+      rw [same] at took ⊢
+      exact ⟨rfl, fun met => took met.2⟩
+    | text b op =>
+      by_cases here : b = at_
+      · subst here
+        have step : (Edit.act st (.text b op)).texts b = after [op] (st.texts b) := by simp [Edit.act]
+        have ops : opsAt b (.text b op :: later) = [op] ++ opsAt b later := by simp [opsAt]
+        rw [step] at took ⊢
+        rw [ops, after_append]
+        exact ⟨rfl, fun met => (took_append _ _).mpr ⟨met.1, took met.2⟩⟩
+      · have off : ¬at_ = b := fun eq => here eq.symm
+        have same : (Edit.act st (.text b op)).texts at_ = st.texts at_ := by simp [Edit.act, off]
+        have ops : opsAt at_ (.text b op :: later) = opsAt at_ later := by simp [opsAt, here]
+        rw [same] at took ⊢
+        rw [ops]
+        exact ⟨rfl, fun met => took met.2⟩
+
+theorem apart_text {edits : List Edit} (free : allApart edits = true) {at_ : Slot} {op : Op} {t : Touch}
+    (typed : Edit.text at_ op ∈ edits) (touched : Edit.touch t ∈ edits) : t.clears at_ = false := by
+  induction edits with
+  | nil => cases typed
+  | cons edit later ih =>
+    simp only [allApart, Bool.and_eq_true, List.all_eq_true] at free
+    rcases List.mem_cons.mp typed with here | past <;> rcases List.mem_cons.mp touched with this_ | past'
+    · rw [← here] at this_; cases this_
+    · subst here; simpa [Edit.apart] using free.1 _ past'
+    · subst this_; simpa [Edit.apart] using free.1 _ past
+    · exact ih free.2 past past'
+
+/-- **A follow of a list, a tree or a keyed field tells nothing the pages do not**, of its slots or of the
+texts in its items. -/
+theorem listed_untold {st : Listed} {edits : List Edit} (met : Meets st edits) (all : alone edits = true) :
+    ∀ edit ∈ edits, match edit with
+      | .touch t => t.tells st.slots (edited edits st).slots
+      | .text at_ op => op.tells (st.texts at_) ((edited edits st).texts at_) := by
+  simp only [alone, Bool.and_eq_true, List.all_eq_true] at all
+  intro edit mem
+  cases edit with
+  | touch t => exact touch_untold met all.1 t mem
+  | text at_ op =>
+    obtain ⟨eq, took⟩ := @text_alone at_ edits st fun t touched => apart_text all.1 mem touched
+    show op.tells _ _
+    rw [eq]
+    exact follow_untold (took met) (all.2 at_ (List.mem_filterMap.mpr ⟨_, mem, rfl⟩)) op
+      (List.mem_filterMap.mpr ⟨_, mem, by simp⟩)
+
+/-- The rule holds of the later folds where it holds of all, which is all `nearer_handed` asks of `whole`, so
+the floor is one for every kind. -/
+theorem alone_last {a b' : List Edit} (all : alone (a ++ b') = true) : alone b' = true := by
+  induction a with
+  | nil => exact all
+  | cons edit a ih =>
+    apply ih
+    simp only [alone, List.cons_append, allApart, Bool.and_eq_true, List.all_eq_true] at all ⊢
+    refine ⟨all.1.2, fun at_ mem => ?_⟩
+    have was := all.2 at_ (by
+      cases edit with
+      | touch t => simpa [housed] using mem
+      | text b op => simp only [housed, List.filterMap_cons] at mem ⊢; exact List.mem_cons_of_mem _ mem)
+    cases edit with
+    | touch t => simpa [opsAt] using was
+    | text b op =>
+      by_cases here : b = at_
+      · have ops : opsAt at_ (.text b op :: (a ++ b')) = [op] ++ opsAt at_ (a ++ b') := by simp [opsAt, here]
+        rw [ops] at was; exact whole_last was
+      · simpa [opsAt, here] using was
+
+/-- What one fold hands: a list's item put, one changed, one dropped, one typed in, each alone. -/
+theorem one_edit (edit : Edit) (fits : ∀ at_ op, edit = .text at_ op → whole [op] = true) :
+    alone [edit] = true := by
+  cases edit with
+  | touch t => simp [alone, allApart, housed]
+  | text at_ op => simpa [alone, allApart, housed, opsAt] using fits at_ op rfl
+
+/-- **Two devices working in two items are handed each other's folds**, and so is one adding an item and then
+typing in it: item 1 of place 0 and value 1, and the text at `[1, 2]`. -/
+theorem items_handed :
+    alone [.touch (.put [1, 1] 40), .touch (.put [2, 1] 41), .touch (.clear [3])] = true ∧
+    alone [.touch (.put [1, 0] 5), .touch (.put [1, 1] 40), .text [1, 2] (.insert 7 83)] = true := by decide
+
+/-- **Each history the rule keeps back is one the pages do not show**: a value put and changed, an item put or
+typed in and dropped, a member removed and put back, a count up and down again. The last two leave the slots
+as they were. -/
+theorem history_kept_back :
+    alone [.touch (.put [1, 1] 83), .touch (.put [1, 1] 40)] = false ∧
+    alone [.touch (.put [1, 1] 83), .touch (.clear [1])] = false ∧
+    alone [.text [1, 2] (.insert 7 83), .touch (.clear [1])] = false ∧
+    alone [.touch (.clear [1, 1]), .touch (.put [1, 1] 40)] = false ∧
+    alone [.touch (.add [1] 5), .touch (.add [1] (-5))] = false := by decide
+
+/-- **Why a fold that re-keyed a text is handed to none**: 83 goes in at key 7, the text is re-keyed so that it
+stands at 9, and its delete names 9. The edits touch no character twice, and what the first tells is gone. -/
+theorem rekeyed_tells :
+    let at7 : Cells := after [.insert 7 83] fun _ => .absent
+    let rekeyed : Cells := fun id => if id = 9 then at7 7 else .absent
+    alone [.text [1, 2] (.insert 7 83), .text [1, 2] (.delete 9)] = true ∧
+    (rekeyed 9).stands = true ∧ ∀ id, (after [.delete 9] rekeyed id).stands = false := by
+  refine ⟨by decide, by decide, fun id => ?_⟩
+  by_cases here : id = 9
+  · subst here; decide
+  · have off : ¬9 = id := fun eq => here eq.symm
+    simp [here, off, Op.act, Cell.stands]
+
+/-! ### A tree's nodes
+
+A page shows a node where it and every node above it stand. Dropping a node leaves those under it in the
+documents, so an edit of one can stand there and show on no page. An op of a node took effect whole only where
+the node is shown, its new parent with it. A follow of a tree is then handed no folds in which a drop comes
+after an edit of another node, for no op names the nodes above its own (`dropped_above`). -/
+
+/-- Each node's parent: `none` for one that does not stand, `some none` for one at the root. -/
+abbrev Nodes := Nat → Option (Option Nat)
+
+/-- The node is shown, and `off` is not among it and those above it. -/
+inductive Clear (nodes : Nodes) (off : Nat) : Nat → Prop where
+  | root {id : Nat} (stands : nodes id = some none) (other : id ≠ off) : Clear nodes off id
+  | under {id above : Nat} (stands : nodes id = some (some above)) (other : id ≠ off)
+      (shown : Clear nodes off above) : Clear nodes off id
+
+inductive Shown (nodes : Nodes) : Nat → Prop where
+  | root {id : Nat} (stands : nodes id = some none) : Shown nodes id
+  | under {id above : Nat} (stands : nodes id = some (some above)) (shown : Shown nodes above) : Shown nodes id
+
+/-- An op by what it does to the nodes: one put or moved under a parent, one edited, one dropped. -/
+inductive Move where
+  | hang (id : Nat) (parent : Option Nat)
+  | edit (id : Nat)
+  | drop (id : Nat)
+deriving DecidableEq
+
+def Move.act (nodes : Nodes) : Move → Nodes
+  | .hang id parent => fun at_ => if at_ = id then some parent else nodes at_
+  | .edit _ => nodes
+  | .drop id => fun at_ => if at_ = id then none else nodes at_
+
+def Move.met (nodes : Nodes) : Move → Prop
+  | .hang _ none => True
+  | .hang id (some parent) => Clear nodes id parent
+  | .edit id => Shown nodes id
+  | .drop id => Shown nodes id
+
+def Moves (nodes : Nodes) : List Move → Prop
+  | [] => True
+  | move :: later => move.met nodes ∧ Moves (move.act nodes) later
+
+def moved (moves : List Move) (nodes : Nodes) : Nodes := moves.foldl Move.act nodes
+
+def Move.drops : Move → Bool
+  | .drop _ => true
+  | _ => false
+
+/-- No node is dropped once another op ran. -/
+def steady : List Move → Bool
+  | [] => true
+  | .drop _ :: later => steady later
+  | _ :: later => later.all (!·.drops)
+
+theorem clear_hung {nodes : Nodes} {id : Nat} {parent : Option Nat} {at_ : Nat} (off : Clear nodes id at_) :
+    Shown (Move.act nodes (.hang id parent)) at_ := by
+  induction off with
+  | root stands other => exact .root (by simp [Move.act, other, stands])
+  | under stands other _ ih => exact .under (by simp [Move.act, other]; exact stands) ih
+
+/-- A node hung is shown, and so is every node that was. -/
+theorem hang_shows {nodes : Nodes} {id : Nat} {parent : Option Nat} (met : (Move.hang id parent).met nodes) :
+    Shown (Move.act nodes (.hang id parent)) id ∧
+      ∀ at_, Shown nodes at_ → Shown (Move.act nodes (.hang id parent)) at_ := by
+  have here : Shown (Move.act nodes (.hang id parent)) id := by
+    cases parent with
+    | none => exact .root (by simp [Move.act])
+    | some above => exact .under (above := above) (by simp [Move.act]) (clear_hung met)
+  refine ⟨here, fun at_ was => ?_⟩
+  induction was with
+  | @root at_ stands =>
+    by_cases eq : at_ = id
+    · subst eq; exact here
+    · exact .root (by simp [Move.act, eq, stands])
+  | @under at_ above stands _ ih =>
+    by_cases eq : at_ = id
+    · subst eq; exact here
+    · exact .under (by simp [Move.act, eq]; exact stands) ih
+
+theorem shown_stays {moves : List Move} {nodes : Nodes} (met : Moves nodes moves)
+    (none_ : moves.all (!·.drops) = true) {at_ : Nat} (was : Shown nodes at_) : Shown (moved moves nodes) at_ := by
+  induction moves generalizing nodes with
+  | nil => exact was
+  | cons move later ih =>
+    simp only [List.all_cons, Bool.and_eq_true] at none_
+    refine ih met.2 none_.2 ?_
+    cases move with
+    | hang id parent => exact (hang_shows met.1).2 at_ was
+    | edit id => exact was
+    | drop id => simp [Move.drops] at none_
+
+theorem steady_calm {moves : List Move} (calm : moves.all (!·.drops) = true) : steady moves = true := by
+  cases moves with
+  | nil => rfl
+  | cons move later =>
+    simp only [List.all_cons, Bool.and_eq_true] at calm
+    cases move with
+    | drop id => simp [Move.drops] at calm
+    | hang id parent => exact calm.2
+    | edit id => exact calm.2
+
+/-- **Every node a handed op put, moved or edited is one the pages show.** -/
+theorem touched_shown {moves : List Move} {nodes : Nodes} (met : Moves nodes moves)
+    (rule : steady moves = true) : ∀ move ∈ moves, match move with
+      | .hang id _ | .edit id => Shown (moved moves nodes) id
+      | .drop _ => True := by
+  induction moves generalizing nodes with
+  | nil => simp
+  | cons first later ih =>
+    intro move mem
+    cases first with
+    | drop id =>
+      rcases List.mem_cons.mp mem with here | past
+      · subst here; trivial
+      · exact ih met.2 rule move past
+    | hang id parent =>
+      have calm : later.all (!·.drops) = true := rule
+      rcases List.mem_cons.mp mem with here | past
+      · subst here; exact shown_stays met.2 calm (hang_shows met.1).1
+      · exact ih met.2 (steady_calm calm) move past
+    | edit id =>
+      have calm : later.all (!·.drops) = true := rule
+      rcases List.mem_cons.mp mem with here | past
+      · subst here; exact shown_stays met.2 calm met.1
+      · exact ih met.2 (steady_calm calm) move past
+
+theorem steady_last {a b : List Move} (rule : steady (a ++ b) = true) : steady b = true := by
+  induction a with
+  | nil => exact rule
+  | cons move a ih =>
+    cases move with
+    | drop id => exact ih rule
+    | hang id parent => exact steady_calm (by simp [steady, List.all_append] at rule ⊢; exact rule.2)
+    | edit id => exact steady_calm (by simp [steady, List.all_append] at rule ⊢; exact rule.2)
+
+/-- **A child put under a node dropped after it stands in the documents and shows on no page**: node 1 at the
+root, 2 put under it, 1 dropped. Its slots are touched once each, so that rule alone would hand it. -/
+theorem dropped_above :
+    let nodes : Nodes := fun id => if id = 1 then some none else none
+    let moves : List Move := [.hang 2 (some 1), .drop 1]
+    steady moves = false ∧ moved moves nodes 2 = some (some 1) ∧ ¬Shown (moved moves nodes) 2 := by
+  refine ⟨by decide, by decide, fun shown => ?_⟩
+  cases shown with
+  | root stands => exact absurd stands (by decide)
+  | @under _ above stands up =>
+    have eq : above = 1 := by simpa [moved, Move.act] using stands.symm
+    subst eq
+    cases up with
+    | root stands => exact absurd stands (by decide)
+    | under stands _ => simp [moved, Move.act] at stands
+
 /-! ### A follow that stops at its page's version
 
 A follow may be answered up to `p`, the version its page named, while the head goes on. A former reader then
