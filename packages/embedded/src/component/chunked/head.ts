@@ -70,7 +70,7 @@ export class Head {
     kind: Kind,
     value: Value,
     further?: Further,
-    kept?: Pick<Kept, "docs" | "bytes">,
+    kept?: Kept,
   ): Promise<Head> {
     const reads = new Snapshot(snap, further);
     const admission = await reads.admission(asked.writer);

@@ -21,7 +21,7 @@ import { ConvexReads } from "../../src/component/chunked/reads";
 import { ConvexStore } from "../../src/component/chunked/store";
 import { Admissions } from "../../src/component/sequenced/admissions";
 import type { Frame } from "../../src/component/viewed";
-import { Records, writerTie } from "../../src/component/chunked/records";
+import { writerTie } from "../../src/component/chunked/records";
 import { digest } from "../../src/component/chunked/version";
 import { Meter } from "../../src/component/meter";
 import { Lineage } from "../../src/component/sequenced/lineage";
@@ -40,7 +40,7 @@ import { Minted } from "../../src/lib/minted";
 import { TableNumber } from "../../src/lib/table";
 import { Partition } from "../../src/lib/partition";
 import { Prints } from "../../src/lib/prints";
-import { record, text } from "../../src/lib/record";
+import { record } from "../../src/lib/record";
 import { Sip } from "../../src/lib/sip";
 import { DocumentSize } from "../../src/lib/size";
 import { Writer } from "../../src/sequence/writer";
@@ -4078,66 +4078,6 @@ export class Replay {
           await imported(false);
           if ((await caps()) === rotated)
             this.#fail("refused", `an imported stamp holding no secret kept the caps`);
-        });
-        return undefined;
-      } catch (error) {
-        if (error instanceof Stop) return error.failure;
-        throw error;
-      }
-    });
-  }
-
-  /** docs/spec/sync/reset.md, Folded, Denied: a record a push of an earlier release logged in a held
-   * field's `chunkRows`, never folded, neither holds the reset of its deployment nor vanishes: the
-   * reset ends, and its writer reads the record denied. */
-  async leftover(): Promise<Failure | undefined> {
-    return await this.#quiet(async () => {
-      try {
-        await this.#guard(async () => {
-          const { id } = await this.#grown();
-          const field = Lineage.ref(App.TABLE, id, "body");
-          const head = this.#store.docs("chunkHeads").find((doc) => doc.field === field);
-          const writer = text(record(head?.last)?.writer);
-          if (writer === undefined) this.#fail("invariant", `${field}'s head names no last writer`);
-          const counter = 1_000_000;
-          await this.#store.write(async (ctx) => {
-            await ctx.db.insert("chunkRows", {
-              field,
-              rowId: id,
-              name: "body",
-              ts: commitTsPlaceholder,
-              seq: counter + 1,
-              writer,
-              records: new Uint8Array(
-                new Records([{ counter, record: counter, ops: [] }]).encode(writer),
-              ).buffer,
-            });
-            const stamp = await ctx.db.query("contracts").first();
-            if (stamp === null)
-              await ctx.db.insert("contracts", {
-                wire: "another contract",
-                status: { kind: "unbegun" },
-              });
-            else await ctx.db.patch("contracts", stamp._id, { wire: "another contract" });
-          });
-          await this.#registry.mutation(App.PUSH, {
-            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
-          });
-          const { failed } = await this.#registry.drain(JOBS);
-          if (failed.length > 0) this.#fail("threw", `the reset failed: ${failed.join("; ")}`);
-          const [stamp] = this.#store.docs("contracts");
-          const [slice] = this.#store.docs("slices");
-          if (stamp?.wire !== CURRENT_WIRE_CONTRACT_ID || record(stamp.status)?.kind !== "begun")
-            this.#fail(
-              "threw",
-              `a reset over a logged row nothing folds stands ${JSON.stringify(stamp?.status)}, its slice ${JSON.stringify(slice?.status)}`,
-            );
-          const denied = this.#store.docs("denials").some((doc) => doc.writer === writer);
-          if (!denied)
-            this.#fail(
-              "refused",
-              "the reset cleared a logged record its writer never reads denied",
-            );
         });
         return undefined;
       } catch (error) {
@@ -9282,14 +9222,14 @@ export class Replay {
   async #settle(most = JOBS): Promise<number> {
     if (process.env.ORACLE_DEBUG !== undefined)
       this.#say(
-        `debug before settle: logged ${JSON.stringify(this.#store.docs("chunkRows").map((row) => [row.rowId, row.seed, row.hosted ?? null]))}; ids ${JSON.stringify([...this.#ids])}; ${["chunkRows", "chunkHeads", "chunkBodies", "_scheduled_functions"].map((table) => `${table} ${this.#store.count(table)}`).join(", ")}; rows ${JSON.stringify(this.#store.docs(this.#store.scoped(App.TABLE)).map((doc) => [doc.key, doc.body]))}; jobs ${JSON.stringify([...this.#store.docs("_scheduled_functions")].filter((job) => Reflect.get(Object(job.state), "kind") === "pending").map((job) => job.name))}`,
+        `debug before settle: ids ${JSON.stringify([...this.#ids])}; ${["chunkHeads", "chunkBodies", "_scheduled_functions"].map((table) => `${table} ${this.#store.count(table)}`).join(", ")}; rows ${JSON.stringify(this.#store.docs(this.#store.scoped(App.TABLE)).map((doc) => [doc.key, doc.body]))}; jobs ${JSON.stringify([...this.#store.docs("_scheduled_functions")].filter((job) => Reflect.get(Object(job.state), "kind") === "pending").map((job) => job.name))}`,
       );
     const { runs, failed } = await this.#registry.drain(most);
     this.#cost();
     if (runs > 0) this.#say(`settled in ${runs} job(s)`);
     if (process.env.ORACLE_DEBUG !== undefined)
       this.#say(
-        `debug after settle: markers ${JSON.stringify(this.#store.docs("chunkMarkers").map((marker) => marker.flipped))}; ${["chunkRows", "chunkHeads", "chunkBodies", "chunkMarkers"].map((table) => `${table} ${this.#store.count(table)}`).join(", ")}; ran ${JSON.stringify([...this.#registry.ran])}; rows ${JSON.stringify(this.#store.docs(this.#store.scoped(App.TABLE)).map((doc) => [doc.key, doc.items, doc.nodes, doc.embedded]))}`,
+        `debug after settle: markers ${JSON.stringify(this.#store.docs("chunkMarkers").map((marker) => marker.flipped))}; ${["chunkHeads", "chunkBodies", "chunkMarkers"].map((table) => `${table} ${this.#store.count(table)}`).join(", ")}; ran ${JSON.stringify([...this.#registry.ran])}; rows ${JSON.stringify(this.#store.docs(this.#store.scoped(App.TABLE)).map((doc) => [doc.key, doc.items, doc.nodes, doc.embedded]))}`,
       );
     if (failed.length > 0) this.#fail("threw", `a scheduled job failed: ${failed.join("; ")}`);
     this.#settled = true;
@@ -9814,19 +9754,18 @@ export class Replay {
     const rowId = local ?? this.#ids.get(key);
     if (rowId === undefined) this.#fail("threw", `the device holds no id for ${key}`);
     const ref = Lineage.ref(App.TABLE, rowId, field);
-    // A field holding a document (a head, or a logged row no fold took yet) is the deployment's
-    // only once settled; one holding none is its row (docs/spec/fields/log.yaml, Born).
+    // A field holding a head is the deployment's only once settled; one holding none is its row
+    // (docs/spec/fields/log.yaml, Born).
     const documented = async (): Promise<boolean> =>
       local === undefined &&
-      ((await this.#store.read(
+      (await this.#store.read(
         this.#store.now,
         async (ctx) =>
           await Field.open(queried(ctx), ref, kind, {
             kind: "value",
             value: this.#rowValue(key, field),
           }),
-      )) !== undefined ||
-        this.#store.docs("chunkRows").some((row) => row.field === ref));
+      )) !== undefined;
     if (!this.#settled && (await documented())) await this.#settle();
     // A row the device inserted holds the items its insert's commit named (docs/spec/fields/
     // merge.yaml, Assigned), which its records key on.
@@ -9851,7 +9790,9 @@ export class Replay {
       await opened.adopted(seed);
       await opened.lay();
       await opened.all();
-      const own = (await reads.name(ref, writer))?.index ?? PENDING;
+      const last = (await reads.head(ref))?.last;
+      const own =
+        (last?.writer === writer ? last : await reads.name(ref, writer))?.index ?? PENDING;
       return {
         table: App.TABLE,
         field: opened,
@@ -9866,7 +9807,7 @@ export class Replay {
     views.set(at, viewed);
     if (process.env.ORACLE_DEBUG !== undefined)
       this.#say(
-        `debug view ${key}.${field} (${ref.slice(-12)}; rows ${JSON.stringify(this.#store.docs("chunkRows").map((row) => [String(row.field).slice(-12), row.rowId]))}): ${viewed.stored ? `stored at ${JSON.stringify(viewed.field.control.version)}` : `seeded ${JSON.stringify(seed, int64s)}`}, renders ${JSON.stringify(await viewed.field.render(), int64s)}`,
+        `debug view ${key}.${field} (${ref.slice(-12)}): ${viewed.stored ? `stored at ${JSON.stringify(viewed.field.control.version)}` : `seeded ${JSON.stringify(seed, int64s)}`}, renders ${JSON.stringify(await viewed.field.render(), int64s)}`,
       );
     return viewed;
   }

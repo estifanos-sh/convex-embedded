@@ -461,39 +461,36 @@ Turn:
 
 Verdicts:
   rule: >-
-    A collaborative field's verdict is never in a push's answer: the push answers the record, and
-    the field's feed answers each of its rows applied, retracted, replaced by a correction or
-    refused (fields/log.yaml, Feed, Flipped), so a record whose fields all applied costs its answer
-    nothing for them.
+    A push that folds a field held as chunks judges its record there, so its answer names the
+    verdict of each such field the record wrote, one letter a field: applied, reminted, replaced,
+    with the correction it folded where one stands, or refused, with its code (fields/log.yaml,
+    Hold). A logged field's verdict is not in the answer: the field's feed answers each of its rows
+    applied, retracted, replaced by a correction or refused (fields/log.yaml, Feed, Flipped).
   from: [Turn, principles.Cost]
 
 Versioned:
   rule: >-
     A held field's version is the control's fold counter and 64 bits of the fold's own randomness,
     compared for equality only, so no version a device holds is issued again for another state, a
-    snapshot restore's included. Every fold that changes the chunk state issues a fresh one into the control and
-    writes it as the application row's entry, which the control keeps as its row version, but the
-    start of an unstarted field that leaves its value as it stands, which writes nothing to the row
-    as a record that writes nothing writes nothing in plain Convex (Assigned); the row
-    takes the fold's value only where it moved, or where the entry was other than the one the
-    control last wrote there (an outside write: a restore, a forged or an erased entry). So two
+    snapshot restore's included. Every fold that changes the chunk state issues a fresh one into the
+    control and writes it as the application row's entry, which the control keeps as its row
+    version, but the start of an unstarted field that leaves its value as it stands, which writes
+    nothing to the row as a record that writes nothing writes nothing in plain Convex (Assigned);
+    the row takes the fold's value only where it moved, or where the entry was other than the one
+    the control last wrote there (an outside write: a restore, a forged or an erased entry). So two
     folds of one field both write its row and conflict there, as two plain patches of one row do,
     and a component document two folds write is never written by one the row does not order (owner
-    ruling 12-11). A pure push writes neither the row's entry nor the field's value: it appends only
-    its log row, and the row's settle folds it and writes both; a mixed push and a hosted run settle
-    the row inline with the settle's own fold and render, and write both as it does. A settle and an
-    inline settle are the only writers of the field's state and of the row's collaborative column,
-    its version among it (fields/log.yaml, Settled, Hold, Hosted; `lean/Embedded/Appended.lean`,
-    `field_writers`). A call is refused as a
-    restored pair against the row version the control keeps. So after every commit the row's entry
-    is the control's row version, and the row's value is
-    what the control's state renders, or, for a first state whose row holds items without `_id`s,
-    what it renders less the `_id`s it derives (Assigned); a reader judges an outside write
-    by the value against the control's digest and lays the field again from the row
-    (fields/log.yaml, Reseeded), never by the entry, which a first state leaves unwritten. A re-seed
-    issues counter plus one under a nonce every reader derives alike, and the control names it as
-    `seeded`, which a chunk answer carries so a device realigns its head on every answer naming
-    another (fields/log.yaml, Reseeded).
+    ruling 12-11). Every push that folds a record of the field writes the row's entry, and the
+    field's value where it moved, in its own transaction, as a hosted run does (fields/log.yaml,
+    Hold, Hosted). A call is refused as a restored pair against the row version the control keeps.
+    So after every commit the row's entry is the control's row version, and the row's value is what
+    the control's state renders, or, for a first state whose row holds items without `_id`s, what it
+    renders less the `_id`s it derives (Assigned); a reader judges an outside write by the value
+    against the control's digest and lays the field again from the row (fields/log.yaml, Reseeded),
+    never by the entry, which a first state leaves unwritten. A re-seed issues counter plus one
+    under a nonce every reader derives alike, and the control names it as `seeded`, which a chunk
+    answer carries so a device realigns its head on every answer naming another (fields/log.yaml,
+    Reseeded).
   from: [Last, principles.Cost, principles.NoLoss]
 
 Behind:

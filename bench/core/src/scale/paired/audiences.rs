@@ -232,14 +232,12 @@ fn woken(
         .map(id)
         .collect();
     let mut lines = BTreeMap::new();
-    for table in ["fieldLog", "chunkRows"] {
-        for line in world.socket.rows(table)? {
-            if line["rowId"] == vault {
-                lines.insert(
-                    id(&line),
-                    line["wake"].as_str().unwrap_or("none").to_owned(),
-                );
-            }
+    for line in world.socket.rows("fieldLog")? {
+        if line["rowId"] == vault {
+            lines.insert(
+                id(&line),
+                line["wake"].as_str().unwrap_or("none").to_owned(),
+            );
         }
     }
     Ok((wakes, lines))

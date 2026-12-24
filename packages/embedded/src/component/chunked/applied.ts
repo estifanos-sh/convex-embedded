@@ -1,23 +1,14 @@
 /** {@link Hold} */
-import { type Infer, v } from "convex/values";
-
-import { versionValidator } from "./version";
 import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 
-export const movedValidator = () =>
-  v.object({
-    address: v.array(v.string()),
-    holding: v.union(v.literal("chunk"), v.literal("ids"), v.literal("slots")),
-    inc: v.number(),
-    bytes: v.bytes(),
-  });
-export type Moved = Infer<ReturnType<typeof movedValidator>>;
+export interface Moved {
+  readonly address: string[];
+  readonly holding: "chunk" | "ids" | "slots";
+  readonly inc: number;
+  readonly bytes: ArrayBuffer;
+}
 
-export const keptValidator = () =>
-  v.object({
-    version: versionValidator(),
-    seed: v.string(),
-    bytes: v.number(),
-    docs: v.array(movedValidator()),
-  });
-export type Kept = Infer<ReturnType<typeof keptValidator>>;
+export interface Kept {
+  readonly docs: readonly Moved[];
+  readonly bytes: number;
+}

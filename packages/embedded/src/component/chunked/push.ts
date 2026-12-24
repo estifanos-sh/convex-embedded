@@ -139,7 +139,7 @@ interface Held {
   pair?: Pair;
   /** {@link Hold} */
   base?: {
-    readonly kept: Pick<Kept, "docs" | "bytes">;
+    readonly kept: Kept;
     readonly logged: number;
     readonly hosted: number;
   };

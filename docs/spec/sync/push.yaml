@@ -112,8 +112,7 @@ Answered:
     never its reserved field (runtime/schema.yaml, Versioned). The answer
     names each insert's hosted id by place, `null` for one the run did not make, which the device
     binds its minted ids to, and its effects lists only where non-empty, paged as Sent
-    pages its lists. A collaborative field's verdict is not in it: the settle decides the field's
-    value, which the device takes from the field's feed (fields/log.yaml, Feed).
+    pages its lists. It names the verdict of each field held as chunks, which its push judged, and no logged field's, whose value the settle decides and the device takes from the field's feed (fields/merge.yaml, Verdicts; fields/log.yaml, Feed).
   from:
     [
       Sent,

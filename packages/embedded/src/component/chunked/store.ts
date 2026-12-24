@@ -15,7 +15,6 @@ export type Chunked =
   | "chunkBodies"
   | "chunkMaps"
   | "chunkNames"
-  | "chunkRows"
   | "chunkMarkers"
   | "chunkHosted"
   | "admissions";
@@ -77,7 +76,7 @@ export class ConvexStore extends ConvexReads implements Store, Admitted<Doc<"adm
 
   /** docs/spec/fields/log.yaml, Snapshot */
   protected override headed({ rowId }: Span, field: string): Span {
-    return { rowId, first: field, last: field, fields: [field] };
+    return { rowId, first: field, last: field };
   }
 
   admitted(writer: string): Promise<Doc<"admissions"> | null> {

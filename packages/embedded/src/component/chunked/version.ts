@@ -1,11 +1,7 @@
 /** docs/spec/fields/merge.yaml, Versioned */
 import { type Infer, v } from "convex/values";
 
-import type {
-  Reseeded,
-  Cursor as CursorLaw,
-  Digested,
-} from "../../../../../docs/spec/fields/log.yaml";
+import type { Reseeded, Digested } from "../../../../../docs/spec/fields/log.yaml";
 import { Domain } from "../../lib/domain";
 import { ValueHasher, hashValue } from "../../lib/hash";
 
@@ -22,17 +18,6 @@ export const pairValidator = () =>
     seed: v.optional(v.string()),
   });
 export type Pair = Infer<ReturnType<typeof pairValidator>>;
-
-/** {@link CursorLaw} */
-export const cursorValidator = () =>
-  v.object({
-    ts: v.int64(),
-    seq: v.number(),
-    through: v.optional(v.number()),
-  });
-export type Cursor = Infer<ReturnType<typeof cursorValidator>>;
-
-export const UNFOLDED: Cursor = { ts: 0n, seq: -1 };
 
 export const sameVersion = (a: Version | undefined, b: Version | undefined): boolean =>
   a === undefined || b === undefined ? a === b : a.counter === b.counter && a.nonce === b.nonce;

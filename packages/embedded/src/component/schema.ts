@@ -5,8 +5,7 @@ import { handlesValidator } from "./handles";
 import { workValidator } from "./pass";
 import { admittedValidator, receiptValidator } from "./sequenced/answers";
 import { containerValidator, entryValidator } from "./sequenced/tree";
-import { keptValidator } from "./chunked/applied";
-import { cursorValidator, pairValidator, versionValidator } from "./chunked/version";
+import { versionValidator } from "./chunked/version";
 import { revisionFields } from "../contract/revision";
 import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
 import type {
@@ -437,7 +436,6 @@ export default defineSchema({
     /** docs/spec/fields/merge.yaml, Floor */
     weight: v.number(),
     seed: v.string(),
-    cursor: cursorValidator(),
     /** docs/spec/fields/log.yaml, Reseeded */
     seeded: v.optional(versionValidator()),
     /** docs/spec/fields/merge.yaml, Assigned */
@@ -498,30 +496,6 @@ export default defineSchema({
     .index("by_writer", ["field", "writer"])
     .index("by_index", ["field", "index"])
     .index("by_row", ["writer", "rowId", "field"]),
-  /** docs/spec/fields/log.yaml, Control */
-  chunkRows: defineTable({
-    field: v.string(),
-    rowId: v.string(),
-    /** docs/spec/fields/log.yaml, Slice */
-    name: v.string(),
-    ts: v.commitTs(),
-    seq: v.number(),
-    writer: v.string(),
-    records: v.bytes(),
-    /** docs/spec/fields/log.yaml, Control */
-    through: v.optional(v.number()),
-    pair: v.optional(pairValidator()),
-    seed: v.optional(v.string()),
-    wake: v.optional(v.string()),
-    /** docs/spec/fields/conflicts.yaml, Framed */
-    principal: v.optional(v.string()),
-    /** docs/spec/fields/log.yaml, Hold */
-    kept: v.optional(keptValidator()),
-  })
-    .index("by_cursor", ["field", "ts", "seq"])
-    .index("by_row", ["rowId", "ts", "seq"])
-    .index("by_own", ["field", "writer", "ts", "seq"])
-    .index("by_writer_row", ["writer", "rowId", "field", "ts", "seq"]),
   chunkMarkers: defineTable({
     writer: v.string(),
     field: v.string(),

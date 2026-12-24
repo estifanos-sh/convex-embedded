@@ -1,5 +1,4 @@
 import type { EmbeddedErrorCode } from "../lib/error";
-import { Records } from "./chunked/records";
 import { Keyrings } from "./keyring";
 import { Meter } from "./meter";
 import { Controls } from "./sequenced/controls";
@@ -23,7 +22,7 @@ import type {
 import type { Flipped } from "../../../../docs/spec/fields/log.yaml";
 
 /** {@link Folded} */
-const LOGS = ["chunkRows", "fieldLog", "chunkMarkers"] as const;
+const LOGS = ["fieldLog", "chunkMarkers"] as const;
 
 /** {@link Flipped} */
 const FLIPPED: EmbeddedErrorCode = "EMBEDDED_REJECTED";
@@ -77,12 +76,7 @@ export class Reset {
             );
       for (const log of LOGS.slice(from)) {
         const after = log === resume?.table ? resume.after : 0;
-        const rows =
-          log === "chunkRows"
-            ? this.#chunked(after)
-            : log === "fieldLog"
-              ? this.#logged(after)
-              : this.#marked(after);
+        const rows = log === "fieldLog" ? this.#logged(after) : this.#marked(after);
         for await (const { field, created, unfolded } of rows) {
           const at = { kind: "read", table: log, after: created, ...kept() } as const;
           if (unfolded !== undefined && "waits" in unfolded) {
@@ -192,42 +186,6 @@ export class Reset {
       .unique();
     if (kept === null) await ctx.db.insert("fieldClocks", { field, clock });
     else if (kept.clock < clock) await ctx.db.patch("fieldClocks", kept._id, { clock });
-  }
-
-  /** {@link Folded}, {@link Denied} */
-  async *#chunked(after: number): AsyncGenerator<Read> {
-    const controls = new Map<string, Doc<"chunkHeads"> | null>();
-    for await (const doc of this.ctx.db
-      .query("chunkRows")
-      .withIndex("by_creation_time", (q) => q.gte("_creationTime", after))) {
-      const control = controls.has(doc.field)
-        ? (controls.get(doc.field) ?? null)
-        : await this.ctx.db
-            .query("chunkHeads")
-            .withIndex("by_field", (q) => q.eq("field", doc.field))
-            .first();
-      controls.set(doc.field, control);
-      const read = { field: doc.field, created: doc._creationTime };
-      if (control === null) {
-        yield read;
-        continue;
-      }
-      const { ts, seq, through } = control.cursor;
-      const at = doc.ts;
-      const past = typeof at !== "bigint" || at > ts || (at === ts && doc.seq > seq);
-      if (!past) {
-        yield read;
-        continue;
-      }
-      const resumed = at === ts && doc.seq === seq + 1 ? through : undefined;
-      const records = Records.decode(doc.records, doc.writer)
-        .records.filter(
-          ({ counter, retracted }) =>
-            retracted !== true && (resumed === undefined || counter > resumed),
-        )
-        .map(({ counter }) => ({ counter, code: FLIPPED }));
-      yield { ...read, unfolded: { row: doc._id, writer: doc.writer, records } };
-    }
   }
 
   /** {@link Folded}, {@link Denied}; docs/spec/fields/log.yaml, Collected */

@@ -60,11 +60,6 @@ const TOUCHED: Readonly<Record<string, Touch>> = {
   },
   chunkBodies: { base: 0, record: 4, why: "the bodies of those chunks (fields/log.yaml, Paged)" },
   chunkNames: { base: 0, record: 2, why: "a held field's names (fields/log.yaml, Named)" },
-  chunkRows: {
-    base: 1,
-    record: 2,
-    why: "a writer's base and a record's row (fields/log.yaml, Spelled)",
-  },
   chunkMarkers: { base: 1, record: 0, why: "the writer's marker (fields/merge.yaml, Row)" },
   chunkHosted: { base: 0, record: 1, why: "a hosted row a record meets (fields/log.yaml, Hosted)" },
   slices: { base: 1, record: 0, why: "the row's slice (fields/log.yaml, Slice)" },

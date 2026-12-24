@@ -124,13 +124,6 @@ export interface Wide {
    * measures as it writes them (docs/spec/fields/log.yaml, Hold); none of rows the record
    * inserts, whose writes are its handler's. */
   readonly predicted: number;
-  /** The fields left unfolded after the call, logged for the settle or holding no control: none
-   * where its hold folded every field; of `born` and `gone` rows, every one logged or keeping a
-   * control, none where the hold kept them bare or dropped them (docs/spec/fields/log.yaml, Born). */
-  readonly unfolded: number;
-  /** The fields the call left logged for the settle: every one where its hold rolled back past
-   * Convex's limits (docs/spec/fields/log.yaml, Hold), none where it folded each. */
-  readonly logged: number;
   /** Of `replaced` rows, the fields the push answered otherwise than unstarted on the digest of
    * what the handler wrote. Of `kept` rows, the fields whose start renders a value other than the row's, re-minting an
    * `_id`; of `member` rows, the fields not held Raw, none where the check refused the record
@@ -290,8 +283,6 @@ export class Carry {
         | "rows"
         | "stand"
         | "reserved"
-        | "unfolded"
-        | "logged"
         | "written"
         | "rewritten"
         | "predicted"
@@ -482,8 +473,6 @@ export class Carry {
         scheduled: 0,
         reserved: reserved.databaseQueries ?? 0,
         predicted: born ? 0 : (reserved.documentsWritten ?? 0),
-        unfolded: 0,
-        logged: 0,
         moved: 0,
         past: new Map(),
         refused: short,
@@ -512,11 +501,6 @@ export class Carry {
       scheduled: deployment.jobs - jobs,
       reserved: reserved.databaseQueries ?? 0,
       predicted: born ? 0 : (reserved.documentsWritten ?? 0),
-      unfolded: born
-        ? store.count("chunkRows") + store.count("chunkHeads")
-        : store.count("chunkRows") +
-          Math.max(0, this.fields * this.rows - store.count("chunkHeads")),
-      logged: store.count("chunkRows"),
       moved:
         stand === "kept" || stand === "replaced"
           ? read

@@ -4903,7 +4903,6 @@ export class Growth {
     const failure =
       (await new Replay(SEED).argued()) ??
       (await new Replay(SEED).mended()) ??
-      (await new Replay(SEED).leftover()) ??
       (await new Replay(SEED).outside()) ??
       (await new Replay(SEED).mapped()) ??
       (await new Replay(SEED).rolled()) ??

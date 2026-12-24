@@ -48,7 +48,7 @@ import { type Hunk, Runs } from "./runs";
 import { windows as cuts } from "../../sequence/windows";
 import { Snapshot } from "./snapshot";
 import { Subtrees } from "./subtrees";
-import { FIRST, UNFOLDED, digest, reseeded } from "./version";
+import { FIRST, digest, reseeded } from "./version";
 import type { Composed, Plain, Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Assigned, Born, Floor } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
@@ -417,7 +417,6 @@ export class Field {
       writers: Math.max(from?.writers ?? 0, Fold.reserve(kind, value)),
       adopted: Math.max(from?.writers ?? 0, Fold.reserve(kind, value)),
       seed,
-      cursor: from?.cursor ?? UNFOLDED,
       ...(from?.row === undefined ? {} : { row: from.row }),
       ...(from?.last === undefined ? {} : { last: from.last }),
       ...(from === undefined ? {} : { seeded: version }),
@@ -1452,7 +1451,7 @@ export class Field {
   }
 
   /** {@link Hold} */
-  async stand(kept: Pick<Kept, "docs" | "bytes">): Promise<void> {
+  async stand(kept: Kept): Promise<void> {
     for (const doc of kept.docs) {
       const part = this.#part(doc.address);
       const container = part.container;
