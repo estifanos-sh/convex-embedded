@@ -1065,14 +1065,14 @@ impl Handlers {
             &mut crate::sealer::Sealer,
             &mut seal::Entropy,
         ),
-        (name, own): (&str, bool),
+        (name, author): (&str, &crate::calls::Author),
         args: &mut Value,
     ) -> Result<(), Failure> {
         let Some(function) = self.registry.get(canonical(name)) else {
             return Ok(());
         };
         let declared = self.registry.declared(function)?;
-        sealer.seal_laid(step, entropy, (&declared.sealed, own), args)
+        sealer.seal_laid(step, entropy, (&declared.sealed, author), args)
     }
 
     /// docs/spec/sync/keys.yaml, Resealed; docs/spec/fields/sealed.yaml, Bound, Call

@@ -158,6 +158,21 @@ pub fn marks(args: &value::Object) -> Vec<(String, value::Value)> {
         .collect()
 }
 
+/// docs/spec/fields/sealed.yaml, Laid
+#[must_use]
+pub fn typed(laid: value::Value) -> Option<value::Value> {
+    match laid {
+        value::Value::Array(kept) => match <[value::Value; 1]>::try_from(kept) {
+            Ok([plain]) => Some(plain),
+            Err(kept) => match <[value::Value; 2]>::try_from(kept) {
+                Ok([value::Value::Null, typed]) => Some(typed),
+                _ => None,
+            },
+        },
+        _ => None,
+    }
+}
+
 /// docs/spec/storage/lifecycle.yaml, Shut
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shut {

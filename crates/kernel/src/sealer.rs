@@ -1923,9 +1923,10 @@ impl Sealer {
         &mut self,
         store: &storage::Step<'_>,
         entropy: &mut Entropy,
-        (sealed, own): (&[crate::handlers::SealedArg], bool),
+        (sealed, author): (&[crate::handlers::SealedArg], &crate::calls::Author),
         args: &mut Value,
     ) -> Result<(), Failure> {
+        let own = matches!(author, crate::calls::Author::Stands(maker) if self.keys_of(maker));
         let Value::Object(object) = args else {
             return Ok(());
         };
@@ -1943,8 +1944,14 @@ impl Sealer {
             };
             let laid = match hosted {
                 Some(row) => self.seal_stored(store, entropy, &placed, (&table, &row), plain)?,
-                None => Value::Null,
+                None => None,
             };
+            let laid = laid.unwrap_or_else(|| match author {
+                crate::calls::Author::Unnamed => Value::Null,
+                crate::calls::Author::Elsewhere | crate::calls::Author::Stands(_) => {
+                    Value::Array(vec![Value::Null, plain.clone()])
+                }
+            });
             let mut mark = value::Object::with_capacity(1);
             mark.insert(storage::LAID, laid);
             object.insert(arg.name.as_str(), Value::Object(mark));
@@ -1990,12 +1997,11 @@ impl Sealer {
                     let row = object.get(&arg.audience).and_then(Value::as_str);
                     self.open_laid(store, &name, (&table, row), &placed, &envelope)?
                 }
-                Value::Array(mut kept) if kept.len() == 1 => kept.remove(0),
-                _ => {
-                    return Err(refused(format!(
-                        "sealed argument {name} was laid before its device held a key of its audience"
-                    )));
-                }
+                laid => storage::typed(laid).ok_or_else(|| {
+                    refused(format!(
+                        "sealed argument {name} was laid before a sign-in named who made its call"
+                    ))
+                })?,
             };
             object.insert(name.as_str(), plain);
         }
@@ -2010,16 +2016,16 @@ impl Sealer {
         (table, field): &(String, String),
         (audience, row): (&str, &str),
         plain: &Value,
-    ) -> Result<Value, StorageError> {
+    ) -> Result<Option<Value>, StorageError> {
         let Some(keys) = self.held.keys_mut() else {
-            return Ok(Value::Null);
+            return Ok(None);
         };
         let resolved = resolved(store, keys, &[(audience, row)])?;
         let resolve = |_: &str, row: &str| resolved.get(row).cloned();
         match keys.keyless((audience, row), &resolve, false) {
-            Ok(true) => return Ok(Value::Array(vec![plain.clone()])),
+            Ok(true) => return Ok(Some(Value::Array(vec![plain.clone()]))),
             Ok(false) => {}
-            Err(_) => return Ok(Value::Null),
+            Err(_) => return Ok(None),
         }
         let sealed = draw(keys, store, |keys| {
             keys.seal(
@@ -2031,7 +2037,7 @@ impl Sealer {
                 false,
             )
         })?;
-        Ok(sealed.map_or(Value::Null, Value::Bytes))
+        Ok(sealed.ok().map(Value::Bytes))
     }
 
     /// docs/spec/fields/sealed.yaml, Call

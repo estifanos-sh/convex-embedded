@@ -244,8 +244,12 @@ impl Core {
         };
         let partition = partition.to_owned();
         let mut kept = Vec::new();
-        let maker = (!unread).then_some(partition.as_str());
-        let stored = self.seal_stored((&request.name, maker), &mut args, &mut |step, args| {
+        let author = if unread {
+            crate::calls::Author::Elsewhere
+        } else {
+            crate::calls::Author::Stands(partition.clone())
+        };
+        let stored = self.seal_stored((&request.name, &author), &mut args, &mut |step, args| {
             kept = step.outbox().refused(
                 (&partition, unread),
                 (&durable, &request.name, args),
@@ -313,7 +317,7 @@ impl Core {
             (String, value::Value),
             Option<(String, String)>,
             Option<(String, String)>,
-            Option<String>,
+            Option<crate::calls::Author>,
         );
         let calls: Vec<_> = match only {
             Some(only) => self.calls.gated_of(only),
@@ -326,26 +330,27 @@ impl Core {
                 let (durable, laid) = self.outbox.kept(call)?;
                 let receipt = request.replay.as_ref().map(crate::hosted::kept);
                 let name = request.name.clone();
-                let (args, maker) = self
-                    .unsealed(durable, laid, account.as_ref())
-                    .map_or_else(|| (laid.clone(), None), |(args, maker)| (args, Some(maker)));
+                let (args, author) = self.unsealed(durable, laid, account.as_ref()).map_or_else(
+                    || (laid.clone(), None),
+                    |(args, author)| (args, Some(author)),
+                );
                 Some((
                     call,
                     durable.to_owned(),
                     (name, args),
                     receipt,
                     account,
-                    maker,
+                    author,
                 ))
             })
             .collect();
-        for (call, durable, (name, mut args), receipt, account, maker) in gated {
+        for (call, durable, (name, mut args), receipt, account, author) in gated {
             let outcome = storage::Outcome::Gated { receipt, account };
             let regated = |step: &storage::Step<'_>, args: &value::Value| {
                 step.outbox().regate(&durable, (&name, args), &outcome)
             };
-            let stored = if maker.is_some() {
-                self.seal_stored((&name, maker.as_deref()), &mut args, &mut |step, args| {
+            let stored = if let Some(author) = &author {
+                self.seal_stored((&name, author), &mut args, &mut |step, args| {
                     regated(step, args)
                 })
                 .map(|()| self.outbox.relay(call, args))
@@ -370,7 +375,7 @@ impl Core {
         durable: &str,
         laid: &value::Value,
         account: Option<&(String, String)>,
-    ) -> Option<(value::Value, String)> {
+    ) -> Option<(value::Value, crate::calls::Author)> {
         let value::Value::Object(object) = laid else {
             return None;
         };
@@ -386,9 +391,8 @@ impl Core {
             issuer.clone(),
             subject.clone(),
         ));
-        let maker = self.calls.maker(&given.stand, Some(&account))?;
         let args = value::Value::decode(&given.args).ok()?;
-        Some((args, maker.to_owned()))
+        Some((args, self.calls.author(&given.stand, Some(&account))))
     }
 
     /// docs/spec/runtime/kernel.yaml, Stored; docs/spec/storage/outbox.md, Reconcile;

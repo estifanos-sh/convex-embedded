@@ -25,8 +25,7 @@ fn delivered(args: value::Value) -> value::Value {
             name,
             match laid {
                 value::Value::Bytes(envelope) => value::Value::Bytes(envelope),
-                value::Value::Array(mut kept) if kept.len() == 1 => kept.remove(0),
-                _ => value::Value::Null,
+                laid => crate::outbox::typed(laid).unwrap_or(value::Value::Null),
             },
         );
     }

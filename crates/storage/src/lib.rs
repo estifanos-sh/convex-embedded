@@ -55,7 +55,7 @@ pub use lsm::STEP;
 pub use objects::{Document, Objects};
 pub use outbox::{
     Carried, Claim, Forward, LAID, Outcome, Restored, SealEntry, Seals, Secret, Survived, Unsure,
-    marks,
+    marks, typed,
 };
 pub use owed::Owed;
 /// docs/spec/storage/outbox.md, Restored

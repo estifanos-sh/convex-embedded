@@ -103,6 +103,13 @@ pub(crate) enum Account {
     Nobody,
 }
 
+/// docs/spec/fields/sealed.yaml, Laid
+pub(crate) enum Author {
+    Unnamed,
+    Elsewhere,
+    Stands(String),
+}
+
 impl Account {
     /// docs/spec/storage/outbox.md, Parked
     pub(crate) fn record(&self) -> Option<(String, String)> {
@@ -1465,13 +1472,20 @@ impl Calls {
     }
 
     /// docs/spec/fields/sealed.yaml, Laid; docs/spec/runtime/kernel.yaml, Gated
-    pub(crate) fn maker(&self, stand: &Stand, account: Option<&Account>) -> Option<&str> {
-        let own = match account {
-            None => self.serves(stand),
+    pub(crate) fn author(&self, stand: &Stand, account: Option<&Account>) -> Author {
+        let stands = match account {
+            None if !self.serves(stand) => return Author::Unnamed,
+            None => true,
             Some(Account::Named(_)) => !self.misbound(account),
-            Some(Account::Unread { .. } | Account::Guessed { .. } | Account::Nobody) => false,
+            Some(Account::Unread { .. } | Account::Guessed { .. } | Account::Nobody) => {
+                return Author::Unnamed;
+            }
         };
-        own.then(|| self.partition())
+        if stands {
+            Author::Stands(self.partition().to_owned())
+        } else {
+            Author::Elsewhere
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
