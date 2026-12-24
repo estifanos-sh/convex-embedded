@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core moved rows",
+  "gate": "P5 a move an emptied store replays, refused before its memo lands there again, is among the memo's revisions once it has",
+  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+  "cause": "a person moves a note offline, their device's store is emptied by damage, and the deployment refuses the move before the note is back on the device: the note's own history never shows the refused move, though the device's list of refused writes does. 1 refusal missing. The replay names the note by its hosted id, no mapping standing yet, so the revision is filed under that id, and the landing that files the note under its lineage leaves the revision where it was (crates/storage/src/store/views/outbox.rs, replayed_row; docs/spec/storage/ids.md, Unnamed; docs/spec/mutations/revisions.yaml, Denial, Refused)"
+}

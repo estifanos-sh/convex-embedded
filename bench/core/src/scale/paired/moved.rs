@@ -1206,6 +1206,51 @@ fn unopened_vault(at: (&str, &str, &Path)) -> Result<usize, String> {
     Ok(online + offline)
 }
 
+/// Alice moves a memo out of the deployment's reach, her store is emptied, and the move it replays
+/// is refused before the memo lands in it again: one if the memo's revisions then lack the refusal
+/// her device's refused writes hold.
+fn unfiled_refusal(at: (&str, &str, &Path)) -> Result<usize, String> {
+    const RUN: &str = "moved-unfiled";
+    let (mut world, [a, b], [memo, _]) = pair(at, "unfiled")?;
+    world
+        .socket
+        .write("notes:flag", &serde_json::json!({ "run": RUN }))?;
+    world.settle()?;
+    world.refuse(0, true)?;
+    let args = object(&[
+        ("memo", Value::String(memo.clone())),
+        ("vault", Value::String(b)),
+        ("run", Value::String(RUN.to_owned())),
+    ]);
+    world.call(0, CallKind::Mutation, "vaults:moveUnless", &args)?;
+    world.settle()?;
+    let alice = world.peer_mut(0)?;
+    alice.driven.corrupted();
+    alice.driven.drive(Vec::new())?;
+    world.settle()?;
+    world.refuse(0, false)?;
+    if listed(&mut world, 0, (&a, &memo))?.is_none() {
+        return Err("the refused memo's vault did not list".to_owned());
+    }
+    let refused = world.loaded(0, CallKind::Query, "vaults:called", &object(&[]))?;
+    let held = matches!(
+        refused.as_ref().and_then(|cards| cards.get("page")),
+        Some(Value::Array(cards)) if !cards.is_empty()
+    );
+    if !held {
+        return Err(format!("alice's device holds no refusal: {refused:?}"));
+    }
+    let (hosted, _) = taken_lines(&mut world, &a, &[])?;
+    let kept = rejected(
+        &mut world,
+        0,
+        "vaults:memoRevisions",
+        ("memo", Value::String(hosted)),
+    )?;
+    println!("moved unfiled: the memo's refusals {}", kept.join(", "));
+    Ok(usize::from(kept.is_empty()))
+}
+
 /// The first memo's id at the deployment, and how many of the lines `wrote` it lacks there, one
 /// more where it stands in another vault than `home`.
 fn taken_lines(world: &mut World, home: &str, wrote: &[&str]) -> Result<(String, usize), String> {
@@ -2541,6 +2586,7 @@ fn undecided(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
         waiting = (waiting.0 + early, waiting.1 + unsent, waiting.2 + wrong);
     }
     let unopened = self::unopened_vault(at)?;
+    let unfiled = self::unfiled_refusal(at)?;
     let arrived = arrived(at)?;
     let crossed = crossed(at)?;
     let taken = taken(at)?;
@@ -2606,6 +2652,12 @@ fn undecided(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
             "a memo on a device that never read its vault's row, asked offline whether it stands in the vault its app names by the hosted id, answers as the deployment does",
             "wrong reads",
             count(unopened),
+        ),
+        (
+            "P5",
+            "a move an emptied store replays, refused before its memo lands there again, is among the memo's revisions once it has",
+            "refusals missing",
+            count(unfiled),
         ),
         (
             "P5",
