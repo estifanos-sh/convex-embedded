@@ -51,11 +51,14 @@ frames (sync/keys.yaml, Slot), for no log entry names whom a device succeeded.
   `squat_fails`), and no
   arrival starts it again.
 * **An applied record's author takes back what the run left out** (`unmade_exact`, `unmade_author`,
-  `unmade_peer`, `unmade_told`, `unmade_stops`, `unmade_forgotten`, `unmade_unanswered`): the
+  `unmade_peer`, `unmade_told`, `unmade_stops`, `unmade_forgotten`, `unmade_unanswered`,
+  `unmade_silent`, `unmade_any`, `unmade_follows`, `unmade_edited`): the
   settlement's commit keeps the units of the rows the run did not make and a later one signs them,
   so the author shows none of them from the settlement on, a stop on either side of the signing
   loses no verdict, no unit the run made is ever listed, and a peer shows such a row until it hears
-  the verdict and never after; no answer of the deployment's can tell it instead.
+  the verdict and never after; no answer of the deployment's can tell it instead;
+  a room whose frame carries no such row hears nothing, and the author's next frame on the rows
+  never waits on the partial verdict.
 * **A relayer's entries cross before its frame** (`relay_prefix`, `relay_progress`, `grow_keeps`,
   `relay_cost`): a relayer queues a frame only after every entry it held when it chose the frame,
   so the far end places the frame only after them; a frame waits for the entries the far end
@@ -1458,6 +1461,89 @@ theorem unmade_told (f : Header) (made : List Nat) (key : Nat) (log peer : List 
   simp only [Pair.step]
   rw [h2, hne]
   simp [hx]
+
+/-- A room whose frame carries no unmade unit hears nothing: neither end ever holds a verdict of
+it. One record's frames in two rooms are two headers, so a member of one learns nothing of a row in
+the other. -/
+theorem unmade_silent (f : Header) (made : List Nat) (key : Nat) (log peer : List Entry)
+    (hl : Fresh f key log) (hp : Fresh f key peer) (es : List Event)
+    (hn : unmade f made = []) :
+    rejectedIn ((before log peer).run f made key es).log f = false ∧
+      rejectedIn ((before log peer).run f made key es).peer f = false := by
+  suffices H : ∀ (es : List Event) (w : Pair), w.queued = [] → (∀ us, w.kept ≠ .owes us) →
+      rejectedIn w.log f = false → rejectedIn w.peer f = false →
+      rejectedIn (w.run f made key es).log f = false ∧
+        rejectedIn (w.run f made key es).peer f = false from
+    H es _ rfl (by intro us h; cases h) hl.undecided hp.undecided
+  intro es
+  induction es with
+  | nil => intro w _ _ a b; exact ⟨a, b⟩
+  | cons e es ih =>
+    intro w hq hk a b
+    have hf : w.log.filter (·.decides f.key) = [] := by
+      rw [List.filter_eq_nil_iff]
+      intro x hx hd
+      simp only [rejectedIn, rejectedKey, List.any_eq_false] at a
+      exact a x hx hd
+    refine ih (w.step f made key e) ?_ ?_ ?_ ?_ <;>
+      cases e <;> cases hw : w.kept <;>
+      simp_all only [Pair.step, hear, List.foldl_nil, ite_true, reduceCtorEq, not_false_eq_true,
+        implies_true, ne_eq, Kept.owes.injEq, forall_eq']
+
+/-- Where no landing decides a unit and its author stays, a frame shows there exactly when no
+verdict lists the unit and the frame does not wait, whatever frame it follows: an unmade unit shows
+on no device that heard the verdict. -/
+theorem unmade_any (d : Dev) (f : Header) (u : Nat) (hf : f ∈ d.held) (hr : d.row f u = none)
+    (hg : goneIn d.log f.author = false) :
+    d.shows f u = (!withdrawnIn d.log f u && !d.waits f) := by
+  simp [Dev.shows, hf, hr, hg]
+
+/-- **A partial verdict leaves no later frame waiting.** `g` follows `f` on its rows, and the log
+holds `f`'s verdict of the units the run did not make. `g` is released at a device that does not
+hold `f`; at one that does, once the units the run made landed there, or at once where `f` follows
+nothing. -/
+theorem unmade_follows (d : Dev) (f g : Header) (made : List Nat) (hp : g.prev = some f.turn)
+    (ha : g.author = f.author) (ht : f.turn < g.turn)
+    (hd : rejectedIn d.log f = true)
+    (hw : ∀ u ∈ unmade f made, withdrawnIn d.log f u = true)
+    (ho : ∀ h ∈ d.held, h.author = f.author → h.turn = f.turn → h = f)
+    (hm : f ∉ d.held ∨ f.prev = none ∨ ∀ u ∈ f.units, u ∈ made → (d.row f u).isSome = true) :
+    d.waits g = false := by
+  have hn : named d.log f.author f.turn = true := by
+    simp only [rejectedIn, rejectedKey, named, List.any_eq_true] at hd ⊢
+    obtain ⟨e, he, hq⟩ := hd
+    refine ⟨e, he, ?_⟩
+    cases e with
+    | reject k us key =>
+      simp only [Entry.decides, decide_eq_true_eq] at hq
+      subst hq
+      simp [Entry.names, Header.key]
+    | _ => simp [Entry.decides] at hq
+  obtain ⟨n, hn'⟩ : ∃ n, g.turn = n + 1 := ⟨g.turn - 1, by omega⟩
+  simp only [Dev.waits, hp, hn', ha, Dev.released, hn, Bool.or_true, Bool.true_and,
+    Bool.not_eq_false', Bool.or_eq_true, List.all_eq_true, decide_eq_true_eq]
+  refine Or.inr fun h hh ⟨h1, h2⟩ => ?_
+  have := ho h hh h1 h2
+  subst this
+  rcases hm with hm | hm | hm
+  · exact absurd hh hm
+  · exact Or.inr (by simp [hm])
+  · refine Or.inl fun u hu => ?_
+    by_cases hx : u ∈ made
+    · simp [Dev.decided, hm u hu hx]
+    · simp [Dev.decided, hw u (by simp [unmade, hu, hx])]
+
+/-- The author's next record edits the row the run never made, and is refused. The two verdicts,
+heard in either order, leave the row shown by neither frame, and row 2, which the run made, by the
+first alone. Without the first verdict the refusal alone brings row 1 back. -/
+theorem unmade_edited :
+    let one : Verdict := (g0.key, [1], 10)
+    let two : Verdict := (g1.key, [1, 2], 10)
+    let d (vs : List Verdict) : Dev :=
+      { log := vs.foldl keep [.seat a1 10], landed := [], held := [g0, g1] }
+    (∀ vs ∈ [[one, two], [two, one]],
+      (d vs).shows g0 1 = false ∧ (d vs).shows g1 1 = false ∧ (d vs).shows g0 2 = true) ∧
+      (d [two]).shows g0 1 = true := by decide
 
 /-- `g0` writes rows 1 and 2 and the run made row 2 alone. Stopped after the settlement and before
 the signing, the author still owes row 1, shows it nowhere, and tells the peer once it opens again;
