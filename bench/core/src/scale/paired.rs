@@ -52,6 +52,7 @@ pub(super) mod lost;
 pub(super) mod mismatched;
 pub(super) mod mistaken;
 pub(super) mod moved;
+pub(super) mod naming;
 pub(super) mod oracle;
 pub(super) mod ordered;
 pub(super) mod outboxed;

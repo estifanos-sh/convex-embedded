@@ -13,11 +13,14 @@ const history = revisions("titles");
 /** The most rows one search answers in the `search` check. */
 const RESULTS = 25;
 
-/** Title `n` of `run`, a row of its own, so each row's creation time is its own. */
+/** Title `n` of `run`, a row of its own, so each row's creation time is its own; with `named`, its
+ * text the id of a title of `named` inserted before it. */
 export const seed = replicated.mutation({
-  args: { run: v.string(), n: v.number(), title: v.string() },
-  handler: async (ctx, { run, n, title }) => {
-    await ctx.db.insert("titles", { run, n, title });
+  args: { run: v.string(), n: v.number(), title: v.string(), named: v.optional(v.string()) },
+  handler: async (ctx, { run, n, title, named }) => {
+    const text =
+      named === undefined ? title : await ctx.db.insert("titles", { run: named, n, title });
+    await ctx.db.insert("titles", { run, n, title: text });
     return null;
   },
 });
