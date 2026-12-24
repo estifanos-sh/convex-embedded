@@ -667,6 +667,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       stock: "mutation",
       swapped: "query",
       thrown: "mutation",
+      turned: "query",
       unfile: "mutation",
       unlink: "mutation",
     },

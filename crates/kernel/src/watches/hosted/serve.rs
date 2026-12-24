@@ -101,7 +101,14 @@ impl Watches {
         {
             entry.view.cover = Cover::Uncovered;
         }
-        if copied && !withheld {
+        // docs/spec/queries/watches.yaml, Rebuilt, Call
+        let held = copied
+            || own
+                && match self.watched.get_mut(&watch) {
+                    Some(entry) => self::kept(step, &mut entry.view, key, spans)?,
+                    None => false,
+                };
+        if held && !withheld {
             match self.rebuilt(step, watch, reads)? {
                 Rows::Whole => {}
                 rows => return Ok(rows),

@@ -606,9 +606,25 @@ fn signed(on: &mut Device, provider: u32, user: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `opened` on a device two accounts share, its watch made as the provider that signs them in: Bob turns the query to a range his copy never read, then Alice signs in and writes a child,
-/// then Bob signs in again over her answer, his write's push unanswered.
-fn switched(mut on: Device) -> Result<Vec<String>, String> {
+/// Every answer the watch published since the list was emptied, in order.
+fn since(on: &Device) -> String {
+    (on.driven.published.iter().flatten())
+        .filter(|publication| publication.watch == WATCH)
+        .map(|publication| match &publication.answer {
+            None => "loading".to_owned(),
+            Some(CoreAnswer::Returned { value }) => Value::decode(value)
+                .map_or_else(|error| format!("{error:?}"), |value| spelled(&value)),
+            Some(other) => format!("{other:?}"),
+        })
+        .collect::<Vec<_>>()
+        .join(" > ")
+}
+
+/// `opened` on a device two accounts share, its watch made as the provider that signs them in, or as
+/// none: Bob turns the query to a range his copy never read, then Alice signs in and writes a child,
+/// then Bob signs in again over her answer, his write's push unanswered: all the watch published
+/// from there until his copy landed.
+fn switched(mut on: Device, made: bool) -> Result<Vec<String>, String> {
     on.placed(0)?;
     let parent = on.placed(1)?;
     let arrive = on.driven.next_call();
@@ -625,9 +641,13 @@ fn switched(mut on: Device) -> Result<Vec<String>, String> {
     let asked = request(CallKind::Query, on.query, &object(&[("run", text(RUN))]));
     on.driven.drive(vec![CoreInput::Watch {
         watch: WATCH,
-        provider,
+        provider: if made { provider } else { 0 },
         request: CallRequest {
-            stand: Stand::Provider { provider },
+            stand: if made {
+                Stand::Provider { provider }
+            } else {
+                Stand::Any
+            },
             ..asked
         },
         hosted: true,
@@ -653,6 +673,7 @@ fn switched(mut on: Device) -> Result<Vec<String>, String> {
     on.note();
     on.socket.write("reads:turn", &turned("off"))?;
     let alices = on.driven.core.standing();
+    on.driven.published = Some(Vec::new());
     signed(&mut on, provider, "bob")?;
     on.socket.withhold(PUSH);
     reached(&mut on, true, "bob")?;
@@ -662,7 +683,7 @@ fn switched(mut on: Device) -> Result<Vec<String>, String> {
     if on.socket.withholds() == 0 {
         return Err("bob's push was never sent".to_owned());
     }
-    on.note();
+    on.shown.push(since(&on));
     on.socket.unwithhold(&mut on.driven)?;
     reached(&mut on, true, "bob")?;
     on.note();
@@ -803,17 +824,30 @@ type Row = (
     &'static [&'static str],
 );
 
-const ROWS: [Row; 20] = [
+const ROWS: [Row; 21] = [
     (
-        "once another account was signed in between and this one is admitted again online, its unsent write turning the query to a range its copy never covered, the watch keeps the deployment's answer until the write's push is answered",
+        "an answer another account's unsent write is in leaves a watch made as no provider once this account is admitted online, whose own waiting write no run can show",
         "reads:opened",
-        switched,
+        |on| switched(on, false),
         &[
             "0off:1off:",
             "0off:1off:",
             "0on:1off:theirs",
             "0on:1off:theirs,alice's",
             "0off:1off:",
+            "0on:1off:theirs",
+        ],
+    ),
+    (
+        "once another account was signed in between and this one is admitted again online, its unsent write turning the query to a range its copy never covered, the watch keeps the deployment's answer until the write's push is answered",
+        "reads:opened",
+        |on| switched(on, true),
+        &[
+            "0off:1off:",
+            "0off:1off:",
+            "0on:1off:theirs",
+            "0on:1off:theirs,alice's",
+            "loading > 0off:1off:",
             "0on:1off:theirs",
         ],
     ),

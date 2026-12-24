@@ -367,6 +367,26 @@ export const addLine = replicated.mutation({
   },
 });
 
+/** `memo`, its vault's members and, once its label is `on`, the memos of `vault`, a range it reads by
+ * that label: every row it reads, returned. */
+export const turned = replicated.query({
+  args: { memo: v.id("memos"), vault: v.id("vaults") },
+  handler: async (ctx, { memo, vault }) => {
+    const row = await ctx.db.get(memo);
+    if (row === null) return null;
+    const seats = await ctx.db
+      .query("vaultMembers")
+      .withIndex("by_vault_and_user", (q) => q.eq("vault", row.vault))
+      .collect();
+    if (row.label !== "on") return { row, seats, under: [] };
+    const under = await ctx.db
+      .query("memos")
+      .withIndex("by_vault", (q) => q.eq("vault", vault))
+      .collect();
+    return { row, seats, under };
+  },
+});
+
 /** `memo`'s plain `label` written, which only a member of its vault may. */
 export const relabel = replicated.mutation({
   args: { memo: v.id("memos"), label: v.string() },

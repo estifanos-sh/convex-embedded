@@ -211,6 +211,85 @@ pub(super) fn pair(
     Ok((world, [a, b], memos))
 }
 
+/// The watch of `vaults:turned`.
+const TURNED: u32 = 70;
+
+/// Alice watches `vaults:turned` of a memo in A over the memos of B, where the deployment holds one
+/// her device never read; with neither device reaching the deployment, Bob's label turns it to B
+/// over their link. The answers she is shown that are no answer of the deployment's: the label with
+/// no memo under it, the range no copy of hers covers (docs/spec/queries/watches.yaml, Rebuilt).
+fn turned(at: (&str, &str, &Path)) -> Result<usize, String> {
+    let (mut world, [a, b], [memo, _]) = pair(at, "turned")?;
+    let args = object(&[
+        ("memo", Value::String(memo.clone())),
+        ("vault", Value::String(b.clone())),
+    ]);
+    for at in 0..2 {
+        world.peer_mut(at)?.driven.published = Some(Vec::new());
+        watch(&mut world, at, TURNED, "vaults:turned", &args)?;
+    }
+    let beside = world
+        .socket
+        .rows("memos")?
+        .iter()
+        .find(|row| row["n"] == 1.0)
+        .map(|row| row["_id"].clone())
+        .ok_or("the deployment holds no second memo")?;
+    world.socket.write(
+        "vaults:place",
+        &serde_json::json!({ "memo": beside, "vault": b }),
+    )?;
+    world.settle()?;
+    let mut shown = vec![turns(&world)?];
+    for at in 0..2 {
+        world.network(at, false)?;
+    }
+    world.settle()?;
+    relabel(&mut world, 1, &memo, "on")?;
+    world.settle()?;
+    shown.push(turns(&world)?);
+    let heard = labelled(&mut world, 0, (&a, &memo))?;
+    if heard != "on" {
+        return Err(format!(
+            "bob's label never reached alice over the link: {heard}"
+        ));
+    }
+    for at in [1, 0] {
+        world.network(at, true)?;
+        world.settle()?;
+    }
+    shown.push(turns(&world)?);
+    world.socket.close();
+    println!(
+        "turned: online, labelled over the link, returned: {}",
+        shown.join(", ")
+    );
+    if shown.first().is_none_or(|first| first != "none 0")
+        || shown.last().is_none_or(|last| last != "on 1")
+    {
+        return Err(format!("the label never turned the list: {shown:?}"));
+    }
+    Ok(shown.iter().filter(|shown| *shown == "on 0").count())
+}
+
+/// The label and the count of memos Alice's [`TURNED`] watch last published.
+fn turns(world: &World) -> Result<String, String> {
+    let alice = world.peers.first().ok_or("no alice")?;
+    let answer = (alice.driven.published.iter().flatten().rev())
+        .find(|publication| publication.subscribers.contains(&TURNED))
+        .and_then(|publication| publication.answer.as_ref());
+    let Some(CoreAnswer::Returned { value }) = answer else {
+        return Ok(format!("{answer:?}"));
+    };
+    let value = Value::decode(value).map_err(|error| format!("{error:?}"))?;
+    let label = (value.get("row").and_then(|row| row.get("label"))).and_then(Value::as_str);
+    let under = value
+        .get("under")
+        .and_then(Value::as_array)
+        .map_or(0, <[Value]>::len);
+    Ok(format!("{} {under}", label.unwrap_or("none")))
+}
+
 /// Who moves the memo out of the vault and back.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mover {
@@ -2087,6 +2166,20 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         PathBuf::from,
     );
     let at = (pack.as_str(), program.as_str(), dir.as_path());
+    // Printed before the moves run, which end the whole run where one fails.
+    let mut pass = match turned(at) {
+        Ok(found) => bench_trace::exact(
+            "P8",
+            "a co-member's label heard over the link, which turns a list to a vault whose memo the device never read, leaves the list the deployment's answer until the next lands (docs/spec/queries/watches.yaml, Rebuilt)",
+            "answers of the label with no memo under it",
+            count(found),
+            0,
+        ),
+        Err(error) => {
+            eprintln!("RED turned: {error}");
+            false
+        }
+    };
     let ran = decided(at).and_then(|mut gates| {
         gates.extend(undecided(at)?);
         gates.extend(sealed_again(at)?);
@@ -2100,7 +2193,6 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut pass = true;
     for (item, gate, unit, found) in gates {
         pass &= bench_trace::exact(item, gate, unit, found, 0);
     }

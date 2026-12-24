@@ -194,7 +194,8 @@ Unreturned:
 Rebuilt:
   rule: >-
     Where a watch holds the deployment's copy and Unreturned lets its run answer, and nowhere else,
-    a run over writes of this device not yet released (sync/pages.yaml, Applied) answers only if
+    a run over writes not yet released, this device's (sync/pages.yaml, Applied) or a co-member's
+    its link placed (sync/peers.yaml, Released), answers only if
     each interval it walked (runtime/dispatch.yaml, Tracked) is one the copy's own run covered,
     through the same encoded filter, or can hold no row but the device's own: a device-only table's,
     its calls' revisions' (mutations/revisions.yaml, Called), or one whose first field is the id of
@@ -215,6 +216,7 @@ Rebuilt:
       runtime/dispatch.Tracked,
       mutations/revisions.Called,
       sync/pages.Applied,
+      sync/peers.Released,
       principles.Deterministic,
       principles.Cost,
     ]
@@ -223,7 +225,8 @@ Stood:
   rule: >-
     Where Rebuilt lets no run answer, the watch keeps the answer it last showed while a write at or
     below that answer's record is unreleased, and otherwise takes the deployment's copy. The record
-    is the newest unreleased write in a table the shown run read, none where it met no such table or
+    is this device's newest unreleased write in a table the shown run read, never a co-member's,
+    none where it met no such table or
     the copy was shown, so a queue of writes to other tables holds no answer and a later write
     extends none. Each write at or below it is released no later than its own, for a replica's
     writes are admitted in order (mutations/admission.yaml, Counter) and released in commit order
