@@ -93,7 +93,9 @@ impl Rooms {
         let mut pushed = Vec::new();
         let resolve =
             once(|table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.filed()));
-        let scopes = self.concerned(event, &resolve, (push, written))?;
+        let mut scopes = self.concerned(event, &resolve, (push, written))?;
+        // docs/spec/sync/peers.yaml, Room
+        scopes.retain(|scope| self.held.get(scope).is_some_and(|room| room.shared(me)));
         let streams: Vec<&Stream> = scopes
             .iter()
             .filter_map(|scope| Some(&self.held.get(scope)?.stream))

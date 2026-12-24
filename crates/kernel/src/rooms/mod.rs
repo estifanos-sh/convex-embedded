@@ -109,6 +109,14 @@ struct Room {
 pub(crate) struct Delta(Vec<(Scope, remote::link::room::Delta)>);
 
 impl Room {
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/principles.yaml, Cost
+    fn shared(&self, me: &[u8; 32]) -> bool {
+        self.members
+            .iter()
+            .flat_map(|member| &member.devices)
+            .any(|device| device.key != *me)
+    }
+
     fn member(&self, author: Author) -> Option<(&Member, &Device)> {
         self.members.iter().find_map(|member| {
             let device = member

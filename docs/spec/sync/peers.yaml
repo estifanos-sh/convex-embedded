@@ -1397,7 +1397,12 @@ Room:
     row, so a key only entries no member device signed vouch for is never a room's
     (`lean/Embedded/Room.lean`, `injected_refused`, `foreign_from_logs`, `directory_free`). An
     audience the session does not need is no room in it and is not closed: what the store kept of
-    its room stays kept, and it opens from the store once the session needs it. The room
+    its room stays kept, and it opens from the store once the session needs it. A room whose
+    logs seat no device but this one frames nothing: its writes are signed into no frame and its
+    pushes carry none, for no end would take one (principles.Cost), while its answers land as any
+    room's do (Landed); what it wrote alone is a write no frame made (Sourced), which another
+    device hears from the deployment alone, and it frames from the turn that takes the entry
+    seating another device. The room
     is the boundary of what crosses peer to peer: every current member's devices that hold the room
     receive every row of every table that names the audience, and the audience row, whole, whatever the application's
     queries return to that member (Projected), so finer access is another room or a table naming no
