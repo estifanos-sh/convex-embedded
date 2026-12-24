@@ -428,6 +428,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       caught: "mutation",
       chained: "query",
       claim: "mutation",
+      claims: "mutation",
       counted: "query",
       counting: "query",
       doubled: "query",
