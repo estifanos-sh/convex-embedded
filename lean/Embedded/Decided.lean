@@ -68,7 +68,8 @@ structure Copy where
 deriving DecidableEq, Repr
 
 structure World where
-  /-- The audience is keyless, for good: its members' values are plain. -/
+  /-- The audience is keyless, for good: its members' values are plain, and the component refuses any
+  other root of a row a keyless root names (`docs/spec/sync/keys.yaml, Borne`). -/
   keyless : Bool := false
   /-- A forward went in plain that the sending pack seals to a keyed audience. -/
   leaked : Bool := false

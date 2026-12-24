@@ -581,11 +581,6 @@ impl Sealer {
         self.held.unload();
     }
 
-    /// docs/spec/mutations/online.yaml, Barrier
-    pub(crate) const fn loaded(&self) -> bool {
-        matches!(self.held, Held::Loaded(_))
-    }
-
     /// docs/spec/mutations/revisions.yaml, Called
     pub(crate) fn keys_of(&self, partition: &str) -> bool {
         self.held

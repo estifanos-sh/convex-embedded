@@ -39,8 +39,10 @@ Barrier:
     later pushes and mutations behind it, while no pack is installed, the deployment is out of
     reach, or the keys or the lookup of the audience's row are still to answer (fields/sealed.yaml,
     Unkeyed, Looked), and the answer ends that wait: a keyless audience sends the call; a keyed one,
-    a deployment's answer that shows this device no keyring of it, or keys that cannot load, for the
-    device key's slot or their load failed (sync/keys.yaml, Slot, Unlocked), refuse it. An account
+    a deployment's answer that shows this device no keyring of it, keys that cannot load, for the
+    device key's slot or their load failed (sync/keys.yaml, Slot, Unlocked), or any other failure of
+    its keys, refuse it. A read of the store that fails as the step asks refuses nothing: the call
+    keeps its place and the read is owed (storage/end.md, Failed). An account
     that leaves takes its call out of the queue, to wait for its next session (Offline), and a
     `reset()` erases it with its store; a `clear()` keeps it, as any unsent write
     (sync/auth/partitions.yaml, Clear). Where the call is refused the step sends a refusal in the

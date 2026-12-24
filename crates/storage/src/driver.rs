@@ -1481,10 +1481,7 @@ impl Driver {
     #[cfg(feature = "counters")]
     fn unread(&self) -> Result<(), StorageError> {
         if crate::unread() {
-            return Err(self.failed(lsm::Error::Io {
-                file: "segment".to_owned(),
-                detail: "the bench failed this read".to_owned(),
-            }));
+            return Err(self.latch(crate::unread_error()));
         }
         Ok(())
     }

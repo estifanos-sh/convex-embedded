@@ -478,7 +478,6 @@ enum Plain {
     Refused,
     /// docs/spec/fields/sealed.yaml, Unkeyed, Looked
     Waits,
-    Failed(Failure),
 }
 
 /// docs/spec/runtime/kernel.yaml, Mapped
@@ -498,6 +497,18 @@ impl Hosted {
 
     pub(crate) fn stir(&mut self) {
         self.stirred = true;
+    }
+
+    /// docs/spec/mutations/online.yaml, Barrier; docs/spec/storage/end.md, Failed
+    fn read<P>(
+        &mut self,
+        (store, broken): (&EmbeddedStore, &mut crate::broken::Broken),
+        slot: &mut storage::Owed<()>,
+        read: impl FnOnce(&storage::Step<'_>) -> Result<P, StorageError>,
+    ) -> Option<P> {
+        let landed = broken.read(store, slot, read);
+        self.stirred |= matches!(slot, storage::Owed::Again { .. });
+        landed
     }
 
     /// docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Parked
@@ -1389,14 +1400,6 @@ impl Core {
                     self.hosted.mutations.extend(unsent);
                     return;
                 }
-                Plain::Failed(failure) => {
-                    self.outbox.settle(
-                        (&self.store, &mut self.broken),
-                        asked.call,
-                        CoreAnswer::Failed { failure },
-                    );
-                    continue;
-                }
             };
             let asked = if matches!(asked.args, Args::Mapped(_)) {
                 asked
@@ -1430,29 +1433,23 @@ impl Core {
             return Plain::Waits;
         };
         let sealer = &mut self.outbox.sealer;
-        let took = crate::broken::Broken::held(self.broken.own(
-            &self.store,
-            crate::broken::Asked::Somebody,
-            &mut self.budgets.hosted,
-            |step| Ok(handlers.keyless((step, sealer), &asked.path, asked.args())),
-        ));
-        match took {
-            Err(error) => Plain::Failed(Failure::from(error.unwrap_or(StorageError::Ended))),
-            Ok(Ok(true)) => Plain::Sent,
-            Ok(Ok(false)) => Plain::Refused,
-            Ok(Err(_)) if !self.reaches() => Plain::Waits,
-            Ok(Err(unsealed)) => match unsealed.unready {
+        let held = (&*self.store, &mut self.broken);
+        let keyless = self.hosted.read(held, &mut self.budgets.plain, |step| {
+            #[cfg(feature = "counters")]
+            storage::owed("plain")?;
+            Ok(handlers.keyless((step, sealer), &asked.path, asked.args()))
+        });
+        let Some(keyless) = keyless else {
+            return Plain::Waits;
+        };
+        match keyless {
+            Ok(true) => Plain::Sent,
+            Ok(false) => Plain::Refused,
+            Err(_) if !self.reaches() => Plain::Waits,
+            Err(unsealed) => match unsealed.unready {
                 Some(loading) if self.calls.parks(&loading) == crate::calls::Parks::Parked => {
                     self.send_lookups();
                     Plain::Waits
-                }
-                None if self.outbox.sealer.loaded()
-                    && !matches!(
-                        unsealed.failure.code.as_deref(),
-                        Some("EMBEDDED_UNHELD" | "EMBEDDED_SEALED")
-                    ) =>
-                {
-                    Plain::Failed(*unsealed.failure)
                 }
                 _ => Plain::Refused,
             },

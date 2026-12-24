@@ -235,6 +235,37 @@ pub static UNREAD: std::sync::Mutex<Option<(u64, u64)>> = std::sync::Mutex::new(
 
 /// docs/spec/storage/end.md, Failed
 #[cfg(feature = "counters")]
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+pub(crate) fn unread_error() -> StorageError {
+    StorageError::Engine(lsm::Error::Io {
+        file: "segment".to_owned(),
+        detail: "the bench failed this read".to_owned(),
+    })
+}
+
+/// docs/spec/mutations/online.yaml, Barrier; docs/spec/storage/end.md, Failed
+#[cfg(feature = "counters")]
+pub static OWED: std::sync::Mutex<Option<(&'static str, u32)>> = std::sync::Mutex::new(None);
+
+/// docs/spec/mutations/online.yaml, Barrier; docs/spec/storage/end.md, Failed
+#[cfg(feature = "counters")]
+pub fn owed(read: &str) -> Result<(), StorageError> {
+    let mut left = OWED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match &mut *left {
+        Some((failing, failures)) if *failing == read && *failures > 0 => {
+            *failures -= 1;
+            Err(unread_error())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// docs/spec/storage/end.md, Failed
+#[cfg(feature = "counters")]
 pub(crate) fn unread() -> bool {
     TRANSACTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut left = UNREAD
