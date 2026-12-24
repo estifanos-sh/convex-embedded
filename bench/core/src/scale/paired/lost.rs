@@ -45,7 +45,11 @@
 //!   (docs/spec/principles.yaml, Convex). docs/spec/fields/log.yaml, Stated, asks the refusal
 //!   today, so the fix amends that rule. The label lands behind it, and online she reads what the
 //!   deployment holds (docs/spec/sync/peers.yaml, Switched).
-//!   She writes the marks through her handler's own read, or hands them whole, Bob's among them.
+//!   She writes the marks through her handler's own read, or hands them whole, Bob's among them. In
+//!   one case her store is emptied before she returns, in one it changes its writer, and in one the
+//!   application adds a mark beside them. What she puts inside Bob's own mark lands only once his is logged, and is hers to see
+//!   refused otherwise. A mark's numbers her client hands with Bob's among them land under a declared
+//!   argument, and are refused under none, where the deployment cannot tell his from hers.
 //!   The mark she adds on her second device, linked to her first, shows there too, as a line does
 //!   (docs/spec/sync/peers.yaml, Overlaid).
 //! - `core lost tailed`: Alice adds a mark to a memo, the deployment runs her push and her socket
@@ -223,6 +227,28 @@ fn emptied(world: &mut World) -> Result<(), String> {
         driven.unlaid()?;
         driven.relaunch_between(true, &|_| Ok(()))?;
         Ok(driven)
+    })
+}
+
+/// Alice's device relaunched online, its store writing under a fresh writer
+/// (docs/spec/sync/reclaim.yaml, Rotate).
+fn rotated(world: &mut World) -> Result<(), String> {
+    let standing = world.peer(0)?.driven.core.standing();
+    world.restart_between(0, true, &|path| {
+        let store = storage::EmbeddedStore::open(
+            &path.to_string_lossy(),
+            "",
+            &standing,
+            super::super::device::entropy(),
+            crate::KEY,
+            super::super::device::now(1),
+        )
+        .map_err(|error| error.to_string())?;
+        store
+            .replica()
+            .rotate(None)
+            .map_err(|error| error.to_string())?;
+        store.close().map_err(|error| error.to_string())
     })
 }
 
@@ -624,10 +650,34 @@ enum Beneath {
     Refused,
     /// It never reaches the deployment.
     Away,
+    /// The same, her store emptied before she returns.
+    Emptied,
+    /// The same, her store writing under another writer once she returns.
+    Rotated,
     /// It reaches the deployment after Alice's.
     Later,
+    /// The same, the application having added "9" on the deployment before either.
+    Joined,
     /// The same, once she removed him from the vault.
     Removed,
+}
+
+impl Beneath {
+    /// What the marks may read once both of them are back.
+    const fn both(self) -> &'static [&'static str] {
+        match self {
+            Self::Later => &["0,1,2,3", "0,1,3,2"],
+            Self::Joined => &[
+                "0,1,2,3,9",
+                "0,1,2,9,3",
+                "0,1,3,2,9",
+                "0,1,3,9,2",
+                "0,1,9,2,3",
+                "0,1,9,3,2",
+            ],
+            _ => &["0,1,3"],
+        }
+    }
 }
 
 /// The field the two write.
@@ -693,16 +743,7 @@ impl Shared {
         if self != Self::Whole {
             return self.append(world, 0, (memo, "3"), false);
         }
-        let args = object(&[
-            ("memo", Value::String(memo.to_owned())),
-            ("vault", Value::String(vault.to_owned())),
-            ("read", Value::Float64(0.0)),
-        ]);
-        let row = world.loaded(0, CallKind::Query, "vaults:opened", &args)?;
-        let Some(Value::Array(mut marks)) = row.as_ref().and_then(|row| row.get("marks")).cloned()
-        else {
-            return Err("alice reads no marks".to_owned());
-        };
+        let mut marks = shown_marks(world, 0, (vault, memo))?;
         marks.push(object(&[("sub", Value::Array(vec![Value::Float64(3.0)]))]));
         let args = object(&[
             ("memo", Value::String(memo.to_owned())),
@@ -711,6 +752,26 @@ impl Shared {
         world
             .call(0, CallKind::Mutation, "vaults:remark", &args)
             .map(drop)
+    }
+}
+
+/// `memo`'s marks as device `at` shows them, each with the id its next write names it by.
+fn shown_marks(
+    world: &mut World,
+    at: usize,
+    (vault, memo): (&str, &str),
+) -> Result<Vec<Value>, String> {
+    let asked = world.peer_mut(at)?.driven.next_call();
+    let args = object(&[
+        ("memo", Value::String(memo.to_owned())),
+        ("vault", Value::String(vault.to_owned())),
+        ("read", Value::Float64(f64::from(asked))),
+    ]);
+    let row = world.loaded(at, CallKind::Query, "vaults:opened", &args)?;
+    match row.as_ref().map(|row| row.get("marks")) {
+        Some(Some(Value::Array(marks))) => Ok(marks.clone()),
+        Some(None) => Ok(Vec::new()),
+        _ => Err(format!("device {at} reads no marks")),
     }
 }
 
@@ -786,6 +847,17 @@ fn beneath(at: (&str, &str, &Path), shared: Shared, beneath: Beneath) -> Result<
         ]);
         world.call(0, CallKind::Mutation, "vaults:remove", &args)?;
     }
+    if beneath == Beneath::Joined {
+        let rows = world.socket.rows("memos")?;
+        let hosted = rows.iter().find(|row| row["n"] == 0.0).ok_or("no memo")?;
+        let args = serde_json::json!({ "memo": hosted["_id"], "n": 9 });
+        world.socket.write("vaults:joinMark", &args)?;
+    }
+    match beneath {
+        Beneath::Emptied => emptied(&mut world)?,
+        Beneath::Rotated => rotated(&mut world)?,
+        _ => {}
+    }
     let alice = world.peer(0)?.session;
     world.refuse(0, false)?;
     world.socket.seat(alice);
@@ -797,22 +869,148 @@ fn beneath(at: (&str, &str, &Path), shared: Shared, beneath: Beneath) -> Result<
         stood.apart += u64::from(shows(world, 0)? != held);
         Ok(())
     };
-    look(&mut world, &["0,1,3"])?;
-    if matches!(beneath, Beneath::Later | Beneath::Removed) {
-        world.refuse(1, false)?;
-        world.settle()?;
-        let whole: &[&str] = if beneath == Beneath::Later {
-            &["0,1,2,3", "0,1,3,2"]
+    look(
+        &mut world,
+        if beneath == Beneath::Joined {
+            &["0,1,3,9", "0,1,9,3"]
         } else {
             &["0,1,3"]
-        };
-        look(&mut world, whole)?;
+        },
+    )?;
+    if matches!(beneath, Beneath::Later | Beneath::Joined | Beneath::Removed) {
+        world.refuse(1, false)?;
+        world.settle()?;
+        look(&mut world, beneath.both())?;
     }
     let labelled = |row: &serde_json::Value| row["n"] == 1.0 && row["label"] == RUN;
     stood.unlabelled = u64::from(!world.socket.rows("memos")?.iter().any(labelled));
     stood.missing += refusals(&mut world, 0, &memo)?.len() as u64;
     world.socket.close();
     Ok(stood)
+}
+
+/// Alice's client shows a mark's numbers "0,1" and Bob's "2" over their link alone, and hands them
+/// without the 1 and with a 3 more, as the whole list its argument declares or under no declared
+/// argument, which the deployment cannot tell from writing his 2 again
+/// (docs/spec/fields/log.yaml, Stated). What the deployment holds once she is back, and once he is,
+/// and the refusals she keeps.
+fn renumbered(at: (&str, &str, &Path), declared: bool) -> Result<([String; 2], usize), String> {
+    std::fs::remove_dir_all(at.2).ok();
+    let (mut world, [vault, _], [memo, _]) = pair(at, "renumbered")?;
+    let write = |world: &mut World, at: usize, sub: &[f64], declared: bool| {
+        let sub = Value::Array(sub.iter().copied().map(Value::Float64).collect());
+        if !declared {
+            let args = object(&[("memo", Value::String(memo.clone())), ("sub", sub)]);
+            return world
+                .call(at, CallKind::Mutation, "vaults:handSub", &args)
+                .map(drop);
+        }
+        let mut mark = shown_marks(world, at, (&vault, &memo))?
+            .into_iter()
+            .next()
+            .and_then(|mark| match mark {
+                Value::Object(mark) => Some(mark),
+                _ => None,
+            })
+            .unwrap_or_default();
+        mark.insert("sub".to_owned(), sub);
+        let args = object(&[
+            ("memo", Value::String(memo.clone())),
+            ("marks", Value::Array(vec![Value::Object(mark)])),
+        ]);
+        world
+            .call(at, CallKind::Mutation, "vaults:remark", &args)
+            .map(drop)
+    };
+    let held = |world: &mut World| -> Result<String, String> {
+        let rows = world.socket.rows("memos")?;
+        let row = rows.iter().find(|row| row["n"] == 0.0).ok_or("no memo")?;
+        let sub = row["marks"][0]["sub"].as_array().ok_or("no mark")?;
+        Ok(sub
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(","))
+    };
+    write(&mut world, 0, &[0.0, 1.0], true)?;
+    world.settle()?;
+    let listed = object(&[("vault", Value::String(vault.clone()))]);
+    for at in 0..2 {
+        watch(&mut world, at, WATCH, "vaults:memos", &listed)?;
+    }
+    world.settle()?;
+    world.refuse(0, true)?;
+    world.refuse(1, true)?;
+    write(&mut world, 1, &[0.0, 1.0, 2.0], true)?;
+    world.settle()?;
+    let heard = read(&mut world, 0, "vaults:marks", (&vault, &memo))?;
+    if heard != "0+1+2" {
+        return Err(format!("alice did not hear bob's number: {heard}"));
+    }
+    write(&mut world, 0, &[0.0, 2.0, 3.0], declared)?;
+    let mut left = <[String; 2]>::default();
+    for (at, left) in left.iter_mut().enumerate() {
+        let session = world.peer(at)?.session;
+        world.refuse(at, false)?;
+        world.socket.seat(session);
+        world.settle()?;
+        *left = held(&mut world)?;
+    }
+    let kept = refusals(&mut world, 0, &memo)?.len();
+    world.socket.close();
+    Ok((left, kept))
+}
+
+/// Alice puts a "3" inside the mark "2" Bob added, which she heard over their link alone, and he
+/// comes back before her or after. The marks the deployment holds once both are back, and the
+/// refusals she keeps: what she wrote has a place only once his mark is logged
+/// (docs/spec/fields/log.yaml, Stated).
+fn inside(at: (&str, &str, &Path), before: bool) -> Result<(String, usize), String> {
+    std::fs::remove_dir_all(at.2).ok();
+    let (mut world, [vault, _], [memo, _]) = pair(at, "inside")?;
+    let listed = object(&[("vault", Value::String(vault.clone()))]);
+    for at in 0..2 {
+        Shared::Marks.append(&mut world, at, (&memo, &at.to_string()), false)?;
+        world.settle()?;
+    }
+    for at in 0..2 {
+        watch(&mut world, at, WATCH, "vaults:memos", &listed)?;
+    }
+    world.settle()?;
+    world.refuse(0, true)?;
+    world.refuse(1, true)?;
+    Shared::Marks.append(&mut world, 1, (&memo, "2"), false)?;
+    world.settle()?;
+    let mut marks = shown_marks(&mut world, 0, (&vault, &memo))?;
+    let (3, Some(Value::Object(his))) = (marks.len(), marks.last_mut()) else {
+        return Err("alice did not hear bob's mark".to_owned());
+    };
+    his.insert(
+        "sub".to_owned(),
+        Value::Array(vec![Value::Float64(2.0), Value::Float64(3.0)]),
+    );
+    let args = object(&[
+        ("memo", Value::String(memo.clone())),
+        ("marks", Value::Array(marks)),
+    ]);
+    world.call(0, CallKind::Mutation, "vaults:remark", &args)?;
+    for at in if before { [1, 0] } else { [0, 1] } {
+        let session = world.peer(at)?.session;
+        world.refuse(at, false)?;
+        world.socket.seat(session);
+        world.settle()?;
+    }
+    let rows = world.socket.rows("memos")?;
+    let row = rows.iter().find(|row| row["n"] == 0.0).ok_or("no memo")?;
+    let held = row["marks"]
+        .as_array()
+        .ok_or("no marks")?
+        .iter()
+        .map(|mark| mark["sub"].to_string())
+        .collect();
+    let kept = refusals(&mut world, 0, &memo)?.len();
+    world.socket.close();
+    Ok((held, kept))
 }
 
 /// Alice's "3" over Bob's "2", both away and linked, then Bob back alone and his record refused: what
@@ -972,7 +1170,7 @@ fn linked((pack, program, dir): (&str, &str, &Path), shared: Shared) -> Result<S
 
 /// The marks' cases of `core lost beneath`: how Alice writes, what becomes of Bob's record, and the
 /// gates of [`Stood::missing`] and [`Stood::apart`].
-const UNDER: [(Shared, Beneath, [&str; 2]); 7] = [
+const UNDER: [(Shared, Beneath, [&str; 2]); 9] = [
     (
         Shared::Marks,
         Beneath::Unwritten,
@@ -1007,10 +1205,26 @@ const UNDER: [(Shared, Beneath, [&str; 2]); 7] = [
     ),
     (
         Shared::Marks,
+        Beneath::Emptied,
+        [
+            "marks refused or missing for standing on a peer's not logged, her store emptied before she returns",
+            "reads other than the deployment's after such a mark, her store emptied before she returns",
+        ],
+    ),
+    (
+        Shared::Marks,
         Beneath::Later,
         [
             "marks refused or missing for standing on a peer's who returns later",
             "reads other than the deployment's after a mark stood on one of a peer who returns later",
+        ],
+    ),
+    (
+        Shared::Marks,
+        Beneath::Joined,
+        [
+            "marks refused or missing for standing on a peer's who returns later, the application's beside it",
+            "reads other than the deployment's after a mark stood on one of a peer who returns later, the application's beside it",
         ],
     ),
     (
@@ -1107,8 +1321,45 @@ fn stood(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
         unlabelled,
         0,
     ));
+    let ([alone, both], kept) = renumbered((pack, program, dir), false)?;
+    counted.push((
+        "lists handed under no declared argument, holding a peer's number not logged, that landed or doubled it",
+        "writes",
+        u64::from(alone != "0,1" || both != "0,1,2" || kept != 1),
+        0,
+    ));
+    let ([alone, both], kept) = renumbered((pack, program, dir), true)?;
+    counted.push((
+        "declared lists holding a peer's number not logged refused, or his doubled or lost",
+        "writes",
+        u64::from(alone != "0,3" || !["0,2,3", "0,3,2"].contains(&both.as_str()) || kept != 0),
+        0,
+    ));
+    let first = inside((pack, program, dir), true)?;
+    let last = inside((pack, program, dir), false)?;
+    counted.push((
+        "writes inside a peer's mark that landed otherwise than its being logged says, or went unheard",
+        "writes",
+        u64::from(first != ("[0][1][2,3]".to_owned(), 0))
+            + u64::from(last != ("[0][1][2]".to_owned(), 1)),
+        0,
+    ));
     counted.extend(away((pack, program, dir))?);
     counted.extend(unheard((pack, program, dir))?);
+    std::fs::remove_dir_all(dir).ok();
+    let moved = beneath((pack, program, dir), Shared::Marks, Beneath::Rotated)?;
+    counted.push((
+        "marks refused or missing for standing on a peer's not logged, her writer changed before she returns",
+        "writes",
+        moved.missing,
+        0,
+    ));
+    counted.push((
+        "reads other than the deployment's after such a mark, her writer changed before she returns",
+        "reads",
+        moved.apart,
+        0,
+    ));
     let line = linked((pack, program, dir), Shared::Lines)?;
     if line != "0,1,2" {
         return Err(format!(

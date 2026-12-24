@@ -634,6 +634,31 @@ export const remark = replicated.mutation({
   },
 });
 
+/** The numbers of `memo`'s first mark written as its client shows them, under no declared argument,
+ * which only a member of its vault may (docs/spec/fields/log.yaml, Stated). */
+export const handSub = replicated.mutation({
+  args: { memo: v.id("memos"), sub: v.array(v.number()) },
+  handler: async (ctx, { memo, sub }) => {
+    const row = await ctx.db.get(memo);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    const [first, ...rest] = row.marks ?? [];
+    await ctx.db.patch(memo, { marks: [{ ...first, sub }, ...rest] });
+    return null;
+  },
+});
+
+/** `n` added to `memo`'s `marks` by the application, on the deployment. */
+export const joinMark = replicated.mutation({
+  args: { memo: v.id("memos"), n: v.number() },
+  handler: async (ctx, { memo, n }) => {
+    const row = await ctx.db.get(memo);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await ctx.db.patch(memo, { marks: [...(row.marks ?? []), { sub: [n] }] });
+    return null;
+  },
+});
+
 /** `memo`'s plain `label` written, which only a member of its vault may. */
 export const relabel = replicated.mutation({
   args: { memo: v.id("memos"), label: v.string() },
