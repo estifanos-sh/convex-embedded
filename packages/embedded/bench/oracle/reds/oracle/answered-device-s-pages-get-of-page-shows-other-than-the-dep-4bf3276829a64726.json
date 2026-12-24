@@ -1,0 +1,27 @@
+{
+  "side": "oracle",
+  "class": "answered | device #'s pages:get of page # shows other than the deployment answers",
+  "steps": [
+    {
+      "op": "page",
+      "at": 1
+    },
+    {
+      "op": "page",
+      "at": 0
+    },
+    {
+      "op": "stop",
+      "at": 1
+    },
+    {
+      "op": "rotate"
+    },
+    {
+      "op": "quiet"
+    }
+  ],
+  "entropy": 250,
+  "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+  "cause": "once the world is quiet, device 1's pages:get of page 1 shows other than the deployment answers. Drawn by seed 250 on be8efabe78; its tape is red on 0209134b32 too"
+}
