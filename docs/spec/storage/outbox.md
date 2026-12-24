@@ -198,7 +198,7 @@ whatever the other copy holds: copies that disagree on the format are never read
 names, and this version reads none of such a file (Frozen).
 This section, Frame, Records and Items are format 26's whole layout: it holds no kept file's name in
 a header, no kept index's counts of the items a copy and the moves since it laid and of the
-partitions cleared since, no `cleared` item and no chunk sealed apart from an item (Kept, Compact).
+partitions cleared since, and no chunk sealed apart from an item (Kept, Compact).
 
 ## Frame
 
@@ -524,10 +524,8 @@ dead bytes a compaction waits for. Zeros never read as a frame, so writing them 
 A call is live from its frame until a `settled` names it, a second frame for it is dead, a base
 lives as Base states and a framing while its call lives, and a batch is live until
 it is dead (Recycled). A kept file or pair is live while the newest kept index names the run it
-lies in and no `cleared` of its partition stands after it, a row's or a revision's item while it
-stands too (Kept), in a run or as a record in a file of calls, and a `cleared` while its record
-lies in the current file of calls;
-the bytes of a kept file no run names are dead.
+lies in, a row's or a revision's item while it stands too (Kept), in a run or as a record in a file
+of calls; the bytes of a kept file no run names are dead.
 
 ## Incompatible
 
@@ -568,7 +566,7 @@ began are copied after the reserves and applied once over that copy, so the regi
 was written and the bytes laid are those a whole compaction lays, but for the items of those
 frames, which stay records until the next compaction moves them (Kept); a share is the append's work, so
 no append pays for the others' dead bytes, and the file grows by at most the live bytes again
-while one runs. A change of the kept index while one runs (a keep, a restore's shelving) drops what it laid, which no header names, and the next due append begins it
+while one runs. A change of the kept index while one runs (a keep, a restore's shelving, a clear) drops what it laid, which no header names, and the next due append begins it
 again. An append that lays a kept index takes no share, so the index lies in the current
 file before any region that names the current file's frames ends. A close drops one under way, which no header names either; the open's replay, which has
 read every frame and retired the batches below the store's floor, runs a due compaction whole,
@@ -589,9 +587,9 @@ that runs while one is due, no file of calls is left and no restore holds the ru
 copies them to the other kept file, each partition's rows and revisions in runs of their own and
 its files and pairs in others (Shelved), then moves the region's items past them (Kept), orders
 that file before the region's header, and the index it then writes names it, with `laid` the items
-the copy laid, the frames it carries (Damaged) among them, and `moves` and `clears` only what that
-move adds; every move adds the items it laid to `moves`, and every partition a frame of its region
-clears to `clears`, dropping the partition's runs; every other write of items into the kept file
+the copy laid, the frames it carries (Damaged) among them, `moves` only what that move adds and
+`clears` empty; every move adds the items it laid to `moves`, every clear its partition to `clears`
+(Kept); every other write of items into the kept file
 adds the items it lays to `moves` too: a keep and a rewrite of a partition's renamed items
 (Renames). So `moves` passes
 `laid` once the kept file's dead items match its live ones, with no count of bytes, and a copy that
@@ -613,7 +611,7 @@ file a copy retired stays, named by the file of calls the compaction left behind
 compaction writes over that file, so an open whose newer region does not hold reads the older file
 of calls with its kept runs whole (Current). That compaction is due from the copy on (above), so
 it begins at the first append once a sync made the copy's region durable (Synced), and the fence
-after it empties the retired kept file, what a `cleared` dropped with it, at the cost of one copy's
+after it empties the retired kept file, what a clear dropped with it, at the cost of one copy's
 dead bytes for one more compaction (`lean/Embedded/Shelf.lean`, `copied_clean`, `cleared_gone`;
 no step writes over a slot a file of calls on disk names, `spares`). The emptying is
 ordered behind what it waited for at a barrier and synced at a fence, so the truncate itself is
@@ -648,13 +646,13 @@ open's replay, which runs one whole, syncs first.
 
 A transaction's records ride in its commit's frame with its batch (a call with its push, a `settled`
 with its settlement, a `bound` with the settlement mapping its rows, a framing with the send that
-stamps it, an item with the write of its row, a `cleared` item with its clear), none on rollback, and a transaction that writes the store nothing appends them as a
+stamps it, an item with the write of its row, a kept index with the clear that lays it), none on rollback, and a transaction that writes the store nothing appends them as a
 frame alone; so a power cut keeps a commit's records exactly when it keeps its batch. Every fence (a
 flush, a close, a FULL commit) syncs the outbox, the log's one file (storage/durability.md, Fence);
 an open that wrote its current file again synced it before it returned (Rewritten), so the first
 fence after it syncs nothing it holds. A
-failed sync or order of the outbox ends the instance. A kept index written ahead of those frames
-stays: its sync may already have emptied the kept file the one before it named.
+failed sync or order of the outbox ends the instance. A kept index that waits (Kept, Restored) is the first record of the next frame, and a write whose
+sync fails withdraws it with the rest: a sync empties a kept file only once it returned.
 
 ## Rewritten
 
@@ -725,7 +723,8 @@ the job as it ended and the call it names, and the settlement of that call the `
 it scheduled whose row ended or expired, each a record
 in the commit's one record of them (Records, `0x09`), a key's last alone, so a power cut keeps an item exactly when it keeps
 the commit (Order) and no commit pays a sync of its own. A clear (sync/auth/partitions.yaml, Clear)
-carries one `cleared` item of its partition instead of an item a row. A schema change that drops a
+carries a kept index naming no run of its partition, and the `gone` or `retracted` of each item of
+it that no compaction has moved, so a power cut keeps the clear whole or none of it. A schema change that drops a
 table carries none, its rows staying kept as a restore keeps a row the schema no longer declares
 (Restored); a cutover carries, in its commit, the `row` item of each row the candidate holds of a
 table it declares local that the schema before replicated, and the `rejected` item of each
@@ -733,25 +732,21 @@ revision its queue policy left `rejected` (storage/migration.md, Policy), since 
 active generation carried one; nor do a migration's copy into its candidate generation and its deletion of the replaced
 one (storage/migration.md, Candidate, Replaced), whose rows are otherwise the rows kept, nor a restore's writes,
 since what they write is what its items hold. A key's newest item stands and every older one is
-dead, as is every item of a partition before its newest `cleared`, of any kind, items ordering as
+dead, as is every item of a partition before its newest clear, of any kind, items ordering as
 the kept index names their runs and then as the file of calls lays them. So every header a power cut
 or a fallback (Current, Left) can leave reads, from its kept runs and its records, exactly the rows and revisions its commits
 wrote, whatever moved or was copied before it, but for what rot took and no re-keep wrote back
 (`lean/Embedded/Shelf.lean`, `truth`).
 
-A compaction moves the items of the frames its region covers, read through every rename: for each
-partition one of those frames clears, it drops the partition's runs from the index, every item of
-it before its newest `cleared` going with them, and names the partition in the index's `clears`
-(Compact); then it writes each key's newest item after its partition's newest `cleared`, a `gone`
-or `retracted` included and no `cleared`, to the end of the kept file its index names, orders the
+A compaction moves the items of the frames its region covers, read through every rename: it writes
+each key's newest item, a `gone` or `retracted` included, to the end of the kept file its index names, orders the
 kept file before the region's header, names them in the index it lays and lays none of them as a
 record; the frames appended after it began, which it copies past the reserves, keep their items as
 records (Compact). A copy of the kept file (Compact) lays each key's newest item but none whose
 newest is a `gone` or `retracted`, each live file with its chunks, each live pair and each carried
-frame (Damaged), and no `cleared`, since nothing it lays stands before one. A move and a copy read
-as what they replace, a move lays nothing of a cleared partition written before its `cleared`, and
-the copy that follows and the fence after the next compaction leave no such item on either kept
-file (`lean/Embedded/Shelf.lean`, `move_look`, `copy_look`, `cleared_drops`, `cleared_due`,
+frame (Damaged). A move and a copy read as what they replace, nothing of a cleared partition reads
+from its clear on, and the copy that follows and the fence after the next compaction leave no item
+its clear dropped on either kept file (`lean/Embedded/Shelf.lean`, `move_look`, `copy_look`, `cleared_drops`, `cleared_due`,
 `copied_clean`, `cleared_gone`). An item stays named while it stands, whatever a restore wrote (Restored).
 
 A compaction whose region drops a frame rot passed (Rot) re-keeps in that region, so the re-keep
@@ -763,10 +758,10 @@ schema takes (Restored); and for one the store lacks it writes a `retracted` for
 declares whose newest item's value its validator takes, in a partition that owes no restore, or one
 deleted while its partition owed a restore (Restored). It compares the store with
 the kept runs and the records it moves, and writes no `gone` for a row the schema refuses, which only
-the kept file holds, so rot that took a `cleared` leaves such rows standing, as it does kept files and
+the kept file holds, so rot that took a clear's frame leaves such rows standing, as it does kept files and
 pairs: those, and every item rot took from a store this build cannot read, are lost
 (`lean/Embedded/Shelf.lean`, `rekeep_loses`). It reads the kept runs and the store's local rows and revisions for that, at this
-compaction alone, and writes no `cleared`; the store, which replayed every batch it holds, is newer
+compaction alone; the store, which replayed every batch it holds, is newer
 than any item the rot took. A power cut before the header passes the same rot at the next open,
 which re-keeps again from what it then reads, and once a fence made the header durable no open
 re-keeps until rot strikes again (`lean/Embedded/Shelf.lean`, `rekeep_holds`, `rekeep_once`). An
