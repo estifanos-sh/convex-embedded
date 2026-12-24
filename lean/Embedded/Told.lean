@@ -865,7 +865,11 @@ theorem counted_wrong :
 A former reader keeps the capability his last page handed him. The capability is sealed under the
 deployment's epoch and seals whether the page's row bore its log's entry, both of which the page holds. A
 follow judges the log against the capability, never the row's value. Where the page's value is not the
-log's, it names the state that value is laid over, and the device lays the value its page returned. -/
+log's, it names the state that value is laid over, and the device lays the value its page returned.
+`unstarted` told to a page whose row bore no entry, once its log has moved, still names the log's seed: only
+a first fold over a row with no entry leaves the row alone, since a row that bears one and has no log counts
+as written outside and is written again, so its page reruns; and that fold lays the row's value, which is
+the page's. -/
 
 /-- What a page seals of a field: the deployment's epoch, its snapshot, the digest of the value it returned
 and whether the row bore its log's entry (docs/spec/fields/merge.yaml, Versioned). -/
@@ -1166,6 +1170,488 @@ theorem unbound_tells :
       [⟨0, true, some ⟨deep, 6, 9, []⟩, 9, true⟩, ⟨1, true, none, 9, true⟩]
     folded.map (judged cap) = [.renew, .unstarted] ∧ folded.map (follow cap) = [.renew, .refused] := by
   decide
+
+/-! ## What a head keeps
+
+A follow answers a device behind the log every fold its head keeps past the device's version. A fold that
+takes a character away, or writes over a mark's value, ends every kept fold that still carries it and those
+before that one; the later ones stay. Nothing kept is ever rewritten. A fold applies its ops narrowed to
+what they meet and keeps those very ops, under the keys the characters stand under; one it cannot narrow so,
+an insert whose delete came ahead of it or a delete come ahead (docs/spec/sync/peers.yaml, Ahead), and one
+that puts a character and takes it, is not kept, nor is any before it. A fold of any op that is no insert,
+delete or mark keeps nothing either, as a split does; the model has no such op. Keys are compared across
+kept folds alone: a re-key takes a document number, so it ends every kept fold. A device behind the kept
+folds is answered the documents, as a first follow is. -/
+
+/-- One op a fold applied to a text, over its characters' keys. -/
+inductive Op where
+  | insert (id char : Nat)
+  | delete (id : Nat)
+  /-- `none` takes the mark off. -/
+  | mark (key : Nat) (value : Option Nat) (ids : List Nat)
+deriving DecidableEq
+
+/-- What a text holds at one key: nothing yet, nothing any more, or a character and its marks. -/
+inductive Cell where
+  | absent
+  | gone
+  | live (char : Nat) (marks : Nat → Option Nat)
+
+def Cell.stands : Cell → Bool
+  | .live _ _ => true
+  | _ => false
+
+def Op.act (id : Nat) : Op → Cell → Cell
+  | .insert at_ char, .absent => if at_ = id then .live char fun _ => none else .absent
+  | .delete at_, cell => if at_ = id then .gone else cell
+  | .mark key value ids, .live char marks =>
+    if id ∈ ids then .live char fun k => if k = key then value else marks k else .live char marks
+  | _, cell => cell
+
+abbrev Cells := Nat → Cell
+
+def after (ops : List Op) (cells : Cells) : Cells := ops.foldl (fun at_ op id => op.act id (at_ id)) cells
+
+@[simp] theorem after_nil (cells : Cells) : after [] cells = cells := rfl
+@[simp] theorem after_cons (op : Op) (ops : List Op) (cells : Cells) :
+    after (op :: ops) cells = after ops fun id => op.act id (cells id) := rfl
+theorem after_append (a b : List Op) (cells : Cells) : after (a ++ b) cells = after b (after a cells) := by
+  simp [after]
+
+def deletes (ops : List Op) (id : Nat) : Bool := ops.any fun | .delete at_ => at_ = id | _ => false
+
+def marks (ops : List Op) (key id : Nat) : Bool :=
+  ops.any fun | .mark k _ ids => k = key ∧ id ∈ ids | _ => false
+
+/-- Whether what `op` put is still there once `later` were applied after it: its character, or its mark's
+value on one character at least. -/
+def Op.left (later : List Op) : Op → Bool
+  | .insert id _ => !deletes later id
+  | .delete _ => true
+  | .mark key _ ids => ids.any fun id => !(deletes later id || marks later key id)
+
+/-- Whether no op took what one before it put. -/
+def whole : List Op → Bool
+  | [] => true
+  | op :: later => op.left later && whole later
+
+/-- The kept folds: those past the last one that carries what is gone. -/
+def keep : List (List Op) → List (List Op)
+  | [] => []
+  | fold :: later => if whole (fold :: later).flatten then fold :: later else keep later
+
+def ended : List (List Op) → List (List Op)
+  | [] => []
+  | fold :: later => if whole (fold :: later).flatten then [] else fold :: ended later
+
+/-- `op` narrowed to what it meets, or nothing where it cannot be. -/
+def Op.took (cells : Cells) : Op → Option (List Op)
+  | .insert id char => match cells id with
+    | .absent => some [.insert id char]
+    | _ => none
+  | .delete id => match cells id with
+    | .live _ _ => some [.delete id]
+    | .gone => some []
+    | .absent => none
+  | .mark key value ids => match ids.filter fun id => (cells id).stands with
+    | [] => some []
+    | met => some [.mark key value met]
+
+def took (cells : Cells) : List Op → Option (List Op)
+  | [] => some []
+  | op :: later => do
+    let now ← op.took cells
+    let rest ← took (fun id => op.act id (cells id)) later
+    return now ++ rest
+
+/-- Each op took effect whole: an insert put a new character, a delete and a mark met only characters that
+stood. -/
+def Took (cells : Cells) : List Op → Prop
+  | [] => True
+  | op :: later =>
+    (match op with
+      | .insert id _ => cells id = .absent
+      | .delete id => (cells id).stands = true
+      | .mark _ _ ids => ids ≠ [] ∧ ∀ id ∈ ids, (cells id).stands = true) ∧
+      Took (fun id => op.act id (cells id)) later
+
+theorem took_append {cells : Cells} (a b : List Op) :
+    Took cells (a ++ b) ↔ Took cells a ∧ Took (after a cells) b := by
+  induction a generalizing cells with
+  | nil => simp [Took]
+  | cons op a ih => simp [Took, ih, and_assoc]
+
+theorem met_same (cells : Cells) (key : Nat) (value : Option Nat) (ids : List Nat) :
+    (fun id => Op.act id (.mark key value (ids.filter fun id => (cells id).stands)) (cells id)) =
+      fun id => Op.act id (.mark key value ids) (cells id) := by
+  funext id
+  cases at_ : cells id <;> simp [Op.act, at_, Cell.stands]
+
+/-- **Narrowed, a fold does what it did**, and each op it is narrowed to takes effect whole. So the fold
+applies what it keeps. -/
+theorem took_whole {cells : Cells} {ops met : List Op} (narrowed : took cells ops = some met) :
+    after met cells = after ops cells ∧ Took cells met := by
+  induction ops generalizing cells met with
+  | nil => simp only [took, Option.some.injEq] at narrowed; subst narrowed; exact ⟨rfl, trivial⟩
+  | cons op later ih =>
+    simp only [took, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at narrowed
+    obtain ⟨now, eq, rest, past, rfl⟩ := narrowed
+    obtain ⟨same, fits⟩ := ih past
+    cases op with
+    | insert id char =>
+      simp only [Op.took] at eq
+      split at eq
+      · rename_i absent
+        cases eq
+        exact ⟨by simpa using same, absent, fits⟩
+      · cases eq
+    | delete id =>
+      simp only [Op.took] at eq
+      split at eq
+      · rename_i live
+        cases eq
+        exact ⟨by simpa using same, by simp [live, Cell.stands], fits⟩
+      · rename_i gone
+        cases eq
+        have still : (fun j => Op.act j (.delete id) (cells j)) = cells := by
+          funext j
+          by_cases here : id = j
+          · subst here; simp [Op.act, gone]
+          · simp [Op.act, here]
+        rw [still] at same fits
+        exact ⟨by simpa [still] using same, fits⟩
+      · cases eq
+    | mark key value ids =>
+      simp only [Op.took] at eq
+      have narrow := met_same cells key value ids
+      split at eq
+      · rename_i none_
+        cases eq
+        rw [none_] at narrow
+        have still : (fun j => Op.act j (.mark key value []) (cells j)) = cells := by
+          funext j; cases cells j <;> simp [Op.act]
+        rw [still] at narrow
+        rw [← narrow] at same fits
+        exact ⟨by simpa [← narrow] using same, fits⟩
+      · rename_i some_
+        cases eq
+        refine ⟨by simpa [narrow] using same, ⟨some_, ?_⟩, by rw [narrow]; exact fits⟩
+        intro id mem
+        exact (List.mem_filter.mp mem).2
+
+theorem keep_whole (folds : List (List Op)) : whole (keep folds).flatten = true := by
+  induction folds with
+  | nil => rfl
+  | cons fold later ih => simp only [keep]; split <;> assumption
+
+/-- The kept folds are the last ones, as they were applied. -/
+theorem keep_last (folds : List (List Op)) : ended folds ++ keep folds = folds := by
+  induction folds with
+  | nil => rfl
+  | cons fold later ih => simp only [ended, keep]; split <;> simp [ih]
+
+theorem whole_last {a b : List Op} (all : whole (a ++ b) = true) : whole b = true := by
+  induction a with
+  | nil => exact all
+  | cons op a ih => simp only [List.cons_append, whole, Bool.and_eq_true] at all; exact ih all.2
+
+/-- **Newer folds stay**: every run of last folds that carries nothing gone is kept. -/
+theorem keep_most {ended last : List (List Op)} (stands : whole last.flatten = true) :
+    ∃ more, keep (ended ++ last) = more ++ last := by
+  induction ended with
+  | nil =>
+    cases last with
+    | nil => exact ⟨[], rfl⟩
+    | cons fold later => exact ⟨[], ite_eq_left stands⟩
+  | cons fold ended ih =>
+    simp only [List.cons_append, keep]
+    split
+    · exact ⟨fold :: ended, rfl⟩
+    · exact ih
+
+/-- **A device one fold behind never reads the documents**, whatever that fold took from those before. -/
+theorem one_behind (before : List (List Op)) {fold : List Op} (stands : whole fold = true) :
+    ∃ more, keep (before ++ [fold]) = more ++ [fold] := keep_most (by simpa using stands)
+
+/-- The head keeps from what it kept: a fold reads no fold it ended. -/
+theorem keep_again (before now : List (List Op)) : keep (keep before ++ now) = keep (before ++ now) := by
+  induction before with
+  | nil => rfl
+  | cons fold later ih =>
+    by_cases stands : whole (fold :: later).flatten = true
+    · rw [show keep (fold :: later) = fold :: later from ite_eq_left stands]
+    · have not : ¬ whole (fold :: (later ++ now)).flatten = true := by
+        intro all
+        apply stands
+        have : ∀ a b : List Op, whole (a ++ b) = true → whole a = true := by
+          intro a b
+          induction a with
+          | nil => intro _; rfl
+          | cons op a ih =>
+            simp only [List.cons_append, whole, Bool.and_eq_true]
+            rintro ⟨left, rest⟩
+            refine ⟨?_, ih rest⟩
+            cases op with
+            | delete => rfl
+            | insert id c =>
+              simp only [Op.left, deletes, List.any_append, Bool.not_eq_true', Bool.or_eq_false_iff] at left ⊢
+              exact left.1
+            | mark key value ids =>
+              simp only [Op.left, List.any_eq_true] at left ⊢
+              obtain ⟨id, mem, free⟩ := left
+              refine ⟨id, mem, ?_⟩
+              simp only [deletes, marks, List.any_append, Bool.not_eq_true', Bool.or_eq_false_iff] at free ⊢
+              exact ⟨free.1.1, free.2.1⟩
+        exact this (fold :: later).flatten now.flatten (by simpa using all)
+      rw [show keep (fold :: later) = keep later from ite_eq_right stands, ih]
+      exact (ite_eq_right not).symm
+
+/-- A character no later op deletes stands, its other marks aside. -/
+theorem stands_on {id char : Nat} {ops : List Op} {cells : Cells} {m : Nat → Option Nat}
+    (at_ : cells id = .live char m) (here : deletes ops id = false) :
+    ∃ m', after ops cells id = .live char m' ∧ ∀ key, marks ops key id = false → m' key = m key := by
+  induction ops generalizing cells m with
+  | nil => exact ⟨m, at_, fun _ _ => rfl⟩
+  | cons op ops ih =>
+    have rest : deletes ops id = false := by
+      simp only [deletes, List.any_cons, Bool.or_eq_false_iff] at here ⊢; exact here.2
+    cases op with
+    | insert j c =>
+      obtain ⟨m', eq, same⟩ := ih (cells := fun i => Op.act i (.insert j c) (cells i)) (m := m)
+        (by simp [Op.act, at_]) rest
+      exact ⟨m', eq, fun k h => same k (by simpa [marks] using h)⟩
+    | delete j =>
+      have apart : j ≠ id := by rintro rfl; simp [deletes] at here
+      obtain ⟨m', eq, same⟩ := ih (cells := fun i => Op.act i (.delete j) (cells i)) (m := m)
+        (by simp [Op.act, at_, apart]) rest
+      exact ⟨m', eq, fun k h => same k (by simpa [marks] using h)⟩
+    | mark key value ids =>
+      by_cases met : id ∈ ids
+      · obtain ⟨m', eq, same⟩ := ih (cells := fun i => Op.act i (.mark key value ids) (cells i))
+          (m := fun k => if k = key then value else m k) (by simp [Op.act, at_, met]) rest
+        refine ⟨m', eq, fun k h => ?_⟩
+        have : k ≠ key ∧ marks ops k id = false := by
+          simp only [marks, List.any_cons, Bool.or_eq_false_iff] at h ⊢
+          exact ⟨by rintro rfl; simp [met] at h, h.2⟩
+        rw [same k this.2]; simp [this.1]
+      · obtain ⟨m', eq, same⟩ := ih (cells := fun i => Op.act i (.mark key value ids) (cells i)) (m := m)
+          (by simp [Op.act, at_, met]) rest
+        exact ⟨m', eq, fun k h => same k (by simpa [marks, met] using h)⟩
+
+/-- What an op tells, between the text a device holds and the text now: a character or a mark's value that
+stands now, and, of what it takes or marks, only characters that stand now or that the device holds. -/
+def Op.tells (held now : Cells) : Op → Prop
+  | .insert id char => ∃ m, now id = .live char m
+  | .delete id => (held id).stands = true
+  | .mark key value ids =>
+    (∃ id ∈ ids, ∃ char m, now id = .live char m ∧ m key = value) ∧
+      ∀ id ∈ ids, (held id).stands = true ∨ (now id).stands = true
+
+theorem marked_stands (key : Nat) (value : Option Nat) (ids : List Nat) (id : Nat) (cell : Cell) :
+    (Op.act id (.mark key value ids) cell).stands = cell.stands := by
+  cases cell <;> simp only [Op.act]
+  split <;> rfl
+
+theorem gone_stays {id : Nat} (ops : List Op) {cells : Cells} (gone : cells id = .gone) :
+    after ops cells id = .gone := by
+  induction ops generalizing cells with
+  | nil => exact gone
+  | cons op ops ih => exact ih (by cases op <;> simp [Op.act, gone])
+
+/-- A character a delete took does not stand. -/
+theorem taken_gone {id : Nat} {ops : List Op} {cells : Cells} (mem : Op.delete id ∈ ops) :
+    (after ops cells id).stands = false := by
+  induction ops generalizing cells with
+  | nil => simp at mem
+  | cons op ops ih =>
+    by_cases here : op = .delete id
+    · subst here
+      rw [after_cons, gone_stays ops (by simp [Op.act])]; rfl
+    · exact ih ((List.mem_cons.mp mem).resolve_left (Ne.symm here))
+
+theorem act_stands {op : Op} {id : Nat} {cell : Cell} (now : (op.act id cell).stands = true) :
+    cell.stands = true ∨ ∃ char, op = .insert id char := by
+  cases op with
+  | insert at_ char =>
+    cases cell with
+    | absent =>
+      by_cases here : at_ = id
+      · exact .inr ⟨char, by rw [here]⟩
+      · simp [Op.act, here, Cell.stands] at now
+    | gone => simp [Op.act, Cell.stands] at now
+    | live => exact .inl rfl
+  | delete at_ =>
+    by_cases here : at_ = id
+    · simp [Op.act, here, Cell.stands] at now
+    · exact .inl (by simpa [Op.act, here] using now)
+  | mark key value ids => exact .inl (by rwa [marked_stands] at now)
+
+theorem untouched {op : Op} {ops : List Op} {id : Nat} (whole_ : whole (op :: ops) = true)
+    {char : Nat} (put : op = .insert id char) : deletes ops id = false := by
+  subst put; simpa [whole, Op.left] using (Bool.and_eq_true_iff.mp whole_).1
+
+/-- **A follow tells nothing the pages do not**: folds that took effect whole, none carrying what a later
+one took, spell only what stands now, and name only characters that stand now or that the device holds. So
+no answer says that a text was typed and deleted, nor where, how long, nor whose it was. -/
+theorem follow_untold {held : Cells} {ops : List Op} (fits : Took held ops) (all : whole ops = true) :
+    ∀ op ∈ ops, op.tells held (after ops held) := by
+  induction ops generalizing held with
+  | nil => simp
+  | cons op later ih =>
+    obtain ⟨now, rest⟩ := fits
+    have past := (Bool.and_eq_true_iff.mp all).2
+    have left := (Bool.and_eq_true_iff.mp all).1
+    -- a character standing past `op` was held, or `op` put it and it stands to the end
+    have back : ∀ id, (op.act id (held id)).stands = true →
+        (held id).stands = true ∨ (after later (fun i => op.act i (held i)) id).stands = true := by
+      intro id stood
+      rcases act_stands stood with was | ⟨char, put⟩
+      · exact .inl was
+      · right
+        cases at_ : op.act id (held id) with
+        | absent => simp [at_, Cell.stands] at stood
+        | gone => simp [at_, Cell.stands] at stood
+        | live c m =>
+          obtain ⟨m', eq, _⟩ := stands_on (cells := fun i => op.act i (held i)) at_ (untouched all put)
+          simp [eq, Cell.stands]
+    intro each mem
+    rcases List.mem_cons.mp mem with rfl | mem
+    · cases each with
+      | delete id => exact now
+      | insert id char =>
+        have absent : held id = .absent := now
+        obtain ⟨m, eq, _⟩ := stands_on (id := id) (char := char) (m := fun _ => none)
+          (cells := fun i => Op.act i (.insert id char) (held i)) (by simp [Op.act, absent])
+          (by simpa [Op.left] using left)
+        exact ⟨m, eq⟩
+      | mark key value ids =>
+        refine ⟨?_, fun id mem => .inl (now.2 id mem)⟩
+        simp only [Op.left, List.any_eq_true, Bool.not_eq_true', Bool.or_eq_false_iff] at left
+        obtain ⟨id, met, free⟩ := left
+        have stood := now.2 id met
+        cases at_ : held id with
+        | absent => simp [at_, Cell.stands] at stood
+        | gone => simp [at_, Cell.stands] at stood
+        | live char m =>
+          obtain ⟨m', eq, same⟩ := stands_on (id := id) (char := char)
+            (m := fun k => if k = key then value else m k)
+            (cells := fun i => Op.act i (.mark key value ids) (held i)) (by simp [Op.act, at_, met]) free.1
+          exact ⟨id, met, char, m', eq, by rw [same key free.2]; simp⟩
+    · have told := ih rest past each mem
+      cases each with
+      | insert => exact told
+      | delete id =>
+        rcases back id told with was | stays
+        · exact was
+        · -- a delete's character does not stand once it ran and nothing put it back
+          exact absurd stays (by rw [taken_gone mem]; simp)
+      | mark key value ids =>
+        refine ⟨told.1, fun id met => ?_⟩
+        rcases told.2 id met with was | stays
+        · exact back id was
+        · exact .inr stays
+
+/-- A head: its documents, the text they hold, and the text and documents its oldest kept fold folded
+past. -/
+structure Kept (D : Type) where
+  docs : D
+  cells : Cells
+  base : D
+  from_ : Cells
+  folds : List (List Op)
+
+/-- One fold of `ops` over the head, `apply` being the fold's own work on the documents. -/
+def Kept.fold {D : Type} (apply : D → List Op → D) (head : Kept D) (ops : List Op) : Kept D :=
+  match took head.cells ops with
+  | none =>
+    let docs := apply head.docs ops
+    let cells := after ops head.cells
+    ⟨docs, cells, docs, cells, []⟩
+  | some met =>
+    let all := head.folds ++ [met]
+    ⟨apply head.docs met, after met head.cells, (ended all).foldl apply head.base,
+      after (ended all).flatten head.from_, keep all⟩
+
+/-- What every head holds: its documents and text are its kept folds' over its floor's, each fold as it
+took effect, and none carrying what a later one took. -/
+def Kept.Sound {D : Type} (apply : D → List Op → D) (head : Kept D) : Prop :=
+  head.docs = head.folds.foldl apply head.base ∧ head.cells = after head.folds.flatten head.from_ ∧
+    Took head.from_ head.folds.flatten ∧ whole head.folds.flatten = true
+
+theorem fold_sound {D : Type} (apply : D → List Op → D) {head : Kept D} (sound : head.Sound apply)
+    (ops : List Op) : (head.fold apply ops).Sound apply := by
+  obtain ⟨docs, cells, fits, _⟩ := sound
+  unfold Kept.fold
+  split
+  · exact ⟨rfl, rfl, trivial, rfl⟩
+  · rename_i met narrowed
+    obtain ⟨_, whole_⟩ := took_whole narrowed
+    have eq := keep_last (head.folds ++ [met])
+    have all : Took head.from_ (head.folds ++ [met]).flatten := by
+      simp only [List.flatten_append, List.flatten_cons, List.flatten_nil, List.append_nil]
+      exact (took_append _ _).mpr ⟨fits, cells ▸ whole_⟩
+    refine ⟨?_, ?_, ?_, keep_whole _⟩
+    · show apply head.docs met = _
+      rw [← List.foldl_append, eq, List.foldl_append, ← docs]; rfl
+    · show after met head.cells = _
+      rw [← after_append, ← List.flatten_append, eq]
+      simp only [List.flatten_append, List.flatten_cons, List.flatten_nil, List.append_nil]
+      rw [after_append, ← cells]
+    · rw [← eq, List.flatten_append] at all
+      exact ((took_append _ _).mp all).2
+
+/-- **Every reader of a head.** A device that holds the head as it stood before its last `behind` folds
+lands, by those folds, on the deployment's own documents, whatever a document is, and is told nothing the
+pages do not. -/
+theorem follow_sound {D : Type} {apply : D → List Op → D} {head : Kept D} (sound : head.Sound apply)
+    {before behind : List (List Op)} (eq : head.folds = before ++ behind) :
+    behind.foldl apply (before.foldl apply head.base) = head.docs ∧
+    ∀ op ∈ behind.flatten, op.tells (after before.flatten head.from_) head.cells := by
+  obtain ⟨docs, cells, fits, all⟩ := sound
+  rw [eq] at docs cells fits all
+  rw [List.flatten_append] at cells fits all
+  refine ⟨by rw [docs, List.foldl_append], ?_⟩
+  rw [cells, after_append]
+  exact follow_untold ((took_append _ _).mp fits).2 (whole_last all)
+
+/-- The evaluation's case: typed, then deleted. The fold that deleted it is kept, and tells of a character
+only its reader held; the one that typed it is not. A mark's value written over ends its fold alone. -/
+theorem taken_ended :
+    keep [[.insert 7 83], [.delete 7]] = [[.delete 7]] ∧
+    keep [[.insert 1 5], [.insert 7 83], [.delete 7], [.insert 9 6]] = [[.delete 7], [.insert 9 6]] ∧
+    keep [[.mark 1 (some 83) [3]], [.mark 1 (some 5) [3]]] = [[.mark 1 (some 5) [3]]] := by decide
+
+/-- A record that puts a character and takes it, as a correction after what was typed does, keeps no fold:
+no row ever held the character. -/
+theorem corrected_ended : keep [[.insert 1 5], [.insert 7 83, .delete 7]] = [] := by decide
+
+/-- A delete that came ahead of its insert: neither fold is kept, whatever stood before. -/
+theorem ahead_ended :
+    took (fun _ => .absent) [.delete 7] = none ∧ took (fun _ => .gone) [.insert 7 83] = none := by decide
+
+/-- Kept as sent, a mark on a character already gone hands over a value no page showed, and a delete of
+one says that it was there. -/
+theorem sent_tells :
+    whole [.mark 1 (some 83) [3]] = true ∧ after [.mark 1 (some 83) [3]] (fun _ => .gone) 3 = .gone ∧
+      took (fun _ => .gone) [.mark 1 (some 83) [3], .delete 3] = some [] := ⟨by decide, rfl, by decide⟩
+
+/-- Keyed apart, a delete does not find the insert it takes. A fold so keeps the keys that stand. -/
+theorem renamed_tells : keep [[.insert 7 83], [.delete 8]] = [[.insert 7 83], [.delete 8]] := by decide
+
+/-- A rich text's document of marks: the last id given a value, and the id on each character. -/
+def painted (docs : Nat × List (Nat × Nat)) (fold : List Op) : Nat × List (Nat × Nat) :=
+  fold.foldl (fun docs op => match op with
+    | .mark _ (some _) ids => (docs.1 + 1, docs.2.filter (·.1 ∉ ids) ++ ids.map (·, docs.1 + 1))
+    | .mark _ none ids => (docs.1, docs.2.filter (·.1 ∉ ids))
+    | _ => docs) docs
+
+/-- The design turned down, a kept mark rewritten without its value (E7's round 3 FIX): the device's text is
+the deployment's and its documents are not, so a later answer of a shelf alone names values its chunk does
+not. -/
+theorem rewritten_parts :
+    [[Op.mark 1 none [3]], [.mark 1 (some 5) [3]]].foldl painted (4, []) ≠
+      [[Op.mark 1 (some 83) [3]], [.mark 1 (some 5) [3]]].foldl painted (4, []) := by decide
 
 /-! ## A writer's status
 
