@@ -48,9 +48,10 @@ pub struct Rendered {
 }
 
 /// docs/spec/sync/peers.yaml, Placed
-pub(super) enum Placement {
-    Placed { moved: bool },
-    Unlanded,
+#[derive(Default)]
+pub(super) struct Placement {
+    pub(super) moved: bool,
+    pub(super) waits: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1677,24 +1678,24 @@ impl Txn<'_> {
         rendered: &mut Rendered,
     ) -> Result<Placement, StorageError> {
         let name = super::reference(table, id, field);
-        {
+        let stands = {
             let mut holds = self.holds()?;
             self.held_open(&mut holds, [&name])?;
             holds.touch(&name);
             if !holds.fields.contains_key(&name) {
                 if placed.is_empty() {
-                    return Ok(Placement::Placed { moved: false });
+                    return Ok(Placement::default());
                 }
                 let kind = self.fields_kind(table, field)?;
                 if !self::holds(&kind) {
-                    return Ok(Placement::Placed { moved: false });
+                    return Ok(Placement::default());
                 }
                 let seed = self
                     .doc_before(table, id)?
                     .and_then(|mut doc| doc.remove(field));
                 // docs/spec/fields/sealed.yaml, Unindexed
                 if super::run::veiled(seed.as_ref()) {
-                    return Ok(Placement::Placed { moved: false });
+                    return Ok(Placement::default());
                 }
                 let seeded = Field::seed(&kind, seed.as_ref())?;
                 let named = seeded.origin();
@@ -1703,7 +1704,10 @@ impl Txn<'_> {
                         .iter()
                         .any(|record| record.seed.is_some() && record.seed == named)
                 {
-                    return Ok(Placement::Unlanded);
+                    return Ok(Placement {
+                        moved: false,
+                        waits: true,
+                    });
                 }
                 holds.hold(&name, seeded);
                 holds.places.insert(
@@ -1715,7 +1719,11 @@ impl Txn<'_> {
                     },
                 );
             }
-        }
+            holds.fields.get(&name).and_then(Field::origin)
+        };
+        // docs/spec/sync/peers.yaml, Placed
+        let files =
+            |record: &&crate::room::Placed| inserted || stands.is_none() || record.seed == stands;
         let Rendered {
             placed: handed,
             left,
@@ -1745,7 +1753,7 @@ impl Txn<'_> {
                     });
                 }
             }
-            for record in placed {
+            for record in placed.iter().filter(files) {
                 held.place_room(
                     record.writer,
                     record.counter,
@@ -1762,8 +1770,9 @@ impl Txn<'_> {
             }
             Ok(())
         })?;
-        Ok(Placement::Placed {
+        Ok(Placement {
             moved: !written.committed.is_empty(),
+            waits: !placed.iter().all(|record| files(&record)),
         })
     }
 

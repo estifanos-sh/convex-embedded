@@ -177,17 +177,16 @@ impl Txn<'_> {
                 dropped,
             } = shown
             {
-                match self.held_room(
+                let placement = self.held_room(
                     (table, id, field),
                     (*principal, inserted),
                     placed,
                     (taken, dropped),
                     &mut rendered,
-                )? {
-                    super::held::Placement::Placed { moved } => rendered.moved |= moved,
-                    super::held::Placement::Unlanded => {
-                        rendered.unlanded.push((table.to_owned(), id.to_owned()));
-                    }
+                )?;
+                rendered.moved |= placement.moved;
+                if placement.waits {
+                    rendered.unlanded.push((table.to_owned(), id.to_owned()));
                 }
             }
         }

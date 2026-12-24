@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core lost answer",
-  "gate": "fields out of order on her screen once she wrote over a peer's edit, linked to him",
-  "owner": "nested-inputs (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-  "cause": "a held record is asked for the seed it was keyed on only while the device holds nothing of the field: her own write seeds it, and his record, keyed on chunks she has not landed, is folded over keys he never held (docs/spec/sync/peers.yaml, Placed)"
-}
