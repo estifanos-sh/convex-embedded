@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use bench_store::scale::{
     archived, asks, cipher, counted, dropped, late, lsm, memtable, order, outbox, seal, search,
-    store, tails, vector,
+    store, tails, vector, withdrawn,
 };
 use bench_store::twin;
 use bench_trace::{lines, stores, verdict};
@@ -19,7 +19,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "twin" => twin::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-store scale idle | cipher | search | vector | order | seal | lsm [backlog] | memtable | asks | archived | counted | dropped | late | outbox | tails | bench-store twin growth [kind] [axis] | tails [kind] [rounds] | vectors [from] [count]"
+                "usage: bench-store scale idle | cipher | search | vector | order | seal | lsm [backlog] | memtable | asks | archived | counted | dropped | late | outbox | tails | withdrawn | bench-store twin growth [kind] [axis] | tails [kind] [rounds] | vectors [from] [count]"
             );
             ExitCode::FAILURE
         }
@@ -48,10 +48,11 @@ fn scale(args: &[String]) -> ExitCode {
         Some("dropped") => dropped::run(&std::env::temp_dir().join("device-harness")),
         Some("late") => late::run(&std::env::temp_dir().join("device-harness")),
         Some("tails") => tails::run(),
+        Some("withdrawn") => stores(args, &withdrawn::run),
         Some("outbox") => outbox::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: bench-store scale idle | cipher | search | vector | order | seal | lsm [backlog] | memtable | asks | archived | counted | dropped | late | outbox | tails"
+                "usage: bench-store scale idle | cipher | search | vector | order | seal | lsm [backlog] | memtable | asks | archived | counted | dropped | late | outbox | tails | withdrawn"
             );
             ExitCode::FAILURE
         }

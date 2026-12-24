@@ -37,5 +37,7 @@ pub mod store;
 pub mod tails;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod vector;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod withdrawn;
 
 pub use bench_trace::{flat, gate, linear, none, one};
