@@ -297,6 +297,13 @@ export class Meter {
     return used;
   }
 
+  /** {@link Hold} */
+  static wrote(this: void, before: Usage, after: Usage): boolean {
+    return (["documentsWritten", "functionsScheduled", "filesWritten"] as const).some(
+      (metric) => after[metric] > before[metric],
+    );
+  }
+
   static most(this: void, a: Partial<Usage>, before: Usage, after: Usage): Partial<Usage> {
     const most = { ...a };
     for (const metric of Limit.METRICS)

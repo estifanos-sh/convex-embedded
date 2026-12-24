@@ -15,45 +15,50 @@ export type Unfile =
 /** {@link Unfile} */
 export class Unfiled {
   static encode(this: void, unfile: Unfile): ConvexError<{ embeddedUnfiled: Value }> {
-    switch (unfile.kind) {
-      case "prepared":
-        return new ConvexError({ embeddedUnfiled: { kind: unfile.kind, step: unfile.step } });
-      case "thrown": {
-        const { error, audiences, argued, files } = unfile.thrown;
-        return new ConvexError({
-          embeddedUnfiled: {
-            kind: unfile.kind,
-            error: Unfiled.#error(error),
-            audiences: audiences.map(({ table, row, refuse, message }) => ({
-              table,
-              row,
-              refuse: [...refuse],
-              message,
-            })),
-            argued: argued.map(({ argument, digest }) => ({ argument, digest })),
-            files: files.map(({ ordinal, storageId, sha256, size }) => ({
-              ordinal,
-              storageId,
-              sha256,
-              size,
-            })),
-          },
-        });
-      }
-      case "judged":
-        return new ConvexError({
-          embeddedUnfiled: {
-            kind: unfile.kind,
-            judgment: Unfiled.#judgment(unfile.judgment),
-            ...(unfile.admission === undefined ? {} : { admission: unfile.admission }),
-          },
-        });
+    const { stackTraceLimit } = Error;
+    Error.stackTraceLimit = 0;
+    try {
+      return new ConvexError({ embeddedUnfiled: Unfiled.#value(unfile) });
+    } finally {
+      Error.stackTraceLimit = stackTraceLimit;
     }
   }
 
-  static decode(this: void, error: unknown): Unfile | undefined {
-    if (!(error instanceof ConvexError)) return undefined;
-    const data = record(record(error.data)?.embeddedUnfiled);
+  static #value(this: void, unfile: Unfile): Value {
+    switch (unfile.kind) {
+      case "prepared":
+        return { kind: unfile.kind, step: unfile.step };
+      case "thrown": {
+        const { error, audiences, argued, files } = unfile.thrown;
+        return {
+          kind: unfile.kind,
+          error: Unfiled.#error(error),
+          audiences: audiences.map(({ table, row, refuse, message }) => ({
+            table,
+            row,
+            refuse: [...refuse],
+            message,
+          })),
+          argued: argued.map(({ argument, digest }) => ({ argument, digest })),
+          files: files.map(({ ordinal, storageId, sha256, size }) => ({
+            ordinal,
+            storageId,
+            sha256,
+            size,
+          })),
+        };
+      }
+      case "judged":
+        return {
+          kind: unfile.kind,
+          judgment: Unfiled.#judgment(unfile.judgment),
+          ...(unfile.admission === undefined ? {} : { admission: unfile.admission }),
+        };
+    }
+  }
+
+  static decode(this: void, input: unknown): Unfile | undefined {
+    const data = record(record(input instanceof ConvexError ? input.data : input)?.embeddedUnfiled);
     switch (data?.kind) {
       case "prepared": {
         const step = decodeValue(data.step);

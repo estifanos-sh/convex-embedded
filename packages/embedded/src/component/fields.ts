@@ -1046,6 +1046,7 @@ export const push = mutation({
   get returns() {
     return v.union(
       crossAnswerValidator(),
+      v.object({ embeddedUnfiled: v.any() }),
       v.object({ kept: v.union(forwardedValidator(), v.literal("reclaimed"), v.null()) }),
     );
   },

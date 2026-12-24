@@ -240,6 +240,12 @@ export class Call {
     const crossed = await this.ctx.runMutation(this.installation.component.fields.push, {
       request: crossing,
     });
+    if ("embeddedUnfiled" in crossed) {
+      const unfiled = Unfiled.decode(crossed);
+      if (unfiled === undefined)
+        throw hostedError("EMBEDDED_INVARIANT", "a crossing answered no verdict it is known by");
+      throw Unfiled.encode(unfiled);
+    }
     if (!("final" in crossed))
       throw hostedError("EMBEDDED_INVARIANT", "a batch's crossing answered a forwarded call's");
     return crossed;

@@ -540,12 +540,16 @@ Hold:
     writes of what the crossing rendered run inside it, as plain Convex's mutation reads and writes
     its own rows once. One crossing a run, and a rolled run files its judgment in one more: the
     nested call commits a run only with its record filed as ran, so the crossing after the run
-    judges every other record and throws that judgment, one of `stale` (an argument it prepares is
-    not the one the run was handed, carrying no value it prepared), refused (its audit's error and
-    its held fields' verdicts, an id it may not file (fields/ids.yaml, Prefix), or a limit the
-    crossing met) or again (the record already filed or
-    reclaimed, or its view unread, which the filing crossing answers as it finds it), a run that
-    threw crossing once to be judged; the nested call rolls back, and the push runs the same body
+    judges every other record, one of `stale` (an argument it prepares is not the one the run
+    was handed, carrying no value it prepared), refused (its audit's error and its held fields'
+    verdicts, an id it may not file (fields/ids.yaml, Prefix), or a limit the crossing met) or
+    again (the record already filed or reclaimed, or its view unread, which the filing crossing
+    answers as it finds it), a run that threw crossing once to be judged; a crossing that wrote
+    nothing answers its judgment, or what it prepared, as a value, and one that wrote throws it
+    to undo its writes, for Convex runs the next call in the context of one that returned and
+    builds it again after one that threw (convex-backend
+    `crates/isolate/src/environment/udf/mod.rs`); the nested call throws the judgment on, with
+    no stack, since no application reads it, and rolls back, and the push runs the same body
     outside it on the session and facts it resolved, reading no row and no field state, and crosses
     once to file that judgment, on the admission row the crossing that judged it read, which stays
     in the transaction's read set past the rollback (convex-backend

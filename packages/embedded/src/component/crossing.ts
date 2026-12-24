@@ -64,7 +64,7 @@ import { View } from "./sequenced/view";
 import { stamp, Author } from "./sequenced/author";
 import { Uploads } from "./uploads";
 import type { Carried } from "./carried";
-import { Unfiled } from "./unfiled";
+import { Unfiled, type Unfile } from "./unfiled";
 import { digest } from "./chunked/version";
 import type { pushedValidator } from "./pushed";
 import { Row } from "../sequence/fold/row";
@@ -481,22 +481,32 @@ export class Cross {
   }
 
   /** {@link Hold} */
-  async run(): Promise<CrossAnswer> {
+  async run(): Promise<CrossAnswer | { embeddedUnfiled: Value }> {
     const { run } = this.args;
     if (run === undefined || run.kind === "judged") return await this.#run();
+    const meter = new Meter(this.ctx);
+    const standing = await meter.used();
     try {
       return await this.#run();
     } catch (error) {
-      const judgment = await this.#thrown(error);
-      if (judgment === undefined) throw error;
+      const own = Unfiled.decode(error);
+      const judgment =
+        own === undefined
+          ? await this.#refused(error)
+          : own.kind === "judged"
+            ? own.judgment
+            : undefined;
       // docs/spec/sync/retention.yaml, Retired
       const read = this.#viewed?.admission;
       const admission = read?.ended === undefined ? decodeValue(read) : undefined;
-      throw Unfiled.encode({
-        kind: "judged",
-        judgment,
-        ...(admission === undefined ? {} : { admission }),
-      });
+      const unfiled: Unfile | undefined =
+        judgment === undefined
+          ? own
+          : { kind: "judged", judgment, ...(admission === undefined ? {} : { admission }) };
+      if (unfiled === undefined) throw error;
+      const answer = Unfiled.encode(unfiled);
+      if (own === undefined || Meter.wrote(standing, await meter.used())) throw answer;
+      return answer.data;
     }
   }
 
@@ -927,9 +937,7 @@ export class Cross {
   }
 
   /** {@link Hold} */
-  async #thrown(error: unknown): Promise<Judgment | undefined> {
-    const unfiled = Unfiled.decode(error);
-    if (unfiled !== undefined) return unfiled.kind === "judged" ? unfiled.judgment : undefined;
+  async #refused(error: unknown): Promise<Judgment | undefined> {
     const data = recordOf(((await new Meter(this.ctx).refuse(error)) ?? Object(error)).data);
     if (
       data?.code !== "EMBEDDED_INADMISSIBLE" ||

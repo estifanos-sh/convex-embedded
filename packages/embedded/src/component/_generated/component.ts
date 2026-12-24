@@ -1133,6 +1133,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             segments: Array<{ ms: number; name: string }>;
             unbound?: true;
           }
+        | { embeddedUnfiled: any }
         | { kept: { value: any } | "reclaimed" | null },
         Name
       >;
