@@ -286,11 +286,7 @@ export class Replays {
     const answered = await this.#forwarded(ctx, authored, crossed);
     const { component } = this.mutation.installation;
     const kept = await new Forwards(component).file(ctx, { ...forward, outcome: answered });
-    if (kept !== null)
-      throw Nest.part(
-        token,
-        keptCrossing.encode(kept === "reclaimed" ? { reclaimed: true } : kept),
-      );
+    if (kept !== null) throw Nest.part(token, keptCrossing.encode(kept));
     return answered;
   }
 

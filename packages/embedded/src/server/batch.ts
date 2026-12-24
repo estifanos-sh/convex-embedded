@@ -1074,7 +1074,12 @@ export type ForwardOutcome = Infer<ReturnType<typeof outcomeValidator>>;
 
 /** docs/spec/storage/outbox.md, Twice, Late */
 export const keptValidator = () =>
-  v.union(outcomeValidator(), v.object({ reclaimed: v.literal(true) }));
+  v.union(
+    outcomeValidator(),
+    v.object({ reclaimed: v.literal(true) }),
+    /** docs/spec/sync/reset.md, Pushed */
+    v.object({ moved: v.literal(true) }),
+  );
 export type Kept = Infer<ReturnType<typeof keptValidator>>;
 export const keptCrossing = new Crossed(keptValidator);
 
@@ -1090,6 +1095,8 @@ export const mutationTransportValidator = () =>
         /** docs/spec/fields/base.yaml, Restart */
         crossed: v.boolean(),
         next: v.optional(v.number()),
+        /** docs/spec/sync/reset.md, Pushed */
+        epoch: v.union(v.string(), v.null()),
         /** docs/spec/errors/codes.yaml, Forged */
         token: v.string(),
       }),

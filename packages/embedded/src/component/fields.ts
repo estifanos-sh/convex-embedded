@@ -1046,6 +1046,8 @@ export const push = mutation({
       replicaId: v.string(),
       mutationId: v.string(),
       next: v.optional(v.number()),
+      /** docs/spec/sync/reset.md, Pushed; docs/spec/mutations/online.yaml, Barrier */
+      epoch: v.optional(v.union(v.string(), v.null())),
       outcome: outcomeValidator(),
     });
     return { request: v.union(crossingValidator(), v.object({ forwarded })) };
@@ -1054,21 +1056,24 @@ export const push = mutation({
     return v.union(
       crossAnswerValidator(),
       v.object({ embeddedUnfiled: v.any() }),
-      v.object({ kept: v.union(outcomeValidator(), v.literal("reclaimed"), v.null()) }),
+      v.object({
+        kept: v.union(outcomeValidator(), v.literal("reclaimed"), v.literal("moved"), v.null()),
+      }),
     );
   },
   handler: async (ctx, { request }) => {
     if (!("forwarded" in request)) return await new Cross(ctx, request).run();
     // docs/spec/storage/outbox.md, Twice
-    const { replicaId, mutationId, next, outcome } = request.forwarded;
+    const { replicaId, mutationId, next, epoch, outcome } = request.forwarded;
     const { hex: writer } = ReplicaName.held(replicaId).writer;
-    const kept = await Receipts.forwarded(
-      ctx.db,
-      await Replicas.row(ctx.db, writer),
-      { writer, forwarded: mutationId, next },
-      outcome,
-    );
-    return { kept };
+    const row = await Replicas.row(ctx.db, writer);
+    const forward = { writer, forwarded: mutationId, next };
+    const told = await Receipts.told(ctx.db, row, forward);
+    if (told !== undefined) return { kept: told };
+    if (epoch !== undefined && (await new Stamp(ctx.db).moved(epoch)))
+      return { kept: "moved" as const };
+    await Receipts.keep(ctx.db, row, forward, outcome);
+    return { kept: null };
   },
 });
 

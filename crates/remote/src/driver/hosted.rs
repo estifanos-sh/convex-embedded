@@ -7,7 +7,7 @@ use crate::sync::{
     ConvexError, FunctionResult, QueryId, SessionRequestSeqNumber, SubscriberId, SyncClient,
     Timestamp, UdfPath,
 };
-use crate::{ConvexArgs, RemoteResult};
+use crate::{ConvexArgs, RemoteError, RemoteResult};
 
 use super::ops::Waiter;
 use super::session::Session;
@@ -33,6 +33,10 @@ enum Forward {
     Sent,
     /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
     Unbound,
+    /// docs/spec/sync/reset.md, Pushed
+    Moved,
+    /// docs/spec/sync/reset.md, Pushed, Foreign
+    Unnamed,
 }
 
 impl Hosted {
@@ -119,17 +123,35 @@ impl Hosted {
         self.forwards.insert(call, Forward::Sent);
     }
 
+    /// docs/spec/sync/reset.md, Pushed
+    pub(crate) fn unnamed(&mut self, call: u64) {
+        self.forwards.insert(call, Forward::Unnamed);
+    }
+
     /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
     pub(crate) fn rebind(&mut self, session: &mut Session) {
-        self.forwards.retain(|call, forward| match forward {
-            Forward::Sent => true,
-            Forward::Unbound => {
-                session.effects.push(Effect::Answer {
-                    call: *call,
-                    answer: Ok(Answered::Unbound),
-                });
-                false
-            }
+        self.again(session, |forward| matches!(forward, Forward::Unbound));
+    }
+
+    /// docs/spec/sync/reset.md, Pushed, Held
+    pub(crate) fn stood(&mut self, session: &mut Session) {
+        self.again(session, |forward| {
+            matches!(forward, Forward::Moved | Forward::Unnamed)
+        });
+    }
+
+    fn again(&mut self, session: &mut Session, freed: impl Fn(&Forward) -> bool) {
+        self.forwards.retain(|call, forward| {
+            let answer = match forward {
+                _ if !freed(forward) => return true,
+                Forward::Unnamed => Err(RemoteError::Closed),
+                Forward::Sent | Forward::Unbound | Forward::Moved => Ok(Answered::Unbound),
+            };
+            session.effects.push(Effect::Answer {
+                call: *call,
+                answer,
+            });
+            false
         });
     }
 
@@ -163,9 +185,16 @@ impl Hosted {
         result: FunctionResult,
         ts: Option<Timestamp>,
     ) {
-        if self.forwards.remove(&call).is_some() && unbound(&result) {
-            self.forwards.insert(call, Forward::Unbound);
-            return;
+        if self.forwards.remove(&call).is_some() {
+            if told(&result, "unbound") {
+                self.forwards.insert(call, Forward::Unbound);
+                return;
+            }
+            if told(&result, "moved") {
+                session.base.moved();
+                self.forwards.insert(call, Forward::Moved);
+                return;
+            }
         }
         match ts {
             Some(ts) if matches!(result, FunctionResult::Value(_)) => {
@@ -229,6 +258,7 @@ impl Hosted {
     /// docs/spec/sync/remote.yaml, Ended
     pub(crate) fn ended(&mut self, session: &mut Session) {
         self.rebind(session);
+        self.stood(session);
         self.forwards.clear();
         for (call, _, result) in std::mem::take(&mut self.landing) {
             session.effects.push(Effect::Answer {
@@ -246,13 +276,13 @@ impl Hosted {
     }
 }
 
-/// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
-fn unbound(result: &FunctionResult) -> bool {
+/// docs/spec/sync/auth/switch.yaml, `PartitionedLane`; docs/spec/sync/reset.md, Pushed
+fn told(result: &FunctionResult, name: &str) -> bool {
     let FunctionResult::Value(returned) = result else {
         return false;
     };
     matches!(returned.value(), Ok(value::Value::Object(answer))
-        if answer.get("unbound") == Some(&value::Value::Boolean(true)))
+        if answer.get(name) == Some(&value::Value::Boolean(true)))
 }
 
 /// docs/spec/sync/remote.yaml, Called

@@ -459,6 +459,11 @@ impl SyncClient {
         std::mem::take(&mut self.reset_refused)
     }
 
+    /// docs/spec/sync/reset.md, Pushed, Restamped
+    pub(crate) const fn moved(&mut self) {
+        self.reset_refused = true;
+    }
+
     /// docs/spec/sync/link.yaml, Requests
     pub fn number_from(&mut self, next: SessionRequestSeqNumber) {
         self.next_request_id = self.next_request_id.max(next);

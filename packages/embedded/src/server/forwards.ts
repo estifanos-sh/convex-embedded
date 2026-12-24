@@ -1,7 +1,7 @@
 import type { FunctionArgs, GenericDataModel, GenericMutationCtx } from "convex/server";
 
 import { hostedError } from "../lib/error";
-import type { ForwardOutcome } from "./batch";
+import type { Kept } from "./batch";
 import type { EmbeddedComponent } from "./define";
 
 type Forwarded = Extract<
@@ -13,14 +13,16 @@ type Forwarded = Extract<
 export class Forwards {
   constructor(private readonly component: EmbeddedComponent) {}
 
-  /** docs/spec/storage/outbox.md, Twice, Late */
+  /** docs/spec/storage/outbox.md, Twice, Late; docs/spec/sync/reset.md, Pushed */
   async file(
     ctx: Pick<GenericMutationCtx<GenericDataModel>, "runMutation">,
     forwarded: Forwarded,
-  ): Promise<ForwardOutcome | "reclaimed" | null> {
+  ): Promise<Kept | null> {
     const receipt = await ctx.runMutation(this.component.fields.push, { request: { forwarded } });
     if (!("kept" in receipt))
       throw hostedError("EMBEDDED_INVARIANT", "a forwarded call's receipt answered a batch's");
-    return receipt.kept;
+    const { kept } = receipt;
+    if (kept === "reclaimed") return { reclaimed: true };
+    return kept === "moved" ? { moved: true } : kept;
   }
 }

@@ -2180,6 +2180,7 @@ export class Growth {
       "after",
       "before",
       "wedged",
+      "late",
     ] as const) {
       const listed = Replay.listed(UNOWNED[way]) !== undefined;
       const lines = wrong.get(way) ?? [];
@@ -2621,7 +2622,7 @@ export class Growth {
     });
     // docs/spec/storage/outbox.md, Twice: a forward is filed at the counter after `readyThrough`.
     const forwarded = await late({ ready: 10, passed: 11 }, async (ctx, row) => {
-      await Reflect.apply(Receipts.forwarded, undefined, [
+      await Reflect.apply(Receipts.keep, undefined, [
         ctx.db,
         row,
         { writer, forwarded: "late" },
@@ -2669,7 +2670,7 @@ export class Growth {
           receipts.file(fitted(0, 7));
           await receipts.kept(row);
           if (lowering === "forwarded")
-            await Reflect.apply(Receipts.forwarded, undefined, [
+            await Reflect.apply(Receipts.keep, undefined, [
               ctx.db,
               await Reflect.apply(Replicas.row, undefined, [ctx.db, writer]),
               { writer, forwarded: "near" },
@@ -2743,7 +2744,7 @@ export class Growth {
           [ctx.db, writer],
         );
         await grown.receipts.kept(grown.row, { retiredForwards: widest.retiredForwards });
-        await Reflect.apply(Receipts.forwarded, undefined, [
+        await Reflect.apply(Receipts.keep, undefined, [
           ctx.db,
           await row(),
           { writer, forwarded: "near" },

@@ -444,8 +444,16 @@ names the epoch its store replicated too, though the deployment runs it. The one
 files or finds its receipt (storage/outbox.md, Twice) judges it, and runs whatever its handler came
 to, so the epoch costs a forward no call more. The receipt answers first: a call the deployment ran
 is answered as it ran. Any other forward that meets state not current, a reset running among it, or
-state of another epoch than it names is answered `moved`, its run unwound and nothing filed. No
-epoch and the first stamp's are one here, as for a push (Adopted). `moved` is a value of the answer
+state of another epoch than it names is answered `moved`, its run unwound and nothing filed. What is
+current here is what the identity read finds current (Current), read of the same row, so a forward
+sent again on that read's answer is not answered `moved` for the state it read. The unwound run
+begins and revives no reset, whatever its handler wrote (Hosted): the `reset` a device sends on its
+identity read's answer does (Begin), and it goes while a forward waits at its barrier. No epoch and
+the first stamp's are one here, as for a push (Adopted), so a store that names none sends no forward
+until its session's identity read has answered: another deployment in its first epoch, whose name
+that answer tells apart (Foreign), would take a call made of the state of the one before. The limit:
+a store that names none cannot tell the deployment it read from one wiped and stamped again under the
+same name. `moved` is a value of the answer
 beside `unbound` and `reclaimed`, never an error, since a handler may throw an error of any data
 (errors/codes.yaml, Forged). A forward whose run crosses one of Convex's limits never reaches that
 call and is answered the limit, whatever its epoch (sync/push.yaml, Forward).

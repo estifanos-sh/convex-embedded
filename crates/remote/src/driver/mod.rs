@@ -1727,7 +1727,11 @@ impl RemoteDriver {
                 forward,
             } => {
                 let sent = if let Some((forwarding, witness)) = forward {
-                    self.forward(path, args, forwarding, *witness)
+                    let Some(epoch) = self.names()? else {
+                        self.hosted.unnamed(call);
+                        return Ok(Next::Turn);
+                    };
+                    self.forward(path, args, forwarding, (*witness, &epoch))
                 } else {
                     path.parse::<UdfPath>()
                         .map(|path| (path, std::mem::take(args)))
@@ -1835,13 +1839,22 @@ impl RemoteDriver {
         self.session.effects.push(Effect::Answer { call, answer });
     }
 
+    /// docs/spec/sync/reset.md, Pushed
+    fn names(&self) -> RemoteResult<Option<storage::Epoch>> {
+        let read = self.session.ops.watching();
+        Ok(self
+            .session
+            .epoch()?
+            .filter(|epoch| read || matches!(epoch, storage::Epoch::Named(_))))
+    }
+
     /// docs/spec/sync/push.yaml, Forward
     fn forward(
         &self,
         function: &str,
         args: &mut ConvexArgs,
         forwarding: &Forward,
-        witness: storage::Witness,
+        (witness, epoch): (storage::Witness, &storage::Epoch),
     ) -> RemoteResult<(UdfPath, ConvexArgs)> {
         let session = &self.session;
         let replica = crate::push::ReplicaId::held(forwarding.replica)?;
@@ -1859,6 +1872,7 @@ impl RemoteDriver {
             sends: match &forwarding.sends {
                 Sends::Call => crate::push::Sent::Call {
                     crossed: witness.crossed(),
+                    epoch,
                     function,
                     args: std::mem::take(args),
                 },
@@ -2389,7 +2403,10 @@ impl RemoteDriver {
             Waiter::Carry => self.carries.answered(&result, tick),
             // docs/spec/sync/remote.yaml, Identified
             Waiter::Stamp | Waiter::Epoch if self.authenticating() => {}
-            Waiter::Stamp | Waiter::Epoch => self.session.resend()?,
+            Waiter::Stamp | Waiter::Epoch => {
+                self.session.resend()?;
+                self.hosted.stood(&mut self.session);
+            }
             Waiter::Identity { .. } => {
                 return Err(RemoteError::protocol(
                     "a mutation answer names an identity query",
@@ -2453,6 +2470,7 @@ impl RemoteDriver {
             self.pushes.rebind();
             self.uploads.rebind();
             self.hosted.rebind(&mut self.session);
+            self.hosted.stood(&mut self.session);
         }
         if accepted
             && let Identity::Paused { held, .. } | Identity::Unaccepted { held, .. } =

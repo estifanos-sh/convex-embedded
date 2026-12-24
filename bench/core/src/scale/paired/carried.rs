@@ -49,6 +49,9 @@ enum Way {
     Ran,
     /// Sent and unanswered when the reset lands that empties his store in place.
     InFlight,
+    /// Sent before a reset and run after it began, its answer heard before his device learns of the
+    /// reset any other way.
+    Late,
     /// Made offline, his app closed and opened with its store whole.
     Whole,
 }
@@ -58,7 +61,7 @@ impl Way {
     const fn in_place(self) -> bool {
         matches!(
             self,
-            Self::Corrupt | Self::Reset | Self::Sent | Self::Ran | Self::InFlight
+            Self::Corrupt | Self::Reset | Self::Sent | Self::Ran | Self::InFlight | Self::Late
         )
     }
 }
@@ -182,6 +185,35 @@ fn flying(world: &mut World, (name, args): (&str, &Value)) -> Result<u32, String
     }
 }
 
+/// A reset begun, then Bob's call of `name` kept from the deployment until now run and answered: his
+/// device sends it again under its mutation id, naming the epoch it then holds.
+fn late(world: &mut World, name: &str) -> Result<(), String> {
+    world.socket.rotate()?;
+    world.socket.heard = Some(Vec::new());
+    let World { socket, peers, .. } = world;
+    let bob = peers.get_mut(1).ok_or("no such device")?;
+    socket.seat(bob.session);
+    socket.unwithhold(&mut bob.driven)?;
+    world.settle()?;
+    let sent = forwards(world, name);
+    let named = |frame: &str| {
+        let frame: Json = serde_json::from_str(frame).map_err(|error| error.to_string())?;
+        Ok::<_, String>(frame["args"][0]["request"]["epoch"].clone())
+    };
+    let [(first, call), (again, resent)] = sent.as_slice() else {
+        return Err(format!(
+            "bob's call was sent {} times, not twice",
+            sent.len()
+        ));
+    };
+    if call != resent || named(first)? == named(again)? {
+        return Err(format!(
+            "bob's call was sent again as {again}, first as {first}"
+        ));
+    }
+    Ok(())
+}
+
 /// Bob's calls of `name` made in order and carried as `way` says, the first sent where the way
 /// sends one, while the other member writes `theirs`.
 fn carried(
@@ -197,6 +229,14 @@ fn carried(
         Way::Sent => calls.push(severed(world, sent()?, Dies::Unsent)?),
         Way::Ran => calls.push(severed(world, sent()?, Dies::Ran { first: None })?),
         Way::InFlight => calls.push(flying(world, sent()?)?),
+        Way::Late => {
+            // Alone, so no other device's identity read begins the reset for it.
+            world.network(0, false)?;
+            world.socket.withhold("embedded:push");
+            let (name, args) = sent()?;
+            calls.push(drive(world, CallKind::Mutation, name, args)?);
+            world.settle()?;
+        }
         _ => {
             world.network(1, false)?;
             if way == Way::Reset {
@@ -217,9 +257,9 @@ fn carried(
             ));
         }
     }
-    if way == Way::InFlight
-        && let Some(theirs) = theirs
-    {
+    // The reset reaches a device still online, its call unanswered on the socket that brings it.
+    let online = matches!(way, Way::InFlight | Way::Late);
+    if online && let Some(theirs) = theirs {
         world.socket.write(PUT, theirs)?;
     }
     match way {
@@ -234,15 +274,13 @@ fn carried(
         }
         Way::Corrupt | Way::Sent | Way::Ran => corrupted(world)?,
         Way::Reset | Way::InFlight => world.socket.rotate()?,
+        Way::Late => late(world, name)?,
         Way::Whole => world.restart_between(1, false, &|_| Ok(()))?,
     }
-    if way != Way::InFlight
-        && let Some(theirs) = theirs
-    {
+    if !online && let Some(theirs) = theirs {
         world.socket.write(PUT, theirs)?;
     }
-    // The reset reaches a device still online, its call unanswered on the socket that brings it.
-    if way != Way::InFlight {
+    if !online {
         world.network(1, true)?;
     }
     world.settle()?;
@@ -743,6 +781,11 @@ fn fielded(pack: &str, program: &str, dir: &Path) -> bool {
             1,
             Way::InFlight,
             "flying: the same of a call sent and unanswered when a deployment's reset emptied its store",
+        ),
+        (
+            1,
+            Way::Late,
+            "late: the same of a call sent before a reset and run after it began, told it moved and sent again once, no other device there to begin the reset",
         ),
         (
             1,

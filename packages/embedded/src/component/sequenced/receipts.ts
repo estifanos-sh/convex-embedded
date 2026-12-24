@@ -298,22 +298,32 @@ export class Receipts {
   }
 
   /** {@link Twice} */
-  static async forwarded(
+  static async told(
     this: void,
     db: MutationCtx["db"],
     row: Doc<"admissions"> | null,
     { writer, forwarded, next }: { writer: string; forwarded: string; next: number | undefined },
-    outcome: ForwardOutcome,
-  ): Promise<ForwardOutcome | "reclaimed" | null> {
-    const key = { writer, ready: (row?.readyThrough ?? -1) + 1, forwarded };
+  ): Promise<ForwardOutcome | "reclaimed" | undefined> {
     const parts = await db
       .query("receipts")
-      .withIndex(FORWARDED, (q) => q.eq("writer", key.writer).eq("forwarded", key.forwarded))
+      .withIndex(FORWARDED, (q) => q.eq("writer", writer).eq("forwarded", forwarded))
       .collect();
     if (parts.length > 0) return Receipts.#outcome(parts.map((part) => Receipts.#forwarded(part)));
     // docs/spec/storage/outbox.md, Late
     if (row?.ended !== undefined || (next !== undefined && next <= (row?.acked ?? -1)))
       return "reclaimed";
+    return undefined;
+  }
+
+  /** {@link Twice} */
+  static async keep(
+    this: void,
+    db: MutationCtx["db"],
+    row: Doc<"admissions"> | null,
+    { writer, forwarded }: { writer: string; forwarded: string },
+    outcome: ForwardOutcome,
+  ): Promise<void> {
+    const key = { writer, ready: (row?.readyThrough ?? -1) + 1, forwarded };
     const text = JSON.stringify(convexToJson("value" in outcome ? outcome.value : outcome.refused));
     const kept = (part: number, slice: string) => ({
       ...key,
@@ -335,7 +345,6 @@ export class Receipts {
     }
     const retireAt = row === null ? undefined : Receipts.#lower(row.retireAt, key.ready);
     if (row !== null && retireAt !== undefined) await db.patch("admissions", row._id, { retireAt });
-    return null;
   }
 
   /** {@link Twice} */

@@ -980,6 +980,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             | {
                 forwarded: {
+                  epoch?: string | null;
                   mutationId: string;
                   next?: number;
                   outcome:
@@ -1145,6 +1146,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               | { value: any }
               | { refused: { data?: any; message: string } }
               | "reclaimed"
+              | "moved"
               | null;
           },
         Name

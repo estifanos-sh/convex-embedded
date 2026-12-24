@@ -119,14 +119,24 @@ export class Stamp {
 
   /** {@link Pushed}, {@link Adopted} */
   static pushed(this: void, row: Stood, epoch: string | null): void {
-    const held = Stamp.#epoch(row);
-    const refused = epoch === null ? held !== undefined && !Stamp.#first(row) : epoch !== held;
-    if (refused)
+    if (!Stamp.#names(row, epoch))
       throw new ConvexError({
         code: EMBEDDED_PROTOCOL_MISMATCH,
         expected: [CURRENT_WIRE_CONTRACT_ID],
         message: "The push names another epoch of the deployment's embedded state than it holds.",
       });
+  }
+
+  /** {@link Pushed}, {@link Adopted} */
+  static #names(this: void, row: Stood, epoch: string | null): boolean {
+    const held = Stamp.#epoch(row);
+    return epoch === null ? held === undefined || Stamp.#first(row) : epoch === held;
+  }
+
+  /** {@link Pushed} */
+  async moved(epoch: string | null): Promise<boolean> {
+    const contract = await Contract.open(this.db);
+    return (await contract.stance()) !== "current" || !Stamp.#names(contract.row, epoch);
   }
 
   /** {@link Current}, {@link Epoch} */

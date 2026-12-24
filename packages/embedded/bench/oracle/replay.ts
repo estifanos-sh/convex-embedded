@@ -346,6 +346,7 @@ export const UNOWNED = {
   after: "a device's record after a plain write's ids",
   before: "a device's record a settle refuses beside a plain write's ids",
   wedged: "a row a plain write's ids wedged",
+  late: "a call the deployment runs, made before a reset and sent after it",
 } as const;
 type Unowned = keyof typeof UNOWNED;
 /** An item of what a value must leave: its text, the held item whose `_id` it keeps or none, and
@@ -1522,17 +1523,18 @@ export class Replay {
    * write. A replicated mutation writes such a value itself, and one writes back an item another
    * write deleted. A tree a plain mutation listed child first keeps every node through the next
    * replicated write (docs/spec/fields/log.yaml, Spliced). Answers what each {@link UNOWNED} got
-   * wrong. */
+   * wrong. A call made before a reset is told it moved, and writes nothing until it is sent again
+   * (docs/spec/sync/reset.md, Pushed). */
   async unowned(): Promise<{ failures: Failure[]; wrong: Map<Unowned, string[]> }> {
     const failures: Failure[] = [];
     const wrong = new Map<Unowned, string[]>();
     for (const { name, field, value, gives } of LEFT)
       for (const way of field === REFS
-        ? (["hosted", "written", "returned", "before", "after", "wedged"] as const)
+        ? (["hosted", "written", "returned", "before", "after", "wedged", "late"] as const)
         : field === OUTLINE && name === CHILD_FIRST
           ? (["hosted", "written", "before", "after"] as const)
-          : (["hosted", "written", "returned"] as const)) {
-        if (way === "returned" && name !== "an item more") continue;
+          : (["hosted", "written", "returned", "late"] as const)) {
+        if ((way === "returned" || way === "late") && name !== "an item more") continue;
         const said = await new Replay(this.seed).#unowned(field, value, gives, way, name);
         if (said.failure !== undefined) failures.push(said.failure);
         const row = way === "hosted" && name === CHILD_FIRST ? "reordered" : way;
@@ -1597,7 +1599,8 @@ export class Replay {
             if (wrong === undefined && (!stands || now.length !== given.length))
               wrong = `the row holds ${JSON.stringify(now)}`;
           };
-          if (way === "hosted" || way === "written" || way === "returned") await lay(two);
+          if (way === "hosted" || way === "written" || way === "returned" || way === "late")
+            await lay(two);
           else {
             const fold = new Fold(kind, Fold.TOP);
             const [first, clock] = this.#lay(key, id, fold, two, 0, granted, REPLICA, field);
@@ -1656,6 +1659,7 @@ export class Replay {
             await lay([...held]);
             left(held, [["a", 0], ["b"]]);
           }
+          if (way === "late") wrong ??= await this.#late(id, field, items, lay);
           if (way === "hosted" || way === "wedged") {
             const before = items();
             if (way === "hosted") await outside();
@@ -1686,6 +1690,94 @@ export class Replay {
       }
       return wrong === undefined ? {} : { wrong };
     });
+  }
+
+  /** docs/spec/sync/reset.md, Pushed: a call the deployment runs, spelling the items a list held
+   * before a reset, sent as the reset runs and after it, its store not emptied yet. Each is told it
+   * moved and leaves the row as it stood, another write's item with it; sent again, crossed, it
+   * writes nothing. One that ran before the reset is answered as it ran, and one made after it is
+   * taken. Answers what went wrong. */
+  async #late(
+    id: string,
+    field: string,
+    items: () => readonly Value[],
+    lay: (written: Value) => Promise<void>,
+  ): Promise<string | undefined> {
+    const forward = async (
+      mutationId: string,
+      value: Value,
+      epoch: string | null,
+      crossed: boolean,
+    ): Promise<Value> => {
+      const request = {
+        kind: "forward",
+        epoch,
+        replicaId: REPLICA,
+        mutationId: `${field}-${mutationId}`,
+        partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+        contract: CURRENT_WIRE_CONTRACT_ID,
+        crossed,
+        functionName: "notes:lay",
+        args: { id, field, value },
+      };
+      const answer = Registry.value(await this.#registry.mutation(App.PUSH, { request }));
+      await this.#registry.drain(JOBS);
+      return answer;
+    };
+    const epoch = (): string => {
+      const [stamp] = this.#store.docs("contracts");
+      return valueText(valueField(Registry.value(stamp?.status ?? null), "epoch"));
+    };
+    const reset = { request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID } };
+    await this.#registry.mutation(App.PUSH, reset);
+    await this.#registry.drain(JOBS);
+    const before = epoch();
+    const ran = await forward("ran", [...items(), { t: "ran" }], before, false);
+    const made = [...items(), { t: "late" }];
+    await this.#store.write(async (ctx) => {
+      const [stamp] = this.#store.docs("contracts");
+      if (stamp === undefined) return this.#fail("threw", "the reset left no stamp");
+      await ctx.db.patch("contracts", stamp._id, { wire: "another contract" });
+    });
+    const wrong: string[] = [];
+    const resets = async (): Promise<boolean> => {
+      const request = { kind: "identity", contractIds: [CURRENT_WIRE_CONTRACT_ID] };
+      const read = await this.#registry.query("embedded:pull", { request });
+      return valueField(Registry.value(read), "reset") !== undefined;
+    };
+    const standing = async (
+      what: string,
+      sent: () => Promise<Value>,
+      { moved, reads }: { moved: boolean; reads: boolean },
+    ) => {
+      if ((await resets()) !== reads)
+        wrong.push(`as ${what} was sent the identity read said ${reads ? "no" : "a"} reset runs`);
+      const stood = items().map((item) => valueField(item, "t") ?? null);
+      const answer = await sent().catch((error: unknown) => errorMessage(error));
+      const told = JSON.stringify(answer, int64s).slice(0, 160);
+      if (moved && !equalValues(answer, { moved: true })) wrong.push(`${what} answered ${told}`);
+      const now = items().map((item) => valueField(item, "t") ?? null);
+      if (!equalValues(now, stood))
+        wrong.push(`${what} left ${JSON.stringify(now)} of ${JSON.stringify(stood)}`);
+    };
+    const late = async () => await forward("late", made, before, false);
+    await standing("one sent before the reset began", late, { moved: true, reads: true });
+    if (epoch() !== before) wrong.push("a call told it moved began the reset");
+    await this.#registry.mutation(App.PUSH, reset);
+    await standing("one sent as the reset ran", late, { moved: true, reads: true });
+    await this.#registry.drain(JOBS);
+    await lay([...items(), { t: "other" }]);
+    await standing("one sent after the reset", late, { moved: true, reads: false });
+    const told = await forward("ran", [], before, false);
+    if (!equalValues(told, ran))
+      wrong.push(`one that ran before the reset is answered ${JSON.stringify(told, int64s)}`);
+    const again = async () => await forward("late", made, epoch(), true);
+    await standing("one sent again, crossed,", again, { moved: false, reads: false });
+    const held = items();
+    const next = await forward("next", [...held, { t: "next" }], epoch(), false);
+    if (!equalValues(next, { value: null }) || items().length !== held.length + 1)
+      wrong.push(`one made after the reset is answered ${JSON.stringify(next, int64s)}`);
+    return wrong.length === 0 ? undefined : wrong.join("; ");
   }
 
   /** docs/spec/fields/log.yaml, Listed: `n` lays of one row's logged `refs`, each pushed and
@@ -2325,6 +2417,7 @@ export class Replay {
             await this.#registry.mutation(App.PUSH, {
               request: {
                 kind: "forward",
+                epoch: this.#epoch ?? null,
                 replicaId: REPLICA,
                 mutationId:
                   at === 0 ? "a" : `${"b".repeat(NAMED - 2)}${String(at).padStart(2, "0")}`,
@@ -2387,6 +2480,7 @@ export class Replay {
                 .mutation(App.PUSH, {
                   request: {
                     kind: "forward",
+                    epoch: this.#epoch ?? null,
                     replicaId: REPLICA,
                     mutationId: each.repeat(bytes),
                     partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
@@ -3389,6 +3483,7 @@ export class Replay {
                 .mutation(App.PUSH, {
                   request: {
                     kind: "forward",
+                    epoch: this.#epoch ?? null,
                     replicaId: REPLICA,
                     mutationId: `forged-${name}-${signal}`,
                     partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
@@ -4384,6 +4479,7 @@ export class Replay {
           ] as const) {
             const request = {
               kind: "forward",
+              epoch: this.#epoch ?? null,
               replicaId: REPLICA,
               mutationId: key,
               partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
@@ -7876,6 +7972,7 @@ export class Replay {
               this.#counter += 1;
               const request = {
                 kind: "forward",
+                epoch: this.#epoch ?? null,
                 replicaId: REPLICA,
                 mutationId: `mapped-${this.#counter}`,
                 partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
@@ -10934,6 +11031,7 @@ export class Replay {
       const object = at === 0;
       const forward = (name: string): Record<string, Value> => ({
         kind: "forward",
+        epoch: this.#epoch ?? null,
         crossed: false,
         mutationId: `unobjected-${name}-${at}`,
         functionName: `notes:${name}`,
@@ -10987,6 +11085,7 @@ export class Replay {
     const before = written();
     const filed = await asked({
       kind: "forward",
+      epoch: this.#epoch ?? null,
       crossed: false,
       mutationId: "unobjected-file",
       functionName: "notes:optioned",
@@ -11009,6 +11108,7 @@ export class Replay {
       const from = this.#store.counted.normalized;
       const answered = await asked({
         kind: "forward",
+        epoch: this.#epoch ?? null,
         crossed: false,
         mutationId: `unobjected-parents-${count}`,
         functionName: "notes:optioned",
@@ -11030,6 +11130,7 @@ export class Replay {
     const spelt = written();
     const respelled = await asked({
       kind: "forward",
+      epoch: this.#epoch ?? null,
       crossed: false,
       mutationId: "unobjected-older",
       functionName: "notes:optioned",

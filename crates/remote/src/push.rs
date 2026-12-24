@@ -718,6 +718,8 @@ pub(crate) enum Sent<'a> {
     Call {
         /// docs/spec/fields/base.yaml, Restart
         crossed: bool,
+        /// docs/spec/sync/reset.md, Pushed
+        epoch: &'a Epoch,
         function: &'a str,
         args: crate::ConvexArgs,
     },
@@ -729,11 +731,13 @@ impl Forward<'_> {
         let forward = match self.sends {
             Sent::Call {
                 crossed,
+                epoch: named,
                 function,
                 args,
             } => Object::default()
                 .text("kind", "forward")
                 .value("crossed", Value::Boolean(crossed))
+                .value("epoch", epoch(named))
                 .text("functionName", function)
                 .value("args", Value::Object(args)),
             Sent::Refusal(refusal) => {

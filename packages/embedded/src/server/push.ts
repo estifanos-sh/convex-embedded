@@ -136,6 +136,8 @@ const pushRequestValidator = () =>
       ...waitingFields(),
       /** docs/spec/fields/base.yaml, Restart */
       crossed: v.boolean(),
+      /** docs/spec/sync/reset.md, Pushed */
+      epoch: v.union(v.string(), v.null()),
       functionName: v.string(),
       args: v.any(),
     }),
@@ -285,9 +287,10 @@ export class Push {
     ctx: Ctx,
     request: Extract<Request, { kind: "forward" }>,
   ): Promise<Kept | { unbound: true }> {
-    const waiting = await Push.#waiting(ctx, request);
-    if (waiting === undefined) return { unbound: true };
-    const { functionName } = request;
+    const key = await Push.#waiting(ctx, request);
+    if (key === undefined) return { unbound: true };
+    const { functionName, epoch } = request;
+    const waiting = { ...key, epoch };
     const token = Nest.token();
     try {
       ensureReplicated(this.installation.manifest, functionName, "mutation");
@@ -347,14 +350,17 @@ export class Push {
   }
 
   /** docs/spec/storage/outbox.md, Twice; {@link Barrier} */
-  async #refused(ctx: Ctx, waiting: ForwardKey, error: unknown): Promise<Kept> {
+  async #refused(
+    ctx: Ctx,
+    waiting: ForwardKey & { readonly epoch?: string | null },
+    error: unknown,
+  ): Promise<Kept> {
     const meter = new Meter(ctx);
     try {
       const { requestId } = await ctx.meta.getRequestMetadata();
       const outcome = { refused: redacted((await meter.refuse(error)) ?? error, requestId) };
       const forwards = new Forwards(this.installation.component);
-      const kept = await forwards.file(ctx, { ...waiting, outcome });
-      return kept === "reclaimed" ? { reclaimed: true } : (kept ?? outcome);
+      return (await forwards.file(ctx, { ...waiting, outcome })) ?? outcome;
     } catch (unfiled) {
       throw (await meter.refuse(unfiled)) ?? unfiled;
     }
