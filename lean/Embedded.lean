@@ -97,3 +97,4 @@ import Embedded.Marked
 import Embedded.Plain
 import Embedded.Told
 import Embedded.Moved
+import Embedded.Straight
