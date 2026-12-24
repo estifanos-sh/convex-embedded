@@ -8790,7 +8790,7 @@ export class Replay {
    * handler keeps. */
   async #wrote(
     key: string,
-    name: "body" | "rich",
+    name: "body" | "rich" | typeof TASKS,
     value: Value,
     byte: string,
     { made, past }: { readonly made?: HeldSent; readonly past?: string } = {},
@@ -8801,8 +8801,8 @@ export class Replay {
     const sent =
       past === undefined
         ? this.#sent(
-            "edit",
-            { key, field: name, value },
+            name === TASKS ? "lay" : "edit",
+            name === TASKS ? { id: rows.rowId, field: name, value } : { key, field: name, value },
             rows.counter,
             key,
             false,
@@ -8831,7 +8831,7 @@ export class Replay {
   /** The record of `writer`'s device typing `value` over the note `key`'s `name` as it stands. */
   async #made(
     key: string,
-    name: "body" | "rich",
+    name: "body" | "rich" | typeof TASKS,
     value: Value,
     writer: string,
     counter = 0,
@@ -8953,7 +8953,7 @@ export class Replay {
    * at `shown` and `others` began, and asks once they ended, `barred` meanwhile or not: whether a
    * device holding that version, and one holding none of it, is handed `secret`. */
   async #taken(
-    name: "body" | "rich",
+    name: "body" | "rich" | typeof TASKS,
     shown: Value,
     others: (replay: Replay, key: string) => Promise<() => Promise<void>>,
     secret: string,
@@ -8968,6 +8968,8 @@ export class Replay {
     if (barred) await this.#registry.mutation("notes:label", { id, label: "barred" });
     await end();
     if (barred) await this.#registry.mutation("notes:label", { id, label: "readmitted" });
+    if (name === TASKS && Replay.#spells(this.#rowValue(key, name), secret))
+      this.#fail("threw", `the write that took ${secret} from ${name} did not land`);
     const again = await this.#disclosing(id, "admitted", { id });
     const told = async (held?: Value): Promise<string> => {
       const answer = await this.#follow(id, again, name, held);
@@ -9693,8 +9695,18 @@ export class Replay {
                 await replay.#wrote(key, name, shown, "e3");
               };
             };
+          // An item's text, and what typed into it passes one chunk's characters and so re-keys it.
+          const filled = "shown ".repeat(682);
+          const more = "typed ".repeat(342);
           // docs/spec/fields/log.yaml, Follow; lean/Embedded/Told.lean, follow_untold
-          const takes: readonly [string, "body" | "rich", Value, Others, boolean, string][] = [
+          const takes: readonly [
+            string,
+            "body" | "rich" | typeof TASKS,
+            Value,
+            Others,
+            boolean,
+            string,
+          ][] = [
             [
               "typed and left",
               "body",
@@ -9747,6 +9759,23 @@ export class Replay {
                   await replay.#wrote(key, "rich", { text: page, marks: [] }, "e2");
                   await replay.#wrote(key, "rich", worded([over]), "e3", { made });
                 };
+              },
+              false,
+              UNTOLD,
+            ],
+            [
+              "typed into an item's text, that text re-keyed as another typed on, and deleted",
+              TASKS,
+              [filled, ...Array.from({ length: 200 }, () => "")].map((t) => ({ t })),
+              async (replay, key) => async () => {
+                for (const [t, byte] of [
+                  [`${secret}${filled}`, "e2"],
+                  [`${secret}${more}${filled}`, "e3"],
+                  [`${more}${filled}`, "e4"],
+                ] as const) {
+                  const [item = null, ...rest] = valueItems(replay.#rowValue(key, TASKS));
+                  await replay.#wrote(key, TASKS, [{ ...record(item), t }, ...rest], byte);
+                }
               },
               false,
               UNTOLD,

@@ -106,6 +106,7 @@ export class Answers {
     const folds =
       version === undefined ||
       sameVersion(version, FIRST) ||
+      (kind.kind !== "text" && kind.kind !== "rich") ||
       raw ||
       adopted ||
       replaced ||

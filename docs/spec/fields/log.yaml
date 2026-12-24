@@ -1864,8 +1864,10 @@ Follow:
     whole, putting, taking or marking each character it names under the key it stands under, which
     the head keeps beside the fold, and where neither it nor a later one took a character it put or
     wrote a mark it laid over on every character, so no answer holds a text or a value that no page
-    showed (`lean/Embedded/Told.lean`, `follow_untold`, `floor_handed`); one holding any op but an
-    insert, a delete or a mark is handed to none. A restore reads a fold whatever its handing
+    showed (`lean/Embedded/Told.lean`, `follow_untold`, `floor_handed`); a field of
+    another kind than a text or a rich text is handed none, for only a re-key of such a field's own
+    text numbers a document and so ends every kept fold, and a re-key of an item's text leaves folds
+    that name one character two ways. A restore reads a fold whatever its handing
     (mutations/revisions.yaml, Patch). Whoever may read the text now
     can also work out from the documents how many characters were typed and removed beside what still
     stands, where, and which device typed what is left, for they number each character as it was

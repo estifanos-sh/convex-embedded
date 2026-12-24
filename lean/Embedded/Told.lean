@@ -1184,7 +1184,10 @@ effect whole, under the keys the characters stand under (`fits`). One that did n
 handed to no follow: an insert whose delete came ahead of it, a delete come ahead (docs/spec/sync/peers.yaml,
 Ahead) or of a character already gone, a mark over one, an op keyed before a re-key, and any op that is no
 insert, delete or mark, which this model has none of. Keys are compared across kept
-folds alone: a re-key takes a document number, so it ends every kept fold. -/
+folds alone: the field is a text or a rich text, whose re-key takes a document number, so it ends every kept
+fold. A re-key of a text housed in an item of a list or a tree takes none, so a field of another kind is
+answered the documents. A writer mints a key once, so no insert names one gone, which the fold, holding no
+trace of a character taken, could not tell from absent. -/
 
 /-- One op a fold applied to a text, over its characters' keys. -/
 inductive Op where
