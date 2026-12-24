@@ -197,6 +197,14 @@ impl Socket {
         Ok(answer["pulls"][kind].clone())
     }
 
+    /// The versions of held fields the deployment drew at random so far.
+    pub(super) fn drawn(&mut self) -> Result<u64, String> {
+        let answer = self.line(r#"{"drawn":true}"#)?;
+        answer["drawn"]
+            .as_u64()
+            .ok_or_else(|| "the socket counted no versions drawn".to_owned())
+    }
+
     /// The runs of the core's subscriptions so far as the socket counts them, by kind.
     pub(super) fn kinds(&mut self) -> Result<serde_json::Value, String> {
         let answer = self.line(r#"{"pulls":true}"#)?;

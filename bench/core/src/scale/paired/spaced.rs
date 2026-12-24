@@ -118,6 +118,8 @@ const UNWATCHED_RED: &str = "a member types into a text they watch offline and d
 const DEPARTED_RED: &str = "a member reads a text, goes offline and types their own mark into it, edited in place or written whole, while another member moves its row out of the query and leaves the text alone, the text typed into before or still its seed, the query closed first or open: once back, no page returning the row, the deployment holds the row moved with their mark in it, a note they make next lands, and their device keeps no rejected revision, their core open throughout, or ended and opened again offline or after any frame of their return (fields/disclosure.yaml, Capability; fields/log.yaml, Unshown; principles.yaml, NoLoss)";
 /// The excluded part's verdict text.
 const EXCLUDED_RED: &str = "a member types into a text offline, the application's query stops returning the note to them meanwhile, and they come back, their text landed without a read at the version their last keystroke issued, or still at the version they were handed: either way the deployment keeps the keystroke, their watch answers null once they are back, their device reads the keystroke's fold once and keeps no revision rejected, and it ends the same (fields/log.yaml, Issued; fields/feeds.yaml, Renewed)";
+/// The issued part's verdict text.
+const ISSUED_RED: &str = "a member alone in a text, whose device made another row before, types six keystrokes, each settled before the next: the deployment draws no version of the text at random, and their device reads none of its own folds back (fields/log.yaml, Issued)";
 /// The frozen part's verdict text.
 const FROZEN_RED: &str = "a member online types three keystrokes into a text, each the text their watch shows with one mark more, the second and third before the deployment answers anything the first asked: their watch shows each keystroke once it was typed, before the next is typed, and the deployment keeps all three (queries/watches.yaml, OwnWrites; fields/base.yaml, Device; principles.yaml, NoLoss)";
 /// The obliged part's verdict text.
@@ -4256,6 +4258,50 @@ fn excluded(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String
     if handed != issued {
         faults.push(format!(
             "alice's device ends {issued:?} from the version her keystroke issued, and {handed:?} from the version she was handed"
+        ));
+    }
+    Ok(faults)
+}
+
+/// The faults of [`ISSUED_RED`]: the versions the deployment drew at random, and the reads Alice's
+/// device made, over her keystrokes in a text after a write of another row, so her record's counter
+/// is past the text's own.
+fn issued(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut world, note) = noted(program, pack, dir, ("shown", true))?;
+    world.call(0, CallKind::Mutation, "notes:create", &object(&[]))?;
+    world.settle_within(ROUNDS)?;
+    let drawn = world.socket.drawn()?;
+    let followed = world.socket.pulls("follow")?["runs"].clone();
+    for round in 1..=6 {
+        let typed =
+            marked(&shown_text(&world, 0)?, 0, round).ok_or("the text has no paragraph to mark")?;
+        let answered = retitled(&mut world, 0, &titled(&note, typed), None)?;
+        if answered != "returned" {
+            return Err(format!("alice's keystroke {round} answered {answered}"));
+        }
+        world.settle_within(ROUNDS)?;
+        if !deployed(&mut world, &note)?.contains(&format!("[w0r{round}]")) {
+            return Err(format!(
+                "the deployment never ran alice's keystroke {round}"
+            ));
+        }
+    }
+    let random = world.socket.drawn()? - drawn;
+    let read = world.socket.pulls("follow")?["runs"].clone();
+    eprintln!(
+        "{}",
+        serde_json::json!({ "versions drawn at random": random, "reads of the text before": followed, "after": read })
+    );
+    world.socket.close();
+    let mut faults = Vec::new();
+    if random != 0 {
+        faults.push(format!(
+            "the deployment drew {random} versions of the text at random over alice's six keystrokes, where it issues each from her record"
+        ));
+    }
+    if read != followed {
+        faults.push(format!(
+            "alice's device read its own folds back: {followed} reads of the text before her keystrokes, {read} after"
         ));
     }
     Ok(faults)
@@ -8601,6 +8647,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("unwatched") => Some((unwatched as Part, UNWATCHED_RED)),
         Some("departed") => Some((departed as Part, DEPARTED_RED)),
         Some("excluded") => Some((excluded as Part, EXCLUDED_RED)),
+        Some("issued") => Some((issued as Part, ISSUED_RED)),
         Some("unnamed") => Some((unnamed as Part, UNNAMED_RED)),
         Some("obliged") => Some((obliged as Part, OBLIGED_RED)),
         Some("backlog") => Some((backlog as Part, BACKLOG_RED)),
@@ -8620,7 +8667,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|begun|cleared|passed|idle|lagging|away|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed|barred|split <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|begun|cleared|passed|idle|lagging|away|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|issued|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed|barred|split <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };

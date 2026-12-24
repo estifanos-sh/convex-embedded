@@ -65,6 +65,8 @@
  * answered it, `cached` the runs Convex's query cache answers, keyed by function, arguments and
  * journal and by identity where a run observed it, no commit since its run touching what it read, `handed` the bytes of the values each seated session was handed, `escrowed` the escrow answers
  * naming a root and invite each was handed, by token);
+ * `{"drawn": true}` the held fields' versions drawn at random so far (`{"frames": [], "drawn": n}`,
+ * docs/spec/fields/log.yaml, Issued);
  * `{"rows": table}` the documents the table holds (`{"frames": [], "rows": [doc]}`);
  * `{"relays": text}` the deployment's `CONVEX_EMBEDDED_RELAYS` from then on (`{"frames": []}`);
  * `{"insert": {table, docs}}` the Convex JSON documents inserted into the table as one commit past
@@ -212,6 +214,7 @@ import notesSchema from "../../../../demos/notes/convex/schema";
 import { pull as notesPull, push as notesPush } from "../../../../demos/notes/convex/embedded";
 import * as counterPublic from "../../../../node_modules/@convex-dev/sharded-counter/dist/component/public.js";
 import counterSchema from "../../../../node_modules/@convex-dev/sharded-counter/dist/component/schema.js";
+import { ConvexStore } from "../../src/component/chunked/store";
 import { authSession } from "./auth";
 import { Built } from "./built";
 import { Registry } from "./registry";
@@ -1680,6 +1683,13 @@ crypto.randomUUID = () => drawn.uuid();
 crypto.getRandomValues = (view) => (view === null ? view : drawn.fill(view));
 const contexts = await Contexts.open(convexDir, `${convexDir}/_embedded/transport`, new Set());
 const socket = new Socket(application, contexts.reads);
+
+const nonce = ConvexStore.nonce;
+let random = 0;
+ConvexStore.nonce = () => {
+  random += 1;
+  return nonce();
+};
 const quiet = { log: console.log, info: console.info, warn: console.warn, error: console.error };
 const said = (...args: unknown[]): void => {
   if (process.env.SOCKET_DEBUG !== undefined)
@@ -1836,6 +1846,10 @@ for await (const line of createInterface({ input: process.stdin })) {
         ),
       })}\n`,
     );
+    continue;
+  }
+  if (Reflect.get(Object(asked), "drawn") === true) {
+    process.stdout.write(`${JSON.stringify({ frames: [], drawn: random })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "written") === true) {
