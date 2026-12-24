@@ -29,8 +29,9 @@ pub use damage::{
 use damage::{applied, io, local, newer, reopen, requeued, unanswered};
 pub use idled::run as idle;
 pub use kept::{
-    Carry, Emptied, Fault, KEPT_FILE, Laid, Unwritten, changed, doubled, doubled_full, elsewhere,
-    emptied, faulted, filed, forgotten, relocated, retyping, revived, rotted, unkept, unwritten,
+    Carry, Emptied, Fault, KEPT_FILE, Laid, Unwritten, amid, changed, doubled, doubled_full,
+    elsewhere, emptied, faulted, filed, forgotten, relocated, retyping, revived, rotted, unkept,
+    unwritten,
 };
 use kept::{DRAFTS, keeper, keeping};
 use notes::upload;

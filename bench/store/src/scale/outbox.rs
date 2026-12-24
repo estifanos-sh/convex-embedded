@@ -44,6 +44,9 @@
 //!   both, whose partition is cleared: a schema change and an emptying each bring back none, another
 //!   partition's rows stand, and a power cut that tears the clear's commit loses none (`Kept`;
 //!   `docs/spec/sync/auth/partitions.yaml`, Clear). Alone as `forgotten`.
+//! - F81: `n` and `10n` files waiting to upload in a store emptied while a compaction is due, with
+//!   local rows for it to move and no kept run named: the restore writes every file back whole
+//!   (`Kept`, `Compact`). Alone as `amid`.
 //! - F56: a restore of `n` kept rows over several batches, `n` revisions and `n` kept files, each of its
 //!   transactions failed once, a fresh store each, every failed step read again once as the
 //!   carry owes it: the store stands, holds every row and file, and the restore reports each
@@ -1371,6 +1374,21 @@ fn forgotten(n: usize) -> Result<bool, String> {
         super::store::changed(&dir, n).map_err(fail)?,
         super::store::changed(&dir, 10 * n).map_err(fail)?,
     ) && pass)
+}
+
+/// docs/spec/storage/outbox.md, Kept, Compact: F81, a keep before an emptying that begins while a
+/// compaction is due.
+fn amid(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    Ok(super::none(
+        "F81",
+        "outbox a store emptied while a compaction is due: files waiting to upload lost",
+        "files",
+        n as u64,
+        super::store::amid(&dir, n).map_err(fail)?,
+        super::store::amid(&dir, 10 * n).map_err(fail)?,
+    ))
 }
 
 /// docs/spec/storage/outbox.md, Reconcile, Restored: F56, a restore failed once mid-way, at
@@ -2732,6 +2750,7 @@ fn torn(n: usize) -> Result<bool, String> {
 
 pub fn run(args: &[String]) -> ExitCode {
     let n = 1;
+    let dir = std::env::temp_dir().join("device-harness");
     let alone = match args.first().map(String::as_str) {
         Some("sealed") => Some(sealed(100)),
         Some("grown") => Some(grown(1_000)),
@@ -2747,6 +2766,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("downgraded") => Some(downgraded(10)),
         Some("relocated") => Some(relocated(10)),
         Some("forgotten") => Some(forgotten(10)),
+        Some("amid") => Some(amid(10)),
         Some("faulted") => Some(faulted(3)),
         Some("cleaned") => Some(cleaned(2)),
         Some("unclosed") => Some(unclosed(10)),
@@ -2757,10 +2777,8 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("unjoined") => Some(unjoined(10)),
         Some("filled") => Some(filled(n)),
         Some("reopened") => Some(reopened(10_000, 7)),
-        Some("held") => Some(cut_held(&std::env::temp_dir().join("device-harness"), n)),
-        Some("corrupt") => Some(super::corrupt::run(
-            &std::env::temp_dir().join("device-harness"),
-        )),
+        Some("held") => Some(cut_held(&dir, n)),
+        Some("corrupt") => Some(super::corrupt::run(&dir)),
         _ => None,
     };
     if let Some(alone) = alone {
@@ -2801,7 +2819,7 @@ pub fn run(args: &[String]) -> ExitCode {
         cuts(10),
         doubled(1),
         relocated(10),
-        forgotten(10),
+        forgotten(10).and_then(|pass| Ok(amid(10)? & pass)),
         faulted(3),
         cleaned(2),
         moves(10),

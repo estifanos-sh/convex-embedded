@@ -312,6 +312,46 @@ pub fn emptied(dir: &Path, held: usize) -> Result<Emptied, StorageError> {
     })
 }
 
+/// docs/spec/storage/outbox.md, Kept, Compact: the files waiting to upload that an emptying loses,
+/// its keep beginning with a compaction due, local rows for it to move, no kept run named and the
+/// outbox's rows held, as an account's carry leaves them.
+pub fn amid(dir: &Path, held: usize) -> Result<u64, StorageError> {
+    const DRAFTED: usize = 40;
+    let (path, store, digests) = keeper(dir, &format!("scale-amid-{held}"), held)?;
+    for rank in 0..DRAFTED {
+        drafted(&store, 1, false, rank, &noise(storage::STEP))?;
+    }
+    for _ in 0..DRAFTED {
+        store.maintenance().step(64)?;
+    }
+    store.outbox().carry(&[], &[])?;
+    store.replica().fence()?;
+    let laid = store.maintenance().outbox_anatomy()?;
+    if laid.dead < laid.live {
+        return Err(StorageError::Invariant(format!(
+            "the probe's compaction is not due: {} bytes dead, {} live",
+            laid.dead, laid.live
+        )));
+    }
+    store.outbox().keep()?;
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&keeping())?;
+    store.outbox().restore_all()?;
+    let mut lost = 0;
+    for (at, digest) in digests.iter().enumerate() {
+        let id = crate::fixture::minted("_storage", at);
+        let whole = store
+            .file()
+            .read(&id)?
+            .is_some_and(|metadata| metadata.sha256 == *digest);
+        lost += u64::from(!whole || store.upload().read(&id)?.is_none());
+    }
+    store.close()?;
+    Ok(lost)
+}
+
 /// docs/spec/storage/outbox.md, Kept
 pub fn unkept(dir: &Path, held: usize) -> Result<(bool, u64), StorageError> {
     let (path, store, _) = keeper(dir, &format!("scale-unkept-{held}"), held)?;
