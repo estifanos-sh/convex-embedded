@@ -1,5 +1,6 @@
 import type { Value } from "convex/values";
 
+import { compare } from "../../lib/compare";
 import type { Path, Step } from "../../sequence/op";
 import { type Kind, emptyValue } from "../../sequence/schema";
 import type { Field } from "./field";
@@ -88,7 +89,9 @@ export class Render {
         );
         if (kind.kind === "cell") return winners.get(CELL)?.value;
         if (kind.kind === "set")
-          return [...winners.values()].flatMap(({ value }) => (value === undefined ? [] : [value]));
+          return [...winners]
+            .sort(([a], [b]) => compare(a, b))
+            .flatMap(([, { value }]) => (value === undefined ? [] : [value]));
         const out: Record<string, Value> = {};
         for (const [key, { value }] of winners) if (value !== undefined) out[key] = value;
         for (const [key, nested] of kind.fields) {

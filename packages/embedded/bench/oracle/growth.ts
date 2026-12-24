@@ -33,7 +33,16 @@ import type { Json } from "../runner/json";
 import { Reds } from "./reds";
 import { Told } from "./told";
 import { Waited } from "./waited";
-import { BURIES, type Jotted, LENGTHY, Replay, type Trailed, UNCODED, UNOWNED } from "./replay";
+import {
+  BURIES,
+  JUMBLED,
+  type Jotted,
+  LENGTHY,
+  Replay,
+  type Trailed,
+  UNCODED,
+  UNOWNED,
+} from "./replay";
 import { MASK } from "./app";
 import { SAME } from "./walked";
 import { Builders } from "./builders";
@@ -2126,7 +2135,34 @@ export class Growth {
     print(
       `growth: ${lost ? "RED " : ""}deployment a member added on a snapshot before its removal, committed after it folded: ${late.late ? "stamped below the fold" : "stamped past the fold"}, the row shows ${late.names.join()}${late.failure === undefined ? "" : `, ${late.failure.message}`}`,
     );
-    return { failed: Number(wrong || grew) + Number(lost) };
+    let jumbled = 0;
+    for (const names of [
+      ["b", "d", "e"],
+      ["d", "b"],
+      ["b", "b", "d"],
+      ["d", "d", "b"],
+      ["e", "b", "d", "b", "a"],
+    ])
+      for (const way of JUMBLED) {
+        const said = await new Replay(SEED).jumbled(names, way);
+        const first = [...new Set([...names, "a", "c", "z"])].filter((name) => name !== "b").sort();
+        const second = [...first, "y"].sort();
+        if (
+          said.failure === undefined &&
+          said.first.join() === first.join() &&
+          said.second.join() === second.join() &&
+          said.adopted === 0
+        )
+          continue;
+        jumbled += 1;
+        print(
+          `growth: RED deployment a plain write left a set ${names.join()}, ${way}: the row shows ${said.first.join()} then ${said.second.join()}, not ${first.join()} then ${second.join()}, and adopts ${said.adopted}${said.failure === undefined ? "" : `, ${said.failure.message}`}`,
+        );
+      }
+    print(
+      `growth: ${jumbled > 0 ? "RED " : ""}deployment sets a plain write left, in order, out of it or repeating a member: ${jumbled} wrong`,
+    );
+    return { failed: Number(wrong || grew) + Number(lost) + jumbled };
   }
 
   /** docs/spec/fields/log.yaml, Dead; docs/spec/principles.yaml, Cost: the settle that buries a

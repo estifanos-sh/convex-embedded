@@ -461,6 +461,9 @@ const LEFT: readonly {
       : []),
   ];
 });
+/** {@link Replay.jumbled}: when the plain write comes to a device's push, or before a replicated one. */
+export const JUMBLED = ["before", "after", "hosted"] as const;
+export type Jumbled = (typeof JUMBLED)[number];
 /** {@link Replay.overlong}'s row in `reds/`. */
 export const UNCODED = "a write a settle refused names no code";
 /** {@link Replay.overlong}: the items its list starts at. */
@@ -1443,6 +1446,86 @@ export class Replay {
             .docs(this.#store.scoped(App.TABLE))
             .find((doc) => doc.key === key);
           out.names = valueItems(valueField(Registry.value(shown?.folio), "names")).map(valueText);
+        });
+        return out;
+      } catch (error) {
+        if (error instanceof Stop) return { ...out, failure: error.failure };
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/fields/log.yaml, Adopted, Keyed: a plain mutation leaves `names` in the set a row's
+   * logged {@link FOLIO} holds, in order, out of it or holding a member twice, before or after a device's
+   * push or before a replicated mutation, whose write drops `b` and adds a member before, among and
+   * after the rest. Then a second push, no plain write before it: the members the row shows after
+   * each, and the rows the second one's settle logged for the deployment, which finds none to adopt. */
+  async jumbled(
+    names: readonly string[],
+    way: Jumbled,
+  ): Promise<{ failure?: Failure; first: string[]; second: string[]; adopted: number }> {
+    return await this.#quiet(async () => {
+      const out = { first: new Array<string>(), second: new Array<string>(), adopted: 0 };
+      try {
+        await this.#guard(async () => {
+          const { key, id, kind, granted } = await this.#disclosed(FOLIO, { text: "", parts: [] });
+          const folio = (held: readonly string[]) => ({ text: "", parts: [], names: [...held] });
+          const shown = (): string[] =>
+            valueItems(
+              valueField(
+                Registry.value(
+                  this.#store.docs(this.#store.scoped(App.TABLE)).find((doc) => doc._id === id)
+                    ?.folio,
+                ),
+                "names",
+              ),
+            ).map(valueText);
+          const settle = async (): Promise<void> => {
+            const { failed } = await this.#registry.drain(JOBS);
+            if (failed.length > 0) this.#fail("threw", `a settle failed: ${failed.join("; ")}`);
+          };
+          const fold = new Fold(kind, Fold.TOP);
+          let clock = 0;
+          const push = async (held: readonly string[]): Promise<void> => {
+            const [sent, next] = this.#lay(
+              key,
+              id,
+              fold,
+              folio(held),
+              clock,
+              granted,
+              REPLICA,
+              FOLIO,
+            );
+            clock = next;
+            await this.#push([sent]);
+          };
+          const outside = async (): Promise<void> => {
+            await this.#store.write(async (ctx) => {
+              await ctx.app.patch(App.TABLE, id, { folio: folio(names) });
+            });
+          };
+          const { hex } = Writer.deployment();
+          const adopted = () => this.#store.docs("fieldLog").filter(({ writer }) => writer === hex);
+          await push(["b", "d"]);
+          await settle();
+          const written = ["a", "c", "d", "z"];
+          if (way === "after") await push(written);
+          await outside();
+          if (way === "before") await push(written);
+          if (way === "hosted")
+            await this.#registry.mutation("notes:lay", {
+              id,
+              field: FOLIO,
+              value: folio([...names.filter((name) => name !== "b"), "z", "a", "c"]),
+            });
+          await settle();
+          out.first = shown();
+          const before = new Set(adopted().map(({ _id }) => _id));
+          await push(way === "hosted" ? ["b", "d", "y"] : [...written, "y"]);
+          await settle();
+          out.second = shown();
+          out.adopted = adopted().filter(({ _id }) => !before.has(_id)).length;
         });
         return out;
       } catch (error) {
