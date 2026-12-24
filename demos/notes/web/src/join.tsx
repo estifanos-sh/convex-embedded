@@ -1,4 +1,4 @@
-import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { usePaginatedQuery, useQuery } from "convex/react";
 import { useState, type FormEvent, type ReactElement, type ReactNode } from "react";
 
 import { api } from "~convex/_generated/api";
@@ -26,12 +26,11 @@ import { Spinner } from "@/components/ui/spinner";
 
 import { Viewfinder } from "./keys";
 import { router, failures, joins } from "./lib/client";
-import { useSignal } from "../../lib/hooks";
+import { useJoin, useSignal } from "../../lib/hooks";
 import { decodeInvite, GONE, invitation, invitedTo, type Invite } from "../../lib/invite";
 import { Person } from "./mark";
 import type { Failure } from "../../lib/failure";
 import { Banner, Empty, Loading } from "./ui";
-import { Submission } from "../../lib/submission";
 
 /**
  * An invite link opened (docs/spec/sync/keys.yaml, Invited). Opening it files the join with the
@@ -106,11 +105,17 @@ function NotNow(): ReactElement {
 
 /**
  * The invite `token` names, as the app's row of it says: `null` until the inviter's device wrote
- * the row, and again once someone else joined by the link or it was turned off.
+ * the row, and again once someone joined by the link or it was turned off. The join spends the
+ * link, so while it runs nothing reads the invite, and the space it answers opens.
  */
 function Invited(props: { token: string }): ReactElement {
   const answer = useQuery(api.invites.get, { token: props.token });
-  if (answer === undefined) return <Loading />;
+  const { joining, run } = useJoin(
+    props.token,
+    (error) => failures.joining(error),
+    (id) => router.go({ kind: "space", id }),
+  );
+  if (answer === undefined || joining.kind === "asked") return <Loading />;
   if (answer === null)
     return (
       <Empty title="This link doesn't work anymore" body={GONE}>
@@ -127,6 +132,8 @@ function Invited(props: { token: string }): ReactElement {
       inviter={answer.invite.name}
       role={answer.invite.role}
       member={answer.member}
+      failure={joining.kind === "failed" ? joining.failure : null}
+      onJoin={() => void run()}
     />
   );
 }
@@ -138,19 +145,14 @@ function Invitation(props: {
   inviter: string;
   role: "editor" | "viewer";
   member: boolean;
+  failure: Failure | null;
+  onJoin: () => void;
 }): ReactElement {
   const members = usePaginatedQuery(
     api.invites.members,
     { token: props.token },
     { initialNumItems: 8 },
   );
-  const join = useMutation(api.spaces.join);
-  const [submission] = useState(() => new Submission((error) => failures.joining(error)));
-  const joining = useSignal(submission.state);
-  const open = (): void => router.go({ kind: "space", id: props.space });
-  const run = async (): Promise<void> => {
-    if (await submission.run(join({ token: props.token }))) open();
-  };
   return (
     <Invite
       title={invitedTo(props.title)}
@@ -164,7 +166,7 @@ function Invitation(props: {
               members.status === "Exhausted",
             )
       }
-      failure={joining.kind === "failed" ? joining.failure : null}
+      failure={props.failure}
       faces={
         members.results.length === 0 ? undefined : (
           <div className="mb-2 flex -space-x-2 *:ring-2 *:ring-card">
@@ -177,13 +179,12 @@ function Invitation(props: {
       foot="Once you've joined, you and the others edit together directly, even with no internet when you're in the same place."
     >
       {props.member ? (
-        <Button className="w-full" onClick={open}>
+        <Button className="w-full" onClick={() => router.go({ kind: "space", id: props.space })}>
           Open
         </Button>
       ) : (
         <>
-          <Button className="w-full" disabled={joining.kind === "asked"} onClick={() => void run()}>
-            {joining.kind === "asked" ? <Spinner /> : null}
+          <Button className="w-full" onClick={props.onJoin}>
             Join
           </Button>
           <NotNow />

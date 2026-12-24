@@ -1,20 +1,19 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { usePaginatedQuery, useQuery } from "convex/react";
 import { useState, type ReactNode } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ScreenStackItem } from "react-native-screens";
 
 import { joins, navigator, failures } from "./client";
-import { said } from "../../lib/failure";
+import { said, type Failure } from "../../lib/failure";
 import { decodeInvite, GONE, invitation, invitedTo, type Invite } from "../../lib/invite";
 import { Scanner } from "./scanner";
 import { Person } from "./mark";
 import { palettes, space, text, useScheme, ios, type Palette } from "./theme";
 import { Banner, Button, Empty, Loading } from "./ui";
-import { useSignal } from "../../lib/hooks";
-import { Submission } from "../../lib/submission";
+import { useJoin, useSignal } from "../../lib/hooks";
 
 /**
  * An invite link opened (docs/spec/sync/keys.yaml, Invited), over everything: the link's arrival
@@ -77,10 +76,20 @@ function Frame({ screen, children }: { screen: string; children: ReactNode }) {
 
 /**
  * The invite `token` names, as the app's row of it says: `null` until the inviter's device wrote
- * the row, and again once someone else joined by the link or it was turned off.
+ * the row, and again once someone joined by the link or it was turned off. The join spends the
+ * link, so while it runs nothing reads the invite, and the space it answers opens.
  */
 function Invited({ token, onClose }: { token: string; onClose: () => void }) {
   const answer = useQuery(api.invites.get, { token });
+  const enter = (space: Id<"spaces">) => navigator.reset([{ kind: "space", space }]);
+  const { joining, run } = useJoin(token, (error) => failures.joining(error), enter);
+  if (joining.kind === "asked")
+    return (
+      <>
+        <Loading />
+        <Button kind="plain" label="Not now" onPress={onClose} />
+      </>
+    );
   if (answer === undefined) return <Loading />;
   if (answer === null)
     return (
@@ -91,10 +100,12 @@ function Invited({ token, onClose }: { token: string; onClose: () => void }) {
   return (
     <Invitation
       inviter={answer.invite.name}
+      failure={joining.kind === "failed" ? joining.failure : null}
       member={answer.member}
       onClose={onClose}
+      onEnter={() => enter(answer.invite.space)}
+      onJoin={() => void run()}
       role={answer.invite.role}
-      space={answer.invite.space}
       title={answer.title}
       token={token}
     />
@@ -103,12 +114,14 @@ function Invited({ token, onClose }: { token: string; onClose: () => void }) {
 
 function Invitation(props: {
   token: string;
-  space: Id<"spaces">;
   title: string | null;
   inviter: string;
   role: "editor" | "viewer";
   member: boolean;
+  failure: Failure | null;
   onClose: () => void;
+  onEnter: () => void;
+  onJoin: () => void;
 }) {
   const styles = sheets[useScheme()];
   const members = usePaginatedQuery(
@@ -116,14 +129,6 @@ function Invitation(props: {
     { token: props.token },
     { initialNumItems: 8 },
   );
-  const join = useMutation(api.spaces.join);
-  const [submission] = useState(() => new Submission((error) => failures.joining(error)));
-  const joining = useSignal(submission.state);
-  const enter = (space: Id<"spaces">) => navigator.reset([{ kind: "space", space }]);
-  const run = async () => {
-    const joined = join({ token: props.token });
-    if (await submission.run(joined)) enter(await joined);
-  };
   return (
     <>
       <View style={styles.grow} />
@@ -147,17 +152,17 @@ function Invitation(props: {
               members.status === "Exhausted",
             )}
       </Text>
-      {joining.kind === "failed" ? (
+      {props.failure !== null ? (
         <View style={styles.failure}>
-          <Banner failure={joining.failure} />
+          <Banner failure={props.failure} />
         </View>
       ) : null}
       <View style={styles.actions}>
         {props.member ? (
-          <Button label="Open" onPress={() => enter(props.space)} />
+          <Button label="Open" onPress={props.onEnter} />
         ) : (
           <>
-            <Button busy={joining.kind === "asked"} label="Join" onPress={() => void run()} />
+            <Button label="Join" onPress={props.onJoin} />
             <Button kind={ios ? "plain" : "secondary"} label="Not now" onPress={props.onClose} />
           </>
         )}

@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "convex/react";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { state } from "../convex/_embedded/keys.ts";
 import { api } from "../convex/_generated/api.ts";
@@ -18,6 +18,7 @@ import {
 } from "./refused.ts";
 import type { Signal } from "./signal.ts";
 import type { Status } from "./stance.ts";
+import { Submission } from "./submission.ts";
 import { gathered, type Named, type Together } from "./together.ts";
 import type { Seated } from "./workspace.ts";
 
@@ -54,6 +55,25 @@ export function useUnsaved(unsaved: Unsaved) {
     why: why(refused),
     code: unexplained(refused),
   };
+}
+
+/**
+ * The join by the invite `token` (`spaces.join`): where it stands, and `run`, which hands `enter`
+ * the space it answers.
+ */
+export function useJoin(
+  token: string,
+  decode: (error: unknown) => Failure,
+  enter: (space: Id<"spaces">) => void,
+) {
+  const join = useMutation(api.spaces.join);
+  const [submission] = useState(() => new Submission(decode));
+  const joining = useSignal(submission.state);
+  const run = async (): Promise<void> => {
+    const joined = join({ token });
+    if (await submission.run(joined)) enter(await joined);
+  };
+  return { joining, run };
 }
 
 /** Seats the caller in a space `spaces:get` answers them unseated in, as it opens (`spaces.ts`, `seat`). */

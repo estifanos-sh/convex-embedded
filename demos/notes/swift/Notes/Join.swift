@@ -56,28 +56,42 @@ private func refusal(_ error: Error) -> Failure {
   let failure = Failure(error)
   if failure.code == .unheld { return .said("You're offline. Join once you're back online.", code: failure.code?.rawValue) }
   if failure.code == .invalidArgument || failure.thrown == "NOT_FOUND" {
-    return Failure(message: "Someone else joined with this link, or it was turned off. Ask for a new one.")
+    return Failure(message: "Someone already joined with this link, or it was turned off. Ask for a new one.")
   }
   return failure
 }
 
+/// A run of the application's join.
+private enum Attempt: Equatable {
+  case idle
+  case asked
+  case failed(Failure)
+}
+
 /// The invite `token` names, as the app's row of it says: none until the inviter's device wrote
-/// the row, and again once someone else joined by the link or it was turned off.
+/// the row, and again once someone joined by the link or it was turned off. The join spends the
+/// link, so while it runs nothing reads the invite, and the space it answers opens.
 private struct Invited: View {
   let app: AppModel
   let workspace: Workspace
   let token: String
   @State private var read: Live<InviteRead?>?
+  @State private var joining = Attempt.idle
 
   var body: some View {
     Group {
       switch read?.state {
+      case _ where joining == .asked:
+        VStack {
+          LoadingState()
+          Button("Not now") { app.invitation = nil }.buttonStyle(Quiet())
+        }
       case .ready(let answer?)?:
-        InviteCard(app: app, workspace: workspace, token: token, answer: answer)
+        InviteCard(app: app, workspace: workspace, token: token, answer: answer, joining: joining, join: join)
       case .ready(nil)?:
         Stopped(
           title: "This link doesn't work anymore",
-          failure: Failure(message: "Someone else joined with it, or it was turned off. Ask for a new one."),
+          failure: Failure(message: "Someone already joined with it, or it was turned off. Ask for a new one."),
           leave: { app.invitation = nil })
       case .failed(let failure)?:
         Stopped(
@@ -92,22 +106,30 @@ private struct Invited: View {
     }
     .onDisappear { read?.close() }
   }
+
+  private func join() {
+    joining = .asked
+    Task {
+      do {
+        let space = try await workspace.join(token)
+        app.invitation = nil
+        workspace.show(.space(space))
+      } catch {
+        joining = .failed(refusal(error))
+      }
+    }
+  }
 }
 
 /// Who invited, who is in it, and Join; Open for someone already in the space.
 private struct InviteCard: View {
-  enum Attempt: Equatable {
-    case idle
-    case asked
-    case failed(Failure)
-  }
-
   let app: AppModel
   let workspace: Workspace
   let token: String
   let answer: InviteRead
+  let joining: Attempt
+  let join: () -> Void
   @State private var members: Pages<InvitedMember>?
-  @State private var joining = Attempt.idle
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -137,12 +159,7 @@ private struct InviteCard: View {
       if answer.member {
         Button("Open", action: open).buttonStyle(Ink()).padding(.top, Theme.spaceXl)
       } else {
-        Button(action: join) {
-          if joining == .asked { ProgressView().tint(Theme.contentOnAccent) } else { Text("Join") }
-        }
-        .buttonStyle(Ink())
-        .disabled(joining == .asked)
-        .padding(.top, Theme.spaceXl)
+        Button("Join", action: join).buttonStyle(Ink()).padding(.top, Theme.spaceXl)
         Button("Not now") { app.invitation = nil }.buttonStyle(Quiet()).padding(.top, Theme.spaceXs)
       }
       Spacer()
@@ -177,18 +194,6 @@ private struct InviteCard: View {
     let names = members.results.map(\.name) + (whole ? [] : ["others"])
     let verbIn = names.count == 1 ? "is" : "are"
     return "\(invited) \(names.formatted(.list(type: .and))) \(verbIn) in it."
-  }
-
-  private func join() {
-    joining = .asked
-    Task {
-      do {
-        _ = try await workspace.join(token)
-        open()
-      } catch {
-        joining = .failed(refusal(error))
-      }
-    }
   }
 
   private func open() {

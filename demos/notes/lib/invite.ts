@@ -24,8 +24,9 @@ export const NOT_AN_INVITE = saying(
   "This isn’t an invite link. Open the whole link you were sent.",
 );
 
-/** What a link someone else used, or its inviter turned off, says. */
-export const GONE = "Someone else joined with this link, or it was turned off. Ask for a new one.";
+/** What a link someone used, or its inviter turned off, says. */
+export const GONE =
+  "Someone already joined with this link, or it was turned off. Ask for a new one.";
 
 /** An invited space's name: its title, or a sealed one's, which no one outside can read. */
 export function invitedTo(title: string | null): string {

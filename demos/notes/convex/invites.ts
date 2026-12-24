@@ -1,7 +1,7 @@
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
-import { replicated } from "./_embedded/invites";
+import { replicated, type QueryCtx } from "./_embedded/invites";
 import { caller, member, membership } from "./lib/access";
 import { plainText } from "./lib/blocks";
 import { inviteRow } from "./lib/rows";
@@ -56,11 +56,22 @@ export const remove = replicated.mutation({
   },
 });
 
+/** The invite `token` names to a signed-in caller, or `null` once someone joined by it. */
+async function opened(ctx: QueryCtx, token: string) {
+  await caller(ctx);
+  const invite = await ctx.db
+    .query("invites")
+    .withIndex("by_token", (q) => q.eq("token", token))
+    .unique();
+  return invite === null || invite.joined !== undefined ? null : invite;
+}
+
 /**
  * The invite `token` names, for whoever opened its link (`keys.unlock` of its text answers the
  * token): the row itself, which `spaces.join` reads on the joiner's device, the space's name (a
- * private space's is sealed, so `null`), and whether the caller is a member already. A link another person joined by, one turned off, or one whose row the inviter's device
- * has not yet written answers `null`.
+ * private space's is sealed, so `null`), and whether the caller is a member already. A link someone
+ * joined by, the caller among them, one turned off, or one whose row the inviter's device has not
+ * yet written answers `null`: whoever joined reads the space as a member.
  */
 export const get = replicated.query({
   args: { token: v.string() },
@@ -73,12 +84,8 @@ export const get = replicated.query({
     v.null(),
   ),
   handler: async (ctx, { token }) => {
-    const { user } = await caller(ctx);
-    const invite = await ctx.db
-      .query("invites")
-      .withIndex("by_token", (q) => q.eq("token", token))
-      .unique();
-    if (invite === null || (invite.joined !== undefined && invite.joined !== user)) return null;
+    const invite = await opened(ctx, token);
+    if (invite === null) return null;
     const space = await ctx.db.get(invite.space);
     if (space === null) return null;
     const name = await ctx.db
@@ -98,13 +105,8 @@ export const members = replicated.query({
   args: { token: v.string(), paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(v.object({ user: v.string(), name: v.string() })),
   handler: async (ctx, { token, paginationOpts }) => {
-    const { user } = await caller(ctx);
-    const invite = await ctx.db
-      .query("invites")
-      .withIndex("by_token", (q) => q.eq("token", token))
-      .unique();
-    if (invite === null || (invite.joined !== undefined && invite.joined !== user))
-      throw new ConvexError({ code: "NOT_FOUND", id: token });
+    const invite = await opened(ctx, token);
+    if (invite === null) throw new ConvexError({ code: "NOT_FOUND", id: token });
     const found = await ctx.db
       .query("members")
       .withIndex("by_space_and_user", (q) => q.eq("space", invite.space))

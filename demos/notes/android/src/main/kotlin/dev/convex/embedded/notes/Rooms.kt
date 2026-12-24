@@ -601,7 +601,10 @@ fun JoinScreen(workspace: Workspace, join: JoinModel) {
                 action = if (current.again) "Try again" to join::open else "Back" to workspace::back,
             )
         }
-        is JoinModel.State.Opened -> {
+        // The join spends the link, so while it runs nothing reads the invite.
+        is JoinModel.State.Opened -> if (current.join is JoinModel.JoinStep.Asked) {
+            Waiting(Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
+        } else {
             val invitedState by current.invite.state.collectAsStateWithLifecycle()
             val insideState by current.inside.state.collectAsStateWithLifecycle()
             when (val inv = invitedState) {
@@ -619,7 +622,7 @@ fun JoinScreen(workspace: Workspace, join: JoinModel) {
                     ) {
                         Empty(
                             "Invite link expired",
-                            "Someone else joined with it, or it was revoked.",
+                            "Someone already joined with it, or it was revoked.",
                             action = "Back" to workspace::back,
                         )
                     }
@@ -641,7 +644,6 @@ private fun Invitation(
 ) {
     val named = invited.title?.ifEmpty { null } ?: "Sealed space"
     val verb = if (invited.invite.role.canEdit) "edit" else "view"
-    val joining = step is JoinModel.JoinStep.Asked
     val failure = (step as? JoinModel.JoinStep.Refused)?.failure
 
     Column(
@@ -671,12 +673,7 @@ private fun Invitation(
             if (invited.member) {
                 Primary("Open", { join.enter(invited.invite.space) }, Modifier.fillMaxWidth())
             } else {
-                Primary(
-                    if (joining) "Joining…" else "Join",
-                    join::join,
-                    Modifier.fillMaxWidth(),
-                    enabled = !joining,
-                )
+                Primary("Join", join::join, Modifier.fillMaxWidth())
                 Spacer(Modifier.height(12.dp))
                 Secondary("Not now", workspace::back, Modifier.fillMaxWidth())
             }
