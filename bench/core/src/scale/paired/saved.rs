@@ -86,6 +86,7 @@ struct Apart {
     restored: Vec<String>,
     missed: Vec<String>,
     kept: Vec<String>,
+    lineaged: Vec<String>,
 }
 
 /// The devices of Alice and Bob, and the two rows Alice makes, which only her device holds.
@@ -164,6 +165,7 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Apart, String> {
     found.refused = refused(pack, program, &dir.join("refused"))?;
     found.missed = missed(pack, program, &dir.join("missed"))?;
     found.kept = kept(pack, program, &dir.join("kept"))?;
+    found.lineaged = lineaged(pack, program, &dir.join("lineaged"))?;
     Ok(found)
 }
 
@@ -284,6 +286,55 @@ fn kept(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     Ok(left)
 }
 
+/// The orders in which Bob's list does not show Alice's row and one plain code wrote stating her
+/// row's lineage as its own, each under an id of its own: the stated row lands beside hers, or after
+/// it (docs/spec/storage/ids.md, First).
+fn lineaged(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    for after in [false, true] {
+        let (mut world, ids) = seeded(pack, program, &dir.join(after.to_string()))?;
+        let id = named(&mut world, &ids)?;
+        let Value::String(lineage) = &id else {
+            return Err(format!("alice's row is {id:?}"));
+        };
+        let everything = object(&[]);
+        if after {
+            watch(&mut world, 1, PAIRS, "joined:pairs", &everything)?;
+        }
+        let [one, two] = &ids;
+        let stated = object(&[
+            ("one", two.clone()),
+            ("two", one.clone()),
+            ("kind", text("stated")),
+            (
+                "lineage",
+                Value::Array(lineage.split('|').map(text).collect()),
+            ),
+        ]);
+        world.call(0, CallKind::Mutation, "raw:lineaged", &stated)?;
+        let listed = world
+            .settle()
+            .and_then(|()| world.call(1, CallKind::Query, "joined:pairs", &everything));
+        world.socket.close();
+        let shown = match listed {
+            Ok(Value::Array(rows)) => rows,
+            read => {
+                found.push(format!("after {after}: {read:?}"));
+                continue;
+            }
+        };
+        let own = |kind: &str| {
+            (shown.iter())
+                .find(|row| row.get("kind") == Some(&text(kind)))
+                .and_then(|row| row.get("_id"))
+        };
+        if shown.len() != 2 || own(RUN) != Some(&id) || own("stated").is_none_or(|own| *own == id) {
+            found.push(format!("after {after}: {shown:?}"));
+        }
+    }
+    Ok(found)
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale saved <pack> <socket> [dir]");
@@ -308,7 +359,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         "{RUN} {}",
         serde_json::json!({
             "unlanded": found.unlanded, "refused": found.refused, "watched": found.watched, "online": found.online,
-            "offline": found.offline, "restored": found.restored, "missed": found.missed, "kept": found.kept,
+            "offline": found.offline, "restored": found.restored, "missed": found.missed, "kept": found.kept, "lineaged": found.lineaged,
         })
     );
     let passes = [
@@ -352,7 +403,14 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         found.kept.len() as u64,
         0,
     );
-    if missed && kept && passes.into_iter().all(|pass| pass) {
+    let lineaged = bench_trace::exact(
+        "",
+        "orders in which a row stating another row's lineage as its own keeps a reader from listing both",
+        "orders",
+        found.lineaged.len() as u64,
+        0,
+    );
+    if missed && kept && lineaged && passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

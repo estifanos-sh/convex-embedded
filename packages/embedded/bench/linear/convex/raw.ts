@@ -132,6 +132,13 @@ export const paired = mutationGeneric({
   args: { one: v.id("nests"), two: v.id("nests") },
   handler: async (ctx, { one, two }) => await ctx.db.insert("pairs", { one, two }),
 });
+/** A pair whose row states another row's lineage as its own, as plain code handing `ctx.db` a caller's
+ * value stores it. The lineage comes in parts, since a device sends each whole id by its hosted one. */
+export const lineaged = mutationGeneric({
+  args: { one: v.id("nests"), two: v.id("nests"), kind: v.string(), lineage: v.array(v.string()) },
+  handler: async (ctx, { lineage, ...row }) =>
+    await ctx.db.insert("pairs", { ...row, embedded: { lineage: lineage.join("|") } }),
+});
 /** Memo `id` moved into `vault` around the replicated builders: the `repointed` gate's write. */
 export const rehouse = internalMutationGeneric({
   args: { id: v.id("memos"), vault: v.id("vaults") },

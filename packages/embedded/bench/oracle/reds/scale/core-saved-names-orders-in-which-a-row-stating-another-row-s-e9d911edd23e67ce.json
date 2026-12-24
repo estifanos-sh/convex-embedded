@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core saved names",
+  "gate": "orders in which a row stating another row's lineage as its own keeps a reader from listing both",
+  "owner": "oracle reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+  "cause": "a page sends a row's own lineage as its embedded field holds it (packages/embedded/src/server/capture.ts, derived) and nothing shows that a replicated write put it there, so a row a plain mutation wrote stating another row's lineage claims that row's name, and a device listing both never settles (docs/spec/storage/ids.md, First; docs/spec/runtime/schema.yaml, Reserved)"
+}
