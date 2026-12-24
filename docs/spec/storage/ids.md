@@ -14,14 +14,16 @@ Inline), so a page lands it under its lineage and names each reference by the li
 and a room frame names rows by lineage alike: no row is held twice, and no pair is waited for to
 agree on one (a store filing each row under the first id it met it by filed one row under two ids
 across stores, `first_disagrees`; a refile at the insert's settlement changed the inserting
-device's, `refiled_changes`). A landed row's hosted id is its id mapping, filed by the landing in
-its own commit, and an own insert's by its settlement (Settled); either id reaches the row from
-anywhere (Reached, `paired_reaches`), and a deployment's wire names the row by its hosted id: a push binds its
-ids at dispatch (Bound). A held field's chunks name each row as the write that placed it did
-(docs/spec/fields/lineage.yaml, Held), so its view may name a row this store files under its
-lineage by the hosted one; the store spells the view as it files each row where the view becomes
-the row's document or a read's value, and judges whether the document shows the view in that
-spelling, so the field's document and every read of it name the row as the page of its rows does.
+device's, `refiled_changes`). A row a page lands stating a lineage under which the store holds a row
+of another hosted id is filed under its own hosted id, so neither takes the other's mapping. A
+landed row's hosted id is its id mapping, filed by the landing in its own commit, and an own
+insert's by its settlement (Settled); either id reaches the row from anywhere (Reached,
+`paired_reaches`), and a deployment's wire names the row by its hosted id: a push binds its ids at
+dispatch (Bound). A held field's chunks name each row as the write that placed it did
+(docs/spec/fields/lineage.yaml, Held), so its view may name a row this store files under its lineage
+by the hosted one; the store spells the view as it files each row where the view becomes the row's
+document or a read's value, and judges whether the document shows the view in that spelling, so the
+field's document and every read of it name the row as the page of its rows does.
 
 ## Minted
 

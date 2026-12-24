@@ -8,6 +8,7 @@ use crate::types::{BoundIds, KeptIds, RecordOrder, RowKey};
 use std::borrow::Cow;
 use value::Value;
 
+use super::doc::Lineage;
 use super::{Found, Ids, Located, Resolved, Stood, adopt_batch};
 
 /// docs/spec/storage/ids.md, First
@@ -275,7 +276,14 @@ impl Txn<'_> {
                 Match::Mapped(mapping) => mapping,
                 Match::Found(found) => self.projection_map_held(
                     (&record.table, &record.server_document_id),
-                    record.local_document_id.as_deref(),
+                    match from {
+                        Delivered::Settled(_) => {
+                            Lineage::Settled(record.local_document_id.as_deref())
+                        }
+                        Delivered::Page | Delivered::Adopted => {
+                            Lineage::Stated(record.local_document_id.as_deref())
+                        }
+                    },
                     (record.received_time, None),
                     found,
                 )?,

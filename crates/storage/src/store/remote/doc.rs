@@ -8,6 +8,15 @@ use std::borrow::Cow;
 use super::adopt::Delivered;
 use super::{Deletion, Found, Located};
 
+/// docs/spec/storage/ids.md, First
+#[derive(Clone, Copy)]
+pub(super) enum Lineage<'a> {
+    Settled(Option<&'a str>),
+    Stated(Option<&'a str>),
+}
+
+type Projected = Option<(IdMap, Option<RowHead>)>;
+
 impl Txn<'_> {
     pub(in super::super) fn remote_doc_base_write(
         &self,
@@ -228,7 +237,7 @@ impl Txn<'_> {
         let found = self.id_hosted_headed(table, server_document_id)?;
         let mut mapped = self.projection_map_held(
             (table, server_document_id),
-            proposed_local_document_id,
+            Lineage::Settled(proposed_local_document_id),
             (now_ms, at),
             found,
         )?;
@@ -240,10 +249,36 @@ impl Txn<'_> {
     }
 
     /// docs/spec/storage/ids.md, First
+    fn lineage_free<'a>(
+        &self,
+        (table, hosted): (&str, &str),
+        lineage: Lineage<'a>,
+        mapped: Option<&str>,
+    ) -> Result<(Option<&'a str>, Option<Projected>), StorageError> {
+        let (Lineage::Settled(proposed) | Lineage::Stated(proposed)) = lineage;
+        let Some(id) =
+            proposed.filter(|id| crate::types::LocalDocumentId::decode(table, id).is_some())
+        else {
+            return Ok((None, None));
+        };
+        if mapped.is_some_and(|mapped| mapped != hosted) || value::Minted::decode(id).is_none() {
+            return Ok((Some(id), None));
+        }
+        let found = self.id_projected(table, id)?;
+        let taken = matches!(lineage, Lineage::Stated(_))
+            && matches!(&found, Some((_, Some(head))) if head.server_document_id != hosted);
+        Ok(if taken {
+            (None, None)
+        } else {
+            (Some(id), Some(found))
+        })
+    }
+
+    /// docs/spec/storage/ids.md, First
     pub(super) fn projection_map_held(
         &self,
         (table, server_document_id): (&str, &str),
-        proposed_local_document_id: Option<&str>,
+        lineage: Lineage<'_>,
         (now_ms, at): (i64, Option<i64>),
         found: Found,
     ) -> Result<ProjectionRemoteIdMap, StorageError> {
@@ -255,9 +290,11 @@ impl Txn<'_> {
         let mapped_local_id = held_mapping.map(|held| held.local_id.clone());
         let mapped_is_deleted = held_mapping
             .is_some_and(|held| matches!(held.mapping, IdMappingContent::Deleted { .. }));
-        // docs/spec/storage/ids.md, First
-        let proposed_local_id = proposed_local_document_id
-            .filter(|id| crate::types::LocalDocumentId::decode(table, id).is_some());
+        let (proposed_local_id, projected) = self.lineage_free(
+            (table, server_document_id),
+            lineage,
+            mapped_local_id.as_deref(),
+        )?;
         let local_id = match (mapped_local_id.as_deref(), proposed_local_id) {
             (Some(mapped), Some(proposed)) if mapped == server_document_id => proposed.to_owned(),
             (Some(mapped), _) => mapped.to_owned(),
@@ -280,7 +317,11 @@ impl Txn<'_> {
         }
         // docs/spec/storage/ids.md, Settled
         let (own, head) = if value::Minted::decode(&local_id).is_some() {
-            let (own, head) = self.id_projected(table, &local_id)?.unzip();
+            let found = match projected {
+                Some(found) => found,
+                None => self.id_projected(table, &local_id)?,
+            };
+            let (own, head) = found.unzip();
             (Some(own), head.flatten())
         } else {
             (None, found.head)
