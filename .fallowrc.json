@@ -94,7 +94,7 @@
     "expo-dev-client",
     "~convex"
   ],
-  "ignorePatterns": ["dist/**", "**/_generated/**"],
+  "ignorePatterns": [".amp/**", "dist/**", "**/_generated/**"],
   "duplicates": {
     "normalization": { "ignoreIdentifiers": true, "consistentIdentifiers": true },
     "ignore": [

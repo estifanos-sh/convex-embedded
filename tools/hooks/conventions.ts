@@ -1,7 +1,8 @@
-// The per-edit conventions check: Claude Code's PostToolUse hook (`.claude/settings.json`) and
-// Codex's (`.codex/hooks.json`) hand it the edit on stdin, and it checks only the files that edit
-// touched, against what the gates fail on and what the conventions ask. It exits 2 with the
-// findings on stderr, which both agents read back; it never edits a file.
+// The per-edit conventions check: Claude Code's PostToolUse hook (`.claude/settings.json`),
+// Codex's (`.codex/hooks.json`) and Amp's plugin (`.amp/plugins/conventions.ts`) hand it the edit
+// on stdin, and it checks only the files that edit touched, against what the gates fail on and what
+// the conventions ask. It exits 2 with the findings on stderr, which each agent reads back; it
+// never edits a file.
 //
 // It runs on every save, so it stays well under a second: node builtins and Oxc's parser in
 // process, every check of every file at once, and nothing that reads the whole workspace but

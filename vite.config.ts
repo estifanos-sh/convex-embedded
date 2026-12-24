@@ -9,6 +9,7 @@ process.env.OXLINT_TSGOLINT_PATH = fileURLToPath(
 
 const ignorePatterns = [
   ".agents/**",
+  ".amp/**",
   ".claude/**",
   "**/convex/_generated/**",
   "packages/embedded/src/component/_generated/**",
