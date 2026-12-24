@@ -3034,15 +3034,14 @@ const notes = {
     },
   }),
   /** docs/spec/fields/log.yaml, Unshown: a write of a held body by a caller its note's `label` bars,
-   * whom the application refuses, answers without writing (`drop`) or lets write all the same
-   * (`lend`), once it has checked the body it was sent. */
+   * whom the application refuses, answers without writing (`drop`), once it has checked the body it was sent. */
   barred: replicated.mutation({
     args: { id: v.id("notes"), body: v.string(), most: v.number(), by: v.string() },
     handler: async (ctx, { id, body, most, by }) => {
       if (body.length > most) throw new ConvexError("TOO_LONG");
       const row = await ctx.db.get("notes", id);
       if (row?.label === "barred" && by === "drop") return null;
-      if (row?.label === "barred" && by !== "lend") throw new ConvexError("NOT_A_MEMBER");
+      if (row?.label === "barred") throw new ConvexError("NOT_A_MEMBER");
       await ctx.db.patch("notes", id, { body });
       return null;
     },

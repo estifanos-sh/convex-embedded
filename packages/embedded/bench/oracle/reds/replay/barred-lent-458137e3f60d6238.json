@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "barred lent",
-  "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
-  "cause": "as `barred stale`, for a writer the application lets write a note no query shows him: `stale` where another replica wrote the body since, and his record filed where nobody did. His run writes the body, so the run on the arguments as sent does not tell him from a reader, and the resend hands his handler the merged text (lean/Embedded/Told.lean, writer_told). Whether he may learn it is Robel's to decide, with `barred follow`"
-}

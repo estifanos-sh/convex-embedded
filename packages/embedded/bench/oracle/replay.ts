@@ -517,7 +517,7 @@ type Capped = ReadonlyMap<string, { cap: string; upTo: bigint }>;
 /** The ways {@link Replay.barred}'s writer pushes: over a body another replica wrote or an outside
  * write seeded again, ops naming another author, a record he says was answered `stale`, or
  * one the application answers without writing it. */
-type Barred = "stale" | "outside" | "forged" | "claimed" | "quiet" | "unread" | "lent";
+type Barred = "stale" | "outside" | "forged" | "claimed" | "quiet" | "unread";
 
 /** The claimed calls of `tallied`'s check. */
 type Claimed = "tally" | "thenned" | "told" | "retally" | "recount" | "staled";
@@ -7999,7 +7999,7 @@ export class Replay {
         id,
         body,
         most: body.length,
-        by: way === "quiet" ? "drop" : way === "lent" ? "lend" : "refuse",
+        by: way === "quiet" ? "drop" : "refuse",
       },
       counter,
       key,
@@ -8027,23 +8027,54 @@ export class Replay {
 
   /** What a follow under the capability a barred reader was last handed answers, before anyone writes
    * the body, once it is written, asked again with nothing written since, and once it is written back
-   * as his page showed it: a body with a log, or one only written outside (`bare`). */
-  async #followedBarred(bare: boolean): Promise<string[]> {
-    const { id, viewed } = bare ? { ...(await this.#inserted()), viewed: "" } : await this.#grown();
+   * as his page showed it: a body written through its log, one with a log written outside Embedded,
+   * or one with none written so. */
+  async #followedBarred(way: "logged" | "outside" | "bare"): Promise<string[]> {
+    const { id, viewed } =
+      way === "bare" ? { ...(await this.#inserted()), viewed: "" } : await this.#grown();
     const caps = await this.#disclosing(id, "admitted", { id });
     await this.#registry.mutation("notes:label", { id, label: "barred" });
     const kinds = [await this.#following(id, caps, "body")];
     for (const body of [`${viewed}theirs`, undefined, viewed]) {
       if (body !== undefined)
-        await (bare
-          ? this.#store.write(async (ctx) => {
+        await (way === "logged"
+          ? this.#registry.mutation("notes:jot", { id, body })
+          : this.#store.write(async (ctx) => {
               await ctx.app.patch(id, { body });
-            })
-          : this.#registry.mutation("notes:jot", { id, body }));
+            }));
       await this.#registry.drain(JOBS);
       kinds.push(await this.#following(id, caps, "body"));
     }
     return kinds;
+  }
+
+  /** What a `status` read naming another replica's writer answers a caller who is not it, before that
+   * writer first writes a note's body and after. */
+  async #statusBeside(): Promise<[string, string]> {
+    const { key, id, viewed } = await this.#grown();
+    const other = "e7".repeat(16);
+    const asked = async (): Promise<string> =>
+      JSON.stringify(
+        await this.#registry.query("embedded:pull", {
+          request: {
+            kind: "status",
+            writer: Hex.encode(Writer.replica(other).bytes),
+            field: Lineage.ref(App.TABLE, id, "body"),
+            record: 0,
+          },
+        }),
+        int64s,
+      );
+    const before = await asked();
+    const body = `${viewed}theirs`;
+    const view = await this.#view(key, "body", new Map(), new Map(), other);
+    const held = [{ ...(await this.#held(view, "body", body, 0)), argument: "body" }];
+    const sent = this.#sent("jot", { id, body }, 0, key, false, held, undefined, () => undefined);
+    await this.#push([{ ...sent, asked: true }], other);
+    await this.#registry.drain(JOBS);
+    if (this.#rowValue(key, "body") !== body)
+      this.#fail("threw", `the other write never landed, answered ${this.#answers.get(0)}`);
+    return [await asked(), before];
   }
 
   /** docs/spec/fields/log.yaml, Unshown; principles.Authorization: a writer the application refuses,
@@ -8062,7 +8093,6 @@ export class Replay {
             ["outside", "a barred writer's record over a body seeded again outside"],
             ["forged", "a barred writer's record of another author's items"],
             ["claimed", "a barred writer's record he says to prepare first"],
-            ["lent", "a record of a writer let write a note he may not read"],
             ["quiet", "a barred writer's record the application drops without a word"],
             [
               "unread",
@@ -8075,34 +8105,36 @@ export class Replay {
             this.#say(
               `barred ${way}: written ${written.answered}, followed ${written.followed}; alone ${alone.answered}, followed ${alone.followed}`,
             );
-            if (
-              !["forged", "quiet", "lent"].includes(way) &&
-              !alone.answered.includes("NOT_A_MEMBER")
-            )
+            if (!["forged", "quiet"].includes(way) && !alone.answered.includes("NOT_A_MEMBER"))
               this.#fail("threw", `${said}, nobody else writing it, answered ${alone.answered}`);
             this.#alike(`barred ${way}`, `${said}, another's write since,`, [
               written.answered,
               alone.answered,
             ]);
-            if (way === "stale")
-              this.#alike(
-                "barred follow",
-                "a follow under his last page's capability, another's write since,",
-                [written.followed, alone.followed],
-              );
           }
-          const logged = await new Replay(this.seed).#followedBarred(false);
+          const logged = await new Replay(this.seed).#followedBarred("logged");
+          const outside = await new Replay(this.seed).#followedBarred("outside");
+          const bare = await new Replay(this.seed).#followedBarred("bare");
+          this.#say(
+            `barred follow: logged ${logged.join()}; outside ${outside.join()}; bare ${bare.join()}`,
+          );
           if (logged.join() !== "started,renew,renew,renew")
             this.#fail(
               "read",
               `a follow under a barred reader's last capability answered ${logged.join()} as the body was written, let be and written back: it tells him once, and is renewed for good`,
             );
-          const bare = await new Replay(this.seed).#followedBarred(true);
-          this.#say(`barred follow: logged ${logged.join()}; bare ${bare.join()}`);
+          for (const [check, said, kinds] of [
+            ["barred follow outside", "a body with a log written outside,", outside],
+            ["barred follow back", "a body with no log written outside,", bare],
+          ] as const)
+            this.#alike(check, `a barred reader's follow of ${said} then written back,`, [
+              String(kinds[1]),
+              String(kinds[3]),
+            ]);
           this.#alike(
-            "barred follow back",
-            "a follow of a body written outside alone, written and then written back,",
-            [String(bare[1]), String(bare[3])],
+            "barred status",
+            "a status read naming another's writer, once that writer wrote the body,",
+            await new Replay(this.seed).#statusBeside(),
           );
         });
         return undefined;

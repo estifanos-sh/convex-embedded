@@ -1,0 +1,6 @@
+{
+  "side": "replay",
+  "check": "barred status",
+  "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+  "cause": "a `status` read names any writer and any field and asks no capability (packages/embedded/src/server/pull.ts, status; packages/embedded/src/component/chunks.ts, status), so a caller who knows a note's id and another replica's writer sees that writer's index appear with its first write of the note's body, whether or not any page returns him the note"
+}
