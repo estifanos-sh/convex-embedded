@@ -13,6 +13,7 @@ use binding::{CallKind, CoreAnswer, CoreInput};
 use serde_json::{Value as Json, json};
 use value::Value;
 
+use super::belated::forwards;
 use super::parked::{booted, drive};
 use super::{Cut, Dies, Driven, Peer, Severs, World, request, token};
 
@@ -286,6 +287,77 @@ fn stored(world: &mut World, id: &Json) -> Result<Json, String> {
     row.ok_or_else(|| "the row is gone".to_owned())
 }
 
+/// The request number of each frame the deployment read of Bob's [`MARK`] calls, in order.
+fn numbered(world: &mut World) -> Result<Vec<Json>, String> {
+    forwards(world, MARK)
+        .into_iter()
+        .map(|(frame, _)| {
+            let frame: Json = serde_json::from_str(&frame).map_err(|error| error.to_string())?;
+            Ok(frame["requestId"].clone())
+        })
+        .collect()
+}
+
+/// Bob's device signed in as `user` from here on.
+fn signed(world: &mut World, user: &str) -> Result<(), String> {
+    let peer = world.peer_mut(1)?;
+    peer.token = token(user);
+    let (call, provider) = (peer.driven.next_call(), peer.provider);
+    peer.driven.drive(vec![CoreInput::Auth {
+        call,
+        provider,
+        source: true,
+        fresh: true,
+    }])?;
+    world.settle()
+}
+
+/// The faults of Bob's call sent before a corrupt end that never reached the deployment, his device
+/// then signed in to Carol's account and back to his: a caller not told his account left, a frame
+/// of it while hers stood, and, once he is back, the call sent other than once, uncrossed, or run
+/// other than once (docs/spec/sync/auth/partitions.yaml, Unpushed; docs/spec/sync/reset.md,
+/// Carried).
+fn switched(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<u64, String> {
+        let (named, _) = shown(&mut world)?;
+        world.settle()?;
+        let args = json!({ "id": named["row"], "by": named["by"], "mark": "a" });
+        let args = Value::parse(&args.to_string())?;
+        let call = severed(&mut world, (MARK, &args), Dies::Unsent)?;
+        corrupted(&mut world)?;
+        world.socket.heard = Some(Vec::new());
+        signed(&mut world, "carol")?;
+        world.network(1, true)?;
+        let answer = world.peer_mut(1)?.driven.settled(call);
+        let left = matches!(answer, Some(CoreAnswer::Left));
+        let hers = forwards(&mut world, MARK).len();
+        let under = stored(&mut world, &named["row"])?;
+        world.socket.heard = Some(Vec::new());
+        signed(&mut world, "bob")?;
+        let his = forwards(&mut world, MARK);
+        let crossed = his
+            .iter()
+            .filter_map(|(frame, _)| serde_json::from_str::<Json>(frame).ok())
+            .filter(|frame| frame["args"][0]["request"]["crossed"] == true)
+            .count();
+        let row = stored(&mut world, &named["row"])?;
+        let again = world.peer_mut(1)?.driven.settled(call);
+        eprintln!(
+            "{}",
+            json!({ "switched": row["derived"], "heard": format!("{answer:?}"), "again": again.is_some(), "under": under["derived"], "hers": hers, "his": his.len(), "crossed": crossed })
+        );
+        Ok(u64::from(!left)
+            + u64::from(again.is_some())
+            + hers as u64
+            + u64::from(!under["derived"].is_null())
+            + u64::from(his.len() != 1 || crossed != 1)
+            + u64::from(row["derived"] != "a"))
+    })();
+    world.socket.close();
+    ran
+}
+
 /// The faults of `marks` appended by Bob's calls in order, carried as `way` says, his app signed in
 /// once at its start or never given a provider: the row as anything but each mark once in order,
 /// and each caller that did not hear his call return.
@@ -310,7 +382,12 @@ fn marked(
                 Value::parse(&args.to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
+        world.socket.heard = Some(Vec::new());
         let calls = carried(&mut world, way, (MARK, &args), None)?;
+        let numbers = numbered(&mut world)?;
+        if way == Way::Ran && numbers.len() != 2 {
+            return Err(format!("bob's call was not sent twice: {numbers:?}"));
+        }
         let row = stored(&mut world, &named["row"])?;
         let answers = calls
             .into_iter()
@@ -318,10 +395,14 @@ fn marked(
             .collect::<Result<Vec<_>, _>>()?;
         eprintln!(
             "{}",
-            json!({ "marked": format!("{way:?}"), "signed": signed, "row": row["derived"], "heard": answers })
+            json!({ "marked": format!("{way:?}"), "signed": signed, "row": row["derived"], "heard": answers, "numbers": numbers })
         );
         let unheard = answers.iter().filter(|heard| heard.as_deref() != Some(""));
-        Ok(u64::from(row["derived"] != marks.concat()) + unheard.count() as u64)
+        // docs/spec/sync/reset.md, Carried
+        let renumbered = way == Way::Ran && numbers.first() != numbers.last();
+        Ok(u64::from(row["derived"] != marks.concat())
+            + unheard.count() as u64
+            + u64::from(renumbered))
     })();
     world.socket.close();
     ran
@@ -523,7 +604,7 @@ fn plain(pack: &str, program: &str, dir: &Path) -> bool {
             Way::Ran,
             true,
             &["a"],
-            "ran, plain: a call the deployment ran before the emptying runs once",
+            "ran, plain: a call the deployment ran before the emptying runs once, sent again under its request number",
         ),
         (
             Way::Flying,
@@ -552,6 +633,14 @@ fn plain(pack: &str, program: &str, dir: &Path) -> bool {
         std::fs::remove_dir_all(&at).ok();
         pass &= bench_trace::exact(ITEM, name, "faults", count, 0);
     }
+    let name = "switched: a call sent before the emptying waits out another account's sign-in and runs once when his is back";
+    let at = dir.join("switched");
+    let count = switched(pack, program, &at).unwrap_or_else(|error| {
+        eprintln!("carried: {name}: {error}");
+        u64::MAX
+    });
+    std::fs::remove_dir_all(&at).ok();
+    pass &= bench_trace::exact(ITEM, name, "faults", count, 0);
     pass
 }
 

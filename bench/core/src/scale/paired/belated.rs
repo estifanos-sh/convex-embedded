@@ -212,7 +212,7 @@ fn epoch(world: &mut World) -> Result<String, String> {
 }
 
 /// The forwards of `name` Bob's device sent, each its frame and its mutation id.
-fn forwards(world: &mut World, name: &str) -> Vec<(String, String)> {
+pub(super) fn forwards(world: &mut World, name: &str) -> Vec<(String, String)> {
     let heard = world.socket.heard.take().unwrap_or_default();
     heard
         .into_iter()
