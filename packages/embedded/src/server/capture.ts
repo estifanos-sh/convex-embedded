@@ -81,6 +81,7 @@ import type {
   Image,
   Rooted,
   Stated,
+  Unindexed,
 } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
@@ -1108,6 +1109,17 @@ export class Capture implements HostedReader {
       );
   }
 
+  /** {@link Unindexed} */
+  protected static veils(
+    this: void,
+    value: Record<string, unknown>,
+    current: Record<string, unknown> | null,
+    field: string,
+  ): boolean {
+    const written = value[field] === undefined ? current?.[field] : value[field];
+    return Veiled.decode(written) !== undefined;
+  }
+
   /** {@link Versioned} */
   protected static bare(this: void, row: GenericDocument): GenericDocument {
     if (!Object.hasOwn(row, EMBEDDED)) return row;
@@ -1540,26 +1552,34 @@ export class Capture implements HostedReader {
     table: string,
     value: PatchValue<GenericDocument>,
     whole: boolean,
-  ): ReadonlyMap<string, ConvexValue> {
-    const merged = new Map<string, ConvexValue>();
+    current: GenericDocument | null,
+  ): ReadonlyMap<string, ConvexValue | undefined> {
+    const merged = new Map<string, ConvexValue | undefined>();
     const declared = this.installation.mergeFields.get(table);
     if (!declared) return merged;
     for (const field of whole ? declared.keys() : Object.keys(value)) {
       const definition = declared.get(field);
       if (definition === undefined || !(whole || Object.hasOwn(value, field))) continue;
       const held = Object.hasOwn(value, field) ? value[field] : undefined;
-      if (Veiled.decode(held) !== undefined) continue;
       Capture.present(table, field, held, definition.optional === true);
-      merged.set(field, held ?? null);
+      merged.set(field, Capture.veils(value, current, field) ? undefined : (held ?? null));
     }
     return merged;
   }
 
   /** {@link Removed} */
-  protected merge(table: string, id: string, merged: ReadonlyMap<string, ConvexValue>): void {
+  protected merge(
+    table: string,
+    id: string,
+    merged: ReadonlyMap<string, ConvexValue | undefined>,
+  ): void {
     const restoring = this.#restoring.has(table, id);
     this.#restoring.delete(table, id);
     for (const [field, value] of merged) {
+      if (value === undefined) {
+        this.ledger.forget(table, id, field);
+        continue;
+      }
       this.ledger.write(table, id, field, value);
       if (restoring) this.#restores.add(table, id, field);
       else this.#restores.delete(table, id, field);

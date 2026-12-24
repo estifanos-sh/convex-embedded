@@ -620,7 +620,11 @@ fn collaborative(
     match held {
         Some(now) => {
             for def in kinds {
-                put(fields, &def.field, now.get(&def.field).cloned());
+                let shown = now.get(&def.field);
+                // docs/spec/fields/sealed.yaml, Unindexed
+                if !super::run::veiled(shown.or_else(|| fields.get(&def.field))) {
+                    put(fields, &def.field, shown.cloned());
+                }
             }
         }
         None if inserted => {
@@ -697,7 +701,11 @@ fn shown(
             .find(|def| def.field == *field)
             .map(|def| def.kind);
         match standing {
-            Shown::Value(value) if kind.is_none() || super::run::veiled(value.as_ref()) => {
+            // docs/spec/fields/sealed.yaml, Unindexed
+            Shown::Value(value)
+                if kind.is_none()
+                    || super::run::veiled(value.as_ref().or_else(|| fields.get(field))) =>
+            {
                 put(fields, field, value.clone());
             }
             Shown::Summed(sum) if kind.is_none_or(|kind| kind == MergeFieldKind::Count) => {

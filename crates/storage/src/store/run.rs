@@ -1246,7 +1246,7 @@ impl Txn<'_> {
             .collect();
         let keys: Vec<&str> = names.iter().map(String::as_str).collect();
         present(target.runtime, &partial, |field| keys.contains(&field))?;
-        let written = collaborative(target.runtime, &keys, &partial, &self.owned())?;
+        let written = collaborative(target.runtime, &keys, (&partial, &current), &self.owned())?;
         let merge_only = !written.is_empty() && written.len() == keys.len();
         let collaborative = merge_only;
         let touched = run.touched(table, id);
@@ -1292,8 +1292,8 @@ impl Txn<'_> {
         }
         let mut cleared: Vec<Arc<str>> =
             previous.map_or_else(Vec::new, |previous| previous.cleared.clone());
+        cleared.retain(|held| !keys.contains(&&**held));
         for field in &written {
-            cleared.retain(|held| held != field);
             if !partial_set.contains(field) && !fresh {
                 cleared.push(Arc::clone(field));
             }
@@ -1348,7 +1348,8 @@ impl Txn<'_> {
         let mut cleared = Vec::new();
         present(target.runtime, &replaced, |_| true)?;
         for merge in &def.merge_fields {
-            if replaced.contains_key(&merge.field) {
+            // docs/spec/fields/sealed.yaml, Unindexed
+            if replaced.contains_key(&merge.field) || veiled(current.get(&merge.field)) {
                 continue;
             }
             cleared.push(Arc::from(merge.field.as_str()));
@@ -1372,7 +1373,7 @@ impl Txn<'_> {
             Set::Untracked
         };
         let keys: Vec<&str> = replaced.keys().collect();
-        let written = collaborative(target.runtime, &keys, &replaced, &self.owned())?;
+        let written = collaborative(target.runtime, &keys, (&replaced, &current), &self.owned())?;
         let merged = placed(target.runtime, &written);
         if fresh {
             cleared.clear();
@@ -1736,7 +1737,12 @@ impl Txn<'_> {
         let merged: Vec<Arc<str>> = runtime
             .merged
             .iter()
-            .filter(|field| !veiled(write.data.get(field)))
+            .filter(|field| {
+                write.data.get(field).map_or_else(
+                    || row.fresh || write.cleared.contains(field),
+                    |held| !veiled(Some(held)),
+                )
+            })
             .cloned()
             .collect();
         if imaged
@@ -1958,12 +1964,13 @@ fn timed(
 fn collaborative(
     runtime: &TableRuntime,
     keys: &[&str],
-    value: &Object,
+    (value, held): (&Object, &Object),
     owned: &dyn Fn(&str, u32) -> Result<value::Owned, StorageError>,
 ) -> Result<Vec<Arc<str>>, StorageError> {
     let mut written = Vec::new();
     for key in keys {
-        if veiled(value.get(key)) {
+        // docs/spec/fields/sealed.yaml, Unindexed
+        if veiled(value.get(key).or_else(|| held.get(key))) {
             continue;
         }
         let mut nested = None;

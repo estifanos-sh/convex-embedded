@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core removed fields",
-  "gate": "core removed sealed both patched away, heard by a co-member over their link alone: fields he still opens",
-  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-  "cause": "1 fields. A person takes a sealed text off a memo with the deployment out of reach, and a co-member linked to them keeps reading it: his device takes the unset for a malformed write, since the schema declares the field collaborative, and closes the link (crates/remote/src/link/room/bytes.rs, fits; docs/spec/sync/peers.yaml, Checked)"
-}

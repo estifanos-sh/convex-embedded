@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core removed fields",
-  "gate": "core removed sealed both patched away by the deployment's own mutation: fields a member still opens",
-  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-  "cause": "4 fields. A mutation the deployment runs itself takes a sealed text off a memo and is refused EMBEDDED_INVALID_ARGUMENT. The field holds an envelope, a plain value, but its removal, which writes no value, is recorded as an edit of the collaborative field (packages/embedded/src/server/capture.ts, merging; docs/spec/fields/sealed.yaml, Unindexed)"
-}

@@ -305,8 +305,8 @@ Unindexed:
     collaborative field, merged as its kind merges; in a keyed audience it is one envelope of the
     kind's value, a plain value the head run decides between concurrent writes, which the device
     store and the deployment keep out of the field's log. No collaborative kind holds bytes, so a
-    collaborative field holding bytes is that envelope, decided by the value alone, never by a
-    flag beside it. `e.sealed` of a validator that admits bytes itself (`v.bytes()`, `v.any()`, or
+    collaborative field holding bytes is that envelope, decided by the value written, or for a
+    removal by the value it takes away, never by a flag beside it. `e.sealed` of a validator that admits bytes itself (`v.bytes()`, `v.any()`, or
     a union holding one), whose keyless value would read as an envelope, `e.sealed`
     of any other validator an `e.*` annotation sits in or on (`e.audience`, `e.readers`,
     `e.sealers`, `e.keyed`, `e.sealed`, or a collaborative kind below its top), and an index, search

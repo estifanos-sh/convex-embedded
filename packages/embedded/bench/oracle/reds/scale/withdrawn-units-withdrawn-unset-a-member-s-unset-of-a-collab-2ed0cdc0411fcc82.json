@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "withdrawn units",
-  "gate": "withdrawn unset: a member's unset of a collaborative text closes no link and leaves the text, and takes an envelope that lands under it",
-  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-  "cause": "9 and 81 units. A member's frame takes a sealed text off a row, and this device holds an ordinary text there or none yet. The frame is judged malformed against the schema, so its link closes, the write is placed nowhere, and the envelope that lands later still shows. Only the value the row holds tells an envelope's removal from a collaborative one (crates/remote/src/link/room/bytes.rs, fits; docs/spec/sync/peers.yaml, Checked; docs/spec/fields/sealed.yaml, Unindexed)"
-}

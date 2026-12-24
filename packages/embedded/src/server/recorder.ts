@@ -86,7 +86,7 @@ interface Rewrite {
   readonly current: GenericDocument | null;
   readonly next: GenericDocument;
   readonly checks: ReadonlyMap<string, Taken | undefined>;
-  readonly merged: ReadonlyMap<string, ConvexValue>;
+  readonly merged: ReadonlyMap<string, ConvexValue | undefined>;
   readonly presence: ReadonlyMap<string, ConvexValue | undefined>;
   readonly written: Celled;
   readonly changed: boolean;
@@ -404,7 +404,7 @@ export class Recorder extends Capture implements HostedWriter {
   ): Promise<void> {
     const current = await this.row(table, id);
     const checks = await this.#plain(table, value, current);
-    const merged = this.merging(table, value, false);
+    const merged = this.merging(table, value, false, current);
     const declared = this.installation.mergeFields.get(table);
     const presence = this.#presence(table, value, false, current);
     const stored = Embedded.decode(current);
@@ -413,7 +413,7 @@ export class Recorder extends Capture implements HostedWriter {
       stray === undefined &&
       presence.size === 0 &&
       Object.keys(value).every(
-        (field) => declared?.has(field) === true && Veiled.decode(value[field]) === undefined,
+        (field) => declared?.has(field) === true && !Capture.veils(value, current, field),
       )
     ) {
       if (current === null) throw mistaken(`Update on nonexistent document ID ${id}`);
@@ -423,10 +423,11 @@ export class Recorder extends Capture implements HostedWriter {
       if (!this.ledger.inserted(id)) this.#unread.set(table, id, id);
       return;
     }
-    const plain = this.plainValue(table, value);
+    const plain = this.plainValue(table, value, current);
     const written = this.celled(table, id, Object.keys(plain), stored);
     this.#keep(
       plain,
+      value,
       current,
       (field) => Object.hasOwn(plain, root(field)),
       Object.keys(plain).filter((top) => declared?.has(top) === true),
@@ -529,6 +530,7 @@ export class Recorder extends Capture implements HostedWriter {
 
   #keep(
     plain: Record<string, unknown>,
+    value: Record<string, unknown>,
     current: GenericDocument | null,
     named: (field: string) => boolean,
     fields: Iterable<string>,
@@ -538,7 +540,7 @@ export class Recorder extends Capture implements HostedWriter {
       if (Object.hasOwn(current, EMBEDDED)) plain[EMBEDDED] = current[EMBEDDED];
       else Reflect.deleteProperty(plain, EMBEDDED);
     for (const field of fields) {
-      if (!named(field) || Veiled.decode(plain[field]) !== undefined) continue;
+      if (!named(field) || Capture.veils(value, current, field)) continue;
       const held = fieldValue(current, field);
       if (held !== undefined) assignField(plain, field, held);
     }
@@ -551,15 +553,16 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   async #replace(table: string, id: GenericId<string>, value: GenericDocument): Promise<void> {
-    const next: GenericDocument = this.plainValue(table, value);
-    const checks = await this.#plain(table, value, null);
-    const merged = this.merging(table, value, true);
     const current = await this.row(table, id);
+    const next: GenericDocument = this.plainValue(table, value, current);
+    const checks = await this.#plain(table, value, null);
+    const merged = this.merging(table, value, true, current);
     const stored = Embedded.decode(current);
     const written = this.celled(table, id, Object.keys(next), stored);
     const presence = this.#presence(table, value, true, current);
     this.#keep(
       next,
+      value,
       current,
       (field) => !presence.has(field),
       this.installation.mergeFields.get(table)?.keys() ?? [],
@@ -942,12 +945,16 @@ export class Recorder extends Capture implements HostedWriter {
     return out ?? UNCHANGED;
   }
 
-  private plainValue<T extends PatchValue<GenericDocument>>(table: string, value: T): T {
+  private plainValue<T extends PatchValue<GenericDocument>>(
+    table: string,
+    value: T,
+    current: GenericDocument | null,
+  ): T {
     const fields = this.installation.mergeFields.get(table);
     if (!fields || fields.size === 0) return value;
     const plain: T = { ...value };
     for (const field of Object.keys(value))
-      if (fields.has(field) && Veiled.decode(plain[field]) === undefined)
+      if (fields.has(field) && !Capture.veils(value, current, field))
         assignField(plain, field, DELETE_FIELD);
     return plain;
   }

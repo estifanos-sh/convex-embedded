@@ -5,7 +5,7 @@ import type { Touched as Row } from "./batch";
 import type { Hold, Inserted } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Inserted as InsertedLaw } from "../../../../docs/spec/mutations/revisions.yaml";
-import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Rooted, Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
 
 interface Touched {
   readonly table: string;
@@ -130,6 +130,11 @@ export class Ledger {
   staged(table: string, id: string, field: string): Value | undefined {
     const held = this.#values.get(table, id)?.fields.get(field);
     return held?.known === true ? held.value : undefined;
+  }
+
+  /** {@link Unindexed} */
+  forget(table: string, id: string, field: string): void {
+    this.#values.get(table, id)?.fields.delete(field);
   }
 
   seed(table: string, id: string, field: string, value: Value): void {

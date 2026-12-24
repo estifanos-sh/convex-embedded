@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core removed fields",
-  "gate": "core removed sealed a sealed rich text patched away, offline: removals refused",
-  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-  "cause": "1 removals. A person takes a sealed text off a memo: the call succeeds, the text stays, and the write is kept on their device as EMBEDDED_REJECTED. The field holds an envelope, a plain value, but the device judges its removal, which writes no value, as a removal of the collaborative field (crates/storage/src/store/run.rs, collaborative; docs/spec/fields/sealed.yaml, Unindexed)"
-}

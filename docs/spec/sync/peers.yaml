@@ -1965,7 +1965,8 @@ Checked:
     (`inflated_convicted`) convict their device. A frame whose body writes a row of a table the
     device's schema gives the room no rows of, the audience's table and those whose audience field
     names it (runtime/calls.yaml, Audiences), or a field as a collaborative field's own where that schema declares it plain or as
-    plain where it declares it collaborative, is malformed against the schema: checked at the wire
+    plain where it declares it collaborative, save an envelope, or an unset, which stands placed and
+    draws while the row it stands on holds an envelope (fields/sealed.yaml, Unindexed), is malformed against the schema: checked at the wire
     before anything takes it, it faults the link that brought it and places nothing, so no frame
     decides a cell's kind, two ends holding the same frames render them alike, and no member's frame
     writes a table naming no audience. An end holding a proof convicts the device and cuts

@@ -254,7 +254,7 @@ impl Draft<'_> {
             self.tables.get(&write.table).is_some_and(|merged| {
                 merged.contains(&write.field) == write.own
                         // docs/spec/fields/sealed.yaml, Unindexed
-                        || (!write.own && matches!(write.value, Some(::value::Value::Bytes(_))))
+                        || (!write.own && matches!(write.value, None | Some(::value::Value::Bytes(_))))
             })
         })
     }
