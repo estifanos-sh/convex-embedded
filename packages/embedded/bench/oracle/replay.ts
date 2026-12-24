@@ -8891,6 +8891,30 @@ export class Replay {
     };
   }
 
+  /** What stands of a note's `name` once a device restores `saved`, written on `base`, others having
+   * written it each of `since` in turn, and the restored field's verdict, none where it applied
+   * (docs/spec/mutations/revisions.yaml, Patch). */
+  async #restoredOver(
+    name: "body" | "rich",
+    saved: Value,
+    base: Value,
+    since: readonly Value[],
+  ): Promise<{ readonly verdict: string; readonly left: Value | undefined }> {
+    const { key, id } = await this.#inserted();
+    await this.#wrote(key, name, saved, "e1");
+    const revId = valueText(Registry.value(await this.#registry.mutation("notes:save", { id })));
+    await this.#wrote(key, name, base, "e5");
+    const writer = "e4".repeat(16);
+    const { argument: _, ...held } = await this.#made(key, name, saved, writer);
+    for (const [at, value] of since.entries())
+      await this.#wrote(key, name, value, ["e6", "e7", "e8"][at] ?? "e9");
+    const args = { id, revId };
+    const sent = this.#sent("restore", args, 0, key, false, [held], undefined, () => undefined);
+    await this.#push([sent], writer);
+    await this.#registry.drain(JOBS);
+    return { verdict: this.#verdicts.get(0)?.join() ?? "none", left: this.#rowValue(key, name) };
+  }
+
   /** `kept` and `gone` typed past the body `base` by the writer of `byte`, who folded it last, and
    * `gone` deleted by another before that record lands (docs/spec/sync/peers.yaml, Ahead): what
    * lands it. */
@@ -9606,6 +9630,48 @@ export class Replay {
                 "lost",
                 `a restore of a body, written before others typed "hello" on it (${by}), was judged ${JSON.stringify(verdict)} and left ${JSON.stringify(past)} past the saved text`,
               );
+          }
+          const undone = `Saved ${page}undone`;
+          const bold = [{ from: 0, to: 5, key: "bold", value: true }];
+          const overs: [string, string, "body" | "rich", Value, Value, Value[]][] = [
+            ["typed", "typed on it", "body", `Saved ${page}`, undone, [`${undone}hello`]],
+            [
+              "removed",
+              "deleted a character it keeps and typed on it",
+              "body",
+              `Saved ${page}`,
+              undone,
+              [undone.slice(1), `${undone.slice(1)}hello`],
+            ],
+            [
+              "marked",
+              "made a word it keeps bold and typed on it",
+              "rich",
+              { text: `Saved ${page}`, marks: [] },
+              { text: undone, marks: [] },
+              [
+                { text: undone, marks: bold },
+                { text: `${undone}hello`, marks: bold },
+              ],
+            ],
+          ];
+          for (const [way, said, name, saved, base, since] of overs) {
+            const { verdict, left } = await new Replay(this.seed).#restoredOver(
+              name,
+              saved,
+              base,
+              since,
+            );
+            const text =
+              typeof left === "string" ? left : valueText(valueField(left ?? null, "text"));
+            this.#alike(
+              `restored over ${way}`,
+              `a restore of a ${name} written before others ${said}`,
+              [
+                text.endsWith("hello") ? "what they typed" : `${verdict}, and none of it`,
+                "what they typed",
+              ],
+            );
           }
           const unreached = await new Replay(this.seed).#restoredBeside("shown", "retyped");
           this.#say(`restored beside, unreached: ${JSON.stringify(unreached)}`);
