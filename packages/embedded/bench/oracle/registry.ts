@@ -36,6 +36,7 @@ import {
 import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
 import { DocumentSize } from "../../src/lib/size";
+import { routedAnswerCrossing, routedCrossing } from "../../src/server/batch";
 import { Transport } from "../../src/server/transport";
 import { Refusals } from "./refusals";
 import { type Ctx, type Doc, type Handed, type Tabled, type Used, Versions } from "./store";
@@ -690,15 +691,11 @@ export class Registry {
           });
           this.#cross(called, json, answer);
           if (job === null && called.startsWith(`${Transport.MODULE}/`)) {
-            const carried: unknown = Reflect.get(Object(given), Transport.FIELD);
-            const named: unknown = Reflect.get(
-              Object(Reflect.get(Object(Reflect.get(Object(carried), "push")), "record")),
-              "functionName",
-            );
-            this.applied.push({
-              path: typeof named === "string" ? named : new Transport(called).target,
-              subject: this.identity?.subject ?? null,
-            });
+            const subject = this.identity?.subject ?? null;
+            const paths = called.endsWith(`:${Transport.RUN}`)
+              ? Registry.#filed(given, answered)
+              : [new Transport(called).target];
+            for (const path of paths) this.applied.push({ path, subject });
           }
           if (called.startsWith(`${Transport.MODULE}/`) && called.endsWith(`:${Transport.RUN}`)) {
             this.stepped.calls += 1;
@@ -717,6 +714,13 @@ export class Registry {
         }
       }),
     };
+  }
+
+  /** The function of each record a push's pass `given` ran and filed, as it `answered`. */
+  static #filed(this: void, given: unknown, answered: unknown): string[] {
+    const { records } = routedCrossing.decode(Reflect.get(Object(given), Transport.FIELD));
+    const { filed } = routedAnswerCrossing.decode(answered);
+    return records.slice(0, filed).map(({ pushed }) => pushed.functionName);
   }
 
   /** A nested query's or mutation's throw as its caller catches it: convex-backend formats the thrown value
