@@ -3176,13 +3176,15 @@ fn dispatches(dir: &Path) -> Result<bool, String> {
     held &= blamed(dir)?;
     let (idle, queued) = (reopened(dir, false)?, reopened(dir, true)?);
     held &= report(
-        "a placed record's writer read by a driver opened with nothing queued and with a push queued",
-        "status reads",
+        "a placed record's writer named by a driver opened with nothing queued and with a push queued",
+        "follows naming it",
         1,
-        as_i64(idle),
-        as_i64(queued),
-        "1 each",
-        idle == 1 && queued == 1,
+        as_i64(idle.follows),
+        as_i64(queued.follows),
+        "1 each, no status read",
+        [idle, queued]
+            .iter()
+            .all(|read| read.follows == 1 && read.statuses == 0),
     );
     Ok(held)
 }
@@ -3305,9 +3307,17 @@ pub(super) fn tagged(
     Ok((store, pages, row))
 }
 
-/// The status reads naming a placed record's writer once its store is opened again, `queued` with a
-/// push unsent.
-fn reopened(dir: &Path, queued: bool) -> Result<usize, String> {
+/// How a reopened driver learns a placed record's writer's index: the follow of its field names the
+/// writer and answers it, and no status read asks it (docs/spec/sync/peers.yaml, Tied).
+#[derive(Clone, Copy)]
+struct Named {
+    follows: usize,
+    statuses: usize,
+}
+
+/// The follows and the status reads naming a placed record's writer once its store is opened again,
+/// `queued` with a push unsent.
+fn reopened(dir: &Path, queued: bool) -> Result<Named, String> {
     let (store, pages, row) = tagged(dir, &format!("reopened-{queued}"))?;
     let writer = sequence::Writer([2; sequence::WRITER]);
     roomed(&store, &row, writer)?;
@@ -3329,11 +3339,27 @@ fn reopened(dir: &Path, queued: bool) -> Result<usize, String> {
             deployment.pushes.len()
         ));
     }
-    Ok(deployment
-        .held
-        .values()
-        .filter(|request| request["kind"] == "status" && request["writer"] == named.as_str())
-        .count())
+    let held = || deployment.held.values();
+    let naming = |request: &&serde_json::Value| {
+        request["rows"].as_array().into_iter().flatten().any(|row| {
+            row["fields"].as_array().into_iter().flatten().any(|field| {
+                field["members"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|member| member == named.as_str())
+            })
+        })
+    };
+    Ok(Named {
+        follows: held()
+            .filter(|request| request["kind"] == "follow")
+            .filter(naming)
+            .count(),
+        statuses: held()
+            .filter(|request| request["kind"] == "status" && request["writer"] == named.as_str())
+            .count(),
+    })
 }
 
 /// The gates of the turn that settles one insert while `n` other fields are followed, and its

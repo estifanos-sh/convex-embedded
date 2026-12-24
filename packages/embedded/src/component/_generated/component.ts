@@ -1092,6 +1092,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       nested: Array<{
                         address: Array<string>;
                         directory?: ArrayBuffer;
+                        docs?: Array<{ chunk: ArrayBuffer; inc: number }>;
+                        maps?: Array<ArrayBuffer>;
                         router: ArrayBuffer;
                       }>;
                       own?: number;
