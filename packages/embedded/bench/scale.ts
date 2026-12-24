@@ -1867,7 +1867,7 @@ const pagesAxis = async (size: number): Promise<void> => {
   const plainChanges: number[] = [];
   const answered: number[] = [];
   const edits: number[] = [];
-  await cold.ask("counters");
+  await cold.ask("trace");
   await timed(`pages ${size} remote`, async () => {
     for (let at = 0; at < SAMPLES; at++) {
       const page = seeded.ids[(at * 7919) % seeded.ids.length] ?? "";
@@ -2041,7 +2041,7 @@ const blocksAxis = async (size: number): Promise<void> => {
 
   const reader = device();
   await reader.start();
-  await reader.ask("counters");
+  await reader.ask("trace");
   // A note's view, as the web editor opens it: each query alone, so one refused names itself, and
   // each also asked of the deployment as plain Convex runs it, so a device-only refusal shows.
   const queries: [string, string, Record<string, Value>][] = [
@@ -2169,7 +2169,7 @@ const blocksAxis = async (size: number): Promise<void> => {
     }),
   ]);
   await owner.ask("answers");
-  await owner.ask("counters");
+  await owner.ask("trace");
   const keystrokes: number[] = [];
   const key = keys[0] ?? "";
   let typed = "";
@@ -2789,7 +2789,7 @@ const devicesAxis = async (size: number): Promise<void> => {
     ["create", "pages:create", create(id)],
     ["edit", "pages:editTitle", edit(id, seeded.ids)],
   ] as const) {
-    await Promise.all(devices.map((one) => one.ask("counters")));
+    await Promise.all(devices.map((one) => one.ask("trace")));
     peered[named] = await observed(
       `devices ${size} device ${named}`,
       async (at, title) => {
@@ -3355,7 +3355,7 @@ const freshAxis = async (size: number): Promise<void> => {
     if (page === undefined) throw new Error("no page");
     const idle = Number(process.env.FRESH_IDLE ?? 0);
     if (idle > 0) {
-      await owner.ask("counters");
+      await owner.ask("trace");
       console.log(`fresh state before: ${JSON.stringify(await owner.ask("state"))}`);
       const stalled = process.env.FRESH_STALL === "1";
       if (stalled) await owner.ask("stall", { stalled: true });

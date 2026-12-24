@@ -45,11 +45,19 @@ const STUCK = 3;
 /** The JSON size of an answer, which stands for what a screen is handed. */
 const size = (answer: unknown): number => JSON.stringify(answer ?? null).length;
 
+type Traced =
+  | { kind: "idle" }
+  | { kind: "asked"; spans: Map<string, Record<string, number>>; stop: () => void };
+
 class Device {
   private client: ConvexEmbeddedClient | undefined;
   private readonly held = new Map<string, Held>();
-  /** Spans the client published, by name: count and summed duration, and numeric attributes. */
-  private readonly spans = new Map<string, Record<string, number>>();
+  /**
+   * The spans the client published since `trace`, by name: count, summed duration and numeric
+   * attributes. The core builds a span only while something observes the trace, so a device counts
+   * them from `trace` to `counters` alone and is timed, outside those, as an app that observes none.
+   */
+  private traced: Traced = { kind: "idle" };
   /** While set, a forced token fetch answers the cached token, as a suspended app misses its refetch. */
   private stalled = false;
   /** The session it signed in to, its refresh token rotated as the client refreshes it. */
@@ -131,19 +139,8 @@ class Device {
       application: this.application,
       path,
     });
-    client.trace.subscribe((span) => {
-      const total = this.spans.get(span.name) ?? { count: 0, ms: 0 };
-      total.count = (total.count ?? 0) + 1;
-      if (span.end !== undefined) total.ms = (total.ms ?? 0) + (span.end - span.start);
-      for (const [key, value] of Object.entries(span.attributes))
-        if (typeof value === "number") total[key] = (total[key] ?? 0) + value;
-      for (const event of span.events) {
-        total[`event.${event.name}`] = (total[`event.${event.name}`] ?? 0) + 1;
-        total[`event.${event.name}.ms`] =
-          (total[`event.${event.name}.ms`] ?? 0) + (event.at - span.start);
-      }
-      this.spans.set(span.name, total);
-    });
+    if (this.traced.kind === "asked")
+      this.traced = { ...this.traced, stop: Device.observe(client, this.traced.spans) };
     if (this.tokens !== undefined) {
       const url = plug.url;
       client.setAuth(async ({ forceRefreshToken }) => {
@@ -493,10 +490,40 @@ class Device {
     return this.open.connectionState();
   }
 
+  private static observe(
+    this: void,
+    client: ConvexEmbeddedClient,
+    spans: Map<string, Record<string, number>>,
+  ): () => void {
+    return client.trace.subscribe((span) => {
+      const total = spans.get(span.name) ?? { count: 0, ms: 0 };
+      total.count = (total.count ?? 0) + 1;
+      if (span.end !== undefined) total.ms = (total.ms ?? 0) + (span.end - span.start);
+      for (const [key, value] of Object.entries(span.attributes))
+        if (typeof value === "number") total[key] = (total[key] ?? 0) + value;
+      for (const event of span.events) {
+        total[`event.${event.name}`] = (total[`event.${event.name}`] ?? 0) + 1;
+        total[`event.${event.name}.ms`] =
+          (total[`event.${event.name}.ms`] ?? 0) + (event.at - span.start);
+      }
+      spans.set(span.name, total);
+    });
+  }
+
+  /** Counts the client's spans from here, a client opened later among them, until `counters`. */
+  trace(): void {
+    if (this.traced.kind === "asked") this.traced.stop();
+    const spans = new Map<string, Record<string, number>>();
+    const stop = this.client === undefined ? () => undefined : Device.observe(this.client, spans);
+    this.traced = { kind: "asked", spans, stop };
+  }
+
   counters(): Record<string, Record<string, number>> {
-    const out = Object.fromEntries(this.spans);
-    this.spans.clear();
-    return out;
+    if (this.traced.kind === "idle") throw new Error("no trace was asked before its counters");
+    const { spans, stop } = this.traced;
+    stop();
+    this.traced = { kind: "idle" };
+    return Object.fromEntries(spans);
   }
 
   async close(): Promise<{ ms: number }> {
@@ -609,6 +636,8 @@ const handle = async (request: Record<string, unknown>): Promise<unknown> => {
       return device.rounds();
     case "memory":
       return device.memory();
+    case "trace":
+      return device.trace();
     case "counters":
       return device.counters();
     case "state":
