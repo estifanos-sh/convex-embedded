@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core moved rows",
-  "gate": "P5 a sealed memo the deployment's own mutation moves is refused as moved, its transaction rolled back",
-  "owner": "sender-handled (T-01a29208-8234-7692-980d-dcae0bac257d)",
-  "cause": "a mutation the deployment runs itself, a scheduled one among them, moves a memo and leaves its text sealed to the vault it left, so no member of the new vault can read it, its mover included, and nothing is reported. 1 move not refused: such a run holds no key and nothing checks the envelope it leaves on a row it moved (packages/embedded/src/server/mutation.ts, hosted; docs/spec/fields/sealed.yaml, Audience)"
-}

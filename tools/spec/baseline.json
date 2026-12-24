@@ -31,7 +31,7 @@
     "packages/embedded/src/runtime": 0,
     "packages/embedded/src/schema": 0,
     "packages/embedded/src/sequence": 0,
-    "packages/embedded/src/server": 198,
+    "packages/embedded/src/server": 195,
     "packages/embedded/src/storage": 0,
     "packages/embedded/src/worker": 0,
     "packages/kotlin": 0,

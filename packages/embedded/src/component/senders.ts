@@ -6,9 +6,10 @@ import { hostedError, movedRefused } from "../lib/error";
 import { Rows } from "../lib/rows";
 import { Keyrings } from "./keyring";
 import type { RoomUnit } from "./room";
+import { Roots } from "./roots";
 import type { resealValidator } from "./sequenced/answers";
 import type { Doc, QueryCtx } from "./server";
-import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Audience, Image, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type {
   Borne,
   Ordered,
@@ -92,22 +93,22 @@ export class Senders {
   async decide({ handles, principal, resealed, rooted }: Asked): Promise<Decided> {
     const named = new Set(resealed);
     const keyrings = new Keyrings(this.ctx);
+    const roots = new Roots(this.ctx.db);
     const heads = new Rows<Doc<"keyrings"> | null>();
     const older = new Rows<string[]>();
     let lost = false;
     for (const { table, row, handle } of handles) {
       let head = heads.get(table, row);
       if (head === undefined) {
-        head = await this.ctx.db
-          .query("keyrings")
-          .withIndex("by_table_and_row_and_status", (q) =>
-            q.eq("table", table).eq("row", row).eq("status.kind", "keyed"),
-          )
-          .first();
+        head = await roots.status(table, row, "keyed", "keyless");
         heads.set(table, row, head);
       }
       const records = await this.#records(handle);
       if (head?.status.kind !== "keyed") {
+        if (head !== null && (await roots.rooted(table, row)) === "keyless")
+          return Senders.#keyless(table);
+        if (records.length > 0 && !(await this.#names(records, table, row)))
+          return Senders.#moved();
         lost ||= records.length === 0 && rooted?.has(table, row) !== true;
         continue;
       }
@@ -167,6 +168,12 @@ export class Senders {
 
   static #moved(this: void): Decided {
     return { kind: "refused", error: movedRefused(MOVED) };
+  }
+
+  /** {@link Image}, {@link Rooted} */
+  static #keyless(this: void, table: string): Decided {
+    const message = `A sealed write leaves its envelope in a keyless audience of ${table}, whose values are plain.`;
+    return { kind: "refused", error: hostedError("EMBEDDED_INVALID_ARGUMENT", message) };
   }
 
   /** {@link Resealed} */

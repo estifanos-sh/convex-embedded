@@ -1882,12 +1882,3 @@ export const forgiven = replicated.query({
     return urls;
   },
 });
-
-/** The sealed file row `row` moved to `vault` (docs/spec/fields/sealed.yaml, Audience). */
-export const refile = replicated.mutation({
-  args: { row: v.id("sealedFiles"), vault: v.id("vaults") },
-  handler: async (ctx, { row, vault }) => {
-    await ctx.db.patch("sealedFiles", row, { vault });
-    return null;
-  },
-});

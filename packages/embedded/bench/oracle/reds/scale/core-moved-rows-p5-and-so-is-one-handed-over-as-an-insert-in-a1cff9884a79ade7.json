@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core moved rows",
-  "gate": "P5 and so is one handed over as an insert in the vault it enters and a delete from the one it leaves",
-  "owner": "sender-handled (T-01a29208-8234-7692-980d-dcae0bac257d)",
-  "cause": "a call run by the deployment for a device that does not hold the memo moves it by inserting its row in the new vault and deleting the old one: the memo lands unreadable there and nothing is reported. 1 move not refused: the check follows a row the run changed, never one it inserted (packages/embedded/src/server/capture.ts, resealed; docs/spec/fields/sealed.yaml, Audience)"
-}

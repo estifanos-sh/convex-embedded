@@ -25,7 +25,7 @@ use binding::CallKind;
 use value::Value;
 
 use super::ordered::{
-    apart, booted, filed, heard, member, opened, opens, pay, repay, seated, stock, text, watch,
+    apart, booted, filed, member, opened, opens, pay, repay, seated, stock, text, watch,
 };
 use super::{App, Driven, Peer, World, object};
 use crate::scale::scratch;
@@ -617,24 +617,12 @@ fn stranded(pack: &str, program: &str, dir: &Path, alone: bool) -> Result<Option
     Ok(unopened.into_iter().next())
 }
 
-/// What Bob's device answers in place of the opened file Alice names in the vault they share, or, where `moved`, names
-/// in a vault he is not in and moves to theirs (docs/spec/fields/sealed.yaml, File, Audience).
-fn attached(pack: &str, program: &str, dir: &Path, moved: bool) -> Result<Option<String>, String> {
+/// What Bob's device answers in place of the opened file Alice names in the vault they share
+/// (docs/spec/fields/sealed.yaml, File).
+fn attached(pack: &str, program: &str, dir: &Path) -> Result<Option<String>, String> {
     let mut world = booted(pack, program, dir, &["bob"])?;
     let vault = opened(&mut world, 1, RUN)?;
-    if moved {
-        let other = opened(&mut world, 0, "elsewhere")?;
-        let row = filed(&mut world, 0, &other, 0.0)?;
-        world.settle()?;
-        world.call(
-            0,
-            CallKind::Mutation,
-            "vaults:refile",
-            &object(&[("row", row), ("vault", vault.local.clone())]),
-        )?;
-    } else {
-        filed(&mut world, 0, &vault, 0.0)?;
-    }
+    filed(&mut world, 0, &vault, 0.0)?;
     world.settle()?;
     let (listed, unopened) = unopened(&mut world, 1, &vault.hosted)?;
     if listed == 0 {
@@ -702,7 +690,7 @@ fn cost(pack: &str, program: &str, dir: &Path) -> Result<[(u64, u64); 3], String
 type Played = (
     [Rehomed; 2],
     [Copied; 2],
-    [Option<String>; 4],
+    [Option<String>; 3],
     Landed,
     (Kept, Kept),
     [Rotated; 2],
@@ -727,10 +715,7 @@ fn all(pack: &str, program: &str, dir: &Path) -> Result<Played, String> {
             })?,
         ],
         [
-            apart(dir, "attached", |dir| attached(pack, program, dir, false))?,
-            apart(dir, "attached-moved", |dir| {
-                attached(pack, program, dir, true)
-            })?,
+            apart(dir, "attached", |dir| attached(pack, program, dir))?,
             apart(dir, "stranded", |dir| stranded(pack, program, dir, false))?,
             apart(dir, "stranded-alone", |dir| {
                 stranded(pack, program, dir, true)
@@ -1081,42 +1066,10 @@ fn memo(world: &mut World, vault: &Value) -> Result<String, String> {
         .ok_or_else(|| "the deployment holds no memo".to_owned())
 }
 
-/// Alice's store empties and, before a read brings her memo back, she moves it to another vault of
-/// hers: her device holds no text to seal again, so it forwards the call, whose run writes the vault
-/// alone. The deployment refuses it `moved` (docs/spec/fields/disclosure.yaml, Forwarded;
-/// docs/spec/fields/sealed.yaml, Audience).
-fn forwarded(pack: &str, program: &str, dir: &Path) -> Result<Fact, String> {
-    let mut world = booted(pack, program, dir, &[])?;
-    let vault = opened(&mut world, 0, RUN)?;
-    let into = opened(&mut world, 0, "elsewhere")?;
-    let memo = memo(&mut world, &vault.local)?;
-    let before = world.socket.rows("memos")?;
-    let alice = world.peers.get_mut(0).ok_or("no such device")?;
-    alice.driven.corrupted();
-    alice.driven.drive(Vec::new())?;
-    world.settle()?;
-    let mut answer = Ok(None);
-    let frames = heard(&mut world, 0, |world| {
-        let args = object(&[("memo", Value::String(memo)), ("vault", into.hosted)]);
-        answer = world.loaded(0, CallKind::Mutation, "vaults:move", &args);
-        world.settle()
-    })?;
-    let forwards = (frames.iter())
-        .filter(|frame| frame.contains("\"forward\"") && frame.contains("vaults:move"))
-        .count();
-    let stands = world.socket.rows("memos")? == before;
-    let answer = format!("{answer:?}");
-    let refused = answer.contains("EMBEDDED_REJECTED") && answer.contains("moved");
-    Ok((
-        forwards > 0 && stands && refused,
-        format!("forwards {forwards}, stands {stands}, answered {answer}"),
-    ))
-}
-
 /// Prints each gate a play of its own decides; whether all held.
 fn decided(pack: &str, program: &str, dir: &Path) -> bool {
     type Play = fn(&str, &str, &Path) -> Result<Fact, String>;
-    let plays: [(&str, &str, Play); 9] = [
+    let plays: [(&str, &str, Play); 8] = [
         (
             "hosted",
             "a call the deployment runs lands no value sealed under a record its caller never filed",
@@ -1141,11 +1094,6 @@ fn decided(pack: &str, program: &str, dir: &Path) -> bool {
             "placed",
             "a run that moves a row to another vault and leaves its sealed value as it was is refused moved, whoever called it",
             placed,
-        ),
-        (
-            "forwarded",
-            "a move its device forwards, holding no copy of the row to seal again, is refused moved",
-            forwarded,
         ),
         (
             "refused",
@@ -1178,11 +1126,10 @@ fn decided(pack: &str, program: &str, dir: &Path) -> bool {
 }
 
 /// Whether the member read each file the rows of his vault name.
-fn listed(attached: &[Option<String>; 4]) -> bool {
+fn listed(attached: &[Option<String>; 3]) -> bool {
     let mut pass = true;
     for (unopened, name) in attached.iter().zip([
         "a member opens the sealed file a row of his vault names",
-        "a member opens the sealed file of a row moved to his vault",
         "a member linked to a removed one opens each sealed file his late write leaves in the vault",
         "a member never linked to a removed one opens each sealed file his late write leaves in the vault",
     ]) {

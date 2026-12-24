@@ -1,10 +1,4 @@
-import {
-  EmbeddedError,
-  hostedError,
-  hostedFailure,
-  inadmissible,
-  movedRefused,
-} from "../lib/error";
+import { EmbeddedError, hostedError, hostedFailure, inadmissible } from "../lib/error";
 import { Cells } from "../lib/cells";
 import { Rows } from "../lib/rows";
 import type { GenericId, Value as ConvexValue } from "convex/values";
@@ -83,7 +77,6 @@ import type {
 import type {
   Audience,
   File,
-  Image,
   Rooted,
   Stated,
   Unindexed,
@@ -686,27 +679,6 @@ export class Capture implements HostedReader {
     for (const { table, rowId, field, audience, digest } of priors)
       if (!this.#priors.has(table, rowId, field))
         this.#priors.set(table, rowId, field, { audience, digest });
-  }
-
-  /** {@link Audience}, {@link Image} */
-  async resealed(): Promise<void> {
-    for (const { table, rowId, field, audience: from, digest } of this.priors) {
-      const row = await this.known(table, rowId);
-      const declared = this.installation.sealed.get(table)?.get(field);
-      const to = declared === undefined ? undefined : row?.[declared.audience];
-      if (declared === undefined || typeof to !== "string" || to === from) continue;
-      if (Capture.filed(declared.validator)) continue;
-      if (this.#hasher.digest(row?.[field]) !== digest) continue;
-      const id = this.normalized(declared.table, to);
-      if (id !== null && (await this.keyless(declared.table, id)))
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          `a move of ${table}.${field} between a keyed and a keyless audience of ${declared.table}`,
-        );
-      throw movedRefused(
-        `${table}.${field} of ${rowId} was moved to another audience by a device that does not hold it, so its value is still sealed to the audience it left.`,
-      );
-    }
   }
 
   /** {@link Seated} */

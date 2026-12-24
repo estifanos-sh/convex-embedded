@@ -1816,8 +1816,9 @@ Resealed:
     each envelope it writes is decided as a resend naming its handle, by the account that called it:
     `moved` for one of an older generation, or of no record where the newest generation does not
     seat that account or the run has none, and otherwise the refusal of a lost record. An audience
-    with no newest `Key` refuses as lost a handle that names no record, unless a root the same push
-    carries names it (Borne). An envelope the run leaves as it found it, in the audience it found
+    with no newest `Key` refuses `moved` a handle whose records name no keyring of it, and as lost
+    one that names no record, unless a root the same push carries names the audience (Borne); a
+    keyless one refuses every envelope (fields/sealed.yaml, Audience). An envelope the run leaves as it found it, in the audience it found
     it in, is no sealed write, so a `replace` that carries one over is taken whatever its
     generation. So a `reseal` answering a resend names a generation newer than
     the one before, and only a re-key between them answers it again, which ends once the keyring
