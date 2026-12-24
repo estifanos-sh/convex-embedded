@@ -314,6 +314,34 @@ export const moveFiled = replicated.mutation({
   },
 });
 
+/** {@link moveFile}, the row first given the file of `like`, a row of its own vault. */
+export const moveFileUnder = replicated.mutation({
+  args: { id: v.id("sealedFiles"), like: v.id("sealedFiles"), vault: v.id("vaults") },
+  handler: async (ctx, { id, like, vault }) => {
+    const [row, held] = [await ctx.db.get(id), await ctx.db.get(like)];
+    if (row === null || held === null) throw new ConvexError({ code: "NOT_FOUND", id });
+    await member(ctx, row.vault);
+    await member(ctx, vault);
+    await ctx.db.patch(id, { file: held.file });
+    await ctx.db.patch(id, { vault });
+    return null;
+  },
+});
+
+/** {@link moveFile} as an insert of the row in `vault` and a delete of the one it leaves. */
+export const moveFileRemade = replicated.mutation({
+  args: { id: v.id("sealedFiles"), vault: v.id("vaults") },
+  handler: async (ctx, { id, vault }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id });
+    await member(ctx, row.vault);
+    await member(ctx, vault);
+    await ctx.db.insert("sealedFiles", { vault, n: row.n, file: row.file });
+    await ctx.db.delete(id);
+    return null;
+  },
+});
+
 /** Row `n` of `vault`'s files, naming none yet. */
 export const fileless = replicated.mutation({
   args: { vault: v.id("vaults"), n: v.number() },

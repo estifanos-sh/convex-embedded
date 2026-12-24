@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core moved rows",
+  "gate": "P5 and so is one moved as an insert in the vault it enters and a delete from the one it leaves, on its mover's device or handed to the deployment",
+  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+  "cause": "a call moves a file row by inserting it in another vault and deleting the old one, and the members of that vault cannot open the file. 2 moves not refused, the device's and the deployment's. Both the device and the deployment look only at a file field the run left as it was (crates/kernel/src/sealer.rs, reseal; packages/embedded/src/server/capture.ts, attached), and a file's record states that it is sealed, never to which audience (docs/spec/fields/sealed.yaml, Audience, Stated)"
+}

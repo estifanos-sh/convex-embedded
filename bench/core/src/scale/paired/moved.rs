@@ -1683,13 +1683,39 @@ fn placed((pack, program, dir): (&str, &str, &Path)) -> Result<usize, String> {
     ))
 }
 
+/// Alice's file rows, 0 and 2 in A and 1 in B, the first of each vault opened by the vault's other
+/// member, so that a file Carol cannot open is the move's doing.
+fn furnished(world: &mut World, name: &str, [a, b]: [&str; 2]) -> Result<(), String> {
+    for (member, vault, n) in [(Some(BOB), a, 0.0), (Some(CAROL), b, 1.0), (None, a, 2.0)] {
+        let named = super::ordered::Vault {
+            local: Value::String(vault.to_owned()),
+            hosted: Value::String(vault.to_owned()),
+            secret: Value::Null,
+        };
+        super::ordered::filed(world, 0, &named, n)?;
+        world.settle()?;
+        if let Some(member) = member
+            && !linked(world, member, (vault, n))?
+        {
+            return Err(format!(
+                "{name}: device {member} opens no file of its vault"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// What a row of sealed files names as Alice moves it from A to B.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Files {
-    /// A file sealed to A, on her device.
+    /// A file sealed to A.
     Held,
-    /// The same, by the deployment, her store emptied.
-    Handed,
+    /// The same, into a vault that seals nothing.
+    Opened,
+    /// Another file of A her call names first.
+    Under,
+    /// A file sealed to A, her call inserting the row in B and deleting it from A.
+    Remade,
     /// None as she moves it, and one Bob names meanwhile, sealed to A.
     Met,
     /// None.
@@ -1698,76 +1724,95 @@ enum Files {
     Renewed,
 }
 
+impl Files {
+    /// The call that moves the row `id` into `vault`, `like` another row of the vault it leaves.
+    fn call(
+        self,
+        world: &mut World,
+        (id, like, vault): (Value, Value, &str),
+    ) -> Result<(&'static str, Value), String> {
+        let mut args = vec![("id", id), ("vault", Value::String(vault.to_owned()))];
+        let path = match self {
+            Self::Renewed => {
+                args.push(("file", super::ordered::stored(world, 0)?));
+                "vaults:moveFiled"
+            }
+            Self::Under => {
+                args.push(("like", like));
+                "vaults:moveFileUnder"
+            }
+            Self::Remade => "vaults:moveFileRemade",
+            Self::Held | Self::Opened | Self::Met | Self::Empty => "vaults:moveFile",
+        };
+        Ok((path, object(&args)))
+    }
+}
+
 /// Whether the move of a row of `files` ends otherwise than it must: refused
 /// `EMBEDDED_INVALID_ARGUMENT`, the row where it stood, while it names a file sealed to A; else
-/// taken, and a file it names opened by Carol, a member of B.
-fn attached((pack, program, dir): (&str, &str, &Path), files: Files) -> Result<usize, String> {
+/// taken, and a file it names opened by Carol, a member of B. `handed`, the deployment runs the
+/// move, Alice's store emptied.
+fn attached(
+    (pack, program, dir): (&str, &str, &Path),
+    files: Files,
+    handed: bool,
+) -> Result<usize, String> {
     let name = match files {
         Files::Held => "file held",
-        Files::Handed => "file handed",
+        Files::Opened => "file opened",
+        Files::Under => "file under",
+        Files::Remade => "file remade",
         Files::Met => "file met",
         Files::Empty => "file empty",
         Files::Renewed => "file renewed",
     };
-    let dir = dir.join(name.replace(' ', "-"));
+    let dir = dir.join(format!("{}-{handed}", name.replace(' ', "-")));
     let (mut world, [a, b], _) = apart((pack, program), &dir)?;
-    // Each member opens a file sealed to their own vault, so a refusal of Carol's is the move's.
-    for (member, vault, n) in [(BOB, &a, 0.0), (CAROL, &b, 1.0)] {
-        let named = super::ordered::Vault {
-            local: Value::String(vault.clone()),
-            hosted: Value::String(vault.clone()),
-            secret: Value::Null,
-        };
-        super::ordered::filed(&mut world, 0, &named, n)?;
-        world.settle()?;
-        if !linked(&mut world, member, (vault, n))? {
-            return Err(format!(
-                "{name}: device {member} opens no file of its vault"
-            ));
-        }
-    }
+    furnished(&mut world, name, [&a, &b])?;
     let n = if matches!(files, Files::Met | Files::Empty) {
         let args = object(&[
             ("vault", Value::String(a.clone())),
-            ("n", Value::Float64(2.0)),
+            ("n", Value::Float64(3.0)),
         ]);
         world.call(0, CallKind::Mutation, "vaults:fileless", &args)?;
         world.settle()?;
-        2.0
+        3.0
     } else {
         0.0
     };
-    let row = |world: &mut World| -> Result<serde_json::Value, String> {
+    let into = if files == Files::Opened {
+        let ([into, _], _) = keyless(&mut world)?;
+        into
+    } else {
+        b.clone()
+    };
+    let numbered = |world: &mut World, n: f64| -> Result<serde_json::Value, String> {
         let rows = world.socket.rows("sealedFiles")?;
         (rows.into_iter().find(|row| row["n"] == n))
             .ok_or_else(|| "the deployment holds no file row".to_owned())
     };
+    let row = |world: &mut World| numbered(world, n);
+    let named = |row: &serde_json::Value| -> Result<Value, String> {
+        let id = row["_id"].as_str().ok_or("a file row without an id")?;
+        Ok(Value::String(id.to_owned()))
+    };
     let listing = object(&[("vault", Value::String(a.clone()))]);
     world.loaded(BOB, CallKind::Query, "vaults:attached", &listing)?;
-    let id = Value::String(
-        row(&mut world)?["_id"]
-            .as_str()
-            .ok_or("a file row without an id")?
-            .to_owned(),
-    );
-    let mut args = vec![("id", id.clone()), ("vault", Value::String(b.clone()))];
-    let path = if files == Files::Renewed {
-        args.push(("file", super::ordered::stored(&mut world, 0)?));
-        "vaults:moveFiled"
+    let id = named(&row(&mut world)?)?;
+    let like = named(&numbered(&mut world, 2.0)?)?;
+    let (path, args) = files.call(&mut world, (id.clone(), like, &into))?;
+    if handed {
+        let alice = world.peer_mut(0)?;
+        alice.driven.corrupted();
+        alice.driven.drive(Vec::new())?;
+        world.settle()?;
     } else {
-        "vaults:moveFile"
-    };
-    match files {
-        Files::Handed => {
-            let alice = world.peer_mut(0)?;
-            alice.driven.corrupted();
-            alice.driven.drive(Vec::new())?;
-            world.settle()?;
-        }
-        Files::Met => world.refuse(0, true)?,
-        Files::Held | Files::Empty | Files::Renewed => {}
+        world.loaded(0, CallKind::Query, "vaults:attached", &listing)?;
+        world.refuse(0, true)?;
     }
-    let call = asked(&mut world, path, &object(&args))?;
+    let call = asked(&mut world, path, &args)?;
+    world.settle()?;
+    let away = outcome(&mut world, call)?;
     if files == Files::Met {
         let file = super::ordered::stored(&mut world, BOB)?;
         let named = [
@@ -1780,19 +1825,29 @@ fn attached((pack, program, dir): (&str, &str, &Path), files: Files) -> Result<u
         if row(&mut world)?["file"].is_null() {
             return Err("the deployment did not take bob's file".to_owned());
         }
-        world.refuse(0, false)?;
     }
+    world.refuse(0, false)?;
     // A forwarded move is answered once the device's next answers land.
     world.loaded(0, CallKind::Query, "vaults:attached", &listing)?;
     world.settle()?;
-    let ended = outcome(&mut world, call)?;
+    let ended = if away == "unanswered" {
+        outcome(&mut world, call)?
+    } else {
+        away.clone()
+    };
     if ended == "unanswered" {
         return Err(format!("{name}: the move was never answered"));
     }
-    let moved = row(&mut world)?["vault"] == b.as_str();
-    println!("moved {name}: ends {ended}, moved {moved}");
+    let moved = row(&mut world)?["vault"] == into.as_str();
+    println!("moved {name}, handed {handed}: away {away}, ends {ended}, moved {moved}");
     let stands = match files {
-        Files::Held | Files::Handed => !moved && ended == "EMBEDDED_INVALID_ARGUMENT:no reason",
+        Files::Held | Files::Opened | Files::Under | Files::Remade => {
+            // The deployment answers a call its device's run refuses, which waits for it away
+            // (docs/spec/mutations/online.yaml, Deployment, Offline).
+            !moved
+                && (handed || away == "unanswered")
+                && ended == "EMBEDDED_INVALID_ARGUMENT:no reason"
+        }
         // Her device answered the move before the deployment refused it, and keeps it under its
         // settlement's code (docs/spec/errors/codes.yaml, Settled).
         Files::Met => {
@@ -2296,9 +2351,13 @@ fn sealed_apart(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
     let own = placed(at)?;
     let under = handed(at, Handed::Under)?;
     let remade = handed(at, Handed::Remade)?;
-    let files =
-        attached(at, Files::Held)? + attached(at, Files::Handed)? + attached(at, Files::Met)?;
-    let unsealed = attached(at, Files::Empty)? + attached(at, Files::Renewed)?;
+    let files = attached(at, Files::Held, false)?
+        + attached(at, Files::Held, true)?
+        + attached(at, Files::Met, false)?;
+    let opened = attached(at, Files::Opened, false)? + attached(at, Files::Opened, true)?;
+    let swapped = attached(at, Files::Under, false)? + attached(at, Files::Under, true)?;
+    let reinserted = attached(at, Files::Remade, false)? + attached(at, Files::Remade, true)?;
+    let unsealed = attached(at, Files::Empty, false)? + attached(at, Files::Renewed, false)?;
     Ok(vec![
         (
             "P5",
@@ -2323,6 +2382,24 @@ fn sealed_apart(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
             "a row naming a sealed file is refused a move to another vault, on its mover's device, handed to the deployment, or once a co-member named the file while the move waited",
             "moves not refused",
             count(files),
+        ),
+        (
+            "P5",
+            "and so is one moved to a vault that seals nothing, on its mover's device or handed to the deployment",
+            "moves not refused",
+            count(opened),
+        ),
+        (
+            "P5",
+            "and so is one its call first gives another file of the vault it leaves, on its mover's device or handed to the deployment",
+            "moves not refused",
+            count(swapped),
+        ),
+        (
+            "P5",
+            "and so is one moved as an insert in the vault it enters and a delete from the one it leaves, on its mover's device or handed to the deployment",
+            "moves not refused",
+            count(reinserted),
         ),
         (
             "P1",
