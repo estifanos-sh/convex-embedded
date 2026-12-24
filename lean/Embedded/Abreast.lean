@@ -7,52 +7,61 @@ after a page.
 
 Names. A page's subscription names, as it subscribes, the device's own writer, every other writer
 whose unmerged records the device holds, and for each text it holds of the page's rows the control
-version its chunks stand at. Beside that version it names the pair of the row they landed with, the
-version in the row's entry and the value's digest, only where their answer counted every writer
-named.
+version its chunks stand at, a re-seed named as one. Beside that version it names the pair of the
+row they landed with, the version in the row's entry and the value's digest, only where their
+answer counted every writer named.
 
 Run. Where the row's pair is the pair named, the run reads nothing of the text. Otherwise it brings
-the chunk list, each chunk changed since the version named, every chunk where none is named or the
-text never stood at the one named, and how many of each named writer's records the chunks hold.
-Without room it leaves the text out and answers: no run fails for a chunk.
+the chunk list, each chunk changed since the fold named, every chunk where no version is named or
+a re-seed is that is not the one the text stands at, and for every writer named the counter of its
+last record folded, zero where none. Without room it leaves the text out and answers: no run fails
+for a chunk. The run reads nothing of the text's past.
 
-Landing. A transition's answers are of one snapshot, and its rows land with the text any one of
-them brings into step: every chunk on any device; the chunks changed since a version on a device at
-that version, or at a later one a fold made; a skipped read on a device whose chunks stand at the
-row's pair. Chunks read at an older snapshot replace nothing. Landing drops each record the counts
-say the chunks hold. Where no answer brings the text, the transition does not land: the device
-subscribes again naming what it holds, where that differs, and the transition waits for that
-subscription's first answer.
+Landing. A transition's answers are of one snapshot, and its rows land with the text each answer
+that lands brings into step: every chunk on any device; the chunks changed since a version on a
+device at that version, or since a fold on a device at a later fold; a skipped read on a device
+whose chunks stand at the row's pair. Chunks read at an older snapshot replace nothing. Landing
+drops each record its writer's count reached. Where no answer lands, the transition does not: the
+device subscribes again naming what it holds, and the transition waits for that subscription's
+first answer.
 
 - Row and text land from one snapshot, whatever folded or was written since the device's, by
-  whichever pages' answers land (`in_step`, `take_whole`), and an older answer replaces
-  nothing (`older`).
-- No record over the chunks is one they hold (`once`); landing drops only records they hold
+  whichever pages' answers land (`in_step`, `take_whole`), and an older answer replaces nothing
+  (`older`).
+- No record over the chunks is one its writer's count reached (`once`); landing drops only those
   (`kept`); a record the device makes shows at once (`make_once`); one a peer's frame places waits
   unshown until an answer counts its writer (`place_once`), and names no pair, so the next run
-  counts it (`uncounted_reads`, `both_answers`). Refused, shown at once or the pair named whatever
-  is counted (`placed_after`).
+  counts it (`uncounted_reads`, `both_answers`). Refused: shown at once, or the pair named whatever
+  is counted (`placed_after`); a count of records, which a refused record puts one short
+  (`counted_through`); a run that omits a writer nothing folded (`omitted_strands`).
 - A plain write moves the row and no version. A reader lays the text again from the row, a re-seed
-  no control holds until a push folds, and a second write can put the row back. Refused, an answer
+  no control holds until a push folds, and a second write can put the row back. Refused: an answer
   landed on a device at the version named or any later one, and the version named being the one in
-  the pair's entry: both leave the device at the text the write took back (`reverted_write`,
-  `entry_named`).
+  the pair's entry, which leave the device at the text the write took back (`reverted_write`,
+  `entry_named`); and the chunks changed since the counter of a re-seed named, a counter the next
+  fold takes (`counter_reused`). A re-seed named stops serving once the device moves past it
+  (`seed_passes`).
 - What a device names serves it, so it subscribes again at most once for what it holds
   (`names_serve`); a landing at a later fold leaves the names serving, so a device beside any
-  number of writers subscribes its page once (`fold_serves`); a transition is held only under
-  names the device would not give now (`held_asks`), and under those it would, every answer lands
-  but one that left the text out (`current_lands`).
+  number of writers subscribes its page once (`fold_serves`); an answer that does not land and
+  left nothing out subscribes the page again (`held_asks`, `unlanded_asks`), and under the names
+  the device then gives every answer lands but one that left the text out (`current_lands`).
 - The wait on a new subscription ends with its answer, its error, its page's removal or the socket,
-  and follows a subscription that replaces it (`hold_ends`). Refused, ended by the answer alone
-  (`one_end_strands`). A device that stops holding a text keeps its records (`bare_keeps`).
+  follows a subscription that replaces it, and passes to a later transition, which lands or waits
+  in its place (`hold_ends`). Refused, ended by the answer alone (`one_end_strands`). A device that
+  stops holding a text keeps its records (`bare_keeps`).
 - A run brings the texts in the order the names list them, the one landed longest ago first,
   passing over one that does not fit. A text that fits by itself is left out only when one listed
-  before it was brought (`left_behind`), and one that never fits takes no room (`passed_over`).
-  Refused, an order typing can hold (`row_order_starves`).
-- A text that never fits beside its page's reads is left out under current names. From that answer
-  the device records no more edits of it, and the answer lands once each edit already made left
-  the queue and a transition arrived (`limit_ends`), the row ahead of chunks the device keeps to
-  name (`trail_keeps`). Refused, edits still recorded (`recording_extends`).
+  before it was brought (`left_behind`). Its transition lands, the row withheld and its edits
+  still recorded (`pass_keeps`), and fewer texts stand before it on the next run
+  (`passed_advances`). Refused, an order typing can hold (`row_order_starves`).
+- The limit holds a text left out with none listed before it brought, under current names, and no
+  other: such a text does not fit by itself (`limit_only`, `passed_over`). From that answer the
+  device records no more edits of it, and the newest answer lands once each edit already made left
+  the queue and a transition at or past its commit arrived, in whatever order (`limit_ends`,
+  `limit_fixed`), the row ahead of chunks the device keeps to name (`trail_keeps`). Refused: a
+  transition counted only once the queue is empty, which a refusal settling last never follows
+  (`late_refusal`); edits still recorded (`recording_extends`).
 - A record that would have to be keyed again on a row no page returns is refused and kept
   (`refused_kept`).
 - A row at the pair named costs its text no read (`skip_free`); a keystroke costs the chunk state
@@ -60,10 +69,14 @@ subscription's first answer.
 
 A text is its chunks' positions, in order. A value stands for its digest. A snapshot's time is its
 place in the deployment's one history, so of two snapshots the earlier reaches the later by events
-(`Head.run`). A device records edits only of a text it holds in step.
+(`Head.run`). A record's index is its writer's counter. Convex sends a transition at or past every
+commit.
 
-Not modelled: the chunks of several texts in one answer, where room is their sizes alone; chunk
-maps of a re-key; marks; kinds other than text; the push, whose fold is an event here.
+Not modelled: a snapshot restore, after which a fold can take a counter a device holds under
+another nonce (docs/spec/fields/merge.yaml, Versioned), as a re-seed's is taken here, and which
+resets no device that only read (docs/spec/sync/drift.yaml, Diverged); the sizes of
+several texts' chunks beyond their order; chunk maps of a re-key; marks; kinds other than text; the
+push, whose fold is an event here.
 -/
 
 namespace Embedded.Abreast
@@ -227,13 +240,15 @@ abbrev Pair := Ver × Value
 structure Head where
   /-- The control's version, which the row's entry holds. -/
   ver : Ver
-  /-- The versions it stood at before. -/
+  /-- The versions it stood at before, which no reader holds: a run knows the version the text
+  stands at and nothing of these. -/
   past : List Ver
   chunks : List Chunk
   /-- The row's value where a plain write left it other than the chunks render. No reader writes,
   so the control stands as it was until a push folds. -/
   outside : Option Value
-  /-- How many of each writer's records the control folded. -/
+  /-- The counter of each writer's last record the control folded. A record at or below it is
+  judged: folded, or refused or retracted before one that folded, which its push answers. -/
   folded : Nat → Nat
   /-- The commit timestamp. -/
   time : Nat
@@ -249,8 +264,9 @@ def Head.adopt (h : Head) : Head :=
       chunks := laid (h.ver.counter + 1) value, outside := none }
 
 inductive Event where
-  /-- A push folds the next record of `writer`, leaving the chunks at `next`. -/
-  | fold (writer : Nat) (next : Value)
+  /-- A push folds a record of `writer`, the next after `passed` it refused or retracted, leaving
+  the chunks at `next`. -/
+  | fold (writer passed : Nat) (next : Value)
   /-- A write outside any replicated function sets the row's value. -/
   | wrote (value : Value)
 deriving DecidableEq, Repr
@@ -258,11 +274,12 @@ deriving DecidableEq, Repr
 def Head.step (h : Head) : Event → Head
   | .wrote value =>
     { h with outside := if value = keys h.chunks then none else some value, time := h.time + 1 }
-  | .fold writer next =>
+  | .fold writer passed next =>
     let a := h.adopt
     { ver := ⟨a.ver.counter + 1, .fold⟩, past := a.ver :: a.past,
       chunks := stamp (a.ver.counter + 1) a.chunks next, outside := none,
-      folded := fun w => if w = writer then h.folded w + 1 else h.folded w, time := h.time + 1 }
+      folded := fun w => if w = writer then h.folded w + 1 + passed else h.folded w,
+      time := h.time + 1 }
 
 def Head.run (h : Head) (events : List Event) : Head := events.foldl Head.step h
 
@@ -307,7 +324,7 @@ theorem sane_step (h : Head) (sane : Sane h) (e : Event) : Sane (h.step e) := by
     split at eq
     · cases eq
     · next other => cases eq; exact other
-  | fold writer next =>
+  | fold writer passed next =>
     obtain ⟨_, _, _, under⟩ := adopt_under h sane
     refine ⟨rfl, fun v member => ?_, fun v eq => by simp [Head.step] at eq⟩
     rcases List.mem_cons.mp member with eq | old
@@ -334,7 +351,7 @@ theorem counter_step (h : Head) (sane : Sane h) (e : Event) :
     h.ver.counter ≤ (h.step e).ver.counter := by
   cases e with
   | wrote value => exact Nat.le_refl _
-  | fold writer next => exact Nat.le_succ_of_le (adopt_under h sane).1
+  | fold writer passed next => exact Nat.le_succ_of_le (adopt_under h sane).1
 
 theorem counter_run (events : List Event) : ∀ h : Head, Sane h →
     h.ver.counter ≤ (h.run events).ver.counter := by
@@ -352,7 +369,7 @@ theorem folded_run (events : List Event) (w : Nat) : ∀ h : Head,
     refine Nat.le_trans ?_ (ih (h.step e))
     cases e with
     | wrote value => exact Nat.le_refl _
-    | fold writer next => simp only [Head.step]; split <;> omega
+    | fold writer passed next => simp only [Head.step]; split <;> omega
 
 /-- While the row's entry stands, nothing folded: the chunks and every writer's count stand. -/
 theorem unfolded (events : List Event) : ∀ h : Head, Sane h →
@@ -366,9 +383,10 @@ theorem unfolded (events : List Event) : ∀ h : Head, Sane h →
     have grows := counter_run rest (h.step e) (sane_step h sane e)
     cases e with
     | wrote value => exact ih _ (sane_step h sane _) same
-    | fold writer next =>
+    | fold writer passed next =>
       have up := (adopt_under h sane).1
-      have stepped : (h.step (.fold writer next)).ver.counter = h.adopt.ver.counter + 1 := rfl
+      have stepped :
+          (h.step (.fold writer passed next)).ver.counter = h.adopt.ver.counter + 1 := rfl
       simp only [Head.run, List.foldl_cons] at same grows
       omega
 
@@ -402,7 +420,7 @@ theorem follows_step (u : Ver) (held : Value) (seeded : Seeded u held) (h : Head
     Nat.le_trans (follows.under fold) (counter_step h follows.sane e), ?_⟩
   cases e with
   | wrote value => exact follows.kept
-  | fold writer next =>
+  | fold writer passed next =>
     obtain ⟨up, _, _, under⟩ := adopt_under h follows.sane
     intro member
     rcases List.mem_cons.mp member with eq | old
@@ -449,7 +467,7 @@ theorem line_step (h : Head) (sane : Sane h) (e : Event) (v : Ver) (member : v �
     v ∈ (h.step e).ver :: (h.step e).past := by
   cases e with
   | wrote value => exact member
-  | fold writer next => exact List.mem_cons_of_mem _ ((adopt_under h sane).2.2.1 v member)
+  | fold writer passed next => exact List.mem_cons_of_mem _ ((adopt_under h sane).2.2.1 v member)
 
 /-- A version the control stood at stays one the text stood at. -/
 theorem line_run (events : List Event) (v : Ver) : ∀ h : Head, Sane h → v ∈ h.ver :: h.past →
@@ -506,8 +524,8 @@ inductive Brought where
   | skipped
   /-- Left out for room. -/
   | left
-  /-- The version the text stands at, its chunk list with each changed chunk, and how many of
-  each named writer's records they hold. -/
+  /-- The version the text stands at, its chunk list with each changed chunk, and for each writer
+  named the counter of its last record folded. -/
   | chunks (to : Ver) (sent : List (Option (List Nat))) (counts : List (Nat × Nat))
 deriving DecidableEq, Repr
 
@@ -518,11 +536,15 @@ structure Answer where
   brought : Brought
 deriving DecidableEq, Repr
 
-/-- The chunks changed since the version named: every chunk where none is named, or the text never
-stood at the one named. -/
+/-- The chunks changed since the version named. The run holds none of the text's past: of a version
+named it reads whether it is a re-seed, and whether it is the one the text stands at. A fold's
+counter is passed once. A re-seed no control wrote shares its counter with whatever stands there
+next, so one that is not the text's now is brought every chunk, as no version named is. -/
 def Head.changed (h : Head) : Option Ver → Chunk → Bool
-  | some v => if v ∈ h.line then since v.counter else every
   | none => every
+  | some ⟨counter, .fold⟩ => since counter
+  | some ⟨counter, .seed value⟩ =>
+    if (⟨counter, .seed value⟩ : Ver) = h.at then since counter else every
 
 def Head.counts (h : Head) (writers : List Nat) : List (Nat × Nat) :=
   writers.map fun w => (w, h.folded w)
@@ -552,8 +574,21 @@ structure Held where
   pair : Pair
   /-- The snapshot they were read at. -/
   time : Nat
-  /-- How many of each counted writer's records they hold. -/
+  /-- The counter of each counted writer's last record they hold. -/
   counts : List (Nat × Nat)
+deriving DecidableEq, Repr
+
+/-- How a text's row stands to its chunks. -/
+inductive Row where
+  /-- Landed with them. -/
+  | step
+  /-- A later row landed without them, a text brought before this one leaving no room: its watch
+  keeps the answer it showed (docs/spec/queries/watches.yaml, Late), and the device records edits
+  over that fold (docs/spec/fields/base.yaml, Trailed). -/
+  | withheld
+  /-- The limit: shown as the query returned it, ahead of chunks that never fit. The device
+  records no edit of it. -/
+  | ahead
 deriving DecidableEq, Repr
 
 structure Device where
@@ -562,8 +597,7 @@ structure Device where
   pending : List Rec
   /-- Records refused, each kept as a rejected revision. -/
   rejected : List Rec
-  /-- The row shows ahead of the chunks: an answer that left the text out landed. -/
-  ahead : Bool
+  row : Row
 deriving DecidableEq, Repr
 
 def counted (counts : List (Nat × Nat)) (r : Rec) : Bool := (counts.lookup r.writer).isSome
@@ -582,14 +616,16 @@ def Device.newer (d : Device) (time : Nat) : Bool :=
 def Device.at (d : Device) (pair : Pair) : Bool := d.held.any fun held => decide (held.pair = pair)
 
 /-- What a run brought lands on this device: every chunk on any device, and the chunks changed
-since a version on a device that holds that version, or a later one a fold made. A device at a
-re-seed is at no later version of anything: a plain write may have put the row back. -/
+since a version on a device that holds that version, or since a fold on a device at a later fold.
+A device at a re-seed is at no later version of anything, and a re-seed is no earlier version of
+anything: a plain write may have put the row back. -/
 def Device.fits (d : Device) (named : Option Ver) (sent : List (Option (List Nat))) : Bool :=
   sent.all Option.isSome ||
     match d.held, named with
     | some held, some s =>
       decide (held.ver = s) ||
-        (decide (held.ver.mark = .fold) && decide (s.counter ≤ held.ver.counter))
+        (decide (held.ver.mark = .fold) && decide (s.mark = .fold) &&
+          decide (s.counter ≤ held.ver.counter))
     | _, _ => false
 
 /-- One answer's text lands, or it does not bring this device into step (`none`). Chunks read at
@@ -599,14 +635,14 @@ def Device.land (d : Device) (a : Answer) : Option Device :=
   match a.brought with
   | .skipped =>
     if d.at a.pair then
-      some { d with held := d.held.map ({ · with time := a.time }), ahead := false }
+      some { d with held := d.held.map ({ · with time := a.time }), row := .step }
     else none
   | .left => none
   | .chunks to sent counts =>
     if d.fits a.names.ver sent && d.pending.all (counted counts) then
       some { d with
         held := some ⟨to, landed ((d.held.map (·.keys)).getD []) sent, a.pair, a.time, counts⟩,
-        pending := d.pending.filter (unheld counts), ahead := false }
+        pending := d.pending.filter (unheld counts), row := .step }
     else none
 
 /-- The device holds the text as the head stood. -/
@@ -622,10 +658,13 @@ def Device.over (d : Device) : List Rec :=
   | none => []
   | some held => d.pending.filter fun r => r.own || counted held.counts r
 
-/-- What the screen shows over the text: nothing while the row shows ahead of the chunks. -/
-def Device.shown (d : Device) : List Rec := if d.ahead then [] else d.over
+/-- What the screen shows over the text: nothing over a row shown ahead of the chunks. -/
+def Device.shown (d : Device) : List Rec :=
+  match d.row with
+  | .ahead => []
+  | _ => d.over
 
-/-- No record over the chunks is one they hold: no edit shows twice. -/
+/-- No record over the chunks is one its writer's count reached: no edit shows twice. -/
 def Once (d : Device) (h : Head) : Prop := ∀ r ∈ d.over, h.folded r.writer < r.index
 
 theorem kept_every : ∀ (chunks : List Chunk) (held : Value), Kept every held chunks
@@ -676,20 +715,36 @@ theorem fits_kept (h : Head) (sane : Sane h) (d : Device) (at_ : d.held = none �
       | none => simp [some] at reached
       | some s =>
         simp only [some, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at reached
-        simp only [some, Option.map_some, Option.getD_some, keys, Head.changed]
-        split
-        · next member =>
-          rcases reached with same | ⟨fold, low⟩
-          · rw [← same, ver] at member ⊢
-            exact tracks h sane events member
+        simp only [some, Option.map_some, Option.getD_some, keys]
+        have on := line_run events h.ver h sane (List.mem_cons_self ..)
+        obtain ⟨counter, mark⟩ := s
+        cases mark with
+        | fold =>
+          simp only [Head.changed]
+          rcases reached with same | ⟨⟨fold, _⟩, low⟩
+          · rw [ver] at same
+            rw [← fold_at h (by rw [same])] at on
+            have kept := tracks h sane events on
+            rw [same] at kept
+            exact kept
           · rw [ver] at fold low
-            have on := line_run events h.ver h sane (List.mem_cons_self ..)
             rw [← fold_at h fold] at on
             exact kept_older _ _ low _ _ (tracks h sane events on)
-        · exact kept_every _ _
+        | seed value =>
+          simp only [Head.changed]
+          split
+          · next current =>
+            rcases reached with same | ⟨⟨_, fold⟩, _⟩
+            · rw [ver] at same
+              have kept := tracks h sane events (by rw [same, current]; exact List.mem_cons_self ..)
+              rw [same] at kept
+              exact kept
+            · simp at fold
+          · exact kept_every _ _
 
 /-- An answer of any later snapshot that lands leaves the device holding the text as it stands
-there, showing no record its chunks hold, and having dropped only records they hold. -/
+there, with no record over the chunks that its writer's count reached, and having dropped only
+records it reached. -/
 theorem lands (h : Head) (sane : Sane h) (d : Device) (at_ : d.held = none ∨ Shows d h)
     (events : List Event) (names : Names) (room : Bool) (d' : Device)
     (landed : d.land ((h.run events).answer names room) = some d') :
@@ -767,7 +822,8 @@ theorem once (h : Head) (sane : Sane h) (d : Device) (at_ : d.held = none ∨ Sh
     (landed : d.land ((h.run events).answer names room) = some d') : Once d' (h.run events) :=
   (lands h sane d at_ events names room d' landed).2.1 clean
 
-/-- No edit is dropped but one the chunks hold. -/
+/-- No record is dropped but one its writer's count reached: folded, or judged before one that
+folded. Dropping takes it from over the text; its revision settles by its push's answer. -/
 theorem kept (h : Head) (sane : Sane h) (d : Device) (at_ : d.held = none ∨ Shows d h)
     (events : List Event) (names : Names) (room : Bool) (d' : Device)
     (landed : d.land ((h.run events).answer names room) = some d') (r : Rec)
@@ -843,7 +899,8 @@ def Device.names (d : Device) (mine : Nat) : Names :=
       else none }
 
 /-- The names serve the device: they name every writer whose record it holds, a pair only where
-every record's writer is counted, and a version its chunks can take an answer from. -/
+every record's writer is counted, and a version its chunks can take an answer from. A re-seed named
+serves only the device at it. -/
 def Device.served (d : Device) (mine : Nat) (names : Names) : Bool :=
   (d.names mine).writers.all (fun w => decide (w ∈ names.writers)) &&
     (names.pair.isNone ||
@@ -854,19 +911,21 @@ def Device.served (d : Device) (mine : Nat) (names : Names) : Bool :=
     | none, none => true
     | some held, some s =>
       decide (held.ver = s) ||
-        (decide (held.ver.mark = .fold) && decide (s.counter ≤ held.ver.counter))
+        (decide (held.ver.mark = .fold) && decide (s.mark = .fold) &&
+          decide (s.counter ≤ held.ver.counter))
     | _, _ => false
 
-/-- The device subscribes the page again: the names no longer serve it, or an answer left the text
-out for room, and only where what it would name differs. -/
-def Device.again (d : Device) (mine : Nat) (names : Names) (left : Bool) : Bool :=
-  (!d.served mine names || left) && decide (d.names mine ≠ names)
+/-- The device subscribes the page again: the names no longer serve it, or an answer under them did
+not land, and only where what it would name differs. -/
+def Device.again (d : Device) (mine : Nat) (names : Names) (unlanded : Bool) : Bool :=
+  (!d.served mine names || unlanded) && decide (d.names mine ≠ names)
 
 /-- What a device names serves it, so it subscribes again at most once for what it holds: a text
 left out under names that are current is asked for by no new subscription. -/
 theorem names_serve (d : Device) (mine : Nat) :
-    d.served mine (d.names mine) = true ∧ ∀ left, d.again mine (d.names mine) left = false := by
-  refine ⟨?_, fun left => by simp [Device.again]⟩
+    d.served mine (d.names mine) = true ∧
+      ∀ unlanded, d.again mine (d.names mine) unlanded = false := by
+  refine ⟨?_, fun unlanded => by simp [Device.again]⟩
   have writers :
       (d.names mine).writers.all (fun w => decide (w ∈ (d.names mine).writers)) = true := by
     rw [List.all_eq_true]
@@ -1029,12 +1088,25 @@ theorem held_asks (d : Device) (mine : Nat) (names : Names) (h : Head) (room : B
   rw [same, held] at lands
   cases lands
 
-/-- A landing at a fold at or past the version named leaves the names serving: a device beside any
+/-- An answer that does not land, and left nothing out, subscribes the page again. -/
+theorem unlanded_asks (d : Device) (mine : Nat) (names : Names) (h : Head) (room : Bool)
+    (brought : (h.answer names room).brought ≠ .left)
+    (held : d.land (h.answer names room) = none) : d.again mine names true = true := by
+  simp [Device.again, held_asks d mine names h room brought held]
+
+/-- A re-seed named stops serving once the device moves past it. -/
+theorem seed_passes (d : Device) (mine : Nat) (names : Names) (held : Held)
+    (holds : d.held = some held) (s : Ver) (named : names.ver = some s) (value : Value)
+    (seed : s.mark = .seed value) (moved : held.ver ≠ s) : d.served mine names = false := by
+  simp [Device.served, holds, named, moved, seed]
+
+/-- A landing at a fold at or past the fold named leaves the names serving: a device beside any
 number of writers, or typing alone, subscribes its page once. A re-seed, a new writer, a dropped
 text or a text left out for room subscribes it again. -/
 theorem fold_serves (d : Device) (mine : Nat) (names : Names) (served : d.served mine names = true)
     (h : Head) (d' : Device) (landed : d.land (h.answer names true) = some d')
-    (fold : h.at.mark = .fold) (past : ∀ s, names.ver = some s → s.counter ≤ h.at.counter)
+    (fold : h.at.mark = .fold)
+    (past : ∀ s, names.ver = some s → s.mark = .fold ∧ s.counter ≤ h.at.counter)
     (named : names.ver.isSome = true) : d'.served mine names = true := by
   obtain ⟨s, ver⟩ := Option.isSome_iff_exists.mp named
   unfold Device.land at landed
@@ -1054,14 +1126,14 @@ theorem fold_serves (d : Device) (mine : Nat) (names : Names) (served : d.served
         cases landed
         simp only [Device.served, Bool.and_eq_true] at served
         obtain ⟨⟨writers, _⟩, _⟩ := served
-        have low := past s ver
+        obtain ⟨early, low⟩ := past s ver
         have inside : ∀ r ∈ d.pending.filter (unheld (h.counts names.writers)),
             r.writer ∈ names.writers := fun r member => by
           simpa using List.all_eq_true.mp writers r.writer
             (List.mem_cons_of_mem _ (List.mem_map.mpr ⟨r, (List.mem_filter.mp member).1, rfl⟩))
         have mine' : mine ∈ names.writers := by
           simpa using List.all_eq_true.mp writers mine (List.mem_cons_self ..)
-        simp only [Device.served, Device.names, ver, fold, low, decide_true, Bool.and_true,
+        simp only [Device.served, Device.names, ver, fold, early, low, decide_true, Bool.and_true,
           Bool.or_true, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq, List.mem_cons,
           List.mem_map, Bool.or_eq_true]
         refine ⟨fun w member => ?_, ?_⟩
@@ -1076,7 +1148,7 @@ theorem fold_serves (d : Device) (mine : Nat) (names : Names) (served : d.served
 /-- One text of one chunk, and a device that holds it. -/
 def start : Head := ⟨⟨0, .fold⟩, [], [⟨0, [1]⟩], none, fun _ => 0, 0⟩
 
-def reader : Device := ⟨some ⟨⟨0, .fold⟩, [[1]], (⟨0, .fold⟩, [[1]]), 0, [(1, 0)]⟩, [], [], false⟩
+def reader : Device := ⟨some ⟨⟨0, .fold⟩, [[1]], (⟨0, .fold⟩, [[1]]), 0, [(1, 0)]⟩, [], [], .step⟩
 
 /-- A write outside any replicated function sets another text, and a second puts the first back. -/
 def written : Head := start.step (.wrote [[2]])
@@ -1084,7 +1156,7 @@ def reverted : Head := written.step (.wrote [[1]])
 
 /-- The device once it landed the re-seed, under the names it subscribed with. -/
 def reseeded : Device :=
-  ⟨some ⟨⟨1, .seed [[2]]⟩, [[2]], (⟨0, .fold⟩, [[2]]), 1, [(1, 0)]⟩, [], [], false⟩
+  ⟨some ⟨⟨1, .seed [[2]]⟩, [[2]], (⟨0, .fold⟩, [[2]]), 1, [(1, 0)]⟩, [], [], .step⟩
 
 /-- Refused: an answer lands on a device at the version named or any later one. -/
 def loose (d : Device) (a : Answer) : Option Value :=
@@ -1118,13 +1190,55 @@ theorem entry_named :
       reseeded.land (reverted.answer names true) = none := by
   decide
 
+/-- Refused: the chunks changed since the counter of whatever version is named. A device lands a
+plain write's re-seed and names it. A second write puts the row back, so no control ever holds that
+re-seed, and two folds follow, the first at the re-seed's counter. Since that counter the run
+brings the second fold's chunk alone, beside a chunk of the text the write took back. Here the
+re-seed named is not the text's, and the run brings every chunk. -/
+theorem counter_reused :
+    let h : Head := ⟨⟨0, .fold⟩, [], [⟨0, [1]⟩, ⟨0, [2]⟩], none, fun _ => 0, 0⟩
+    let seen := h.step (.wrote [[9], [2]])
+    let d : Device :=
+      ⟨some ⟨⟨1, .seed [[9], [2]]⟩, [[9], [2]], seen.pair, 1, [(1, 0)]⟩, [], [], .step⟩
+    let later := ((seen.step (.wrote [[1], [2]])).step (.fold 7 0 [[1], [2, 3]])).step
+      (.fold 7 0 [[1], [2, 3, 4]])
+    (Device.mk none [] [] .step).land (seen.answer ⟨[1], none, none⟩ true) = some d ∧
+      later.at = ⟨2, .fold⟩ ∧
+      landed [[9], [2]] (bring (since 1) later.laid) = [[9], [2, 3, 4]] ∧
+      (d.land (later.answer (d.names 1) true)).map (·.held.map (·.keys))
+        = some (some [[1], [2, 3, 4]]) := by
+  decide
+
+/-- The device's first record is refused, which its push answers, and its second folds. The count
+is the second's counter and the landing drops it. Refused, the number of records folded: it says
+one, and the second record stands over chunks that hold it. -/
+theorem counted_through :
+    let h := start.step (.fold 1 1 [[1, 9]])
+    let d : Device := { reader with pending := [⟨1, 2, true⟩] }
+    h.folded 1 = 2 ∧ (d.land (h.answer (d.names 1) true)).map (·.pending) = some [] ∧
+      unheld [(1, 1)] ⟨1, 2, true⟩ = true := by
+  decide
+
+/-- A device holds a peer's record whose writer nothing folded. The run counts that writer at
+zero, the answer lands and the record shows. Refused, a run that counts only writers with a record
+folded: its answer does not land, the device would name what it names, and nothing ends the
+wait. -/
+theorem omitted_strands :
+    let d : Device := { reader with pending := [⟨7, 1, false⟩] }
+    let h := start.step (.fold 1 0 [[1, 5]])
+    let whole := h.answer (d.names 1) true
+    let short : Answer := { whole with brought := .chunks h.at [some [1, 5]] [(1, 1)] }
+    (d.land whole).map (·.over) = some [⟨7, 1, false⟩] ∧ d.land short = none ∧
+      d.again 1 (d.names 1) true = false := by
+  decide
+
 /-- Another writer's first record, folded. -/
-def merged : Head := start.step (.fold 7 [[1, 9]])
+def merged : Head := start.step (.fold 7 0 [[1, 9]])
 
 /-- A device that landed it counting only its own writer, and was then handed that record by a
 peer's frame. -/
 def handed : Device :=
-  ⟨some ⟨⟨1, .fold⟩, [[1, 9]], (⟨1, .fold⟩, [[1, 9]]), 1, [(1, 0)]⟩, [⟨7, 1, false⟩], [], false⟩
+  ⟨some ⟨⟨1, .fold⟩, [[1, 9]], (⟨1, .fold⟩, [[1, 9]]), 1, [(1, 0)]⟩, [⟨7, 1, false⟩], [], .step⟩
 
 /-- A record placed after the chunks that hold it. It waits unshown, the device subscribes again
 naming its writer and no pair, and the run counts it away. Refused: shown at once, it shows
@@ -1153,10 +1267,10 @@ def read (capability : Nat) (h : Head) : Option Value :=
 
 /-- Beside a writer whose fold lands between each page and its read, no read answers, however many
 are asked (`in_step` asks none). -/
-theorem read_starves (h : Head) (sane : Sane h) (writer : Nat) (next : Value) :
-    read h.ver.counter (h.step (.fold writer next)) = none := by
+theorem read_starves (h : Head) (sane : Sane h) (writer passed : Nat) (next : Value) :
+    read h.ver.counter (h.step (.fold writer passed next)) = none := by
   have up := (adopt_under h sane).1
-  have stepped : (h.step (.fold writer next)).ver.counter = h.adopt.ver.counter + 1 := rfl
+  have stepped : (h.step (.fold writer passed next)).ver.counter = h.adopt.ver.counter + 1 := rfl
   simp only [read, ite_eq_right_iff]
   intro same
   omega
@@ -1165,7 +1279,7 @@ theorem read_starves (h : Head) (sane : Sane h) (writer : Nat) (next : Value) :
 
 inductive Wait where
   | idle
-  /-- One unlanded transition waits for the first answer of subscription `sub`. -/
+  /-- The newest unlanded transition waits for the first answer of subscription `sub`. -/
   | holds (sub : Nat)
 deriving DecidableEq, Repr
 
@@ -1179,6 +1293,9 @@ inductive Signal where
   | removed (sub : Nat)
   /-- The socket drops. -/
   | closed
+  /-- A later transition arrives without that answer and takes the held one's place, the newest
+  answer of each page: its answers bring the text into step, or do not. -/
+  | later (lands : Bool)
 deriving DecidableEq, Repr
 
 inductive Ended where
@@ -1197,15 +1314,19 @@ def Wait.step : Wait → Signal → Wait × Option Ended
   | .holds sub, .replaced other newer =>
     if other = sub then (.holds newer, none) else (.holds sub, none)
   | .holds _, .closed => (.idle, some .discarded)
+  | .holds sub, .later lands => if lands then (.idle, some .landed) else (.holds sub, none)
   | .idle, _ => (.idle, none)
 
-/-- Each way a subscription can end ends the wait on it, and a newer one takes it over. -/
+/-- Each way a subscription can end ends the wait on it, a newer one takes it over, and a later
+transition ends it by landing or waits in the held one's place. -/
 theorem hold_ends (sub newer : Nat) :
     (Wait.holds sub).step (.answered sub) = (.idle, some .landed) ∧
       (Wait.holds sub).step (.failed sub) = (.idle, some .bare) ∧
       (Wait.holds sub).step (.removed sub) = (.idle, some .bare) ∧
       (Wait.holds sub).step .closed = (.idle, some .discarded) ∧
-      (Wait.holds sub).step (.replaced sub newer) = (.holds newer, none) := by
+      (Wait.holds sub).step (.replaced sub newer) = (.holds newer, none) ∧
+      (Wait.holds sub).step (.later true) = (.idle, some .landed) ∧
+      (Wait.holds sub).step (.later false) = (.holds sub, none) := by
   simp [Wait.step]
 
 /-- Refused: ended by the answer alone. A page removed within the round trip is answered by
@@ -1231,7 +1352,7 @@ theorem bare_keeps (d : Device) (mine : Nat) (h : Head) :
       (h.answer (d.bare.names mine) true).brought =
         .chunks h.at (bring every h.laid) (h.counts (d.bare.names mine).writers) := by
   refine ⟨rfl, ?_, by simp [Device.bare, Device.names, Head.answer, Head.changed]⟩
-  by_cases ahead : d.ahead = true <;> simp [Device.shown, Device.over, Device.bare, ahead]
+  cases row : d.row <;> simp [Device.shown, Device.over, Device.bare, row]
 
 /-! ## Room -/
 
@@ -1243,22 +1364,66 @@ def fill (room : Nat) : List Nat → List Bool
   | need :: rest =>
     if need ≤ room then true :: fill (room - need) rest else false :: fill room rest
 
-/-- A text that fits by itself is left out only when one listed before it was brought. That one
-lands and is listed behind it from then on, so each run without room for all brings a text listed
-before it, or it. -/
-theorem left_behind (room need : Nat) (fits : need ≤ room) (after : List Nat) :
+theorem fill_length : ∀ (needs : List Nat) (room : Nat), (fill room needs).length = needs.length
+  | [], _ => rfl
+  | need :: rest, room => by
+    simp only [fill]
+    split <;> simp [fill_length rest]
+
+/-- Texts left out take no room from those listed after them. -/
+theorem fill_passed (room : Nat) (rest : List Nat) :
     ∀ before : List Nat, (fill room before).all (· = false) = true →
-      fill room (before ++ need :: after)
-        = fill room before ++ true :: fill (room - need) after := by
+      fill room (before ++ rest) = fill room before ++ fill room rest := by
   intro before
   induction before with
-  | nil => intro _; simp [fill, fits]
+  | nil => intro _; rfl
   | cons b bs ih =>
     intro none
     by_cases small : b ≤ room
     · simp [fill, small] at none
     · simp only [fill, small, ite_false, List.all_cons, Bool.and_eq_true] at none
       simp [fill, small, ih none.2]
+
+/-- A text that fits by itself is left out only when one listed before it was brought. -/
+theorem left_behind (room need : Nat) (fits : need ≤ room) (after before : List Nat)
+    (none : (fill room before).all (· = false) = true) :
+    fill room (before ++ need :: after)
+      = fill room before ++ true :: fill (room - need) after := by
+  rw [fill_passed room _ before none]
+  simp [fill, fits]
+
+/-- The limit holds a text left out with none listed before it brought, and no other: such a text
+does not fit by itself beside the page's own reads. -/
+theorem limit_only (room need : Nat) (after before : List Nat)
+    (none : (fill room before).all (· = false) = true)
+    (left : fill room (before ++ need :: after) = fill room before ++ false :: fill room after) :
+    room < need := by
+  cases Nat.lt_or_ge room need with
+  | inl large => exact large
+  | inr fits =>
+    rw [left_behind room need fits after before none] at left
+    simpa using List.append_cancel_left left
+
+/-- A text passed over, one listed before it brought, is not held by the limit. Each text brought
+lands and is listed behind it from then on, so fewer stand before it on the next run, until it is
+brought or none before it is. -/
+theorem passed_advances (room : Nat) (before : List Nat)
+    (brought : (fill room before).any id = true) :
+    ((fill room before).filter (!·)).length < before.length := by
+  rw [← fill_length before room]
+  generalize fill room before = took at brought ⊢
+  induction took with
+  | nil => simp at brought
+  | cons b bs ih =>
+    cases b with
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, not_false_eq_true, List.filter_cons_of_neg,
+        List.length_cons]
+      exact Nat.lt_succ_of_le (List.length_filter_le _ _)
+    | false =>
+      simp only [List.any_cons, id, Bool.false_or] at brought
+      simp only [Bool.not_false, List.filter_cons_of_pos, List.length_cons]
+      exact Nat.succ_lt_succ (ih brought)
 
 /-- A text that never fits by itself takes no room from the others. -/
 theorem passed_over (room need : Nat) (large : room < need) (rest : List Nat) :
@@ -1267,7 +1432,8 @@ theorem passed_over (room need : Nat) (large : room < need) (rest : List Nat) :
 
 /-- Refused, an order typing can hold, as row order or the count of versions behind: two texts that
 each fit and not together, the first typed in between runs. Every run brings the first. Listed by
-landing, the second is first on the next run. -/
+landing, the second is first on the next run. Refused too, the limit on every text left out: it
+would hold the second, which fits. -/
 theorem row_order_starves (runs : Nat) :
     (List.replicate runs (fill 10 [6, 7])).all (· = [true, false]) = true ∧
       fill 10 [7, 6] = [true, false] := by
@@ -1280,15 +1446,18 @@ theorem row_order_starves (runs : Nat) :
 structure Ahead where
   /-- Its edits of the text already made and not yet committed, refused or let go. -/
   queued : Nat
-  /-- A transition at or past the last of their commits arrived. -/
-  arrived : Bool
+  /-- The latest commit of one of them, 0 before any. -/
+  last : Nat
+  /-- The snapshot of the latest transition arrived. -/
+  seen : Nat
   pushing : Bool
 deriving DecidableEq, Repr
 
 inductive Tick where
-  /-- One of those edits commits, is refused or is let go. -/
-  | settled
-  | transition
+  /-- One of those edits leaves the queue: committed at a timestamp its push answers, or refused
+  or let go. -/
+  | settled (commit : Option Nat)
+  | transition (time : Nat)
   /-- The session stops pushing. -/
   | stopped
   /-- The user edits the text again. -/
@@ -1296,42 +1465,110 @@ inductive Tick where
 deriving DecidableEq, Repr
 
 /-- `records` is refused: with it the device keeps recording edits of the text. Without, a call
-that writes it runs on the deployment, and offline is refused `EMBEDDED_UNHELD`. -/
+that writes it runs on the deployment, and waits for it out of reach
+(docs/spec/fields/base.yaml, Trailed). -/
 def Ahead.step (records : Bool) (a : Ahead) : Tick → Ahead
-  | .settled => { a with queued := a.queued - 1 }
-  | .transition => { a with arrived := a.queued = 0 }
+  | .settled commit => { a with queued := a.queued - 1, last := max a.last (commit.getD 0) }
+  | .transition time => { a with seen := max a.seen time }
   | .stopped => { a with pushing := false }
-  | .typed => if records then { a with queued := a.queued + 1, arrived := false } else a
+  | .typed => if records then { a with queued := a.queued + 1 } else a
 
-/-- The answer that left the text out lands. -/
-def Ahead.lands (a : Ahead) : Bool := (a.queued = 0 && a.arrived) || !a.pushing
+/-- The newest answer lands: each edit left the queue and the device has seen the last commit,
+whichever came last. -/
+def Ahead.lands (a : Ahead) : Bool :=
+  (decide (a.queued = 0) && decide (a.last ≤ a.seen)) || !a.pushing
 
-/-- The wait is the edits already made: once each left the queue, the next transition lands the
-answer, however much the user types meanwhile, and a session that stops pushing waits for
+def settles : List Tick → Nat
+  | [] => 0
+  | .settled _ :: rest => settles rest + 1
+  | _ :: rest => settles rest
+
+theorem queued_run (ticks : List Tick) : ∀ a : Ahead,
+    (ticks.foldl (Ahead.step false) a).queued = a.queued - settles ticks := by
+  induction ticks with
+  | nil => intro a; rfl
+  | cons tick rest ih =>
+    intro a
+    rw [List.foldl_cons, ih]
+    cases tick <;> simp [Ahead.step, settles]
+    omega
+
+theorem seen_run (ticks : List Tick) : ∀ a : Ahead,
+    a.seen ≤ (ticks.foldl (Ahead.step false) a).seen ∧
+      ∀ t, Tick.transition t ∈ ticks → t ≤ (ticks.foldl (Ahead.step false) a).seen := by
+  induction ticks with
+  | nil => intro a; exact ⟨Nat.le_refl _, fun t member => by cases member⟩
+  | cons tick rest ih =>
+    intro a
+    obtain ⟨grows, each⟩ := ih (a.step false tick)
+    have here : a.seen ≤ (a.step false tick).seen := by
+      cases tick <;> simp [Ahead.step, Nat.le_max_left]
+    refine ⟨Nat.le_trans here grows, fun t member => ?_⟩
+    rcases List.mem_cons.mp member with eq | later
+    · subst eq
+      exact Nat.le_trans (Nat.le_max_right _ _) grows
+    · exact each t later
+
+theorem last_run (bound : Nat) (ticks : List Tick) : ∀ a : Ahead, a.last ≤ bound →
+    (∀ t, Tick.settled (some t) ∈ ticks → t ≤ bound) →
+    (ticks.foldl (Ahead.step false) a).last ≤ bound := by
+  induction ticks with
+  | nil => exact fun _ low _ => low
+  | cons tick rest ih =>
+    intro a low each
+    refine ih _ ?_ fun t member => each t (List.mem_cons_of_mem _ member)
+    cases tick with
+    | settled commit =>
+      cases commit with
+      | none => simpa [Ahead.step] using low
+      | some t => exact Nat.max_le.mpr ⟨low, each t (List.mem_cons_self ..)⟩
+    | transition time => exact low
+    | stopped => exact low
+    | typed => simpa [Ahead.step] using low
+
+/-- The wait is the edits already made. In whatever order they settle and transitions arrive, once
+each left the queue and a transition at or past each commit arrived, which Convex sends for every
+commit, the answer has landed, however much the user types meanwhile. -/
+theorem limit_ends (a : Ahead) (ticks : List Tick) (caught : a.last ≤ a.seen)
+    (settled : a.queued ≤ settles ticks)
+    (told : ∀ t, Tick.settled (some t) ∈ ticks → ∃ t', t ≤ t' ∧ Tick.transition t' ∈ ticks) :
+    (ticks.foldl (Ahead.step false) a).lands = true := by
+  have seen := seen_run ticks a
+  have last := last_run _ ticks a (Nat.le_trans caught seen.1) fun t member => by
+    obtain ⟨t', le, inside⟩ := told t member
+    exact Nat.le_trans le (seen.2 t' inside)
+  have empty : (ticks.foldl (Ahead.step false) a).queued = 0 := by
+    rw [queued_run]
+    omega
+  simp [Ahead.lands, empty, last]
+
+/-- An edit made after that answer is no step, and a session that stops pushing waits for
 nothing. -/
-theorem limit_ends (a : Ahead) :
-    ((List.replicate a.queued Tick.settled ++ [Tick.transition]).foldl (Ahead.step false)
-      a).lands = true ∧
-      (a.step false .typed) = a ∧ (a.step false .stopped).lands = true := by
-  refine ⟨?_, rfl, by simp [Ahead.step, Ahead.lands]⟩
-  have drained : ∀ (n : Nat) (a : Ahead), a.queued = n →
-      ((List.replicate n Tick.settled).foldl (Ahead.step false) a).queued = 0 := by
-    intro n
-    induction n with
-    | zero => exact fun _ empty => empty
-    | succ n ih =>
-      intro a count
-      rw [List.replicate_succ, List.foldl_cons]
-      exact ih _ (by simp [Ahead.step, count])
-  rw [List.foldl_append]
-  simp [Ahead.step, Ahead.lands, drained a.queued a rfl]
+theorem limit_fixed (a : Ahead) :
+    a.step false .typed = a ∧ (a.step false .stopped).lands = true := by
+  exact ⟨rfl, by simp [Ahead.step, Ahead.lands]⟩
+
+/-- Two edits queued: the first commits and its transition arrives, then the second is refused, a
+settle no transition follows. The answer has landed. Refused, a transition counted only once the
+queue is empty: nothing ends that wait. -/
+theorem late_refusal :
+    let ticks := [Tick.settled (some 5), .transition 5, .settled none]
+    (ticks.foldl (Ahead.step false) ⟨2, 0, 0, true⟩).lands = true ∧
+      ticks.foldl
+        (fun (wait : Nat × Bool) tick =>
+          match tick with
+          | .settled _ => (wait.1 - 1, wait.2)
+          | .transition _ => (wait.1, decide (wait.1 = 0))
+          | _ => wait)
+        (2, false) = (0, false) := by
+  decide
 
 /-- Refused: edits still recorded. A user who types as each edit settles is never answered. -/
 theorem recording_extends (rounds : Nat) :
-    (((List.replicate rounds [Tick.settled, .typed]).flatten ++ [Tick.transition]).foldl
-      (Ahead.step true) ⟨1, false, true⟩).lands = false := by
-  have stays : ∀ rounds : Nat, (List.replicate rounds [Tick.settled, .typed]).flatten.foldl
-      (Ahead.step true) ⟨1, false, true⟩ = ⟨1, false, true⟩ := by
+    (((List.replicate rounds [Tick.settled none, .typed]).flatten ++ [Tick.transition 9]).foldl
+      (Ahead.step true) ⟨1, 0, 0, true⟩).lands = false := by
+  have stays : ∀ rounds : Nat, (List.replicate rounds [Tick.settled none, .typed]).flatten.foldl
+      (Ahead.step true) ⟨1, 0, 0, true⟩ = ⟨1, 0, 0, true⟩ := by
     intro rounds
     induction rounds with
     | zero => rfl
@@ -1343,7 +1580,7 @@ theorem recording_extends (rounds : Nat) :
 
 /-- The answer that left the text out lands: the row shows as the query returned it, ahead of
 chunks the device keeps. -/
-def Device.trail (d : Device) : Device := { d with ahead := true }
+def Device.trail (d : Device) : Device := { d with row := .ahead }
 
 /-- No record shows over a row ahead of its chunks, none is dropped, and the device names what it
 named, so a run with room brings what changed since and lands in step (`in_step`). -/
@@ -1351,6 +1588,18 @@ theorem trail_keeps (d : Device) (mine : Nat) :
     d.trail.shown = [] ∧ d.trail.pending = d.pending ∧ d.trail.held = d.held ∧
       d.trail.names mine = d.names mine := by
   exact ⟨by simp [Device.trail, Device.shown], rfl, rfl, rfl⟩
+
+/-- A transition lands that brought another text and left this one out: its row lands without its
+chunks. -/
+def Device.pass (d : Device) : Device := { d with row := .withheld }
+
+/-- The device keeps the text's chunks and records and shows them as it did, a record made
+meanwhile with them, and names the version its chunks stand at, so the run of the subscription
+the landing asks brings what changed since and lands in step (`in_step`). -/
+theorem pass_keeps (d : Device) (mine writer index : Nat) :
+    d.pass.shown = d.over ∧ (d.pass.make writer index).shown = (d.make writer index).over ∧
+      d.pass.held = d.held ∧ d.pass.names mine = d.names mine := by
+  exact ⟨rfl, rfl, rfl, rfl⟩
 
 /-! ## A record no page can key again -/
 
@@ -1388,9 +1637,10 @@ theorem keystrokes :
     let h : Head := ⟨⟨0, .fold⟩, [], [⟨0, [1]⟩, ⟨0, [2]⟩, ⟨0, [3]⟩], none, fun _ => 0, 0⟩
     let d : Device :=
       ⟨some ⟨⟨0, .fold⟩, [[1], [2], [3]], (⟨0, .fold⟩, [[1], [2], [3]]), 0, [(1, 0)]⟩, [], [],
-        false⟩
-    let one := h.step (.fold 1 [[1], [2, 4], [3]])
-    let three := (one.step (.fold 1 [[1, 5], [2, 4], [3]])).step (.fold 1 [[1, 5], [2, 4], [3, 6]])
+        .step⟩
+    let one := h.step (.fold 1 0 [[1], [2, 4], [3]])
+    let three := (one.step (.fold 1 0 [[1, 5], [2, 4], [3]])).step
+      (.fold 1 0 [[1, 5], [2, 4], [3, 6]])
     (one.answer (d.names 1) true).brought.reads = 2 ∧
       (three.answer (d.names 1) true).brought.reads = 4 ∧
       (three.answer ⟨[1], none, none⟩ true).brought.reads = 4 := by
