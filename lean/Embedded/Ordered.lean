@@ -14,6 +14,8 @@ the push carries the record's root (Borne). The answer to a record is one of thr
   no keyring stands under its root, or the record is malformed. The device keeps the record as
   refused, in its store, as long as it keeps the key, which still opens what its author wrote, and
   seals under that key no more.
+  A record sent again that the deployment holds is answered `filed`, whoever has a seat then: its
+  admission was decided as it was first filed (`filed_stands`).
 - `undecided`: the deployment decided nothing of the record: a reset or another wire contract
   stands, the call came signed out, or it failed untyped. The record stays as it was.
 
@@ -181,7 +183,9 @@ def step (h : Nat → Nat) (s : State) : Event → State
       match a with
       | .filed =>
         { s with filed := k :: s.filed, records := s.records.filter (·.key != k) }
-      | .refused => { s with records := refuse (·.key = k) s.records }
+      | .refused =>
+        if s.filed.contains k then { s with records := s.records.filter (·.key != k) }
+        else { s with records := refuse (·.key = k) s.records }
       | .undecided => s
     else s
   | .unheard k => if waits s k then { s with filed := k :: s.filed } else s
@@ -317,11 +321,22 @@ theorem step_inv (h : Nat → Nat) (s : State) (e : Event) (i : Inv s) : Inv (st
           fun p hp => known_mono (t := { s with filed := _, records := _ }) m (r p hp),
           fun p hp j hj => List.mem_cons_of_mem _ (l p hp j hj)⟩
       | refused =>
-        have m : ∀ j, (j ∈ s.filed ∨ ∃ r ∈ s.records, r.key = j) →
-            (j ∈ s.filed ∨ ∃ r ∈ refuse (·.key = k) s.records, r.key = j) :=
-          fun j a => a.imp id (refuse_keys _ _ j)
-        exact ⟨fun p hp => known_mono (t := { s with records := _ }) m (q p hp),
-          fun p hp => known_mono (t := { s with records := _ }) m (r p hp), l⟩
+        dsimp only; split
+        · next f =>
+          have m : ∀ j, (j ∈ s.filed ∨ ∃ r ∈ s.records, r.key = j) →
+              (j ∈ s.filed ∨ ∃ r ∈ s.records.filter (·.key != k), r.key = j) := by
+            rintro j (a | ⟨r, a, e⟩)
+            · exact .inl a
+            · by_cases c : j = k
+              · exact .inl (by simpa [c] using f)
+              · exact .inr ⟨r, List.mem_filter.2 ⟨a, by simp [e, c]⟩, e⟩
+          exact ⟨fun p hp => known_mono (t := { s with records := _ }) m (q p hp),
+            fun p hp => known_mono (t := { s with records := _ }) m (r p hp), l⟩
+        · have m : ∀ j, (j ∈ s.filed ∨ ∃ r ∈ s.records, r.key = j) →
+              (j ∈ s.filed ∨ ∃ r ∈ refuse (·.key = k) s.records, r.key = j) :=
+            fun j a => a.imp id (refuse_keys _ _ j)
+          exact ⟨fun p hp => known_mono (t := { s with records := _ }) m (q p hp),
+            fun p hp => known_mono (t := { s with records := _ }) m (r p hp), l⟩
       | undecided => exact i
     · exact i
   | unheard k =>
@@ -440,7 +455,13 @@ theorem step_kept (h : Nat → Nat) (s : State) (e : Event) (id : Nat) (a : plac
       · exact a.imp (fun ⟨p, m, e⟩ => ⟨p, List.mem_cons_of_mem _ m, e⟩) (fun x => x)
       · exact a
     · exact a
-  | answer k x => simp only [step]; split; cases x <;> exact a; exact a
+  | answer k x =>
+    simp only [step]; split
+    · cases x with
+      | refused => dsimp only; split <;> exact a
+      | filed => exact a
+      | undecided => exact a
+    · exact a
   | begin _ _ => simp only [step]; split <;> exact a
   | seals _ _ =>
     simp only [step]; split
@@ -461,6 +482,13 @@ theorem undecided_idle (h : Nat → Nat) (s : State) (k : Nat) :
     step h s (.answer k .undecided) = s := by
   simp only [step]; split <;> rfl
 
+/-- A record the deployment holds is answered filed though its author lost his seat since: the write
+behind it ends as one whose device heard the first answer. -/
+theorem filed_stands (h : Nat → Nat) (s : State) (k : Nat) (f : k ∈ s.filed) :
+    (step h s (.answer k .refused)).records = (step h s (.answer k .filed)).records ∧
+      (step h s (.answer k .refused)).queue = (step h s (.answer k .filed)).queue := by
+  simp only [step]; split <;> simp [f]
+
 def Decided (a : Answer) : Prop := a = .filed ∨ a = .refused
 
 theorem answered_ends (h : Nat → Nat) (s : State) (k : Nat) (a : Answer) (l : s.live = true)
@@ -473,11 +501,15 @@ theorem answered_ends (h : Nat → Nat) (s : State) (k : Nat) (a : Answer) (l : 
     · refine ⟨rfl, fun r m _ => ?_⟩
       have := List.mem_filter.1 m
       exact ⟨by simpa using this.2, this.1⟩
-    · refine ⟨rfl, fun r m u => ?_⟩
-      obtain ⟨r', m', e⟩ := List.mem_map.1 m
-      split at e
-      · subst e; simp at u
-      · next ne => subst e; exact ⟨by simpa using ne, m'⟩
+    · dsimp only; split
+      · refine ⟨rfl, fun r m _ => ?_⟩
+        have := List.mem_filter.1 m
+        exact ⟨by simpa using this.2, this.1⟩
+      · refine ⟨rfl, fun r m u => ?_⟩
+        obtain ⟨r', m', e⟩ := List.mem_map.1 m
+        split at e
+        · subst e; simp at u
+        · next ne => subst e; exact ⟨by simpa using ne, m'⟩
   · next no =>
     refine ⟨l, fun r m u => ⟨?_, m⟩⟩
     rintro e
@@ -635,7 +667,13 @@ theorem step_distinct (h : Nat → Nat) (s : State) (e : Event) (d : Distinct h 
           · subst x; exact .inr w
           · exact .inl x
         · exact .inr ⟨r, (List.mem_filter.1 x).1, e⟩
-      | refused => exact refuse_distinct h s _ _ d rfl rfl
+      | refused =>
+        dsimp only; split
+        · refine distinct_shrinks ?_ d
+          rintro j (x | ⟨r, x, e⟩)
+          · exact .inl x
+          · exact .inr ⟨r, (List.mem_filter.1 x).1, e⟩
+        · exact refuse_distinct h s _ _ d rfl rfl
       | undecided => exact d
     · exact d
   | unheard k =>
@@ -738,6 +776,12 @@ theorem seated_again :
         [.begin 0 [], .seals 0 0, .commit, .answer 0 .refused, .begin 1 [], .seals 0 0, .seals 1 0,
           .commit, .answer 1 .filed, .dispatch true, .dispatch true]).sent =
         [(⟨0, [0], []⟩, .stub), (⟨1, [1], []⟩, .landed)] := by
+  decide
+
+/-- A record filed, its answer lost, and its author removed before it is sent again: his write lands. -/
+theorem unheard_lands :
+    (run id start [.begin 0 [], .seals 0 0, .commit, .unheard 0, .crash, .reopen, .answer 0 .refused,
+      .dispatch true]).sent = [(⟨0, [0], []⟩, .landed)] := by
   decide
 
 /-- A reset stands while the record is sent: its write waits, and lands once the reset ends. -/

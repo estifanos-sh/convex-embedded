@@ -1708,8 +1708,11 @@ Ordered:
     them again, and a refused record takes none of the writes
     this device sealed under another key. A push carrying another member's value under a refused
     handle goes as a stub too: a member who learns a refused handle can have a push that copies his
-    value refused, told and kept as any other. The component files a sender record sent again with
-    the bytes it holds as the one it holds. A device's sender record is ordered before any push
+    value refused, told and kept as any other. The component answers a sender record sent again with
+    the bytes it holds as filed, whoever holds a seat then: its admission was decided as it was
+    first filed, so an answer lost never changes what becomes of the write behind it
+    (`filed_stands`, `unheard_lands`). To a caller with no seat, or of a keyring its row's
+    end reaped, that answer names the log's root alone, never its head. A device's sender record is ordered before any push
     that seals under it: from the device's drawing of one until the deployment answers its append,
     no push sealing under it is pushed, unless every record still unanswered is under a root that
     push carries (Borne), so the hold never withholds the push its own answer waits on: that record
