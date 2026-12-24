@@ -323,6 +323,31 @@ export const single = replicated.query({
   },
 });
 
+/** Row 0 of `run`, a person looked up by their address, `null` unless their body is `shown`: one
+ * nobody holds and one the caller may not see answer alike. */
+export const looked = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const row = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", 0))
+      .unique();
+    return row?.body === "shown" ? row : null;
+  },
+});
+
+/** The rows of `run` whose body is `shown`, those the caller may see. */
+export const permitted = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const rows = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    return rows.filter((row) => row.body === "shown");
+  },
+});
+
 /** `same`, having read row `id`. */
 export const named = replicated.query({
   args: { id: v.id("reads") },

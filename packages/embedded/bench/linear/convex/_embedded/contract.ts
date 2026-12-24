@@ -474,12 +474,14 @@ const entries = {
     labelled: { kind: "query", placement: "replicated", visibility: "public" },
     listed: { kind: "query", placement: "replicated", visibility: "public" },
     lone: { kind: "mutation", placement: "replicated", visibility: "public" },
+    looked: { kind: "query", placement: "replicated", visibility: "public" },
     matched: { kind: "query", placement: "replicated", visibility: "public" },
     misused: { kind: "mutation", placement: "replicated", visibility: "public" },
     named: { kind: "query", placement: "replicated", visibility: "public" },
     nested: { kind: "query", placement: "replicated", visibility: "public" },
     opened: { kind: "query", placement: "replicated", visibility: "public" },
     paged: { kind: "query", placement: "replicated", visibility: "public" },
+    permitted: { kind: "query", placement: "replicated", visibility: "public" },
     place: { kind: "mutation", placement: "replicated", visibility: "public" },
     pointed: { kind: "query", placement: "replicated", visibility: "public" },
     put: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -802,6 +804,7 @@ const entries = {
       visibility: "public",
       audiences: { vault: "vaults" },
     },
+    reshelve: { kind: "mutation", placement: "replicated", visibility: "public" },
     retry: { kind: "mutation", placement: "replicated", visibility: "public" },
     rewrite: { kind: "mutation", placement: "replicated", visibility: "public" },
     rewriteFlagged: {
@@ -820,6 +823,7 @@ const entries = {
     second: { kind: "mutation", placement: "replicated", visibility: "public" },
     secret: { kind: "query", placement: "replicated", visibility: "public" },
     serial: { kind: "mutation", placement: "replicated", visibility: "public" },
+    shelf: { kind: "query", placement: "replicated", visibility: "public" },
     shelve: { kind: "mutation", placement: "replicated", visibility: "public" },
     spoilPages: { kind: "mutation", placement: "replicated", visibility: "internal" },
     spoilRun: { kind: "mutation", placement: "replicated", visibility: "internal" },
@@ -881,7 +885,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "7d32dbf213497e33714a57b6a98951f950cacf4c2d4c9d4bdb89a5514e5ecedc";
+export const moduleGraphHash = "32d51f7bbe2331df7c9474b0beca197f7a534b9866844d3d92b620163fc2ee91";
 
 export const schemaHash = "a341f3d5bd490eee7d46b9af7301d7125064086fde1686d3b52a52ea94e5cc18";
 

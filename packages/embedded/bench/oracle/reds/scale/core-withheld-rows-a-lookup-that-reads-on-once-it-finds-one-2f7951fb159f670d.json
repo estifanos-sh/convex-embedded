@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core withheld rows",
+  "gate": "a lookup that reads on once it finds one, is answered alike on the wire whether or not a row its caller may not see exists (principles.Authorization)",
+  "owner": "withheld mark (T-01a29bd5-e7d9-759a-905c-4bb10e3855cd)",
+  "cause": "the answer is marked `both`: a `.unique()` found the row, the range its value names handed the run it too, and the result leaves it out, and carries no mark where no such row exists, so the mark tells the caller of it (docs/spec/sync/pages.yaml, Unreturned)"
+}

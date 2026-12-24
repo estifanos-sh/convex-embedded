@@ -105,6 +105,8 @@ const RERUNS: u32 = 100;
 struct Withheld {
     /// What each read's answer marked of the rows it did not return, by case ([`marks`]).
     marks: Marks,
+    /// The answers without and with a row the caller may not see, by case ([`told_apart`]).
+    apart: Vec<Told>,
     /// The frames the deployment sent naming the row's id, or its table and id, or a body of it.
     named: Option<usize>,
     /// Whether the projection's watch showed the device's own offline write.
@@ -1269,6 +1271,77 @@ fn marks(socket: &mut Socket) -> Result<Marks, String> {
     Ok(marks)
 }
 
+/// A case, and its answer on the wire without the row and with it.
+type Told = (&'static str, [String; 2]);
+
+/// The cases of a query whose handler answers alike whether a row the caller may not see exists or
+/// not, and yet whose answer on the wire differs once it does: what the deployment tells of that row
+/// (principles.Authorization).
+fn told_apart(socket: &mut Socket) -> Result<Vec<Told>, String> {
+    let insert = |socket: &mut Socket, run: &str, n: u32, body: &str| {
+        socket.write(
+            "reads:insert",
+            &serde_json::json!({ "run": run, "n": n, "body": body }),
+        )
+    };
+    let mut query = 100;
+    let mut told = Vec::new();
+    for (case, name, seen) in [
+        ("a person looked up by address", "reads:looked", 0),
+        (
+            "a list filtered by permission, none shown",
+            "reads:permitted",
+            0,
+        ),
+        (
+            "a list filtered by permission, two shown",
+            "reads:permitted",
+            2,
+        ),
+        (
+            "a lookup that reads on once it finds one",
+            "reads:chained",
+            0,
+        ),
+    ] {
+        let run = format!("apart-{query}");
+        insert(socket, "apart-org", query, BODY)?;
+        for n in 0..seen {
+            insert(socket, &run, n + 1, "shown")?;
+        }
+        let args = serde_json::json!({ "run": run });
+        let mut read = |socket: &mut Socket| {
+            query += 1;
+            let open = serde_json::json!({ "kind": "open" });
+            let text = answered(socket, None, query - 1, name, (&open, &args))?;
+            serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|value| value["text"].as_str().map(str::to_owned))
+                .ok_or_else(|| format!("{name} answered {text}"))
+        };
+        let without = read(socket)?;
+        insert(socket, &run, 0, "apart-org")?;
+        let with = read(socket)?;
+        told.push((case, [without, with]));
+    }
+    Ok(told)
+}
+
+/// Prints, of each case, whether its answer is one with the row and without it.
+fn alike(apart: &[Told]) -> bool {
+    apart.iter().fold(true, |pass, (case, [without, with])| {
+        println!(
+            "gate {}",
+            serde_json::json!({
+                "gate": format!("{case}, is answered alike on the wire whether or not a row its caller may not see exists (principles.Authorization)"),
+                "pass": without == with,
+                "facts": { "without": without, "with": with },
+            })
+        );
+        pass && without == with
+    })
+}
+
 /// Prints whether each read marked the rows it did not return as its spec rule says.
 fn marked(marks: &Marks) -> bool {
     let expected = [None, Some("unique"), Some("both"), Some("scan"), None];
@@ -1335,6 +1408,7 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
     let heard = socket.heard.take().unwrap_or_default();
     let shown = projected(&mut driven, &mut socket)?;
     let marks = marks(&mut socket)?;
+    let apart = told_apart(&mut socket)?;
     socket.close();
     let redacted = redacted(pack, program, &dir.join("redacted"))?;
     let mut moved_by = Moved::new();
@@ -1359,6 +1433,7 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
     }
     Ok(Withheld {
         marks,
+        apart,
         once: onced(pack, program, dir)?,
         hidden: hidden(pack, program, &dir.join("hidden"))?,
         shown,
@@ -1429,7 +1504,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let marked = marked(&withheld.marks);
+    let marked = marked(&withheld.marks) & alike(&withheld.apart);
     let pass = withheld.named == Some(0)
         && withheld.shown
         && withheld.redacted
