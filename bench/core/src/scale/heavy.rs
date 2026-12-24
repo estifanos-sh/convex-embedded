@@ -599,6 +599,12 @@ impl Socket {
                                 && frame["args"][0]["request"].get("record").is_some())
                     }
                     Severs::Action => frame["type"] == "Action",
+                    Severs::Prepared { counter } => {
+                        let record = &frame["args"][0]["request"]["record"];
+                        pushed_kind(&frame).is_some()
+                            && record["v"] == true
+                            && count_of(&record["c"]) == Some(counter)
+                    }
                 }
             }))
     }
@@ -940,6 +946,15 @@ pub(super) enum Severs {
     Forward,
     /// The first action.
     Action,
+    /// The first push of record `counter` sent prepared (docs/spec/fields/log.yaml, Hold).
+    Prepared { counter: u64 },
+}
+
+/// The count a frame's number names.
+fn count_of(number: &serde_json::Value) -> Option<u64> {
+    number
+        .as_u64()
+        .or_else(|| number.as_f64()?.to_string().parse().ok())
 }
 
 /// The request kind of an `embedded:push` frame, none for any other frame.

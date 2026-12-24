@@ -40,7 +40,10 @@ use std::process::ExitCode;
 use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
 use value::Value;
 
-use super::{App, Driven, Peer, Socket, URL, World, object, page_rows, paginated, request, token};
+use super::{
+    App, Cut, Dies, Driven, Peer, Severs, Socket, URL, World, object, page_rows, paginated,
+    request, token,
+};
 
 const DEPTHS: [u64; 3] = [1, 19, 1_000];
 /// The rounds of the two part, each both members typing at once.
@@ -91,6 +94,8 @@ const OBLIGED_RED: &str = "a member types into 10, 100 and 1,000 texts offline w
 const UNNAMED_RED: &str = "a device whose notes, each disclosed by its own watch, were retitled and settled so none wants a name, keeps no follow of any once every watch is dropped, at 10, 100 and 1,000 notes, and the seeks that find whether a row keeps an active discloser grow at most twofold a note (sync/driver.yaml, Follow; principles.yaml, Cost)";
 /// The backlog part's verdict text.
 const BACKLOG_RED: &str = "a member types a backlog of 10, 100 and 1,000 keystrokes offline into one text while another member's keystroke lands in it first, then returns, the other member done or landing one keystroke between each of its pushes and that push's answer until the backlog drains: the deployment keeps every mark, and the round trips, crossings, documents, index ranges and bytes read and wire bytes until the last record files grow at most twofold a record from each backlog to the next (sync/push.yaml, Resent; fields/log.yaml, Prepared; principles.yaml, Cost)";
+/// The blamed part's verdict text.
+const BLAMED_RED: &str = "a member types three keystrokes offline into one text while another member's keystroke lands in it, and once back their socket closes 1011 naming a limit, as a query's error closes one, before the deployment runs a record they send prepared: each keystroke still lands, none refused for a close it did not cause (sync/push.yaml, Resent; principles.yaml, NoLoss)";
 /// The undeleted part's verdict text.
 const UNDELETED_RED: &str = "a member types into their own block offline, a co-member offline beside them removes it, and the deployment refuses the removal once the co-member returns: the member's device, still offline, shows the block again with the text they typed (sync/peers.yaml, Released; principles.yaml, NoLoss)";
 /// The unnamed part's first watch, one a note.
@@ -3163,11 +3168,14 @@ fn unnamed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
 /// Who writes the field beside the backlog: one keystroke landed before the device returns, or that
 /// and one more landed between each of the backlog's pushes and its answer until the backlog
 /// drains, the answer held after the push ran: typing between pushes at a window of one, never a
-/// transaction beside another.
+/// transaction beside another. Under `Closed` the one keystroke landed, and the socket closes 1011
+/// naming a limit, as a query's error closes one, at record `counter`'s first push prepared, which
+/// the deployment never ran.
 #[derive(Clone, Copy)]
 enum Other {
     Ahead,
     Beside,
+    Closed { counter: u64 },
 }
 
 /// What a backlog's writer spent until its last record filed, its pushes alone.
@@ -3204,16 +3212,21 @@ impl Drained {
     /// The faults of a drain of `n` records beside `typed` of the other writer's keystrokes: none
     /// when each record was answered `stale` once and merged once, and the deployment's text holds
     /// her whole run of keystrokes and his last.
-    fn judged(&self, deployment: &str, n: usize, typed: usize) -> Vec<String> {
+    /// A drain whose socket closed is judged by its merges alone.
+    fn judged(&self, deployment: &str, n: usize, typed: usize, other: Other) -> Vec<String> {
         let mut faults = Vec::new();
         let records = u64::try_from(n).unwrap_or(u64::MAX);
         let answered = |outcome: &str| self.outcomes.get(outcome).copied().unwrap_or(0);
-        if answered("stale") != records
+        let stale = match other {
+            Other::Ahead | Other::Beside => records,
+            Other::Closed { .. } => answered("stale"),
+        };
+        if answered("stale") != stale
             || answered("merge") != records
-            || self.outcomes.values().sum::<u64>() != 2 * records
+            || self.outcomes.values().sum::<u64>() != stale + records
         {
             faults.push(format!(
-                "{n} records: bob's answers were {:?}, not {n} stale and {n} merged",
+                "{n} records: bob's answers were {:?}, not {stale} stale and {n} merged",
                 self.outcomes
             ));
         }
@@ -3414,6 +3427,7 @@ fn drained(
     match other {
         Other::Ahead => drop(world.settle_within(ROUNDS)?),
         Other::Beside => typed = beside(&mut world, &note, n, &mut faults)?,
+        Other::Closed { counter } => faults.extend(closing(&mut world, counter)?),
     }
     out.ms = began.elapsed().as_secs_f64() * 1_000.0;
     out.beside = u64::try_from(typed).unwrap_or(u64::MAX);
@@ -3433,10 +3447,60 @@ fn drained(
             out.pushes
         ));
     }
-    faults.extend(out.judged(&deployed(&mut world, &note)?, n, typed));
+    faults.extend(out.judged(&deployed(&mut world, &note)?, n, typed, other));
     world.socket.close();
     std::fs::remove_dir_all(dir).ok();
     Ok((out, faults))
+}
+
+/// Bob's socket closes 1011 naming a limit in place of carrying his record `counter`'s first push
+/// prepared, and the world settles: a fault for each of his writes then kept refused.
+fn closing(world: &mut World, counter: u64) -> Result<Vec<String>, String> {
+    world.socket.cut = Cut::Armed {
+        severs: Severs::Prepared { counter },
+        dies: Dies::Unsent,
+    };
+    world.settle_within(ROUNDS)?;
+    let cut = std::mem::replace(&mut world.socket.cut, Cut::Whole);
+    if cut != Cut::Died {
+        return Err(format!("bob's record {counter} never went prepared"));
+    }
+    let bob = world.peers.get_mut(1).ok_or("no bob")?;
+    let socket = bob.socket.take().ok_or("bob holds no socket")?;
+    bob.driven.drive(vec![CoreInput::Closed {
+        socket,
+        reason: "TooManyReads".to_owned(),
+        code: Some(1011),
+    }])?;
+    world.settle_within(ROUNDS)?;
+    let called = world.call(1, CallKind::Query, "vaults:called", &object(&[]))?;
+    let page = called.get("page").and_then(Value::as_array);
+    let page = page.ok_or("bob's revisions are no page")?;
+    let refused = page
+        .iter()
+        .filter(|revision| revision.get("origin").and_then(Value::as_str) == Some("rejected"));
+    let refused = refused.map(|revision| {
+        let code = revision.get("code").and_then(Value::as_str);
+        format!("bob keeps a write refused {}", code.unwrap_or("no code"))
+    });
+    Ok(refused.collect())
+}
+
+/// The faults of [`drained`] at three records, the socket closing at each one's first push prepared.
+fn blamed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for counter in 0..3 {
+        let other = Other::Closed { counter };
+        let dir = dir.join(format!("closed-{counter}"));
+        let (out, found) = drained(pack, program, &dir, 3, other)?;
+        eprintln!(
+            "{}",
+            serde_json::json!({ "closed at": counter, "round trips": out.pushes, "outcomes": out.outcomes })
+        );
+        let found = found.into_iter();
+        faults.extend(found.map(|fault| format!("closed at record {counter}: {fault}")));
+    }
+    Ok(faults)
 }
 
 /// The faults of [`drained`] at 10, 100 and 1,000 records beside each [`Other`]: none when each
@@ -6241,6 +6305,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("unnamed") => Some((unnamed as Part, UNNAMED_RED)),
         Some("obliged") => Some((obliged as Part, OBLIGED_RED)),
         Some("backlog") => Some((backlog as Part, BACKLOG_RED)),
+        Some("blamed") => Some((blamed as Part, BLAMED_RED)),
         Some("undeleted") => Some((undeleted as Part, UNDELETED_RED)),
         Some("waited") => Some((waited as Part, WAITED)),
         Some("unseen") => Some((unseen as Part, UNSEEN)),
@@ -6252,7 +6317,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|continued|unnamed|obliged|backlog|undeleted|waited|unseen|dismissed|observed|refused <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };
