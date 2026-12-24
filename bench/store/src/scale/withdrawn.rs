@@ -136,7 +136,7 @@ impl Peer {
             crate::KEY,
             inputs.now,
         )?);
-        store.migration().prepare(&notes())?;
+        store.migration().prepare(&texts())?;
         let merged = BTreeMap::from([(NOTES.to_owned(), BTreeSet::from([MERGED.to_owned()]))]);
         let scope = Scope::Audience {
             audience: "room".to_owned(),
@@ -603,24 +603,159 @@ fn relinked(dir: &Path, rows: usize) -> Result<u64, StorageError> {
 
 /// Lands, at `peer`, the page of its own read that answers the frame's rows.
 fn reads(peer: &mut Peer, rows: usize) -> Result<(), StorageError> {
+    lands(peer, rows, (PLAIN, &Value::String(ANSWERED.to_owned())), 1)
+}
+
+/// Lands, at `peer`, its own read's answer `clock` of the frame's rows, each holding one field.
+fn lands(
+    peer: &mut Peer,
+    rows: usize,
+    (field, value): (&str, &Value),
+    clock: i64,
+) -> Result<(), StorageError> {
     let projections = (0..rows)
         .map(|at| {
             let mut row = value::Object::new();
             row.insert("_creationTime", Value::Float64(1.0));
-            row.insert(PLAIN, Value::String(ANSWERED.to_owned()));
+            row.insert(field, value.clone());
             storage::AuthoritativeRow {
                 pairs: storage::Packed::default(),
                 table: NOTES.to_owned(),
                 local_document_id: Some(note(at)),
                 server_document_id: bench_trace::fixture::numbered_id(10_001, at),
-                plain_hash: format!("h{at}"),
+                plain_hash: format!("h{at}-{clock}"),
                 row: Some(value::Shared::from(&Value::Object(row))),
-                logical_clock: Some(1),
+                logical_clock: Some(clock),
                 received_time: 1,
             }
         })
         .collect();
     super::late::page(&peer.stream()?.store(), projections)
+}
+
+/// The schema of a table whose merged field is a collaborative text.
+fn texts() -> storage::StoreSchema {
+    let mut schema = notes();
+    for table in schema.tables.iter_mut().filter(|table| table.name == NOTES) {
+        let mut def = (**table).clone();
+        def.merge_fields = vec![storage::MergeFieldDef {
+            field: MERGED.to_owned(),
+            kind: storage::MergeFieldKind::Text,
+            optional: true,
+            validator: None,
+            shape: None,
+            member: None,
+        }];
+        *table = Arc::new(def);
+    }
+    schema
+}
+
+/// `store`'s own unanswered call inserting its rows, each with the collaborative text `text`.
+fn texted(store: &EmbeddedStore, rows: usize, text: &Value) -> Result<i64, StorageError> {
+    store.run().start(storage::RunStart {
+        device: false,
+        args: Some(Value::Object(value::Object::new())),
+        call: None,
+        push: Some(storage::RunPush {
+            mutation_id: PUSH.to_owned(),
+            function: "notes:put".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+            handed: storage::Handed::Unnamed,
+            declared: Vec::new(),
+            parked: false,
+        }),
+    })?;
+    let room = storage::RunRoom {
+        read: usize::MAX,
+        written: usize::MAX,
+        audience: None,
+    };
+    let mut fields = value::Object::new();
+    fields.insert(MERGED, text.clone());
+    let fields = Value::Object(fields).encode();
+    for at in 0..rows {
+        let insert = storage::RunWrite::Insert {
+            table: NOTES.to_owned(),
+            id: note(at),
+            root: true,
+        };
+        store.run().write(&insert, room, &fields)?;
+    }
+    let finished = store.run().finish(storage::RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: storage::RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(finished.commit_seq)
+}
+
+/// A member's frame unsets a collaborative text as the plain value an envelope is, which only the
+/// row it lands on tells apart (docs/spec/sync/peers.yaml, Checked): the links it closed, the texts
+/// it took, its writes that stand nowhere, and the envelopes landing under it that still show. No
+/// kernel runs here: `again` stands in for its `Rooms::landed`, which draws a landed row's frames.
+fn unset(dir: &Path, rows: usize) -> Result<u64, StorageError> {
+    let case = format!("unset-{rows}");
+    let (mut writer, mut member) = (Peer::open(dir, &case, WRITER)?, Peer::open(dir, &case, 2)?);
+    let store = member.stream()?.store();
+    let kept = Value::String("kept".to_owned());
+    let inserted = texted(&store, rows, &kept)?;
+    let taken: Vec<Named> = (0..rows)
+        .map(|at| Named {
+            table: NOTES.to_owned(),
+            row: note(at),
+            field: MERGED.to_owned(),
+            own: false,
+            effect: storage::room::Effect::Reset,
+            motion: storage::room::Motion::Stay,
+            value: None,
+        })
+        .collect();
+    drop(
+        writer
+            .stream()?
+            .frame((&taken, false), principal(), &mut |digest| {
+                seed(WRITER).roomed(digest)
+            })?,
+    );
+    member.meets(&mut writer)?;
+    let mut wrong = member.refused.len() as u64;
+    for at in 0..rows {
+        let stands = member
+            .stream()?
+            .render(NOTES, &note(at), MERGED)?
+            .is_some_and(|rendered| rendered.standing.is_some());
+        let shown = store.doc().image(NOTES, &note(at))?;
+        let text = shown.as_ref().and_then(|row| row.get(MERGED));
+        wrong += u64::from(!stands) + u64::from(text != Some(&kept));
+    }
+    lands(&mut member, rows, (MERGED, &Value::Bytes(vec![7; 64])), 1)?;
+    let ids = (0..rows)
+        .map(|at| storage::RemoteIdMap {
+            table: NOTES.to_owned(),
+            server_document_id: bench_trace::fixture::numbered_id(10_001, at),
+            local_document_id: note(at),
+        })
+        .collect();
+    let applied = storage::RemoteSettlementOutcome::Applied {
+        ids,
+        dropped: Vec::new(),
+        schedules: Vec::new(),
+        projections: Vec::new(),
+        revisions: Arc::from(Vec::new()),
+        committed_at: None,
+    };
+    settle(&store, PUSH, inserted, applied)?;
+    let met = (0..rows).map(|at| (NOTES.to_owned(), note(at))).collect();
+    drop(member.stream()?.again(&met)?);
+    for at in 0..rows {
+        let shown = store.doc().image(NOTES, &note(at))?;
+        wrong += u64::from(shown.as_ref().is_none_or(|row| row.get(MERGED).is_some()));
+    }
+    Ok(wrong)
 }
 
 /// The rows whose title `peer` shows other than as its own read answered it, and its refusals.
@@ -810,7 +945,7 @@ fn frame(dir: &Path, case: &str, rows: usize, places: &[u32]) -> Result<Strays, 
 type Case = fn(&Path, usize) -> Result<u64, StorageError>;
 
 /// What each case holds and the units, links or messages it counts against it.
-const CASES: [(&str, Case); 14] = [
+const CASES: [(&str, Case); 15] = [
     (
         "withdrawn acknowledged: a member that acknowledged one verdict of a frame receives the other at its next link",
         acknowledged,
@@ -866,6 +1001,10 @@ const CASES: [(&str, Case); 14] = [
     (
         "withdrawn carried: a device that carried a refused record takes its frame back on itself, also reopened, and at no member",
         carried,
+    ),
+    (
+        "withdrawn unset: a member's unset of a collaborative text closes no link and leaves the text, and takes an envelope that lands under it",
+        unset,
     ),
 ];
 

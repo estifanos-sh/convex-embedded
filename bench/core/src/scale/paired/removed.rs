@@ -11,7 +11,7 @@
 //! in a world of her device and Bob's per case, the text's follow outlives every way a page comes
 //! to carry the row without it, removed by either device, hidden from its reader or with a write
 //! of hers pending: each write reaches the deployment once or is kept `rejected`, and her reads go
-//! on answering (docs/spec/sync/driver.yaml, Follow).
+//! on answering (docs/spec/sync/driver.yaml, Follow). Last, the sealed fields `stripped.rs` removes.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -1043,7 +1043,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             pass &= bench_trace::exact("core removed fields", &name, unit, count, bound);
         }
     }
-    for gated in [gate_follows, gate_stuck, gate_list] {
+    for gated in [gate_follows, gate_stuck, gate_list, super::stripped::gates] {
         match gated(pack, program, &dir) {
             Ok(passed) => pass &= passed,
             Err(error) => {

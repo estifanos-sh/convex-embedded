@@ -1762,7 +1762,7 @@ impl Handed {
 }
 
 /// Two vaults that seal nothing and a memo of the first, all Alice's.
-fn keyless(world: &mut World) -> Result<([String; 2], String), String> {
+pub(super) fn keyless(world: &mut World) -> Result<([String; 2], String), String> {
     let mut vaults = [String::new(), String::new()];
     for (vault, run) in vaults.iter_mut().zip(["keyless0", "keyless1"]) {
         let args = object(&[("run", Value::String(run.to_owned()))]);
@@ -2305,7 +2305,7 @@ fn crossed((pack, program, dir): (&str, &str, &Path)) -> Result<usize, String> {
 
 /// Mutation `name` run on `peer`, which takes no turn: what it sends stays on its wire.
 /// Its answer may wait there behind her lists' (docs/spec/runtime/kernel.yaml, Released).
-fn ran(peer: &mut super::Peer, name: &str, args: &Value) -> Result<(), String> {
+pub(super) fn ran(peer: &mut super::Peer, name: &str, args: &Value) -> Result<(), String> {
     let call = peer.driven.next_call();
     let stand = Stand::Provider {
         provider: peer.provider,

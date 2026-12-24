@@ -5,7 +5,14 @@ import { ConvexError, type GenericId, type Infer, v } from "convex/values";
 import { e } from "@estifanos-sh/convex-embedded/values";
 
 import { type MutationCtx, type QueryCtx, replicated, revisions } from "./_embedded/vaults";
-import { attachment, memo as sealedMemo, pay as sealedPay } from "./schema";
+import {
+  aside as sealedAside,
+  attachment,
+  memo as sealedMemo,
+  note as sealedNote,
+  outline as sealedOutline,
+  pay as sealedPay,
+} from "./schema";
 
 /** Removes `user` from `vault`, which only a member may. */
 export const remove = replicated.mutation({
@@ -747,6 +754,106 @@ export const rewriteFlagged = replicated.mutation({
     if (await flagged(ctx, run)) throw new ConvexError({ code: "REFUSED", run });
     await member(ctx, vault);
     await ctx.db.patch(memo, { memo: text });
+    return null;
+  },
+});
+
+/** `memo` given a sealed note, aside and outline, which only a member of its vault may. */
+export const annotate = replicated.mutation({
+  args: {
+    memo: v.id("memos"),
+    vault: v.id("vaults"),
+    note: sealedNote,
+    aside: sealedAside,
+    outline: sealedOutline,
+  },
+  handler: async (ctx, { memo, vault, ...given }) => {
+    await member(ctx, vault);
+    await ctx.db.patch(memo, given);
+    return null;
+  },
+});
+
+/** `memo`'s aside written and removed by one call, `how` in turn, or a memo `n` inserted with one
+ * that is then removed; a memo moved into `vault` with its text and aside, then its aside removed.
+ * The memo's id. */
+export const churn = replicated.mutation({
+  args: {
+    memo: v.id("memos"),
+    vault: v.id("vaults"),
+    text: sealedMemo,
+    aside: sealedAside,
+    how: v.union(
+      v.literal("write, remove"),
+      v.literal("remove, write"),
+      v.literal("insert, remove"),
+      v.literal("move, remove"),
+    ),
+  },
+  handler: async (ctx, { memo, vault, text, aside, how }) => {
+    await member(ctx, vault);
+    const gone = { aside: undefined };
+    if (how === "insert, remove") {
+      const made = await ctx.db.insert("memos", { vault, n: 9, memo: text, aside });
+      await ctx.db.patch(made, gone);
+      return made;
+    }
+    if (how === "move, remove")
+      await ctx.db.patch(memo, { vault, memo: text, note: undefined, outline: undefined, aside });
+    else if (how === "write, remove") await ctx.db.patch(memo, { aside });
+    await ctx.db.patch(memo, gone);
+    if (how === "remove, write") await ctx.db.patch(memo, { aside });
+    return memo;
+  },
+});
+
+/** `secret` moved into `vault`, its pay written again, which only a member of both vaults may. */
+export const movePaid = replicated.mutation({
+  args: { secret: v.id("secrets"), vault: v.id("vaults"), pay: sealedPay },
+  handler: async (ctx, { secret, vault, pay }) => {
+    const row = await ctx.db.get(secret);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: secret });
+    await member(ctx, row.vault);
+    await member(ctx, vault);
+    await ctx.db.patch(secret, { vault, pay });
+    return null;
+  },
+});
+
+/** `memo` without its note, its aside, its outline or some of them, by a patch or, `whole`, by a
+ * replace, refused once the deployment flagged `run`. */
+export const bare = replicated.mutation({
+  args: {
+    memo: v.id("memos"),
+    note: v.boolean(),
+    aside: v.boolean(),
+    outline: v.boolean(),
+    whole: v.boolean(),
+    run: v.string(),
+  },
+  handler: async (ctx, { memo, note, aside, outline, whole, run }) => {
+    if (await flagged(ctx, run)) throw new ConvexError({ code: "REFUSED", run });
+    const row = await ctx.db.get(memo);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    const gone = {
+      ...(note && { note: undefined }),
+      ...(aside && { aside: undefined }),
+      ...(outline && { outline: undefined }),
+    };
+    if (whole) {
+      const { _id, _creationTime, ...left } = row;
+      await ctx.db.replace(memo, { ...left, ...gone });
+    } else await ctx.db.patch(memo, gone);
+    return null;
+  },
+});
+
+/** `memo` without its note and aside, by the deployment's own code. */
+export const pluck = replicated.internalMutation({
+  args: { memo: v.id("memos") },
+  handler: async (ctx, { memo }) => {
+    await ctx.db.patch(memo, { note: undefined, aside: undefined });
     return null;
   },
 });

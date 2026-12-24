@@ -18,6 +18,12 @@ export const pay = e.sealed(v.object({ owner: v.string(), salary: v.number() }),
  * envelope in a sealed one (docs/spec/fields/sealed.yaml, Unindexed).
  */
 export const memo = e.sealed(e.text(), "vault");
+/** A memo's sealed note, which it may lack. */
+export const note = e.sealed(v.string(), "vault");
+/** A memo's sealed aside, a text where its vault seals nothing, which it may lack. */
+export const aside = e.sealed(e.text(), "vault");
+/** A memo's sealed outline, a rich text where its vault seals nothing, which it may lack. */
+export const outline = e.sealed(e.rich(), "vault");
 
 /** The `sealed` check's file (`bench/sealed.ts`): its id plain, its bytes sealed to its vault's members. */
 export const attachment = e.sealed(v.id("_storage"), "vault");
@@ -416,6 +422,9 @@ export default defineEmbeddedSchema({
     vault: v.id("vaults"),
     n: v.number(),
     memo,
+    note: v.optional(note),
+    aside: v.optional(aside),
+    outline: v.optional(outline),
     pad: v.optional(v.string()),
     also: v.optional(v.array(v.id("vaults"))),
     keyed: v.optional(
