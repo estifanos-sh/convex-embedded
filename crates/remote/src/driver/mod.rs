@@ -2551,8 +2551,10 @@ impl RemoteDriver {
             return Ok(false);
         }
         self.rows.reckon(&self.session);
-        let Some((row, waits)) = self.pushes.unhanded()? else {
-            return Ok(false);
+        let (row, waits) = match self.pushes.unhanded()? {
+            None => return Ok(false),
+            Some(held::Unhanded::Asks) => return Ok(true),
+            Some(held::Unhanded::Waits(row, waits)) => (row, waits),
         };
         if let Waits::Unwaited | Waits::Spent = waits {
             let Some(newest) = self.rows.newest(&self.session) else {

@@ -292,7 +292,8 @@ Down:
 Follow:
   rule: >-
     Where a held row's follow stands (fields/merge.yaml, Holds): unasked while no held query's
-    answer returns the row; asked under the query it went as, naming the version the device holds
+    answer returns the row and no record of this device waits on it (sync/remote.yaml, Keyless), so
+    a record that comes to wait on an unasked row asks it; asked under the query it went as, naming the version the device holds
     of each of the row's collaborative fields, until its answer, a refusal or the row leaving, the
     rows asked in one turn that one held page discloses going as one query that names each with its
     fields and is answered row by row in that order, so the device holds a follow a page, never a

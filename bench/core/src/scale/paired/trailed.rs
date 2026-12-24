@@ -191,8 +191,8 @@ struct Unread {
 /// Alice creates a row, and each time her device reopens online she edits its text with no query
 /// reading the row: the first edit follows the create the store still holds, the second an edit
 /// the deployment answered. She creates another row, and the device closes clean and reopens once
-/// more.
-fn unread(pack: &str, program: &str, dir: &Path) -> Result<Unread, String> {
+/// more. With `listed`, a query read the row once between two edits and closed.
+fn unread(pack: &str, program: &str, dir: &Path, listed: bool) -> Result<Unread, String> {
     let mut world = World::open(program)?;
     world.alice(pack, dir)?;
     let text = |text: &str| Value::String(text.to_owned());
@@ -212,12 +212,22 @@ fn unread(pack: &str, program: &str, dir: &Path) -> Result<Unread, String> {
         Ok::<_, String>(u64::from(!rows.iter().any(lands)))
     };
     let mut unsent = 0;
-    for edit in ["first", "second"] {
+    let edits: &[&str] = if listed {
+        &["first", "read", "second"]
+    } else {
+        &["first", "second"]
+    };
+    for &edit in edits {
         world.restart_between(0, true, &|_| Ok(()))?;
         let args = object(&[("id", id.clone()), ("value", text(edit))]);
         world.call(0, CallKind::Mutation, "borns:typed", &args)?;
         world.settle()?;
         unsent += lacks(&mut world, "unread", edit)?;
+        if listed && edit == "first" {
+            let named = object(&[("id", id.clone())]);
+            world.call(0, CallKind::Query, "borns:row", &named)?;
+            world.settle()?;
+        }
     }
     world.call(0, CallKind::Mutation, "borns:insert", &born("after"))?;
     world.settle()?;
@@ -247,8 +257,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         .map_err(|error| format!("{}: {error}", dir.display()))
         .and_then(|()| {
             let measured = measured(pack, program, &dir).and_then(|closed| {
-                let unread = unread(pack, program, &dir.join("unread"))?;
-                Ok((closed, unread))
+                let unread = |listed| unread(pack, program, &dir.join("unread"), listed);
+                Ok((closed, unread(false)?, unread(true)?))
             });
             std::fs::remove_dir_all(&dir).ok();
             measured
@@ -261,6 +271,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             texts,
         },
         unread,
+        listed,
     ) = match measured {
         Ok(measured) => measured,
         Err(error) => {
@@ -276,10 +287,18 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         "unread {}",
         serde_json::json!({ "unsent": unread.unsent, "behind": unread.behind, "lost": unread.lost, "rejected": unread.rejected })
     );
+    println!(
+        "listed {}",
+        serde_json::json!({ "unsent": listed.unsent, "behind": listed.behind, "lost": listed.lost, "rejected": listed.rejected })
+    );
     let passes = [
         (
             "edits of a row no query reads that an open, online device never sends",
             unread.unsent,
+        ),
+        (
+            "writes a device never sends once it edits a row only a closed query lists, or refuses itself",
+            listed.unsent + listed.behind + listed.lost + listed.rejected.len() as u64,
         ),
         (
             "rows created after an edit of a row no query reads that an open, online device never sends",

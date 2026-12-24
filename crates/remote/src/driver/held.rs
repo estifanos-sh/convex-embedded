@@ -393,8 +393,11 @@ struct RowFollow {
 /// docs/spec/sync/driver.yaml, Follow
 type Cost = [u64; 3];
 
-/// docs/spec/sync/driver.yaml, Follow
-pub(crate) type Unhanded<'a> = (Row, &'a mut Waits);
+/// docs/spec/sync/remote.yaml, Keyless
+pub(crate) enum Unhanded<'a> {
+    Asks,
+    Waits(Row, &'a mut Waits),
+}
 
 /// docs/spec/sync/remote.yaml, Keyless
 #[derive(Debug, Default)]
@@ -2197,8 +2200,12 @@ impl Watch {
                 Follow::Refused { waits, .. }
                 | Follow::Renewed { waits, .. }
                 | Follow::Ungranted { waits, .. },
-            ) => Some((std::sync::Arc::clone(row), waits)),
-            _ => None,
+            ) => Some(Unhanded::Waits(std::sync::Arc::clone(row), waits)),
+            Some(Follow::Unasked) | None => {
+                self.reasked.insert(std::sync::Arc::clone(row));
+                Some(Unhanded::Asks)
+            }
+            Some(Follow::Asked { .. } | Follow::Current { .. } | Follow::Queued { .. }) => None,
         })
     }
 
