@@ -1,3 +1,4 @@
+use super::super::revision::{Written, Wrote};
 use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, CommitResult, FxHashSet, Ident, OriginKind,
     RemoteMember, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
@@ -280,30 +281,29 @@ impl Txn<'_> {
                 ))
             })
             .collect();
-        // docs/spec/sync/peers.yaml, Effects
-        let written = self
-            .queued_written(settlement.mutation_id)?
-            .unwrap_or_default();
-        let wrote = written.rows();
+        let written = std::cell::OnceCell::new();
         let unwritten = value::Object::new();
         let mut committed = Vec::new();
-        for (at, viewed) in envelope.after_images.iter().enumerate() {
+        for viewed in &envelope.after_images {
             let (table, row_id) = viewed.row();
             if table == super::super::revision::REVISIONS || carried.contains(&(table, row_id)) {
                 continue;
             }
-            let image = match (viewed, committed_at) {
-                (crate::push::ImageView::Value { .. }, Some(_)) => settling
-                    .push(self)?
-                    .and_then(|push| push.after_images.get(at)),
-                _ => None,
-            };
-            if let (Some(Image::Value { creation_time, .. }), Some(at)) = (image, committed_at) {
+            if let (crate::push::ImageView::Value { creation_time, .. }, Some(at)) =
+                (viewed, committed_at)
+            {
                 let inserts = born.contains(&(table, row_id));
-                let (set, unset) = wrote
-                    .get(&(table, row_id))
-                    .copied()
-                    .unwrap_or((&unwritten, &[]));
+                // docs/spec/sync/peers.yaml, Effects; docs/spec/storage/outbox.md, Rejected
+                let wrote = if let Some(wrote) = written.get() {
+                    wrote
+                } else {
+                    let read = Written::new(self.queued_written(settlement.mutation_id)?);
+                    written.get_or_init(|| read)
+                };
+                let (set, unset) = match wrote.get(table, row_id) {
+                    Some(Wrote::Set { set, unset }) => (set, unset.as_slice()),
+                    Some(Wrote::Deleted) | None => (&unwritten, &[][..]),
+                };
                 if inserts {
                     self.remote_settle_headed(
                         table,

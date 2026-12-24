@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueuedPush {
     pub push: super::push::Push,
@@ -65,29 +63,6 @@ impl Writes {
         };
         input.finish()?;
         Ok(written)
-    }
-
-    #[must_use]
-    pub(crate) fn rows(&self) -> BTreeMap<(&str, &str), (&value::Object, &[String])> {
-        let mut unset = self.unset.iter().peekable();
-        self.images
-            .iter()
-            .enumerate()
-            .filter_map(|(at, image)| {
-                let fields = unset
-                    .next_if(|unset| usize::try_from(unset.image) == Ok(at))
-                    .map_or(&[][..], |unset| unset.fields.as_slice());
-                match image {
-                    super::push::Image::Value {
-                        table,
-                        row_id,
-                        value: value::Value::Object(set),
-                        ..
-                    } => Some(((table.as_str(), row_id.as_str()), (set, fields))),
-                    _ => None,
-                }
-            })
-            .collect()
     }
 }
 
