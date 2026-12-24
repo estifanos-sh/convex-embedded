@@ -60,6 +60,34 @@ export const edit = replicated.mutation({
   },
 });
 
+/** Writes row `id`'s body, or `gone` where `ctx.db.get` finds no row, as row `n` of `run`. */
+export const seen = replicated.mutation({
+  args: { id: v.id("reads"), run: v.string(), n: v.number() },
+  handler: async (ctx, { id, run, n }) => {
+    const row = await ctx.db.get(id);
+    await ctx.db.insert("reads", { run, n, body: row?.body ?? "gone" });
+    return null;
+  },
+});
+
+/** Replaces row `id` with row `n` of `run` holding `body`, unread. */
+export const swap = replicated.mutation({
+  args: { id: v.id("reads"), run: v.string(), n: v.number(), body: v.string() },
+  handler: async (ctx, { id, ...row }) => {
+    await ctx.db.replace(id, row);
+    return null;
+  },
+});
+
+/** Deletes row `id`, unread. */
+export const drop = replicated.mutation({
+  args: { id: v.id("reads") },
+  handler: async (ctx, { id }) => {
+    await ctx.db.delete(id);
+    return null;
+  },
+});
+
 /** Deletes row `n` of `run`. */
 export const remove = replicated.mutation({
   args: { run: v.string(), n: v.number() },
@@ -346,6 +374,12 @@ export const permitted = replicated.query({
       .collect();
     return rows.filter((row) => row.body === "shown");
   },
+});
+
+/** Whether row `id` stands. */
+export const present = replicated.query({
+  args: { id: v.id("reads") },
+  handler: async (ctx, { id }) => (await ctx.db.get(id)) !== null,
 });
 
 /** `same`, having read row `id`. */

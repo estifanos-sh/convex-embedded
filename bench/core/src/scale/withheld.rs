@@ -95,6 +95,8 @@ const FLAGGED: &str = "withheld-flagged";
 const REOPENED: &str = "withheld-reopened";
 const REFUSED: &str = "withheld-refused";
 const GONE: &str = "withheld-gone";
+const ELSEWHERE: &str = "withheld-elsewhere";
+const DECIDED: &str = "withheld-decided";
 const USER: &str = "withheld-user";
 const ORG: &str = "withheld-org";
 const PUSH: &str = "embedded:push";
@@ -1073,6 +1075,81 @@ fn hidden(pack: &str, program: &str, dir: &Path) -> Result<Option<usize>, String
     Ok((first && held && emptied).then_some(updated))
 }
 
+/// docs/spec/queries/watches.yaml, Named: what `reads:present` shows a device of a row another
+/// device inserted, which no page of this one returns: online, then offline. Beside it, what the
+/// writer's watch shows offline of its own insert the deployment refused.
+fn elsewhere(pack: &str, program: &str, dir: &Path) -> Result<[String; 3], String> {
+    let mut socket = Socket::open(program)?;
+    let mut writer = Driven::apart(pack, &dir.join("writer"))?;
+    socket.answer(&mut writer)?;
+    let id = writer
+        .call(
+            CallKind::Mutation,
+            "reads:insert",
+            &object(&[
+                ("run", Value::String(ELSEWHERE.to_owned())),
+                ("n", Value::Float64(0.0)),
+                ("body", Value::String(BODY.to_owned())),
+            ]),
+        )?
+        .ok_or("reads:insert did not settle")?;
+    socket.answer(&mut writer)?;
+    socket.seat(1);
+    let mut driven = Driven::apart(pack, &dir.join("reader"))?;
+    socket.answer(&mut driven)?;
+    let watch = 1;
+    driven.published = Some(Vec::new());
+    driven.drive(vec![CoreInput::Watch {
+        watch,
+        provider: 0,
+        request: request(CallKind::Query, "reads:present", &object(&[("id", id)])),
+        hosted: true,
+    }])?;
+    socket.answer(&mut driven)?;
+    let online = format!("{:?}", published(&driven, watch));
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(&mut driven)?;
+    let offline = format!("{:?}", published(&driven, watch));
+    socket.seat(0);
+    theirs(&mut socket, ELSEWHERE, 1, BODY)?;
+    writer.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(&mut writer)?;
+    let refused = writer
+        .call(
+            CallKind::Mutation,
+            "reads:claim",
+            &object(&[
+                ("run", Value::String(ELSEWHERE.to_owned())),
+                ("n", Value::Float64(1.0)),
+                ("body", Value::String(BODY.to_owned())),
+                ("refuse", Value::Boolean(true)),
+            ]),
+        )?
+        .ok_or("reads:claim did not settle")?;
+    writer.drive(vec![CoreInput::Network { online: true }])?;
+    socket.answer(&mut writer)?;
+    writer.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(&mut writer)?;
+    writer.published = Some(Vec::new());
+    writer.drive(vec![CoreInput::Watch {
+        watch,
+        provider: 0,
+        request: request(
+            CallKind::Query,
+            "reads:present",
+            &object(&[("id", refused)]),
+        ),
+        hosted: true,
+    }])?;
+    let own = format!("{:?}", published(&writer, watch));
+    let rejected = socket.rejected()?.len();
+    socket.close();
+    if rejected != 1 {
+        return Err(format!("the deployment refused {rejected} writes"));
+    }
+    Ok([online, offline, own])
+}
+
 /// docs/spec/queries/watches.yaml, Unreturned: the edit holds a watch of `reads:thrown` keeps once
 /// it has rerun offline over `n` inserts, each a newer row it reads and then throws over; a watch
 /// that reran fewer than `n` times fails the row.
@@ -1451,6 +1528,128 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
     })
 }
 
+/// docs/spec/mutations/online.yaml, Unheld: what a get, a patch, a replace and a delete by id of
+/// rows another device inserted, which this device holds none of, do on it offline, and what the
+/// deployment holds of them once it is online: the calls the device ran itself, the run's rows,
+/// and the writes refused.
+fn decided(pack: &str, program: &str, dir: &Path) -> Result<(usize, Vec<String>, usize), String> {
+    let mut socket = Socket::open(program)?;
+    let mut writer = Driven::apart(pack, &dir.join("writer"))?;
+    socket.answer(&mut writer)?;
+    let run = || ("run", Value::String(DECIDED.to_owned()));
+    let body = |body: &str| ("body", Value::String(body.to_owned()));
+    let mut ids = Vec::new();
+    for n in 0..4 {
+        let row = object(&[run(), ("n", Value::Float64(f64::from(n))), body(BODY)]);
+        ids.push(
+            writer
+                .call(CallKind::Mutation, "reads:insert", &row)?
+                .ok_or("reads:insert did not settle")?,
+        );
+        socket.answer(&mut writer)?;
+    }
+    let [got, patched, replaced, dropped] =
+        <[Value; 4]>::try_from(ids).map_err(|_| "four rows were not inserted".to_owned())?;
+    socket.seat(1);
+    let mut driven = Driven::apart(pack, &dir.join("reader"))?;
+    socket.answer(&mut driven)?;
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(&mut driven)?;
+    let calls = [
+        (
+            "reads:seen",
+            object(&[("id", got), run(), ("n", Value::Float64(10.0))]),
+        ),
+        ("reads:edit", object(&[("id", patched), body("patched")])),
+        (
+            "reads:swap",
+            object(&[
+                ("id", replaced),
+                run(),
+                ("n", Value::Float64(2.0)),
+                body("replaced"),
+            ]),
+        ),
+        ("reads:drop", object(&[("id", dropped)])),
+    ];
+    let mut ran = 0;
+    for (name, args) in calls {
+        ran += usize::from(!matches!(
+            driven.call(CallKind::Mutation, name, &args),
+            Ok(None)
+        ));
+    }
+    driven.drive(vec![CoreInput::Network { online: true }])?;
+    socket.answer(&mut driven)?;
+    let mut rows: Vec<String> = socket
+        .rows("reads")?
+        .iter()
+        .filter(|row| row["run"] == DECIDED)
+        .map(|row| format!("{}:{}", row["n"], row["body"].as_str().unwrap_or_default()))
+        .collect();
+    rows.sort_unstable();
+    let rejected = socket.rejected()?.len();
+    socket.close();
+    Ok((ran, rows, rejected))
+}
+
+/// Prints whether mutations over rows another device inserted are the deployment's to decide.
+fn deferred(pack: &str, program: &str, dir: &Path) -> bool {
+    let measured = decided(pack, program, dir);
+    let landed = [
+        format!("0:{BODY}"),
+        format!("10:{BODY}"),
+        "1:patched".to_owned(),
+        "2:replaced".to_owned(),
+    ];
+    let pass = match &measured {
+        Ok((ran, rows, rejected)) => *ran == 0 && rows == &landed && *rejected == 0,
+        Err(error) => {
+            eprintln!("withheld decided: {error}");
+            false
+        }
+    };
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "a get, patch, replace or delete by id of a row another device inserted, which this device does not hold, runs nothing on it and is the deployment's to decide, which applies each as plain Convex does (docs/spec/mutations/online.yaml, Unheld)",
+            "pass": pass,
+            "facts": { "ran here, rows, refused": format!("{measured:?}") },
+        })
+    );
+    pass
+}
+
+/// Prints whether a by-id read of a row another device inserted answers as its spec rule says.
+fn named(pack: &str, program: &str, dir: &Path) -> bool {
+    let elsewhere = elsewhere(pack, program, dir);
+    let pass = match &elsewhere {
+        Ok([online, offline, own]) => {
+            let present = |held| format!("{:?}", Some(Ok::<_, String>(Value::Boolean(held))));
+            *online == present(true) && *offline == present(true) && *own == present(false)
+        }
+        Err(error) => {
+            eprintln!("withheld elsewhere: {error}");
+            false
+        }
+    };
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "a query that reads by id a row another device inserted and returns none of it answers the deployment's copy, online and offline, never its run over a store without the row, and one that reads the device's own refused insert reads it absent (docs/spec/queries/watches.yaml, Named)",
+            "pass": pass,
+            "facts": { "online, offline, own refused": format!("{elsewhere:?}") },
+        })
+    );
+    pass
+}
+
+/// The gates over rows another device inserted: a query's ([`named`]) and mutations'
+/// ([`deferred`]).
+fn foreign(pack: &str, program: &str, dir: &Path) -> bool {
+    named(pack, program, &dir.join("elsewhere")) & deferred(pack, program, &dir.join("decided"))
+}
+
 pub(super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale withheld <pack> <socket> [dir]");
@@ -1473,7 +1672,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         .collect();
     let read_back = read_back(pack, program, &dir.join("reopened"));
     let ranged = ranged::run(pack, program, &dir);
-    let told = told(pack, program, &dir);
+    let told = told(pack, program, &dir) & foreign(pack, program, &dir);
     let held = thrown(pack, program, &dir, RERUNS)
         .and_then(|small| Ok((small, thrown(pack, program, &dir, 10 * RERUNS)?)));
     std::fs::remove_dir_all(&dir).ok();

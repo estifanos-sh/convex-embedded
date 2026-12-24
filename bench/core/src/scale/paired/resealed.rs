@@ -407,6 +407,87 @@ fn kept_refused(world: &mut World) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// docs/spec/mutations/online.yaml, Unheld; docs/spec/runtime/kernel.yaml, Decided: what Bob's
+/// `vaults:padded` leaves, sealed to his keyless vault, whose run patches by id a secret Alice
+/// inserted and his device does not hold: the code its caller heard and the forwards it sent.
+fn unmet(pack: &str, program: &str, dir: &Path) -> Result<(Option<String>, u64), String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| {
+        let made = object(&[("run", text(RUN)), ("pay", super::parked::pay())]);
+        let secret = world
+            .call(0, CallKind::Mutation, "vaults:create", &made)?
+            .get("secret")
+            .cloned()
+            .ok_or("vaults:create answered no secret")?;
+        world.settle()?;
+        let vault = world.call(
+            1,
+            CallKind::Mutation,
+            "vaults:keyless",
+            &object(&[("run", text(RUN))]),
+        )?;
+        world.settle()?;
+        let args = object(&[
+            ("secret", secret),
+            ("vault", vault),
+            ("pay", super::parked::pay()),
+            ("pad", text("")),
+        ]);
+        world.socket.heard = Some(Vec::new());
+        let call = drive(&mut world, CallKind::Mutation, PADDED, &args)?;
+        world.settle()?;
+        let code = heard(&mut world, call)?;
+        let sent = world.socket.heard.take().unwrap_or_default();
+        Ok((code, asked(&sent, "forward").len() as u64))
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The gates of [`unmet`]: whether each passed.
+fn unsent(pack: &str, program: &str, dir: &Path) -> bool {
+    let measured = unmet(pack, program, dir);
+    std::fs::remove_dir_all(dir).ok();
+    let (code, forwards) = match measured {
+        Ok(left) => left,
+        Err(error) => {
+            eprintln!("resealed unmet: {error}");
+            return false;
+        }
+    };
+    println!(
+        "resealed unmet {}",
+        serde_json::json!({ "code": code, "forwards": forwards })
+    );
+    bench_trace::exact(
+        "unmet",
+        "sealed calls over a row another device inserted not refused EMBEDDED_UNHELD",
+        "calls",
+        u64::from(code.as_deref() != Some("EMBEDDED_UNHELD")),
+        0,
+    ) & bench_trace::exact(
+        "unmet",
+        "forwards of a sealed call over a row another device inserted",
+        "forwards",
+        forwards,
+        0,
+    )
+}
+
+/// The code device 1's caller heard of `call`.
+fn heard(world: &mut World, call: u32) -> Result<Option<String>, String> {
+    Ok(match world.peer_mut(1)?.driven.settled(call) {
+        Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => failure
+            .data
+            .as_ref()
+            .and_then(|data| data.get("code"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or(failure.code),
+        _ => None,
+    })
+}
+
 /// What the call past a Convex limit left.
 struct Limited {
     /// The code its caller heard.
@@ -423,16 +504,7 @@ fn limited(pack: &str, program: &str, dir: &Path) -> Result<Limited, String> {
         world.socket.heard = Some(Vec::new());
         let call = drive(&mut world, CallKind::Mutation, SHELVE, &args)?;
         world.settle()?;
-        let code = match world.peer_mut(1)?.driven.settled(call) {
-            Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => failure
-                .data
-                .as_ref()
-                .and_then(|data| data.get("code"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .or(failure.code),
-            _ => None,
-        };
+        let code = heard(&mut world, call)?;
         let sent = super::belated::forwards(&mut world, SHELVE);
         let [(frame, mutation)] = sent.as_slice() else {
             return Err(format!("not one forward went: {sent:?}"));
@@ -642,6 +714,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         }
     }
     passed &= bounded(pack, program, &dir.join("limited"));
+    passed &= unsent(pack, program, &dir.join("unmet"));
     for case in Kept::ALL {
         passed &= kept(pack, program, &dir.join(case.name()), case);
     }
