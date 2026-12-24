@@ -2802,6 +2802,15 @@ impl Held {
             };
             if issued(holding, field(fields, name)?, self.writer, (ts, at))? {
                 mark(&mut self.dirty, name);
+                // docs/spec/sync/reclaim.yaml, Wait
+                let landed = holding.answered.and_then(|(control, _)| control);
+                if self.deferred.get(name).is_some_and(|deferred| {
+                    matches!(&*deferred.chunks, Chunks::Started { control, .. }
+                        if landed.is_some_and(|to| control.counter <= to.counter))
+                }) {
+                    self.deferred.remove(name);
+                    self.passed.unfile(name);
+                }
             }
             let pending = holding.pending.len();
             settled.extend(forget_folded(name, holding, field(fields, name)?)?);
