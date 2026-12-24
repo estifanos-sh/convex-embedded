@@ -561,8 +561,13 @@ impl Resent {
     }
 
     /// docs/spec/sync/remote.yaml, Batched
-    fn state(&self, envelope: &PushEnvelope, behind: &Behind) -> State {
-        match self {
+    fn state(
+        &self,
+        ids: &mut Resolved<'_, '_>,
+        envelope: &PushEnvelope,
+        behind: &Behind,
+    ) -> RemoteResult<State> {
+        Ok(match self {
             Self::Stubbed {
                 counter, refusal, ..
             } if *counter == envelope.counter => State::Stub(*refusal),
@@ -571,14 +576,14 @@ impl Resent {
             {
                 State::Prepared
             }
-            _ if behind.holds(envelope) => State::Prepared,
+            _ if behind.holds(ids, envelope)? => State::Prepared,
             Self::Piped
             | Self::Alone { .. }
             | Self::Stubbed { .. }
             | Self::Prepared { .. }
             | Self::Isolated { .. }
             | Self::Ended => State::Queued,
-        }
+        })
     }
 
     /// docs/spec/sync/remote.yaml, Batched
@@ -685,14 +690,22 @@ impl Behind {
         }
     }
 
-    fn holds(&self, envelope: &PushEnvelope) -> bool {
-        match self {
-            Self::Level => false,
-            Self::Backlog { through, fields } => {
-                envelope.commit_seq <= *through
-                    && Self::named(envelope).any(|name| fields.contains(&name))
+    /// docs/spec/sync/push.yaml, Resent
+    fn holds(&self, ids: &mut Resolved<'_, '_>, envelope: &PushEnvelope) -> RemoteResult<bool> {
+        let Self::Backlog { through, fields } = self else {
+            return Ok(false);
+        };
+        if envelope.commit_seq > *through {
+            return Ok(false);
+        }
+        for entry in &envelope.held {
+            if let Some(hosted) = ids.hosted(&entry.table, &entry.row_id)?
+                && fields.contains(&storage::reference(&entry.table, &hosted, &entry.name))
+            {
+                return Ok(true);
             }
         }
+        Ok(Self::named(envelope).any(|name| fields.contains(&name)))
     }
 }
 
@@ -2345,7 +2358,12 @@ impl PushLane {
             }
             let asks = limit.asked.is_some_and(|asked| envelope.counter < asked);
             let event = if asks { Event::Ask } else { Event::Send };
-            let Some(went) = failed.state(&envelope, behind).step(event).0.entry() else {
+            let Some(went) = failed
+                .state(&mut ids, &envelope, behind)?
+                .step(event)
+                .0
+                .entry()
+            else {
                 break;
             };
             if went != Entry::Asked && !shown.is_empty() {

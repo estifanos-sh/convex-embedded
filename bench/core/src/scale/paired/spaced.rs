@@ -3509,8 +3509,21 @@ fn extended(text: &str, by: usize, fill: char, count: usize) -> Option<String> {
     Some(format!("{head}{}{rest}", fill.to_string().repeat(count)))
 }
 
-/// Bob reads a note's text and goes offline; Alice's keystroke lands in it; Bob types `n`
-/// keystrokes into his own paragraph and returns, Alice typing one more each round while his
+/// The deployment's id of a note Alice's device makes.
+fn made(world: &mut World) -> Result<String, String> {
+    let minted = world.call(0, CallKind::Mutation, "notes:create", &object(&[]))?;
+    world.settle_within(ROUNDS)?;
+    world
+        .socket
+        .rows("notes")?
+        .iter()
+        .find(|row| row["embedded"]["lineage"].as_str() == minted.as_str())
+        .and_then(|row| row["_id"].as_str().map(str::to_owned))
+        .ok_or_else(|| "the deployment holds no note of alice's create".to_owned())
+}
+
+/// Bob reads the text of a note Alice's device made, whose id on a device is not the deployment's,
+/// and goes offline; Alice's keystroke lands in it; Bob types `n` keystrokes into his own paragraph and returns, Alice typing one more each round while his
 /// backlog drains where `other` is [`Other::Beside`]: what his pushes spent until the last filed,
 /// and the faults, none when the deployment keeps her mark and his every keystroke.
 fn drained(
@@ -3528,8 +3541,7 @@ fn drained(
         world.peers.push(peer);
     }
     world.settle_within(ROUNDS)?;
-    let id = world.socket.write("notes:create", &serde_json::json!({}))?;
-    let id = id.as_str().ok_or("the create returned no id")?.to_owned();
+    let id = made(&mut world)?;
     let seed = (0..4)
         .map(|k| format!("p{k} {}", "lorem ipsum ".repeat(16).trim_end()))
         .collect::<Vec<_>>()
