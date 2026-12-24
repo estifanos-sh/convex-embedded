@@ -358,6 +358,7 @@ export class Meter {
     };
   }
 
+  /** {@link Text} */
   static less(
     this: void,
     metrics: TransactionMetrics,
@@ -366,7 +367,8 @@ export class Meter {
     const out = { ...metrics };
     for (const metric of Limit.METRICS) {
       const { used, remaining } = metrics[metric];
-      out[metric] = { used, remaining: Math.max(0, remaining - (reserve[metric] ?? 0)) };
+      const left = Math.max(0, remaining - (reserve[metric] ?? 0));
+      out[metric] = { used: used + remaining - left, remaining: left };
     }
     return out;
   }
