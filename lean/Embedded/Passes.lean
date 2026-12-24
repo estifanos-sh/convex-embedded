@@ -1,8 +1,8 @@
 /-!
 # Passes: a push's records share one transport and one crossing
 
-PROPOSED, for review: changes `docs/spec/sync/push.yaml, Batch, Refused` and
-`docs/spec/fields/log.yaml, Hold`. It says how the deployment runs the call `Batched` sends.
+`docs/spec/sync/push.yaml, Batch, Refused` and `docs/spec/fields/log.yaml, Hold`: how the deployment
+runs the call `Batched` sends.
 
 A pass is one nested mutation. It runs the handlers of the records it takes one after another, each
 on the rows as the handlers before it left them, then crosses into the component once. The crossing

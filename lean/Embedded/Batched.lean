@@ -1,18 +1,19 @@
 /-!
 # Batched: one push that carries every waiting record, and a read that stops at its page's version
 
-`docs/spec/sync/push.yaml, Batch, Serial, Resent, Sized`. The read is PROPOSED, for review: no code runs it
-yet, and it changes `docs/spec/fields/feeds.yaml, Renewed`.
+`docs/spec/sync/push.yaml, Batch, Serial, Resent, Sized`. The read is PROPOSED, for review: no code
+runs it yet. It changes `docs/spec/fields/feeds.yaml, Renewed`, which the driver runs today: a `renew`
+field waits for its page's next answer, and no run of the page's query is made apart for it.
 
 ## The push
 A device has at most one push unanswered. It carries the records then waiting, in counter order, up
-to the next call that is no record (a `forward`, an `upload`). The deployment files them one nested
-call each, from its writer's next counter, and stops short at a record that is `stale` or that the
-room left does not hold; what it filed commits. The first record it runs always has the whole
-transaction, so a push that ends for room filed one. How many records a push carries has one limit
-(`Size`): twice what the last push filed where it stopped for room, half what it carried where it
-failed whole, raised to twice what it carried where it filed all, never while a record made before
-the last whole failure waits, and gone once nothing waits.
+to the next call that is no record (a `forward`, an `upload`). The deployment files them as one
+nested call each would (`Passes.push_serial`), from its writer's next counter, and stops short at a
+record that is `stale` or that the room left does not hold; what it filed commits. The first record
+it runs always has the whole transaction, so a push that ends for room filed one. How many records a
+push carries has one limit (`Size`): twice what the last push filed where it stopped for room, half
+what it carried where it failed whole, raised to twice what it carried where it filed all, never
+while a record made before the last whole failure waits, and gone once nothing waits.
 
 - `known_true`, `filed_order`, `calls_reach`: what the device knows is the receipts, each counter
   is filed once and in order, and no call, one of a closed session's included, finds a gap.
@@ -22,10 +23,11 @@ the last whole failure waits, and gone once nothing waits.
   costs one however long it is. It rests on a prepared record never being `stale`. A rule that hands
   a prepared record back for further texts (T-01a2a072's hidden-text answers) needs that rule's bound
   here instead; whichever lands second changes `Ran.stale`.
-- `runs_bound`, `burnt_bound`: pushes that answer run a handler once a filed record and once more a
-  push; pushes that fail whole run at most two a record made, and one more each time a record sent
-  alone fails. Counted apart and unbounded here: a call the network dropped that then fails
-  (`lost`). Not counted: Convex's own retries of one call, at most four.
+- `runs_bound`, `burnt_bound`: counted as one nested call a record (`Passes.runs_bound` bounds what
+  passes run again), pushes that answer run a handler once a filed record and once more a push;
+  pushes that fail whole run at most two a record made, and one more each time a record sent alone
+  fails. Counted apart and unbounded here: a call the network dropped that then fails (`lost`). Not
+  counted: Convex's own retries of one call, at most four.
 - `sent_bound`, `pushes_bound`, `admits_one`: however the deployment stops or fails each push, the
   pushes carry at most seven records a record made, so they end, and one may always carry a record.
   Counted apart: a record that fails alone (`lone`), and the records of a push whose answer a closed
