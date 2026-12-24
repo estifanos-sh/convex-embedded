@@ -49,6 +49,7 @@ struct Call {
     request: SessionRequestSeqNumber,
     sent: Sent,
     carried: usize,
+    records: usize,
     reply: Reply,
     sent_at: u64,
     /// docs/spec/fields/log.yaml, Prepared; docs/spec/sync/remote.yaml, Batched
@@ -110,12 +111,15 @@ impl Sent {
     }
 }
 
-/// docs/spec/sync/push.yaml, Batch
+/// docs/spec/sync/push.yaml, Batch, Sized
 #[derive(Clone, Copy, Default)]
 enum Size {
     #[default]
     Whole,
-    Cut {
+    Fitted {
+        most: usize,
+    },
+    Halved {
         most: usize,
         through: i64,
     },
@@ -125,18 +129,18 @@ impl Size {
     const fn admits(self, records: usize) -> bool {
         match self {
             Self::Whole => true,
-            Self::Cut { most, .. } => records < most,
+            Self::Fitted { most } | Self::Halved { most, .. } => records < most,
         }
     }
 
-    /// docs/spec/sync/push.yaml, Resent
+    /// docs/spec/sync/push.yaml, Sized
     fn failed(&mut self, session: &Session, sent: &Sent) -> RemoteResult<bool> {
         let batched = sent.records.len() > 1;
         if batched {
             let (_, through) = session
                 .store
                 .step(Partition, |store| Ok(store.remote().envelope().span()?))?;
-            *self = Self::Cut {
+            *self = Self::Halved {
                 most: sent.records.len() / 2,
                 through,
             };
@@ -145,11 +149,29 @@ impl Size {
     }
 
     const fn answered(&mut self, seq: i64) {
-        if let Self::Cut { through, .. } = *self
+        if let Self::Halved { through, .. } = *self
             && seq >= through
         {
             *self = Self::Whole;
         }
+    }
+
+    /// docs/spec/sync/push.yaml, Sized
+    fn filed(&mut self, carried: usize, filed: usize) {
+        let twice = filed.max(1).saturating_mul(2);
+        *self = match *self {
+            Self::Halved { most, through } => Self::Halved {
+                most: if filed < carried {
+                    most.min(twice)
+                } else {
+                    most
+                },
+                through,
+            },
+            _ if filed < carried => Self::Fitted { most: twice },
+            Self::Fitted { most } if carried == most => Self::Fitted { most: twice },
+            Self::Whole | Self::Fitted { .. } => Self::Whole,
+        };
     }
 }
 
@@ -173,6 +195,7 @@ impl Call {
         Self {
             request,
             carried: sent.len(),
+            records: sent.records.len(),
             sent,
             reply: Reply::Wire,
             sent_at,
@@ -1671,6 +1694,12 @@ impl PushLane {
             }
             call.sent.pop();
             answers.pop_front();
+        }
+        if call.records > 0
+            && matches!(&call.reply, Reply::Read { answers, .. } if answers.is_empty())
+        {
+            self.size
+                .filed(call.records, call.records - call.sent.records.len());
         }
         #[cfg(feature = "counters")]
         if call.held && crate::CUT.swap(false, std::sync::atomic::Ordering::Relaxed) {

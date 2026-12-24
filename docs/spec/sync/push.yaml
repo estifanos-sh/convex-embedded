@@ -160,11 +160,8 @@ Resent:
     1011 (Untyped). A 1011 is also what a query's system error, another call's, the sync worker's
     own timeout or an error after a commit raises, so no untyped failure blames a record until that
     record has failed alone. The failure of a call with no
-    record waits and goes again (Untyped). A call of several records that fails whole, untyped or on a
-    close Convex marks 1011 or 1013, moves none of them: the device sends at most half as many a call
-    until every record made before the failure is filed, so a call that keeps failing comes to its one
-    record, and the records run by calls that fail whole number at most two a record made
-    (`lean/Embedded/Batched.lean`, `burnt_bound`). After a call of one record
+    record waits and goes again (Untyped). A call of several records that fails whole
+    moves none of them (Sized). After a call of one record
     fails untyped the device leaves the session and sends that record again alone (Alone, and
     Isolated for one it had prepared first), on a session of its own that holds no query subscription and carries no other
     call, names no writer to seal (sync/reclaim.yaml, Sealed), its `upload` and `forward` calls held until that record is answered. Only a record that
@@ -193,6 +190,19 @@ Resent:
       Prepared: { Answered: Piped, Untyped: Isolated, Again: Prepared }
       Isolated: { Answered: Piped, Untyped: Stubbed, Again: Isolated }
       Stubbed: { Answered: Piped, Untyped: Ended, Again: Stubbed }
+
+Sized:
+  rule: >-
+    A push of several records that fails whole, untyped or on a close Convex marks 1011 or 1013, is
+    followed by pushes of at most half as many until every record made before the failure is filed,
+    so a push that keeps failing comes to its one record (Resent), and the records run by pushes
+    that fail whole number at most two a record made (`lean/Embedded/Batched.lean`, `burnt_bound`).
+    One that files only some of its records, none `stale`, met the end of its transaction's room, and
+    is followed by pushes of at most twice the number the last one filed until one files every
+    record it carried and carried fewer than it might: so a backlog of any size sends each record a
+    constant number of times, where a push carrying all that waits would send the rest again with
+    each that files.
+  from: [Batch, Resent, principles.Cost, principles.NoLoss]
 
 Behind:
   rule: >-

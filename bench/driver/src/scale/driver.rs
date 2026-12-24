@@ -3679,6 +3679,7 @@ fn blamed(dir: &Path) -> Result<bool, String> {
         "0, 1",
         lone == 0 && after == 1,
     );
+    held &= sizes(dir)?;
     let again = restaled(dir)?;
     held &= report(
         "resent: a record prepared again after `stale`, its session closed naming a Convex limit",
@@ -3953,6 +3954,88 @@ fn accompanied(dir: &Path) -> Result<(usize, usize), String> {
         },
     );
     Ok((naming(&lone), naming(&driver.effects())))
+}
+
+/// The verdicts of [`sized`]: whether each holds.
+fn sizes(dir: &Path) -> Result<bool, String> {
+    let sizes = sized(dir, "halved", (8, 5), &[None, None])?;
+    let halved = report(
+        "resent: a push of 8 records failed whole twice, 5 more made between, then every push answered",
+        "records each push carried, fewest and most once it failed",
+        1,
+        as_i64(sizes.iter().skip(2).copied().min().unwrap_or(0)),
+        as_i64(sizes.iter().skip(2).copied().max().unwrap_or(0)),
+        "8, 4, then 2 a push until all 13 are filed",
+        sizes == [8, 4, 2, 2, 2, 2, 2, 2, 1],
+    );
+    let sizes = sized(dir, "fitted", (40, 0), &[Some(3), Some(3)])?;
+    let fitted = report(
+        "sized: a push of 40 records filed 3, the next filed 3, then every push filed whole",
+        "records the push after the first carried, and the last",
+        1,
+        as_i64(sizes.get(1).copied().unwrap_or(0)),
+        as_i64(sizes.last().copied().unwrap_or(0)),
+        "40, then twice what the last filed: 6, 6, 12, and the 16 left",
+        sizes == [40, 6, 6, 12, 16],
+    );
+    Ok(halved && fitted)
+}
+
+/// The records each push carried of a device that queued `queued.0`, and `queued.1` more before its
+/// second push was answered: the deployment filed as many of the first pushes' records as `filed`
+/// says, none where it failed the push whole, and every record of each push after those
+/// (docs/spec/sync/push.yaml, Sized).
+fn sized(
+    dir: &Path,
+    name: &str,
+    queued: (usize, usize),
+    filed: &[Option<usize>],
+) -> Result<Vec<usize>, String> {
+    let (store, entropy) = laid(dir, name)?;
+    let fill = |from: usize, to: usize| {
+        (from..to).try_for_each(|at| {
+            queue(&store, &format!("s{at}"), None).map_err(|error| error.to_string())
+        })
+    };
+    fill(0, queued.0)?;
+    let (mut driver, socket, mut flight) = linked(Arc::clone(&store), entropy)?;
+    let mut sizes = Vec::new();
+    while let Some(request) = requested(&flight) {
+        let carried = records(&flight);
+        sizes.push(carried.len());
+        let filed = filed.get(sizes.len() - 1).copied();
+        let result = if let Some(None) = filed {
+            r#""success":false,"result":"Server Error""#.to_owned()
+        } else {
+            let answers: Vec<String> = carried
+                .iter()
+                .take(filed.flatten().unwrap_or(usize::MAX))
+                .map(|record| {
+                    let counter = record["c"].as_i64().unwrap_or(-1);
+                    format!(
+                        r#"{{"outcome":"none","readyThrough":{counter},"effects":{{"inserts":[["hosted{counter}"]]}}}}"#
+                    )
+                })
+                .collect();
+            format!(
+                r#""success":true,"result":{{"answers":[{}],{TRACE}}}"#,
+                answers.join(",")
+            )
+        };
+        if sizes.len() == 2 {
+            fill(queued.0, queued.0 + queued.1)?;
+        }
+        let text = format!(r#"{{"type":"MutationResponse","requestId":{request},{result}}}"#);
+        driver.input(
+            value::Time::ZERO,
+            Input::Frame {
+                socket,
+                text: &text,
+            },
+        );
+        flight = driver.effects();
+    }
+    Ok(sizes)
 }
 
 /// How a record prepared again after `stale` goes once a socket closed under it.
