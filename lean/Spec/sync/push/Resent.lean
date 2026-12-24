@@ -17,6 +17,7 @@ inductive Input where
   | Answered
   | Untyped
   | Again
+  | Held
   | Stale
   | Reseal (generation : Nat)
   | Resealed (mutation : Nat)
@@ -29,6 +30,8 @@ inductive Step : State → Input → State → Prop where
       Step .Piped .Untyped .Alone
   | Piped_Again_Piped :
       Step .Piped .Again .Piped
+  | Piped_Held_Piped :
+      Step .Piped .Held .Piped
   | Piped_Stale_Prepared :
       Step .Piped .Stale .Prepared
   | Piped_Reseal_Unloaded {i_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
@@ -39,6 +42,8 @@ inductive Step : State → Input → State → Prop where
       Step .Alone .Untyped .Stubbed
   | Alone_Again_Alone :
       Step .Alone .Again .Alone
+  | Alone_Held_Piped :
+      Step .Alone .Held .Piped
   | Alone_Stale_Prepared :
       Step .Alone .Stale .Prepared
   | Alone_Reseal_Unloaded {i_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
@@ -49,6 +54,8 @@ inductive Step : State → Input → State → Prop where
       Step .Prepared .Untyped .Isolated
   | Prepared_Again_Prepared :
       Step .Prepared .Again .Prepared
+  | Prepared_Held_Prepared :
+      Step .Prepared .Held .Prepared
   | Prepared_Reseal_Unloaded {i_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
       Step .Prepared (.Reseal i_generation) (.Unloaded t_mutation t_generation)
   | Isolated_Answered_Piped :
@@ -57,6 +64,8 @@ inductive Step : State → Input → State → Prop where
       Step .Isolated .Untyped .Stubbed
   | Isolated_Again_Isolated :
       Step .Isolated .Again .Isolated
+  | Isolated_Held_Prepared :
+      Step .Isolated .Held .Prepared
   | Isolated_Reseal_Unloaded {i_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
       Step .Isolated (.Reseal i_generation) (.Unloaded t_mutation t_generation)
   | Stubbed_Answered_Piped :
@@ -65,10 +74,14 @@ inductive Step : State → Input → State → Prop where
       Step .Stubbed .Untyped .Ended
   | Stubbed_Again_Stubbed :
       Step .Stubbed .Again .Stubbed
+  | Stubbed_Held_Piped :
+      Step .Stubbed .Held .Piped
   | Unloaded_Untyped_Unloaded {s_mutation : Nat} {s_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
       Step (.Unloaded s_mutation s_generation) .Untyped (.Unloaded t_mutation t_generation)
   | Unloaded_Again_Unloaded {s_mutation : Nat} {s_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
       Step (.Unloaded s_mutation s_generation) .Again (.Unloaded t_mutation t_generation)
+  | Unloaded_Held_Unloaded {s_mutation : Nat} {s_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
+      Step (.Unloaded s_mutation s_generation) .Held (.Unloaded t_mutation t_generation)
   | Unloaded_Resealed_Named {s_mutation : Nat} {s_generation : Nat} {i_mutation : Nat} {t_mutation : Nat} (h : s_mutation = i_mutation) :
       Step (.Unloaded s_mutation s_generation) (.Resealed i_mutation) (.Named t_mutation)
   | Named_Answered_Piped {s_mutation : Nat} :
@@ -77,6 +90,8 @@ inductive Step : State → Input → State → Prop where
       Step (.Named s_mutation) .Untyped .Alone
   | Named_Again_Named {s_mutation : Nat} {t_mutation : Nat} :
       Step (.Named s_mutation) .Again (.Named t_mutation)
+  | Named_Held_Named {s_mutation : Nat} {t_mutation : Nat} :
+      Step (.Named s_mutation) .Held (.Named t_mutation)
   | Named_Stale_Prepared {s_mutation : Nat} :
       Step (.Named s_mutation) .Stale .Prepared
   | Named_Reseal_Unloaded {s_mutation : Nat} {i_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :

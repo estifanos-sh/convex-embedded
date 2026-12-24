@@ -2103,6 +2103,10 @@ impl RemoteDriver {
             return Next::Stamp;
         }
         if let Some((path, args)) = refused {
+            // docs/spec/sync/push.yaml, Resent
+            if matches!(waiter, Waiter::Push) {
+                self.pushes.held(&mut self.session);
+            }
             self.session.ops.hold(waiter, path, args);
             return Next::Stamp;
         }

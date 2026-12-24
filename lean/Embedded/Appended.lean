@@ -41,6 +41,8 @@ carries its record's seed, so a counter already filed answers its receipt.
 - `stub_isolated`, `stub_head`: a stub goes only for the first unanswered record after an untyped
   failure met it alone on its session.
 - `mode_resent`: each step's move of the device's mode is the step of `Resent` its event names.
+- `held_rejoins`: after a reset's refusal the device is in no mode whose session holds no query
+  subscription, so the identity read that ends the refusal is asked.
 - `pure_appends`, `field_writers`: a pure push appends one log row and writes nothing else of the
   row; only a settle, a mixed push or an outside write moves the row or the fields' state.
 - `folded_grows`: no step rewrites what is folded, so the tail a page's watch reads only grows.
@@ -203,6 +205,9 @@ def adv : Resent.State → Resent.Input → Resent.State
   | .Piped, .Stale | .Alone, .Stale | .Named _, .Stale => .Prepared
   | m, .Stale => m
   | m, .Again => m
+  | .Alone, .Held | .Stubbed, .Held => .Piped
+  | .Isolated, .Held => .Prepared
+  | m, .Held => m
   | .Piped, .Reseal g | .Alone, .Reseal g | .Prepared, .Reseal g | .Isolated, .Reseal g
   | .Named _, .Reseal g => .Unloaded 0 g
   | m, .Reseal _ => m
@@ -279,6 +284,8 @@ inductive Step : Sys → Label → Sys → Prop where
       Step s (.device (some (blame s))) (leave s (adv s.mode (blame s)))
   /-- The socket closes for load (1013) or the network. -/
   | again : s.mode ≠ .Ended → Step s (.device (some .Again)) (leave s (adv s.mode .Again))
+  /-- A reset refuses the push on the session, which ran nothing. -/
+  | held : s.mode ≠ .Ended → Step s (.device (some .Held)) (leave s (adv s.mode .Held))
   /-- A filed counter answers from its receipt when its seed is the receipt's, a stub's too. -/
   | receipt (c : Call) (o : Outcome) : c ∈ s.inbox → c.load ≠ .other →
       c.seed = s.seeds c.counter → s.receipts[c.counter]? = some o →
@@ -692,6 +699,7 @@ theorem step_inv (h : Inv B s) (hs : Step B kind growth s l t) : Inv B t := by
   | failed r _ _ _ _ _ => exact leave_inv B (core_erase B h.core r) _
   | closed _ => exact leave_inv B h.core _
   | again _ => exact leave_inv B h.core _
+  | held _ => exact leave_inv B h.core _
   | receipt c o hc _ _ ho => exact take_inv B h hc (fun o' e => by cases e; exact ho)
   | behind c hc _ _ => exact take_inv B h hc (fun o e => by cases e)
   | fail c hc => exact take_inv B h hc (fun o e => by cases e)
@@ -857,9 +865,9 @@ theorem queue_bound (h : Reach B kind growth s) : s.inbox.countP (cur s) ≤ win
   have i := reach_inv B kind growth h
   have := i.queue; have := i.window; omega
 
-theorem adv_step (hm : m ≠ .Ended) (hu : ∀ a g, m ≠ .Unloaded a g) (hi : i = .Answered ∨ i = .Untyped ∨ i = .Again) :
+theorem adv_step (hm : m ≠ .Ended) (hu : ∀ a g, m ≠ .Unloaded a g) (hi : i = .Answered ∨ i = .Untyped ∨ i = .Again ∨ i = .Held) :
     Resent.Step m i (adv m i) := by
-  cases m <;> rcases hi with rfl | rfl | rfl <;> 
+  cases m <;> rcases hi with rfl | rfl | rfl | rfl <;> 
     first | exact absurd rfl hm | exact absurd rfl (hu _ _) | constructor
 
 theorem blame_is (s : Sys) : blame s = .Answered ∨ blame s = .Untyped ∨ blame s = .Again := by
@@ -890,10 +898,19 @@ theorem mode_resent (hs : Step B kind growth s l t) (hu : ∀ a g, s.mode ≠ .U
   | failed _ hm =>
     exact ⟨fun i e => (by cases e; exact adv_step hm hu (Or.inr (Or.inl rfl))), fun n => absurd rfl (n _)⟩
   | closed hm =>
-    exact ⟨fun i e => (by cases e; exact adv_step hm hu (blame_is s)), fun n => absurd rfl (n _)⟩
+    exact ⟨fun i e => (by
+      cases e
+      exact adv_step hm hu ((blame_is s).imp_right (Or.imp_right Or.inl))), fun n => absurd rfl (n _)⟩
   | again hm =>
-    exact ⟨fun i e => (by cases e; exact adv_step hm hu (Or.inr (Or.inr rfl))), fun n => absurd rfl (n _)⟩
+    exact ⟨fun i e => (by cases e; exact adv_step hm hu (Or.inr (Or.inr (Or.inl rfl)))), fun n => absurd rfl (n _)⟩
+  | held hm =>
+    exact ⟨fun i e => (by cases e; exact adv_step hm hu (Or.inr (Or.inr (Or.inr rfl)))), fun n => absurd rfl (n _)⟩
   | _ => exact ⟨fun i e => (by cases e), fun _ => rfl⟩
+
+/-- No mode a refusal leaves is one whose session holds no query subscription. -/
+theorem held_rejoins (m : Resent.State) (h : m ≠ .Ended) :
+    adv m .Held ≠ .Alone ∧ adv m .Held ≠ .Stubbed ∧ adv m .Held ≠ .Isolated := by
+  cases m <;> first | exact absurd rfl h | simp [adv]
 
 theorem adv_stub (h : adv m i = .Stubbed) (hn : m ≠ .Stubbed) :
     (m = .Alone ∨ m = .Isolated) ∧ i = .Untyped := by
@@ -914,8 +931,9 @@ theorem label_stale (hs : Step B kind growth s l t) : l ≠ .device (some .Stale
     rcases blame_is s with k | k | k <;> rw [k] at e <;> cases e
   | _ => intro e; cases e
 
-theorem resent_prepared (h : Resent.Step m i .Prepared) (hm : m ≠ .Prepared) : i = .Stale := by
-  cases h <;> first | rfl | exact absurd rfl hm
+theorem resent_prepared (h : Resent.Step m i .Prepared) (hm : m ≠ .Prepared) (hi : m ≠ .Isolated) :
+    i = .Stale := by
+  cases h <;> first | rfl | exact absurd rfl hm | exact absurd rfl hi
 
 theorem resent_isolated (h : Resent.Step m i .Isolated) (hm : m ≠ .Isolated) : m = .Prepared := by
   cases h <;> first | rfl | exact absurd rfl hm
@@ -932,7 +950,7 @@ theorem step_unprepared (hs : Step B kind growth s l t)
   · obtain ⟨i, rfl⟩ := e
     have k := hd i rfl
     refine ⟨fun ht => ?_, fun ht => ?_, fun a g ht => ?_⟩ <;> rw [ht] at k
-    · exact label_stale B kind growth hs (by rw [resent_prepared k hm.1])
+    · exact label_stale B kind growth hs (by rw [resent_prepared k hm.1 hm.2.1])
     · exact hm.1 (resent_isolated k hm.2.1)
     · obtain ⟨g, rfl⟩ := resent_unloaded k hm.2.2
       exact label_reseal B kind growth hs g rfl
@@ -982,6 +1000,8 @@ theorem stub_isolated (h : Reach B kind growth s) (hs : Step B kind growth s l t
       rw [← l1 c m]; exact m
     · cases ai
   | again _ =>
+    have := adv_stub ht hn; cases this.2
+  | held _ =>
     have := adv_stub ht hn; cases this.2
   | _ => exact absurd ht hn
 

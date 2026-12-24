@@ -740,6 +740,19 @@ impl Resent {
         }
     }
 
+    /// docs/spec/sync/push.yaml, Resent; docs/spec/sync/reset.md, Held
+    fn held(&mut self) {
+        *self = match std::mem::take(self) {
+            Self::Alone { .. } | Self::Stubbed { .. } => Self::Piped,
+            Self::Isolated { counter } => Self::Prepared { counter },
+            held @ (Self::Piped
+            | Self::Prepared { .. }
+            | Self::Unloaded { .. }
+            | Self::Named { .. }
+            | Self::Ended) => held,
+        };
+    }
+
     /// docs/spec/sync/push.yaml, Resent
     const fn through(&self) -> Option<u64> {
         match self {
@@ -981,6 +994,12 @@ enum Bound {
 }
 
 impl PushLane {
+    /// docs/spec/sync/push.yaml, Resent; docs/spec/sync/reset.md, Held
+    pub(crate) fn held(&mut self, session: &mut Session) {
+        self.resent.held();
+        session.base.rejoin();
+    }
+
     /// docs/spec/sync/push.yaml, Resent
     pub(crate) fn alone(&self, session: &mut Session) -> RemoteResult<()> {
         match (self.resent.through().is_some(), session.base.alone()) {
