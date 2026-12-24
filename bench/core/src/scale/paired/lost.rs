@@ -48,6 +48,11 @@
 //!   She writes the marks through her handler's own read, or hands them whole, Bob's among them.
 //!   The mark she adds on her second device, linked to her first, shows there too, as a line does
 //!   (docs/spec/sync/peers.yaml, Overlaid).
+//! - `core lost tailed`: Alice adds a mark to a memo, the deployment runs her push and her socket
+//!   dies before she hears so, and Bob adds one after it. Back online, her push sent again and not
+//!   answered yet, she opens the vault's memos: the marks' tail brings her own mark, on which her
+//!   device waits for the push. It asks no tail twice alike until the push answers, then shows Bob's
+//!   mark (docs/spec/fields/feeds.yaml, Tail).
 //! - `core lost action`: a deployment action (`actions:echo`) the deployment runs and whose
 //!   socket dies before the device hears its answer: the device dials again and answers its caller
 //!   `Connection lost while action was in flight`, never sending it again, as Convex's client
@@ -533,6 +538,85 @@ fn lowered(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
     ])
 }
 
+/// The tail reads [`tailed`] has answered, one asked after them left unanswered.
+const TAILS: usize = 16;
+
+/// `core lost tailed`
+fn tailed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
+    let (mut world, [vault, _], [memo, _]) = pair((pack, program, dir), "tailed")?;
+    Shared::Marks.append(&mut world, 0, (&memo, "1"), false)?;
+    world.settle()?;
+    let alice = world.peer(0)?.session;
+    world.socket.withhold("embedded:push");
+    Shared::Marks.append(&mut world, 0, (&memo, "2"), false)?;
+    if world.socket.withholds() == 0 {
+        return Err("alice's push was never sent".to_owned());
+    }
+    world.socket.seat(alice);
+    world.socket.unheard()?;
+    world.refuse(0, true)?;
+    Shared::Marks.append(&mut world, 1, (&memo, "3"), false)?;
+    world.settle()?;
+    let held = Shared::Marks.deployed(&mut world)?;
+    if held != "1,2,3" {
+        return Err(format!("the deployment holds the marks {held}"));
+    }
+    world.socket.withhold("embedded:push");
+    world.refuse(0, false)?;
+    if world.socket.withholds() == 0 {
+        return Err("alice's push was not sent again".to_owned());
+    }
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let listed = object(&[("vault", Value::String(vault.clone()))]);
+    peer.driven.drive(vec![CoreInput::Watch {
+        watch: WATCH,
+        provider: peer.provider,
+        request: request(CallKind::Query, "vaults:memos", &listed),
+        hosted: true,
+    }])?;
+    let asked = std::cell::RefCell::new(Vec::new());
+    world.socket.seat(peer.session);
+    world.socket.answering(&mut peer.driven, &|frame| {
+        let mut asked = asked.borrow_mut();
+        let before = asked.len();
+        let changes = frame["modifications"].as_array().into_iter().flatten();
+        asked.extend(
+            changes
+                .map(|change| &change["args"][0]["request"])
+                .filter(|request| request["kind"] == "tail")
+                .map(serde_json::Value::to_string),
+        );
+        asked.len() > before && before >= TAILS
+    })?;
+    let mut asked = asked.into_inner();
+    let reads = asked.len();
+    if reads == 0 {
+        return Err("alice's device read no tail".to_owned());
+    }
+    asked.sort_unstable();
+    asked.dedup();
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    world.socket.seat(peer.session);
+    world.socket.unwithhold(&mut peer.driven)?;
+    world.settle()?;
+    let shown = read(&mut world, 0, "vaults:marks", (&vault, &memo))?;
+    world.socket.close();
+    Ok(vec![
+        (
+            "tail reads that stopped at a push not answered yet and were asked again unchanged",
+            "reads",
+            (reads - asked.len()) as u64,
+            0,
+        ),
+        (
+            "marks logged after hers her device does not show once its push answers",
+            "reads",
+            u64::from(shown != held),
+            0,
+        ),
+    ])
+}
+
 /// What became of Bob's record, which Alice's stands on.
 #[derive(Clone, Copy, PartialEq)]
 enum Beneath {
@@ -986,7 +1070,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("lost"),
         PathBuf::from,
     );
-    let cases: [Case; 9] = [
+    let cases: [Case; 10] = [
         ("core lost answer", answer),
         ("core lost forward", forward),
         ("core lost relaunched", relaunched),
@@ -995,6 +1079,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ("core lost reordered", reordered),
         ("core lost lowered", lowered),
         ("core lost beneath", stood),
+        ("core lost tailed", tailed),
         ("core lost action", action),
     ];
     let mut pass = true;

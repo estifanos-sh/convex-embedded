@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core lost answer",
+  "gate": "tail reads that stopped at a push not answered yet and were asked again unchanged",
+  "owner": "nested-inputs (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
+  "cause": "a tail holding rows is read again once its write lands, whatever the write did with them, so one that stopped at the device's own row, filing nothing, is asked again at the cursor it had, answers the same, and is asked again without end until the push answers (crates/remote/src/driver/tails.rs, taken; rows.rs, tail_landed; docs/spec/fields/feeds.yaml, Tail)"
+}
