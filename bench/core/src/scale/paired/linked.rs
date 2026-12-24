@@ -6,6 +6,8 @@
 //! file's URL into a row of his own as text and lists it, which plain Convex answers as the text it
 //! is, no function having asked for the file. Last, a query asks for the file a row it hides names
 //! and returns nothing of it: plain Convex answers that alike over a file, a deleted one and none.
+//! Beside them, a member lists a row a co-member's device told theirs by their link, and asks for
+//! the URL of the file it names (docs/spec/storage/ids.md, Files, Reached).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -206,6 +208,147 @@ fn peeked(pack: &str, program: &str, dir: &Path) -> Result<Peeked, String> {
     })
 }
 
+/// Whether device `at` reads the URL of the file that row `n` of `vault` names, by the id its own
+/// list shows, as no file: refused as no id of one, or answered none. A read that loads, or is
+/// refused as not held, is right for a member's file out of reach.
+fn strayed(world: &mut World, at: usize, vault: &str, n: f64) -> Result<bool, String> {
+    let file = named(world, at, vault, n)?;
+    let link = object(&[("id", file.clone())]);
+    let read = world.loaded(at, CallKind::Query, "vaults:link", &link);
+    let (shown, astray) = match read {
+        Ok(None) => ("loads".to_owned(), false),
+        Ok(Some(url)) => (url.to_string(), url == Value::Null),
+        Err(refused) => {
+            let unheld = refused.contains("EMBEDDED_UNHELD");
+            (refused, !unheld)
+        }
+    };
+    println!("linked told: device {at} reads row {n}'s file {file}: {shown}");
+    Ok(astray)
+}
+
+/// Whether the deployment holds the file row `n`.
+fn landed(world: &mut World, n: f64) -> Result<bool, String> {
+    Ok((world.socket.rows("sealedFiles")?.iter()).any(|row| row["n"] == n))
+}
+
+/// The id of the file that row `n` of `vault` names, as device `at` lists it.
+fn named(world: &mut World, at: usize, vault: &str, n: f64) -> Result<Value, String> {
+    let args = object(&[("vault", text(vault))]);
+    let rows = world.loaded(at, CallKind::Query, "vaults:attached", &args)?;
+    let Some(Value::Array(rows)) = &rows else {
+        return Err(format!("device {at} lists {rows:?}"));
+    };
+    (rows.iter())
+        .find(|row| row.get("n") == Some(&Value::Float64(n)))
+        .and_then(|row| row.get("file").cloned())
+        .ok_or_else(|| format!("device {at} lists no file row {n}"))
+}
+
+/// What a file's id told by a co-member's link costs the devices that list it.
+struct Strays {
+    /// Bob's reads as no file, in reach of the deployment, of one Alice names beside him.
+    online: usize,
+    /// Bob's out of its reach, and again once the deployment holds the file.
+    away: usize,
+    /// Bob's of the same row once he returns.
+    returned: usize,
+    /// Alice's, out of its reach, of her own file in a row Bob names it in.
+    back: usize,
+    /// Bob's row naming the listed file, written out of reach, refused at the call or never landing once he returns.
+    lost: usize,
+}
+
+impl Strays {
+    fn gates(&self) -> [(&'static str, &'static str, u64); 5] {
+        [
+            (
+                "reads of the URL of a sealed file a member's own list shows, told by a co-member's link and the deployment in reach, refused or answered as no file",
+                "reads",
+                self.online as u64,
+            ),
+            (
+                "and with the deployment out of the member's reach, before and after it holds the file",
+                "reads",
+                self.away as u64,
+            ),
+            ("and once the member returns", "reads", self.returned as u64),
+            (
+                "and by the device that stored the file, of a row a co-member names it in, out of the deployment's reach",
+                "reads",
+                self.back as u64,
+            ),
+            (
+                "rows a member writes naming such a file, out of the deployment's reach, refused at the call or never landing once the member returns",
+                "rows",
+                self.lost as u64,
+            ),
+        ]
+    }
+}
+
+fn told(pack: &str, program: &str, dir: &Path) -> Result<Strays, String> {
+    const ALICE: usize = 0;
+    const BOB: usize = 1;
+    let (mut world, [vault, _], _) = super::moved::apart((pack, program), dir)?;
+    let held = super::ordered::Vault {
+        local: text(&vault),
+        hosted: text(&vault),
+        secret: Value::Null,
+    };
+    let row = |n: f64, file: Value| {
+        object(&[
+            ("vault", text(&vault)),
+            ("n", Value::Float64(n)),
+            ("file", file),
+        ])
+    };
+    filed(&mut world, ALICE, &held, 0.0)?;
+    world.settle()?;
+    if strayed(&mut world, BOB, &vault, 0.0)? {
+        return Err("bob reads no file the deployment told him".to_owned());
+    }
+    filed(&mut world, ALICE, &held, 1.0)?;
+    world.settle()?;
+    let online = usize::from(strayed(&mut world, BOB, &vault, 1.0)?);
+
+    world.refuse(BOB, true)?;
+    filed(&mut world, ALICE, &held, 2.0)?;
+    let mut away = usize::from(strayed(&mut world, BOB, &vault, 2.0)?);
+    world.settle()?;
+    if !landed(&mut world, 2.0)? {
+        return Err("the deployment holds no file row 2".to_owned());
+    }
+    away += usize::from(strayed(&mut world, BOB, &vault, 2.0)?);
+    let file = named(&mut world, BOB, &vault, 2.0)?;
+    match world.loaded(BOB, CallKind::Mutation, "vaults:file", &row(3.0, file)) {
+        Ok(answer) => println!("linked told: bob names it: answered {}", answer.is_some()),
+        Err(refused) => println!("linked told: bob names it: {refused}"),
+    }
+    world.refuse(BOB, false)?;
+    world.settle()?;
+    let returned = usize::from(strayed(&mut world, BOB, &vault, 2.0)?);
+    let lost = usize::from(!landed(&mut world, 3.0)?);
+
+    let file = named(&mut world, BOB, &vault, 0.0)?;
+    named(&mut world, ALICE, &vault, 0.0)?;
+    world.refuse(ALICE, true)?;
+    if strayed(&mut world, ALICE, &vault, 0.0)? {
+        return Err("alice reads no file she stored".to_owned());
+    }
+    world.call(BOB, CallKind::Mutation, "vaults:file", &row(4.0, file))?;
+    world.settle()?;
+    let back = usize::from(strayed(&mut world, ALICE, &vault, 4.0)?);
+    world.socket.close();
+    Ok(Strays {
+        online,
+        away,
+        returned,
+        back,
+        lost,
+    })
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale linked <pack> <socket> [dir]");
@@ -222,10 +365,12 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         let plain = imaged(pack, program, &at("plain")?, false)?;
         let sealed = imaged(pack, program, &at("sealed")?, true)?;
         let bytes = pasted(pack, program, &at("pasted")?)?;
-        Ok::<_, String>((plain, sealed, bytes, peeked(pack, program, &at("peeked")?)?))
+        let peeked = peeked(pack, program, &at("peeked")?)?;
+        let told = told(pack, program, &at("told")?)?;
+        Ok::<_, String>((plain, sealed, bytes, peeked, told))
     })();
     std::fs::remove_dir_all(&dir).ok();
-    let (plain, sealed, bytes, peeked) = match measured {
+    let (plain, sealed, bytes, peeked, told) = match measured {
         Ok(measured) => measured,
         Err(error) => {
             eprintln!("linked: {error}");
@@ -239,7 +384,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             "sealed": [sealed.online, sealed.offline],
         })
     );
-    let passes = [
+    let green = [
         (
             "devices of two that a query answered a plain image's URL alone, their own copy's not among what it shows",
             "devices",
@@ -276,8 +421,12 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             u64::from(!peeked.told),
         ),
     ]
-    .map(|(gate, unit, count)| bench_trace::exact("", gate, unit, count, 0));
-    if passes.into_iter().all(|pass| pass) {
+    .into_iter()
+    .chain(told.gates())
+    .fold(true, |passed, (gate, unit, count)| {
+        bench_trace::exact("", gate, unit, count, 0) && passed
+    });
+    if green {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

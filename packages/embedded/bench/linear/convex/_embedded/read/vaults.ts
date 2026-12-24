@@ -10,6 +10,7 @@ export const experimental_reuseContext = true;
 const $reads = new Transports($app, "vaults").reads([
   "attached",
   "called",
+  "fileRevisions",
   "files",
   "forgiven",
   "history",
@@ -42,6 +43,7 @@ const $reads = new Transports($app, "vaults").reads([
 export const {
   attached,
   called,
+  fileRevisions,
   files,
   forgiven,
   history,

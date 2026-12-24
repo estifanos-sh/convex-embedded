@@ -419,11 +419,13 @@ const entries = {
   raw: {
     count: { kind: "query", placement: "remote", visibility: "internal" },
     large: { kind: "mutation", placement: "remote", visibility: "internal" },
+    mutated: { kind: "mutation", placement: "remote", visibility: "public" },
     narrow: { kind: "mutation", placement: "remote", visibility: "internal" },
     narrowed: { kind: "mutation", placement: "remote", visibility: "internal" },
     owns: { kind: "mutation", placement: "remote", visibility: "public" },
     paired: { kind: "mutation", placement: "remote", visibility: "public" },
     patch: { kind: "mutation", placement: "remote", visibility: "internal" },
+    queried: { kind: "query", placement: "remote", visibility: "public" },
     rehouse: { kind: "mutation", placement: "remote", visibility: "internal" },
     remove: { kind: "mutation", placement: "remote", visibility: "internal" },
     renamed: { kind: "mutation", placement: "remote", visibility: "internal" },
@@ -685,6 +687,8 @@ const entries = {
       audiences: { vault: "vaults" },
     },
     file: { kind: "mutation", placement: "replicated", visibility: "public" },
+    fileRevisions: { kind: "query", placement: "replicated", visibility: "public" },
+    fileless: { kind: "mutation", placement: "replicated", visibility: "public" },
     files: { kind: "query", placement: "replicated", visibility: "public" },
     forgiven: { kind: "query", placement: "replicated", visibility: "public" },
     generateUploadUrl: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -723,8 +727,14 @@ const entries = {
     memos: { kind: "query", placement: "replicated", visibility: "public" },
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
     moveEach: { kind: "mutation", placement: "replicated", visibility: "public" },
+    moveFile: { kind: "mutation", placement: "replicated", visibility: "public" },
+    moveFileRemade: { kind: "mutation", placement: "replicated", visibility: "public" },
+    moveFileUnder: { kind: "mutation", placement: "replicated", visibility: "public" },
+    moveFiled: { kind: "mutation", placement: "replicated", visibility: "public" },
     moveLike: { kind: "mutation", placement: "replicated", visibility: "public" },
     moveNested: { kind: "mutation", placement: "replicated", visibility: "public" },
+    moveRemade: { kind: "mutation", placement: "replicated", visibility: "public" },
+    moveUnder: { kind: "mutation", placement: "replicated", visibility: "public" },
     moveUnless: { kind: "mutation", placement: "replicated", visibility: "public" },
     named: { kind: "query", placement: "replicated", visibility: "public" },
     nine: {
@@ -854,9 +864,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "d3d0b01bb4744806416842ace484decb8f1997159be246210490622ee8afb26e";
+export const moduleGraphHash = "c6e7c13ca7522fc6f90dbbb5058e17323ee7e524ce1a0e175866d372aa2fc0f8";
 
-export const schemaHash = "fec3bd38167860b29b63ab6cd1bd3bf130fd79a17db35d7f157b18864faf2fdb";
+export const schemaHash = "0ecef13402613afcf6935f2911828b3f55db2cc1d74f1ccd6ed41ebfd2ea2717";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

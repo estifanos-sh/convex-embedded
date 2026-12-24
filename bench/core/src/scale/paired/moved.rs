@@ -1144,7 +1144,7 @@ fn theirs(
 
 /// Alice's world with Bob in vault A alone, Carol in vault B alone and Dave, who relays, in both,
 /// and two memos of hers, the first in A and the second in B.
-fn apart(
+pub(super) fn apart(
     (pack, program): (&str, &str),
     dir: &Path,
 ) -> Result<(World, [String; 2], [String; 2]), String> {
