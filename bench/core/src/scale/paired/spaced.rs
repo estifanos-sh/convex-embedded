@@ -125,7 +125,7 @@ const BACKLOG_RED: &str = "a member types a backlog of 1, 5, 20, 100 and 1,000 k
 /// The blamed part's verdict text.
 const BLAMED_RED: &str = "a member types three keystrokes offline into one text while another member's keystroke lands in it, and once back their socket closes 1011 naming a limit, as a query's error closes one, before the deployment runs a record they send prepared: each keystroke still lands, none refused for a close it did not cause (sync/push.yaml, Resent; principles.yaml, NoLoss)";
 /// The split part's verdict text.
-const SPLIT_RED: &str = "a member offline makes a sheet whose list starts empty, or a row whose list names a row made with it, then 100 rows each added to that list, and returns: a push that files the listing row and stops for room before a later write of it leaves the rest to the next, no push fails whole, none of the member's writes is kept refused, and the deployment and the device list each row once in the order it was made (fields/merge.yaml, Assigned; sync/push.yaml, Batch; principles.yaml, NoLoss)";
+const SPLIT_RED: &str = "a member offline makes a sheet whose list starts empty, or a row whose list names a row made with it, then 100 rows each added to that list, or 20 of 900,000 characters, and returns: a push that files the listing row and stops before a later write of it, for the transaction's room or for the bytes a call holds, leaves the rest to the next, no push fails whole, none of the member's writes is kept refused, and the deployment and the device list each row once in the order it was made (fields/merge.yaml, Assigned; sync/push.yaml, Batch; principles.yaml, NoLoss)";
 /// The undeleted part's verdict text.
 const UNDELETED_RED: &str = "a member types into their own block offline, a co-member offline beside them removes it, and the deployment refuses the removal once the co-member returns: the member's device, still offline, shows the block again with the text they typed (sync/peers.yaml, Released; principles.yaml, NoLoss)";
 /// The unnamed part's first watch, one a note.
@@ -5236,6 +5236,8 @@ fn blamed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
 enum Listed {
     /// A sheet whose list starts empty, so one push may carry it and the rows after.
     Empty,
+    /// A sheet as [`Self::Empty`], its rows more bytes than one call's arguments hold.
+    Heavy,
     /// A row whose list names a row made with it, which the deployment names by another id.
     Named,
 }
@@ -5244,7 +5246,15 @@ impl Listed {
     const fn name(self) -> &'static str {
         match self {
             Self::Empty => "empty",
+            Self::Heavy => "heavy",
             Self::Named => "named",
+        }
+    }
+
+    const fn writes(self) -> u32 {
+        match self {
+            Self::Heavy => 20,
+            Self::Empty | Self::Named => 100,
         }
     }
 
@@ -5253,7 +5263,7 @@ impl Listed {
         let run = ("run", Value::String("split".to_owned()));
         let string = |text: String| Value::String(text);
         match self {
-            Self::Empty => [
+            Self::Empty | Self::Heavy => [
                 (
                     "structured:create",
                     object(&[run.clone(), ("name", string("sheet".to_owned()))]),
@@ -5263,7 +5273,14 @@ impl Listed {
                     object(&[
                         run,
                         ("at", Value::Float64(f64::from(at))),
-                        ("content", string(format!("b{at}"))),
+                        (
+                            "content",
+                            string("b".repeat(if matches!(self, Self::Heavy) {
+                                900_000
+                            } else {
+                                1
+                            })),
+                        ),
                     ]),
                 ),
             ],
@@ -5280,7 +5297,7 @@ impl Listed {
     /// The tables of the listing row and of the rows it lists, and its list's field.
     const fn tables(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Empty => ("sheets", "blocks", "body"),
+            Self::Empty | Self::Heavy => ("sheets", "blocks", "body"),
             Self::Named => ("spreads", "spreads", "children"),
         }
     }
@@ -5291,7 +5308,7 @@ impl Listed {
         let blocks =
             |held: Option<&Value>| held.and_then(Value::as_array).map_or(0, <[Value]>::len);
         Ok(match self {
-            Self::Empty => {
+            Self::Empty | Self::Heavy => {
                 let shown = world.call(1, CallKind::Query, "structured:outline", &args)?;
                 blocks(Some(&shown))
             }
@@ -5340,15 +5357,14 @@ impl Listed {
     }
 }
 
-/// Bob makes `listed` and 100 rows after it offline and returns: the faults, none when a push files
-/// some of its records and stops for room, the first carrying the listing row's making with those
+/// Bob makes `listed` and its rows after it offline and returns: the faults, none when a push files
+/// some of its records and stops, the first carrying the listing row's making with those
 /// after it where its list starts empty, no push fails whole, none of his writes is kept refused,
 /// and the deployment and his device list each row once in order.
 fn halted(pack: &str, program: &str, dir: &Path, listed: Listed) -> Result<Vec<String>, String> {
-    const WRITES: u32 = 100;
     let (mut world, ..) = beheld(pack, program, dir)?;
     world.network(1, false)?;
-    for at in 0..WRITES {
+    for at in 0..listed.writes() {
         let [first, after] = listed.calls(at);
         for (name, args) in (at == 0).then_some(first).into_iter().chain([after]) {
             world.call(1, CallKind::Mutation, name, &args)?;
@@ -5374,6 +5390,7 @@ fn halted(pack: &str, program: &str, dir: &Path, listed: Listed) -> Result<Vec<S
     let halts = |pushes: &[(u64, u64)]| pushes.iter().any(|(carried, answered)| answered < carried);
     let halted = match listed {
         Listed::Empty => halts(carried.get(..1).unwrap_or_default()),
+        Listed::Heavy => carried.len() > 1,
         Listed::Named => halts(&carried),
     };
     if !halted {
@@ -5388,10 +5405,8 @@ fn halted(pack: &str, program: &str, dir: &Path, listed: Listed) -> Result<Vec<S
     if left != 0 {
         faults.push(format!("bob still waits on {left} answers"));
     }
-    let rows = match listed {
-        Listed::Empty => 100,
-        Listed::Named => 101,
-    };
+    let writes = usize::try_from(listed.writes()).map_err(|error| error.to_string())?;
+    let rows = writes + usize::from(matches!(listed, Listed::Named));
     faults.extend(listed.judged(&mut world, rows)?);
     world.socket.close();
     std::fs::remove_dir_all(dir).ok();
@@ -5401,7 +5416,7 @@ fn halted(pack: &str, program: &str, dir: &Path, listed: Listed) -> Result<Vec<S
 /// The faults of [`halted`] at each [`Listed`].
 fn halts(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     let mut faults = Vec::new();
-    for listed in [Listed::Empty, Listed::Named] {
+    for listed in [Listed::Empty, Listed::Heavy, Listed::Named] {
         let found = halted(pack, program, &dir.join(listed.name()), listed)?;
         faults.extend(
             found

@@ -2490,6 +2490,7 @@ impl PushLane {
             }
             let mut unkeyed = false;
             let mut oversized = None;
+            let entries = minting.entries.len();
             if went != Entry::Asked {
                 if let Some((field, counter)) = Mints::keys(&mut ids, held, &envelope)? {
                     if !records.is_empty() {
@@ -2528,6 +2529,7 @@ impl PushLane {
             let mut bytes = entry.measure();
             let (went, entry) = if used + bytes > room {
                 if !asked.is_empty() || !records.is_empty() {
+                    minting.entries.truncate(entries);
                     break;
                 }
                 let (went, entry) = past(&envelope, went, entry, frame + used + bytes);
