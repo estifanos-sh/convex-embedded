@@ -33,7 +33,7 @@ pub use kept::{
 use kept::{DRAFTS, keeper, keeping};
 use notes::upload;
 pub(crate) use notes::{NOTES, mutate, note, open_with, settle};
-pub use notes::{convex_id, files, held, notes};
+pub use notes::{Wrote, convex_id, filed_once, files, held, notes};
 pub use removed::{Removed, removed};
 
 const ITEMS: &str = "items";

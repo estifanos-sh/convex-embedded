@@ -109,6 +109,10 @@
 //!   (`Claim`). In `placed`.
 //! - F75: the same calls: a row inserted after their replay is created after every row they showed
 //!   (`timestamps.yaml`, Creation). In `placed`.
+//! - F78: a push that inserts a row of 10,000 and of 100,000 characters, and one that patches it in:
+//!   the store files each character of an inserted row twice, in the row and in its push's image
+//!   (`principles.yaml`, Cost), and of a patched one three times, its field in the set beside them
+//!   (`sync/peers.yaml`, Effects). Alone as `once`.
 //! - `corrupt`: a store found corrupt serves again after one emptied open, and one whose outbox
 //!   is of another format opens emptied with nothing replayed (`Frozen`; `corrupt.rs`).
 //! - `packed` (F51): `n` and `10n` batches of growing size, from empty to past a block's bound,
@@ -118,19 +122,63 @@
 use std::process::ExitCode;
 
 use super::store::{
-    Carry, Ended, Unpaid, carry_failing, cleaned as probe_cleaned, cleared as probe_cleared,
+    Carry, Ended, Unpaid, Wrote, carry_failing, cleaned as probe_cleaned, cleared as probe_cleared,
     cut as probe_cut, cut_held as probe_cut_held, cut_sent as probe_cut_sent,
     doubled as probe_doubled, doubled_full as probe_doubled_full, elsewhere as probe_elsewhere,
     emptied as probe_emptied, expired as probe_expired, expired_rot as probe_expired_rot,
-    faulted as probe_faulted, filed as probe_filed, foreign as probe_foreign,
-    overtaken as probe_overtaken, parked as probe_parked, reforwarded as probe_reforwarded,
-    regated as probe_regated, relocated as probe_relocated, replicas as probe_replicas,
-    retimed as probe_retimed, retyping as probe_retyping, revived as probe_revived,
-    rotated as probe_rotated, rotted as probe_rotted, runtimes as probe_runtimes,
-    scheduled as probe_scheduled, sealed as probe_sealed, stranded as probe_stranded,
-    uncarried as probe_uncarried, unheaded as probe_unheaded, unkept as probe_unkept,
-    unpaid as probe_unpaid, unwritten as probe_unwritten, wiped as probe_wiped,
+    faulted as probe_faulted, filed as probe_filed, filed_once as probe_filed_once,
+    foreign as probe_foreign, overtaken as probe_overtaken, parked as probe_parked,
+    reforwarded as probe_reforwarded, regated as probe_regated, relocated as probe_relocated,
+    replicas as probe_replicas, retimed as probe_retimed, retyping as probe_retyping,
+    revived as probe_revived, rotated as probe_rotated, rotted as probe_rotted,
+    runtimes as probe_runtimes, scheduled as probe_scheduled, sealed as probe_sealed,
+    stranded as probe_stranded, uncarried as probe_uncarried, unheaded as probe_unheaded,
+    unkept as probe_unkept, unpaid as probe_unpaid, unwritten as probe_unwritten,
+    wiped as probe_wiped,
 };
+
+/// docs/spec/principles.yaml, Cost; docs/spec/sync/peers.yaml, Effects
+fn once() -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let (n, m) = (10_000_u64, 100_000_u64);
+    let count = |count: u64| f64::from(u32::try_from(count).unwrap_or(u32::MAX));
+    let mut pass = true;
+    for (wrote, copies) in [(Wrote::Inserted, 2), (Wrote::Patched, 3)] {
+        let filed = |chars: u64| {
+            let length = usize::try_from(chars).map_err(|error| error.to_string())?;
+            let bytes = probe_filed_once(&dir, length, wrote).map_err(|error| error.to_string())?;
+            println!(
+                "F78 {} of {chars} characters: {bytes} bytes filed",
+                wrote.name()
+            );
+            Ok::<_, String>(bytes)
+        };
+        filed(100)?;
+        let (small, large) = (filed(n)?, filed(m)?);
+        let grown = count(large - small) / count(m - n);
+        let held = grown.round() <= f64::from(copies);
+        println!(
+            "{}",
+            super::gate(
+                "F78",
+                &format!(
+                    "a push's {}: copies of each character the store files",
+                    wrote.name()
+                ),
+                "bytes a character",
+                (n, m),
+                (
+                    format!("{:.2}", count(small) / count(n)),
+                    format!("{grown:.2}")
+                ),
+                &format!("<= {copies}"),
+                held,
+            )
+        );
+        pass &= held;
+    }
+    Ok(pass)
+}
 
 /// docs/spec/sync/pages.yaml, Rejected
 fn unheaded(n: usize) -> Result<bool, String> {
@@ -2568,6 +2616,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("cleaned") => Some(cleaned(2)),
         Some("unclosed") => Some(unclosed(10)),
         Some("unpaid") => Some(unpaid(1)),
+        Some("once") => Some(once()),
         Some("unheaded") => Some(unheaded(10)),
         Some("filled") => Some(filled(n)),
         Some("reopened") => Some(reopened(10_000, 7)),
@@ -2604,6 +2653,7 @@ pub fn run(args: &[String]) -> ExitCode {
         filled(n),
         unpaid(1),
         unheaded(10),
+        once(),
         unclosed(n),
         reopened(100, 0),
         store(n),

@@ -11,6 +11,7 @@ use super::stage;
 use crate::fixture::fresh;
 pub use bench_trace::fixture::convex_id;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
 pub(crate) const NOTES: &str = "notes";
 
@@ -57,6 +58,25 @@ pub(crate) fn pushed(
     insert: bool,
     parked: bool,
 ) -> Result<i64, StorageError> {
+    begin(store, mutation, parked)?;
+    for at in 0..rows {
+        let (table, id, root) = (NOTES.to_owned(), note(at), true);
+        let write = if insert {
+            RunWrite::Insert { table, id, root }
+        } else {
+            RunWrite::Patch {
+                table,
+                id,
+                unset: Vec::new(),
+                root,
+            }
+        };
+        stage(store, &write, "text", at)?;
+    }
+    finish(store)
+}
+
+fn begin(store: &EmbeddedStore, mutation: &str, parked: bool) -> Result<(), StorageError> {
     store.run().start(RunStart {
         device: false,
         args: Some(Value::Object(Object::new())),
@@ -72,20 +92,10 @@ pub(crate) fn pushed(
             parked,
         }),
     })?;
-    for at in 0..rows {
-        let (table, id, root) = (NOTES.to_owned(), note(at), true);
-        let write = if insert {
-            RunWrite::Insert { table, id, root }
-        } else {
-            RunWrite::Patch {
-                table,
-                id,
-                unset: Vec::new(),
-                root,
-            }
-        };
-        stage(store, &write, "text", at)?;
-    }
+    Ok(())
+}
+
+fn finish(store: &EmbeddedStore) -> Result<i64, StorageError> {
     let finished = store.run().finish(RunFinish::Returned {
         result: None,
         commit_ts: false,
@@ -170,4 +180,67 @@ pub(crate) fn open_with(
     )?;
     store.migration().prepare(schema)?;
     Ok(store)
+}
+
+/// docs/spec/principles.yaml, Cost: the bytes the store files for the commit of a
+/// push that inserts or patches a row with a `text` of `chars` characters.
+pub fn filed_once(dir: &Path, chars: usize, wrote: Wrote) -> Result<u64, StorageError> {
+    let store = open_with(
+        dir,
+        &format!("scale-filed-{chars}-{}", wrote.name()),
+        &notes(),
+    )?;
+    store.outbox().carried()?;
+    mutate(&store, "before", 1, true)?;
+    let (at, run) = match wrote {
+        Wrote::Inserted => (
+            1,
+            RunWrite::Insert {
+                table: NOTES.to_owned(),
+                id: note(1),
+                root: true,
+            },
+        ),
+        Wrote::Patched => (
+            0,
+            RunWrite::Patch {
+                table: NOTES.to_owned(),
+                id: note(0),
+                unset: Vec::new(),
+                root: true,
+            },
+        ),
+    };
+    begin(&store, "once", false)?;
+    let mut row = Object::new();
+    row.insert("text", Value::String("x".repeat(chars)));
+    store
+        .run()
+        .write(&run, super::ROOM, &Value::Object(row).encode())?;
+    let before = storage::STAGED.load(Ordering::Relaxed);
+    finish(&store)?;
+    let filed = storage::STAGED.load(Ordering::Relaxed) - before;
+    let shown = matches!(
+        store.doc().image(NOTES, &note(at))?,
+        Some(Value::Object(row)) if row.get("text") == Some(&Value::String("x".repeat(chars)))
+    );
+    shown.then_some(filed).ok_or_else(|| {
+        StorageError::Invariant("the row shows another text than its write".to_owned())
+    })
+}
+
+/// The write [`filed_once`] counts.
+#[derive(Clone, Copy)]
+pub enum Wrote {
+    Inserted,
+    Patched,
+}
+
+impl Wrote {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Inserted => "insert",
+            Self::Patched => "patch",
+        }
+    }
 }
