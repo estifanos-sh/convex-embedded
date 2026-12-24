@@ -1,4 +1,4 @@
-import type { Value } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 
 import type { HeldAnswer, Refused } from "../../src/component/sequenced/answers";
 
@@ -17,8 +17,9 @@ export type Unpush =
       readonly held: readonly HeldAnswer[];
     };
 
-/** {@link Unpush}, thrown. */
-export class Unpushed extends Error {
+/** {@link Unpush}, thrown: a `ConvexError`, for a component's function answers any other throw
+ * `EMBEDDED_INVARIANT` (`component/server.ts`). */
+export class Unpushed extends ConvexError<string> {
   constructor(readonly unpush: Unpush) {
     super(`oracle: record #${unpush.counter} rolled back, ${unpush.kind}`);
   }
