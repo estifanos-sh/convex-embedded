@@ -203,7 +203,10 @@ export class Field {
   /** {@link Reseeded} */
   #first: First | undefined;
   #chain: Adoption[] = [];
-  #applied: Edited[] = [];
+  #applied: { readonly ops: readonly Edited[]; readonly whole: boolean } = {
+    ops: [],
+    whole: false,
+  };
   #reached: string | undefined;
   #digested: { readonly value: Value; readonly digest: string } | undefined;
   /** {@link Raw} */
@@ -1070,6 +1073,7 @@ export class Field {
   #record(edits: readonly Edited[], own: number, rank?: Rank): Error | undefined {
     const done: Part[] = [];
     const applied: Edited[] = [];
+    let whole = true;
     try {
       for (const edited of this.#ordered(edits)) {
         const part = this.#at(edited, own);
@@ -1081,17 +1085,18 @@ export class Field {
         }
         done.push(part);
         applied.push({ address: edited.address, ops: part.applied });
+        whole &&= part.whole;
       }
     } catch (error) {
       for (const each of done) each.undo();
       throw error;
     }
-    this.#applied = applied;
+    this.#applied = { ops: applied, whole };
     return undefined;
   }
 
   /** {@link Follow} */
-  get applied(): readonly Edited[] {
+  get applied(): { readonly ops: readonly Edited[]; readonly whole: boolean } {
     return this.#applied;
   }
 

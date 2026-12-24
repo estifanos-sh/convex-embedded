@@ -109,6 +109,17 @@ export class Text {
     return held;
   }
 
+  /** {@link Ahead} */
+  keep(router: Router, seg: Seg): void {
+    let rest: Seg | undefined = seg;
+    while (rest !== undefined) {
+      const whole: Seg = rest;
+      const cut = this.cut(router, whole);
+      rest = cut < whole.len ? whole.part(cut, whole.len) : undefined;
+      this.place(router, cut < whole.len ? whole.part(0, cut) : whole);
+    }
+  }
+
   remove(held: Held): void {
     const first = held.pieces[0];
     const last = held.pieces[held.pieces.length - 1];

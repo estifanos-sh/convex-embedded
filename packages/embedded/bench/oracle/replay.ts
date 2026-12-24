@@ -778,6 +778,12 @@ export interface Split {
 /** What {@link Replay.jotted} counts. */
 export type Jotted = "admission" | "ranges";
 
+/** Others' writes of the note `key`, begun, and what ends them. */
+type Others = (replay: Replay, key: string) => Promise<() => Promise<void>>;
+
+/** What a device is answered past a text or a mark taken away: documents, and none of it. */
+const UNTOLD = "started, untold";
+
 export class Replay {
   readonly #app = new App();
   readonly #store = new Versions(
@@ -8870,25 +8876,9 @@ export class Replay {
       await this.#wrote(key, "body", `${base}hello`, "e7", { made: deleted[0] });
       await this.#wrote(key, "body", `${base}hello`, "e8", { made: deleted[1] });
     } else {
-      const typed = await made("hello!", "e5", 1);
-      const seen = await made("", "e7");
-      const over = await this.#view(key, "body", new Map(), new Map(), "e7".repeat(16));
-      // The base's writer folded the head last, so the head names its index.
-      const { last } = over.field.control;
-      const [row] = typed.rows;
-      if (last === undefined || row === undefined) this.#fail("threw", "no typed row to name");
-      const { ops } = Chunk.decode(new Uint8Array(row.row), Chunk.OWN, writerTie(last.writer));
-      const [span] = ops.flatMap((op) => (op.kind === "insert" ? op.spans : []));
-      if (span === undefined) this.#fail("threw", "a typed text of no span");
-      const author = Author.device(last.index);
-      const run = span.run.map((each) => (each.kind === "at" ? { ...each, author } : each));
-      const spans = [{ run, off: span.off + 5, len: 1 }];
-      const early = new Chunk([{ kind: "ahead", op: { kind: "delete", spans }, spans }]);
-      const deleted = buffer(early.encode(Chunk.OWN, writerTie(over.writer)));
-      await this.#wrote(key, "body", base, "e7", {
-        made: { ...seen, rows: [{ address: row.address, row: deleted }] },
-      });
-      await this.#wrote(key, "body", `${base}hello!`, "e5", { made: typed });
+      await (
+        await this.#early(key, base, "e5", ["hello", "!"])
+      )();
     }
     const args = { id, revId };
     const sent = this.#sent("restore", args, 0, key, false, [held], undefined, () => undefined);
@@ -8901,24 +8891,58 @@ export class Replay {
     };
   }
 
-  /** What a follow of a note's `name` tells a reader who holds it as his page showed it at `shown`,
-   * once others wrote it `written` and then `shown` again, `barred` meanwhile or not: whether a
+  /** `kept` and `gone` typed past the body `base` by the writer of `byte`, who folded it last, and
+   * `gone` deleted by another before that record lands (docs/spec/sync/peers.yaml, Ahead): what
+   * lands it. */
+  async #early(
+    key: string,
+    base: string,
+    byte: string,
+    [kept, gone]: readonly [string, string],
+  ): Promise<() => Promise<void>> {
+    const made = async (value: string, writer: string, counter = 0): Promise<HeldSent> =>
+      await this.#made(key, "body", value, writer.repeat(16), counter);
+    const typed = await made(`${base}${kept}${gone}`, byte, 1);
+    const seen = await made(base, "e7");
+    const over = await this.#view(key, "body", new Map(), new Map(), "e7".repeat(16));
+    // The head names the index of the writer that folded it last.
+    const { last } = over.field.control;
+    const [row] = typed.rows;
+    if (last === undefined || row === undefined) this.#fail("threw", "no typed row to name");
+    const { ops } = Chunk.decode(new Uint8Array(row.row), Chunk.OWN, writerTie(last.writer));
+    const [span] = ops.flatMap((op) => (op.kind === "insert" ? op.spans : []));
+    if (span === undefined) this.#fail("threw", "a typed text of no span");
+    const author = Author.device(last.index);
+    const run = span.run.map((each) => (each.kind === "at" ? { ...each, author } : each));
+    const spans = [{ run, off: span.off + kept.length, len: gone.length }];
+    const early = new Chunk([{ kind: "ahead", op: { kind: "delete", spans }, spans }]);
+    const deleted = buffer(early.encode(Chunk.OWN, writerTie(over.writer)));
+    await this.#wrote(key, "body", base, "e7", {
+      made: { ...seen, rows: [{ address: row.address, row: deleted }] },
+    });
+    return async () => {
+      await this.#wrote(key, "body", `${base}${kept}${gone}`, byte, { made: typed });
+    };
+  }
+
+  /** What a follow of a note's `name` tells a reader who holds it as it stood once his page showed it
+   * at `shown` and `others` began, and asks once they ended, `barred` meanwhile or not: whether a
    * device holding that version, and one holding none of it, is handed `secret`. */
   async #taken(
     name: "body" | "rich",
     shown: Value,
-    written: Value,
+    others: (replay: Replay, key: string) => Promise<() => Promise<void>>,
     secret: string,
     barred: boolean,
   ): Promise<[string, string]> {
     const { key, id } = await this.#inserted();
     await this.#wrote(key, name, shown, "e1");
+    const end = await others(this, key);
     const caps = await this.#disclosing(id, "admitted", { id });
     const version = valueField(await this.#follow(id, caps, name), "control");
     if (version === undefined) this.#fail("read", `a first follow of ${name} named no version`);
     if (barred) await this.#registry.mutation("notes:label", { id, label: "barred" });
-    await this.#wrote(key, name, written, "e2");
-    await this.#wrote(key, name, shown, "e3");
+    await end();
     if (barred) await this.#registry.mutation("notes:label", { id, label: "readmitted" });
     const again = await this.#disclosing(id, "admitted", { id });
     const told = async (held?: Value): Promise<string> => {
@@ -9590,21 +9614,85 @@ export class Replay {
               "read",
               `a restore written on a version no kept fold reaches was judged ${JSON.stringify(unreached.verdict)}`,
             );
-          const takes: [string, "body" | "rich", Value, Value, boolean][] = [
-            ["text, its reader barred between,", "body", page, `${page}${secret}`, true],
-            ["text", "body", page, `${page}${secret}`, false],
-            ["mark's value", "rich", linked("shown"), linked(secret), false],
+          const typed = `${page}${secret}`;
+          const word = "linked ";
+          const worded = (marks: Value[]) => ({ text: `${word}${page}`, marks });
+          const over = { from: 0, to: word.length, key: "link", value: secret };
+          const back =
+            (name: "body" | "rich", shown: Value, written: Value): Others =>
+            async (replay, key) => {
+              await Promise.resolve();
+              return async () => {
+                await replay.#wrote(key, name, written, "e2");
+                await replay.#wrote(key, name, shown, "e3");
+              };
+            };
+          // docs/spec/fields/log.yaml, Follow; lean/Embedded/Told.lean, follow_untold
+          const takes: readonly [string, "body" | "rich", Value, Others, boolean, string][] = [
+            [
+              "typed and left",
+              "body",
+              page,
+              async (replay, key) => async () => await replay.#wrote(key, "body", typed, "e2"),
+              false,
+              "followed, handed",
+            ],
+            [
+              "typed, deleted, its reader barred between",
+              "body",
+              page,
+              back("body", page, typed),
+              true,
+              UNTOLD,
+            ],
+            ["typed, deleted", "body", page, back("body", page, typed), false, UNTOLD],
+            [
+              "typed and cut by its own record's handler",
+              "body",
+              page,
+              async (replay, key) => async () =>
+                await replay.#wrote(key, "body", page, "e2", { past: secret }),
+              false,
+              UNTOLD,
+            ],
+            [
+              "deleted before the record that typed it landed, its reader between the two",
+              "body",
+              page,
+              async (replay, key) => await replay.#early(key, page, "e1", ["kept", secret]),
+              false,
+              UNTOLD,
+            ],
+            [
+              "a link written over",
+              "rich",
+              linked("shown"),
+              back("rich", linked("shown"), linked(secret)),
+              false,
+              UNTOLD,
+            ],
+            [
+              "a link laid on a word deleted first",
+              "rich",
+              worded([]),
+              async (replay, key) => {
+                const made = await replay.#made(key, "rich", worded([over]), "e3".repeat(16));
+                return async () => {
+                  await replay.#wrote(key, "rich", { text: page, marks: [] }, "e2");
+                  await replay.#wrote(key, "rich", worded([over]), "e3", { made });
+                };
+              },
+              false,
+              UNTOLD,
+            ],
           ];
-          for (const [said, name, shown, written, barred] of takes) {
-            const told = await new Replay(this.seed).#taken(name, shown, written, secret, barred);
-            this.#say(`barred taken ${name}: ${told.join("; ")}`);
-            if (!told[0].startsWith("followed") || told[1] !== "started, untold")
-              this.#fail("read", `a follow of ${name} was ${told[0]}, and a first one ${told[1]}`);
-            this.#alike(
-              `barred taken ${name}${barred ? " readmitted" : ""}`,
-              `a follow of a ${said} written and taken back since the version its reader holds`,
-              [told[0].endsWith("handed") ? `spells ${secret}` : "none of it", "none of it"],
-            );
+          for (const [said, name, shown, others, barred, expected] of takes) {
+            const told = await new Replay(this.seed).#taken(name, shown, others, secret, barred);
+            this.#say(`taken, ${said}: ${told.join("; ")}`);
+            if (told[0] !== expected)
+              this.#fail("read", `a follow past ${name} ${said} was ${told[0]}, not ${expected}`);
+            if (expected === UNTOLD && told[1] !== UNTOLD)
+              this.#fail("read", `a first follow past ${name} ${said} was ${told[1]}`);
           }
           // docs/spec/fields/log.yaml, Feed; principles.Authorization
           const lists: [string, (item: Value) => Value][] = [

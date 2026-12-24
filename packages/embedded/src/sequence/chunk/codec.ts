@@ -293,13 +293,7 @@ export class Chunk {
   }
 
   keep(router: Router, seg: Seg): void {
-    let rest: Seg | undefined = seg;
-    while (rest !== undefined) {
-      const whole: Seg = rest;
-      const cut = this.ahead.cut(router, whole);
-      rest = cut < whole.len ? whole.part(cut, whole.len) : undefined;
-      this.ahead.place(router, cut < whole.len ? whole.part(0, cut) : whole);
-    }
+    this.ahead.keep(router, seg);
   }
 
   touching(router: Router, span: Span, key: string): number[] {
@@ -310,14 +304,19 @@ export class Chunk {
     );
   }
 
-  paint(router: Router, span: Span, key: string, id: number | undefined): number {
+  paint(
+    router: Router,
+    span: Span,
+    key: string,
+    id: number | undefined,
+  ): readonly [number, number] {
     const held = this.text.held(router, span);
     this.marks = this.marks.paint(
       held.pieces.map((piece) => [piece.at, piece.len] as const),
       key,
       id,
     );
-    return held.walked;
+    return [held.walked, held.pieces.reduce((n, piece) => n + piece.len, 0)];
   }
 
   write(out: Bytes): void {

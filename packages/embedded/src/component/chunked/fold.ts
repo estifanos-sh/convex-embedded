@@ -20,7 +20,7 @@ import { Dictionary, type Entry, type Last } from "./dictionary";
 import { type Logged, Records, writerTie } from "./records";
 import { Imprint } from "./imprint";
 import { Bodies } from "./bodies";
-import { Folds, type Landed } from "./folds";
+import { Folds, type Applied } from "./folds";
 import { type Fields, type Patch, type Store, sameAddress, stored } from "./store";
 import { FIRST, type Pair, type Version, sameVersion, unseeded } from "./version";
 import type {
@@ -171,7 +171,7 @@ export class Folder {
   /** {@link Indexed} */
   readonly #entries = new Map<string, Entry>();
   #head: { readonly last?: Last } | null = null;
-  readonly #landed: Landed[] = [];
+  readonly #landed: Applied[] = [];
   /** {@link Floor} */
   #mapped: { weight: number; least: number } | undefined;
 
@@ -725,7 +725,7 @@ export class Folder {
       if (refused !== undefined) throw new ConvexError({ code: FLIPS.limit });
       if (
         ops.length > 0 &&
-        Hex.encode(Addressed.encode(field.applied, tie)) !==
+        Hex.encode(Addressed.encode(field.applied.ops, tie)) !==
           Hex.encode(Addressed.encode(record.ops, tie))
       )
         sent = false;
@@ -734,7 +734,7 @@ export class Folder {
           writer: row.writer,
           index: own,
           counter: record.counter,
-          ops: field.applied,
+          ...field.applied,
           ...(rank === undefined ? {} : { rank }),
         });
     }

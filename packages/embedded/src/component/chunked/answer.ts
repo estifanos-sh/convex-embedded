@@ -111,7 +111,7 @@ export class Answers {
       replaced ||
       sameVersion(version, control.version)
         ? undefined
-        : Folds.decode(control).since(version);
+        : Folds.decode(control).handed(version, held.router);
     if (folds !== undefined)
       return {
         kind: "followed",

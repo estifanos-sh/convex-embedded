@@ -88,6 +88,11 @@ export class Part {
     return this.#fold.applied;
   }
 
+  /** {@link Follow} */
+  get whole(): boolean {
+    return this.#fold.whole;
+  }
+
   undo(): void {
     this.#fold.revert();
   }

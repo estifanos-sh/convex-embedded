@@ -7,7 +7,9 @@ import type { Chunk } from "../../sequence/chunk/codec";
 import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
 import { Rank } from "../../sequence/chunk/rank";
+import type { Router } from "../../sequence/chunk/router";
 import { Addressed } from "./addressed";
+import { Later } from "./later";
 import { writerTie } from "./records";
 import { type Fields, stored } from "./store";
 import { type Version, sameVersion } from "./version";
@@ -21,6 +23,11 @@ export interface Landed {
   readonly counter: number;
   readonly ops: readonly Edited[];
   readonly rank?: Rank;
+}
+
+/** {@link Follow} */
+export interface Applied extends Landed {
+  readonly whole: boolean;
 }
 
 /** {@link Patch} */
@@ -46,6 +53,8 @@ interface Kept {
   readonly next: number;
   readonly entries: Uint8Array;
   readonly records: Uint8Array;
+  /** {@link Follow} */
+  readonly whole: boolean;
 }
 
 type Head = Pick<Fields<"chunkHeads">, "version" | "digest" | "folds">;
@@ -68,6 +77,7 @@ export class Folds {
         next: reader.u32(),
         entries: reader.bytes(),
         records: reader.bytes(),
+        whole: reader.bool(),
       });
     return new Folds(head, kept);
   }
@@ -78,7 +88,7 @@ export class Folds {
       landed,
       ...fold
     }: Pick<Kept, "digest" | "next" | "entries"> & {
-      readonly landed: readonly Landed[];
+      readonly landed: readonly Applied[];
     },
     { weight, room }: { readonly weight: number; readonly room: number },
   ): ArrayBuffer | undefined {
@@ -87,7 +97,12 @@ export class Folds {
     for (const each of landed) records.raw(Folds.#record(each));
     const folds = [
       ...this.kept,
-      { ...fold, nonce: this.head.version.nonce, records: records.finish() },
+      {
+        ...fold,
+        nonce: this.head.version.nonce,
+        records: records.finish(),
+        whole: landed.every(({ whole }) => whole),
+      },
     ];
     const encoded: Uint8Array[] = [];
     let held = 0;
@@ -114,9 +129,31 @@ export class Folds {
   }
 
   /** {@link Follow} */
+  handed(version: Version, router: Router): Folded[] | undefined {
+    const at = this.#at(version);
+    if (at === undefined) return undefined;
+    const later = new Later(router);
+    for (let next = this.kept.length - 1; next >= at; next -= 1) {
+      const fold = this.kept[next];
+      if (fold?.whole !== true) return undefined;
+      for (const landed of Folds.#landed(fold.records).reverse())
+        if (!later.leaves(landed)) return undefined;
+    }
+    return this.#past(at);
+  }
+
+  /** {@link Patch} */
   since(version: Version): Folded[] | undefined {
+    const at = this.#at(version);
+    return at === undefined ? undefined : this.#past(at);
+  }
+
+  #at(version: Version): number | undefined {
     const at = this.kept.length - (this.head.version.counter - version.counter);
-    if (at >= this.kept.length || !sameVersion(this.#from(at), version)) return undefined;
+    return at < this.kept.length && sameVersion(this.#from(at), version) ? at : undefined;
+  }
+
+  #past(at: number): Folded[] {
     return this.kept.slice(at).flatMap(({ next, entries, records }, past) => {
       const to = this.#from(at + past + 1);
       return to === undefined ? [] : [{ ...to, next, entries, records }];
@@ -139,6 +176,7 @@ export class Folds {
     out.u32(fold.next);
     out.bytes(fold.entries);
     out.bytes(fold.records);
+    out.bool(fold.whole);
     return out.finish();
   }
 

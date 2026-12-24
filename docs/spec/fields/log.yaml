@@ -1858,8 +1858,18 @@ Follow:
     ops and nothing of a record it flipped or a retracted one, each record's writer, index and
     rank, the fold's fronts and the incarnation its finish numbers from, which a kept fold leaves
     as it found it (fields/merge.yaml, Floor), and, of a held text, the router entry it gave each
-    chunk it wrote, all from the field's head (fields/merge.yaml, Floor); where its kept folds no longer reach the device's version, or the device names
-    none, it answers the documents written past that version, as a first follow's. A held text
+    chunk it wrote, all from the field's head (fields/merge.yaml, Floor);
+    where its kept folds no longer reach the device's version, one of them may not be handed, or the device names none, it answers the documents written past that
+    version, as a first follow's. A fold is handed only where every op of its records took effect
+    whole, putting, taking or marking each character it names under the key it stands under, which
+    the head keeps beside the fold, and where neither it nor a later one took a character it put or
+    wrote a mark it laid over on every character, so no answer holds a text or a value that no page
+    showed (`lean/Embedded/Told.lean`, `follow_untold`, `floor_handed`); one holding any op but an
+    insert, a delete or a mark is handed to none. A restore reads a fold whatever its handing
+    (mutations/revisions.yaml, Patch). Whoever may read the text now
+    can also work out from the documents how many characters were typed and removed beside what still
+    stands, where, and which device typed what is left, for they number each character as it was
+    typed, and never what the removed ones said. A held text
     applies each fold's records to the characters it holds and takes its router entries, reading
     no chunk (`applied_same`); a field of another kind, or a text holding another seed (Reseeded),
     folds the records over the chunks it holds by the fold the deployment's chunks are, then

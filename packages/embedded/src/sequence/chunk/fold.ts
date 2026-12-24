@@ -293,6 +293,8 @@ export class Fold {
   #kept = 0;
   #met = 0;
   #applied: Op[] | undefined;
+  /** {@link Follow} */
+  #whole = false;
   /** {@link Framed} */
   #rank: Rank | undefined;
   #op = 0;
@@ -426,7 +428,8 @@ export class Fold {
     this.#last = undefined;
     this.#owned.clear();
     if (this.#applied !== undefined) this.#applied = [];
-    if (this.content === "text" || this.content === "marks") {
+    this.#whole = this.content === "text" || this.content === "marks";
+    if (this.#whole) {
       for (const op of ops) this.step(op, names);
       return undefined;
     }
@@ -469,6 +472,26 @@ export class Fold {
   /** {@link Follow} */
   get applied(): readonly Op[] {
     return this.#applied ?? [];
+  }
+
+  /** {@link Follow} */
+  get whole(): boolean {
+    return this.#whole;
+  }
+
+  /** {@link Follow} */
+  #pieces(span: Span, names: readonly number[]): Span[] {
+    const pieces = this.current(span, names);
+    const [piece] = pieces;
+    if (
+      piece === undefined ||
+      pieces.length > 1 ||
+      piece.off !== span.off ||
+      piece.len !== span.len ||
+      !sameRun(piece.run, resolveRun(span.run, names))
+    )
+      this.#whole = false;
+    return pieces;
   }
 
   revert(): void {
@@ -550,14 +573,16 @@ export class Fold {
           const cut = scalarUnit(rest, span.len);
           let from = rest.slice(0, cut);
           rest = rest.slice(cut);
-          for (const piece of this.current(span, names)) {
+          for (const piece of this.#pieces(span, names)) {
             const at = scalarUnit(from, piece.len);
             const part = from.slice(0, at);
             from = from.slice(at);
             const chunk = this.chunk(incOf(piece.run));
             const ahead = chunk.ahead.chars;
+            const stood = chunk.text.chars;
             met.push(...chunk.place(this.router, textSeg(piece.run, piece.off, part)));
             this.#met += ahead - chunk.ahead.chars;
+            this.#whole &&= chunk.text.chars - stood === piece.len;
           }
         }
         this.#applied?.push(op);
@@ -566,17 +591,24 @@ export class Fold {
       }
       case "delete":
         for (const span of op.spans)
-          for (const piece of this.current(span, names))
-            this.#walked += this.chunk(incOf(piece.run)).strike(this.router, piece);
+          for (const piece of this.#pieces(span, names)) {
+            const chunk = this.chunk(incOf(piece.run));
+            const stood = chunk.text.chars;
+            this.#walked += chunk.strike(this.router, piece);
+            this.#whole &&= stood - chunk.text.chars === piece.len;
+          }
         this.#applied?.push(op);
         return;
       case "mark": {
         if (this.content !== "marks")
           throw new EmbeddedInvariantError("sequence: a mark on a container that holds no marks");
-        const pieces = op.spans.flatMap((span) => this.current(span, names));
+        const pieces = op.spans.flatMap((span) => this.#pieces(span, names));
         const id = op.value === undefined ? undefined : this.#painted(op.key, op.value, pieces);
-        for (const piece of pieces)
-          this.#walked += this.chunk(incOf(piece.run)).paint(this.router, piece, op.key, id);
+        for (const piece of pieces) {
+          const [walked, met] = this.chunk(incOf(piece.run)).paint(this.router, piece, op.key, id);
+          this.#walked += walked;
+          this.#whole &&= met === piece.len;
+        }
         this.#applied?.push(op);
         return;
       }
@@ -584,16 +616,19 @@ export class Fold {
         if (op.op.kind !== "delete") return unkinded(this.content);
         for (const span of op.op.spans) {
           const named = runAuthor(resolveRun(span.run, names));
-          for (const piece of this.current(span, names)) {
+          for (const piece of this.#pieces(span, names)) {
             const chunk = this.chunk(incOf(piece.run));
             const author = runAuthor(piece.run);
+            const stood = chunk.text.chars;
             if (named === undefined || author === undefined || author.order(named) !== 0) {
               this.#walked += chunk.strike(this.router, piece);
+              this.#whole &&= stood - chunk.text.chars === piece.len;
               continue;
             }
             const [walked, kept] = chunk.defer(this.router, piece);
             this.#walked += walked;
             this.#kept += kept;
+            this.#whole &&= stood - chunk.text.chars === piece.len;
           }
         }
         this.#applied?.push(op.op);
