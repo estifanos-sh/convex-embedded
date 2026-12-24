@@ -2,9 +2,10 @@
 // (comments removed) that each TypeScript side's roots export or name transitively, the bytes the
 // store's record codecs write for its samples, and the digest of the frames the sequence codec
 // writes for its fixed histories. A byte-format change made alike in both engines keeps every
-// signature and still breaks older deployed peers, so the encoder's output is digested in too; for
-// the same reason the bytecode the vendored QuickJS-ng writes for a fixed program, and a fixed
-// signed pack manifest's bytes, are digested into the `runtime` identity, since QuickJS reads
+// signature and still breaks older deployed peers, so the encoder's output is digested in too. For
+// the same reason the bytes the deployment's own writers store are digested into `wire`
+// (`stored.ts`), and the bytecode the vendored QuickJS-ng writes for a fixed program, and a fixed
+// signed pack manifest's bytes, into the `runtime` identity, since QuickJS reads
 // bytecode unchecked and the manifest is how a device trusts it. The QuickJS-ng patches, each
 // path with its bytes' digest in applied order, are digested in as well, since a patch can change
 // the interpreter's behaviour without changing the fixed program's bytecode. A peer link's bytes
@@ -23,6 +24,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
+
+import { runnerImport } from "vite-plus";
 
 import { SOURCES } from "../sources.ts";
 import { compare, sortByOrder } from "./digests.ts";
@@ -81,15 +84,9 @@ export const CRATES: Record<string, Crate[]> = {
 };
 // The wire's roots hold the component's schema: its tables' layout is the contract's
 // (docs/spec/storage/component/tables.md, Contract). The chunk fold holds the diff an outside
-// write's adoption mints by, which every reader of the field must share. The schema declares a
-// head's kept folds as bytes, so their fields are declared where they are encoded.
+// write's adoption mints by, which every reader of the field must share.
 const DECLARATIONS: Record<string, string[]> = {
-  wire: [
-    "src/sequence/op.ts",
-    "src/component/schema.ts",
-    "src/component/chunked/folds.ts",
-    "src/sequence/chunk/fold.ts",
-  ],
+  wire: ["src/sequence/op.ts", "src/component/schema.ts", "src/sequence/chunk/fold.ts"],
   link: [],
   storage: [
     "src/storage/call.ts",
@@ -148,6 +145,8 @@ export interface Surfaces {
   typescript: Record<string, Record<string, string>>;
   records: string;
   frames: string;
+  /** The digest of the bytes the deployment's stored layouts are written as (`stored.ts`). */
+  stored: string;
   bytecode: string;
   patches: [path: string, sha256: string][];
   linked: { groups: string; crates: [name: string, version: string, checksum: string][] };
@@ -219,6 +218,13 @@ export const surfaces = async (root: string, target: string): Promise<Surfaces> 
   )?.executable;
   if (derive === undefined) throw new Error("Cargo reported no derive binary");
   const run = (what: string): string => read(derive, [what], { cwd: root });
+  const { Stored } = (
+    await runnerImport<typeof import("./stored.ts")>(join(import.meta.dirname, "stored.ts"), {
+      configFile: false,
+      logLevel: "silent",
+      root: join(root, "packages/embedded"),
+    })
+  ).module;
   const patches = (SOURCES.find((each) => each.name === "quickjs-ng")?.patches ?? []).map(
     (path): [string, string] => [
       path,
@@ -232,6 +238,7 @@ export const surfaces = async (root: string, target: string): Promise<Surfaces> 
     typescript: declarations(root),
     records: run("records"),
     frames: createHash("sha256").update(run("frames")).digest("hex"),
+    stored: createHash("sha256").update(Stored.lines()).digest("hex"),
     bytecode: createHash("sha256").update(run("bytecode")).digest("hex"),
     patches,
     linked: { groups: run("groups"), crates: linked(root) },

@@ -316,6 +316,14 @@ export class Receipts {
   }
 
   /** {@link Twice} */
+  static written(this: void, outcome: ForwardOutcome): { text: string } | { refusal: string } {
+    const written = (kept: Value) => JSON.stringify(convexToJson(kept));
+    return "value" in outcome
+      ? { text: written(outcome.value) }
+      : { refusal: written(outcome.refused) };
+  }
+
+  /** {@link Twice} */
   static async keep(
     this: void,
     db: MutationCtx["db"],
@@ -324,11 +332,12 @@ export class Receipts {
     outcome: ForwardOutcome,
   ): Promise<void> {
     const key = { writer, ready: (row?.readyThrough ?? -1) + 1, forwarded };
-    const text = JSON.stringify(convexToJson("value" in outcome ? outcome.value : outcome.refused));
+    const written = Receipts.written(outcome);
+    const text = "text" in written ? written.text : written.refusal;
     const kept = (part: number, slice: string) => ({
       ...key,
       part,
-      ...("value" in outcome ? { text: slice } : { refusal: slice }),
+      ...("text" in written ? { text: slice } : { refusal: slice }),
     });
     const bare = DocumentSize.measure(kept(Number.MAX_SAFE_INTEGER, ""), LIMITS.longestId);
     const refused = DocumentSize.refusal(bare + CHARACTER_BYTES);

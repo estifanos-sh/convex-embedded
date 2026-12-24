@@ -339,6 +339,7 @@ export class Contract {
     }
     const derived: Record<string, unknown> = { contract: name, declared, compiled };
     if (name === "wire" || name === "link") derived.frames = surfaces.frames;
+    if (name === "wire") derived.stored = surfaces.stored;
     if (name === "link") derived.linked = surfaces.linked;
     if (name === "runtime") {
       derived.bytecode = surfaces.bytecode;

@@ -196,8 +196,8 @@ Frozen:
     suite beside this one (Suited), every later version reads each suite it declares, and no
     contract rotation makes one unreadable; beside storage/outbox.md's Frozen and
     sync/upgrade.yaml's Envelope, one of Principle 9's three frozen surfaces. Before 1.0 nothing of
-    them is frozen: a change to a layout rotates the `storage` and `host` identities it is folded
-    into (Layouts) like any contract, and a build reads only the layouts it declares. A later fact about a layout is a variant added beside the others, never a field added
+    them is frozen: a change to a layout rotates the `storage`, `host` and `wire` identities it is
+    folded into (Layouts) like any contract, and a build reads only the layouts it declares. A later fact about a layout is a variant added beside the others, never a field added
     to one: an addition leaves every earlier entry's bytes, signature and digest as they were, and a
     reader before it refuses the new tag as out of range, so a store that held one is never read by
     a version that cannot verify it.
@@ -661,7 +661,8 @@ Layouts:
     The sealed layouts, the one declaration of them: a keyring's log entries and their ops, a wrap,
     a sender record, an envelope's header and what a value's envelope names beside it
     (sync/keys.yaml, Keyring). `tools/generate.ts` generates their types and binary codecs
-    (`crates/seal/src/layout.rs`) and folds them into the `storage` and `host` identities. From 1.0 every
+    (`crates/seal/src/layout.rs`) and folds them into the `storage` and `host` identities, and the
+    bytes the component holds of them into `wire` (sync/contracts.yaml, Stored). From 1.0 every
     sealed layout is frozen (fields/sealed.yaml, Frozen): a member's device wrote it under a key no
     later version can re-seal, so a change is a new layout beside this one, never an edit of it. A
     `Name`'s strings are bounded by Convex's own identifier and id lengths, and a longer one is refused `limitExceeded`, never cut. A wrap's keyring, key, member

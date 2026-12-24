@@ -119,6 +119,15 @@ Requests:
     enforce: rows per page and the characters of a settlement's reason.
   from: [principles.OnePath]
 
+Stored:
+  rule: >-
+    `wire` digests the bytes the deployment's writers write, for fixed values, into each column of
+    bytes or packed text a component table or an application's row holds
+    (`tools/contract/stored.ts`), which a schema declares as bytes or text alone. A column written
+    in another order rotates it, and generation fails while a column of either is neither sampled
+    nor named as holding no layout.
+  from: [Derived, storage/component/tables.Contract, principles.NoCompat]
+
 Domains:
   rule: >-
     `DIGEST_DECLARATION` is the one declaration of every hash domain. `tools/generate.ts` evaluates

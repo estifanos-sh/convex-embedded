@@ -27,4 +27,5 @@ No app table's schema gains a field.
 The component's state is one wire contract's: a rotation clears all of it but each row's lineage and
 each field's value, which it places again (sync/reset.md, Kept), so no other state one
 contract wrote is read by another's code. The wire contract's identity digests the component's
-tables as their schema declares them, so a change of their layout rotates it.
+tables as their schema declares them and what their columns of bytes and packed text are written as
+(docs/spec/sync/contracts.yaml, Stored), so a change of their layout rotates it.
