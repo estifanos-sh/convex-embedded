@@ -516,14 +516,13 @@ Unlogged:
 Holds:
   rule: >-
     A field is held when the chunk core keys every container its kind declares: a text, a rich
-    text, a set, a count, a list or tree whose item is a plain value or an object whose declared keys are counts,
-    sets, cells and maps of those, or a map whose fields are cells, values or such kinds, on both
-    sides by one test of the kind. An object item holds its declared keys as its own entries,
+    text, a set, a count, a list or tree whose item is a plain value or an object whose declared keys are texts,
+    rich texts, counts, sets, cells and maps of the last three, or a map whose fields are cells, values or such
+    kinds, on both sides by one test of the kind; every other field is the field log's. An item's text or rich
+    text is a container of its own (fields/kinds.yaml, Composed). An object item holds its other declared keys as its own entries,
     spelled in its list chunk after its value and folded by the keyed law a keyed container's
     entries are, their framed floors beside them (fields/kinds.yaml, Values), so a write of one item
-    touches that item's chunk alone and the field's containers stay those its kind declares. A list
-    or tree whose items nest a text, rich text, list or tree, or a map holding one, stays the field
-    log's, for an item holds entries and no container. The
+    touches that item's chunk alone. The
     base a device diffs a write against at the version its client was handed (fields/base.yaml,
     Device) stands in the head's current incarnations: each landing after that version is taken back
     by ops in the keys it stood in, its sequence containers' chars, items and nodes it added dropped

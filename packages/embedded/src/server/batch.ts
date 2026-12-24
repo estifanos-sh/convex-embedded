@@ -476,6 +476,9 @@ export const startedValidator = () =>
         address: v.array(v.string()),
         router: v.bytes(),
         directory: v.optional(v.bytes()),
+        /** docs/spec/fields/kinds.yaml, Composed */
+        docs: v.optional(v.array(v.object({ inc: v.number(), chunk: v.bytes() }))),
+        maps: v.optional(v.array(v.bytes())),
       }),
     ),
     chunks: v.array(v.object({ inc: v.number(), chunk: v.bytes() })),

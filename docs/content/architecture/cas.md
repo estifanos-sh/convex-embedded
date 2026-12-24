@@ -71,8 +71,7 @@ value the mutation found, its base, which the engine computes by diffing
 stand on. The deployment keeps a field one of two ways, and the comparison reads a little
 differently for each.
 
-A field kept as a log (a rich text, a list or tree whose items nest a text, list or tree, or a map
-holding one) is compared against the base the device wrote on. The replay's reads of that field answer the base as
+A field kept as a log (a list or tree whose items nest a list or tree, or a map holding one) is compared against the base the device wrote on. The replay's reads of that field answer the base as
 the device read it, while its plain reads answer the deployment's current state
 (`docs/spec/fields/merge.yaml`, Reads). Then:
 

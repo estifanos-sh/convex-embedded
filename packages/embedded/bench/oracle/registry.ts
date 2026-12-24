@@ -412,18 +412,23 @@ export class Registry {
     const returned: unknown = Reflect.get(Object(registration), "exportReturns");
     if (typeof exported !== "function" || typeof returned !== "function")
       throw new EmbeddedInvariantError(`oracle: ${name}'s validators not exported`);
-    // A push declares its returns too, though no call here is held to them.
-    new Validator(String(Reflect.apply(returned, registration, [])));
     const inside =
       this.component(name) || [...this.#mounts].some((held) => name.startsWith(`${held}/`));
-    const validator = new Validator(
-      String(Reflect.apply(exported, registration, [])),
-      inside ? undefined : this.store.refusals?.owner,
+    const [validator, returns] = [exported, returned].map(
+      (each) =>
+        new Validator(
+          String(Reflect.apply(each, registration, [])),
+          inside ? undefined : this.store.refusals?.owner,
+        ),
     );
     const run: Handler = async (ctx, args) => {
-      const refused = validator.refusal(args);
+      const refused = validator?.refusal(args);
       if (refused !== undefined) throw new Unrun(`ArgumentValidationError: ${refused}`);
-      return await Promise.resolve(Reflect.apply(held, undefined, [ctx, args]));
+      const answer: unknown = await Promise.resolve(Reflect.apply(held, undefined, [ctx, args]));
+      const unanswered = returns?.refusal(answer);
+      if (unanswered !== undefined)
+        throw new ApplicationError(`ReturnsValidationError: ${unanswered}`);
+      return answer;
     };
     this.#handlers.set(name, { kind, run });
   }

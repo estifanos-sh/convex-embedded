@@ -55,23 +55,9 @@ const succeeded = async (
   };
 };
 
-const shippedValidator = () =>
-  startedValidator().extend({
-    nested: v.array(
-      v.object({
-        address: v.array(v.string()),
-        router: v.bytes(),
-        directory: v.optional(v.bytes()),
-        /** docs/spec/fields/kinds.yaml, Composed */
-        docs: v.optional(v.array(v.object({ inc: v.number(), chunk: v.bytes() }))),
-        maps: v.optional(v.array(v.bytes())),
-      }),
-    ),
-  });
-
 const shipped = (
   answer: Extract<Chunks, { kind: "started" }>,
-): Infer<ReturnType<typeof shippedValidator>> => ({
+): Infer<ReturnType<typeof startedValidator>> => ({
   kind: "started",
   control: answer.control,
   seed: answer.seed,
@@ -228,7 +214,7 @@ export const hosted = mutation({
 const answered = () =>
   v.union(
     v.object({ kind: v.literal("unstarted") }),
-    shippedValidator().extend({ adopted: v.boolean() }),
+    startedValidator().extend({ adopted: v.boolean() }),
     followedValidator(),
     refusedFollowValidator(),
     renewedFollowValidator(),
