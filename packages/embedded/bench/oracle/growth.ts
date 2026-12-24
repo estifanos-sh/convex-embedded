@@ -4911,13 +4911,14 @@ export class Growth {
   }
 
   /** docs/spec/fields/disclosure.yaml, Capability: a follow under a page's capability answers
-   * nothing its snapshot did not cover ({@link Replay.disclosed}). */
+   * nothing its snapshot did not cover ({@link Replay.disclosed}), and a writer the application
+   * refuses learns nothing of another's write ({@link Replay.barred}). */
   static async disclosed(
     this: void,
     _found: (red: Red) => void,
     print: (line: string) => void,
   ): Promise<{ pairs: number; failed: number }> {
-    const failure = await new Replay(SEED).disclosed();
+    const failure = (await new Replay(SEED).disclosed()) ?? (await new Replay(SEED).barred());
     if (failure === undefined) return { pairs: 0, failed: 0 };
     print(
       `growth: RED deployment disclosed: ${failure.check}: ${failure.message}; replay: sweep disclosed`,

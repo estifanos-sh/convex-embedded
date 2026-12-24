@@ -352,6 +352,7 @@ const NAMES = [
   "thrown",
   "caught",
   "repeated",
+  "admitted",
   "skimmed",
   "branched",
   "idle",
@@ -399,6 +400,7 @@ const NAMES = [
   "mend",
   "strict",
   "doubled",
+  "barred",
   "denied",
   "memoing",
   "span",
@@ -546,6 +548,7 @@ const QUERIES: ReadonlySet<string> = new Set([
   "thrown",
   "caught",
   "repeated",
+  "admitted",
   "branched",
   "count",
   "echoed",
@@ -1437,6 +1440,14 @@ const notes = {
     args: { paginationOpts: paginationOptsValidator },
     handler: async (ctx, { paginationOpts }) =>
       await ctx.db.query("filings").paginate(paginationOpts),
+  }),
+  /** docs/spec/fields/disclosure.yaml, Capability: a note, and nothing to a reader its `label` bars. */
+  admitted: replicated.query({
+    args: { id: v.id("notes") },
+    handler: async (ctx, { id }) => {
+      const row = await ctx.db.get("notes", id);
+      return row === null || row.label === "barred" ? null : row;
+    },
   }),
   /** docs/spec/queries/pagination.yaml, Grown: one row returned `times` times, so the answer holds
    * it once while the handler's value holds it every time. */
@@ -2997,6 +3008,20 @@ const notes = {
     args: { id: v.id("notes"), body: v.string() },
     handler: async (ctx, { id, body }) => {
       await ctx.db.patch("notes", id, { body, [TEXTS[0]]: body });
+      return null;
+    },
+  }),
+  /** docs/spec/fields/log.yaml, Unshown: a write of a held body by a caller its note's `label` bars,
+   * whom the application refuses, or `quiet` answers alike, once it has checked the body it was
+   * sent. */
+  barred: replicated.mutation({
+    args: { id: v.id("notes"), body: v.string(), most: v.number(), quiet: v.boolean() },
+    handler: async (ctx, { id, body, most, quiet }) => {
+      if (body.length > most) throw new ConvexError("TOO_LONG");
+      const row = await ctx.db.get("notes", id);
+      if (row?.label === "barred" && quiet) return null;
+      if (row?.label === "barred") throw new ConvexError("NOT_A_MEMBER");
+      await ctx.db.patch("notes", id, { body });
       return null;
     },
   }),

@@ -6646,7 +6646,9 @@
       }
     ],
     "entropy": 226,
-    "seeds": [226],
+    "seeds": [
+      226
+    ],
     "owner": "lost spaces (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
     "cause": "an unslot leaves device 1's borne keyless root unsent, its append in flight when the reset ends the session; the emptying reopen keeps no proposal of it, so no later driver sends the root and the page it roots never shows (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Kept). Read at quiet (audit, T-01a29208-74ac): device 1 stands in its own partition and its outbox there still holds the invite space's spaces:create unanswered, so no call waits on another account's session; not the partitioned wait of entropy 96 and 178"
   },
@@ -8964,7 +8966,9 @@
       }
     ],
     "entropy": 2,
-    "seeds": [2],
+    "seeds": [
+      2
+    ],
     "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42), sealing (T-01a29208-8234-7692-980d-dcae0bac257d): format 26",
     "cause": "the private space's keyring root is a borne append (_embedded/keyrings:append carried by spaces:create) its device's held keys sent and the reset's session end answered unanswered; retype and visit keep spaces:create unsent behind them, and after the emptying reopen the outbox replays it with empty seals, since production writes Seals::default() (crates/kernel/src/handlers/state.rs, pushed; crates/kernel/src/hosted.rs) and no driver reads them, so no driver is handed the root again and the space's keyring is never filed (docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne)"
   },
@@ -10083,7 +10087,9 @@
       }
     ],
     "entropy": 70,
-    "seeds": [70],
+    "seeds": [
+      70
+    ],
     "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
     "cause": "seed 70: device 0, unslotted after making a private space, holds its queue until its keys load: the space's first Key trails until they do, and the device's sender record under that generation trails the Key (docs/spec/sync/keys.yaml, Borne), so the page made in the space, which seals under that record, and the retype queued behind it wait (docs/spec/sync/keys.yaml, Ordered) and land after the relaunch; to end: an unslotted device sends its root's trailing calls from the bytes it signed and kept (coordinator, 2026-12-23, once E1 agrees)"
   },
@@ -10278,7 +10284,9 @@
       }
     ],
     "entropy": 128,
-    "seeds": [128],
+    "seeds": [
+      128
+    ],
     "owner": "display redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
     "cause": "seed 128: a refused keystroke on a page with an earlier savepoint is kept, but online the page never says it was refused. rev:newest reads the savepoint and the newer refusal and returns the refusal, so the savepoint joins the rows the device's run read and did not return, though this page's own answer returned it whole; the digest of that set then never matches the deployment's, whose run returns the savepoint, and its copy answers instead (docs/spec/queries/watches.yaml, Unreturned; docs/spec/mutations/revisions.yaml, Listed, Own; crates/kernel/src/watches/hosted/serve.rs, digest). With revision rows left out of the digest the tape holds; without the savepoint it holds too"
   },
@@ -10575,7 +10583,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a deployment mutation carried across the emptying stays carried while the reopened store reads the unauthenticated partition before its account is admitted again (docs/spec/sync/auth/switch.yaml, PartitionedLane; docs/spec/sync/reset.md, Carried); was: seed 163: a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -10602,7 +10612,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a deployment mutation carried across the emptying stays carried while the reopened store reads the unauthenticated partition before its account is admitted again (docs/spec/sync/auth/switch.yaml, PartitionedLane; docs/spec/sync/reset.md, Carried); was: seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -11368,5 +11380,47 @@
     "gate": "sealer: a row rooted again after its unkeyed root was reaped repeated",
     "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
     "cause": "as the successors one device signs: the root it signs of a row whose unkeyed root was reaped is that root again, byte for byte (docs/spec/sync/keys.yaml, Succeeded). The same nonce ends it"
+  },
+  {
+    "side": "replay",
+    "check": "barred stale",
+    "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "a writer whose page no longer returns the note, and whom its mutation refuses, pushes a record over the last body he was shown. The crossing after his run compares the argument the run was handed with the one it prepares from the head, and answers `stale` before the run's own error (packages/embedded/src/component/crossing.ts, #judged): `stale` where another replica wrote the body since, NOT_A_MEMBER where nobody did, so he learns that a text he may no longer read was changed (principles.Authorization). A handler that threw is answered `stale` because it may have thrown on the old argument (docs/spec/fields/log.yaml, Prepared)"
+  },
+  {
+    "side": "replay",
+    "check": "barred outside",
+    "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "as `barred stale`, where a write outside Embedded seeded the body again: preparing the record throws `embeddedRekey` (packages/embedded/src/component/chunked/fold.ts) before the run's own error is read, where nobody's write leaves NOT_A_MEMBER"
+  },
+  {
+    "side": "replay",
+    "check": "barred forged",
+    "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "a record whose ops name the writer at the index past its own is refused as it is prepared, before the application's own refusal is read, and the refusal's reason tells whether that index is held: `unnamed` and 1 writers where nobody else wrote the body, and 2 writers and four bytes of the other writer's tie where another replica did (packages/embedded/src/component/chunked/head.ts, admit and reason). The application's NOT_A_MEMBER is never answered"
+  },
+  {
+    "side": "replay",
+    "check": "barred claimed",
+    "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "a push believes a record that says it was answered `stale` (`v`, docs/spec/sync/push.yaml, Resent) and hands its first run the text it prepares from the head (packages/embedded/src/server/call.ts, #stepped). A handler that checks the length of its argument before it checks its caller then answers a barred writer for the hidden text: TOO_LONG where another replica wrote the body since, NOT_A_MEMBER where nobody did. He chooses how much he adds, so record by record he reads its length, or whatever else the handler checks first"
+  },
+  {
+    "side": "replay",
+    "check": "barred quiet",
+    "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "as `barred stale`, where the application drops the write and returns: `stale` where another replica wrote the body since, and the record's ran answer where nobody did, though the run never wrote the body the push compares"
+  },
+  {
+    "side": "replay",
+    "check": "barred unread",
+    "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "as `barred stale`, for a writer no page ever handed the note, who knows only its id: his record keyed on the empty text the note began as is answered `stale` once anyone has typed in it, and NOT_A_MEMBER while nobody has, so the bit needs no capability and no earlier reading"
+  },
+  {
+    "side": "replay",
+    "check": "barred follow",
+    "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "a follow the writer keeps open under the capability his last page handed him, the page returning the note no more, answers `started` while nobody writes the body and `renew` once anyone does (packages/embedded/src/component/sequenced/capabilities.ts, bound), so he learns that a text he may no longer read was changed, as often as he asks and with no push. The capability rule names it a stop on later state and says nothing of the change itself (docs/spec/fields/disclosure.yaml, Capability; docs/spec/fields/feeds.yaml, Renewed); whether that one bit is allowed is Robel's to decide"
   }
 ]

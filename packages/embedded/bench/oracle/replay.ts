@@ -55,6 +55,7 @@ import { type Anchor, type Op, writeBody, writeWrap } from "../../src/lib/sealed
 import { type Append, Keyrings, SIGNED_ENTRY } from "../../src/component/keyring";
 import { CLEARED } from "../../src/component/contract";
 import { Author } from "../../src/sequence/chunk/author";
+import { Tie } from "../../src/sequence/chunk/tie";
 import type { Edited } from "../../src/sequence/chunk/fold";
 import { Row as Chunk } from "../../src/sequence/chunk/op";
 import { emptyValue, type Kind } from "../../src/sequence/schema";
@@ -408,6 +409,7 @@ interface Sent {
     | "mend"
     | "strict"
     | "doubled"
+    | "barred"
     | "denied"
     | "memoing"
     | "filing"
@@ -505,6 +507,14 @@ interface Viewed {
   readonly rowId: string;
   readonly writer: string;
 }
+
+/** The capabilities a read's answer handed for a row's fields. */
+type Capped = ReadonlyMap<string, { cap: string; upTo: bigint }>;
+
+/** The ways {@link Replay.barred}'s writer pushes: over a body another replica wrote or an outside
+ * write seeded again, ops naming another author, a record he says was answered `stale`, or
+ * one the application answers without writing it. */
+type Barred = "stale" | "outside" | "forged" | "claimed" | "quiet" | "unread";
 
 /** The claimed calls of `tallied`'s check. */
 type Claimed = "tally" | "thenned" | "told" | "retally" | "recount" | "staled";
@@ -636,6 +646,7 @@ export class Replay {
   /** The `opened` record's answered error. */
   #opened: Value | undefined;
   #doubled: Value | undefined;
+  #barred: Value | undefined;
   /** Each answered record's outcome, code and refusal, by counter. */
   readonly #answers = new Map<number, string>();
   /** The last counter the device spent: a replica's first record is its push 0. */
@@ -6162,9 +6173,9 @@ export class Replay {
       if (listed)
         this.#fail(
           "refused",
-          `${said} answered as one naming no row: delete its row ${check} in bench/oracle/reds.json`,
+          `${said} answered alike: delete its row ${check} in bench/oracle/reds.json`,
         );
-    } else if (!listed) this.#fail("refused", `${said} answered ${row}, one naming no row ${none}`);
+    } else if (!listed) this.#fail("refused", `${said} answered ${row}, its twin ${none}`);
   }
 
   /** The row `reds.json` lists for `check` (side `replay`). */
@@ -7860,6 +7871,198 @@ export class Replay {
     }
   }
 
+  /** The capability each field of the row `id` is handed by a read of `name`. */
+  async #disclosing(id: string, name: string, args: Record<string, Value>): Promise<Capped> {
+    const page = await this.#landed(`${Transport.READS}/notes:${name}`, {
+      [Transport.READ]: { kind: "open" },
+      [Transport.ARGS]: args,
+    });
+    const caps = new Map<string, { cap: string; upTo: bigint }>();
+    const upTo = valueField(page, "upTo");
+    for (const change of valueItems(valueField(page, "changes") ?? []))
+      if (valueField(change, "rowId") === id && typeof upTo === "bigint")
+        for (const held of valueItems(valueField(change, "caps") ?? [])) {
+          const field = valueText(valueField(held, "field"));
+          const handed = fieldValue(valueField(change, "fields"), field);
+          if (handed === undefined)
+            this.#fail("read", `a page capped ${field} it handed no value of`);
+          caps.set(field, { cap: Seal.held(valueText(valueField(held, "tag")), handed), upTo });
+        }
+    return caps;
+  }
+
+  /** The kind a follow of the row `id`'s field `name` answers under `caps`. */
+  async #following(id: string, caps: Capped, name: string): Promise<string> {
+    const handed = caps.get(name);
+    if (handed === undefined) this.#fail("read", `the page disclosed no ${name}`);
+    const answer = Registry.value(
+      await this.#registry.query("embedded:pull", {
+        request: {
+          kind: "follow",
+          writer: WRITER,
+          rows: [
+            {
+              table: App.TABLE,
+              rowId: id,
+              fields: [{ name, field: Lineage.ref(App.TABLE, id, name), ...handed }],
+            },
+          ],
+        },
+      }),
+    );
+    const [row] = valueItems(valueField(answer, "follow"));
+    const [field] = valueItems(row ?? null);
+    return valueText(valueField(field ?? null, "kind"));
+  }
+
+  /** What {@link barred}'s record is answered, and sent again, and what a follow under the
+   * capability he was last handed answers: another replica having written the body since
+   * (`written`), or another note's. */
+  async #answeredBarred(
+    way: Barred,
+    written: boolean,
+  ): Promise<{ readonly answered: string; readonly followed: string }> {
+    const beside = await this.#grown();
+    // A writer no page handed the note keys his record on the empty text it began as.
+    const stranger = way === "unread" ? "e8".repeat(16) : undefined;
+    const { key, id, viewed } =
+      stranger === undefined ? await this.#grown() : { ...(await this.#inserted()), viewed: "" };
+    const caps = await this.#disclosing(id, "admitted", { id });
+    if (!caps.has("body")) this.#fail("read", "the note was never disclosed to him");
+    await this.#registry.mutation("notes:label", { id, label: "barred" });
+    await this.#registry.drain(JOBS);
+    const viewing = await this.#view(key, "body", new Map(), new Map(), stranger);
+    const on = written ? { key, id, viewed } : beside;
+    const theirs = `${on.viewed}theirs`;
+    if (way === "outside")
+      await this.#store.write(async (ctx) => {
+        await ctx.app.patch(on.id, { body: theirs });
+      });
+    else {
+      const other = "e7".repeat(16);
+      const view = await this.#view(on.key, "body", new Map(), new Map(), other);
+      const held = [{ ...(await this.#held(view, "body", theirs, 0)), argument: "body" }];
+      const args = { id: on.id, body: theirs };
+      const sent = this.#sent("jot", args, 0, on.key, false, held, undefined, () => undefined);
+      await this.#push([{ ...sent, asked: true }], other);
+      await this.#registry.drain(JOBS);
+    }
+    if (this.#rowValue(on.key, "body") !== theirs)
+      this.#fail("threw", `the other write never landed, answered ${this.#answers.get(0)}`);
+    if ((await this.#disclosing(id, "admitted", { id })).size > 0)
+      this.#fail("read", "the note is still disclosed to the writer it bars");
+    const followed = await this.#following(id, caps, "body");
+    const body = `${viewed}his`;
+    if (stranger === undefined) this.#counter += 1;
+    const counter = stranger === undefined ? this.#counter : 0;
+    const tie = writerTie(viewing.writer);
+    // A deletion of what the writer at the index past his own typed, under a tie no writer has.
+    const past = Author.device(viewing.own + 1);
+    const spelled =
+      way === "forged"
+        ? viewing.field
+            .diff(body, Author.device(viewing.own), tie, this.#offs)
+            .map(({ address, ops }) => ({
+              address: [...address],
+              row: buffer(
+                new Chunk(
+                  ops.map(({ spans }) => ({
+                    kind: "delete",
+                    spans: spans.map((span) => ({
+                      ...span,
+                      run: span.run.map((element) =>
+                        element.kind === "at"
+                          ? { ...element, author: past, tie: new Tie(7, 7) }
+                          : element,
+                      ),
+                    })),
+                  })),
+                ).encode(Chunk.OWN, tie),
+              ),
+            }))
+        : undefined;
+    const held = {
+      ...(await this.#held(viewing, "body", body, counter)),
+      ...(spelled === undefined ? {} : { rows: spelled }),
+      argument: "body",
+    };
+    const his = this.#sent(
+      "barred",
+      { id, body, most: body.length, quiet: way === "quiet" },
+      counter,
+      key,
+      false,
+      [held],
+      undefined,
+      () => undefined,
+    );
+    const answered: string[] = [];
+    for (let sent = 0; sent < 2; sent += 1) {
+      this.#barred = undefined;
+      try {
+        await this.#push(
+          [{ ...his, asked: true, ...(way === "claimed" ? { prepared: true as const } : {}) }],
+          stranger,
+        );
+        answered.push(JSON.stringify(this.#barred ?? null, int64s));
+      } catch (error) {
+        if (error instanceof Stop) throw error;
+        answered.push(`threw ${message(error)}`);
+      }
+    }
+    return { answered: answered.join(", again "), followed };
+  }
+
+  /** docs/spec/fields/log.yaml, Unshown; principles.Authorization: a writer the application refuses,
+   * shown a note's body before it barred him, pushes his record over that body himself, as no honest
+   * device does. His answer is the same whether or not another replica wrote the body since: where
+   * its argument is prepared from the head's, where an outside write seeded the body again, and where
+   * his ops name another author's items, and where he says his record was answered `stale`, so that
+   * the application checks the length of the text the head prepares; where the application drops his
+   * write without refusing it; and where he was never shown the note and knows only its id. */
+  async barred(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const ways: [Barred, string][] = [
+            ["stale", "a barred writer's record over the body he last saw"],
+            ["outside", "a barred writer's record over a body seeded again outside"],
+            ["forged", "a barred writer's record of another author's items"],
+            ["claimed", "a barred writer's record he says to prepare first"],
+            ["quiet", "a barred writer's record the application drops without a word"],
+            [
+              "unread",
+              "a record of a writer never shown the note, over the empty text it began as",
+            ],
+          ];
+          for (const [way, said] of ways) {
+            const written = await new Replay(this.seed).#answeredBarred(way, true);
+            const alone = await new Replay(this.seed).#answeredBarred(way, false);
+            this.#say(
+              `barred ${way}: written ${written.answered}, followed ${written.followed}; alone ${alone.answered}, followed ${alone.followed}`,
+            );
+            if (way !== "forged" && way !== "quiet" && !alone.answered.includes("NOT_A_MEMBER"))
+              this.#fail("threw", `${said}, nobody else writing it, answered ${alone.answered}`);
+            this.#alike(`barred ${way}`, `${said}, another's write since,`, [
+              written.answered,
+              alone.answered,
+            ]);
+            if (way === "stale")
+              this.#alike(
+                "barred follow",
+                "a follow under his last page's capability, another's write since,",
+                [written.followed, alone.followed],
+              );
+          }
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   /** What `name` answers `args`, or the text of its refusal. */
   /** docs/spec/sync/pages.yaml, Chunked: a read's answer as the device lands it, each later chunk
    * read at its index, every chunk naming one digest and the text they spell digesting to it. */
@@ -7945,52 +8148,13 @@ export class Replay {
           await this.#settle();
           const id = this.#ids.get(key);
           if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
-          const disclose = async (): Promise<Map<string, { cap: string; upTo: bigint }>> => {
-            const page = await this.#landed(`${Transport.READS}/notes:listed`, {
-              [Transport.READ]: { kind: "open" },
-              [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, fail: false },
+          const disclose = async (): Promise<Capped> =>
+            await this.#disclosing(id, "listed", {
+              paginationOpts: { numItems: 1, cursor: null },
+              fail: false,
             });
-            const caps = new Map<string, { cap: string; upTo: bigint }>();
-            const upTo = valueField(page, "upTo");
-            for (const change of valueItems(valueField(page, "changes") ?? []))
-              if (valueField(change, "rowId") === id && typeof upTo === "bigint")
-                for (const held of valueItems(valueField(change, "caps") ?? [])) {
-                  const field = valueText(valueField(held, "field"));
-                  const handed = fieldValue(valueField(change, "fields"), field);
-                  if (handed === undefined)
-                    this.#fail("read", `a page capped ${field} it handed no value of`);
-                  caps.set(field, {
-                    cap: Seal.held(valueText(valueField(held, "tag")), handed),
-                    upTo,
-                  });
-                }
-            return caps;
-          };
-          const follow = async (
-            caps: ReadonlyMap<string, { cap: string; upTo: bigint }>,
-            name: string,
-          ): Promise<string> => {
-            const handed = caps.get(name);
-            if (handed === undefined) this.#fail("read", `the page disclosed no ${name}`);
-            const answer = Registry.value(
-              await this.#registry.query("embedded:pull", {
-                request: {
-                  kind: "follow",
-                  writer: WRITER,
-                  rows: [
-                    {
-                      table: App.TABLE,
-                      rowId: id,
-                      fields: [{ name, field: Lineage.ref(App.TABLE, id, name), ...handed }],
-                    },
-                  ],
-                },
-              }),
-            );
-            const [row] = valueItems(valueField(answer, "follow"));
-            const [field] = valueItems(row ?? null);
-            return valueText(valueField(field ?? null, "kind"));
-          };
+          const follow = async (caps: Capped, name: string): Promise<string> =>
+            await this.#following(id, caps, name);
           const first = await disclose();
           if (first.has("t1"))
             this.#fail("read", "a page handed a capability for t1, absent at its snapshot");
@@ -8029,7 +8193,7 @@ export class Replay {
               `a follow under the capability a page disclosed at its snapshot answered body ${after}, after body changed past that snapshot`,
             );
           const tail = async (
-            caps: ReadonlyMap<string, { cap: string; upTo: bigint }>,
+            caps: Capped,
             cursor: Value,
           ): Promise<{ rows: number; upTo: Value; cursor: Value }> => {
             const handed = caps.get("body");
@@ -8649,6 +8813,7 @@ export class Replay {
       record.name === "jot" ||
       record.name === "strict" ||
       record.name === "doubled" ||
+      record.name === "barred" ||
       record.name === "memoing" ||
       record.name === "span" ||
       record.name === "tag" ||
@@ -8765,6 +8930,7 @@ export class Replay {
       this.#forge = valueField(answer, "error");
     if (record.name === "opened") this.#opened = valueField(answer, "error");
     if (record.name === "doubled") this.#doubled = valueField(answer, "error");
+    if (record.name === "barred") this.#barred = answer;
     if (record.asked === true) return;
     this.#verdicts.set(
       record.counter,
