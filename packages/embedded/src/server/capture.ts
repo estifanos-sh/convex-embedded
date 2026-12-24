@@ -240,7 +240,7 @@ export class Capture implements HostedReader {
     const beside = this.tally?.beside(ctx) ?? ctx;
     this.ask = beside;
     this.meter = new Meter(ctx);
-    this.bounds = bounds ?? new Bounds(ctx, installation.component.rows.span);
+    this.bounds = bounds ?? new Bounds(ctx, installation.component.rows.page);
     this.lineages = new Lineages(beside, installation, {
       get: async (table, id) => await this.#own(table, id, () => this.row(table, id)),
     });

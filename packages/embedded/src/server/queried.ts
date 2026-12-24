@@ -10,10 +10,16 @@ import { LIMITS } from "../lib/limits";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { Answer, askValidator, type Answered } from "./answer";
-import { type Bounds, keysValidator } from "./bounds";
+import type { Bounds } from "./bounds";
 import { Capture } from "./capture";
 import type { Evaluation } from "./evaluation";
-import { componentIdentity, type QueryRun, type Ran, type transportResultValidator } from "./query";
+import {
+  componentIdentity,
+  PAGE_HELD,
+  type QueryRun,
+  type Ran,
+  type transportResultValidator,
+} from "./query";
 import { Transport } from "./transport";
 import type { Results } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Replaced } from "../../../../docs/spec/errors/redaction.yaml";
@@ -27,7 +33,6 @@ export const transportValidator = () =>
     installation: v.string(),
     stack: v.array(v.string()),
     page: v.optional(v.boolean()),
-    keys: v.optional(keysValidator()),
     /** docs/spec/sync/pages.yaml, Reduced */
     ask: v.optional(askValidator()),
   });
@@ -50,7 +55,7 @@ export class Queried {
   ): Promise<QueryTransportResult> {
     const { meta } = called;
     const getTransactionMetrics = async () =>
-      Meter.less(await meta.getTransactionMetrics(), Meter.CALL);
+      Meter.less(await meta.getTransactionMetrics(), PAGE_HELD);
     return await this.#handle(
       { ...called, meta: { ...meta, getTransactionMetrics } },
       transport,
@@ -71,10 +76,7 @@ export class Queried {
   > {
     const { installation } = this.run;
     const ctx = Transport.ctx(
-      Meter.guard(
-        called,
-        new Loaded(called.meta, installation.loads, { kind: "handed", mask: "" }),
-      ),
+      Meter.guard(called, new Loaded(called.meta, installation.loads, { kind: "unstarted" })),
       this.visibility,
       this.name,
     );

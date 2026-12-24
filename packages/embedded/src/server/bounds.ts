@@ -1,4 +1,3 @@
-import { type Infer, v } from "convex/values";
 import type {
   AdvancedRunQueryOptions,
   ArgsAndOptions,
@@ -17,25 +16,20 @@ import { GET_SESSION, Session } from "./session";
 import type { Caller, Sealed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 
-/** {@link Sealed} */
-export const keysValidator = () => v.object({ caps: v.bytes() });
-export type Keyring = Infer<ReturnType<typeof keysValidator>>;
+type Keys = EmbeddedComponent["rows"]["page"];
 
 /** {@link Sealed} */
 export class Bounds {
   readonly #users = new Map<string, string | undefined>();
   #sessioned = false;
   #caps: Promise<Seal> | undefined;
-  #ring: Promise<Keyring> | undefined;
+  #ring: Promise<FunctionReturnType<Keys>> | undefined;
   #observed = false;
 
   constructor(
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">,
-    private readonly keys: EmbeddedComponent["rows"]["span" | "page"],
-    ring?: Keyring,
-  ) {
-    this.#ring = ring === undefined ? undefined : Promise.resolve(ring);
-  }
+    private readonly keys: Keys,
+  ) {}
 
   /** {@link Caller} */
   observe<Ctx extends Pick<GenericQueryCtx<GenericDataModel>, "runQuery">>(ctx: Ctx): Ctx {
@@ -91,7 +85,8 @@ export class Bounds {
     return (await Principal.open(ctx, this.#users))?.key;
   }
 
-  ring(): Promise<Keyring> {
+  /** {@link Sealed} */
+  ring(): Promise<FunctionReturnType<Keys>> {
     this.#ring ??= this.ctx.runQuery(this.keys, {});
     return this.#ring;
   }

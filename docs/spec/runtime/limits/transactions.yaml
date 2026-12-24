@@ -24,11 +24,11 @@ Query:
     A device's replicated query is held, offline too, to what the deployment's run of its page may
     read: Convex's limits less what that run spends past its handler (`PAGE_LIMITS`: Convex's limits
     less `pageDocumentsRead`, `pageBytesRead`, `pageIndexRanges`: its query's load, 17 index ranges
-    on a cloud deployment, its run handed the page's keys and reading no secret, and the call's own
-    reads before its first run, the component's load and two of its rows, the stamp's and the
-    secret's), each nested call its handler makes checking a call's load free as it starts (Guarded)
-    and spending its load; its paginated read's rows, which Convex's `paginate` bounds and splits,
-    and the deployment's render of fields count toward Convex's limits alone.
+    on a cloud deployment, and the call's own reads past its run, the component's load and its rows,
+    held back from the handler whether or not its answer needs them (sync/pages.yaml, Sealed)), each
+    nested call its handler makes checking a call's load free as it starts (Guarded) and spending
+    its load; its paginated read's rows, which Convex's `paginate` bounds and splits, and the
+    deployment's render of fields count toward Convex's limits alone.
   from: [Convex, principles.Deterministic]
 
 Unadded:

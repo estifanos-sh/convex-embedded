@@ -9,7 +9,7 @@ import { query, type QueryCtx } from "./server";
 import type { Priced, Sealed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Hosted, Refused } from "../../../../docs/spec/sync/reset.md";
+import type { Refused } from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
 
@@ -21,17 +21,6 @@ const keys = (row: Contract["row"]): { caps: ArrayBuffer } => {
   if (caps === undefined) throw Contract.unsealed();
   return { caps: caps.slice().buffer };
 };
-
-/** {@link Sealed}, {@link Hosted} */
-export const span = query({
-  get args() {
-    return {};
-  },
-  get returns() {
-    return keysValidator();
-  },
-  handler: async (ctx) => keys((await Contract.open(ctx.db)).row),
-});
 
 /** {@link Sealed}, {@link Refused}, {@link Priced} */
 export const page = query({

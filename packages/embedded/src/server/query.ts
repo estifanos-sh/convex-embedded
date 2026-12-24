@@ -83,6 +83,14 @@ export type TransactionLimits = {
 };
 
 type EmbeddedComponent = ComponentApi<string | undefined>;
+
+/** {@link PageLimits} */
+export const PAGE_HELD: Partial<Usage> = {
+  documentsRead: LIMITS.pageDocumentsRead,
+  bytesRead: LIMITS.pageBytesRead,
+  databaseQueries: LIMITS.pageIndexRanges,
+};
+
 export const PAGE_LIMITS: Partial<Usage> = {
   documentsRead: LIMITS.documentsRead - LIMITS.pageDocumentsRead,
   bytesRead: LIMITS.bytesRead - LIMITS.pageBytesRead,
@@ -270,7 +278,7 @@ export class QueryRun {
   ): Promise<Ran> {
     const transport = carried?.transport;
     const { installation } = this;
-    const bounds = given ?? new Bounds(called, installation.component.rows.span, transport?.keys);
+    const bounds = given ?? new Bounds(called, installation.component.rows.page);
     const ctx = bounds.observe(called);
     const meter = new Meter(ctx);
     const capture = new Capture(
@@ -314,7 +322,6 @@ export class QueryRun {
                 installation: carried.transport.installation,
                 stack: carried.stack,
                 ...(carried.transport.page === undefined ? {} : { page: carried.transport.page }),
-                ...(carried.transport.keys === undefined ? {} : { keys: carried.transport.keys }),
               },
         ),
     );
@@ -476,7 +483,6 @@ export async function invokeQueryCapture(
     stack: [],
     page: true,
     ask,
-    keys: await bounds.ring(),
   };
   const inline = queries.find(functionName);
   if (inline === undefined)

@@ -2534,12 +2534,5 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<"keyed" | "keyless" | "unrooted">,
         Name
       >;
-      span: FunctionReference<
-        "query",
-        "internal",
-        {},
-        { caps: ArrayBuffer },
-        Name
-      >;
     };
   };

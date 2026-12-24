@@ -135,7 +135,12 @@ export type Listed =
       readonly files: string[];
       readonly units: ArrayBuffer | undefined;
     }
-  | { readonly kind: "alone"; readonly row: QueryRow; readonly print: ArrayBuffer };
+  | {
+      readonly kind: "alone";
+      readonly row: QueryRow;
+      readonly files: string[];
+      readonly print: ArrayBuffer;
+    };
 
 /** {@link Reduced}, {@link Tail} */
 export type Answered = {
@@ -206,7 +211,7 @@ export class Answer {
         Embedded.inline(held.row),
       );
       return known.has(Hex.encode(print))
-        ? { kind: "alone", row: held.row, print: new Uint8Array(print).buffer }
+        ? { kind: "alone", row: held.row, files: held.files, print: new Uint8Array(print).buffer }
         : held;
     });
     const whole = new Set(changes.flatMap((each) => (each.kind === "alone" ? [] : each.files)));

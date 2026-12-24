@@ -285,22 +285,31 @@ rows are minted, never resuming where that slice stopped.
 
 ## Refused
 
-Until the reset ends, every device's call on that state (a page read, a push, a feed or snapshot, an
-upload) is refused `EMBEDDED_PROTOCOL_MISMATCH` expecting this contract, writing nothing; a refused
-query reads the stamp, so its next run is the reset's end. A pull reads the stamp (its contract is
-the connection's, sync/contracts.yaml, Said): an open or its re-run reads it in the call that reads the keys its capabilities are sealed
-under, before its run (or alone after a throw before that); a feed or a tail reads it in its own call. A device needs the reset done:
-what it holds names state the reset clears. No hosted call and no forwarded one is refused (Hosted), so
-an answer of a query or mutation the application called, whatever its error's data spells, is the
-application's (errors/codes.yaml, Forged).
+Until the reset ends, every device's call on that state (a page read that calls the component, a
+push, a feed or snapshot, an upload) is refused `EMBEDDED_PROTOCOL_MISMATCH` expecting this
+contract, writing nothing; a refused query reads the stamp, so its next run is the reset's end. A
+pull reads the stamp (its contract is the connection's, sync/contracts.yaml, Said): an open or its
+re-run reads it in the call that reads the keys its answer is sealed under, past its run, where its
+answer needs them (sync/pages.yaml, Sealed); a feed or a tail reads it in its own call. A device
+needs the reset done: what it holds names state the reset clears. A plain page (sync/pages.yaml,
+Sealed) is no call on that state and answers through a reset: a reset writes the application's rows
+only where it mints a collaborative field's items (Minted), that field alone, and where it settles
+one (Folded), with the version and room units a settle always writes beside it, never a row's
+lineage or its pairs, each row in one write. So a row a plain page returns is whole as it stood on
+one side of that write. No answer names an epoch: the standing identity read alone does, in the
+transition that answers the pages (Identity), and a store it finds of another epoch empties with
+every page it took, plain or not (Epoch; `lean/Embedded/Plain.lean`, `stood`). No hosted call and no
+forwarded one is refused (Hosted), so an answer of a query or mutation the application called,
+whatever its error's data spells, is the application's (errors/codes.yaml, Forged).
 
 ## Unanswered
 
 A held query so refused, the refusal expecting the device's own contract, is no answer: it stays
-subscribed, its subscribers keep what they held or load, and its next answer is the reset's end.
-A page so refused is read no further: its open stands as its watch, or a watch stands in for its
-re-run, which the stamp's move answers, so a reset costs a device opened during it one read of the
-page, never one a round trip.
+subscribed, its subscribers keep what they held or load, and its next answer is the reset's end. So
+a page that grows past one chunk while a reset runs shows what it showed until the reset ends, and
+no error. A page so refused is read no further: its open stands as its watch, or a watch stands in
+for its re-run, which the stamp's move answers, so a reset costs a device opened during it one read
+of the page, never one a round trip.
 
 ## Held
 

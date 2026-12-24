@@ -16,6 +16,7 @@ import { EntropyStream } from "../lib/entropy";
 import { Hasher, Hex } from "../lib/digest";
 import { Keyed } from "../lib/domain";
 import { canonicalText } from "../lib/hash";
+import { Meter } from "../component/meter";
 import { Seal } from "../lib/seal";
 import { u64 } from "../component/sequenced/bytes";
 import type { Capability, Compared } from "../../../../docs/spec/fields/disclosure.yaml";
@@ -25,6 +26,7 @@ import type {
   Caller,
   Chunked,
   Reduced,
+  Sealed as SealedRule,
   Stateless,
   Transport as TransportLaw,
   Watch,
@@ -86,7 +88,7 @@ export class Page {
   /** {@link TransportLaw}, {@link Reset}, {@link Chunked}, {@link Pass} */
   async serve(ctx: Reader, name: string, args: unknown, request: Request): Promise<ReadChunk> {
     const { page } = this.installation.component.rows;
-    const bounds = new Bounds(ctx, page, await ctx.runQuery(page, {}));
+    const bounds = new Bounds(ctx, page);
     const asked = request.drawn;
     if (
       asked !== undefined &&
@@ -174,7 +176,8 @@ export class Page {
       if (answered === undefined)
         throw hostedError("EMBEDDED_INVARIANT", "A page's run answered no page.");
       return Spelled.encode(answered, await Page.#sealed(ctx, bounds, answered, upTo));
-    } catch (error) {
+    } catch (thrown) {
+      const error = (await new Meter(ctx).refuse(thrown)) ?? thrown;
       const why = Page.failed(error);
       if (why === undefined) throw error;
       return Page.spelled(why);
@@ -207,7 +210,7 @@ export class Page {
     return JSON.stringify(Value.convexJson(read));
   }
 
-  /** {@link Disclose}, {@link Caller}, {@link Capability} */
+  /** {@link SealedRule}, {@link Reset}, {@link Disclose}, {@link Caller}, {@link Capability} */
   static async #sealed(
     this: void,
     ctx: Reader,
@@ -215,6 +218,8 @@ export class Page {
     { changes }: Answered,
     upTo: bigint,
   ): Promise<Sealed | undefined> {
+    if (changes.some(({ row, files }) => row.merged.length > 0 || files.length > 0))
+      await bounds.ring();
     if (!changes.some(({ kind, row }) => kind === "whole" && row.merged.length > 0))
       return undefined;
     const identity = await bounds.identity(ctx);

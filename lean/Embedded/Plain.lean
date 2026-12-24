@@ -4,7 +4,9 @@
 The model of a page's read that calls the component only for state a reset clears
 (`docs/spec/sync/pages.yaml`, Sealed, Reduced; `docs/spec/sync/reset.md`, Refused, Epoch). Such a
 page refuses while a reset runs. A plain page seals no field, states no file and signs no chunk, so
-it reads the application's rows alone and answers through a reset, as a plain Convex query does.
+it reads the application's rows, and of the component only the pairs of ids a row's lineage names
+(`insertions`, `mints`), which a reset keeps, and answers through a reset, as a plain Convex query
+does.
 
 Convex answers a session's queries in one transition at one snapshot, the standing identity read
 among them. A device files a page only once an identity read was accepted, and empties its store
@@ -25,7 +27,10 @@ page is refused (`unsubscribed`), and one that files a page before its first acc
 (`unwaited`).
 
 What an answer holds is not modelled: that a plain one carries nothing a reset clears is read from
-the code, table by table (`docs/spec/sync/reset.md`, Cleared, Kept).
+the code, table by table (`docs/spec/sync/reset.md`, Cleared, Kept). A reset writes an
+application's row in one write, of its collaborative fields alone and what a settle places beside
+them, and a page returning such a field is not plain. No query reads the keyrings, which a reset
+files again: only a mutation asks an audience's root.
 -/
 
 namespace Embedded.Plain
@@ -45,8 +50,9 @@ structure Deployment where
   resetting : Bool
 deriving DecidableEq, Repr
 
-/-- A filed answer: the epoch its run read under, whether a reset ran then, and whether it read
-state a reset clears. -/
+/-- A filed answer: the epoch the deployment was in at the snapshot its transition was answered at,
+whether a reset ran then, and whether it read state a reset clears. No answer names its epoch and
+no call a page makes tells it: the device learns one from the identity read alone. -/
 structure Answer where
   run : Nat
   resetting : Bool
