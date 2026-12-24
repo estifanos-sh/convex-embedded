@@ -67,3 +67,21 @@ pub(crate) fn filed(store: &storage::Step<'_>, value: &mut Value) -> Result<(), 
     }
     Ok(())
 }
+
+/// docs/spec/storage/ids.md, Reached
+pub(crate) fn reached(
+    store: &storage::Step<'_>,
+    tables: &[String],
+    id: &str,
+) -> Result<Option<String>, StorageError> {
+    let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) else {
+        return Ok(None);
+    };
+    for table in tables {
+        match store.id().resolve(table, row)? {
+            storage::Locus::Unbound { .. } => {}
+            filing => return Ok(Some(filing.into_id())),
+        }
+    }
+    Ok(None)
+}

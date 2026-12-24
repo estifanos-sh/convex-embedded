@@ -446,7 +446,7 @@ impl Txn<'_> {
             return Ok(kept);
         };
         let now = record.received_time;
-        if let Some(bound) = walk.rewrite_encoded(row, &mut |tables, id| match unfiled {
+        if let Some(bound) = walk.rewrite_encoded(row.bytes(), &mut |tables, id| match unfiled {
             // docs/spec/storage/ids.md, Reached
             Some(own) if own.convex_id() == Some(id) && tables.contains(&own.table) => {
                 Ok((own.local_id != id).then(|| own.local_id.clone()))
@@ -473,6 +473,7 @@ impl Txn<'_> {
                 }
             },
         })? {
+            let bound = value::Shared::new(bound);
             match record {
                 std::borrow::Cow::Owned(owned) => owned.row = Some(bound),
                 std::borrow::Cow::Borrowed(lent) => {

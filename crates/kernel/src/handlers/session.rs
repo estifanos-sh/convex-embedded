@@ -1458,7 +1458,8 @@ impl<'a, 'e> Session<'a, 'e> {
         if system(table) {
             return Err(invalid("System tables (prefixed with `_`) are read-only."));
         }
-        let mut fields = Document::object("insert", document)?;
+        let document = self.reached(table, document)?;
+        let mut fields = Document::object("insert", &document)?;
         let def = self.def(table)?;
         self.view(&def)?;
         if self.state.device && def.placement == TablePlacement::Replicated {
@@ -1549,6 +1550,22 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
+    /// docs/spec/storage/ids.md, Reached
+    fn reached<'d>(&self, table: &str, document: &'d [u8]) -> Result<Cow<'d, [u8]>, Fault> {
+        if document.first() != Some(&Tag::OBJECT) {
+            return Ok(Cow::Borrowed(document));
+        }
+        let Some(walk) = self.table_walk(table)? else {
+            return Ok(Cow::Borrowed(document));
+        };
+        Ok(walk
+            .rewrite_encoded(document, &mut |tables, id| {
+                super::ids::reached(self.env.store, tables, id)
+            })
+            .map_err(authored)?
+            .map_or(Cow::Borrowed(document), Cow::Owned))
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Located
     fn own(fields: &mut Document<'_>, id: &str) -> Result<(), Fault> {
         let Some(named) = fields.remove("_id") else {
@@ -1590,7 +1607,8 @@ impl<'a, 'e> Session<'a, 'e> {
         if let Some(row) = row.filter(|row| !Self::belongs(&table, *row, &def)) {
             return Err(mismatch("patch", &table, row.table().unwrap_or_default()));
         }
-        let mut fields = Document::object("patch", document)?;
+        let document = self.reached(&table, document)?;
+        let mut fields = Document::object("patch", &document)?;
         Self::own(&mut fields, &id)?;
         if self.state.device && def.placement == TablePlacement::Replicated {
             let field = fields.first().unwrap_or("");
@@ -1652,7 +1670,8 @@ impl<'a, 'e> Session<'a, 'e> {
         if let Some(row) = row.filter(|row| !Self::belongs(&table, *row, &def)) {
             return Err(mismatch("replace", &table, row.table().unwrap_or_default()));
         }
-        let mut fields = Document::object("replace", document)?;
+        let document = self.reached(&table, document)?;
+        let mut fields = Document::object("replace", &document)?;
         Self::own(&mut fields, &id)?;
         if self.state.device && def.placement == TablePlacement::Replicated {
             return Err(unsupported(&format!(

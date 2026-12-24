@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
+use storage::StorageError;
 use storage::push::Checkpoint;
 use storage::walk::Walk;
-use storage::{Locus, StorageError};
 use value::{Domain, Hasher, Hex, Object, Value};
 
 use super::meter::Reference;
@@ -158,7 +158,7 @@ impl Session<'_, '_> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Revised
-    fn table_walk(&self, table: &str) -> Result<Option<Arc<Walk>>, Fault> {
+    pub(super) fn table_walk(&self, table: &str) -> Result<Option<Arc<Walk>>, Fault> {
         match self.env.store.walk(table) {
             Ok(walk) => Ok(walk),
             Err(StorageError::InvalidIdent(_)) => Ok(None),
@@ -318,16 +318,7 @@ impl Session<'_, '_> {
             && let Some(value) = fields.get_mut("value")
         {
             walk.rewrite(value, &mut |tables, id| {
-                let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) else {
-                    return Ok(None);
-                };
-                for table in tables {
-                    match self.env.store.id().resolve(table, row)? {
-                        Locus::Unbound { .. } => {}
-                        filing => return Ok(Some(filing.into_id())),
-                    }
-                }
-                Ok(None)
+                super::ids::reached(self.env.store, tables, id)
             })
             .map_err(authored)?;
         }

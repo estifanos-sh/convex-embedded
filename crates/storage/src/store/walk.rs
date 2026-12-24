@@ -238,12 +238,12 @@ impl Walk {
         }
     }
 
-    pub(crate) fn rewrite_encoded(
+    pub fn rewrite_encoded(
         &self,
-        row: &value::Shared,
+        row: &[u8],
         bind: &mut Bind<'_>,
-    ) -> Result<Option<value::Shared>, StorageError> {
-        let changed = self.rebound(row.bytes(), bind)?;
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let changed = self.rebound(row, bind)?;
         if changed.is_empty() {
             return Ok(None);
         }
@@ -251,8 +251,9 @@ impl Walk {
             .iter()
             .map(|(name, bytes)| (*name, Some(bytes.as_slice())))
             .collect::<Vec<_>>();
-        let bytes = row.patched(&mut patch).map_err(unpulled)?;
-        Ok(Some(value::Shared::new(bytes)))
+        value::Entries::patched(row, &mut patch)
+            .map(Some)
+            .map_err(unpulled)
     }
 
     /// docs/spec/storage/ids.md, Cost, Unnamed

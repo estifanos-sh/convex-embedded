@@ -1234,16 +1234,11 @@ impl Handlers {
             let mut unmapped = None;
             let mut rows = Vec::new();
             let mut bind = |tables: &[String], id: &str| -> Result<Option<String>, StorageError> {
-                let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) else {
+                if value::Hosted::decode(id).is_none() {
                     return Ok(None);
-                };
-                for table in tables {
-                    match store.id().resolve(table, row)? {
-                        storage::Locus::Unbound { .. } => {}
-                        filing => {
-                            return Ok(Some(filing.into_id()).filter(|local| local != id));
-                        }
-                    }
+                }
+                if let Some(local) = ids::reached(store, tables, id)? {
+                    return Ok(Some(local).filter(|local| local != id));
                 }
                 if !query {
                     unmapped.get_or_insert_with(|| tables.join(" or "));
