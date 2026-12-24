@@ -1144,7 +1144,11 @@ export class Capture implements HostedReader {
 
   /** docs/spec/sync/keys.yaml, Ordered; docs/spec/mutations/nested.yaml, Seated */
   async enveloped(): Promise<Enveloped[]> {
-    for (const [table, rowId] of this.#enveloped.entries()) await this.#envelops(table, rowId);
+    for (const [table, rowId, fields] of this.#enveloped.entries()) {
+      if ([...fields.keys()].some((field) => this.#found(table, rowId, field) !== undefined))
+        await this.known(table, rowId);
+      await this.#envelops(table, rowId);
+    }
     return [...this.#enveloped.entries()].flatMap(([table, rowId, fields]) =>
       [...fields].map(([field, sealed]) => ({
         table,
@@ -1179,6 +1183,15 @@ export class Capture implements HostedReader {
       if (!fields.has(field)) continue;
       const value = left[field];
       const row = left[audience];
+      const found = this.#found(table, rowId, field);
+      if (
+        found !== undefined &&
+        found.audience === row &&
+        found.digest === this.#hasher.digest(value)
+      ) {
+        fields.delete(field);
+        continue;
+      }
       const handle = value instanceof ArrayBuffer ? Capture.handle(value) : undefined;
       fields.set(
         field,
@@ -1187,6 +1200,15 @@ export class Capture implements HostedReader {
           : { table: audiences, row: await this.lineages.lineage(audiences, row), handle },
       );
     }
+  }
+
+  /** docs/spec/sync/keys.yaml, Resealed */
+  #found(
+    table: string,
+    rowId: string,
+    field: string,
+  ): Pick<Prior, "audience" | "digest"> | undefined {
+    return this.ledger.inserted(rowId) ? undefined : this.#priors.get(table, rowId, field);
   }
 
   /** {@link Audience} */

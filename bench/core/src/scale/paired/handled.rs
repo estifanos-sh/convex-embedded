@@ -935,6 +935,44 @@ fn carried(pack: &str, program: &str, dir: &Path) -> Result<Fact, String> {
     ))
 }
 
+/// Alice moves a secret sealed before a rotation to another vault and back in one hosted run,
+/// straight and by a nested call, then has a run do so to a new secret it gives the same bytes: the
+/// first two leave the pay as they found it and land, the third writes it and is refused `moved`
+/// (docs/spec/sync/keys.yaml, Resealed).
+fn ferried(pack: &str, program: &str, dir: &Path) -> Result<Fact, String> {
+    let mut world = booted(pack, program, dir, &["bob", "carol"])?;
+    let vault = opened(&mut world, 2, RUN)?;
+    let carol = member(&mut world, &vault.local, "carol")?;
+    let into = opened(&mut world, 1, "elsewhere")?;
+    let before = keys(&mut world)?;
+    removed(&mut world, &vault.local, carol)?;
+    stock(&mut world, &vault.local, 1.0, 5.0)?;
+    world.settle()?;
+    let rotated = keys(&mut world)? > before;
+    let held = paid(&mut world, &vault.secret)?;
+    let count = world.socket.rows("secrets")?.len();
+    let mut answers = Vec::new();
+    for (kind, n) in [("straight", 21.0), ("nested", 22.0), ("fresh", 23.0)] {
+        world.socket.seat(1);
+        let args = serde_json::json!({
+            "secret": vault.secret.as_str(),
+            "vault": into.hosted.as_str(),
+            "n": n,
+            "kind": kind,
+        });
+        let answer = (world.socket.write("vaults:ferry", &args).err()).unwrap_or_default();
+        let landed = (world.socket.rows("secrets")?.iter()).any(|row| {
+            row["n"] == n && row["vault"].as_str() == vault.hosted.as_str() && row["pay"] == held
+        });
+        answers.push((landed, answer.contains("\"reason\":\"moved\"")));
+    }
+    let same = world.socket.rows("secrets")?.len() == count;
+    Ok((
+        rotated && same && answers == [(true, false), (true, false), (false, true)],
+        format!("rotated {rotated}, no row added {same}, (landed, moved) {answers:?}"),
+    ))
+}
+
 /// Bob's phone seals offline, his laptop removes the phone from his account and the phone's store
 /// empties, so no key of his account comes to it: whether its write is refused, the world quiet
 /// (docs/spec/sync/keys.yaml, Resealed).
@@ -1069,7 +1107,7 @@ fn memo(world: &mut World, vault: &Value) -> Result<String, String> {
 /// Prints each gate a play of its own decides; whether all held.
 fn decided(pack: &str, program: &str, dir: &Path) -> bool {
     type Play = fn(&str, &str, &Path) -> Result<Fact, String>;
-    let plays: [(&str, &str, Play); 8] = [
+    let plays: [(&str, &str, Play); 9] = [
         (
             "hosted",
             "a call the deployment runs lands no value sealed under a record its caller never filed",
@@ -1079,6 +1117,11 @@ fn decided(pack: &str, program: &str, dir: &Path) -> bool {
             "carried",
             "a row the deployment replaces after a rotation keeps the sealed value it carries over",
             carried,
+        ),
+        (
+            "ferried",
+            "a row a run moves away and back keeps the sealed value it left as it found it, and one the run inserts does not",
+            ferried,
         ),
         (
             "locked",

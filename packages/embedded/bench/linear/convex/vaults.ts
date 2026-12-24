@@ -1573,6 +1573,36 @@ export const relocate = replicated.mutation({
     return null;
   },
 });
+
+/** `secret`'s `n` set and the row moved into `vault` and back, by a nested call of {@link relocate}
+ * where `nested`; where `fresh`, a new secret holding its sealed bytes instead, which the run itself
+ * writes (docs/spec/sync/keys.yaml, Resealed). */
+export const ferry = replicated.mutation({
+  args: {
+    secret: v.id("secrets"),
+    vault: v.id("vaults"),
+    n: v.number(),
+    kind: v.union(v.literal("straight"), v.literal("nested"), v.literal("fresh")),
+  },
+  handler: async (ctx, { secret, vault, n, kind }) => {
+    const row = await ctx.db.get("secrets", secret);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", secret });
+    await member(ctx, row.vault);
+    const moved =
+      kind === "fresh"
+        ? await ctx.db.insert("secrets", { vault: row.vault, n, pay: row.pay })
+        : secret;
+    await ctx.db.patch("secrets", moved, { vault, n });
+    if (kind === "nested")
+      await ctx.runMutation(makeFunctionReference<"mutation">("vaults:relocate"), {
+        secret: moved,
+        vault: row.vault,
+      });
+    else await ctx.db.patch("secrets", moved, { vault: row.vault });
+    return null;
+  },
+});
+
 /** `count` secrets of `vault`, each paid the one sealed `pay`: the `moved` row's cost run, whose
  * sealed values all name one sender (docs/spec/sync/keys.yaml, Withheld). */
 export const stock = replicated.mutation({
