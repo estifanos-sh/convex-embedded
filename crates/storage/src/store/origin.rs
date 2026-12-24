@@ -889,6 +889,8 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let mut unset = std::mem::take(&mut push.unset).into_iter().peekable();
         for (at, key, value) in unminted(&mut push.after_images, &push.inserts) {
+            #[cfg(feature = "counters")]
+            crate::Walked::named();
             let record = self.driver.keys(&mut |keys| {
                 keys.origin_read(generation, identity, OriginKind::QueuedBase as i64, &key)
             })?;
@@ -914,7 +916,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    pub(super) fn queued_named(
+    fn queued_named(
         &self,
         generation: i64,
         identity: &str,

@@ -140,7 +140,7 @@ pub static DECODED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 thread_local! {
     /// docs/spec/storage/layout.md, `OriginLog`
     pub static WALKED: std::cell::RefCell<Walked> = const {
-        std::cell::RefCell::new(Walked { walks: 0, most: 0, rooms: 0, open: None })
+        std::cell::RefCell::new(Walked { walks: 0, most: 0, named: 0, open: None })
     };
 }
 
@@ -149,7 +149,7 @@ thread_local! {
 #[derive(Clone, Copy, Debug, Default)]
 struct Visit {
     reads: u64,
-    rooms: u64,
+    named: u64,
 }
 
 /// docs/spec/storage/layout.md, `OriginLog`
@@ -157,7 +157,7 @@ struct Visit {
 pub struct Walked {
     pub walks: u64,
     pub most: u64,
-    pub rooms: u64,
+    pub named: u64,
     open: Option<Visit>,
 }
 
@@ -171,10 +171,10 @@ impl Walked {
         });
     }
 
-    pub(crate) fn room() {
+    pub(crate) fn named() {
         WALKED.with_borrow_mut(|walked| {
             if let Some(walk) = walked.open.as_mut() {
-                walk.rooms += 1;
+                walk.named += 1;
             }
         });
     }
@@ -187,8 +187,8 @@ impl Walked {
         WALKED.with_borrow_mut(|walked| {
             if let Some(walk) = walked.open.take() {
                 walked.walks += 1;
-                walked.most = walked.most.max(walk.reads.saturating_sub(walk.rooms));
-                walked.rooms = walked.rooms.max(walk.rooms);
+                walked.most = walked.most.max(walk.reads.saturating_sub(walk.named));
+                walked.named = walked.named.max(walk.named);
             }
         });
     }
@@ -196,10 +196,10 @@ impl Walked {
     #[must_use]
     pub fn take() -> (u64, u64, u64) {
         WALKED.with_borrow_mut(|walked| {
-            let taken = (walked.walks, walked.most, walked.rooms);
+            let taken = (walked.walks, walked.most, walked.named);
             walked.walks = 0;
             walked.most = 0;
-            walked.rooms = 0;
+            walked.named = 0;
             taken
         })
     }

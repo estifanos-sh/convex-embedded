@@ -491,7 +491,7 @@ fn report(kind: &str, session: &Session) {
         keyless[3],
     );
     println!(
-        "  walks: {} queue walks, the most Origin reads one made {} beside {} of the rooms it framed",
+        "  walks: {} queue walks, the most Origin reads one made {} beside {} of the rooms it framed and the rows it patched",
         walked.0, walked.1, walked.2
     );
     println!(
@@ -516,7 +516,7 @@ fn walked(kind: &str, small: &Session, large: &Session, red: &mut Vec<String>) {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": format!("outboxed {kind}: Origin reads a queue walk makes beside one a room its push framed, a push's records and the runtimes"),
+            "gate": format!("outboxed {kind}: Origin reads a queue walk makes beside one a room its push framed and one a row it patched, a push's records and the runtimes"),
             "n": small.writes, "m": large.writes, "at": small.walked.1, "atM": large.walked.1,
             "bound": "<= 2", "pass": pass,
         })

@@ -591,6 +591,7 @@ impl Txn<'_> {
             .transpose()
     }
 
+    /// docs/spec/sync/push.yaml, Queued
     pub(in super::super) fn queued_reread(&self, mut push: Push) -> Result<Push, StorageError> {
         let identity = self.identity_key.read();
         self.queued_read(self.driver.generation(), &identity, &mut push)?;
@@ -626,24 +627,6 @@ impl Txn<'_> {
             )
         })?;
         Ok(record)
-    }
-
-    /// docs/spec/sync/push.yaml, Queued
-    pub(in super::super) fn queued_push_sent(
-        &self,
-        mutation_id: &str,
-    ) -> Result<Option<Push>, StorageError> {
-        self.queued_push_held(mutation_id)?
-            .map(|push| self.queued_sent(push))
-            .transpose()
-    }
-
-    /// docs/spec/sync/push.yaml, Queued
-    pub(in super::super) fn queued_sent(&self, mut push: Push) -> Result<Push, StorageError> {
-        let identity = self.identity_key.read();
-        let generation = self.driver.generation();
-        self.queued_named(generation, &identity, &mut push)?;
-        Ok(push)
     }
 
     /// docs/spec/storage/layout.md, `OriginLog`
@@ -724,7 +707,7 @@ impl Txn<'_> {
         let mut frames = Vec::new();
         for room in rooms {
             #[cfg(feature = "counters")]
-            crate::Walked::room();
+            crate::Walked::named();
             let key = crate::keyspace::origin::framed_key(room, mutation_id.as_bytes());
             match self.queued_origin(OriginKind::PushFrames, &key)? {
                 Some(crate::types::Origin::PushFrames(held)) => frames.extend(roomed(room, held)?),

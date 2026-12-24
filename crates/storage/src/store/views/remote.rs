@@ -272,9 +272,7 @@ impl Envelope<'_> {
         let barrier = self.store.barrier.read();
         Ok(self
             .store
-            .read(|txn| {
-                txn.push_envelope_after(previous.map_or(Bound::Unbounded, Bound::Excluded))
-            })?
+            .read(|txn| txn.push_whole_after(previous.map_or(Bound::Unbounded, Bound::Excluded)))?
             .filter(|queued| barrier.is_none_or(|barrier| queued.push.commit_seq <= barrier)))
     }
 
@@ -291,7 +289,7 @@ impl Envelope<'_> {
     }
 
     pub fn push(&self, mutation_id: &str) -> Result<Option<crate::push::Push>, StorageError> {
-        self.store.read(|txn| txn.queued_push_sent(mutation_id))
+        self.store.read(|txn| txn.queued_push(mutation_id))
     }
 
     /// docs/spec/storage/outbox.md, Seals
@@ -596,7 +594,28 @@ impl Txn<'_> {
         &self,
         from: Bound<i64>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
-        self.push_queued_after(from, Self::queued_reread)
+        let Some(mutation_id) = self.push_after(from)? else {
+            return Ok(None);
+        };
+        #[cfg(feature = "counters")]
+        crate::Walked::enter();
+        let records = self.queued_records(&mutation_id)?;
+        let unfolded = self.held_unfolded(&records.reads)?;
+        let push = records
+            .push
+            .map(|push| self.queued_reread(push))
+            .transpose()?
+            .ok_or_else(missing_envelope)?;
+        #[cfg(feature = "counters")]
+        crate::Walked::leave();
+        Ok(Some(crate::types::QueuedPush {
+            push,
+            reads: records.reads,
+            shown: records.shown,
+            unfolded,
+            frames: records.frames,
+            sealed: records.sealed,
+        }))
     }
 
     /// docs/spec/sync/keys.yaml, Borne
@@ -623,42 +642,6 @@ impl Txn<'_> {
             counter: push.counter,
             inserts: push.inserts,
             deleted,
-        }))
-    }
-
-    fn push_envelope_after(
-        &self,
-        from: Bound<i64>,
-    ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
-        self.push_queued_after(from, Self::queued_sent)
-    }
-
-    fn push_queued_after(
-        &self,
-        from: Bound<i64>,
-        finish: fn(&Self, crate::push::Push) -> Result<crate::push::Push, StorageError>,
-    ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
-        let Some(mutation_id) = self.push_after(from)? else {
-            return Ok(None);
-        };
-        #[cfg(feature = "counters")]
-        crate::Walked::enter();
-        let records = self.queued_records(&mutation_id)?;
-        let unfolded = self.held_unfolded(&records.reads)?;
-        let push = records
-            .push
-            .map(|push| finish(self, push))
-            .transpose()?
-            .ok_or_else(missing_envelope)?;
-        #[cfg(feature = "counters")]
-        crate::Walked::leave();
-        Ok(Some(crate::types::QueuedPush {
-            push,
-            reads: records.reads,
-            shown: records.shown,
-            unfolded,
-            frames: records.frames,
-            sealed: records.sealed,
         }))
     }
 }
