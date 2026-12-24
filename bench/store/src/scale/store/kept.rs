@@ -795,6 +795,157 @@ pub fn retyping(dir: &Path, held: usize) -> Result<u64, StorageError> {
     Ok(rows)
 }
 
+/// Where the kept items of a partition lie as it is cleared (docs/spec/storage/outbox.md, Kept).
+#[derive(Clone, Copy)]
+pub enum Laid {
+    /// All as records in the file of calls.
+    Records,
+    /// All in the kept file, a compaction having moved them.
+    Runs,
+    /// All in the kept file, and each written again since, as a record.
+    Both,
+}
+
+/// What a restore wrote back after a clear (docs/spec/sync/auth/partitions.yaml, Clear).
+#[derive(Default)]
+pub struct Returned {
+    /// Local rows and `rejected` revisions of the cleared partition that stand once a schema change
+    /// owes a restore.
+    pub upgraded: u64,
+    /// Those that stand once the store is emptied.
+    pub emptied: u64,
+    /// Local rows of another partition the emptied store lacks.
+    pub others: u64,
+    /// Local rows the store holds, its clear's commit torn by a power cut, that an emptying after
+    /// it loses.
+    pub torn: u64,
+}
+
+const OTHER: &str = "other";
+
+/// `keeping` with one more table, a local one's change owing a restore in every partition
+/// (docs/spec/storage/outbox.md, Restored).
+fn widened(placement: TablePlacement) -> StoreSchema {
+    let mut schema = keeping();
+    schema.hash = "3".repeat(64);
+    schema.tables.push(plain("added", placement));
+    schema
+}
+
+/// docs/spec/storage/migration.md, Candidate: the `rejected` revisions of `held` a store lacks once
+/// a schema change that owes no restore is served.
+pub fn changed(dir: &Path, held: usize) -> Result<u64, StorageError> {
+    let (_, store, _) = keeper(dir, &format!("scale-changed-{held}"), held)?;
+    super::cut::migrated(&store, &widened(TablePlacement::Replicated), None)?;
+    let left = Refusals::read(&store)?.held;
+    store.close()?;
+    Ok((held as u64).saturating_sub(left))
+}
+
+/// A store whose partition holds `held` local rows and `rejected` revisions, `laid` as named; where
+/// a compaction moved them, an emptying's, beside another partition's rows moved with them.
+fn stocked(dir: &Path, name: &str, held: usize, laid: Laid) -> Result<String, StorageError> {
+    let (path, store, _) = keeper(dir, name, held)?;
+    if matches!(laid, Laid::Records) {
+        store.close()?;
+        return Ok(path);
+    }
+    store.identity().write(OTHER, None, None)?;
+    drafted(&store, held, true, 1, &body(16))?;
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&keeping())?;
+    store.outbox().restore_all()?;
+    if matches!(laid, Laid::Both) {
+        drafted(&store, held, false, 2, &body(16))?;
+    }
+    store.close()?;
+    Ok(path)
+}
+
+fn standing(store: &EmbeddedStore) -> Result<u64, StorageError> {
+    let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or_default();
+    Ok(rows + Refusals::read(store)?.held)
+}
+
+/// docs/spec/storage/outbox.md, Kept, Restored: a clear of a partition whose kept items lie as
+/// `laid` names, then each restore that could write them back.
+pub fn forgotten(dir: &Path, held: usize, laid: Laid) -> Result<Returned, StorageError> {
+    let name = format!("scale-forgotten-{}-{held}", laid as u8);
+    let path = stocked(dir, &name, held, laid)?;
+    let served = |path: &str| -> Result<EmbeddedStore, StorageError> {
+        let store = reopen(path, false)?;
+        store.migration().prepare(&keeping())?;
+        Ok(store)
+    };
+    let store = served(&path)?;
+    let before = super::damage::outboxes(&path)?;
+    let stood = standing(&store)?;
+    store.identity().clear(&[])?;
+    let left = standing(&store)?;
+    if stood != 2 * held as u64 || left != 0 {
+        return Err(StorageError::Invariant(format!(
+            "the probe's partition held {stood} rows of {}, and its clear left {left}",
+            2 * held
+        )));
+    }
+    let after = super::damage::outboxes(&path)?;
+    let copy = fresh(dir, &format!("{name}-torn"));
+    super::damage::image(&path, &copy)?;
+    store.close()?;
+    drop(store);
+    for (at, (was, now)) in before.iter().zip(&after).enumerate() {
+        if was == now {
+            continue;
+        }
+        let mut torn = now.clone();
+        let end = torn.iter().rposition(|byte| *byte != 0).unwrap_or(0);
+        torn[end.saturating_sub(8)..].fill(0);
+        std::fs::write(format!("{copy}-outbox-{at}"), torn).map_err(|error| io(&error))?;
+    }
+    let restore = |path: &str, emptied: bool| -> Result<EmbeddedStore, StorageError> {
+        let store = reopen(path, emptied)?;
+        if emptied {
+            store
+                .migration()
+                .prepare(&widened(TablePlacement::Device))?;
+        } else {
+            super::cut::migrated(&store, &widened(TablePlacement::Device), None)?;
+        }
+        store.outbox().restore_all()?;
+        Ok(store)
+    };
+    let store = restore(&path, false)?;
+    let upgraded = standing(&store)?;
+    store.close()?;
+    drop(store);
+    let store = restore(&path, true)?;
+    let emptied = standing(&store)?;
+    let others = if matches!(laid, Laid::Records) {
+        0
+    } else {
+        store.identity().write(OTHER, None, None)?;
+        store.outbox().restore_all()?;
+        (held as u64).saturating_sub(standing(&store)?)
+    };
+    store.close()?;
+    drop(store);
+    let store = served(&copy)?;
+    let whole = standing(&store)?;
+    store.close()?;
+    drop(store);
+    let store = restore(&copy, true)?;
+    let left = standing(&store)?;
+    store.close()?;
+    Ok(Returned {
+        upgraded,
+        emptied,
+        others,
+        torn: whole.saturating_sub(left) + u64::from(whole != stood),
+    })
+}
+
 /// docs/spec/storage/outbox.md, Restored, Renames, Compact: what a restore reached while its own
 /// commits made a compaction due over its partition, whose kept rows that compaction owes a rewrite
 /// for the renames replayed calls bound there.

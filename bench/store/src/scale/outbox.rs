@@ -40,6 +40,10 @@
 //! - F55: `n` and `10n` kept rows whose partition `n` and `10n` replayed calls bound renames in,
 //!   restored while the restore's own commits make a compaction due: every row written by that
 //!   restore, none lost or left named (`Restored`). Alone as `relocated`.
+//! - F80: `n` and `10n` local rows and `rejected` revisions, moved to the kept file, not yet moved or
+//!   both, whose partition is cleared: a schema change and an emptying each bring back none, another
+//!   partition's rows stand, and a power cut that tears the clear's commit loses none (`Kept`;
+//!   `docs/spec/sync/auth/partitions.yaml`, Clear). Alone as `forgotten`.
 //! - F56: a restore of `n` kept rows over several batches, `n` revisions and `n` kept files, each of its
 //!   transactions failed once, a fresh store each, every failed step read again once as the
 //!   carry owes it: the store stands, holds every row and file, and the restore reports each
@@ -1311,6 +1315,62 @@ fn relocated(n: usize) -> Result<bool, String> {
         large.twice,
     );
     Ok(pass)
+}
+
+/// docs/spec/storage/outbox.md, Kept; docs/spec/sync/auth/partitions.yaml, Clear: F80, a partition
+/// cleared, then each restore that could write its rows back.
+fn forgotten(n: usize) -> Result<bool, String> {
+    use super::store::Laid;
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let mut pass = true;
+    for (laid, lie) in [
+        (Laid::Records, "not yet moved to the kept file"),
+        (Laid::Runs, "moved to the kept file"),
+        (Laid::Both, "moved to the kept file and written again since"),
+    ] {
+        let small = super::store::forgotten(&dir, n, laid).map_err(fail)?;
+        let large = super::store::forgotten(&dir, 10 * n, laid).map_err(fail)?;
+        for (what, small, large) in [
+            (
+                "rows and refused writes a schema change brings back",
+                small.upgraded,
+                large.upgraded,
+            ),
+            (
+                "rows and refused writes an emptying brings back",
+                small.emptied,
+                large.emptied,
+            ),
+            (
+                "another account's rows lost with them",
+                small.others,
+                large.others,
+            ),
+            (
+                "rows lost by a power cut that tears the clear's commit",
+                small.torn,
+                large.torn,
+            ),
+        ] {
+            pass &= super::none(
+                "F80",
+                &format!("outbox a cleared account's kept items, {lie}: {what}"),
+                "rows",
+                n as u64,
+                small,
+                large,
+            );
+        }
+    }
+    Ok(super::none(
+        "F80",
+        "outbox refused writes a schema change that owes no restore loses",
+        "revisions",
+        n as u64,
+        super::store::changed(&dir, n).map_err(fail)?,
+        super::store::changed(&dir, 10 * n).map_err(fail)?,
+    ) && pass)
 }
 
 /// docs/spec/storage/outbox.md, Reconcile, Restored: F56, a restore failed once mid-way, at
@@ -2680,6 +2740,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("doubled") => Some(doubled(1)),
         Some("downgraded") => Some(downgraded(10)),
         Some("relocated") => Some(relocated(10)),
+        Some("forgotten") => Some(forgotten(10)),
         Some("faulted") => Some(faulted(3)),
         Some("cleaned") => Some(cleaned(2)),
         Some("unclosed") => Some(unclosed(10)),
@@ -2733,6 +2794,7 @@ pub fn run(args: &[String]) -> ExitCode {
         cuts(10),
         doubled(1),
         relocated(10),
+        forgotten(10),
         faulted(3),
         cleaned(2),
         moves(10),
