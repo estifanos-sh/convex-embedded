@@ -18,7 +18,7 @@ use super::{StorageError, Txn};
 pub(super) struct Deferred {
     entries: Entries,
     mappings: Vec<IdMap>,
-    queued: usize,
+    pub(super) queued: Vec<String>,
     through: u64,
 }
 
@@ -462,7 +462,7 @@ impl Txn<'_> {
         Ok(Some(Deferred {
             entries,
             mappings,
-            queued: queued.len(),
+            queued: queued.into_iter().map(|(_, id)| id).collect(),
             through,
         }))
     }
@@ -487,7 +487,7 @@ impl Txn<'_> {
             keys.count_add(
                 identity,
                 Count::Envelopes,
-                i64::try_from(queued).unwrap_or(i64::MAX),
+                i64::try_from(queued.len()).unwrap_or(i64::MAX),
             )?;
             for mapping in &mappings {
                 keys.id_mapping_write(identity, mapping)?;

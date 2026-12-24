@@ -1015,7 +1015,7 @@ impl Txn<'_> {
     }
 
     /// docs/spec/storage/layout.md, `OriginPayloads`
-    fn queued_origin(
+    pub(in super::super) fn queued_origin(
         &self,
         kind: OriginKind,
         record_key: &[u8],

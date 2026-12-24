@@ -416,8 +416,8 @@ impl Facts<'_, '_> {
         );
     }
 
-    /// docs/spec/storage/durability.md, Marker
-    pub fn keep(&self, keep: &Keep) {
+    /// docs/spec/storage/durability.md, Marker; docs/spec/storage/outbox.md, Kept
+    pub fn keep(&self, keep: &Keep, me: sequence::room::Author) {
         if keep.is_empty() {
             return;
         }
@@ -426,6 +426,25 @@ impl Facts<'_, '_> {
             .txn
             .driver
             .keys(&mut |keys| keys.room_keep(&identity, self.room, keep));
+        self.held(done);
+        let me = (u64::from(me.account) << 32) | u64::from(me.device);
+        let mut own = keep
+            .frames
+            .iter()
+            .filter(|kept| kept.author == me)
+            .peekable();
+        if own.peek().is_none() {
+            return;
+        }
+        let mut items = crate::outbox::ItemRecord::new(&identity);
+        for kept in own {
+            let key = (self.room, me, u64::from(kept.turn));
+            match crate::keyspace::rooms::frame_record(kept) {
+                Some(record) => items.framed(key, &record),
+                None => items.unframed(key),
+            }
+        }
+        let done = self.txn.driver.outbox_items(items);
         self.held(done);
     }
 
@@ -727,7 +746,10 @@ impl<'e, 't> Event<'e, 't> {
         if frames.is_empty() {
             return Ok(());
         }
-        self.txn.queued_framed_put(mutation_id.as_bytes(), frames)
+        let mut items = crate::outbox::ItemRecord::new(&self.txn.identity_key.read());
+        items.pushed(mutation_id, &frames);
+        self.txn.queued_framed_put(mutation_id.as_bytes(), frames)?;
+        self.txn.driver.outbox_items(items)
     }
 }
 

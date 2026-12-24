@@ -465,7 +465,7 @@ impl Draft<'_> {
             shown.rows.extend(renamed.rows);
             shown.paired.extend(renamed.hosted);
             let keep = self.kept_in(order);
-            order.facts.keep(&keep);
+            order.facts.keep(&keep, order.room.me());
             read = order.facts.reads();
             (done, shown)
         });
@@ -913,10 +913,13 @@ impl Draft<'_> {
                 }
             }
             for author in proofs {
-                order.facts.keep(&Keep {
-                    frames: Vec::new(),
-                    facts: vec![order.proof_kept(author)],
-                });
+                order.facts.keep(
+                    &Keep {
+                        frames: Vec::new(),
+                        facts: vec![order.proof_kept(author)],
+                    },
+                    order.room.me(),
+                );
             }
             let keys: Vec<(Author, u32)> = verdicts.iter().map(|(key, _)| *key).collect();
             for (key, units) in verdicts {
@@ -932,7 +935,7 @@ impl Draft<'_> {
             self.prune(order);
             let shown = self.show_in(event, order, false, &BTreeSet::new());
             let keep = self.kept_in(order);
-            order.facts.keep(&keep);
+            order.facts.keep(&keep, order.room.me());
             shown
         };
         let moved = if seated {

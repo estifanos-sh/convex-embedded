@@ -136,8 +136,9 @@ impl Identity<'_> {
                     txn.driver
                         .keys(&mut |keys| keys.documents_clear(&table.name, &identity_key))?;
                 }
+                let mut own = Vec::with_capacity(rooms.len());
                 txn.driver.keys(&mut |keys| {
-                    let mut own = Vec::with_capacity(rooms.len());
+                    own.clear();
                     for (room, me) in rooms {
                         let author = (u64::from(me.account) << 32) | u64::from(me.device);
                         own.push((room, author, keys.room_own(&identity_key, room, author)?));
@@ -152,13 +153,33 @@ impl Identity<'_> {
                 txn.driver.outbox_clear(&identity_key)?;
                 txn.holds_release_identity(&identity_key)?;
                 txn.write_replica_for_identity(&identity_key, &replica)?;
+                // docs/spec/sync/auth/partitions.yaml, Clear
+                let mut items = crate::outbox::ItemRecord::new(&identity_key);
+                let mut carried = false;
+                for (room, author, kept) in &own {
+                    for (turn, record) in kept {
+                        items.framed((room.as_str(), *author, *turn), record);
+                        carried = true;
+                    }
+                }
                 if let Some(deferred) = deferred {
+                    let queued = deferred.queued.clone();
                     txn.replica_defer(&identity_key, deferred)?;
+                    for id in &queued {
+                        let frames = txn.queued_frames(id)?;
+                        if !frames.is_empty() {
+                            items.pushed(id, &frames);
+                            carried = true;
+                        }
+                    }
                     txn.laid_clear(&identity_key)?;
                 } else {
                     txn.driver
                         .keys(&mut |keys| keys.field_replica_write(&identity_key, &numbered))?;
                     txn.commit_seq_high_delete()?;
+                }
+                if carried {
+                    txn.driver.outbox_items(items)?;
                 }
                 let landing = txn.fields_landed_next()?;
                 txn.fields_gone(landing)

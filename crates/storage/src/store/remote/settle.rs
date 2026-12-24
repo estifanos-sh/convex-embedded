@@ -753,14 +753,16 @@ impl Txn<'_> {
             return Ok(settled);
         }
         let identity = self.identity_key.read();
+        let mut answered = Vec::with_capacity(frames.len());
         self.driver.keys(&mut |keys| {
             settled.clear();
+            answered.clear();
             for pushed in &frames {
                 let header = sequence::room::Header::decode(&pushed.header, [0; 32])
                     .map_err(|refusal| StorageError::unread("a pushed frame's header", &refusal))?;
                 let author =
                     (u64::from(header.author.account) << 32) | u64::from(header.author.device);
-                let units = keys.room_answered(
+                let (units, record) = keys.room_answered(
                     &identity,
                     &pushed.room,
                     (author, header.turn),
@@ -775,10 +777,21 @@ impl Txn<'_> {
                     },
                 )?;
                 settled.push((pushed.room.clone(), units));
+                if let Some(record) = record {
+                    let turn = u64::from(header.turn);
+                    answered.push(((pushed.room.as_str(), author, turn), record));
+                }
             }
             Ok(())
         })?;
+        // docs/spec/storage/outbox.md, Kept
+        let mut items = crate::outbox::ItemRecord::new(&identity);
+        for (key, record) in &answered {
+            items.framed(*key, record);
+        }
+        items.unpushed(op_id);
         drop(identity);
+        self.driver.outbox_items(items)?;
         let rooms: std::collections::BTreeSet<&str> =
             frames.iter().map(|pushed| pushed.room.as_str()).collect();
         for room in rooms {

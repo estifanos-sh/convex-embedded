@@ -668,6 +668,14 @@ impl Core {
         matches!(self.phase, Phase::Open) && !matches!(self.reconcile, Reconcile::Idle)
     }
 
+    /// docs/spec/sync/auth/partitions.yaml, Clear
+    pub(super) fn clearing(&self) -> bool {
+        self.asked
+            .stored
+            .iter()
+            .any(|ask| matches!(ask, Stored::Reset { .. }))
+    }
+
     /// docs/spec/runtime/kernel.yaml, Dispatched; docs/spec/storage/migration.md, Units
     pub(super) const fn copying(&self) -> bool {
         matches!(self.phase, Phase::Open) && self.install.installing()
@@ -697,8 +705,8 @@ impl Core {
     pub(super) fn serve(&mut self) {
         let ended = matches!(self.phase, Phase::Fenced(_) | Phase::Closed(_));
         while let Some(ask) = self.asked.stored.pop_front() {
-            // docs/spec/storage/migration.md, Units
-            if matches!(ask, Stored::Reset { .. }) && self.copying() {
+            // docs/spec/storage/migration.md, Units; docs/spec/storage/outbox.md, Restored
+            if matches!(ask, Stored::Reset { .. }) && (self.copying() || self.reconciling()) {
                 self.asked.stored.push_front(ask);
                 break;
             }

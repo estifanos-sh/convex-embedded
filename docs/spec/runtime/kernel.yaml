@@ -28,8 +28,9 @@ Owes:
     A turn owes the next (`Busy`) while a watch owes a run or a scope write, the store's maintenance
     or close owes a unit, the driver has a moved listing to take, an answer this turn took leaves
     work the next must sign, a step's read failed, which the next reads again, a step broke beside
-    effects the turn released, which the next answers (Broken), or the turn noticed its instance
-    end, which the next stops; else it is
+    effects the turn released, which the next answers (Broken), the turn ran a clear
+    (sync/auth/partitions.yaml, Clear), whose held calls the next serves, or the turn noticed its
+    instance end, which the next stops; else it is
     `Idle` until an input or its wake (Woken). A move with no work owes none, so no exchange comes
     back to find nothing (storage/maintenance.md, Unit). An ending instance runs no watch, its queue
     the reopened instance's, and a halted stop waits only on the run in flight, so a sleeping

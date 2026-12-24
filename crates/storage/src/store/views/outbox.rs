@@ -869,6 +869,9 @@ impl Txn<'_> {
                     }
                 }
                 Keep::Gone { .. } | Keep::Retracted { .. } => {}
+                keep @ (Keep::Framed { .. } | Keep::Pushed { .. }) => {
+                    self.restore_room(items, latest, keep)?;
+                }
                 // docs/spec/mutations/scheduler.yaml, Ended
                 Keep::Job { id, value } => {
                     written += self.restore_job(&mut rows, items, latest, id, value)?;
@@ -1118,6 +1121,72 @@ impl Txn<'_> {
             fields.insert("_creationTime".to_owned(), time);
         }
         Ok(Some(fields))
+    }
+
+    /// docs/spec/storage/outbox.md, Restored; docs/spec/sync/peers.yaml, Forked, Headed
+    fn restore_room(
+        &self,
+        items: &mut Items,
+        latest: &Latest,
+        keep: Keep,
+    ) -> Result<(), StorageError> {
+        let extent = items.done()?;
+        let newest = |table: &str, id: &str| {
+            latest.get(&(table.to_owned(), id.to_owned())) == Some(&extent.0)
+        };
+        match keep {
+            Keep::Framed {
+                table,
+                id,
+                record: Some(record),
+            } if newest(&table, &id) => {
+                self.restore_framed(items.identity(), (&table, &id), &record)
+            }
+            Keep::Pushed {
+                id,
+                rooms: Some(rooms),
+            } if newest(crate::outbox::PUSHES, &id) => self.restore_pushed(&id, &rooms),
+            _ => Ok(()),
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Restored; docs/spec/sync/peers.yaml, Forked
+    fn restore_framed(
+        &self,
+        identity: &str,
+        (table, id): (&str, &str),
+        value: &[u8],
+    ) -> Result<(), StorageError> {
+        let (room, author, turn) = crate::outbox::framed_of(table, id)?;
+        let Some(record) = crate::outbox::kept_record(value)? else {
+            return Ok(());
+        };
+        let kept = [(turn, record.to_vec())];
+        self.atomic(|| {
+            self.driver
+                .keys(&mut |keys| keys.room_own_write(identity, &room, author, &kept))
+        })
+    }
+
+    /// docs/spec/storage/outbox.md, Restored; docs/spec/sync/peers.yaml, Headed
+    fn restore_pushed(&self, mutation_id: &str, value: &[u8]) -> Result<(), StorageError> {
+        if self
+            .queued_origin(OriginKind::PushEnvelope, mutation_id.as_bytes())?
+            .is_none()
+        {
+            return Ok(());
+        }
+        let mut frames = Vec::new();
+        for (_, held) in crate::outbox::kept_rooms(value)? {
+            let origin = crate::types::Origin::decode(OriginKind::PushFrames as i64, &held)?;
+            if let crate::types::Origin::PushFrames(held) = origin {
+                frames.extend(held);
+            }
+        }
+        if frames.is_empty() {
+            return Ok(());
+        }
+        self.atomic(|| self.queued_framed_put(mutation_id.as_bytes(), frames.clone()))
     }
 
     fn restore_flush(&self, rows: &mut Restore<'_>) -> Result<Vec<(u64, u64)>, StorageError> {

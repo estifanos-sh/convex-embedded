@@ -299,7 +299,9 @@ impl Play {
                     | Keep::Gone { id, .. }
                     | Keep::Rejected { id, .. }
                     | Keep::Retracted { id }
-                    | Keep::Job { id, .. } => id,
+                    | Keep::Job { id, .. }
+                    | Keep::Framed { id, .. }
+                    | Keep::Pushed { id, .. } => id,
                 };
                 index += 1;
                 if even && index % 2 == 1 {
@@ -807,7 +809,10 @@ fn verify(
                 Keep::Rejected { id, .. } | Keep::Job { id, .. } => {
                     named.insert(id);
                 }
-                Keep::Gone { .. } | Keep::Retracted { .. } => {}
+                Keep::Gone { .. }
+                | Keep::Retracted { .. }
+                | Keep::Framed { .. }
+                | Keep::Pushed { .. } => {}
             }
         }
         tally.items_damaged += items.damaged() as u64;

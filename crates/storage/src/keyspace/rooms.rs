@@ -70,6 +70,29 @@ fn answer(flags: i64, units: Option<&[u8]>) -> Result<Answer, StorageError> {
     }
 }
 
+/// docs/spec/storage/layout.md, `RoomKeys`
+pub(crate) fn frame_record(kept: &Kept) -> Option<Vec<u8>> {
+    if kept.frame.is_none() && kept.verdicts.is_empty() {
+        return None;
+    }
+    let frame = kept.frame.as_deref().unwrap_or_default();
+    let (said, units) = flagged(&kept.answer);
+    let flags = if kept.frame.is_some() { FRAMED } else { 0 } | said;
+    let verdicts = (!kept.verdicts.is_empty()).then(|| {
+        let mut out = value::Writer::new();
+        out.list(&kept.verdicts, &mut |out, verdict| verdict.encode(out));
+        out.finish()
+    });
+    Some(
+        Record::with_capacity(frame.len() + 80)
+            .int(flags)
+            .bytes(frame)
+            .opt_bytes(verdicts.as_deref())
+            .opt_bytes(units.as_deref())
+            .into_bytes(),
+    )
+}
+
 impl Keys<'_> {
     fn room_prefix(&self, table: Table, identity: &str, room: &str) -> Result<Key, StorageError> {
         Ok(self
@@ -114,24 +137,10 @@ impl Keys<'_> {
             .room_prefix(Table::RoomFrames, identity, room)?
             .ordinal(kept.author)
             .ordinal(u64::from(kept.turn));
-        if kept.frame.is_none() && kept.verdicts.is_empty() {
-            self.delete(key);
-            return Ok(());
+        match frame_record(kept) {
+            Some(record) => self.write(key, record),
+            None => self.delete(key),
         }
-        let frame = kept.frame.as_deref().unwrap_or_default();
-        let (said, units) = flagged(&kept.answer);
-        let flags = if kept.frame.is_some() { FRAMED } else { 0 } | said;
-        let verdicts = (!kept.verdicts.is_empty()).then(|| {
-            let mut out = value::Writer::new();
-            out.list(&kept.verdicts, &mut |out, verdict| verdict.encode(out));
-            out.finish()
-        });
-        let record = Record::with_capacity(frame.len() + 80)
-            .int(flags)
-            .bytes(frame)
-            .opt_bytes(verdicts.as_deref())
-            .opt_bytes(units.as_deref());
-        self.write(key, record.into_bytes());
         Ok(())
     }
 
@@ -142,13 +151,13 @@ impl Keys<'_> {
         room: &str,
         (author, turn): (u64, u32),
         owing: &mut Owed<'_>,
-    ) -> Result<Vec<u32>, StorageError> {
+    ) -> Result<(Vec<u32>, Option<Vec<u8>>), StorageError> {
         let Some(prefix) = self.room_held(Table::RoomFrames, identity, room)? else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         };
         let key = prefix.ordinal(author).ordinal(u64::from(turn));
         let Some(bytes) = self.read(key.clone())? else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         };
         let mut values = Values::new(&bytes);
         let flags = values.int()?;
@@ -165,7 +174,7 @@ impl Keys<'_> {
             }
         }
         if flags & OWED == 0 && units.is_empty() {
-            return Ok(units);
+            return Ok((units, None));
         }
         let answer = if units.is_empty() {
             Answer::Heard
@@ -177,9 +186,10 @@ impl Keys<'_> {
             .int(flags & FRAMED | said)
             .bytes(frame)
             .opt_bytes(signed)
-            .opt_bytes(owed.as_deref());
-        self.write(key, record.into_bytes());
-        Ok(units)
+            .opt_bytes(owed.as_deref())
+            .into_bytes();
+        self.write(key, record.clone());
+        Ok((units, Some(record)))
     }
 
     /// docs/spec/sync/peers.yaml, Kept

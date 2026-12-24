@@ -195,10 +195,13 @@ impl Draft<'_> {
     pub(super) fn proving(&mut self, order: &mut Order<'_, '_>) {
         let proved = order.room.proved();
         for author in proved {
-            order.facts.keep(&Keep {
-                frames: Vec::new(),
-                facts: vec![order.proof_kept(author)],
-            });
+            order.facts.keep(
+                &Keep {
+                    frames: Vec::new(),
+                    facts: vec![order.proof_kept(author)],
+                },
+                order.room.me(),
+            );
             let links: Vec<u32> = self.links.keys().copied().collect();
             for link in links {
                 let convicted = author != order.room.me()
@@ -490,10 +493,13 @@ impl Draft<'_> {
             self.counts.verdicts += 1;
             order.room.withdraw(key, &told.units);
             self.told.insert(key, told.clone());
-            order.facts.keep(&Keep {
-                frames: vec![order.kept(key, verdicts)],
-                facts: Vec::new(),
-            });
+            order.facts.keep(
+                &Keep {
+                    frames: vec![order.kept(key, verdicts)],
+                    facts: Vec::new(),
+                },
+                order.room.me(),
+            );
             self.broadcast(
                 order.room,
                 from,

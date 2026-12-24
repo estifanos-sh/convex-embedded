@@ -104,9 +104,10 @@ store held its device key is written into the marker once it does. An emptying a
 two past the old store's beside the count, and starts every room's turns at or past their sum
 (sync/peers.yaml, Forked), which every turn signed is below, each frame having added one to the
 count. The count takes no lift, so the marker is compared with it alone. A count that cannot be
-read reads as none, and a host with no marker then signs its rooms again from the lift. A process
-that ends between the emptying and its setup's commit loses the count and the lift, and such a host
-then signs its rooms again at turns it signed before. A push goes beside its write,
+read reads as none, and a host with no marker then signs its rooms from the lift, or past the frame
+records a restore wrote back (storage/outbox.md, Restored). A process that ends between the
+emptying and its setup's commit loses the count and the lift, and such a host then repeats a turn
+in a room whose last kept frame is lost too. A push goes beside its write,
 asked before it, never waiting for its answer. Every link message of the turn whose burst writes
 the marker or asks a fence, and of each turn after it until both returned, waits for the write's
 answer and the fence's return, in its order, so a record's custody never leaves ahead of its frame

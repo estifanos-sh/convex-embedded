@@ -50,8 +50,8 @@ Clear:
     names), and its unsent writes stay in the outbox, hidden until the deployment answers them
     (storage/outbox.md, Hidden), and land under their own principal
     (Unpushed). Its local rows, `rejected` revisions and every other kept item of it leave the outbox too, in
-    its commit, which ends any restore the partition owes
-    (storage/outbox.md, Kept, Restored). Its rooms' records go with it, but for each room's own last header, so the
+    its commit, which ends any restore the partition owes (storage/outbox.md, Kept, Restored), but
+    for its own room frame records and its queued pushes' frames, which that commit carries again. Its rooms' records go with it, but for each room's own last header, so the
     device's room chain continues when its logs seat it again (sync/peers.yaml, Room, Forked).
     Its count of landings goes on: the clear takes the next, and lets every one before it go
     (fields/base.yaml, Unwritten), so a declared write typed before the clear is refused: one that
@@ -62,10 +62,13 @@ Clear:
     With nothing queued it takes a new replica at once; else its replica is reclaimed
     through the queue's last counter, so the queued records go under it until answered, a push
     the clear met on the wire landing once, and it then takes a new replica (sync/reclaim.yaml,
-    Settled, Rotate). It returns at once, online or offline. No watch keeps what it showed of the
-    emptied partition: each open one runs again and loads, and the running session ends so the
-    next pulls the partition again, which the watch then answers. It is not the client's
-    `reset()`, which erases the whole store and its outbox.
+    Settled, Rotate). It returns at once, online or offline, save that it waits while the core
+    reconciles (storage/outbox.md, Reconcile), so it ends no restore under way. No call is served
+    while a clear waits, so no write made behind it is cleared, and a call not yet served when a clear
+    arrives runs after it. No watch keeps what it showed of the emptied partition: each open one
+    runs again and loads, and the running session ends so the next pulls the partition again, which
+    the watch then answers. It is not the client's `reset()`, which erases the whole store and its
+    outbox.
   from:
     [
       Partition,

@@ -204,7 +204,8 @@ impl Core {
             core.decide(|owing| &mut owing.admit, Self::admit);
         });
         self.then(Self::reconcile);
-        if self.reconciling() {
+        // docs/spec/sync/auth/partitions.yaml, Clear
+        if self.reconciling() || self.clearing() {
             return;
         }
         self.then(Self::stand_keys);
@@ -493,6 +494,7 @@ impl Core {
             }
         });
         self.then(|core| core.settled_turn(now));
+        let clearing = self.clearing();
         self.then(Self::serve);
         if self.phase == Phase::Open && !self.reconciling() && !self.copying() {
             // docs/spec/sync/sealer.yaml, Needed
@@ -515,7 +517,12 @@ impl Core {
         });
         let mut step = IDLE;
         self.then(|core| step = core.step(now));
-        step
+        // docs/spec/runtime/kernel.yaml, Owes
+        if clearing && !self.clearing() && self.phase == Phase::Open {
+            Step::Busy
+        } else {
+            step
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Freed; docs/spec/files/upload.yaml, Answer

@@ -118,14 +118,17 @@ impl Draft<'_> {
             .deletes()
             .find(|(held, ..)| **held == statement)
             .map(|(.., entry)| entry.to_vec());
-        order.facts.keep(&Keep {
-            frames: Vec::new(),
-            facts: vec![Fact {
-                kind: DELETED,
-                key: statement.to_vec(),
-                entry,
-            }],
-        });
+        order.facts.keep(
+            &Keep {
+                frames: Vec::new(),
+                facts: vec![Fact {
+                    kind: DELETED,
+                    key: statement.to_vec(),
+                    entry,
+                }],
+            },
+            order.room.me(),
+        );
     }
 
     /// docs/spec/sync/peers.yaml, Room
