@@ -1721,7 +1721,13 @@ export class Growth {
         await filing.write(async (ctx) => {
           if (step === "row") {
             const admissions: Admissions = Reflect.construct(Admissions, [ctx, undefined]);
-            await admissions.owe(writer, null, { readyThrough: 0 });
+            admissions.insert({
+              writer,
+              clock: 0,
+              readyThrough: 0,
+              collection: "idle",
+              ...Skips.NONE,
+            });
             await admissions.close();
             return;
           }

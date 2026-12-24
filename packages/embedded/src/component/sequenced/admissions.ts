@@ -231,17 +231,9 @@ export class Admissions implements Admitted<Logged> {
   }
 
   /** {@link Hold} */
-  async owe(writer: string, _row: Logged | null, held: Patch<"admissions">): Promise<void> {
-    if ((await this.#held(writer)) === undefined)
-      this.insert({
-        writer,
-        clock: 0,
-        readyThrough: 0,
-        collection: "idle",
-        ...Skips.NONE,
-        ...held,
-      });
-    else this.settle(held);
+  async owe(writer: string, held: Patch<"admissions">): Promise<void> {
+    await this.#held(writer);
+    this.settle(held);
   }
 
   /** {@link Held} */

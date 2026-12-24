@@ -119,8 +119,7 @@ export class Replicas {
       .unique();
   }
 
-  /** {@link Status}: `hex`'s admission, to the account that admitted it; to any other, as one the
-   * deployment never met. */
+  /** {@link Status} */
   static async owned(
     this: void,
     db: QueryCtx["db"],

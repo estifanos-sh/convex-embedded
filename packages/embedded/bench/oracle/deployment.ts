@@ -26,6 +26,7 @@ import {
 } from "./carried";
 import { mutation } from "../../src/component/server";
 import { Admissions } from "../../src/component/sequenced/admissions";
+import { Skips } from "../../src/component/sequenced/skips";
 import { Loads } from "../../src/component/loads";
 import { ApplicationError, EmbeddedInvariantError } from "../../src/lib/error";
 import { DocumentSize } from "../../src/lib/size";
@@ -162,6 +163,15 @@ export class Deployment {
           ),
         };
       }
+      // docs/spec/mutations/admission.yaml, Writer
+      if ((await admissions.admitted(heads.writer)) === null)
+        admissions.insert({
+          writer: heads.writer,
+          clock: 0,
+          readyThrough: 0,
+          collection: "idle",
+          ...Skips.NONE,
+        });
       const { landed, entered } = await holds.log(admissions);
       await admissions.close();
       return {

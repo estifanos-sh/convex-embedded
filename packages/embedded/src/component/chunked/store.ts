@@ -3,9 +3,7 @@ import type { DocumentByName, WithoutSystemFields } from "convex/server";
 import type { CommitTsPlaceholder } from "convex/values";
 
 import type { DataModel, Doc, Id, MutationCtx } from "../server";
-import { Skips } from "../sequenced/skips";
 import { Receipts } from "../sequenced/receipts";
-import type { Admitted } from "./log";
 import { ConvexReads, type Span } from "./reads";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Usage } from "../../lib/limit";
@@ -64,7 +62,7 @@ export interface Receipted {
   receipts(writer: string): Promise<Receipts>;
 }
 
-export class ConvexStore extends ConvexReads implements Store, Admitted<Doc<"admissions">> {
+export class ConvexStore extends ConvexReads implements Store {
   constructor(
     private readonly writer: MutationCtx,
     rowIds?: ReadonlyMap<string, string>,
@@ -75,27 +73,6 @@ export class ConvexStore extends ConvexReads implements Store, Admitted<Doc<"adm
   /** docs/spec/fields/log.yaml, Snapshot */
   protected override headed({ rowId }: Span, field: string): Span {
     return { rowId, first: field, last: field };
-  }
-
-  admitted(writer: string): Promise<Doc<"admissions"> | null> {
-    return this.admission(writer);
-  }
-
-  async owe(
-    writer: string,
-    row: Doc<"admissions"> | null,
-    held: Patch<"admissions">,
-  ): Promise<void> {
-    if (row === null)
-      await this.insert("admissions", {
-        writer,
-        clock: 0,
-        readyThrough: 0,
-        collection: "idle",
-        ...Skips.NONE,
-        ...held,
-      });
-    else await this.patch("admissions", row._id, held);
   }
 
   get commit(): CommitTsPlaceholder {
