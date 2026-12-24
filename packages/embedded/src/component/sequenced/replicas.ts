@@ -353,7 +353,6 @@ export class Replicas {
       prefix: _prefix,
       collection: _collection,
       deployed: _deployed,
-      logged: _logged,
       signer: _signer,
       ...held
     } = row;

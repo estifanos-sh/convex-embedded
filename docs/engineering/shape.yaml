@@ -144,6 +144,14 @@ Engines:
     code, and deleted.
   from: [principles.OnePath]
 
+Tables:
+  rule: >-
+    Every table the component's schema declares has a writer and a reader in the component's code,
+    each naming it literally (`insert("name"`, `query("name"` or `get("name"`): a table with no
+    writer is always empty, and one with no reader is work nothing uses, so either is deleted with
+    what still names it.
+  from: [principles.OnePath]
+
 Filter:
   rule: >-
     `.filter` is the expression convex-js serializes evaluated as convex-backend's

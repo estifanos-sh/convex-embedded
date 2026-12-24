@@ -92,7 +92,7 @@ so no two slices run together and none waits on another's conflict.
 A write a push answered applied stands in its field's log until a settle folds it into its row
 (fields/log.yaml, Settled, Hold), and the log is state the reset clears, so the reset clears
 nothing while a row of a field's sequenced log lies past its field's
-cursor: its first slices read the sequenced log, then the markers (Denied), by
+cursor: its first slices read the sequenced log by
 creation time from where the one before stopped (Slices), and a slice meeting such a row ends naming that row and its field
 and schedules that field's settle itself, through the application's handle (Minted), named beside
 the stamp as the job the reset runs next (Job), never trusting that a settle scheduled before it
@@ -123,10 +123,9 @@ waiting on the settle it scheduled is not stalled while that settle's job is liv
 
 Before it clears the logs, the reset records each answered record whose outcome no device was told
 and the clearing would end: one of a wedged field past its cursor, with the wedge's code
-(`EMBEDDED_INVARIANT`); a sequenced log's refused row, which its device reads only from that log,
-with `EMBEDDED_REJECTED`; and each record a marker its device has not read names, a flip of a fold
-that ran before the reset or while it waited, with the flip's own code, read after the log, once
-every fold that could flip one ran (fields/log.yaml, Flipped). Each is recorded by writer, field and
+(`EMBEDDED_INVARIANT`), and a refused row, one a fold flipped before the reset or while it waited
+among them, which its device reads only from that log, with `EMBEDDED_REJECTED` (fields/log.yaml,
+Flipped). Each is recorded by writer, field and
 counter, with its code, no content (mutations/revisions.yaml, Denial), beside the epoch, where no
 reset clears it, once however often a slice reads its row again. An identity read naming the epoch
 answers the asking writers' records (`denied`), each with its writer. A device names its writer in
@@ -153,7 +152,7 @@ device, never vanished (principles.NoLoss).
 
 It clears every table a contract shaped: the fields' control documents, rendered digests,
 roots, list and key indexes, seeds and their marks, id ranges, nodes, pages and logs; each chunked
-field's heads, bodies, maps, names, markers, hosted counters, adoption logs and applied states; each writer's renders of each field it
+field's heads, bodies, maps, names, hosted counters, adoption logs and applied states; each writer's renders of each field it
 wrote; uploads; and every pass's marker. Rows of the application stand with the values
 rendered in them (fields/log.yaml, Rendered).
 

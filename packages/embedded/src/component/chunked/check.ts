@@ -27,7 +27,6 @@ export class Check {
 
   async writer(writer: string): Promise<Snap> {
     const recorded = new Recorded(this.reads);
-    await recorded.markers(writer);
     await recorded.admission(writer);
     await recorded.floor();
     return recorded.snap;

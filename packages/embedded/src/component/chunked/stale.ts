@@ -7,7 +7,7 @@ import { Check } from "./check";
 import { Contract } from "../contract";
 import { Folds } from "./folds";
 import { FurtherReads } from "./further";
-import { Log } from "./log";
+import { Log, type Marks } from "./log";
 import { ConvexStore } from "./store";
 import type { Address } from "../../sequence/chunk/fold";
 import { type Version, sameVersion } from "./version";
@@ -18,7 +18,6 @@ import type {
   Entered,
   Holds,
   Kept,
-  Marked,
   Place,
   Row,
   Source,
@@ -172,15 +171,9 @@ export class Stale implements Source {
   }
 
   /** {@link Hold}, {@link Ranged} */
-  async mark(marks: Marked, verdicts: readonly Kept[], admitted: Booked): Promise<void> {
+  async mark(marks: Marks, verdicts: readonly Kept[], admitted: Booked): Promise<void> {
     await (await admitted.receipts(marks.writer)).hold(verdicts);
-    await new Log(this.#store, admitted).mark({
-      ...marks,
-      forget: marks.forget.flatMap((id) => {
-        const marker = this.ctx.db.normalizeId("chunkMarkers", id);
-        return marker === null ? [] : [marker];
-      }),
-    });
+    await new Log(admitted).mark(marks);
     await admitted.file();
     await admitted.close();
   }

@@ -806,16 +806,13 @@ export class Push {
     after: Partial<Usage> = {},
   ): Promise<{ landed: Landed[]; entered: readonly Entered[] }> {
     const logged: Held[] = [];
-    let deployed: number | undefined;
-    let counter: number | undefined;
+    let deployed = 0;
     for (const holding of this.#fields.values()) {
-      const last = holding.logged[holding.logged.length - 1];
-      if (last === undefined) continue;
-      deployed = Math.max(deployed ?? 0, holding.head.counter);
-      counter = Math.max(counter ?? last.counter, last.counter);
+      if (holding.logged.length === 0) continue;
+      deployed = Math.max(deployed, holding.head.counter);
       logged.push(holding);
     }
-    if (logged.length === 0 && this.call.forget.length === 0) return { landed: [], entered: [] };
+    if (logged.length === 0) return { landed: [], entered: [] };
     const bare = logged.filter(({ place }) => this.#born(place));
     const { writer } = this.call;
     const handed = logged.filter(({ place }) => !this.#born(place));
@@ -823,18 +820,7 @@ export class Push {
     const refused = async (error: unknown): Promise<never> => {
       throw (await this.source.refuse(error)) ?? error;
     };
-    await this.source
-      .mark(
-        {
-          writer,
-          forget: this.call.forget,
-          ...(deployed === undefined ? {} : { deployed }),
-          ...(counter === undefined ? {} : { logged: counter }),
-        },
-        verdicts,
-        admitted,
-      )
-      .catch(refused);
+    await this.source.mark({ writer, deployed }, verdicts, admitted).catch(refused);
     const entered =
       handed.length === 0
         ? []

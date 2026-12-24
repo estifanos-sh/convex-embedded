@@ -33,7 +33,6 @@ export const CLEARED = [
   "chunkBodies",
   "chunkMaps",
   "chunkNames",
-  "chunkMarkers",
   "chunkHosted",
   "uploads",
   "passes",

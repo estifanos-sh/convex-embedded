@@ -231,8 +231,6 @@ export default defineSchema({
       collection: v.union(v.literal("idle"), v.literal("started")),
       /** docs/spec/fields/ids.yaml, Deployed */
       deployed: v.optional(v.number()),
-      /** docs/spec/fields/log.yaml, Snapshot */
-      logged: v.optional(v.number()),
       /** docs/spec/mutations/admission.yaml, Slot */
       slot: v.optional(v.array(receiptValidator())),
       /** docs/spec/sync/peers.yaml, Verified */
@@ -496,11 +494,6 @@ export default defineSchema({
     .index("by_writer", ["field", "writer"])
     .index("by_index", ["field", "index"])
     .index("by_row", ["writer", "rowId", "field"]),
-  chunkMarkers: defineTable({
-    writer: v.string(),
-    field: v.string(),
-    flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
-  }).index("by_writer", ["writer"]),
   chunkHosted: defineTable({ field: v.string(), counter: v.number() }).index("by_field", ["field"]),
   /** {@link Members} */
   directory: defineTable({

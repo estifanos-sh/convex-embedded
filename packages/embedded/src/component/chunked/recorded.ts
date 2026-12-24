@@ -1,5 +1,5 @@
 /** {@link Hold} */
-import type { Doc, Id } from "../server";
+import type { Doc } from "../server";
 import type { Address } from "../../sequence/chunk/fold";
 import { type Held, type Snap, asked, spelled } from "./snapshot";
 import type { Reads } from "./store";
@@ -10,7 +10,6 @@ const empty = (): Held => ({
   bodies: [],
   maps: [],
   names: [],
-  markers: [],
   admissions: [],
   counters: [],
 });
@@ -112,16 +111,6 @@ export class Recorded implements Reads {
     const docs = await this.reads.names(field);
     this.#range(this.held.names, docs, asked("names", field));
     return docs;
-  }
-
-  async markers(writer: string): Promise<Doc<"chunkMarkers">[]> {
-    const docs = await this.reads.markers(writer);
-    this.#range(this.held.markers, docs, asked("markers", writer));
-    return docs;
-  }
-
-  async marker(id: Id<"chunkMarkers">): Promise<Doc<"chunkMarkers"> | null> {
-    return this.#one(this.held.markers, await this.reads.marker(id), asked("marker", id));
   }
 
   async hosted(field: string): Promise<Doc<"chunkHosted"> | null> {

@@ -15,7 +15,6 @@ export type Chunked =
   | "chunkBodies"
   | "chunkMaps"
   | "chunkNames"
-  | "chunkMarkers"
   | "chunkHosted"
   | "admissions";
 
@@ -38,8 +37,6 @@ export interface Reads {
   bodies(field: string): Promise<Doc<"chunkBodies">[]>;
   maps(field: string, since: number): Promise<Doc<"chunkMaps">[]>;
   names(field: string): Promise<Doc<"chunkNames">[]>;
-  markers(writer: string): Promise<Doc<"chunkMarkers">[]>;
-  marker(id: Id<"chunkMarkers">): Promise<Doc<"chunkMarkers"> | null>;
   hosted(field: string): Promise<Doc<"chunkHosted"> | null>;
   admission(writer: string): Promise<Doc<"admissions"> | null>;
   /** docs/spec/sync/reset.md, Ids */

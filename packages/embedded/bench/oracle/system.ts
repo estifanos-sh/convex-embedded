@@ -58,7 +58,7 @@ import { Deployment } from "./deployment";
 import { Registry } from "./registry";
 import type { Handler, History, Step } from "./history";
 import { Histories, decodeHandler } from "./history";
-import { type Intent, type Kind, Model, type Observed } from "./model";
+import { type Intent, type Kind, Model } from "./model";
 import { type Ctx, type Doc, Versions } from "./store";
 import { Tokens } from "./values";
 
@@ -115,8 +115,7 @@ interface Kept {
   held?: true;
   /** A refusal's code, typed or not. */
   code?: string;
-  /** Refused by the fold after it logged, a marker naming it (docs/spec/fields/merge.yaml, Row),
-   * or by the device keying it again. */
+  /** Refused by the device keying it again. */
   flipped?: true;
   /** The digest of the row value it was keyed on while the field was unstarted: its push waits
    * for the chunk answer while the row holds another (docs/spec/fields/log.yaml, Rekeyed). */
@@ -131,18 +130,6 @@ interface Window {
   readonly writes: { readonly at: number; readonly intent: Intent }[];
   readonly stages: number[];
   saw: number;
-}
-
-/** A write the deployment ran itself, its row flipped by a fold (a hosted run's). */
-interface Hosted {
-  flipped?: string;
-}
-
-/** One change to the model, in commit order: `owner` refused later drops it on a rebuild. */
-interface Entry {
-  readonly at: number;
-  readonly change: (model: Model) => void;
-  readonly owner?: Kept | Hosted;
 }
 
 interface Device {
@@ -249,13 +236,7 @@ export class System {
   readonly #devices: Device[];
   readonly #shape: Shape;
   #model: Model;
-  #seeded: Observed | undefined;
-  readonly #journal: Entry[] = [];
-  #entries: Omit<Entry, "at">[] = [];
-  readonly #markers = new Set<string>();
   #step = 0;
-  /** Each hosted row the history logged, by its id: what a flip of it names. */
-  readonly #hostings = new Map<string, Hosted>();
   /** The version the field started at: no snapshot a step reads is older (a stale snapshot is a
    * recent one, and a field is started long before the writes a history draws). */
   #born = 0;
@@ -323,37 +304,9 @@ export class System {
   }
 
   #commit(row: Row, settled: boolean): void {
-    const at = this.#rows.length;
-    for (const entry of this.#entries) this.#journal.push({ ...entry, at });
-    this.#entries = [];
     this.#rows.push(row);
     this.#models.push(this.#model.copy());
     this.#settled.push(settled);
-  }
-
-  /** A change to the model, journaled with the commit it lands in. */
-  #change(change: (model: Model) => void, owner?: Kept | Hosted): void {
-    change(this.#model);
-    this.#entries.push({ change, ...(owner === undefined ? {} : { owner }) });
-  }
-
-  /** The model from scratch, without the writes a fold refused after they committed. */
-  #rebuild(): void {
-    const model = new Model(this.history.kind);
-    if (this.#seeded !== undefined) model.seed(this.#seeded);
-    const live = (entry: Omit<Entry, "at">): boolean =>
-      entry.owner === undefined ||
-      ("counter" in entry.owner ? entry.owner.flipped !== true : entry.owner.flipped === undefined);
-    let next = 0;
-    for (let at = 0; at < this.#rows.length; at += 1) {
-      for (; next < this.#journal.length && this.#journal[next]?.at === at; next += 1) {
-        const entry = this.#journal[next];
-        if (entry !== undefined && live(entry)) entry.change(model);
-      }
-      this.#models[at] = model.copy();
-    }
-    for (const entry of this.#entries) if (live(entry)) entry.change(model);
-    this.#model = model;
   }
 
   #fail(check: Failure["check"], text: string): never {
@@ -438,8 +391,7 @@ export class System {
       await opened.all();
       return await opened.render();
     });
-    this.#seeded = Tokens.observe(this.history.kind, shown);
-    this.#model.seed(this.#seeded);
+    this.#model.seed(Tokens.observe(this.history.kind, shown));
     this.#commit({ value: seed }, true);
     // The state a device's push stamped first (docs/spec/sync/reset.md, Current), which a hosted
     // write reads before it writes (docs/spec/sync/reset.md, Hosted).
@@ -864,7 +816,7 @@ export class System {
           );
       }
       const effect = outcome.effect;
-      this.#change((model) => model.ahead(effect, ahead), record);
+      this.#model.ahead(effect, ahead);
     }
     device.answered = this.#store.now;
     // docs/spec/fields/merge.yaml, Versioned
@@ -879,10 +831,8 @@ export class System {
     if (stored !== undefined) {
       for (const outcome of outcomes) if (!("code" in outcome)) outcome.record.held = true;
       const shown = Tokens.observe(this.history.kind, stored.value);
-      this.#change((model) => {
-        model.adopt();
-        model.base(shown);
-      });
+      this.#model.adopt();
+      this.#model.base(shown);
     }
     this.#say(
       `d${d + 1} pushed #${sending.counter}${whole ? " whole" : ""} (at v${now} of v${this.#store.now - 1}): ${outcomes
@@ -926,7 +876,7 @@ export class System {
     const last = window.stages[window.stages.length - 1] ?? 0;
     if (seen > last) {
       window.stages.push(seen);
-      this.#change((model) => model.log(view));
+      this.#model.log(view);
     }
     let level = 0;
     for (const [at, stage] of window.stages.entries()) if (stage <= seen) level = at + 1;
@@ -1092,7 +1042,7 @@ export class System {
   /** A server mutation's write of the field, the component's `hostedFields` as
    * `server/mutation.ts` calls it: its `S` read on a snapshot `stale` versions back. */
   async #hosted(pick: number, at: number, stale: number, also?: number): Promise<void> {
-    this.#change((model) => model.adopt());
+    this.#model.adopt();
     const before = this.#row;
     const viewed = await this.#store.read(this.#store.now, async (ctx) => {
       if (
@@ -1131,16 +1081,12 @@ export class System {
         }),
     );
     const resolved = intents.map((intent) => this.#model.ids(intent));
-    const owner: Hosted = {};
     const row =
       typeof logged === "string" && logged !== "unchanged" && logged !== "reset"
         ? logged
         : undefined;
-    if (row !== undefined) this.#hostings.set(row, owner);
     if (row !== undefined) this.#stood(this.#store.now);
-    this.#change((model) => {
-      for (const intent of resolved) model.apply(intent);
-    }, owner);
+    for (const intent of resolved) this.#model.apply(intent);
     const folded: unknown = Reflect.get(Object(logged), "folded");
     const shown =
       Reflect.get(Object(folded), "kind") === "folded" &&
@@ -1172,7 +1118,7 @@ export class System {
     );
     if (shown && entry !== undefined) {
       const rendered = Tokens.observe(this.history.kind, this.#row.value);
-      this.#change((model) => model.base(rendered));
+      this.#model.base(rendered);
     }
     this.#say(`hosted ${JSON.stringify(intents)} (read at v${version})`);
   }
@@ -1194,14 +1140,12 @@ export class System {
     const version = this.#store.now;
     if (unstarted) {
       const shown = Tokens.observe(this.history.kind, next);
-      this.#change((model) => {
-        model.apply(intent);
-        model.base(shown);
-      });
+      this.#model.apply(intent);
+      this.#model.base(shown);
     } else {
       const plain = Tokens.plain(this.history.kind, next, intent);
-      if (plain === undefined) this.#change((model) => model.apply(intent));
-      else this.#change((model) => model.plain(version, plain.text, plain.fresh, plain.part));
+      if (plain === undefined) this.#model.apply(intent);
+      else this.#model.plain(version, plain.text, plain.fresh, plain.part);
       this.#window ??= { writes: [], stages: [], saw: 0 };
       this.#window.writes.push({ at: version, intent });
     }
@@ -1213,15 +1157,14 @@ export class System {
   }
 
   async #settle(): Promise<void> {
-    this.#change((model) => model.adopt());
+    this.#model.adopt();
     this.#window = undefined;
     this.#store.op = "settle";
     await this.#store.write(async () => undefined);
     this.#commit(this.#row, true);
-    await this.#flips();
     this.#hold("the row after a settle", this.#row.value);
     const shown = Tokens.observe(this.history.kind, this.#row.value);
-    this.#change((model) => model.base(shown));
+    this.#model.base(shown);
     const value = this.#row.value;
     const rendered = await this.#store.read(this.#store.now, async (ctx) => {
       const opened = await this.#open(ctx, value);
@@ -1229,43 +1172,6 @@ export class System {
       return await opened.render();
     });
     this.#hold("the head's render after a settle", rendered);
-  }
-
-  /** Every record a fold flipped since the last look (`chunkMarkers`): refused after it logged,
-   * archived on its device as a `rejected` revision with the marker's code; an invariant's code is
-   * check 3's failure. The model forgets each and is rebuilt. */
-  async #flips(): Promise<void> {
-    const markers = await this.#store.read(
-      this.#store.now,
-      async (ctx) => await ctx.db.query("chunkMarkers").collect(),
-    );
-    let moved = false;
-    for (const marker of markers) {
-      if (this.#markers.has(marker._id)) continue;
-      this.#markers.add(marker._id);
-      const device = this.#devices.find((each) => each.writer === marker.writer);
-      const flipped: unknown = marker.flipped;
-      if (device === undefined || !Array.isArray(flipped)) continue;
-      for (const each of flipped) {
-        const counter: unknown = Reflect.get(Object(each), "counter");
-        const code: unknown = Reflect.get(Object(each), "code");
-        const record = device.records.find(
-          (held) =>
-            held.counter === counter && held.logged !== undefined && held.code === undefined,
-        );
-        if (record === undefined) continue;
-        record.code = typeof code === "string" ? code : JSON.stringify(code);
-        record.flipped = true;
-        moved = true;
-        this.#say(`fold flipped ${device.name}#${record.counter}: ${record.code}`);
-        if (record.code.includes("INVARIANT"))
-          this.#fail(
-            "invariant",
-            `the fold flipped ${device.name}#${record.counter} ${record.code}`,
-          );
-      }
-    }
-    if (moved) this.#rebuild();
   }
 
   async #sync(d: number): Promise<void> {

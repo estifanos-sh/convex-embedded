@@ -18,7 +18,6 @@ import { Addressed } from "../../src/component/chunked/addressed";
 import { Field, PENDING, type Row as Opened } from "../../src/component/chunked/field";
 import { Log } from "../../src/component/chunked/log";
 import { ConvexReads } from "../../src/component/chunked/reads";
-import { ConvexStore } from "../../src/component/chunked/store";
 import { Admissions } from "../../src/component/sequenced/admissions";
 import type { Frame } from "../../src/component/viewed";
 import { writerTie } from "../../src/component/chunked/records";
@@ -660,7 +659,6 @@ export class Replay {
   readonly #outcomes: Record<string, number> = {};
   /** The reds a check recorded and ran on past. */
   readonly #reds: Failure[] = [];
-  readonly #flipped = new Set<number>();
   /** The records plain Convex's run applied, by counter. */
   readonly #applied = new Set<number>();
   readonly #origins = new Map<number, string>();
@@ -8931,7 +8929,7 @@ export class Replay {
   }
 
   /** docs/spec/mutations/admission.yaml, Slot: a push refused with `data` characters, then a push's
-   * mark of the writer's newest logged counter, which its admission row
+   * mark of the writer's newest deployment counter, which its admission row
    * held none of: the row's bytes after each, and what a resend of the refusal answers. */
   async logged(
     data: number,
@@ -8946,18 +8944,13 @@ export class Replay {
           out.fitted = this.#admission().bytes;
           await this.#store.write(async (ctx) => {
             const admissions: Admissions = Reflect.construct(Admissions, [ctx, undefined]);
-            const store: ConvexStore = Reflect.construct(ConvexStore, [ctx]);
             await (await admissions.receipts(WRITER)).hold([]);
-            await new Log(store, admissions).mark({
-              writer: WRITER,
-              forget: [],
-              logged: denied.counter,
-            });
+            await new Log(admissions).mark({ writer: WRITER, deployed: denied.counter });
             await admissions.file();
             await admissions.close();
           });
           const { row, bytes } = this.#admission();
-          if (row.logged !== denied.counter) this.#fail("threw", "the call logged no counter");
+          if (row.deployed !== denied.counter) this.#fail("threw", "the call marked no counter");
           out.most = bytes;
           this.#acked = before;
           this.#answers.delete(denied.counter);
@@ -9229,33 +9222,13 @@ export class Replay {
     if (runs > 0) this.#say(`settled in ${runs} job(s)`);
     if (process.env.ORACLE_DEBUG !== undefined)
       this.#say(
-        `debug after settle: markers ${JSON.stringify(this.#store.docs("chunkMarkers").map((marker) => marker.flipped))}; ${["chunkHeads", "chunkBodies", "chunkMarkers"].map((table) => `${table} ${this.#store.count(table)}`).join(", ")}; ran ${JSON.stringify([...this.#registry.ran])}; rows ${JSON.stringify(this.#store.docs(this.#store.scoped(App.TABLE)).map((doc) => [doc.key, doc.items, doc.nodes, doc.embedded]))}`,
+        `debug after settle: ${["chunkHeads", "chunkBodies"].map((table) => `${table} ${this.#store.count(table)}`).join(", ")}; ran ${JSON.stringify([...this.#registry.ran])}; rows ${JSON.stringify(this.#store.docs(this.#store.scoped(App.TABLE)).map((doc) => [doc.key, doc.items, doc.nodes, doc.embedded]))}`,
       );
     if (failed.length > 0) this.#fail("threw", `a scheduled job failed: ${failed.join("; ")}`);
     this.#settled = true;
     this.#unfolded.clear();
-    this.#flips();
     this.#hold();
     return runs;
-  }
-
-  /** docs/spec/fields/log.yaml, Flipped: a record a fold flipped after its answer said applied
-   * fails where plain Convex's run applied it, as every record not drawn to throw it does, for one
-   * writer's records over its own views meet no conflict and a row's delete after them takes
-   * their writes as Convex's does (docs/spec/fields/log.yaml, Collected). */
-  #flips(): void {
-    for (const marker of this.#store.docs("chunkMarkers")) {
-      if (marker.writer !== WRITER) continue;
-      for (const each of valueItems(Registry.value(marker.flipped))) {
-        const counter = Number(valueField(each, "counter"));
-        if (this.#flipped.has(counter)) continue;
-        this.#flipped.add(counter);
-        const said = `#${counter} (${this.#origins.get(counter) ?? "?"}): ${valueText(valueField(each, "code"))}`;
-        this.#say(`fold flipped ${said}`);
-        if (this.#applied.has(counter))
-          this.#fail("refused", `the fold flipped ${said}, which plain Convex's run applies`);
-      }
-    }
   }
 
   /** {@link principles.NoLoss}: every row as plain Convex's run of the applied records leaves it. */

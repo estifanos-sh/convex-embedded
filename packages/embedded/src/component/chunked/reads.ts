@@ -1,5 +1,5 @@
 /** {@link Snapshot} */
-import type { Doc, Id, QueryCtx } from "../server";
+import type { Doc, QueryCtx } from "../server";
 import { Cells } from "../../lib/cells";
 import type { Usage } from "../../lib/limit";
 import { Rows } from "../../lib/rows";
@@ -202,17 +202,6 @@ export class ConvexReads implements Reads {
       .query("chunkNames")
       .withIndex("by_writer", (q) => q.eq("field", field))
       .collect();
-  }
-
-  markers(writer: string): Promise<Doc<"chunkMarkers">[]> {
-    return this.ctx.db
-      .query("chunkMarkers")
-      .withIndex("by_writer", (q) => q.eq("writer", writer))
-      .collect();
-  }
-
-  marker(id: Id<"chunkMarkers">): Promise<Doc<"chunkMarkers"> | null> {
-    return this.ctx.db.get("chunkMarkers", id);
   }
 
   hosted(field: string): Promise<Doc<"chunkHosted"> | null> {

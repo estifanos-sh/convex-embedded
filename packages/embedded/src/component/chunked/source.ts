@@ -85,9 +85,6 @@ export interface Entered {
   readonly kind: Kind;
 }
 
-/** {@link Hold} */
-export type Marked = Omit<Marks, "forget"> & { readonly forget: readonly string[] };
-
 /** {@link Ranged} */
 export interface Booked extends Admitted<Logged> {
   file(): Promise<void>;
@@ -128,7 +125,7 @@ export interface Source {
     keep: { bytes: number; documents: number },
   ): Promise<readonly Entered[]>;
   /** {@link Hold} */
-  mark(marks: Marked, verdicts: readonly Kept[], admitted: Booked): Promise<void>;
+  mark(marks: Marks, verdicts: readonly Kept[], admitted: Booked): Promise<void>;
   refuse(error: unknown): Promise<Error | undefined>;
   kind(table: string, name: string): Kind | undefined;
 }

@@ -15,6 +15,7 @@
 // dead rules and unknown checks main held when the gate began, to `tools/spec/baseline.json`, which
 // may only shrink. `--baseline` writes it from the tree; `--report` prints, without failing, the
 // YAML rules that are axioms, that no code cites and that no gate row exercises, and the counts.
+// Every table the component's schema declares is written and read by its code.
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { extname, posix } from "node:path";
@@ -29,6 +30,8 @@ const SPEC = "docs/spec/";
 const ENGINEERING = "docs/engineering/";
 const BASELINE = "tools/spec/baseline.json";
 const BENCH = "packages/embedded/bench/run.ts";
+const COMPONENT = "packages/embedded/src/component/";
+const SCHEMA = `${COMPONENT}schema.ts`;
 const TEXT = new Set([
   ".md",
   ".kts",
@@ -477,6 +480,24 @@ for (const key of machines) {
     found.push(
       `docs/${spec}: ${id} declares a machine no type binds: cite it directly above the enum or union that holds it`,
     );
+  }
+}
+// docs/engineering/shape.yaml, Tables: a read or a write names its table literally, so a table no
+// call names is one no path reaches.
+const component = tracked
+  .filter((path) => path.startsWith(COMPONENT) && !path.includes("/_generated/"))
+  .map((path) => readFileSync(path, "utf8"));
+for (const [, table = ""] of readFileSync(SCHEMA, "utf8").matchAll(/^ {2}(\w+): defineTable\(/gm)) {
+  for (const [act, calls] of [
+    ["writes", "insert"],
+    ["reads", "query|get"],
+  ]) {
+    const call = new RegExp(`\\b(?:${calls})\\(\\s*"${table}"`);
+    if (!component.some((source) => call.test(source))) {
+      found.push(
+        `${SCHEMA}: nothing in the component ${act} the table \`${table}\`; delete it (docs/engineering/shape.yaml, Tables)`,
+      );
+    }
   }
 }
 const unstated = new Map<string, string>();

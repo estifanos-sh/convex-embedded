@@ -134,20 +134,20 @@ Render:
 
 Snapshot:
   rule: >-
-    A push reads what it judges in its own transaction, once: its writer's admission and markers,
-    the contracts document, each row the record names as it stood at the transaction's begin, and of
-    each field held as chunks the control, its writer's dictionary entry, the folds kept past the
-    version the record names and the bodies its ops reach. These reads join its read set, so two
-    pushes that fold one field conflict and Convex runs the later again on what the first left, as
-    it runs two plain writes of one row (principles.Convex). A row the transaction wrote since (a
-    nested call's write, a revision's, a delete) is read again. A minted id costs one index read of
-    its `mints` block, never rewritten, so the read conflicts only with a block filed with its last
-    counter in the span the read covered (sync/push.yaml, Chained). A field held as a log is read by
-    a query on the stale snapshot, outside the read set, whose answer stands only where that
-    snapshot is the transaction's own (runtime/meta.yaml, Stale), and is read in the transaction
-    otherwise. A stamp or epoch that moved past what the record names rolls the call back whole
-    before its handler, for its device to send again after the reset (sync/reset.md), but for the
-    state's first stamp, whose epoch continues the state before it (sync/reset.md, Adopted).
+    A push reads what it judges in its own transaction, once: its writer's admission, the contracts
+    document, each row the record names as it stood at the transaction's begin, and of each field
+    held as chunks the control, its writer's dictionary entry, the folds kept past the version the
+    record names and the bodies its ops reach. These reads join its read set, so two pushes that
+    fold one field conflict and Convex runs the later again on what the first left, as it runs two
+    plain writes of one row (principles.Convex). A row the transaction wrote since (a nested call's
+    write, a revision's, a delete) is read again. A minted id costs one index read of its `mints`
+    block, never rewritten, so the read conflicts only with a block filed with its last counter in
+    the span the read covered (sync/push.yaml, Chained). A field held as a log is read by a query on
+    the stale snapshot, outside the read set, whose answer stands only where that snapshot is the
+    transaction's own (runtime/meta.yaml, Stale), and is read in the transaction otherwise. A stamp
+    or epoch that moved past what the record names rolls the call back whole before its handler, for
+    its device to send again after the reset (sync/reset.md), but for the state's first stamp, whose
+    epoch continues the state before it (sync/reset.md, Adopted).
   from:
     [mutations/commit/timestamps.Snapshot, mutations/commit/timestamps.Written, runtime/meta.Stale]
 

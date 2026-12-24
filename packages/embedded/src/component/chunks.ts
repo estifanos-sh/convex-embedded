@@ -25,9 +25,9 @@ import { Capabilities } from "./sequenced/capabilities";
 import { Meter, readValidator } from "./meter";
 import { handlesValidator } from "./handles";
 import { Stamp } from "./stamp";
-import { markersValidator, nextValidator, statusAnswerValidator } from "./status";
+import { memberValidator, nextValidator, statusAnswerValidator } from "./status";
 import type { Follow, Hold, Hosted as HostedLaw } from "../../../../docs/spec/fields/log.yaml";
-import type { Indexed, Moved, Markers, Status } from "../../../../docs/spec/sync/peers.yaml";
+import type { Indexed, Moved, Status } from "../../../../docs/spec/sync/peers.yaml";
 import type { Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Renewed } from "../../../../docs/spec/fields/feeds.yaml";
@@ -362,26 +362,13 @@ export const status = query({
   },
 });
 
-/** {@link Ahead}, {@link Wait}, {@link Markers} */
-export const markers = query({
+/** {@link Ahead}, {@link Wait}, {@link Sealed} */
+export const member = query({
   get args() {
-    return {
-      writer: v.union(v.object({ current: v.string() }), v.object({ member: v.string() })),
-    };
+    return { writer: v.string() };
   },
   get returns() {
-    return markersValidator({ _id: v.id("chunkMarkers") });
+    return memberValidator();
   },
-  handler: async (ctx, args) => {
-    const answers = new Answers(new ConvexReads(ctx));
-    const writer = "current" in args.writer ? args.writer.current : args.writer.member;
-    const markers = (await answers.markers(writer)).map((marker) => ({
-      _id: marker._id,
-      field: marker.field,
-      flipped: marker.flipped,
-    }));
-    // docs/spec/sync/reclaim.yaml, Ahead
-    if ("current" in args.writer) return { markers };
-    return { markers, ...(await answers.standing(writer)) };
-  },
+  handler: async (ctx, { writer }) => await new Answers(new ConvexReads(ctx)).standing(writer),
 });

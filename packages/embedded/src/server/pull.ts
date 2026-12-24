@@ -24,7 +24,7 @@ import { DocumentSize } from "../lib/size";
 import type { CapabilityRefused, Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import { homeValidator, listedValidator } from "../component/listed";
 import type { Follow } from "../../../../docs/spec/fields/log.yaml";
-import { markersValidator, statusAnswerValidator } from "../component/status";
+import { memberValidator, statusAnswerValidator } from "../component/status";
 import { errorMessage, hostedError } from "../lib/error";
 import { Limit, type Usage } from "../lib/limit";
 import { Meter, readValidator as costValidator } from "../component/meter";
@@ -214,7 +214,7 @@ export const pullReturnsValidator = () =>
       ),
     }),
     statusAnswerValidator(),
-    markersValidator({ id: v.string() }),
+    memberValidator().extend({ markers: v.array(v.null()) }),
   );
 
 export class Pull {
@@ -378,12 +378,10 @@ export class Pull {
         ...(args.record === undefined ? {} : { record: args.record }),
       });
     }
-    const { markers, ...admitted } = await ctx.runQuery(component.chunks.markers, {
-      writer: "current" in args ? { current: args.current } : { member: args.member },
-    });
+    if ("current" in args) return { markers: [] };
     return {
-      markers: markers.map(({ _id, field, flipped }) => ({ id: _id, field, flipped })),
-      ...admitted,
+      markers: [],
+      ...(await ctx.runQuery(component.chunks.member, { writer: args.member })),
     };
   }
 

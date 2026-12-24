@@ -21,17 +21,8 @@ import type {
 } from "../../../../docs/spec/sync/reset.md";
 import type { Flipped } from "../../../../docs/spec/fields/log.yaml";
 
-/** {@link Folded} */
-const LOGS = ["fieldLog", "chunkMarkers"] as const;
-
 /** {@link Flipped} */
 const FLIPPED: EmbeddedErrorCode = "EMBEDDED_REJECTED";
-
-/** {@link Denied} */
-interface Denial {
-  readonly counter: number;
-  readonly code: string;
-}
 
 /** {@link Denied} */
 type Unfolded =
@@ -39,7 +30,8 @@ type Unfolded =
   | {
       readonly row: string;
       readonly writer: string;
-      readonly records: readonly Denial[];
+      readonly counter: number;
+      readonly code: string;
     };
 
 interface Read {
@@ -67,18 +59,9 @@ export class Reset {
     const kept = (): { index?: number } => (index === 0 ? {} : { index });
     const line = Meter.plus(Meter.STEP, Meter.LINE);
     if (resume === undefined || resume.kind === "read") {
-      const from =
-        resume?.table === "keyrings"
-          ? LOGS.length
-          : Math.max(
-              0,
-              LOGS.findIndex((log) => log === resume?.table),
-            );
-      for (const log of LOGS.slice(from)) {
-        const after = log === resume?.table ? resume.after : 0;
-        const rows = log === "fieldLog" ? this.#logged(after) : this.#marked(after);
-        for await (const { field, created, unfolded } of rows) {
-          const at = { kind: "read", table: log, after: created, ...kept() } as const;
+      if (resume?.table !== "keyrings") {
+        for await (const { field, created, unfolded } of this.#logged(resume?.after ?? 0)) {
+          const at = { kind: "read", table: "fieldLog", after: created, ...kept() } as const;
           if (unfolded !== undefined && "waits" in unfolded) {
             await Stamp.park(ctx, at, field, unfolded.waits);
             return;
@@ -150,9 +133,8 @@ export class Reset {
     if ("collection" in doc) {
       const slot = doc.slot?.map(Reset.#scrubbed);
       const scrubbed = slot?.some((entry, at) => entry !== doc.slot?.[at]) === true;
-      if (doc.logged !== undefined || doc.deployed !== undefined || scrubbed)
+      if (doc.deployed !== undefined || scrubbed)
         await ctx.db.patch("admissions", doc._id, {
-          logged: undefined,
           deployed: undefined,
           ...(scrubbed ? { slot } : {}),
         });
@@ -201,7 +183,7 @@ export class Reset {
       const read = { field: doc.field, created: doc._creationTime };
       const denied = (code: string): Read => ({
         ...read,
-        unfolded: { row: doc._id, writer: doc.writer, records: [{ counter: doc.counter, code }] },
+        unfolded: { row: doc._id, writer: doc.writer, counter: doc.counter, code },
       });
       const at = logPast(doc);
       if (doc.verdict === "refused") yield denied(FLIPPED);
@@ -217,18 +199,6 @@ export class Reset {
         };
       else yield denied(cursor.wedged);
     }
-  }
-
-  /** {@link Denied} */
-  async *#marked(after: number): AsyncGenerator<Read> {
-    for await (const doc of this.ctx.db
-      .query("chunkMarkers")
-      .withIndex("by_creation_time", (q) => q.gte("_creationTime", after)))
-      yield {
-        field: doc.field,
-        created: doc._creationTime,
-        unfolded: { row: doc._id, writer: doc.writer, records: doc.flipped },
-      };
   }
 
   /** {@link Denied} */
@@ -253,10 +223,9 @@ export class Reset {
   /** {@link Denied}; docs/spec/fields/log.yaml, Flipped */
   async #deny(
     field: string,
-    { row, writer, records }: Exclude<Unfolded, { readonly waits: Waited }>,
+    { row, writer, counter, code }: Exclude<Unfolded, { readonly waits: Waited }>,
   ): Promise<void> {
     const { db } = this.ctx;
-    if (records.length === 0) return;
     if (
       (await db
         .query("denials")
@@ -264,14 +233,7 @@ export class Reset {
         .first()) !== null
     )
       return;
-    const coded = new Map<string, number[]>();
-    for (const { counter, code } of records) {
-      const counters = coded.get(code);
-      if (counters === undefined) coded.set(code, [counter]);
-      else counters.push(counter);
-    }
-    for (const [code, counters] of coded)
-      await db.insert("denials", { row, writer, field, counters, code });
+    await db.insert("denials", { row, writer, field, counters: [counter], code });
   }
 
   /** {@link Denied} */

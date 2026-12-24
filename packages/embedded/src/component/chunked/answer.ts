@@ -19,7 +19,6 @@ import type { Kind } from "../../sequence/schema";
 import { type Control, Field, type Stored } from "./field";
 import { Dictionary } from "./dictionary";
 import { EmbeddedInvariantError } from "../../lib/error";
-import type { Doc } from "../server";
 import { type Folded, Folds } from "./folds";
 import type { ConvexReads } from "./reads";
 import { sameAddress } from "./store";
@@ -277,9 +276,5 @@ export class Answers {
 
   async dictionary(field: string): Promise<Dictionary> {
     return new Dictionary(this.reads, field, await this.reads.head(field));
-  }
-
-  markers(writer: string): Promise<Doc<"chunkMarkers">[]> {
-    return this.reads.markers(writer);
   }
 }

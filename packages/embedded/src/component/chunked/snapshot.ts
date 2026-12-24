@@ -4,7 +4,7 @@ import { ConvexError } from "convex/values";
 import type { Born, Hold } from "../../../../../docs/spec/fields/log.yaml";
 import { compare } from "../../lib/compare";
 import { EmbeddedInvariantError } from "../../lib/error";
-import type { Doc, Id } from "../server";
+import type { Doc } from "../server";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Further } from "./further";
 import type { Reads } from "./store";
@@ -15,7 +15,6 @@ export interface Snap {
   readonly bodies: Doc<"chunkBodies">[];
   readonly maps: Doc<"chunkMaps">[];
   readonly names: Doc<"chunkNames">[];
-  readonly markers: Doc<"chunkMarkers">[];
   readonly admissions: Doc<"admissions">[];
   readonly counters?: Doc<"chunkHosted">[];
   readonly asked: readonly string[];
@@ -28,7 +27,6 @@ export interface Held {
   bodies: Doc<"chunkBodies">[];
   maps: Doc<"chunkMaps">[];
   names: Doc<"chunkNames">[];
-  markers: Doc<"chunkMarkers">[];
   admissions: Doc<"admissions">[];
   counters: Doc<"chunkHosted">[];
 }
@@ -70,7 +68,6 @@ export class Snapshot implements Reads {
   static join(this: void, snap: Snap, writer: Snap): Snap {
     return {
       ...snap,
-      markers: writer.markers,
       admissions: writer.admissions,
       asked: [...writer.asked, ...snap.asked],
       ...(writer.floor === undefined ? {} : { floor: writer.floor }),
@@ -85,7 +82,6 @@ export class Snapshot implements Reads {
       bodies: [],
       maps: [],
       names: [],
-      markers: [],
       admissions: [],
       asked: [asked("head", field)],
     };
@@ -197,20 +193,6 @@ export class Snapshot implements Reads {
       this.#held.names.filter((doc) => doc.field === field),
       asked("names", field),
       field,
-    );
-  }
-
-  markers(writer: string): Promise<Doc<"chunkMarkers">[]> {
-    return this.#range(
-      this.#held.markers.filter((doc) => doc.writer === writer),
-      asked("markers", writer),
-    );
-  }
-
-  marker(id: Id<"chunkMarkers">): Promise<Doc<"chunkMarkers"> | null> {
-    return this.#one(
-      this.#held.markers.find((doc) => doc._id === id),
-      asked("marker", id),
     );
   }
 
