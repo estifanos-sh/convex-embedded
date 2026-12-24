@@ -74,8 +74,8 @@ Results:
     Switched) and runs nothing again; once its one reader has taken it up only its digest is kept,
     and one shared by readers is held once. A result reaches its subscribers only while its query is
     in the local set, one computed before the deployment applied an unsubscribe kept apart, and a
-    refusal while the deployment's state is reset to this build's contract reaches none, the query
-    running again as the reset ends (sync/reset.md, Refused).
+    refusal of a query of Embedded's own while the deployment's state is reset to this build's
+    contract reaches none, the query running again as the reset ends (sync/reset.md, Refused).
   from: [Chains, principles.Cost, principles.Deterministic]
 
 Decoded:

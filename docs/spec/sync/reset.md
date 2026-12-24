@@ -290,7 +290,9 @@ upload) is refused `EMBEDDED_PROTOCOL_MISMATCH` expecting this contract, writing
 query reads the stamp, so its next run is the reset's end. A pull reads the stamp (its contract is
 the connection's, sync/contracts.yaml, Said): an open or its re-run reads it in the call that reads the keys its capabilities are sealed
 under, before its run (or alone after a throw before that); a feed or a tail reads it in its own call. A device needs the reset done:
-what it holds names state the reset clears. No hosted call is refused (Hosted).
+what it holds names state the reset clears. No hosted call and no forwarded one is refused (Hosted), so
+an answer of a query or mutation the application called, whatever its error's data spells, is the
+application's (errors/codes.yaml, Forged).
 
 ## Unanswered
 

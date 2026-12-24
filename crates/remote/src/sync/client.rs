@@ -24,6 +24,8 @@ struct LocalQuery {
     issued: u32,
     /// docs/spec/queries/pagination.yaml, Journal
     journal: Option<String>,
+    /// docs/spec/errors/codes.yaml, Forged
+    own: bool,
 }
 
 /// docs/spec/sync/link.yaml, Requests
@@ -164,6 +166,15 @@ impl SyncClient {
         self.subscribe_serialized(path, Self::serialize(args))
     }
 
+    /// docs/spec/sync/remote.yaml, Called; docs/spec/errors/codes.yaml, Forged
+    pub(crate) fn hosted(&mut self, path: UdfPath, args: ::value::Object) -> SubscriberId {
+        let subscriber = self.subscribe(path, args);
+        if let Some(query) = self.queries.get_mut(&subscriber.0) {
+            query.own = true;
+        }
+        subscriber
+    }
+
     pub(crate) fn subscribe_serialized(
         &mut self,
         path: UdfPath,
@@ -215,6 +226,7 @@ impl SyncClient {
                 subscribers: 1,
                 issued: 0,
                 journal,
+                own: false,
             },
         );
         id
@@ -972,6 +984,7 @@ impl SyncClient {
                     FunctionResult::ConvexError(error),
                     ClientMessage::Mutation { udf_path, args, .. },
                 ) = (&result, message)
+                    && !self.own.contains(&request_id)
                     && crate::protocol::reset_refusal(error)
                 {
                     self.reset_refused = true;
@@ -1080,7 +1093,9 @@ impl SyncClient {
             }
         };
         self.older_queries.remove(&query_id);
-        if matches!(&result, FunctionResult::ConvexError(error) if crate::protocol::reset_refusal(error))
+        let embedded = self.queries.get(&query_id).is_some_and(|query| !query.own);
+        if embedded
+            && matches!(&result, FunctionResult::ConvexError(error) if crate::protocol::reset_refusal(error))
         {
             self.reset_refused = true;
             return;
