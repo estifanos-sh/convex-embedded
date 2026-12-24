@@ -212,11 +212,13 @@ const entries = {
     get: { kind: "query", placement: "replicated", visibility: "public" },
     grow: { kind: "mutation", placement: "replicated", visibility: "public" },
     labeled: { kind: "query", placement: "replicated", visibility: "public" },
+    lay: { kind: "mutation", placement: "replicated", visibility: "public" },
     listed: { kind: "query", placement: "replicated", visibility: "public" },
     mark: { kind: "mutation", placement: "replicated", visibility: "public" },
     notes: { kind: "query", placement: "replicated", visibility: "public" },
     own: { kind: "mutation", placement: "replicated", visibility: "public" },
     paged: { kind: "query", placement: "replicated", visibility: "public" },
+    press: { kind: "mutation", placement: "replicated", visibility: "public" },
     put: { kind: "mutation", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
     slots: { kind: "query", placement: "replicated", visibility: "public" },
@@ -434,6 +436,7 @@ const entries = {
     owns: { kind: "mutation", placement: "remote", visibility: "public" },
     paired: { kind: "mutation", placement: "remote", visibility: "public" },
     patch: { kind: "mutation", placement: "remote", visibility: "internal" },
+    press: { kind: "mutation", placement: "remote", visibility: "internal" },
     queried: { kind: "query", placement: "remote", visibility: "public" },
     rehouse: { kind: "mutation", placement: "remote", visibility: "internal" },
     remove: { kind: "mutation", placement: "remote", visibility: "internal" },
@@ -913,7 +916,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "0049daba613c0ba869cb620e6a48cbe1ad7f2e4eb8ac8704b0e3142881069e5d";
+export const moduleGraphHash = "6dcb57c4670fe23a3e68d67c8f706c697a78f1af8bdd971f0c8e4e0712c77c00";
 
 export const schemaHash = "dd96d2b8ebcbd95b8bb0c555eec8024d8141563570384994bbe194d66e5ef00c";
 

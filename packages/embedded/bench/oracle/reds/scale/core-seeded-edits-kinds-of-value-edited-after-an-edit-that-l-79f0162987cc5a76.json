@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core seeded edits",
+  "gate": "kinds of value edited after an edit that landed that lose a mark or double one",
+  "owner": "seeded edits (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+  "cause": "for a rich text, a record keyed on the seed of a row's value is run at head where the field was not born from that value, its declared argument handed to the handler as the device sent it (packages/embedded/src/component/chunked/push.ts, prepare; docs/spec/fields/log.yaml, Resolved, Outrun), so the whole value the device wrote replaces what others wrote since; for the other kinds, an argument declared by a kind other than e.text() or e.rich() is not registered as one (packages/embedded/src/schema/meta.ts, declaredKinds), so its handler writes the value its device sent whole, however its record was keyed (docs/spec/fields/merge.yaml, Both)"
+}

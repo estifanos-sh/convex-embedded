@@ -8,6 +8,7 @@ import {
 import { ConvexError, v } from "convex/values";
 
 import { Large } from "../large";
+import { MARKED, marked } from "../marked";
 import type { Elsewhere, Raw } from "../../../../../docs/spec/sync/drift.yaml";
 
 const fenced = makeFunctionReference<"mutation", { run: string; count: number }, number>(
@@ -30,6 +31,17 @@ export const patch = internalMutationGeneric({
   args: { id: v.id("notes"), run: v.string(), body: v.optional(v.string()) },
   handler: async (ctx, { id, run, body }) => {
     await ctx.db.patch(id, body === undefined ? { run } : { run, body: { text: body, marks: [] } });
+    return null;
+  },
+});
+
+/** `mark` added to `kinds` row `id`'s column of `kind`, written beside the devices that hold it
+ * ({@link Raw}). */
+export const press = internalMutationGeneric({
+  args: MARKED,
+  handler: async (ctx, { id, ...at }) => {
+    const row = await ctx.db.get(id);
+    if (row !== null) await ctx.db.patch(id, marked(row as never, at));
     return null;
   },
 });

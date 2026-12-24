@@ -4,6 +4,7 @@ import { type GenericId, type Value, v } from "convex/values";
 import { e } from "@estifanos-sh/convex-embedded/values";
 
 import { Apps } from "../../walker/apps";
+import { MARKED, marked } from "../marked";
 import { replicated } from "./_embedded/kinds";
 import type { Rollback } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Owned } from "../../../../../docs/spec/mutations/replay.yaml";
@@ -97,6 +98,54 @@ export const mark = replicated.mutation({
     const row = await ctx.db.get(id);
     if (row === null) throw new Error(`kinds ${id} not found`);
     await ctx.db.patch(id, { derived: `${row.derived ?? ""}${mark}` });
+    return null;
+  },
+});
+
+/** The columns of {@link lay}, each a kind a device holds in chunks. */
+const LAID = {
+  text: v.optional(e.text()),
+  rich: v.optional(e.rich()),
+  count: v.optional(e.count()),
+  set: v.optional(e.set(v.number())),
+  order: v.optional(e.list(v.id("notes"))),
+  map: v.optional(
+    e.object(
+      v.object({
+        a: v.optional(v.number()),
+        b: v.optional(v.number()),
+        c: v.optional(v.number()),
+        d: v.optional(v.number()),
+        e: v.optional(v.number()),
+      }),
+    ),
+  ),
+  nested: v.optional(
+    e.object(
+      v.object({
+        list: v.optional(e.list(v.object({ n: v.number(), v: v.number() }))),
+        tree: v.optional(e.tree(v.object({ v: v.number() }))),
+      }),
+    ),
+  ),
+};
+
+/** Columns of the row written whole, each from an argument its validator declares by its kind. */
+export const lay = replicated.mutation({
+  args: { id: v.id("kinds"), ...LAID },
+  handler: async (ctx, { id, ...fields }) => {
+    await ctx.db.patch(id, fields);
+    return null;
+  },
+});
+
+/** `mark` added to the row's column of `kind` by a handler that reads it (`Marked`). */
+export const press = replicated.mutation({
+  args: MARKED,
+  handler: async (ctx, { id, ...at }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) throw new Error(`kinds ${id} not found`);
+    await ctx.db.patch(id, marked(row, at));
     return null;
   },
 });
