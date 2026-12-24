@@ -870,7 +870,8 @@ Passed:
     A call that names a landing nothing kept (Acked), as one of a client whose landing was let go
     before it attached does, is refused `EMBEDDED_REJECTED` as one naming a state from before a
     reopen is (fields/base.yaml, Restart), its edit kept where no caller is left to hear it, and
-    never runs at the head, whose landings its edit would take out.
+    never runs at the head, whose landings its edit would take out. A landing let go stays so for
+    each next worker of its page, however often the page suspends.
   from: [Acked, fields/base.Restart, principles.NoLoss, principles.Typed]
 
 Fenced:

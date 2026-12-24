@@ -131,8 +131,7 @@ impl Acks {
         let away = page.and_then(|page| self.away.remove(page));
         let stands = landed.or_else(|| away.as_ref()?.first().copied());
         if let Some(applied) = stands {
-            let held = away.as_ref().is_some_and(|away| away.contains(&applied));
-            self.name(applied, page, held);
+            self.name(applied, page, false);
             self.records.insert(
                 client,
                 Record {
