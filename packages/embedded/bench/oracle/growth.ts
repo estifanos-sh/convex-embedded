@@ -1352,6 +1352,18 @@ export class Growth {
     return { failed: failed.length };
   }
 
+  /** docs/spec/mutations/replay.yaml, Admitted; docs/spec/mutations/admission.yaml, Gap:
+   * {@link Replay.gapped}. */
+  static async gapped(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const failed = await new Replay(SEED).gapped();
+    for (const line of failed) print(`growth: RED deployment ${line}`);
+    if (failed.length === 0)
+      print(
+        "growth: deployment a clean record its admission row answers was answered clock and out-of-order; a retired writer's records across gaps each answered a resend as first",
+      );
+    return { failed: failed.length };
+  }
+
   /** {@link Respelled}, {@link Runs}: {@link ANSWERED} records, one a call, each inserting a block
    * and placing it in a held order after the block the record before it inserted, by that block's
    * id (the live `inserts` check's `papers:insert`), over an order of `s` and `10s` blocks.
@@ -2246,6 +2258,7 @@ export class Growth {
       reds += stamped.failed;
       reds += (await Growth.marked(print)).failed;
       reds += (await Growth.several(print)).failed;
+      reds += (await Growth.gapped(print)).failed;
       reds += (await Growth.stamping(print)).failed;
       reds += (await Growth.placed(print)).failed;
       reds += (await Growth.handed(print)).failed;

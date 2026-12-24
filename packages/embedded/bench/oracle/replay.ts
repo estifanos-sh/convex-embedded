@@ -1756,6 +1756,83 @@ export class Replay {
     });
   }
 
+  /** docs/spec/mutations/replay.yaml, Admitted: a record whose handler runs clean and whose
+   * replica's admission row answers it, minting below the replica's clock or past the next counter,
+   * is answered from that row (`clock`, `out-of-order`) and files nothing.
+   * docs/spec/mutations/admission.yaml, Gap, Resend: a retired writer's records admitted across
+   * gaps in its counters each answer a resend as they first answered. Each red names its case. */
+  async gapped(): Promise<string[]> {
+    return await this.#quiet(async () => {
+      const failed: string[] = [];
+      const replicaId = "c3".repeat(16);
+      const record = (counter: number, clock = (counter + 1) * MINTING * MINTING) => ({
+        n: "notes:insert",
+        a: { key: this.#key() },
+        c: counter,
+        k: clock,
+        s: counter.toString(16).padStart(32, "0"),
+        t: EPOCH + counter,
+        p: new ArrayBuffer(8),
+      });
+      type Sent = ReturnType<typeof record>;
+      const call = async (sent: Sent, replayed: boolean): Promise<string> =>
+        await this.#registry
+          .mutation(App.PUSH, {
+            request: {
+              kind: "push",
+              contract: CURRENT_WIRE_CONTRACT_ID,
+              replicaId,
+              replicaRoot: replicaId,
+              partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+              ...(replayed ? { replayed: true as const } : {}),
+              records: [sent],
+            },
+          })
+          .then(
+            (value) =>
+              valueItems(valueField(Registry.value(value), "answers"))
+                .map((answer) => valueText(valueField(answer, "outcome")))
+                .join(" "),
+            (error: unknown) => {
+              if (!(error instanceof ConvexError)) throw error;
+              return `refused ${valueText(valueField(error.data, "code"))}`;
+            },
+          );
+      const rows = async (): Promise<number> =>
+        await this.#store.read(
+          this.#store.now,
+          async (ctx) => (await ctx.app.query(App.TABLE).collect()).length,
+        );
+      const before = await rows();
+      const first = new Map<number, { sent: Sent; said: string }>();
+      const resent = async (when: string): Promise<void> => {
+        for (const [counter, { sent, said }] of first) {
+          const again = await call(sent, counter > 0);
+          if (again !== said)
+            failed.push(`counter ${counter} resent ${when} answered ${again}, and first ${said}`);
+        }
+      };
+      for (const counter of [0, 2, 5]) {
+        const sent = record(counter);
+        const said = await call(sent, counter > 0);
+        first.set(counter, { sent, said });
+        if (!/^(?:merge|head|none)$/u.test(said))
+          failed.push(`counter ${counter}, admitted at its own counter, answered ${said}`);
+        await resent(`after counter ${counter}`);
+        if (counter > 0) continue;
+        const behind = await call(record(1, 0), false);
+        if (behind !== "clock")
+          failed.push(`a clean record minting below its replica's clock answered ${behind}`);
+        const ahead = await call(record(3), false);
+        if (ahead !== "out-of-order")
+          failed.push(`a clean record past its writer's next counter answered ${ahead}`);
+      }
+      const filed = (await rows()) - before;
+      if (filed !== 3) failed.push(`counters 0, 2 and 5 and their resends left ${filed} row(s)`);
+      return failed;
+    });
+  }
+
   /** docs/spec/runtime/limits/transactions.yaml, Guarded: the bytes a run of `calls` nested
    * calls over two modules hands each of them. */
   async fanned(calls: number): Promise<number> {
