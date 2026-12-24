@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core founded",
-  "gate": "a sealed vault created offline by a run that seals nothing, a sealed pay written into it after, and the store emptied before either is pushed: once online the deployment holds the vault once, one keyed keyring rooting it, and its creator opens the pay (sync/keys.yaml, Borne; storage/outbox.md, Seals; principles.NoLoss)",
-  "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-  "cause": "a run that inserts an audience row and seals nothing has its root signed after its commit (crates/kernel/src/sealer/keys/answers.rs, advance; crates/kernel/src/sealer/keys/roots.rs, root_owed), and its call is saved with empty Seals (crates/kernel/src/handlers/state.rs, pushed), so an emptying before the push loses the root: the device signs another, the vault is filed keyed under it with no sender record, and the pay sealed under the lost root is filed as saved and opens for no one. The fix signs the root in the run and keeps it in the call, outbox format 26"
-}

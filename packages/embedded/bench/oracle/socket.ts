@@ -20,75 +20,24 @@
  * One JSON line in on stdin a frame the core sent (`{"frame": text}`), a mutation another client
  * sends over a session of its own (`{"other": text}`), the scheduler held (`{"hold": true}`: each
  * job a mutation schedules waits, as Convex's scheduler lags its commit) or released (`{"release":
- * true}`: every waiting job run as another client's commit), the
- * deployment's clock moved to its next scheduled job's time (`{"elapse": true}`: a job scheduled
- * after a delay waits for it, each then due run as another client's commit) or by milliseconds
- * (`{"elapse": ms}`, as wall time passes, a token past its `exp` then refused), another
- * client's commits handed to the core's session unasked (`{"moved": true}`: one transition), every
- * later mutation of one path, and each record of it a push carries, failed untyped, and every later
- * run of a query of it once its handler returned (`{"fail": path}`, `{"fail": null}` to stop), a
- * session's next push of a record run as another account's subject (`{"impersonate": {seat, subject}}`), as
- * Convex fails a function with a deterministic error such as a transaction limit, the transaction of
- * every later mutation calling one path lost (`{"lose": path}`, `{"lose": null}` to stop), as a
- * nested call crossing a limit as its module loads loses it, the core's socket closed at its next
- * mutation, which never runs, with 1011 and a limit's code (`{"close": reason}`), as Convex closes it
- * when another call on it (an action whose nested mutation crossed a limit) lost its transaction
- * while that mutation waited, or a new connection
- * (`{"connect": true}`, which clears the query set as a new session's), several frames the core
- * sent at once (`{"batch": [text]}`), answered as Convex's sync worker takes up every waiting
- * message before its next transition: each mutation's response, then one transition from the
- * first's start to the last's end holding each query's last modification; one JSON line
- * out the frames it answers (`{"frames": [text]}`), and the close a lost transaction ends its
- * session's socket with, the core's or another client's (`"closed": {code, reason}`, Convex's 1011
- * and the error's short code, its frames none); to another client's mutation its response
- * alone, with the documents its transaction read and wrote (`spent`); `{"ran": true}` is answered
- * the scheduled jobs run so far by name, the documents they read and wrote, and those a release
- * ran that conflicted, by name (`{"frames": [], "ran": {name: runs}, "jobs": {runs, read, written,
- * conflicted: {name: runs}, spent: {name: {read, written}}}}`); `{"pushes": true}` each
- * `embedded:push` a device core ran, its nested calls, documents read, bytes read and documents
- * written, records sent and answered, the replica it named and the conflicts it would meet, each
- * `table.index[fields]` (`{"frames": [], "pushes": [{calls, components, reads, read, bytes,
- * written, tabled, sent, answered, segments, replica, push, settle}]}`, {@link Socket.pushes});
- * `{"counted": true}` what the store's transactions counted (`{"frames": [], "counted": {ranges,
- * gets, read, examined, sited, built}}`, {@link Socket.counted}); `{"settles": true}` each scheduled job run, its calls and
- * documents (`{"frames": [], "settles": [{name, calls, components, reads, read, written,
- * tabled}]}`); `{"chains": true}` each writer a retire step ran for while another of its writer
- * waited (`{"frames": [], "chains": [writer]}`); `{"refused": true}` each forward the deployment
- * refused (`{"frames": [], "refused": [{seat, mutation, path, args, code, logged}]}`, {@link
- * Socket.refused}); `{"rejected": true}` each pushed record the deployment refused
- * (`{"frames": [], "rejected": [{seat, mutation, path, inserts, code, reason, missing}]}`, {@link
- * Socket.rejected}); `{"decided": true}` each pushed record the deployment decided (`{"frames":
- * [], "decided": [{seat, mutation, path, args, outcome}]}`, {@link Socket.decided}); `{"applied": true}` each application mutation a device core's push ran and
- * the subject it ran as (`{"frames": [], "applied": [{seat, path, subject, counter, undone, carried, outcome, wrote}]}`, {@link
- * Socket.applied}); `{"pulls": true}` each query's runs
- * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, most, failed, gets,
- * named, read, components, invalidated, diverged, cached, error}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that
- * answered it, `cached` the runs Convex's query cache answers, keyed by function, arguments and
- * journal and by identity where a run observed it, no commit since its run touching what it read, `handed` the bytes of the values each seated session was handed, `escrowed` the escrow answers
- * naming a root and invite each was handed, by token);
- * `{"drawn": true}` the held fields' versions drawn at random so far (`{"frames": [], "drawn": n}`,
- * docs/spec/fields/log.yaml, Issued);
- * `{"rows": table}` the documents the table holds (`{"frames": [], "rows": [doc]}`);
- * `{"relays": text}` the deployment's `CONVEX_EMBEDDED_RELAYS` from then on (`{"frames": []}`);
- * `{"insert": {table, docs}}` the Convex JSON documents inserted into the table as one commit past
- * the write limits, as a deployment seeded over many commits holds them;
- * `{"written": true}` the bytes every
- * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`);
- * `{"documents": table}` how many documents the table holds (`{"frames": [], "documents": n}`); a held
- * text of a row wedged as a fold failing past one record leaves it (`{"wedge": {table, id, name}}`),
- * the entry holding a keyring's first `Key` altered so its log splits (`{"fork": row}`),
- * the stamp's contract rotated so a reset begins (`{"rotate": true}`), the deployment named another
- * from then on (`{"rename": name}`), every journal it sealed so far unreadable to it
- * (`{"reseal": true}`), and every later patch of some
- * rows refused as the application's validator refuses a value (`{"refuse": {table, ids}}`,
- * the point read of some rows refused in every later lookup run (`{"unlook": [id]}`),
- * `{"refuse": null}` to stop), and every table kept as `convex export` writes it (`{"snapshot":
- * true}`), each answered no frames; every table replaced by the kept ones (`{"restore": true}`, as
- * `convex import --replace-all` of the export does), answered with the core's session's transition
- * to it; every table written to a file (`{"export": path}`), and a fresh deployment holding those of
- * such a file, at a version past the one they were written at (`{"import": path}`), each answered no
- * frames. As
- * Convex's sync worker
+ * true}`: every waiting job run as another client's commit), the deployment's clock moved to its
+ * next scheduled job's time (`{"elapse": true}`) or by milliseconds (`{"elapse": ms}`, a token past
+ * its `exp` then refused), another client's commits handed to the core's session unasked
+ * (`{"moved": true}`: one transition), every later mutation of one path, and each record of it a
+ * push carries, failed untyped, and every later run of a query of it once its handler returned
+ * (`{"fail": path}`, `{"fail": null}` to stop), a session's next push of a record run as another
+ * account's subject (`{"impersonate": {seat, subject}}`), an expired token refused (`{"lapse":
+ * true}`), the stamp's contract rotated so a reset begins (`{"rotate": true}`), the point read of
+ * some rows refused in every later lookup run (`{"unlook": [id]}`), a file posted to the upload
+ * endpoint (`{"upload": {contentType, bytes}}`), or a new connection (`{"connect": true}`, which
+ * clears the query set as a new session's); one JSON line out the frames it answers (`{"frames":
+ * [text]}`), and the close a lost transaction ends its session's socket with (`"closed": {code,
+ * reason}`); to another client's mutation its response alone, with the documents its transaction
+ * read and wrote (`spent`). `{"rows": table}` is answered the documents the table holds, and
+ * `{"pushes": true}`, `{"chains": true}`, `{"refused": true}`, `{"rejected": true}`, `{"decided":
+ * true}`, `{"applied": true}` and `{"pulls": true}` what the deployment did so far
+ * ({@link Socket.pushes}, {@link Socket.refused}, {@link Socket.rejected}, {@link Socket.decided},
+ * {@link Socket.applied}). As Convex's sync worker
  * does, every transition the core's session is handed starts at the version the one before it
  * ended at: another client's commit reaches that session in its next transition, never by moving
  * the version it stands at unseen. Each `embedded:pull` run is counted by its request's kind, with
@@ -96,7 +45,6 @@
  * that run read (`invalidated`), the run Convex makes of a subscription, on stderr at the end.
  */
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -104,9 +52,6 @@ import type { UserIdentity } from "convex/server";
 import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/values";
 
 import { Contexts } from "../../src/bundler/contexts";
-import { Value as Values } from "../../src/client/value";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
-import { Lineage } from "../../src/component/sequenced/lineage";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { EntropyStream } from "../../src/lib/entropy";
@@ -218,10 +163,9 @@ import * as counterPublic from "../../../../node_modules/@convex-dev/sharded-cou
 import counterSchema from "../../../../node_modules/@convex-dev/sharded-counter/dist/component/schema.js";
 import { ConvexStore } from "../../src/component/chunked/store";
 import { authSession } from "./auth";
-import { Built } from "./built";
 import { Registry, type Applied } from "./registry";
 import { Validator } from "./validator";
-import { type Read, type Tabled, type Tables, Versions } from "./store";
+import { type Read, type Tabled, Versions } from "./store";
 
 /** Where the demo installs the sharded counter (`demos/notes/convex/convex.config.ts`). */
 const COUNTER = "shardedCounter";
@@ -422,28 +366,8 @@ type Counted = {
   reply: number;
 };
 
-/** What a scheduled job's transaction spent: by name, its calls and documents. */
-type Ran = Omit<
-  Counted,
-  | "sent"
-  | "answered"
-  | "acked"
-  | "counter"
-  | "named"
-  | "refusals"
-  | "segments"
-  | "stepped"
-  | "bytes"
-  | "outcomes"
-  | "frame"
-  | "reply"
-> & {
-  name: string;
-};
-
 class Socket {
   readonly #store: Versions;
-  readonly #built = new Built();
   readonly #registry: Registry;
   readonly #sessions = new Map<number, Session>();
   #session: Session = this.#seated(0);
@@ -469,21 +393,6 @@ class Socket {
   #key = 0;
   /** The ids whose point read every later lookup run refuses. */
   #unlooked = new Set<string>();
-  /** The limit's code the core's socket closes with at its next mutation, which never runs. */
-  #closing: string | undefined;
-  /**
-   * The scheduled jobs run so far, the documents they read and wrote, all told and by name, and, by
-   * name, those a release ran whose reads an earlier job of that release wrote into: the jobs a held
-   * scheduler kept are all due at its release, so Convex would run them at once and its OCC check
-   * retry each such one.
-   */
-  readonly #ran: {
-    runs: number;
-    read: number;
-    written: number;
-    conflicted: Record<string, number>;
-    spent: Record<string, { read: number; written: number }>;
-  } = { runs: 0, read: 0, written: 0, conflicted: {}, spent: {} };
   /** Every push a device core's session ran and every job, in commit order, with its session and
    * footprint; and each session's last push there. */
   readonly #commits: {
@@ -501,8 +410,6 @@ class Socket {
    * sends its next push once the last is answered; a job its push scheduled runs beside it), with
    * the records it carried and those it answered. */
   readonly #pushes: (Counted & { device: string; at: number; since: number | undefined })[] = [];
-  /** Each scheduled job run, in commit order, with what it spent. */
-  readonly settles: Ran[] = [];
   /** Each forward a device core's session sent that the deployment refused, in order: the seat
    * that sent it, its mutation id, function and arguments, the refusal's code, and the errors its run
    * logged, whole where its caller hears them redacted (docs/spec/errors/redaction.yaml, Redacted). */
@@ -583,8 +490,6 @@ class Socket {
    * the invite's token (`_embedded/keyrings:reads`). */
   readonly escrowed = new Map<number, Map<string, number>>();
   #seat = 0;
-  /** Every table as `{"snapshot": true}` found it, which `{"restore": true}` imports. */
-  #snapshot: Tables | undefined;
 
   /** `contexts`: each module's context reads, as the build counts them into `application`'s pack. */
   constructor(application: Application, contexts: Readonly<Record<string, number>>) {
@@ -904,12 +809,6 @@ class Socket {
     const requestId = counted(frame, "requestId");
     const args: unknown = frame.args;
     const name = String(frame.udfPath);
-    const closing = this.#closing;
-    if (closing !== undefined && own) {
-      this.#closing = undefined;
-      this.closed = { code: Socket.INTERNAL, reason: closing };
-      return [];
-    }
     this.#store.lost = undefined;
     this.#registry.applied.splice(0);
     if (own && name === "embedded:push") {
@@ -1099,11 +998,6 @@ class Socket {
     });
   }
 
-  /** What the store's transactions counted so far (`Versions.counted`). */
-  get counted(): Readonly<Versions["counted"] & { built: number }> {
-    return { ...this.#store.counted, sited: Versions.sited, built: this.#built.count };
-  }
-
   /** Each push counted, its conflicts found only when asked, outside every answer. */
   get pushes(): (Counted & { replica: string; push: string[]; settle: string[] })[] {
     return this.#pushes.map(({ device, at, since, ...counted }) => {
@@ -1132,69 +1026,20 @@ class Socket {
     });
   }
 
-  /** Every job scheduled until none is left, each answered with a transition where `own`; where
-   * `released`, each whose reads an earlier one wrote into counted conflicted, but for the jobs
-   * that scheduled it, through whose commits it was scheduled, so it never runs beside them. */
-  async #jobs(own: boolean, released = false): Promise<string[]> {
+  /** Every job scheduled until none is left, each answered with a transition where `own`. */
+  async #jobs(own: boolean): Promise<string[]> {
     const frames: string[] = [];
-    const ran: { job: string | undefined; footprint: Versions["footprint"] }[] = [];
-    const scheduled = new Map<string, string>();
     for (let runs = 0; this.#registry.pending; runs += 1) {
       if (runs >= JOBS)
         throw new EmbeddedInvariantError("socket: the scheduled jobs never went idle");
-      const called = new Map(this.#registry.called);
-      const crossing = new Map(this.#registry.entered);
-      const reading = new Map(this.#registry.read);
-      const calls = this.#registry.calls;
       const failed = await this.#registry.step();
       if (failed !== undefined) process.stderr.write(`socket: a job failed: ${failed}\n`);
-      const read = this.#store.spent?.documentsRead ?? 0;
-      const written = this.#store.spent?.documentsWritten ?? 0;
-      const named = this.#registry.last ?? "";
       this.#commits.push({
         session: this.#session,
         job: true,
-        name: named,
+        name: this.#registry.last ?? "",
         footprint: this.#store.footprint,
       });
-      this.settles.push({
-        name: named,
-        calls: this.#registry.calls - calls,
-        components: this.#components(called),
-        crossed: this.#crossed(crossing),
-        reads: this.#reads(reading),
-        read,
-        written,
-        tabled: this.#store.tabled,
-      });
-      const spent = this.#ran.spent[named] ?? { read: 0, written: 0 };
-      this.#ran.spent[named] = { read: spent.read + read, written: spent.written + written };
-      this.#ran.runs += 1;
-      this.#ran.read += read;
-      this.#ran.written += written;
-      if (released) {
-        const { footprint } = this.#store;
-        const { job } = this.#registry;
-        const before = new Set<string>();
-        for (let at = job; at !== undefined; at = scheduled.get(at)) before.add(at);
-        const overlapped = ran
-          .filter((earlier) => earlier.job === undefined || !before.has(earlier.job))
-          .flatMap(({ footprint: { writes } }) => this.#store.overlap(footprint.reads, writes));
-        if (overlapped.length > 0) {
-          const name = this.#registry.last ?? "";
-          this.#ran.conflicted[name] = (this.#ran.conflicted[name] ?? 0) + 1;
-          const reads = new Set(
-            overlapped.map((read) =>
-              "index" in read ? `${read.table}.${read.index}` : read.table,
-            ),
-          );
-          process.stderr.write(`socket: released ${name} conflicted on ${[...reads].join(", ")}\n`);
-        }
-        ran.push({ job, footprint });
-        for (const { table, id, before: was } of footprint.writes)
-          if (table === "_scheduled_functions" && was === undefined && job !== undefined)
-            scheduled.set(id, job);
-      }
       if (own) frames.push(await this.#transition());
     }
     return frames;
@@ -1202,19 +1047,6 @@ class Socket {
 
   hold(): string[] {
     this.#held = true;
-    return [];
-  }
-
-  /** Loses the transaction of every later mutation that calls `path`, or none once `path` is
-   * absent ({@link Registry.losing}). */
-  lose(path: string | undefined): string[] {
-    this.#registry.losing = path;
-    return [];
-  }
-
-  /** Closes the core's socket with 1011 and `reason` at its next mutation, which never runs. */
-  close(reason: string | undefined): string[] {
-    this.#closing = reason;
     return [];
   }
 
@@ -1385,7 +1217,7 @@ class Socket {
    * core's session by `moved`. */
   async release(): Promise<string[]> {
     this.#held = false;
-    return await this.#jobs(false, true);
+    return await this.#jobs(false);
   }
 
   /** The deployment's clock moved `by` milliseconds, else to its next scheduled job's time: each job
@@ -1492,123 +1324,6 @@ class Socket {
     return await this.#mutation(Object(frame), false);
   }
 
-  /** Every table as it stands now, kept as `convex export` writes it. */
-  snapshot(): string[] {
-    this.#snapshot = this.#store.newest;
-    return [];
-  }
-
-  /** Every table replaced by the snapshot's, ids kept, as `convex import --replace-all` of the
-   * export does (docs/spec/sync/drift.yaml, Diverged): the core's session handed the transition to
-   * that commit. A system table is left, as an import leaves the scheduler's. */
-  async restore(): Promise<string[]> {
-    const snapshot = this.#snapshot;
-    if (snapshot === undefined) throw new EmbeddedInvariantError("socket: no snapshot to restore");
-    const tables = new Set([...this.#store.newest.keys(), ...snapshot.keys()]);
-    this.#store.unlimited = true;
-    try {
-      await this.#store.write(async (ctx) => {
-        for (const table of tables) {
-          if (table.startsWith("_")) continue;
-          for (const held of this.#store.docs(table)) await ctx.db.delete(table, held._id);
-          for (const doc of snapshot.get(table)?.values() ?? [])
-            await ctx.db.insert(table, { ...doc });
-        }
-      });
-    } finally {
-      this.#store.unlimited = false;
-    }
-    return [await this.#transition()];
-  }
-
-  /** Every table but the system's, written to `path` with the version it stands at. */
-  export(path: string): string[] {
-    const tables = [...this.#store.newest]
-      .filter(([table]) => !table.startsWith("_"))
-      .map(([table, rows]) => [table, [...rows.values()].map((doc) => Values.convexJson(doc))]);
-    writeFileSync(path, JSON.stringify({ version: this.#store.now, tables }));
-    return [];
-  }
-
-  /** The tables {@link export} wrote to `path`, ids and creation times kept, over this deployment's:
-   * every later commit is past the version and each creation time they were written at. */
-  async import(path: string): Promise<string[]> {
-    const { version, tables }: { version: number; tables: [string, JSONValue[]][] } = JSON.parse(
-      readFileSync(path, "utf8"),
-    );
-    while (this.#store.now < version) await this.#store.write(async () => {});
-    let newest = 0;
-    for (const [table, docs] of tables) {
-      const rows = docs.flatMap((doc) => {
-        const row = record(jsonToConvex(doc));
-        return row === undefined ? [] : [row];
-      });
-      for (const row of rows) newest = Math.max(newest, Number(row._creationTime));
-      await this.#laid(table, rows);
-    }
-    while (this.#store.create() < newest);
-    return [];
-  }
-
-  /** `docs` inserted into `table` as one commit past the write limits, as a deployment seeded over
-   * many commits holds them: another client's commit, which reaches a core's session by `moved`. */
-  async insert(table: string, docs: readonly Record<string, unknown>[]): Promise<string[]> {
-    await this.#laid(this.#store.scoped(table), docs);
-    return [];
-  }
-
-  /** {@link insert}'s commit, into the table keyed `key`. */
-  async #laid(key: string, docs: readonly Record<string, unknown>[]): Promise<void> {
-    this.#store.unlimited = true;
-    try {
-      await this.#store.write(async (ctx) => {
-        for (const doc of docs) await ctx.db.insert(key, { ...doc });
-      });
-    } finally {
-      this.#store.unlimited = false;
-    }
-  }
-
-  /** The entry holding the first `Key` of `row`'s keyring with its last byte, its signature's,
-   * altered (docs/spec/sync/keys.yaml, Split). */
-  async fork(row: string): Promise<void> {
-    const keyring = this.#store.docs("keyrings").find((doc) => doc.row === row);
-    await this.#store.write(async (ctx) => {
-      for (const entry of await ctx.db.query("entries").collect()) {
-        if (entry.keyring !== keyring?._id || entry.key === undefined) continue;
-        if (!(entry.bytes instanceof ArrayBuffer)) continue;
-        const bytes = new Uint8Array(entry.bytes.slice(0));
-        bytes[bytes.length - 1] ^= 255;
-        await ctx.db.patch("entries", entry._id, { bytes: bytes.buffer });
-        return;
-      }
-      throw new EmbeddedInvariantError(`socket: no keyring of ${row} holds a Key`);
-    });
-  }
-
-  /** `table`'s row `id`'s held text `name` wedged (docs/spec/fields/log.yaml, Wedged): its row's
-   * control holding a failure, which no settle folds past. */
-  async wedge(table: string, id: string, name: string): Promise<string[]> {
-    const field = Lineage.ref(table, id, name);
-    if (!this.#store.docs("chunkHeads").some((doc) => doc.field === field))
-      throw new EmbeddedInvariantError(`socket: no control holds ${table}.${name} of ${id}`);
-    const control = this.#store
-      .docs("rowControls")
-      .find((doc) => doc.table === table && doc.rowId === id);
-    const link = {
-      kind: "wedged" as const,
-      code: "EMBEDDED_INVARIANT",
-      message: "fold",
-      digest: CURRENT_WIRE_CONTRACT_ID,
-    };
-    await this.#store.write(async (ctx) => {
-      if (control === undefined)
-        await ctx.db.insert("rowControls", { table, rowId: id, term: 0, link });
-      else await ctx.db.patch("rowControls", control._id, { link });
-    });
-    return [];
-  }
-
   /**
    * Convex's upload endpoint: a POST's bytes stored as a `_storage` document, its digest as Convex
    * spells it (docs/spec/files/storage.yaml, Digest), answered with the file's id.
@@ -1639,16 +1354,6 @@ class Socket {
     ];
   }
 
-  /** {@link Registry.deployment} */
-  rename(name: string): void {
-    this.#registry.deployment = name;
-  }
-
-  /** The key journals are sealed under replaced, as a backend whose journal version moved. */
-  reseal(): void {
-    this.#key += 1;
-  }
-
   /** The stamp's contract rotated: the next `contracts:reset` begins a reset of the state. */
   async rotate(): Promise<string[]> {
     await this.#store.write(async (ctx) => {
@@ -1668,59 +1373,15 @@ class Socket {
     return [];
   }
 
-  refuse(rows: { table: string; ids: readonly string[] } | undefined): string[] {
-    this.#store.validator =
-      rows === undefined
-        ? undefined
-        : (table, doc) =>
-            table === rows.table && rows.ids.includes(String(doc._id))
-              ? "Value does not match validator."
-              : undefined;
-    return [];
-  }
-
-  /** The scheduled jobs run so far, by function name. */
-  get ran(): Record<string, number> {
-    return Object.fromEntries(this.#registry.ran);
-  }
-
   /** {@link Registry.chains} */
   get chains(): readonly string[] {
     return this.#registry.chains;
-  }
-
-  /** The scheduled jobs run so far, the documents they read and wrote, all told and by name, and
-   * those a release ran that conflicted, by name. */
-  get jobs(): {
-    runs: number;
-    read: number;
-    written: number;
-    conflicted: Record<string, number>;
-    spent: Record<string, { read: number; written: number }>;
-  } {
-    return {
-      ...this.#ran,
-      conflicted: { ...this.#ran.conflicted },
-      spent: Object.fromEntries(
-        Object.entries(this.#ran.spent).map(([name, spent]) => [name, { ...spent }]),
-      ),
-    };
-  }
-
-  /** The bytes every committed mutation wrote so far, by table. */
-  get written(): Record<string, number> {
-    return Object.fromEntries(this.#store.written);
   }
 
   /** The documents `table` holds: the application's table where it has one, as Convex's
    * dashboard lists the root's tables first, else the component's. */
   rows(table: string): readonly unknown[] {
     return this.#store.docs(this.#store.scoped(table));
-  }
-
-  /** How many documents `table` holds. */
-  documents(table: string): number {
-    return this.#store.docs(this.#store.scoped(table)).length;
   }
 }
 
@@ -1776,27 +1437,12 @@ for await (const line of createInterface({ input: process.stdin })) {
   const frame: unknown = Reflect.get(Object(asked), "frame");
   const other: unknown = Reflect.get(Object(asked), "other");
   const failing: unknown = Reflect.get(Object(asked), "fail");
-  const losing: unknown = Reflect.get(Object(asked), "lose");
-  const closing: unknown = Reflect.get(Object(asked), "close");
-  const wedged: unknown = Reflect.get(Object(asked), "wedge");
-  const refused: unknown = Reflect.get(Object(asked), "refuse");
   const unlooked: unknown = Reflect.get(Object(asked), "unlook");
   if (Array.isArray(unlooked)) {
     process.stdout.write(`${JSON.stringify({ frames: socket.unlook(unlooked.map(String)) })}\n`);
     continue;
   }
   const text = (from: unknown, name: string): string => String(Reflect.get(Object(from), name));
-  if (wedged !== undefined) {
-    await socket.wedge(text(wedged, "table"), text(wedged, "id"), text(wedged, "name"));
-    process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
-    continue;
-  }
-  const forked: unknown = Reflect.get(Object(asked), "fork");
-  if (typeof forked === "string") {
-    await socket.fork(forked);
-    process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
-    continue;
-  }
   const posted: unknown = Reflect.get(Object(asked), "upload");
   if (posted !== undefined) {
     const type: unknown = Reflect.get(Object(posted), "contentType");
@@ -1807,76 +1453,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     process.stdout.write(`${JSON.stringify({ frames: [], storageId })}\n`);
     continue;
   }
-  if (Reflect.get(Object(asked), "snapshot") === true) {
-    process.stdout.write(`${JSON.stringify({ frames: socket.snapshot() })}\n`);
-    continue;
-  }
-  const exported: unknown = Reflect.get(Object(asked), "export");
-  if (typeof exported === "string") {
-    process.stdout.write(`${JSON.stringify({ frames: socket.export(exported) })}\n`);
-    continue;
-  }
-  const imported: unknown = Reflect.get(Object(asked), "import");
-  if (typeof imported === "string") {
-    process.stdout.write(`${JSON.stringify({ frames: await socket.import(imported) })}\n`);
-    continue;
-  }
-  const inserted: unknown = Reflect.get(Object(asked), "insert");
-  if (inserted !== undefined) {
-    const docs: unknown = Reflect.get(Object(inserted), "docs");
-    const rows = (Array.isArray(docs) ? docs : []).map((doc: JSONValue) => jsonToConvex(doc));
-    process.stdout.write(
-      `${JSON.stringify({
-        frames: await socket.insert(
-          text(inserted, "table"),
-          rows.flatMap((row) => {
-            const doc = record(row);
-            return doc === undefined ? [] : [doc];
-          }),
-        ),
-      })}\n`,
-    );
-    continue;
-  }
-  if (Reflect.get(Object(asked), "restore") === true) {
-    process.stdout.write(`${JSON.stringify({ frames: await socket.restore() })}\n`);
-    continue;
-  }
-  const renamed: unknown = Reflect.get(Object(asked), "rename");
-  if (typeof renamed === "string") {
-    socket.rename(renamed);
-    process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
-    continue;
-  }
-  if (Reflect.get(Object(asked), "reseal") === true) {
-    socket.reseal();
-    process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
-    continue;
-  }
   if (Reflect.get(Object(asked), "rotate") === true) {
     await socket.rotate();
     process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
-    continue;
-  }
-  if (refused !== undefined) {
-    const ids: unknown = Reflect.get(Object(refused), "ids");
-    socket.refuse(
-      refused === null
-        ? undefined
-        : {
-            table: text(refused, "table"),
-            ids: Array.isArray(ids) ? ids.map(String) : [],
-          },
-    );
-    process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
-    continue;
-  }
-  if (Reflect.get(Object(asked), "ran") === true) {
-    process.stdout.write(`${JSON.stringify({ frames: [], ran: socket.ran, jobs: socket.jobs })}\n`);
-    continue;
-  }
-  if (Reflect.get(Object(asked), "settles") === true) {
-    process.stdout.write(`${JSON.stringify({ frames: [], settles: socket.settles })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "chains") === true) {
@@ -1899,10 +1478,6 @@ for await (const line of createInterface({ input: process.stdin })) {
     process.stdout.write(`${JSON.stringify({ frames: [], rejected: socket.rejected })}\n`);
     continue;
   }
-  if (Reflect.get(Object(asked), "counted") === true) {
-    process.stdout.write(`${JSON.stringify({ frames: [], counted: socket.counted })}\n`);
-    continue;
-  }
   if (Reflect.get(Object(asked), "pushes") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], pushes: socket.pushes })}\n`);
     continue;
@@ -1922,65 +1497,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     );
     continue;
   }
-  if (Reflect.get(Object(asked), "drawn") === true) {
-    process.stdout.write(`${JSON.stringify({ frames: [], drawn: random })}\n`);
-    continue;
-  }
-  if (Reflect.get(Object(asked), "written") === true) {
-    process.stdout.write(`${JSON.stringify({ frames: [], written: socket.written })}\n`);
-    continue;
-  }
-  // docs/spec/sync/peers.yaml, Members: the deployment's relays moved, read at its next answer.
-  const relays: unknown = Reflect.get(Object(asked), "relays");
-  if (typeof relays === "string") {
-    process.env.CONVEX_EMBEDDED_RELAYS = relays;
-    process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
-    continue;
-  }
   const listed: unknown = Reflect.get(Object(asked), "rows");
   if (typeof listed === "string") {
     process.stdout.write(
       `${JSON.stringify({ frames: [], rows: socket.rows(listed).map((doc) => convexToJson(Registry.value(doc))) })}\n`,
     );
-    continue;
-  }
-  const counted: unknown = Reflect.get(Object(asked), "documents");
-  if (typeof counted === "string") {
-    process.stdout.write(
-      `${JSON.stringify({ frames: [], documents: socket.documents(counted) })}\n`,
-    );
-    continue;
-  }
-  const batch: unknown = Reflect.get(Object(asked), "batch");
-  if (Array.isArray(batch)) {
-    const kept: string[] = [];
-    const merged = new Map<unknown, unknown>();
-    let first: unknown;
-    let last: unknown;
-    for (const text of batch) {
-      for (const answered of await socket.frame(String(text))) {
-        const parsed: unknown = JSON.parse(answered);
-        if (Reflect.get(Object(parsed), "type") !== "Transition") {
-          kept.push(answered);
-          continue;
-        }
-        first ??= Reflect.get(Object(parsed), "startVersion");
-        last = Reflect.get(Object(parsed), "endVersion");
-        const changes: unknown = Reflect.get(Object(parsed), "modifications");
-        for (const change of Array.isArray(changes) ? changes : [])
-          merged.set(Reflect.get(Object(change), "queryId"), change);
-      }
-    }
-    if (last !== undefined)
-      kept.push(
-        JSON.stringify({
-          type: "Transition",
-          startVersion: first,
-          endVersion: last,
-          modifications: [...merged.values()],
-        }),
-      );
-    process.stdout.write(`${JSON.stringify({ frames: kept })}\n`);
     continue;
   }
   const frames =
@@ -1990,23 +1511,19 @@ for await (const line of createInterface({ input: process.stdin })) {
         ? await socket.other(other)
         : failing !== undefined
           ? socket.fail(typeof failing === "string" ? failing : undefined)
-          : losing !== undefined
-            ? socket.lose(typeof losing === "string" ? losing : undefined)
-            : closing !== undefined
-              ? socket.close(typeof closing === "string" ? closing : undefined)
-              : Reflect.get(Object(asked), "hold") === true
-                ? socket.hold()
-                : Reflect.get(Object(asked), "release") === true
-                  ? await socket.release()
-                  : Reflect.get(Object(asked), "moved") === true
-                    ? await socket.moved()
-                    : Reflect.get(Object(asked), "elapse") === true
-                      ? await socket.elapse()
-                      : typeof Reflect.get(Object(asked), "elapse") === "number"
-                        ? await socket.elapse(Number(Reflect.get(Object(asked), "elapse")))
-                        : Reflect.get(Object(asked), "lapse") === true
-                          ? socket.lapse()
-                          : socket.connect();
+          : Reflect.get(Object(asked), "hold") === true
+            ? socket.hold()
+            : Reflect.get(Object(asked), "release") === true
+              ? await socket.release()
+              : Reflect.get(Object(asked), "moved") === true
+                ? await socket.moved()
+                : Reflect.get(Object(asked), "elapse") === true
+                  ? await socket.elapse()
+                  : typeof Reflect.get(Object(asked), "elapse") === "number"
+                    ? await socket.elapse(Number(Reflect.get(Object(asked), "elapse")))
+                    : Reflect.get(Object(asked), "lapse") === true
+                      ? socket.lapse()
+                      : socket.connect();
   const closed = socket.closed;
   socket.closed = undefined;
   process.stdout.write(

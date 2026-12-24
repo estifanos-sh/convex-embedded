@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "enterprise scale",
-  "gate": "absorb blocks:merge inside Convex's 1 s, beside plain Convex's walk",
-  "owner": "storage (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
-  "cause": "a merge of 4,000 children, one write a child, applies inside Convex's limits, reading 8,015 documents where plain Convex's same walk over a page seeded alike reads 8,005, but each further child costs the run about 0.110 ms of user time against plain Convex's 0.040, above twice; the excess is Embedded's own work a moved child spread over about a dozen steps of 0.003 to 0.013 ms each (its placement written beside the patch, its reference fields filed again), with no single cause, and hashing and the crossing cost the run the same at every size (main 0a6f28ee)"
-}

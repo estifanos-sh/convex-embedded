@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core parked action",
-  "gate": "sealed saves waiting under another account relaunched without what was typed",
-  "owner": "call binding (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-  "cause": "a call laid while the store holds another account has no key of its own account to seal under, so the outbox holds a stand-in for its sealed argument and a relaunch before it runs loses what was typed, the call kept refused EMBEDDED_UNHELD (docs/spec/fields/sealed.yaml, Laid); the saved-format batch (format 26, T-01a29381-9a89-7236-a7cd-1d2092d50a42) fixes it, a call carrying its author's own key"
-}

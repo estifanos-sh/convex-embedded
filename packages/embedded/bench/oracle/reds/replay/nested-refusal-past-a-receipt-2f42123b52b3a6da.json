@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "nested refusal past a receipt",
-  "owner": "read limit (T-01a2a392-de73-7196-bd0e-c997387fb416)",
-  "cause": "the crossing that files a refusal reads its writer's admission row whole, and that row's slot can hold a 600 KB receipt (docs/spec/mutations/admission.yaml, Slot): a record's run holds back one document's bytes (1 MiB: packages/embedded/src/component/meter.ts, Meter.file; crates/kernel/src/handlers/meter.rs, Meter::file) for that row and for the one read its nested call counts past its cap, two reads, so a push whose handler left 740,000 to 1,220,000 bytes of Convex's 16 MiB with three patches, or 600,000 to 700,000 with none, failed whole, throwing EMBEDDED_INADMISSIBLE limitExceeded in the words of `Too many bytes read`, where it owes its record that refusal as an answer. The record still ends refused in those words, after it is sent again alone and then as a stub, but as EMBEDDED_REJECTED: read from docs/spec/sync/push.yaml, Resent, and crates/remote/src/driver/dispatch.rs, and not run. Only the oracle has reached this; no device has been seen to. Holding back 2 MiB answers every refusal and refuses four calls of `core audience rows` after reads of 15,570,416 bytes that plain Convex runs and that land today, so the fix is a push that reads no receipt of its writer"
-}

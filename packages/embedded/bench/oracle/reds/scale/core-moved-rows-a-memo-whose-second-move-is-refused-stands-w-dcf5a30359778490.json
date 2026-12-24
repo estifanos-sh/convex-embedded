@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core moved rows",
-  "gate": "a memo whose second move is refused stands where its first left it under the label its mover's device still waits on",
-  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-  "cause": "the person who moved a memo a second time still sees it in the vault that refused it, until the label they wrote after is answered; then it is back where the first move left it, under that label. 1 wrong label, offline before the later write is answered: the refusal of a write under a later one leaves the row in the refused vault until that later write is answered (crates/storage/src/store/remote/settle.rs, remote_settle_rejected_dirty), where it should go back at once (docs/spec/sync/pages.yaml, Rejected)"
-}

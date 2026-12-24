@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "ended weighs",
-  "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-  "cause": "Embedded's transport framing, a red Principle 1 counts: a framed nested answer past one return crosses by running its query again, and Convex charges the run again's reads, so it is refused typed limitExceeded where plain Convex answers only when the application's own return already passes one return beside the framing and its first run spent more than half the room its transaction had (docs/spec/sync/pages.yaml, Nested)"
-}

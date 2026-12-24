@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core foreseen pushes",
-  "gate": "foreseen: records near Convex's limit of bytes read accepted by the device and refused by the deployment",
-  "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-  "cause": "a nested call's write of a row's collaborative field costs its push four reads of the row, and the device's meter counts one (crates/kernel/src/handlers/meter.rs, Replay): over other shapes of call it was short of the documents read by 154 of 637 whole pushes measured on the bench deployment, by up to 13, so near a limit a device accepts a record the deployment refuses (docs/spec/runtime/dispatch.yaml, Foreseen). The frames of lean/Embedded/Framed.lean on rift/nested-frames replace the meter"
-}

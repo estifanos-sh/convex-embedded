@@ -51,8 +51,6 @@
     "packages/embedded/bench/scale/web.ts",
     "packages/embedded/bench/scale/plain/main.ts",
     "packages/embedded/bench/panicked.ts",
-    "packages/embedded/bench/listened.ts",
-    "packages/embedded/bench/declared.ts",
     "packages/embedded/bench/walker.config.ts",
     "packages/embedded/bench/oracle/sweep.ts",
     "packages/embedded/bench/oracle/oracle.config.ts",

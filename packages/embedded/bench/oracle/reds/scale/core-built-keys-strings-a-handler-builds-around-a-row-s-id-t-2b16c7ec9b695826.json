@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core built keys",
-  "gate": "strings a handler builds around a row's id that a device reads apart from its own",
-  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
-  "cause": "plain Convex reads `dm:${id}` equal to the same string built again, 8 of 8. A device names a row by its lineage and the deployment by its hosted id, and only a whole string is translated (docs/spec/storage/ids.md, First, Bound), so the deployment's run stores the hosted id inside and 32 of 32 reads differ, on the device that made the row and on another, online and offline. Ids inside longer strings stay untranslated by decision: the limit goes to the owner, and an application keeps each id in a v.id field of its own"
-}

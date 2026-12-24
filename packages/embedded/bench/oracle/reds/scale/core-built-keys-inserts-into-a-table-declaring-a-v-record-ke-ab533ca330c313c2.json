@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core built keys",
-  "gate": "inserts into a table declaring a v.record keyed by v.id that the deployment refuses",
-  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
-  "cause": "plain Convex answers the insert. The deployment refuses every write to the table EMBEDDED_DEFINITION, the field left out or not, since compiling the table's ids refuses a record's v.id key as untranslatable (packages/embedded/src/schema/id.ts, Walk), and the device, which accepted the write, takes it back. The refusal goes once a landing translates record keys"
-}

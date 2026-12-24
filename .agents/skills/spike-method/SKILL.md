@@ -60,8 +60,8 @@ changes, and no model is prototyped in Python or another throwaway language (own
      attribute them).
    A scaling claim is counted at N and 10N: linear work grows 10x, a quadratic 100x. The quadratic
    gate is the oracle's growth sweep (`docs/engineering/shape.yaml`, Gates;
-   `packages/embedded/bench/oracle/growth.ts`, `bench/store/src/twin/growth.rs`); its known reds are
-   listed reds (`lanes-and-landing`, Land). `--race gates` keeps the hand-made rows.
+   `packages/embedded/bench/oracle/growth.ts`, `bench/store/src/twin/growth.rs`). `--race gates`
+   keeps the hand-made rows.
 3. **Wall time only where it is the product's number**, through the bench, which runs each subject
    in a fresh process, repeats trials in a seeded order, and marks a run invalid when heavy work
    ran beside it (`packages/embedded/bench/SPEC.md`). A run it marks invalid is not evidence.

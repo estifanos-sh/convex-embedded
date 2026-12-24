@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "enterprise scale",
-  "gate": "web grow: the held list's split halves answer, no pull redacting an error",
-  "owner": "page boundary (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
-  "cause": "at --web 10000 --bulk 3 of 178 held-list pulls answered a typed EMBEDDED_INADMISSIBLE limitExceeded refusal past 4,096 reads (pages:edits reading 4,379, 4,067 and 5,661 documents), which the deployment redacts and logs at ERROR as every deployment does, its code and refusal kept in its data (docs/spec/errors/redaction.yaml, Always, Data); 3 more failed untyped past Convex's 1 s query limit reading 4,411 to 5,568 documents; all six are held pages grown past their split, the most one pull read 5,662 where plain Convex's list read at most 671 (docs/spec/queries/pagination.yaml, Split; main bc868e82)"
-}

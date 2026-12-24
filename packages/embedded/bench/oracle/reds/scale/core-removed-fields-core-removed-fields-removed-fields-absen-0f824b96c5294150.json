@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core removed fields",
-  "gate": "core removed fields removed fields absent from the device's read at once, removed offline",
-  "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-  "cause": "offline, a replace leaving count out (borns:unset replace writes only run) still reads count 1 on the device: run_replace (crates/storage/src/store/run.rs) lists the omitted held fields as cleared and reports presence false, while run_patch decides presence by presence(), so the count's removal authors nothing its view folds (docs/spec/fields/log.yaml, Removed)"
-}

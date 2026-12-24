@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "barred quiet",
-  "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
-  "cause": "as `barred stale`, where the application drops the write and returns: `stale` where another replica wrote the body since, and the record's ran answer where nobody did, though the run never wrote the body the push compares"
-}

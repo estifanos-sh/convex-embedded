@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core linked files",
-  "gate": "reads of the URL of a sealed file a member's own list shows, told by a co-member's link and the deployment in reach, refused or answered as no file",
-  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-  "cause": "1 read, refused EMBEDDED_INVALID_ARGUMENT until the deployment's row lands. A room frame carries a file's id as its author's store spells it (crates/storage/src/store/room/own.rs, project), and a file has no id every member files it under: its uploader keeps a minted one until the upload completes and every other device derives its own from the hosted one (crates/storage/src/store/id.rs, local_sought; docs/spec/storage/ids.md, Files)"
-}

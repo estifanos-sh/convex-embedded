@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core pinned row",
-  "gate": "a member writes a row's text and its nested list offline while another member's mark lands in the text, and returns, their link dropping again after any frame that brings the row or none: once everything settles their page shows both marks (fields/log.yaml, Unrendered; fields/merge.yaml, Holds; principles.yaml, Events)",
-  "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-  "cause": "the text's chunks, answered at a transition later than the row's page was read at, pin the row's render at that transition, while the list's log may be read only up to the landing the page named; the list never reaches the pin, no later page comes while the row stands, and the two fields never render, so his page shows neither the other member's mark nor any after it until the row changes again, and then stays one behind (docs/spec/fields/log.yaml, Unrendered). The deployment holds both marks"
-}

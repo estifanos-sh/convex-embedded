@@ -1,8 +1,0 @@
-{
-  "side": "scale",
-  "harness": "outbox scale",
-  "item": "F80",
-  "gate": "outbox refused writes a schema change that owes no restore loses",
-  "owner": "second pack (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-  "cause": "an upgrade's candidate holds no rejected revision of the generation it copies, and no restore is owed to write them back from the outbox, which keeps them (docs/spec/mutations/revisions.yaml, Kept; docs/spec/storage/migration.md, Candidate)"
-}

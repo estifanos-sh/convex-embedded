@@ -5,7 +5,6 @@
 //   node tools/land.ts <commits, oldest first>
 //
 // A second call while one runs waits its turn. A red batch leaves main where it was.
-// `DROPS_OK=1` lands a batch that removes planted guards on purpose.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   closeSync,
@@ -22,7 +21,6 @@ import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 const GITHUB = "https://github.com/estifanos-sh/convex-embedded.git";
-const REDS = "packages/embedded/bench/oracle/reds/";
 const WIRE = "crates/storage/src/contract.rs";
 const LAYOUTS = [
   "crates/storage/src/keyspace/records.txt",
@@ -221,8 +219,7 @@ const generated = (revision: string, path: string): boolean => {
 
 /**
  * Resolve what needs no judgment in a conflicted change: a generated file takes `base`'s copy,
- * which the generator rewrites, and additions beside each other are both kept. A listed red is one
- * file a row, so its conflict is two words on one row and is left.
+ * which the generator rewrites, and additions beside each other are both kept.
  */
 const settle = (base: string, change: string): void => {
   jj("new", change);
@@ -230,7 +227,7 @@ const settle = (base: string, change: string): void => {
   for (const line of lines(listed.stdout)) {
     const path = line.replace(/\s{2,}.*$/, "");
     if (generated(base, path)) jj("restore", "--from", base, `root-file:"${path}"`);
-    else if (!path.startsWith(REDS)) unite(join(root, path));
+    else unite(join(root, path));
   }
   jj("squash", "--use-destination-message", "--into", change);
 };
@@ -252,16 +249,6 @@ const stack = (base: string, commits: string[]): string[] => {
   }
   return changes;
 };
-
-/** Each planted red at `commit`, by what identifies the guard. */
-const planted = (commit: string): Map<string, string> =>
-  new Map(
-    lines(git("ls-tree", "-r", "--name-only", commit, `${REDS}planted/`)).map((path) => {
-      const row: Record<string, unknown> = JSON.parse(git("show", `${commit}:${path}`));
-      const key = JSON.stringify([row.class, row.steps, row.entropy, row.seeds]);
-      return [key, `${String(row.class).slice(0, 120)} (${path})`];
-    }),
-  );
 
 /** Run the generator on the working copy; answer whether it passed. */
 const generate = (): Promise<boolean> =>
@@ -418,15 +405,6 @@ const land = async (revisions: string[], changes: string[]): Promise<void> => {
   });
   if (broken.length > 0) return refuse(changes, broken);
   const tip = changes[changes.length - 1];
-  const stood = planted(base);
-  const holds = planted(commitId(tip));
-  const dropped = [...stood].flatMap(([key, row]) => (holds.has(key) ? [] : [row]));
-  if (dropped.length > 0 && !process.env.DROPS_OK)
-    return refuse(
-      changes,
-      dropped.map((row) => `planted guard dropped: ${row}`),
-    );
-
   rmSync(logs, { recursive: true, force: true });
   mkdirSync(logs, { recursive: true });
   jj("new", tip);

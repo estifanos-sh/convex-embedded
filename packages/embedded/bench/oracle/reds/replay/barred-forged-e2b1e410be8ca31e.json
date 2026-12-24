@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "barred forged",
-  "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
-  "cause": "a record whose ops name the writer at the index past its own is refused as it is prepared, before the application's own refusal is read, and the refusal's reason tells whether that index is held: `unnamed` and 1 writers where nobody else wrote the body, and 2 writers and four bytes of the other writer's tie where another replica did (packages/embedded/src/component/chunked/head.ts, admit and reason). The application's NOT_A_MEMBER is never answered"
-}

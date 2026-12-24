@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core removed fields",
-  "gate": "core removed sealed a memo moved into a vault that seals nothing by a call that rewrites or removes its sealed texts, offline: ends other than EMBEDDED_INVALID_ARGUMENT to its caller, nothing written",
-  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-  "cause": "2 ends. A person moves a memo from a vault that seals to one that seals nothing, by a call that rewrites or removes each of its sealed texts. Her device takes the call, and the deployment then refuses it over a collaborative field, so it is kept as EMBEDDED_REJECTED. Both check a move between a keyed and a keyless audience only at the sealed fields the call left as they were (crates/kernel/src/sealer.rs, reseal; packages/embedded/src/server/capture.ts, resealed; docs/spec/fields/sealed.yaml, Image)"
-}

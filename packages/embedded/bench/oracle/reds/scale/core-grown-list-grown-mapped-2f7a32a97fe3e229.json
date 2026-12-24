@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core grown list",
-  "gate": "grown mapped",
-  "owner": "id-record (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
-  "cause": "a landing resolves each row it lands once and every later read of it resolves the row again: at 250 landed rows into a page listing 314, 1,566 lookups against 315, of which the kernel's room work (rooms.landed's room_filed, rooms.land's stored and Order::land's rowed, 750) and the rerun watch's readback (314) and heard hold (250) read the store because they run past the landing's pass, after later drives and run_job (crates/kernel/src/step.rs, online_landed)"
-}

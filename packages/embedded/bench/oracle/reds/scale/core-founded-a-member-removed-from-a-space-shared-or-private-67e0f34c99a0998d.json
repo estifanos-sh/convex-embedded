@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core founded",
-  "gate": "a member removed from a space, shared or private, joins it again by a second link on the device he first joined on: the deployment takes his join and he reads the space by name (sync/keys.yaml, Invited, Admitted; sync/push.yaml, Answered)",
-  "owner": "left-rooms (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
-  "cause": "his device still holds the membership row of his first join, which no query of his discloses since his removal: spaces:join finds it, answers the space and inserts nothing, and the deployment, whose run inserts the row, refuses the call EMBEDDED_UNHELD as one that inserts a membership row its device's record does not name, though his caller already heard the space's id"
-}

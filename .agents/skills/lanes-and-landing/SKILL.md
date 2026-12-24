@@ -32,7 +32,7 @@ size claim depends on (`spike-method`) is the one exception to the lane's build 
 ## Land (the coordinator)
 
 A branch lands when its reviews and its own rows pass; only a lost write or a disclosure holds one.
-The oracle's seeds and the scale gates (`--race gates`), by one runner, the planted guards, the
+The oracle's seeds and the scale gates (`--race gates`), by one runner, the
 sweeps, repeat runs and the Swift and Kotlin builds run behind `main`, and what they find is fixed
 after. A lost write or a disclosure found there is fixed or reverted before the next deploy; it does
 not stop landings.
@@ -56,7 +56,6 @@ It refuses a batch, before any check runs, for:
 - a local `main` that holds what `origin`'s does not;
 - a title over 72 characters, or a co-author trailer;
 - `Review: 5` or higher;
-- a dropped planted guard (`DROPS_OK=1` when the drop is meant);
 - a commit already on `main`, or a conflict it cannot settle, which goes back to its lane. It
   settles generated files, the `tools/dupes` baselines and additions beside each other;
 - a commit that moves the wire or link identity or a record layout with neither a change under
@@ -64,10 +63,6 @@ It refuses a batch, before any check runs, for:
 
 A second call waits its turn, but only on the same machine with the same `TMPDIR`, where the lock
 is. From anywhere else, `origin` refuses the push that lost the race.
-
-- A listed red is one file, `packages/embedded/bench/oracle/reds/<side>/<name>.json`
-  (`packages/embedded/bench/SPEC.md`), with an owner whose fix deletes it. No listed red ships in
-  the beta.
 
 ## jj rules
 

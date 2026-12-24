@@ -143,35 +143,3 @@ export const DEEP: Readonly<Record<string, Shape>> = Object.fromEntries(
 );
 
 export const WALKED: Readonly<Record<string, Shape>> = { ...VALUES, ...REFUSED, ...DEEP };
-
-/** The result an answer names: its skeleton, each row it places put back whole where it stood. */
-export function placed(answer: Record<string, unknown>): unknown {
-  const listed = (value: unknown): Row[] =>
-    Array.isArray(value) ? value.map((each) => Object(each)) : [];
-  const changes = listed(answer["changes"]);
-  const bodies = new Map(
-    changes.map(({ rowId, fields }) => [String(rowId), { ...Object(fields), _id: rowId }]),
-  );
-  const root = { "": structuredClone(answer["result"]) };
-  const base = Array.isArray(answer["result"]) ? "" : "/page";
-  const count = answer["resultRows"] === undefined ? changes.length : answer["resultItems"];
-  const keys = answer["resultKeys"];
-  const rows = [
-    ...changes
-      .slice(0, Number(count ?? 0))
-      .map(({ rowId }, at): Row => ({ path: `${base}/${at}`, rowId, keys })),
-    ...listed(answer["resultRows"]),
-  ];
-  for (const { path, rowId, keys: named } of rows) {
-    const names = String(path)
-      .split("/")
-      .map((name) => name.replaceAll("~1", "/").replaceAll("~0", "~"));
-    const last = names.pop() ?? "";
-    let at: Row = root;
-    for (const name of names) at = Object(at[name]);
-    const body = Object.entries(bodies.get(String(rowId)) ?? {});
-    const kept = Array.isArray(named) ? body.filter(([key]) => named.includes(key)) : body;
-    at[last] = { ...Object.fromEntries(kept), ...Object(at[last] ?? {}) };
-  }
-  return root[""];
-}

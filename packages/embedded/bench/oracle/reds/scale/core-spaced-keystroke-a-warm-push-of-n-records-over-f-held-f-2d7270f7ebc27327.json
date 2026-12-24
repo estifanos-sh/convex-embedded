@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core spaced keystroke",
-  "gate": "a warm push of n records over f held fields reads at most 2 and writes at most 1 chunkBodies documents at depths 1, 19 and 1000 (fields/log.yaml, Snapshot, Parted)",
-  "owner": "push rebuild (T-01a2a392-de73-7196-bd0e-c997387fb416)",
-  "cause": "each push reads its text's one chunkBodies row 4 times at depths 1, 19 and 1000, 2 of 2, 38 of 38 and 2,000 of 2,000 pushes, where the floor is 2: its check, its fold (packages/embedded/src/component/chunked/fold.ts, #own) and its flush (packages/embedded/src/component/chunked/bodies.ts, #read) each read the row in the push's transaction, and Convex's patch reads it again. The check read it on an uncharged stale snapshot before slice 2 of the push rebuild"
-}

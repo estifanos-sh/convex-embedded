@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core moved rows",
-  "gate": "P1 a member's move of a memo lands though a co-member's rewrite of its sealed text, heard over their link, still waits for the deployment",
-  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-  "cause": "a person moves a memo to another vault and, once back online, finds it where it was, because another member who is still offline had rewritten its sealed text. 5 moves not taken: with no text of the mover's own waiting, with one beneath the member's, with a label after it, with the app reopened, and with a second move after the first. Each refused move is kept on the mover's device as a rejected revision. The move seals again the text the mover's screen shows, which the deployment does not hold, so it refuses the move as moved (crates/kernel/src/sealer.rs, reseal; docs/spec/fields/sealed.yaml, Audience)"
-}

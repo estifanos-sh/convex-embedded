@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core ordered record",
-  "gate": "a member removed while his first sealed write waited, his store emptied, then seated again, hears that write refused once, and his next one lands",
-  "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-  "cause": "breaks docs/spec/storage/outbox.md, Seals: outbox format 25 keeps no sender record with the call whose replay needs it, so the emptying drops the unanswered record and nothing refuses the replay by it. The write is applied and told as landed, and no member can open it: a silent partial (docs/spec/principles.yaml, NoLoss). Only a call carrying its author's sender record in the outbox (format 26) turns this green, the refused record then refusing the replay. His next write lands (Told { refused: 0, queued: 0, landed: true })"
-}

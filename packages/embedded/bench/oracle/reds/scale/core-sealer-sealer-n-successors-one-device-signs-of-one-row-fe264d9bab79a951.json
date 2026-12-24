@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core sealer",
-  "gate": "sealer: n successors one device signs of one row, its account log unmoved distinct",
-  "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
-  "cause": "a root's digest is its first entry's alone, which holds the row's name, the creator's account and its account log's anchor and nothing of the root it succeeds, and signing is deterministic (crates/kernel/src/sealer/keys/relinks.rs, root_audience): one device's successors of a row are all the root they succeed while its account log stands, 0 distinct of 10 and of 100, so a successor is taken for the split log itself and its entries conflict there (docs/spec/sync/keys.yaml, Succeeded). The fix is a fresh 16-byte nonce in every root, a signed layout's change that waits on the format list"
-}

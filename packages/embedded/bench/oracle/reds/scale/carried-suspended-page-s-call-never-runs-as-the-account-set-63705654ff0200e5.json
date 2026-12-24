@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "carried",
-  "gate": "suspended page's call never runs as the account set before it resumes",
-  "owner": "call binding (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-  "cause": "Ada's suspended page makes a call that crosses to the core only once it resumes, after Bob's source was set, so the core takes it under Bob's read and runs it as Bob; the page made it under Ada's read, and its frame names no account the core could bind it to, which the stage's next format adds as the frame's as (docs/spec/storage/stage.yaml, Stamped; docs/spec/runtime/tabs.yaml, Suspended; Guessed call binding)"
-}

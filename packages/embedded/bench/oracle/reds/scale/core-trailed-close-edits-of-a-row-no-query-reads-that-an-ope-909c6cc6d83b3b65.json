@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core trailed close",
-  "gate": "edits of a row no query reads that an open, online device never sends",
-  "owner": "recorded writes (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
-  "cause": "a device that reopened runs an edit of a collaborative text no query of it ever listed, answers its caller, and then asks for the field's capability before it keys the edit (docs/spec/sync/remote.yaml, Keyless); no page hands one, so it refuses the edit itself while the device is open (docs/spec/fields/log.yaml, Unshown) and pushes a stub"
-}

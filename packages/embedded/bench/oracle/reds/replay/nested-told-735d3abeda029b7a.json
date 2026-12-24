@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "nested told",
-  "owner": "protocol design (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
-  "cause": "packages/embedded/src/storage/performer.ts, taken, tells a page every mutation given before the turn was taken, where the core counts one taken only once its answers left or it waits on its provider, a load or the deployment (docs/spec/runtime/calls.yaml, Took); the core holds a keystroke's answers while the text's chunks are read (docs/spec/queries/watches.yaml, Late, Landed), so the page lands the answer before it without its own letter. Core::exchange (crates/kernel/src/input.rs) drops the count it took"
-}

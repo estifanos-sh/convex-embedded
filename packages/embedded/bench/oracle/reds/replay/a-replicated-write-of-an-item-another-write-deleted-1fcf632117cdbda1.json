@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "a replicated write of an item another write deleted",
-  "owner": "push rebuild (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
-  "cause": "a replicated mutation run with a list it was handed, or read before another mutation deleted an item of it, writes the list back: the write throws EMBEDDED_INVALID_ARGUMENT on the deleted item's `_id`, where Convex stores the list (packages/embedded/src/sequence/diff.ts, #nodes; chunk/list.ts)"
-}

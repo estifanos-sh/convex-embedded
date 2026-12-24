@@ -19,18 +19,16 @@ export default defineConfig({
       find: `@estifanos-sh/convex-embedded/${exported}`,
       replacement: source(path),
     })).concat(
-      // convex-js's own builders (`bench/oracle/builders.ts`) and patch encoder
-      // (`bench/oracle/replay.ts`), which its exports leave out.
-      [
-        ["index_range", "server/impl/index_range_builder_impl"],
-        ["filter", "server/impl/filter_builder_impl"],
-        ["value", "values/value"],
-      ].map(([name, path]) => ({
-        find: `convex-js/${name}`,
+      // convex-js's own filter builders (`bench/oracle/store.ts`), which its exports leave out.
+      {
+        find: "convex-js/filter",
         replacement: fileURLToPath(
-          new URL(`../../node_modules/convex/dist/esm/${path}.js`, import.meta.url),
+          new URL(
+            "../../node_modules/convex/dist/esm/server/impl/filter_builder_impl.js",
+            import.meta.url,
+          ),
         ),
-      })),
+      },
       {
         find: "./installed",
         replacement: fileURLToPath(new URL("./uninstalled.ts", import.meta.url)),
@@ -56,8 +54,6 @@ export default defineConfig({
         reserved: fileURLToPath(new URL("./reserved.ts", import.meta.url)),
         signers: fileURLToPath(new URL("./signers.ts", import.meta.url)),
         reaped: fileURLToPath(new URL("./reaped.ts", import.meta.url)),
-        filings: fileURLToPath(new URL("./filings.ts", import.meta.url)),
-        declared: fileURLToPath(new URL("./declared.ts", import.meta.url)),
       },
       output: { entryFileNames: "[name].mjs" },
     },

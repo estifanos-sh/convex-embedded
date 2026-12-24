@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core copied replay",
-  "gate": "writes the deployment holds other than once, one backup with a write queued restored twice",
-  "owner": "recorded writes (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
-  "cause": "a restore's first new row takes the id the first store's next row took, since both count one writer's rows from the same backup, and a moved record keeps its id (docs/spec/fields/ids.yaml, Prefix): the first restore's is refused EMBEDDED_REJECTED, names another row, and kept as a rejected revision; the second restore's two never leave, its replication ended by its move"
-}

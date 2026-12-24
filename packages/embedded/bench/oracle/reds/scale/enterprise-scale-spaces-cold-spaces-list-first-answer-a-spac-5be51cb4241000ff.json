@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "enterprise scale",
-  "gate": "spaces cold: spaces:list first answer, a space it lists",
-  "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
-  "cause": "a cold first answer opens each sealed name it lists, and a name whose log is not held is one keyrings:reads run reading its keyring found by its row, its entries, this account's wrap, its newest Key's recipients and its sealer's records (docs/spec/sync/sealer.yaml, Asked): 19.5 documents a space at 10 spaces and 16.2 at 1,000 (63 listed), of which keyrings:reads is 69 runs of 11.7 documents (12.8 a space, 89% of the bytes) and spaces:list 3.1 a space, as plain Convex's 3 (the membership, the space and its name); flat a space from 10 to 1,000, every count's gate passing, red only past twice plain's documents; the cold name open's reads are owned here"
-}

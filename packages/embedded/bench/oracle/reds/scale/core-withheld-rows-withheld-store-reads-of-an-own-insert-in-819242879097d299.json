@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core withheld rows",
-  "gate": "withheld store reads of an own insert in a watched list ten times as long, whose handler runs over the whole list again",
-  "owner": "withheld rows (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
-  "cause": "a device's own insert runs the watched query's handler again whole, so an insert in a list the handler collects whole reads every row again: 1,016 store reads at 1,000 rows and 10,019 at 10,000 on main 9d92c83d400e, 1,020 and 10,023 with Rebuilt, and 8 at both sizes for an insert beside the list"
-}

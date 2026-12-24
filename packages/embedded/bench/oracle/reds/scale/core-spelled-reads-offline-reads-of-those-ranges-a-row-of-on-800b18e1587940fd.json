@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core spelled reads",
-  "gate": "offline reads of those ranges, a row of one edited on the device, apart from plain Convex's",
-  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
-  "cause": "a range past a row's `_id` answers none of its 3 rows and the range below it all 6 for 3: the bound is the lineage and the indexed v.string() holds hosted ids. With no edit the run disagrees with the kept copy on which rows it returns, so the copy answers, as this row's passing gates hold; an own unsent write has the run answer instead (docs/spec/queries/watches.yaml, OwnWrites)"
-}

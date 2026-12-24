@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "barred outside",
-  "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
-  "cause": "as `barred stale`, where a write outside Embedded seeded the body again: preparing the record throws `embeddedRekey` (packages/embedded/src/component/chunked/fold.ts) before the run's own error is read, where nobody's write leaves NOT_A_MEMBER"
-}

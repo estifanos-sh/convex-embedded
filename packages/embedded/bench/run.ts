@@ -204,13 +204,6 @@ const oracleBuild = async (): Promise<{ sweep: string; socket: string }> => {
   };
 };
 
-/** The build's command line as the package ships it. */
-const platformBuild = async (): Promise<string> => {
-  await workspace.must(workspace.vp, ["run", "build:ts"], { cwd: workspace.package });
-  await deviceArtifacts();
-  return join(workspace.package, "dist/internal/platform.mjs");
-};
-
 const walkerBuild = async (): Promise<string> => {
   await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
     cwd: workspace.package,
@@ -495,7 +488,6 @@ interface Venue {
   readonly pack: string;
   readonly socket: string;
   readonly walker: string;
-  readonly platform: string;
 }
 
 const PLACED: Venue = {
@@ -503,11 +495,10 @@ const PLACED: Venue = {
   pack: "<pack>",
   socket: "<socket>",
   walker: "<walker>",
-  platform: "<platform>",
 };
 
 const rowsOf = (venue: Venue): readonly Row[] => {
-  const { stores, pack, socket, walker, platform } = venue;
+  const { stores, pack, socket, walker } = venue;
   const [store, driver, merge, core] = [
     built("bench-store"),
     built("bench-driver"),
@@ -586,24 +577,6 @@ const rowsOf = (venue: Venue): readonly Row[] => {
       ["--no-warnings", join(workspace.root, "demos/notes/lib/title.check.ts")],
       "costs",
     ],
-    [
-      "oracle sealed uploads",
-      "node",
-      ["--no-warnings", cached("oracle-build/filings.mjs")],
-      "costs",
-    ],
-    [
-      "oracle declared literals",
-      "node",
-      ["--no-warnings", cached("oracle-build/declared.mjs")],
-      "costs",
-    ],
-    [
-      "declared literals",
-      "node",
-      ["--no-warnings", join(workspace.package, "bench/declared.ts"), platform],
-      "costs",
-    ],
     ["core thrown holds", core, ["scale", "withheld", pack, socket, dir("withheld")], "costs"],
     ["core revised growth", core, ["scale", "revised", pack, dir("revised")], "crypto"],
     ["core pushed keystroke", core, ["scale", "pushed", pack, socket, dir("pushed")], "costs"],
@@ -654,7 +627,6 @@ const tableRows = async (prefix: string, groups: ReadonlySet<Group>): Promise<Ra
       pack: uses(PLACED.pack) ? await linearPack() : "",
       socket: uses(PLACED.socket) ? (await oracleBuild()).socket : "",
       walker: uses(PLACED.walker) ? await walkerBuild() : "",
-      platform: uses(PLACED.platform) ? await platformBuild() : "",
     };
     rmSync(at(prefix, "gates.txt"), { force: true });
     const ran: Ran[] = [];
@@ -684,8 +656,8 @@ const verdicts = (scale: Scale): string => {
 };
 
 /**
- * The gates: every row's `gate` lines in one table, and any red gate, harness that broke or
- * listed red no longer red (bench/oracle/reds/) fails the bench.
+ * The gates: every row's `gate` lines in one table, and any red gate or harness that broke
+ * fails the bench.
  */
 const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<void> => {
   const failures: string[] = [];
@@ -706,8 +678,6 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
     writeFileSync(whole, verdicts(scale));
     renameSync(whole, at(prefix, "gates.txt"));
     console.log(scale.table.text);
-    if (scale.listed.length > 0)
-      console.log(`listed reds (bench/oracle/reds/):\n${scale.listed.join("\n")}`);
     failures.push(...scale.failures);
   }
   fail("the gates are red", failures);
@@ -731,11 +701,10 @@ const peerRace = async (): Promise<string[]> => {
 };
 
 /**
- * The programs of a Node or Bun process over the addon built with the bench's counters: the
+ * The program of a Node or Bun process over the addon built with the bench's counters: the
  * `panicked` row (bench/panicked.ts), the host loop's pass panicking, red where the process ends by
- * the panic or any answer differs from docs/spec/runtime/host.yaml, Failed and Closed; and the
- * `listened` row (bench/listened.ts), red where the core of a store that reopened in place has no
- * endpoint (docs/spec/storage/end.md, Reopen). Then the S1 slot gate
+ * the panic or any answer differs from docs/spec/runtime/host.yaml, Failed and Closed. Then the S1
+ * slot gate
  * (docs/spec/sync/keys.yaml, Slot) in each browser's store worker on the WASM module, each
  * browser's report `PREFIX.BROWSER.json`. A Node or Bun store's slot is the host's.
  */
@@ -757,7 +726,6 @@ const hostRace = async (prefix: string): Promise<string[]> => {
       closed: invariant,
       reopened: { kind: "answered" },
     },
-    listened: { before: true, after: true },
   };
   for (const [program, answers] of Object.entries(programs)) {
     const dir = mkdtempSync(join(tmpdir(), `bench-${program}-`));

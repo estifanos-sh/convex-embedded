@@ -14,10 +14,6 @@
 pub mod fixture;
 pub mod nested;
 
-/// The listed reds (`packages/embedded/bench/oracle/reds.ts`) as one array: growth rows, the
-/// twin's failure classes (rows naming a `class`), scale gates and the oracle's tapes.
-pub const REDS: &str = include_str!(concat!(env!("OUT_DIR"), "/listed.json"));
-
 /// The store key every store the bench opens is sealed under (docs/spec/storage/cipher.md, Key),
 /// but the slot race's, which opens copies under keys of their own.
 pub const KEY: [u8; 32] = [5; 32];
@@ -54,29 +50,10 @@ pub fn gate<T: Display>(
     bound: &str,
     pass: bool,
 ) -> String {
-    listed(item, name, unit, sizes, counts, bound, pass, None)
-}
-
-/// A [`gate`] line whose red the integrator listed: `listed` names the row's owner and the growth
-/// it stood at, and `pass` says whether the count stands within that row.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a gate line's fields, each named in the JSON it prints"
-)]
-pub fn listed<T: Display>(
-    item: impl Display,
-    name: &str,
-    unit: &str,
-    (n, m): (u64, u64),
-    (at, at_m): (T, T),
-    bound: &str,
-    pass: bool,
-    listed: Option<&str>,
-) -> String {
+    let ((n, m), (at, at_m)) = (sizes, counts);
     let text = |text: &str| serde_json::Value::String(text.to_owned());
-    let listed = listed.map_or_else(String::new, |row| format!(",\"listed\":{}", text(row)));
     format!(
-        "gate {{\"item\":{},\"gate\":{},\"unit\":{},\"n\":{n},\"m\":{m},\"at\":{at},\"atM\":{at_m},\"bound\":{},\"pass\":{pass}{listed}}}",
+        "gate {{\"item\":{},\"gate\":{},\"unit\":{},\"n\":{n},\"m\":{m},\"at\":{at},\"atM\":{at_m},\"bound\":{},\"pass\":{pass}}}",
         text(&item.to_string()),
         text(name),
         text(unit),

@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core spelled reads",
-  "gate": "online reads of a record by a row's `_id`, its key that row's hosted id, apart from the deployment's",
-  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
-  "cause": "4 of 4 reads count 0, where the deployment and plain Convex count 1: a landing writes a lineage only where the validator declares v.id, so the record in a v.any() keeps the hosted key while the row's `_id` reads as its lineage (docs/spec/storage/ids.md, First). The query returns its rows whole, so the device answers its own run (docs/spec/queries/watches.yaml, Unreturned) and never compares its value with the deployment's"
-}

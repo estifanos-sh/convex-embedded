@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core moved rows",
-  "gate": "a line the deployment refused leaves a memo another member moved meanwhile to a vault its writer is not in",
-  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-  "cause": "the person who moved a memo still sees a line another member added and the deployment refused. 3 wrong reads: a refused frame's list record leaves its field only as the row renders in that frame's room (crates/storage/src/store/room/render.rs, showing), which a row moved out of it never does, so the refused line stays on the mover's device while her move waits and, where she wrote the field too, after both are answered (docs/spec/sync/peers.yaml, Released)"
-}

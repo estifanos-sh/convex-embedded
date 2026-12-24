@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core mistaken calls",
-  "gate": "nested calls mistakes their caller catches as plain Convex's does, or alike where only Embedded refuses",
-  "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-  "cause": "81 of 147 differ: item 3, 79, the caller of a nested call that threw catches the original error, the message without \"Uncaught Error: \" (65 on the device, a TypeError or ConvexError as it was thrown among them, 12 on the deployment of Convex's words its callee let through, and 2 that differ between them where only Embedded refuses) where convex-backend formats an uncaught throw (crates/isolate/src/helpers.rs, format_uncaught_error); and 2 of item 5"
-}

@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "nested bearer",
-  "owner": "call binding (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-  "cause": "Stage.bearer (packages/embedded/src/browser/stage.ts) decodes a token's claims with atob, which reads their UTF-8 bytes as Latin-1, so a staged call's stamp tells é apart from its JSON escape and reads it as Ã©, another subject (docs/spec/storage/stage.yaml, Stamped). Decoding them as Claims.decode does ends both, and lands with the stage's next format, since a stamp the old decoder saved would name another subject to the new one"
-}

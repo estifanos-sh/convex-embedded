@@ -1,6 +1,6 @@
 # Bench specification
 
-Version: `bench/4` (2026-12-20). A change to anything below that changes what a number means bumps
+Version: `bench/5` (2026-12-24). A change to anything below that changes what a number means bumps
 the version, and a report states the version it was measured under.
 
 The bench holds the product to what only a count, a byte or a second port can fail: principle 8's
@@ -18,7 +18,7 @@ the code is `run.ts` and `runner/*`, each report lands under `target/bench`.
   field grown tenfold alone, from at least 100, over one seeded history run through the
   deployment's real chunked field over a versioned in-memory store (`oracle/system.ts`, held to a
   plain-Convex model, `oracle/model.ts`); red where an operation's counted work a unit grows more
-  than twofold and by at least two counts, unless `oracle/reds/` lists it at no worse growth;
+  than twofold and by at least two counts;
 - the device's real held state over the same histories, its store crashed and reopened, held to the
   Lean token model (`bench-store twin`), with its growth sweep and its tail gate (an operation's
   most expensive round of counted work over four times its p50);
@@ -27,19 +27,14 @@ the code is `run.ts` and `runner/*`, each report lands under `target/bench`.
   one seed in four, after its history, resets its store (`docs/spec/sync/reset.md`), takes a few
   steps more and ends quiet, its history unchanged as their prefix.
 
-`--side deployment` or `--side device` runs one half. A class `oracle/reds/` lists is reported
-and not failed; a listed row no longer red fails, so its owner's fix deletes it.
-Each listed row is one file, `oracle/reds/<side>/<name>.json`, named for what identifies it, so a
-new owner or cause keeps its name; a misnamed file fails to load, naming the name it should have
-(`oracle/reds.ts`).
+`--side deployment` or `--side device` runs one half.
 
 ## `--race gates`
 
 One table: every harness prints one `gate` line per gate, a measured gate's JSON naming the item,
 the gate, what it counts, the two sizes it ran at, its count at each, its bound and whether it
-holds, a verdict gate's the gate and whether it holds (`runner/scale.ts`). A red gate, a harness
-that broke or printed none, a listed red measured green, and one its harness ran without measuring
-fail the bench. `--rows` picks the
+holds, a verdict gate's the gate and whether it holds (`runner/scale.ts`). A red gate, or a harness
+that broke or printed none, fails the bench. `--rows` picks the
 groups; the default is `parity,store,crypto,costs,peer`.
 
 | Rows         | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                             |

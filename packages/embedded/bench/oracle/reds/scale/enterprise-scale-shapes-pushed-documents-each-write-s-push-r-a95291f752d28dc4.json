@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "enterprise scale",
-  "gate": "shapes pushed: documents each write's push reads and writes beside its plain twin",
-  "owner": "protocol (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
-  "cause": "a push reads 4 documents whatever it inserts: the session, its writer's admission row, once more where the crossing patches it, and the contracts row (docs/spec/mutations/admission.yaml, Slot; docs/spec/sync/reset.md, Pushed). Its plain twin reads none, or the session alone where its handler checks its user, so one insert reads more than its record owns, and 4 or 20 inserts in one call are green; 10 reads and a patch read 18 beside 12. A collaborative edit reads 8 and writes 3 beside 2 and 1: those 4, the row and the field's head, and the last two again where they are patched (docs/spec/fields/log.yaml, Hold). With two writers on one field it reads 14 and writes 3.6 beside 3 and 1, half its calls running once more after a conflict, as plain's do"
-}

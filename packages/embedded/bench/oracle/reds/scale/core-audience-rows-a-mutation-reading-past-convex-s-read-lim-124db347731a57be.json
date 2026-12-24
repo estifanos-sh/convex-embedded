@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core audience rows",
-  "gate": "a mutation reading past Convex's read limit catches Convex's own words, its limit named, and its insert after the catch lands, as plain Convex's handler does",
-  "owner": "read limit (T-01a2a392-de73-7196-bd0e-c997387fb416)",
-  "cause": "plain Convex's handler catches \"Too many bytes read in a single function execution (limit: 16777216 bytes)\" and its insert after the catch commits; Embedded refuses the run whole: Convex's read counts never fall, and the deployment's own end-of-step reads (verdicts, admits, writes, settles) share the replayed handler's transaction (packages/embedded/src/server/runs.ts, run), so once a handler read is refused every later read throws and the step is refused; the device refuses alike, so no write it shows succeeds and returns rejected (docs/spec/runtime/limits/transactions.yaml, Convex)"
-}

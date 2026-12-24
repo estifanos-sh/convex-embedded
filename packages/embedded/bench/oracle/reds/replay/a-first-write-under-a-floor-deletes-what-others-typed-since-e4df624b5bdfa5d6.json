@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "a first write under a floor deletes what others typed since",
-  "owner": "push rebuild (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
-  "cause": "a pass that buries a deleted text raises the field's floor, and a device that never wrote the field pins none of it. Its first record, typed before it saw the deletion and pushed after the pass, names a frontier below the floor, so its push takes it as a Head (docs/spec/fields/log.yaml, Unplaced, Dead): the handler writes the whole value the device held, diffed against what the row shows now. The deleted text comes back whole and what another device typed since is deleted (packages/embedded/src/server/bases.ts, `#moved`, below). The same record folded under the floor by its ops, as one pushed before the pass is, keeps what it typed and brings nothing back (Replay.under, before and within)"
-}

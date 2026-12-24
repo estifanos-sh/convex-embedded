@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "a device's record a settle refuses beside a plain write's ids",
-  "owner": "push rebuild (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
-  "cause": "a lost write: a plain mutation, a migration or a dashboard edit left the field with an item copied along with its `_id`, an `_id` the field never held, a tree parent naming no node, or a cycle of parents, each a value Convex and the field's validator take, while a device's record stands unsettled. The settle adopts the value before the record, the adoption throws, and the settle narrows onto the record and refuses it, a good write no other write conflicts with, then finds nothing more to refuse and wedges the row EMBEDDED_INVARIANT (docs/spec/fields/log.yaml, Settled, Wedged; principles.NoLoss)"
-}

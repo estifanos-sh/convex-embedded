@@ -31,7 +31,7 @@ export class CarriedCheck {
     this.application = new Application(convex, functions, cache);
   }
 
-  /** The row's gates, read as a harness's so `bench/oracle/reds.json` can list one red alone. */
+  /** The row's gates, read as a harness's. */
   async run(): Promise<Ran> {
     const backend = await Backend.open(`carried-${process.pid}`, this.convex, this.cache);
     const scratch: string[] = [];

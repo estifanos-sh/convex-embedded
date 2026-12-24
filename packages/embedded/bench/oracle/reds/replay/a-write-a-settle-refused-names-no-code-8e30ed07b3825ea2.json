@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "a write a settle refused names no code",
-  "owner": "server ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
-  "cause": "a device whose write a settle refuses is told EMBEDDED_REJECTED, whatever refused it: `flip` (packages/embedded/src/component/fields.ts) files the refusal with its field, writer and counter and no code, the tail sends `refused: true` (packages/embedded/src/component/sequenced/log.ts, logFeed), and the device archives Rejection::Rejected (crates/storage/src/store/fields.rs). So a write past Convex's 8,192 items reads as the application's own refusal, not EMBEDDED_INADMISSIBLE limitExceeded (docs/spec/fields/log.yaml, Settled, Flipped). The fix is the refusal's code kept for every write a settle refuses, in the log row, the amend and the tail, which is designed and modelled first."
-}

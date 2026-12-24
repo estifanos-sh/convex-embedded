@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "hidden child, node dropped after",
-  "owner": "hidden under a dropped node (T-01a2a24a-0a56-7061-8f46-a79699173016)",
-  "cause": "a drop of a tree's node takes that node alone, so a child another writer put under it first stays in the field's documents though no page renders it, and a follow and a first follow are both answered its text; the child may stand there on purpose, for a writer who moves it out at the same moment (docs/spec/fields/log.yaml, Follow; docs/spec/principles.yaml, Authorization; packages/embedded/src/sequence/chunk/fold.ts, prune)"
-}

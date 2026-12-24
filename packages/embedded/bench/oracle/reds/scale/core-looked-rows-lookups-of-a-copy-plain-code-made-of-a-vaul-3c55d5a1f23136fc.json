@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core looked rows",
-  "gate": "lookups of a copy plain code made of a vault's row answering a lineage",
-  "owner": "oracle reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
-  "cause": "the lookup answers the lineage a row states without checking that a push inserted the row under it, so a copy is named by the row it was made of, whose keyring seats the caller (docs/spec/fields/sealed.yaml, Looked)"
-}

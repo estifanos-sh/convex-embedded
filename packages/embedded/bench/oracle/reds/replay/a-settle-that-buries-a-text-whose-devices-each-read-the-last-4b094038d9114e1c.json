@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "a settle that buries a text whose devices each read the last",
-  "owner": "push rebuild (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
-  "cause": "a log row names every writer its author had read, 19 bytes each, and a writer's first row spells them again in its lead. The pass that buries a deleted text reads the latest row of every device that typed in the field in one step (packages/embedded/src/component/sequenced/field.ts, #meet), so what it reads grows with the square of the devices: at 789 the row stays linked, and at 790 the settle passes Convex's bytes read, 12,582,912 in its nested call, and wedges the row on the untyped `Too many bytes read in a single function execution`. The pass is to read those rows in steps, and what a row spends on each writer it names is to be measured again past that (docs/spec/fields/log.yaml, Dead, Released, Wedged; docs/spec/principles.yaml, Cost)"
-}

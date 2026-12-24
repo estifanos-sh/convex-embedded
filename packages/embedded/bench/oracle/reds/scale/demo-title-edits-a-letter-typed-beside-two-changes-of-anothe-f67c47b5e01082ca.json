@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "demo title edits",
-  "gate": "a letter typed beside two changes of another writer stands between the characters it was typed between",
-  "owner": "protocol design (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
-  "cause": "demos/notes/lib/title.ts, edit, reads everything between the first and last difference of the shown text and the current one as one change, so a letter typed between two changes counts as typed inside it and goes after the last"
-}

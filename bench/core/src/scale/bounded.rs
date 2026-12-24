@@ -24,9 +24,10 @@ use std::process::{Command, ExitCode};
 use binding::{CallKind, CoreInput};
 use value::{Object, Value};
 
-use super::Listed;
 use super::device::{Driven, Host, place, remote_options, request};
 use crate::HEAP;
+use bench_trace::gate;
+
 use crate::scale::scratch;
 
 /// The shapes measured, as stored rows and watches: the stored sweep under 10 watches, then the
@@ -356,35 +357,19 @@ fn shapes(pack: &str, dir: &Path) -> Result<bool, String> {
         ));
     }
     let held = growth <= BOUND;
-    let listed = Listed::find("bounded", GATE)?;
-    let pass = match &listed {
-        None => held,
-        Some(row) if held => {
-            println!(
-                "bounded: {growth:.4}x is no longer red: delete its row (owner {}, listed at {}x) in bench/oracle/reds/",
-                row.owner, row.growth
-            );
-            false
-        }
-        Some(row) => growth <= row.growth,
-    };
-    let owner = listed
-        .as_ref()
-        .map(|row| format!("owner {}, listed at {}x", row.owner, row.growth));
     println!(
         "{}",
-        bench_trace::listed(
+        gate(
             "bounded",
             GATE,
             "bytes",
             (1_000, 100_000),
             (small, large),
             "<= 1.6x",
-            pass,
-            owner.as_deref(),
+            held,
         )
     );
-    Ok(pass)
+    Ok(held)
 }
 
 /// `inserts <pack> [dir]`: what one one-row insert allocates and fetches from segments over the
@@ -451,14 +436,10 @@ fn inserted(pack: &str, dir: &Path) -> Result<bool, String> {
     }
     let [small, large] = [each[0], each[1]];
     let pass = small > 0 && large <= 2 * small;
-    let listed = Listed::find("inserts", INSERTS_GATE)?;
-    let owner = listed
-        .as_ref()
-        .map(|row| format!("owner {}, listed at {}x", row.owner, row.growth));
     let [n, m] = INSERTS.map(u64::from);
     println!(
         "{}",
-        bench_trace::listed(
+        gate(
             "inserts",
             INSERTS_GATE,
             "bytes",
@@ -466,7 +447,6 @@ fn inserted(pack: &str, dir: &Path) -> Result<bool, String> {
             (small, large),
             "<= 2x",
             pass,
-            owner.as_deref(),
         )
     );
     Ok(pass)

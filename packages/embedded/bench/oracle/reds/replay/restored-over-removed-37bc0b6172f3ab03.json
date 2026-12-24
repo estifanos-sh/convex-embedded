@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "restored over removed",
-  "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
-  "cause": "a restore of a text another writer has deleted a kept character of since cannot be rebuilt at the version it was written on, so it lands as a write of the whole text, `replaced`, and what others typed since is gone without a word to them (docs/spec/mutations/revisions.yaml, Patch; packages/embedded/src/component/chunked/folds.ts, undone)"
-}

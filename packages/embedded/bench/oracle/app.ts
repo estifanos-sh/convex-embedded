@@ -82,7 +82,6 @@ import { e } from "../../src/values";
 import { type EmbeddedComponent, defineEmbedded } from "../../src/server/define";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
-import { componentIdentity } from "../../src/server/query";
 import { Keyrings } from "../../src/keyrings/keyrings";
 import type { Runs } from "../../src/server/runs";
 import { Settle } from "../../src/server/settle";
@@ -488,7 +487,6 @@ const NAMES = [
   "lodged",
   "unlodged",
   "lodge",
-  "enveloped",
   "memoed",
   "planted",
   "unmemoed",
@@ -632,15 +630,6 @@ const lodging = {
   id: v.optional(v.id("tallies")),
   n: v.number(),
 };
-/** docs/spec/fields/sealed.yaml, Audience: one write of a tally, by a run or a call it nests. */
-type Enveloped = {
-  room: string;
-  to: string;
-  id: string;
-  memo: unknown;
-  steps: { nested: boolean; write: "memo" | "count" | "clear" | "delete" | "move" }[];
-};
-const enveloped = makeFunctionReference<"mutation", Enveloped, null>("notes:enveloped");
 const droppedRef = makeFunctionReference<"mutation", { id: string }, null>("notes:dropped");
 const adoptedRef = makeFunctionReference<"mutation", { parent: string; key: string }, null>(
   "notes:adopted",
@@ -1239,8 +1228,6 @@ export const MASK = new Loads(CONTEXTS).bytes;
 /** docs/spec/sync/retention.yaml, Retired: the retirement an application runs. */
 const retire: FunctionReference<"mutation", "internal"> =
   componentsGeneric().embedded.replicas.retire;
-/** docs/spec/sync/pages.yaml, Nested: the component path a carried nested query names. */
-export const INSTALLATION = componentIdentity(component);
 const embedded = defineEmbedded({
   component,
   manifest: stampManifest(
@@ -4099,40 +4086,6 @@ const notes = {
           target = await ctx.db.insert("tallies", { room, n: write.n });
         else await ctx.db.patch("tallies", target, { n: write.n });
       }
-      return null;
-    },
-  }),
-  /** docs/spec/fields/sealed.yaml, Audience: `steps`'s writes of tally `id` in order, `memo` sealed
-   * to `room` and a move into `to` among them, each by this run or by a call it nests. */
-  enveloped: replicated.mutation({
-    args: {
-      room: v.id("rooms"),
-      to: v.id("rooms"),
-      id: v.id("tallies"),
-      memo: e.sealed(v.string(), "room"),
-      steps: v.array(
-        v.object({
-          nested: v.boolean(),
-          write: v.union(
-            v.literal("memo"),
-            v.literal("count"),
-            v.literal("clear"),
-            v.literal("delete"),
-            v.literal("move"),
-          ),
-        }),
-      ),
-    },
-    handler: async (ctx, { steps, ...args }) => {
-      const { id, to, memo } = args;
-      for (const { nested, write } of steps)
-        if (nested)
-          await ctx.runMutation(enveloped, { ...args, steps: [{ nested: false, write }] });
-        else if (write === "delete") await ctx.db.delete("tallies", id);
-        else if (write === "memo") await ctx.db.patch("tallies", id, { memo });
-        else if (write === "clear") await ctx.db.patch("tallies", id, { memo: undefined });
-        else if (write === "move") await ctx.db.patch("tallies", id, { room: to });
-        else await ctx.db.patch("tallies", id, { n: 1 });
       return null;
     },
   }),

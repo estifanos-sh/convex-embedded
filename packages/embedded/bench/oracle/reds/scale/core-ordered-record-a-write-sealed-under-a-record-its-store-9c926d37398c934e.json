@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core ordered record",
-  "gate": "a write sealed under a record its store lost to an emptying: its author opens the kept text",
-  "owner": "held-records (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-  "cause": "the device never keeps a call's Seals (docs/spec/storage/outbox.md, Seals), so the sender record a seal drew is lost when the store is emptied before its append: the deployment refuses the write, whose value no device could open, and its author's device keeps it rejected, but the kept envelope opens only through the lost record. Outbox format 26, which keeps what a run signed, opens the kept text and lets the write be sealed again, and delists this; it lands before the beta"
-}

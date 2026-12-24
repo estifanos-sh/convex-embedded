@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "barred claimed",
-  "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
-  "cause": "a push believes a record that says it was answered `stale` (`v`, docs/spec/sync/push.yaml, Resent) and hands its first run the text it prepares from the head (packages/embedded/src/server/call.ts, #stepped). A handler that checks the length of its argument before it checks its caller then answers a barred writer for the hidden text: TOO_LONG where another replica wrote the body since, NOT_A_MEMBER where nobody did. He chooses how much he adds, so record by record he reads its length, or whatever else the handler checks first"
-}

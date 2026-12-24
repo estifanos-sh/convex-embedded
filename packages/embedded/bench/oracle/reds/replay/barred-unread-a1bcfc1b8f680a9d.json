@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "barred unread",
-  "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
-  "cause": "as `barred stale`, for a writer no page ever handed the note, who knows only its id: his record keyed on the empty text the note began as is answered `stale` once anyone has typed in it, and NOT_A_MEMBER while nobody has, so the bit needs no capability and no earlier reading"
-}

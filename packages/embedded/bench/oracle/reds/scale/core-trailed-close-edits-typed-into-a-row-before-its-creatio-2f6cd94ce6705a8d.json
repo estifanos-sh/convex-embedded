@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core trailed close",
-  "gate": "edits typed into a row before its creation was answered that the deployment lacks once another device types into it first",
-  "owner": "recorded writes (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
-  "cause": "a device creates a row out of reach and types into it, each edit answered to its caller; once the deployment answers the creation, another device's edit passes the version the creation's capability names, so the first device's read of the field answers renew (docs/spec/fields/feeds.yaml, Renewed), no page lists the row to hand another, and the device refuses every edit it queued (docs/spec/fields/log.yaml, Unshown), a refusal no run of the application made of a write it accepted (docs/spec/principles.yaml, NoLoss), on a row the device itself created and no query ever listed"
-}

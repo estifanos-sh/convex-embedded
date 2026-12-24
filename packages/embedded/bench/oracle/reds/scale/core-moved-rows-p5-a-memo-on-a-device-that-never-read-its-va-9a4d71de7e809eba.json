@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core moved rows",
-  "gate": "P5 a memo on a device that never read its vault's row, asked offline whether it stands in the vault its app names by the hosted id, answers as the deployment does",
-  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-  "cause": "a person opens a note from a link while online, on a device that never listed the note's space, and then goes offline: the same screen now says the note is not in that space. 1 wrong read, offline; the online one is right. A landed row names its space by the lineage beside it, and a pair of a row the store holds nothing of files no mapping, so the space's hosted id in the call's arguments stays as written and never equals the one in the row (docs/spec/storage/ids.md, Unnamed)"
-}

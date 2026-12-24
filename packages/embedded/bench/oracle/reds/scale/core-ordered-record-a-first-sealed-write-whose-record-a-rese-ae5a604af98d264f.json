@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core ordered record",
-  "gate": "a first sealed write whose record a reset refused is not refused with it, and lands and opens once the reset ends",
-  "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-  "cause": "breaks docs/spec/storage/outbox.md, Seals: outbox format 25 keeps no sender record with the call whose replay needs it, so the reset drops the unanswered record. The write is applied and told as landed, and no member can open it: a silent partial (docs/spec/principles.yaml, NoLoss). The same write opens where its record was filed before the reset (the row beside it). Only a call carrying its author's sender record in the outbox (format 26) turns this green"
-}

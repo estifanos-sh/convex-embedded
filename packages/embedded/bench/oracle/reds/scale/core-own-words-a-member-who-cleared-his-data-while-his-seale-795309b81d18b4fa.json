@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core own words",
-  "gate": "a member who cleared his data while his sealed write waited, removed since, reads it on its refused revision, his store kept",
-  "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-  "cause": "outbox format 25 keeps no key with a refused write (crates/kernel/src/handlers/state.rs, pushed), so its author opens it only through the keyring store, which the clear empties, and the deployment gives a removed member nothing back"
-}

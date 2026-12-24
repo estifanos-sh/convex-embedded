@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core belated forward",
-  "gate": "runs of a forwarded call a restored copy of its store sends once the first wrote on",
-  "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
-  "cause": "a restored copy opens under a fresh writer, so a waiting call with nothing queued past it names no counter (docs/spec/storage/outbox.md, Late), and once the first device's later writes retired its receipt the deployment runs the copy's forward as a first one: 2 runs where the bound is 1. Main 5db4f9d5, whose forwards name no counter at all, counts the same 2. The fix keeps the counter in the call's outbox entry, a saved format"
-}

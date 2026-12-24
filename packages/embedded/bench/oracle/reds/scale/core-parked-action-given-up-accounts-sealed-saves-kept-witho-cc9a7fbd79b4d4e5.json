@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core parked action",
-  "gate": "given-up accounts' sealed saves kept without what was typed",
-  "owner": "call binding (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-  "cause": "a save refused as its account was given up, its store holding another account or none by then, has no key of its maker's to seal under, so its sealed argument is kept as a stand-in and what was typed is lost (docs/spec/mutations/revisions.yaml, Called); the saved-format batch (format 26, T-01a29381-9a89-7236-a7cd-1d2092d50a42) fixes it, a call carrying its author's own key"
-}

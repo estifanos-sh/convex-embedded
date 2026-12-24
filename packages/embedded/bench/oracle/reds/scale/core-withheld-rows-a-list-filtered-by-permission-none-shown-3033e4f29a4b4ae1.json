@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core withheld rows",
-  "gate": "a list filtered by permission, none shown, is answered alike on the wire whether or not a row its caller may not see exists (principles.Authorization)",
-  "owner": "withheld mark (T-01a29bd5-e7d9-759a-905c-4bb10e3855cd)",
-  "cause": "the answer is marked `scan`: a range handed the run the row and its result leaves the row out, and carries no mark where no such row exists, so the mark tells the caller of it (docs/spec/sync/pages.yaml, Unreturned)"
-}

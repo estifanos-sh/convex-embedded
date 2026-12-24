@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core repointed rows",
-  "gate": "runs of an edit so made that sent that member other than one message while its author's device has not read the move (docs/spec/fields/lineage.yaml, Inline)",
-  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
-  "cause": "3 of 3 runs send none. Since 30099e23e4 an own edit is let go once its row is released (docs/spec/sync/peers.yaml, Frame), so Alice's device hands a member who comes back later no message of it, where the gate asks for one: with those release events off, the gate passes. Believed out of date: that Bob then reads the edit from the deployment is not yet shown, and every count here now reads 0, so the row no longer shows an edit reaching anyone. It is to be made again with Alice's edit undecided when Bob returns"
-}

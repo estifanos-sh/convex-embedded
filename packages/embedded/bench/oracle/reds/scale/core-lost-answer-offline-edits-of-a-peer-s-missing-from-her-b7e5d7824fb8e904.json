@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core lost answer",
-  "gate": "offline edits of a peer's missing from her screen, linked to him, of a field she only showed",
-  "owner": "nested-inputs (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-  "cause": "late, not lost: a device that only showed the field holds its value and neither its log nor its chunks (docs/spec/fields/log.yaml, Followed); both devices show every edit once both have reached the deployment. His edit reaches her and waits for her landing (docs/spec/sync/peers.yaml, Placed), logged and held fields alike"
-}

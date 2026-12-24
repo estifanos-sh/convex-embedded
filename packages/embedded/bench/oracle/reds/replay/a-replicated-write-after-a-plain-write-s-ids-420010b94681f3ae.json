@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "a replicated write after a plain write's ids",
-  "owner": "push rebuild (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
-  "cause": "a plain mutation, a migration or a dashboard edit left the field with an item copied along with its `_id`, an `_id` the field never held, a tree parent naming no node, or a cycle of parents, each a value Convex and the field's validator take: every replicated mutation that then writes the field throws EMBEDDED_INVALID_ARGUMENT, one that writes back what it read or replaces the value whole among them, in a field held as chunks too, until another plain write repairs it (packages/embedded/src/sequence/diff.ts, #nodes; flat.ts; chunk/, the same in crates/sequence)"
-}

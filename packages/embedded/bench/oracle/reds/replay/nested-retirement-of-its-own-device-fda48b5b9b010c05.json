@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "nested retirement of its own device",
-  "owner": "push rebuild (T-01a2a392-de73-7196-bd0e-c997387fb416)",
-  "cause": "a mutation whose handler runs `replicas:retire` for the device that sent it ends its own writer's admission row before the crossing that files its record reads that row (docs/spec/sync/retention.yaml, Retired), so the crossing throws `a record its replica's admission row answers is not run` and the run and the retirement roll back, where plain Convex commits both. The device is not stuck: a queued record is refused `EMBEDDED_REJECTED` and the records behind it land, and a mutation the deployment alone runs answers its caller `EMBEDDED_REPLAY_RECLAIMED`, that the write may have been applied, when it was not. A plain mutation does so on main too; one that writes a held text merged there, its admission read on the push's snapshot, and throws since slice 2 of the push rebuild reads it in the push's transaction (docs/spec/fields/log.yaml, Snapshot)"
-}

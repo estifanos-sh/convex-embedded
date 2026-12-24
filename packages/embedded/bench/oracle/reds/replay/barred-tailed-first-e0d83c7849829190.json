@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "barred tailed first",
-  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
-  "cause": "as `barred tailed`, of a reader who holds none of the field: a tail with no cursor answers the log from its first row, so whoever opens the row for the first time is handed all that was ever written in the field and taken back. A held text's first follow holds none of it"
-}

@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "guessed sealed argument",
-  "owner": "server ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
-  "cause": "a minted id is its writer's prefix and a counter, so a stranger shown one row of a device counts to the next: his sealed argument, a hand-made record no client sends, naming a room rooted keyless is refused in the validator's words, where one naming no room is refused unread (packages/embedded/src/server/sealed.ts, ensure), so each guess tells him whether a keyless room stands there. The id's random tag ends it"
-}

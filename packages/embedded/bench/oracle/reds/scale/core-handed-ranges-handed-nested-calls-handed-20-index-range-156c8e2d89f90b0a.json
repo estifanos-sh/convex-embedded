@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core handed ranges",
-  "gate": "handed: nested calls handed 20 index ranges, which then get a row another only named, that make on the deployment other than plain Convex's",
-  "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-  "cause": "accepted: 1 of 2. A nested call before this one inserted a row naming the row this one gets, so the transaction read that row for its lineage and Convex's count does not move when the application first asks for it, where plain Convex counts one: the call makes one range more than it was handed, never one fewer. It is one range a row for the whole transaction, already counted against Convex's own limit (lean/Embedded/Framed/Known.lean, lenient, once_each, lent); telling the call would send it a list of rows (docs/spec/runtime/meta.yaml, Nested)"
-}

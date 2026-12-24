@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core belated forward",
-  "gate": "runs of a forwarded call whose handler removes the device that sent it",
-  "owner": "push rebuild (T-01a2a392-de73-7196-bd0e-c997387fb416)",
-  "cause": "a call only the deployment runs whose handler runs `replicas:retire` for the device that sent it ends its own writer's admission row before the crossing that files its record reads that row (docs/spec/sync/retention.yaml, Retired), so the crossing throws `a record its replica's admission row answers is not run`, the run and the retirement roll back, and the caller hears `EMBEDDED_REPLAY_RECLAIMED`, that the write may have been applied, when it was not; plain Convex commits both and answers. The same fault as the replay side's `nested retirement of its own device`"
-}

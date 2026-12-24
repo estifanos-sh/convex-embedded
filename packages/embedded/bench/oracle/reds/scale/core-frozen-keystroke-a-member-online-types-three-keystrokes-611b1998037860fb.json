@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core frozen keystroke",
-  "gate": "a member online types three keystrokes into a text, each the text their watch shows with one mark more, the second and third before the deployment answers anything the first asked: their watch shows each keystroke once it was typed, before the next is typed, and the deployment keeps all three (queries/watches.yaml, OwnWrites; fields/base.yaml, Device; principles.yaml, NoLoss)",
-  "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
-  "cause": "her first keystroke asks the field's first chunk read, and while it is asked her watch of the row answers nothing: Late is the rule this row breaks (docs/spec/queries/watches.yaml, Late, which holds every run that read the row while a chunk read of it is asked), where her own write is to read back at once (OwnWrites). So her second and third keystrokes are recorded and unshown; the third, written whole from the text her watch still shows, names the landing the second named and is compared with the field holding the second (docs/spec/fields/base.yaml, Device), so its record deletes the second: the deployment ends with the first and third. What a client is shown of a field is not the base its next declared write is compared with; the fix narrows Late to a page answer naming the row at a pair its chunks have not read"
-}

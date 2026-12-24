@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "overlaid early",
-  "owner": "changed text (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
-  "cause": "two devices each type on a body a write outside Embedded left over its log, before a follow of it lands, so their records are keyed on the page's value alone. Head's `replaced` holds only a control version against the seed that write began (packages/embedded/src/component/chunked/head.ts), though the rule keys such a record against the first state, which every re-seed replaced (docs/spec/fields/log.yaml, Reseeded): its ops name documents the laid value numbers otherwise, so each push throws `embeddedUnread`, whole as well, and neither is ever keyed again (lean/Embedded/Told.lean, bare_never)"
-}

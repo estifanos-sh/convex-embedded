@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core removed fields",
-  "gate": "core removed sealed a row with no sealed text moved from a vault that seals nothing into one that seals by a call that rewrites its sealed value, offline: ends other than EMBEDDED_INVALID_ARGUMENT to its caller, nothing written",
-  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-  "cause": "3 ends. A person moves a secret between a vault that seals and one that seals nothing, by a call that writes its one sealed value again. Her device and the deployment both take it, where the rule refuses such a move to its caller and writes nothing. Both check it only at the sealed fields the call left as they were, and this row holds no collaborative field that would make the deployment refuse it by chance (crates/kernel/src/sealer.rs, reseal; packages/embedded/src/server/capture.ts, resealed; docs/spec/fields/sealed.yaml, Image)"
-}

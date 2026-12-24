@@ -1032,7 +1032,7 @@ fn framed(frame: &[storage::push::Call]) -> Json<'_> {
 pub enum RejectionCode {
     Rejected,
     Inadmissible(storage::Refusal),
-    /// docs/spec/sync/reclaim.yaml, Refused
+    /// docs/spec/sync/reclaim.yaml, Refused; docs/spec/mutations/admission.yaml, Clone
     Reclaimed,
 }
 

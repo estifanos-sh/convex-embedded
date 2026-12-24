@@ -4,7 +4,7 @@
 // (the bundler's device output over `src/runtime`, compiled by `pack`) against the bench gate's stub
 // core (`bench/gate/src/gate.rs`, `bench-gate gate`). A row is its function's answer, logged lines
 // included; it passes when both runtimes give the same one. Convex is the specification: a row
-// that differs fails the gate, unless `oracle/reds/` lists it (side `compat`).
+// that differs fails the gate.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -14,7 +14,6 @@ import { pathToFileURL } from "node:url";
 import { runnerImport } from "vite-plus";
 
 import { Backend } from "../../../../tools/backend.ts";
-import { Reds } from "../oracle/reds.ts";
 import type { Unbound } from "../../../../docs/spec/runtime/limits/local.yaml";
 import type { Rethrown } from "../../../../docs/spec/errors/codes.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
@@ -432,17 +431,9 @@ const engineAnswer = (settled: Record<string, unknown>): Answer => {
 const comparable = (answer: string): string =>
   answer.replaceAll(/(?<![\w$.])[A-Za-z_$][\w$]?(\.[\w$]+ is not a function)/g, "_$1");
 
-/** The rows `oracle/reds/` lists (side `compat`), by name: each one's owner and cause. */
-const known = (): Map<unknown, string> =>
-  new Map(
-    Reds.load()
-      .filter(({ side }) => side === "compat")
-      .map(({ gate, owner, cause }) => [gate, `(owner ${String(owner)}): ${String(cause)}`]),
-  );
-
 /**
- * The rows' verdicts, printed; the rows that fail: one either side left unanswered, one that
- * differs unlisted, or one listed that no longer differs, whose row its fix deletes.
+ * The rows' verdicts, printed; the rows that fail: one either side left unanswered, or one that
+ * differs.
  */
 export const verdicts = (
   rows: Row[],
@@ -450,8 +441,6 @@ export const verdicts = (
   device: Map<string, Answer>,
 ): Row[] => {
   const differ: Row[] = [];
-  const debts = known();
-  let reds = 0;
   for (const row of rows) {
     const [hosted, local] = [convex.get(row.name), device.get(row.name)];
     if (hosted === undefined || local === undefined) {
@@ -463,17 +452,6 @@ export const verdicts = (
     const expected = canonical(hosted);
     const answered = canonical(local);
     const passed = comparable(expected) === comparable(answered);
-    const listed = debts.get(row.name);
-    if (listed !== undefined) {
-      console.log(
-        passed
-          ? `FAIL  ${row.name} is no longer red: delete its row from bench/oracle/reds/`
-          : `red   ${row.name} ${listed}`,
-      );
-      if (passed) differ.push(row);
-      else reds += 1;
-      continue;
-    }
     if (!passed) differ.push(row);
     console.log(`${passed ? "pass" : "FAIL"}  ${row.name}`);
     if (!passed) {
@@ -481,9 +459,7 @@ export const verdicts = (
       console.log(`      device ${answered}`);
     }
   }
-  console.log(
-    `${rows.length - differ.length - reds} pass, ${reds} listed red, ${differ.length} fail of ${rows.length} rows`,
-  );
+  console.log(`${rows.length - differ.length} pass, ${differ.length} fail of ${rows.length} rows`);
   return differ;
 };
 

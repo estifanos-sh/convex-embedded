@@ -82,38 +82,6 @@ use bench_driver::scale::driver;
 use bench_store::scale::store;
 use bench_trace::{flat, gate, linear, lines, none, one, within};
 
-/// A scale gate's red the integrator listed in `packages/embedded/bench/oracle/reds/` (a row
-/// of side `scale` naming its `item` and `gate`): debt its owner's lane
-/// deletes the row for when it fixes it, and the growth it stood at. A listed red no worse than
-/// listed is reported, not failed; one grown worse, and a listed row no longer red, fail.
-pub(crate) struct Listed {
-    pub(crate) growth: f64,
-    pub(crate) owner: String,
-}
-
-impl Listed {
-    /// The row listing gate `gate` of `item`, if any.
-    pub(crate) fn find(item: &str, gate: &str) -> Result<Option<Self>, String> {
-        let rows = serde_json::from_str::<serde_json::Value>(bench_trace::REDS)
-            .map_err(|error| format!("bench/oracle/reds/: {error}"))?;
-        let text = |row: &serde_json::Value, key: &str| row.get(key)?.as_str().map(str::to_owned);
-        let Some(row) = rows.as_array().and_then(|rows| {
-            rows.iter().find(|row| {
-                text(row, "side").as_deref() == Some("scale")
-                    && text(row, "item").as_deref() == Some(item)
-                    && text(row, "gate").as_deref() == Some(gate)
-            })
-        }) else {
-            return Ok(None);
-        };
-        row.get("growth")
-            .and_then(serde_json::Value::as_f64)
-            .zip(text(row, "owner"))
-            .map(|(growth, owner)| Some(Self { growth, owner }))
-            .ok_or_else(|| format!("bench/oracle/reds/: {item} {gate} lacks growth or owner"))
-    }
-}
-
 /// docs/spec/runtime/tabs.yaml, Suspended; docs/spec/mutations/online.yaml, Offline: the receipts
 /// `n` and `10n` relaunched calls' replays read to join them; docs/spec/storage/end.md, Corrupt: the
 /// barriers and deferred calls placing `n` and `10n` kept forwards a corrupt end carried rebuilds,

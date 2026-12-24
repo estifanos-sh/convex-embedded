@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "nested merge past a receipt",
-  "owner": "push rebuild (T-01a2a392-de73-7196-bd0e-c997387fb416)",
-  "cause": "a push reads its writer's admission row in its own transaction (docs/spec/fields/log.yaml, Snapshot), and Convex charges it again as the row is patched, where the push read it on an uncharged stale snapshot before: with a 600 KB receipt on that row, a push of `deferring` spends 1,820,583 bytes after its handler instead of 1,207,816, so its nested call, held to 15,727,872 bytes (packages/embedded/src/component/meter.ts, Meter.file), refuses a handler that read between about 13,907,000 and 14,520,000 bytes `limitExceeded`, writing nothing, where it merged before. Slice 2 of the push rebuild causes it; dropping the 1 MiB read holdback (rift/read-holdback-2) ends it, since the row is never larger than that"
-}

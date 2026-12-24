@@ -12,14 +12,12 @@
 //! independent input the operation touches ([`inputs`]), apart: its records, and for one landing an
 //! answer of the field whole ([`LANDS`]) what its answer carries in bytes, and for a reopen
 //! ([`REOPEN`]) the row value's bytes. A kind whose median count per unit of each input grows more
-//! than twofold for a tenfold axis, and by at least [`SLACK`] counts, is red, unless [`Baseline`]
-//! lists it.
+//! than twofold for a tenfold axis, and by at least [`SLACK`] counts, is red.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use serde_json::Value as Json;
 use storage::EmbeddedStore;
 
 mod controls;
@@ -793,123 +791,6 @@ fn run(
         .map_or_else(BTreeMap::new, |meter| meter.samples))
 }
 
-/// `growth.ts`, `Listed`: a red the integrator listed in
-/// `packages/embedded/bench/oracle/reds/`.
-struct Listed {
-    kind: String,
-    axis: String,
-    op: String,
-    counter: String,
-    bound: Bound,
-    owner: String,
-}
-
-/// What a listed red stands within: its growth, or, for a red from none, the count a op at the
-/// larger size (`most`), since a growth from none is no number, or, for a red judged by its bound,
-/// the most it may stand past it (`within`): a growth sweep's segment reads a unit reached, a
-/// tail's rounds reading more segment units than they reach.
-#[derive(Clone, Copy)]
-enum Bound {
-    Growth(f64),
-    Most(f64),
-    Within(f64),
-}
-
-/// `growth.ts`, `Baseline`: the known reds; a listed red no worse than listed is reported, and an
-/// unlisted red, a listed one grown worse and a listed row no longer red fail the sweep.
-struct Baseline {
-    listed: Vec<Listed>,
-    seen: Vec<bool>,
-}
-
-impl Baseline {
-    fn decode(input: &str) -> Option<Self> {
-        let rows = serde_json::from_str::<Json>(input).ok()?;
-        let text = |row: &Json, key: &str| row.get(key)?.as_str().map(str::to_owned);
-        let listed: Vec<Listed> = rows
-            .as_array()?
-            .iter()
-            .filter(|row| {
-                row.get("side").and_then(Json::as_str) == Some("device")
-                    && row.get("class").is_none()
-            })
-            .map(|row| {
-                Some(Listed {
-                    kind: text(row, "kind")?,
-                    axis: text(row, "axis")?,
-                    op: text(row, "op")?,
-                    counter: text(row, "counter")?,
-                    bound: match (row.get("most"), row.get("within")) {
-                        (Some(most), _) => Bound::Most(most.as_f64()?),
-                        (None, Some(within)) => Bound::Within(within.as_f64()?),
-                        (None, None) => Bound::Growth(row.get("growth")?.as_f64()?),
-                    },
-                    owner: text(row, "owner")?,
-                })
-            })
-            .collect::<Option<_>>()?;
-        Some(Self {
-            seen: vec![false; listed.len()],
-            listed,
-        })
-    }
-
-    /// The row a red of `kind`, `axis`, `op` and `counter` at `growth` stands within, or none
-    /// where it fails: unlisted, or worse than listed.
-    fn within(&mut self, red: [&str; 4], judged: &Judged) -> Option<&Listed> {
-        let at = self.listed.iter().position(|row| {
-            [
-                row.kind.as_str(),
-                row.axis.as_str(),
-                row.op.as_str(),
-                row.counter.as_str(),
-            ] == red
-        })?;
-        if let Some(seen) = self.seen.get_mut(at) {
-            *seen = true;
-        }
-        self.listed.get(at).filter(|row| match row.bound {
-            Bound::Growth(growth) => (judged.growth * 10.0).round() / 10.0 <= growth,
-            Bound::Most(most) => judged.growth.is_infinite() && judged.big <= most,
-            Bound::Within(within) => judged.bound.is_some_and(|(most, _)| most <= within),
-        })
-    }
-
-    /// Prints each row of a (kind, axis) `swept` that found no red, but where `failed` names it,
-    /// and answers how many.
-    fn stale(&self, swept: &[(String, String)], failed: &[(String, String)]) -> usize {
-        let mut stale = 0;
-        for (row, seen) in self.listed.iter().zip(&self.seen) {
-            let at = (row.kind.clone(), row.axis.clone());
-            if *seen || !swept.contains(&at) || failed.contains(&at) {
-                continue;
-            }
-            stale += 1;
-            println!(
-                "growth: RED {} is no longer red: delete its row from bench/oracle/reds/",
-                Self::line(row)
-            );
-        }
-        stale
-    }
-
-    fn line(row: &Listed) -> String {
-        format!(
-            "device {} {} {} {} (owner {}, listed at {})",
-            row.kind,
-            row.axis,
-            row.op,
-            row.counter,
-            row.owner,
-            match row.bound {
-                Bound::Growth(growth) => format!("{growth}x"),
-                Bound::Most(most) => format!("at most {most} a op from none"),
-                Bound::Within(within) => format!("at most {within} past its bound"),
-            }
-        )
-    }
-}
-
 fn fixed(n: f64) -> String {
     if n.fract() == 0.0 {
         format!("{n:.0}")
@@ -918,22 +799,10 @@ fn fixed(n: f64) -> String {
     }
 }
 
-/// Prints the red `judged` of `kind`'s `op` and `counter` on `axis`, and answers whether
-/// [`Baseline`] lists it.
-fn report(
-    baseline: &mut Baseline,
-    kind: &str,
-    axis: Axis,
-    op: &str,
-    counter: &str,
-    judged: &Judged,
-) -> bool {
-    let within = baseline
-        .within([kind, axis.name(), op, counter], judged)
-        .map(Baseline::line);
+/// Prints the red `judged` of `kind`'s `op` and `counter` on `axis`.
+fn report(kind: &str, axis: Axis, op: &str, counter: &str, judged: &Judged) {
     println!(
-        "growth: {} device {} {} {op} {counter}: {} a op -> {} ({} a unit; units {} -> {}); seed {SEED}, replay: twin growth {} {}{}",
-        if within.is_some() { "listed" } else { "RED" },
+        "growth: RED device {} {} {op} {counter}: {} a op -> {} ({} a unit; units {} -> {}); seed {SEED}, replay: twin growth {} {}",
         kind,
         axis.name(),
         fixed(judged.small),
@@ -947,24 +816,14 @@ fn report(
         fixed(judged.units[0]),
         fixed(judged.units[1]),
         kind,
-        axis.name(),
-        within
-            .as_ref()
-            .map_or_else(String::new, |row| format!("; {row}"))
+        axis.name()
     );
-    within.is_some()
 }
 
 /// The sweep over `kind` and `axis` (every one where none is named): every red printed, one line
 /// an axis; whether none was.
 pub(super) fn sweep(model: &mut Model, kind: Option<&str>, axis: Option<&str>) -> bool {
-    let Some(mut baseline) = Baseline::decode(bench_trace::REDS) else {
-        println!("growth: RED device: bench/oracle/reds/ does not decode");
-        return false;
-    };
-    let (mut reds, mut known) = (usize::from(!controls::held()), 0);
-    let mut swept: Vec<(String, String)> = Vec::new();
-    let mut failed: Vec<(String, String)> = Vec::new();
+    let mut reds = usize::from(!controls::held());
     for (axis, s) in AXES
         .into_iter()
         .filter(|(each, _)| axis.is_none_or(|name| name == each.name()))
@@ -985,7 +844,6 @@ pub(super) fn sweep(model: &mut Model, kind: Option<&str>, axis: Option<&str>) -
             .filter(|(each, _)| kind.is_none_or(|wanted| wanted == *each))
         {
             kinds += 1;
-            swept.push((name.to_owned(), axis.name().to_owned()));
             let sized = match (axis, held) {
                 (Axis::Items, Some(Kind::Text | Kind::Rich)) => CHARACTERS,
                 (Axis::Items, Some(Kind::Map)) => KEYED,
@@ -1000,7 +858,6 @@ pub(super) fn sweep(model: &mut Model, kind: Option<&str>, axis: Option<&str>) -
                 (Ok(small), Ok(big)) => (small, big),
                 (Err(failure), _) | (_, Err(failure)) => {
                     reds += 1;
-                    failed.push((name.to_owned(), axis.name().to_owned()));
                     println!(
                         "growth: RED device {name} {}: the history failed its checks: {failure}",
                         axis.name()
@@ -1017,11 +874,8 @@ pub(super) fn sweep(model: &mut Model, kind: Option<&str>, axis: Option<&str>) -
                 if !judged.red() {
                     return;
                 }
-                if report(&mut baseline, name, axis, op, counter, judged) {
-                    known += 1;
-                } else {
-                    reds += 1;
-                }
+                report(name, axis, op, counter, judged);
+                reds += 1;
             });
         }
         println!(
@@ -1043,9 +897,9 @@ pub(super) fn sweep(model: &mut Model, kind: Option<&str>, axis: Option<&str>) -
             )
         );
     }
-    reds += baseline.stale(&swept, &failed) + usize::from(full());
+    reds += usize::from(full());
     println!(
-        "growth: device {}, {known} listed",
+        "growth: device {}",
         if reds == 0 {
             "no red".to_owned()
         } else {
@@ -1086,7 +940,7 @@ fn reached<'s>(samples: impl Iterator<Item = &'s Sample>) -> Vec<(f64, f64)> {
 /// An operation's [`SEGMENT`] reads against the [`SPANNED`] units its keys reached
 /// (`twin tails`): a round that read more segment units than its keys reach is red, whether or
 /// not a fold before it left those keys in a segment. Answers whether one did.
-fn spans(baseline: &mut Baseline, kind: &str, op: &str, at: &[Sample]) -> bool {
+fn spans(kind: &str, op: &str, at: &[Sample]) -> bool {
     let rounds = reached(at.iter().skip(1));
     if rounds.iter().all(|(reads, _)| *reads == 0.0) {
         return false;
@@ -1097,32 +951,12 @@ fn spans(baseline: &mut Baseline, kind: &str, op: &str, at: &[Sample]) -> bool {
         .copied()
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .unwrap_or_default();
-    #[expect(clippy::cast_precision_loss, reason = "rounds far below 2^52")]
-    let judged = Judged {
-        small: 0.0,
-        big: 0.0,
-        units: [1.0, 1.0],
-        growth: 1.0,
-        bound: Some((over as f64, 0.0)),
-    };
-    let within = (over > 0)
-        .then(|| {
-            baseline
-                .within([kind, TAILS, op, SEGMENT], &judged)
-                .map(Baseline::line)
-        })
-        .flatten();
-    let red = over > 0 && within.is_none();
+    let red = over > 0;
     println!(
-        "tails: {}{kind} {op} {SEGMENT} within {SPANNED}: {over} over, most {} of {}{}",
-        match (red, &within) {
-            (true, _) => "RED ",
-            (false, Some(_)) => "listed ",
-            (false, None) => "",
-        },
+        "tails: {}{kind} {op} {SEGMENT} within {SPANNED}: {over} over, most {} of {}",
+        if red { "RED " } else { "" },
         fixed(reads),
         fixed(spanned),
-        within.map_or_else(String::new, |row| format!("; {row}")),
     );
     red
 }
@@ -1157,9 +991,6 @@ fn refetched(kind: &str, op: &str, at: &[Sample]) -> bool {
     over > 0
 }
 
-/// The axis a listed tail's row names in bench/oracle/reds/.
-const TAILS: &str = "tails";
-
 /// The rounds whose [`SEGMENT`] reads exceed the [`SPANNED`] units their keys reached.
 fn overspent(rounds: &[(f64, f64)]) -> usize {
     rounds
@@ -1169,9 +1000,8 @@ fn overspent(rounds: &[(f64, f64)]) -> usize {
 }
 
 /// A step's or a reopen's written bytes against their bound (`twin tails`): a step's one
-/// `lsm::STEP` write, a reopen's bytes the open read. Answers whether one wrote past it unlisted;
-/// a listed row bounds the most bytes a round may write past it.
-fn bounded(baseline: &mut Baseline, kind: &str, op: &str, at: &[Sample]) -> bool {
+/// `lsm::STEP` write, a reopen's bytes the open read. Answers whether one wrote past it.
+fn bounded(kind: &str, op: &str, at: &[Sample]) -> bool {
     let count = |sample: &Sample, name: &str| {
         COUNTERS
             .iter()
@@ -1196,37 +1026,12 @@ fn bounded(baseline: &mut Baseline, kind: &str, op: &str, at: &[Sample]) -> bool
         .iter()
         .filter(|(written, bound)| written > bound)
         .count();
-    let past = rounds
-        .iter()
-        .map(|(written, bound)| written.saturating_sub(*bound))
-        .max()
-        .unwrap_or(0);
-    #[expect(clippy::cast_precision_loss, reason = "bytes far below 2^52")]
-    let judged = Judged {
-        small: 0.0,
-        big: 0.0,
-        units: [1.0, 1.0],
-        growth: 1.0,
-        bound: Some((past as f64, 0.0)),
-    };
-    let within = (over > 0)
-        .then(|| {
-            baseline
-                .within([kind, TAILS, op, FILE_BYTES], &judged)
-                .map(Baseline::line)
-        })
-        .flatten();
-    let red = over > 0 && within.is_none();
+    let red = over > 0;
     println!(
-        "tails: {}{kind} {op} written within its bound: {over} over, most written {} of {}{}",
-        match (red, &within) {
-            (true, _) => "RED ",
-            (false, Some(_)) => "listed ",
-            (false, None) => "",
-        },
+        "tails: {}{kind} {op} written within its bound: {over} over, most written {} of {}",
+        if red { "RED " } else { "" },
         most.0,
         most.1,
-        within.map_or_else(String::new, |row| format!("; {row}")),
     );
     red
 }
@@ -1248,11 +1053,6 @@ fn bounded(baseline: &mut Baseline, kind: &str, op: &str, at: &[Sample]) -> bool
 /// Answers whether none was.
 #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
 pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> bool {
-    let Some(mut baseline) = Baseline::decode(bench_trace::REDS) else {
-        println!("tails: RED device: bench/oracle/reds/ does not decode");
-        return false;
-    };
-    let (mut swept, mut failed) = (Vec::new(), Vec::new());
     let mut reds = usize::from(!controls::held());
     for kind in KINDS
         .into_iter()
@@ -1263,19 +1063,17 @@ pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> boo
             Kind::Map => KEYED,
             _ => 400,
         };
-        swept.push((kind.name().to_owned(), TAILS.to_owned()));
         let samples = match run(model, kind, Axis::Items, sized, rounds) {
             Ok(samples) => samples,
             Err(failure) => {
                 reds += 1;
-                failed.push((kind.name().to_owned(), TAILS.to_owned()));
                 println!("tails: RED {} failed its checks: {failure}", kind.name());
                 continue;
             }
         };
         for (op, at) in &samples {
-            reds += usize::from(bounded(&mut baseline, kind.name(), op, at));
-            reds += usize::from(spans(&mut baseline, kind.name(), op, at));
+            reds += usize::from(bounded(kind.name(), op, at));
+            reds += usize::from(spans(kind.name(), op, at));
             reds += usize::from(refetched(kind.name(), op, at));
             for (index, counter) in COUNTERS.iter().enumerate() {
                 let mut units: Vec<(f64, usize)> = at
@@ -1335,7 +1133,7 @@ pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> boo
         "tails: a maintenance step's hold kept at most {} bytes",
         lsm::counted::HELD.load(std::sync::atomic::Ordering::Relaxed)
     );
-    reds += baseline.stale(&swept, &failed) + usize::from(full());
+    reds += usize::from(full());
     println!(
         "tails: device {}, max within {TAIL}x of p50 on {}",
         if reds == 0 {

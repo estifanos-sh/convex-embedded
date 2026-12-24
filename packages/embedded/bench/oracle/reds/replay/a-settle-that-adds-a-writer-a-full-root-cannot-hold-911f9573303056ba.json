@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "a settle that adds a writer a full root cannot hold",
-  "owner": "push rebuild (T-01a29208-74ac-72f1-adfb-35f6109292d6), kinds to chunks (T-01a2a73a-ace8-709e-b912-e7bc5832328c)",
-  "cause": "a field's root holds a counter list entry for each writer, and the settle that folds a writer's first record adds them. Where the root has no room left, Convex refuses the write with `Value is too large`, no record is refused, and the row wedges: every later write of it is taken and never shown (packages/embedded/src/component/sequenced/field.ts, fold). No record is at fault, so none may be refused for it. How a root stays under the bound is undecided and with T-01a2a73a-ace8-709e-b912-e7bc5832328c, which plans to move the kinds still on the log to chunks (docs/spec/fields/log.yaml, Settled, Wedged)"
-}

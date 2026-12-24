@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core audience rows",
-  "gate": "calls retrying a nested write they caught after reads of 15 vaults of 950 KiB, whose caught write's read stays counted as plain Convex counts it, landing where two reads of their row fit and refused on the device where one does, a caught plain write's too",
-  "owner": "read limit (T-01a2a392-de73-7196-bd0e-c997387fb416)",
-  "cause": "1 of 3: the two calls plain Convex runs within the limit (16,543,306 and 16,283,120 bytes) are refused; red since dc78f189, a cost the push redesign replaces: a record's run holds back, for the crossing that would file its judgment outside its nested call, the one read that call's transaction counts past its cap, a whole document's bytes (1 MiB of bytesRead: crates/kernel/src/handlers/meter.rs, Meter::file; packages/embedded/src/component/meter.ts, Meter.file), on the device and the deployment alike (docs/spec/runtime/limits/transactions.yaml, Replay), so every run is held 1 MiB short of Convex's 16 MiB and the device refuses EMBEDDED_INADMISSIBLE limitExceeded before its push; with that term dropped on both sides all 15 of the row's gates pass, on the device alone the deployment refuses the same call limitExceeded; the current protocol has no fix, since a rolled-back run is filed by a second crossing of its own transaction and dropping the holdback could lose that refusal"
-}

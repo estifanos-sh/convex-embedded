@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "barred tailed",
-  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
-  "cause": "a tail answers every row a field's log holds past the reader's cursor, each as it was logged (packages/embedded/src/component/sequenced/log.ts, logFeed; docs/spec/fields/log.yaml, Feed), so a reader is handed text that was written and taken back since, though no page returned it (principles.Authorization). The fault a follow has of a held text (`barred taken body`), in a field kept as a log"
-}

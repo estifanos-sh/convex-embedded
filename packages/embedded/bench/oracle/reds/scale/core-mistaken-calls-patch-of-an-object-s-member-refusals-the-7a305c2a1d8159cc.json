@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core mistaken calls",
-  "gate": "patch of an object's member refusals the device and the deployment catch alike",
-  "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-  "cause": "item 5: the deployment checks a collaborative field's value only as the run's writes are entered after its handler returned (packages/embedded/src/server/writes.ts, entries), so the whole call is refused and its handler catches nothing, where the device refuses the write to its handler"
-}

@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core saved names",
-  "gate": "rows two devices read under different ids, where one lands a row stating another's lineage first",
-  "owner": "oracle reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
-  "cause": "a page sends a row's own lineage as its embedded field holds it and nothing shows that the insert minting it put it there, so the first of two rows stating one lineage to land keeps it, and two devices that land them in other orders read each under other ids (docs/spec/storage/ids.md, First)"
-}

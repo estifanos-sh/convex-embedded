@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "barred named",
-  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
-  "cause": "an `open` under the last capability a barred reader was handed is answered while the row still renders the logged value that capability seals, and answered nothing once it was written over (packages/embedded/src/component/fields.ts, seed), so he learns that a value he may no longer read was changed, or is back, and never what it holds (principles.Authorization). The same bit a follow tells of a held text (`barred follow back`), for lists and trees whose items hold a collaborative list, which the hidden-text design does not cover"
-}
