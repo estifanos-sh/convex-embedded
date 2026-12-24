@@ -1126,6 +1126,14 @@ Carried:
 
 Indexed:
   rule: >-
+    A field's dictionary gives each writer one index for good. The field's head holds the device
+    that folded it last, with its index and how far the field folded it, and every other writer's
+    stand in a document of its own: a fold by another device files the one it displaces and reads
+    its own, and an author the deployment makes (fields/ids.yaml, Deployed) is filed when it is
+    indexed and never stands in the head. So a device alone in a field reads and writes no name, a
+    field with no last writer has indexed no device, and a filed count is read only where the head
+    names another (`lean/Embedded/Indexes.lean`).
+
     A session writer the field's dictionary has not indexed is held under an index of its own past
     every index the dictionary gives: a writer is its author's place and its tie, and member `m`'s
     first writer the field holds takes `2^31 + m`, its own included, while each later writer of

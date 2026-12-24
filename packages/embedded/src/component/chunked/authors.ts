@@ -1,12 +1,9 @@
-import { Hasher } from "../../lib/digest";
+import { Hasher, Hex } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
-import { WRITER } from "../../sequence/writer";
-import { Writer } from "../../sequence/writer";
+import { DEPLOYMENT, WRITER, Writer } from "../../sequence/writer";
 import type { Version } from "./version";
-import type { Deployed } from "../../../../../docs/spec/fields/ids.yaml";
+import type { Deployed, Writer as WriterLaw } from "../../../../../docs/spec/fields/ids.yaml";
 import type { Reseeded } from "../../../../../docs/spec/fields/log.yaml";
-
-const DEPLOYMENT = 0x02;
 
 const derived = (hasher: Hasher): Writer => {
   const bytes = new Uint8Array(WRITER);
@@ -18,6 +15,11 @@ const derived = (hasher: Hasher): Writer => {
 /** {@link Deployed} */
 export class Authors {
   constructor(private readonly field: string) {}
+
+  /** {@link WriterLaw} */
+  static deployed(this: void, writer: string): boolean {
+    return Hex.decode(writer)?.[0] === DEPLOYMENT;
+  }
 
   get hosted(): Writer {
     return derived(new Hasher(Domain.AUTHOR).text("hosted").text(this.field));

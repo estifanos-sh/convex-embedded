@@ -11,12 +11,14 @@ import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
 import { type Kind, unnamedValue } from "../../sequence/schema";
-import type { Doc, Id } from "../server";
+import type { Doc } from "../server";
 import { type First, Field, type Row, type Stored, type Written } from "./field";
+import { Authors } from "./authors";
+import { Dictionary, type Entry, type Last } from "./dictionary";
 import { Own } from "./own";
 import { type Logged, Records } from "./records";
 import { Bodies } from "./bodies";
-import { type Filed, Folds, type Landed } from "./folds";
+import { Folds, type Landed } from "./folds";
 import { type Fields, type Patch, type Store, sameAddress, stored } from "./store";
 import { FIRST, type Pair, type Version, sameVersion } from "./version";
 import type {
@@ -30,11 +32,16 @@ import type {
   Repointed,
   Reseeded,
   Settled,
-  Started,
 } from "../../../../../docs/spec/fields/log.yaml";
-import type { Born, Floor, Last, Versioned, Cut } from "../../../../../docs/spec/fields/merge.yaml";
+import type {
+  Born,
+  Floor,
+  Last as LastLaw,
+  Versioned,
+  Cut,
+} from "../../../../../docs/spec/fields/merge.yaml";
 import type { Ranged } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
-import type { Placed, Folded } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Folded, Indexed, Placed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Lag } from "../../../../../docs/spec/fields/sequencer.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 
@@ -75,7 +82,7 @@ export interface Asked {
   /** {@link Hold} */
   readonly moved?: true;
   /** {@link Hold} */
-  readonly named?: { readonly writer: string; readonly index: number; readonly version: Version };
+  readonly named?: Entry & { readonly writer: string; readonly version: Version };
 }
 
 /** {@link Hold} */
@@ -130,11 +137,20 @@ interface Unclosed {
   readonly control: Omit<Fields<"chunkHeads">, "weight">;
   readonly patch: Pick<
     Fields<"chunkHeads">,
-    "version" | "digest" | "state" | "parts" | "raw" | "next" | "writers" | "bytes" | "weight"
+    | "version"
+    | "digest"
+    | "state"
+    | "parts"
+    | "raw"
+    | "next"
+    | "writers"
+    | "bytes"
+    | "weight"
+    | "folds"
+    | "last"
   > &
     Patch<"chunkHeads">;
   readonly mapped: Mapped | undefined;
-  readonly record: Filed | undefined;
 }
 
 /** {@link Ranged} */
@@ -145,16 +161,11 @@ export class Folder {
   #wrote: { readonly digest: string; readonly handed: string } | undefined;
   /** {@link Ranged} */
   #unclosed: Unclosed | undefined;
-  #born = false;
-  /** {@link Hold} */
   /** docs/spec/sync/peers.yaml, Folded */
   readonly #taken: Taken[] = [];
-  /** {@link Placed} */
-  readonly #fed = new Map<string, number>();
-  readonly #named = new Map<string, number | undefined>();
-  readonly #names = new Map<string, Id<"chunkNames">>();
-  /** {@link Started} */
-  readonly #fresh: Fields<"chunkNames">[] = [];
+  /** {@link Indexed} */
+  readonly #entries = new Map<string, Entry>();
+  #head: { readonly last?: Last } | null = null;
   readonly #landed: Landed[] = [];
   /** {@link Floor} */
   #mapped: { weight: number; least: number } | undefined;
@@ -171,7 +182,7 @@ export class Folder {
 
   /** {@link Cut} */
   named(writer: string): number | undefined {
-    return this.#named.get(writer);
+    return this.#entries.get(writer)?.index;
   }
 
   /** {@link Holding} */
@@ -187,53 +198,61 @@ export class Folder {
     return folded;
   }
 
-  async #read(field: string, writers: Iterable<string>): Promise<void> {
-    const unread = [...new Set(writers)].filter((writer) => !this.#named.has(writer));
-    const named = this.#born
-      ? []
-      : await Promise.all(unread.map((writer) => this.store.name(field, writer)));
-    for (const [at, writer] of unread.entries()) {
-      const name = named[at];
-      this.#named.set(writer, name?.index);
-      if (name != null) this.#names.set(writer, name._id);
-    }
+  /** {@link Indexed} */
+  async #entry(field: string, writer: string): Promise<Entry | undefined> {
+    const held = this.#entries.get(writer);
+    if (held !== undefined) return held;
+    const read = await new Dictionary(this.store, field, this.#head).read(writer);
+    if (read !== undefined) this.#entries.set(writer, read);
+    return read;
   }
 
+  /** {@link Indexed} */
   async #index(field: Field, writer: string, given: Given, adoption = false): Promise<number> {
-    await this.#read(field.field, [writer]);
-    const held = this.#named.get(writer);
-    if (held !== undefined) return held;
+    const held = await this.#entry(field.field, writer);
+    if (held !== undefined) return held.index;
     if (!adoption && !given.floored) {
       given.n = Math.max(given.n, await this.store.floor());
       given.floored = true;
     }
-    const index = given.n++;
-    this.#fresh.push({ field: field.field, rowId: field.control.rowId, writer, index });
-    this.#named.set(writer, index);
-    return index;
+    const entry: Entry = { index: given.n++ };
+    this.#entries.set(
+      writer,
+      Authors.deployed(writer) ? await this.#file(field, writer, entry) : entry,
+    );
+    return entry.index;
   }
 
-  #feed(writer: string, counter: number): void {
-    this.#fed.set(writer, Math.max(this.#fed.get(writer) ?? counter, counter));
+  /** {@link Indexed} */
+  async #file(field: Field, writer: string, { name, ...entry }: Entry): Promise<Entry> {
+    if (name !== undefined) {
+      await this.store.patch("chunkNames", name, { folded: entry.folded });
+      return { name, ...entry };
+    }
+    const { rowId } = field.control;
+    const doc = { field: field.field, rowId, writer, ...entry };
+    return { name: await this.store.insert("chunkNames", doc), ...entry };
   }
 
-  /** {@link Placed}, {@link Started} */
-  async #fold(field: string): Promise<void> {
-    for (const name of this.#fresh.splice(0)) {
-      const folded = this.#fed.get(name.writer);
-      this.#fed.delete(name.writer);
-      const id = await this.store.insert("chunkNames", {
-        ...name,
-        ...(folded === undefined ? {} : { folded }),
-      });
-      this.#names.set(name.writer, id);
+  /** {@link Placed} {@link Indexed} */
+  async #feed(field: Field, writer: string, counter: number): Promise<void> {
+    if (Authors.deployed(writer)) return;
+    const last = this.#head?.last;
+    if (last !== undefined && last.writer !== writer) {
+      const { writer: displaced, ...entry } = last;
+      this.#entries.set(displaced, await this.#file(field, displaced, entry));
     }
-    for (const [writer, folded] of this.#fed) {
-      const id = this.#names.get(writer) ?? (await this.store.name(field, writer))?._id;
-      if (id === undefined) throw new EmbeddedInvariantError("chunked: a folded writer unnamed");
-      await this.store.patch("chunkNames", id, { folded });
-    }
-    this.#fed.clear();
+    const { index, name, folded } =
+      last?.writer === writer ? last : ((await this.#entry(field.field, writer)) ?? {});
+    if (index === undefined) throw new EmbeddedInvariantError("chunked: a folded writer unindexed");
+    this.#head = {
+      last: {
+        writer,
+        index,
+        folded: Math.max(folded ?? counter, counter),
+        ...(name === undefined ? {} : { name }),
+      },
+    };
   }
 
   /** {@link Collected} {@link Lag} */
@@ -250,7 +269,6 @@ export class Folder {
         await this.store.delete("chunkMaps", doc._id);
       for (const doc of await this.store.names(asked.field))
         await this.store.delete("chunkNames", doc._id);
-      if (control.kept !== undefined) await new Folds(this.store).clear(asked.field);
       await this.store.delete("chunkHeads", control._id);
     }
     return { kind: "collected" };
@@ -311,7 +329,7 @@ export class Folder {
     for (const folder of folders) {
       const unclosed = folder.#unclosed;
       if (unclosed === undefined) continue;
-      await folder.#close({ ...unclosed, record: undefined }, unclosed.mapped, false);
+      await folder.#close(unclosed, unclosed.mapped, false);
       folder.#unclosed = undefined;
     }
   }
@@ -327,10 +345,10 @@ export class Folder {
       const stored = await store.head(field);
       if (stored?.mapped === undefined || stored.mapped.weight <= stored.weight) continue;
       const { mapped, weight, version } = stored;
-      const { retired } = Folder.#left({ control: stored, patch: {}, mapped, record: undefined });
-      const room = await store.room(Meter.plus(owed, retired));
-      const left = await new Folder(store).#retire({ field, mapped, weight, version }, room, room);
-      if (left.retired) await store.patch("chunkHeads", stored._id, { mapped: left.mapped });
+      const room = await store.room(Meter.plus(owed, Folder.#left(stored, {}, mapped)));
+      const left = await new Folder(store).#retire({ field, mapped, weight, version }, room);
+      if (left.retired)
+        await store.patch("chunkHeads", stored._id, { mapped: left.mapped, folds: undefined });
     }
   }
 
@@ -340,21 +358,20 @@ export class Folder {
     const waiting = folders.flatMap((folder) => {
       const unclosed = folder.#unclosed;
       if (unclosed === undefined) return [];
-      const { retired, whole } = Folder.#left(unclosed);
-      bytesWritten += whole.bytesWritten;
-      documentsWritten += whole.documentsWritten;
-      return [{ folder, unclosed, retired, whole }];
+      const owes = Folder.#left(unclosed.control, unclosed.patch, unclosed.mapped);
+      bytesWritten += owes.bytesWritten;
+      documentsWritten += owes.documentsWritten;
+      return [{ folder, unclosed }];
     });
-    for (const { folder, unclosed, retired, whole } of waiting) {
-      bytesWritten -= whole.bytesWritten;
-      documentsWritten -= whole.documentsWritten;
-      const beside = { bytesWritten, documentsWritten };
-      const { field, mapped, patch } = unclosed;
+    for (const { folder, unclosed } of waiting) {
+      const { field, control, mapped, patch } = unclosed;
       const left = await folder.#retire(
         { field: field.field, mapped, weight: patch.weight, version: patch.version },
-        await folder.store.room(Meter.plus(beside, whole)),
-        await folder.store.room(Meter.plus(beside, retired)),
+        await folder.store.room({ bytesWritten, documentsWritten }),
       );
+      const owes = Folder.#left(control, patch, mapped);
+      bytesWritten -= owes.bytesWritten;
+      documentsWritten -= owes.documentsWritten;
       await folder.#close(unclosed, left.mapped, left.retired);
       folder.#unclosed = undefined;
     }
@@ -363,41 +380,22 @@ export class Folder {
   /** {@link Ranged} */
   static #left(
     this: void,
-    {
-      control,
-      patch,
-      mapped,
-      record,
-    }: Pick<Unclosed, "control" | "mapped" | "record"> & { readonly patch: Patch<"chunkHeads"> },
-  ): { readonly retired: Owes; readonly whole: Owes } {
+    control: Unclosed["control"],
+    patch: Patch<"chunkHeads">,
+    mapped: Mapped | undefined,
+  ): Owes {
     const { weight = 0, least = 0, collected = 0 } = mapped ?? {};
-    const head = { ...control, ...patch };
-    const retired = {
-      bytesWritten: DocumentSize.measure(
-        { ...head, mapped: { weight, least, collected } },
-        LIMITS.longestId,
-      ),
-      documentsWritten: 1,
-    };
-    if (record === undefined) return { retired, whole: retired };
-    const kept = control.kept ?? { weight: 0, oldest: 0 };
-    const bytesWritten =
-      DocumentSize.measure({ ...head, kept, mapped }, LIMITS.longestId) +
-      DocumentSize.measure(record, LIMITS.longestId);
-    return { retired, whole: { bytesWritten, documentsWritten: 2 } };
+    const head = { ...control, ...patch, mapped: { weight, least, collected } };
+    return { bytesWritten: DocumentSize.measure(head, LIMITS.longestId), documentsWritten: 1 };
   }
 
   /** {@link Floor} */
   async #close(
-    { stored, control, patch, record }: Unclosed,
+    { stored, control, patch }: Unclosed,
     mapped: Mapped | undefined,
     retired: boolean,
   ): Promise<void> {
-    const kept =
-      record === undefined || retired
-        ? control.kept
-        : await new Folds(this.store).write(record, { kept: control.kept, weight: patch.weight });
-    const written = { ...patch, kept, mapped };
+    const written = { ...patch, ...(retired ? { folds: undefined } : {}), mapped };
     if (stored === null) await this.store.insert("chunkHeads", { ...control, ...written });
     else await this.store.patch("chunkHeads", stored._id, written);
   }
@@ -410,10 +408,9 @@ export class Folder {
       weight,
       version,
     }: { field: string; mapped: Mapped | undefined; weight: number; version: Version },
-    first: number,
     room: number,
   ): Promise<{ mapped: Mapped | undefined; retired: boolean }> {
-    if (mapped === undefined || mapped.weight <= weight || first < 1 || room < 2)
+    if (mapped === undefined || mapped.weight <= weight || room < 2)
       return { mapped, retired: false };
     const gone: Doc<"chunkMaps">[] = [];
     let left = mapped.weight;
@@ -466,7 +463,8 @@ export class Folder {
       asked.named !== undefined &&
       sameVersion(stored.version, asked.named.version)
     )
-      this.#named.set(asked.named.writer, asked.named.index);
+      this.#entries.set(asked.named.writer, asked.named);
+    this.#head = stored;
     const bodies = new Bodies(this.store, asked.field, born);
     const own = asked.own ?? [];
     let opened: { control: Omit<Fields<"chunkHeads">, "weight">; field: Field | undefined };
@@ -474,7 +472,6 @@ export class Folder {
       if (asked.value === undefined) return await this.#orphans(asked, null);
       if (own.length === 0) return { kind: "idle" };
       opened = await this.#start(asked, asked.read ?? asked.value, bodies, asked.digest);
-      this.#born = true;
     } else {
       if (asked.value === undefined) return await this.#orphans(asked, stored);
       const read =
@@ -551,7 +548,6 @@ export class Folder {
     }
     const outside = !sameVersion(asked.entry, control.row);
     if (!changed && !outside) {
-      await this.#fold(asked.field);
       if (stored === null)
         await this.store.insert("chunkHeads", {
           ...control,
@@ -570,7 +566,6 @@ export class Folder {
     const entered = shown || stored !== null;
     const placed = field.state;
     await this.#write(field, folded, placed.head !== undefined, bodies, counter);
-    await this.#fold(asked.field);
     const state = bodies.state(placed.encode(), control.parts);
     weight += (await bodies.flush()) + state.state.byteLength;
     const starting = sameVersion(control.version, FIRST);
@@ -579,48 +574,51 @@ export class Folder {
       stored === null || first !== undefined ? undefined : stored.mapped,
     );
     const digest = named ? handed : digested;
+    const patch: Unclosed["patch"] = {
+      version,
+      ...(entered ? { row: version, at: this.store.commit } : {}),
+      digest,
+      state: state.state,
+      parts: state.parts,
+      raw: field.raw ? (true as const) : undefined,
+      next: field.next,
+      writers: given.n,
+      bytes: field.bytes,
+      weight,
+      last: this.#head?.last,
+      ...(first === undefined
+        ? {}
+        : {
+            seed: field.control.seed,
+            seeded: field.control.seeded,
+            adopted: field.control.adopted,
+          }),
+    };
+    const head = { ...control, ...patch, folds: new ArrayBuffer(0), mapped };
+    const folds = !followed
+      ? undefined
+      : Folds.decode(control).keep(
+          {
+            digest: starting ? field.digest(from) : control.digest,
+            next: control.next,
+            entries: Folds.entries(
+              field.kind.kind === "text"
+                ? (folded.find((each) => each.address.length === 0)?.folded.chunks ?? [])
+                : [],
+            ),
+            landed: this.#landed,
+          },
+          Math.min(
+            state.state.byteLength,
+            LIMITS.documentBytes - DocumentSize.measure(head, LIMITS.longestId),
+          ),
+        );
     const unclosed: Unclosed = {
       field,
       stored,
       control,
       mapped,
-      record: followed
-        ? Folds.filed(
-            asked.field,
-            {
-              from: control.version,
-              version,
-              next: control.next,
-              digest: starting ? field.digest(from) : control.digest,
-              entries: Folds.entries(
-                field.kind.kind === "text"
-                  ? (folded.find((each) => each.address.length === 0)?.folded.chunks ?? [])
-                  : [],
-              ),
-            },
-            this.#landed,
-            weight,
-          )
-        : undefined,
-      patch: {
-        version,
-        ...(entered ? { row: version, at: this.store.commit } : {}),
-        digest,
-        state: state.state,
-        parts: state.parts,
-        raw: field.raw ? (true as const) : undefined,
-        next: field.next,
-        writers: given.n,
-        bytes: field.bytes,
-        weight,
-        ...(first === undefined
-          ? {}
-          : {
-              seed: field.control.seed,
-              seeded: field.control.seeded,
-              adopted: field.control.adopted,
-            }),
-      },
+      patch: { ...patch, folds },
     };
     if (mapped === undefined || mapped.weight <= weight || field.kind.kind !== "text")
       await this.#close(unclosed, mapped, false);
@@ -662,7 +660,7 @@ export class Folder {
     const rooms = await this.#rooms(row.writer, records);
     for (const record of records) {
       this.#taken.push(Folder.#took(row.writer, record.record, rooms));
-      this.#feed(row.writer, record.counter);
+      await this.#feed(field, row.writer, record.counter);
       if (record.retracted === true) continue;
       const ops = Records.folded(record);
       await field.need(ops, own);
@@ -717,7 +715,7 @@ export class Folder {
       .filter((edited) => edited.ops.length > 0);
   }
 
-  /** {@link Last} */
+  /** {@link LastLaw} */
   static #commuting(this: void, kind: Kind, op: Op): boolean {
     switch (op.kind) {
       case "insert":

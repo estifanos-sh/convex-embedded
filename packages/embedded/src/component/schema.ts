@@ -442,8 +442,17 @@ export default defineSchema({
     seeded: v.optional(versionValidator()),
     /** docs/spec/fields/merge.yaml, Assigned */
     adopted: v.optional(v.number()),
-    /** docs/spec/fields/merge.yaml, Floor */
-    kept: v.optional(v.object({ weight: v.number(), oldest: v.number() })),
+    /** docs/spec/fields/merge.yaml, Floor; docs/spec/fields/log.yaml, Follow */
+    folds: v.optional(v.bytes()),
+    /** docs/spec/sync/peers.yaml, Indexed */
+    last: v.optional(
+      v.object({
+        writer: v.string(),
+        index: v.number(),
+        folded: v.number(),
+        name: v.optional(v.id("chunkNames")),
+      }),
+    ),
     /** docs/spec/fields/merge.yaml, Floor */
     mapped: v.optional(
       v.object({
@@ -457,19 +466,6 @@ export default defineSchema({
   })
     .index("by_field", ["field"])
     .index("by_row", ["rowId", "field"]),
-  /** docs/spec/fields/log.yaml, Follow; docs/spec/fields/merge.yaml, Floor */
-  chunkFolds: defineTable({
-    field: v.string(),
-    counter: v.number(),
-    nonce: v.string(),
-    from: versionValidator(),
-    /** docs/spec/mutations/revisions.yaml, Patch */
-    digest: v.string(),
-    next: v.number(),
-    records: v.bytes(),
-    /** docs/spec/fields/log.yaml, Follow */
-    entries: v.bytes(),
-  }).index("by_counter", ["field", "counter"]),
   /** docs/spec/fields/log.yaml, Parted */
   chunkBodies: defineTable({
     field: v.string(),

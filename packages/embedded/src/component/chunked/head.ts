@@ -12,6 +12,7 @@ import { LIMITS } from "../../lib/limits";
 import { Admit, type Check } from "./admit";
 import type { Kept } from "./applied";
 import type { Asked } from "./check";
+import { Dictionary, type Entry } from "./dictionary";
 import { Field, PENDING } from "./field";
 import type { Further } from "./further";
 import { Own } from "./own";
@@ -50,7 +51,7 @@ export class Head {
     private readonly snap: Snapshot,
     private readonly value: Value,
     /** {@link Settled} */
-    readonly indexed?: { readonly index: number; readonly version: Version },
+    readonly indexed?: Entry & { readonly version: Version },
   ) {
     this.#counter = counter;
     this.tie = writerTie(writer);
@@ -87,7 +88,9 @@ export class Head {
     const field =
       stored ?? Field.seeded(reads, Field.first(place, kind, value, asked.digest), kind, value);
     field.digest(value, asked.digest);
-    const named = await reads.name(asked.field, asked.writer);
+    const named = await new Dictionary(reads, asked.field, stored?.control ?? null).read(
+      asked.writer,
+    );
     const own =
       named?.index ??
       (asked.born === true
@@ -115,9 +118,9 @@ export class Head {
       counter,
       reads,
       adopted,
-      version === undefined || named === null || sameVersion(version, FIRST)
+      version === undefined || named === undefined || sameVersion(version, FIRST)
         ? undefined
-        : { index: named.index, version },
+        : { ...named, version },
     );
   }
 

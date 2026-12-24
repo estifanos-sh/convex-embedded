@@ -9,6 +9,7 @@ import { Folder } from "./chunked/fold";
 import { Host } from "./chunked/hosted";
 import { ConvexReads } from "./chunked/reads";
 import { ConvexStore, stored } from "./chunked/store";
+import type { Dictionary } from "./chunked/dictionary";
 import { ensureKind, kindValidator } from "./chunked/kind";
 import { framedValidator, Patched } from "./chunked/patched";
 import { versionValidator } from "./chunked/version";
@@ -39,13 +40,14 @@ const succeeded = async (
   answers: Answers,
   writer: string,
   field: string,
+  dictionary: Dictionary,
 ): Promise<Infer<ReturnType<typeof nextValidator>> | undefined> => {
   const next = await Ancestry.next(db, writer);
   if (next === undefined) return undefined;
   const hex = next.writer.hex;
   const status = (await answers.status(hex, field)) ?? null;
   const ready = await answers.ready(hex);
-  const index = await answers.index(field, hex);
+  const index = (await dictionary.read(hex))?.index;
   return {
     writer: hex,
     from: next.from,
@@ -356,8 +358,9 @@ export const status = query({
     const answers = new Answers(new ConvexReads(ctx));
     const status = (await answers.status(args.writer, args.field)) ?? null;
     if (args.record === undefined) return { status };
-    const index = await answers.index(args.field, args.writer);
-    const next = await succeeded(ctx.db, answers, args.writer, args.field);
+    const dictionary = await answers.dictionary(args.field);
+    const index = (await dictionary.read(args.writer))?.index;
+    const next = await succeeded(ctx.db, answers, args.writer, args.field, dictionary);
     return {
       status,
       ...(index === undefined ? {} : { index }),

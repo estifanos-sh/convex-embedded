@@ -14,12 +14,11 @@ import { type Conflict, type Read, Versions } from "./store";
 import type { Failure } from "./system";
 
 /** What one operation may touch of a table: documents for the operation, for each record it
- * carries (a pass's step, each row it covers; a retire step, each counter it passes), and for each fold it runs, one a held field's head it writes (a push's call holds each field its records name) {@link RETIRED}, each named
+ * carries (a pass's step, each row it covers; a retire step, each counter it passes), each named
  * by the rule that requires it. A table no row names allows none. */
 interface Touch {
   readonly base: number;
   readonly record: number;
-  readonly retired?: true;
   /** On a settle's step, each document it allows is read again by the patch or delete that
    * rewrites it, as convex-backend's `patch_inner` and `delete_inner` each `get_inner`; a push's
    * bound stays its own path's. */
@@ -60,12 +59,6 @@ const TOUCHED: Readonly<Record<string, Touch>> = {
     why: "the chunks a record's ops address (fields/log.yaml, Paged)",
   },
   chunkBodies: { base: 0, record: 4, why: "the bodies of those chunks (fields/log.yaml, Paged)" },
-  chunkFolds: {
-    base: 0,
-    record: 0,
-    retired: true,
-    why: "each fold's oldest kept fold it retires, found and deleted (fields/merge.yaml, Floor; fields/log.yaml, Hold)",
-  },
   chunkNames: { base: 0, record: 2, why: "a held field's names (fields/log.yaml, Named)" },
   chunkRows: {
     base: 1,
@@ -95,10 +88,6 @@ const ASKED: ReadonlySet<string> = new Set([
   "rows:named",
   "chunks:unfolded",
 ]);
-
-/** The documents of the field's kept folds one fold reads: the oldest it retires, found and
- * deleted, and the next its walk stops at. */
-const RETIRED = 4;
 
 /** The component's tables: an application table's reads and writes are its handlers', which plain
  * Convex's mutation pays alike, and the scheduler's are Convex's own. */
@@ -173,7 +162,6 @@ export class Costs {
     }
     if (!push && !op.job) return out;
     const carried = Math.max(1, records);
-    const folds = Math.max(1, op.tabled.written.chunkHeads ?? 0);
     for (const what of ["read", "written"] as const)
       for (const [table, n] of Object.entries(op.tabled[what])) {
         if (!COMPONENT.has(table)) continue;
@@ -182,8 +170,7 @@ export class Costs {
           touch === undefined
             ? ROWS * carried
             : (touch.base + touch.record * carried) *
-                (what === "read" && !push && touch.rewritten === true ? 2 : 1) +
-              (touch.retired === true ? folds * RETIRED : 0);
+              (what === "read" && !push && touch.rewritten === true ? 2 : 1);
         if (n <= bound) continue;
         out.push(
           this.add(

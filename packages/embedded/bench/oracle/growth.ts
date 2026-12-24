@@ -3655,16 +3655,16 @@ export class Growth {
     const ran = async (
       run: Trailed,
       room: number,
-      fits: (left: number, spare: number, retired: number) => boolean,
+      fits: (left: number, retired: number) => boolean,
     ) => {
-      const { failure, read, retired, written, spare } = await new Replay(SEED).trailing(room, run);
+      const { failure, read, retired, written } = await new Replay(SEED).trailing(room, run);
       const left = LIMITS.bytesWritten - step - written - (retired + 1) * bytes;
-      const red = failure !== undefined || !fits(left, spare, retired) || (read > 0 && left < 0);
+      const red = failure !== undefined || !fits(left, retired) || (read > 0 && left < 0);
       if (red) failed += 1;
       print(
         `growth: ${red ? "RED deployment" : "deployment"} retired, a text written after a patch its run owes (${run}), ${room} B left: ${failure === undefined ? `${read} maps read and ${retired} retired, ${left} B left past them, the step and a commit of ${written} B` : `${failure.check}: ${failure.message}`}; replay: sweep retired`,
       );
-      return { edge: room + bytes + spare - left, retired };
+      return { edge: room + bytes - left, retired };
     };
     for (const [run, rooms] of TRAILINGS) {
       let ended = { edge: 0, retired: 0 };
@@ -3672,15 +3672,15 @@ export class Growth {
         ended = await ran(
           run,
           step + 3 * bytes + (at * bytes) / rooms,
-          (left, spare) => left >= 0 && left < bytes + spare,
+          (left) => left >= 0 && left < bytes,
         );
       const { edge, retired } = ended;
       for (const more of [retired + 1, 1]) {
         const at = edge - (retired + 1 - more) * bytes;
-        await ran(run, at - 1, (_left, _spare, held) => held === more - 1);
-        await ran(run, at, (left, spare, held) => held === more && left === spare);
+        await ran(run, at - 1, (_left, held) => held === more - 1);
+        await ran(run, at, (left, held) => held === more && left === 0);
       }
-      await ran(run, edge - (retired + 1) * bytes, (_left, _spare, held) => held === 0);
+      await ran(run, edge - (retired + 1) * bytes, (_left, held) => held === 0);
     }
     return failed;
   }

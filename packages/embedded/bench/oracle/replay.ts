@@ -1595,9 +1595,7 @@ export class Replay {
    * (`logged`), half as long beside the short text (`same`), another row's held one as long
    * (`later`), or another row's naming {@link PAIRED} rows devices minted (`paired`).
    * In `kept` both texts are short and outweighed and hold no kept fold, and the second, its maps
-   * written at the version this fold takes, retires none and keeps its first. `spare` is what the
-   * id of the fold the second text keeps in `kept`, unminted while the first's maps are read, falls
-   * short of Convex's longest, which a fold reserves. */
+   * written at the version this fold takes, retires none and keeps its first. */
   async trailing(
     room: number,
     run: Trailed,
@@ -1606,9 +1604,8 @@ export class Replay {
     read: number;
     retired: number;
     written: number;
-    spare: number;
   }> {
-    const out = { read: 0, retired: 0, written: 0, spare: 0 };
+    const out = { read: 0, retired: 0, written: 0 };
     return await this.#quiet(async () => {
       try {
         await this.#guard(async () => {
@@ -1686,12 +1683,9 @@ export class Replay {
           out.written = this.#store.spent?.bytesWritten ?? 0;
           if (run === "kept") {
             const note = Lineage.ref(App.TABLE, id, NOTE);
-            const fold = this.#store
-              .docs("chunkFolds")
-              .filter((doc) => doc.field === note)
-              .at(-1);
-            if (fold === undefined) this.#fail("threw", "the text folded beside kept no fold");
-            out.spare = LIMITS.longestId - fold._id.length;
+            const head = this.#store.docs("chunkHeads").find((doc) => doc.field === note);
+            if (head?.folds === undefined)
+              this.#fail("threw", "the text folded beside kept no fold");
           }
         });
         return out;
@@ -7239,9 +7233,9 @@ export class Replay {
             }
             await this.#settle();
             const field = Lineage.ref(App.TABLE, id, "body");
-            const left = (
-              ["chunkHeads", "chunkBodies", "chunkMaps", "chunkNames", "chunkFolds"] as const
-            ).filter((table) => this.#store.docs(table).some((doc) => doc.field === field));
+            const left = (["chunkHeads", "chunkBodies", "chunkMaps", "chunkNames"] as const).filter(
+              (table) => this.#store.docs(table).some((doc) => doc.field === field),
+            );
             if (left.length > 0)
               this.#fail("threw", `a deleted row's text stands in ${left.join(", ")}`);
           }
@@ -8647,10 +8641,8 @@ export class Replay {
   /** The held text `field` left with no kept fold, as a re-key leaves a field none followed. */
   async #unkept(field: string): Promise<void> {
     const { id } = this.#control(field);
-    const folds = this.#store.docs("chunkFolds").filter((doc) => doc.field === field);
     await this.#store.write(async (ctx) => {
-      for (const { _id } of folds) await ctx.db.delete("chunkFolds", _id);
-      await ctx.db.patch("chunkHeads", id, { kept: undefined });
+      await ctx.db.patch("chunkHeads", id, { folds: undefined });
     });
   }
 

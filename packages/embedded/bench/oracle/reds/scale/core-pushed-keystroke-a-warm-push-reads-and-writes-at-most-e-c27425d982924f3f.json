@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core pushed keystroke",
-  "gate": "a warm push reads and writes at most each table's floor at depths 1, 19 and 1000: notes 2 and 1 a record answered, and 1 and 1 more where the call ends before its last record, chunkFolds 1 and 2, admissions 2 and 1, receipts 0 and 1, chunkHeads 2 and 1, contracts 1 and 0, any other table none",
-  "owner": "push rebuild (T-01a2a392-de73-7196-bd0e-c997387fb416)",
-  "cause": "a lone edit's push reads its note 3 times at depths 1, 19 and 1000, where the floor is 2: the push reads it (packages/embedded/src/server/call.ts, #read), the handler's own `get` reads it again rather than take the row it was handed (packages/embedded/src/server/capture.ts, joined), and Convex's patch reads it. It also reads its writer's chunkNames row twice and writes it once, a table with no floor, and at depths 19 and 1000 reads 2 chunkFolds where the floor is 1; slice 3 of the push rebuild removes both for a lone writer"
-}

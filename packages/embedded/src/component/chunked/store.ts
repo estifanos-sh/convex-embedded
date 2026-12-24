@@ -19,7 +19,6 @@ export type Chunked =
   | "chunkRows"
   | "chunkMarkers"
   | "chunkHosted"
-  | "chunkFolds"
   | "admissions";
 
 export type Fields<T extends Chunked> = WithoutSystemFields<Document<T>>;
@@ -65,9 +64,6 @@ export interface Writes {
 }
 
 export interface Store extends Reads, Writes {
-  folds(field: string, after: number): Promise<Doc<"chunkFolds">[]>;
-  /** {@link Floor} */
-  kept(field: string, from: number): AsyncIterable<Doc<"chunkFolds">>;
   /** {@link Floor} */
   retiring(field: string, least: number | undefined): AsyncIterable<Doc<"chunkMaps">>;
   /** docs/spec/runtime/limits/transactions.yaml, Ranged */

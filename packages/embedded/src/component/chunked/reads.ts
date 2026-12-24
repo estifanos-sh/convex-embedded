@@ -117,20 +117,6 @@ export class ConvexReads implements Reads {
       .first();
   }
 
-  folds(field: string, after: number): Promise<Doc<"chunkFolds">[]> {
-    return this.ctx.db
-      .query("chunkFolds")
-      .withIndex("by_counter", (q) => q.eq("field", field).gt("counter", after))
-      .collect();
-  }
-
-  /** {@link Floor} */
-  kept(field: string, from: number): AsyncIterable<Doc<"chunkFolds">> {
-    return this.ctx.db
-      .query("chunkFolds")
-      .withIndex("by_counter", (q) => q.eq("field", field).gte("counter", from));
-  }
-
   /** {@link Floor} */
   retiring(field: string, least: number | undefined): AsyncIterable<Doc<"chunkMaps">> {
     return this.ctx.db

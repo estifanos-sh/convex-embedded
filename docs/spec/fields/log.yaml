@@ -1803,7 +1803,7 @@ Follow:
     ops and nothing of a record it flipped or a retracted one, each record's writer, index and
     rank, the fold's fronts and the incarnation its finish numbers from, which a kept fold leaves
     as it found it (fields/merge.yaml, Floor), and, of a held text, the router entry it gave each
-    chunk it wrote, each kept fold one document (fields/merge.yaml, Floor); where its kept folds no longer reach the device's version, or the device names
+    chunk it wrote, all from the field's head (fields/merge.yaml, Floor); where its kept folds no longer reach the device's version, or the device names
     none, it answers the documents written past that version, as a first follow's. A held text
     applies each fold's records to the characters it holds and takes its router entries, reading
     no chunk (`applied_same`); a field of another kind, or a text holding another seed (Reseeded),

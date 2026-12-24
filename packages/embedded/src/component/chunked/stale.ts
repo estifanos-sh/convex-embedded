@@ -106,12 +106,11 @@ export class Stale implements Source {
   ): Promise<Uint8Array[] | undefined> {
     const head = await this.#store.head(field);
     if (head === null || (seed === undefined && sameVersion(head.version, version))) return [];
-    const docs = await this.#store.folds(field, seed === undefined ? version.counter : -1);
-    const at = seed === undefined ? version : Folds.rendered(docs, head, seed);
+    const folds = Folds.decode(head);
+    const at = seed === undefined ? version : folds.rendered(seed);
     if (at === undefined) return undefined;
     if (sameVersion(head.version, at)) return [];
-    const past = seed === undefined ? docs : docs.filter((doc) => doc.counter > at.counter);
-    return Folds.reached(past, at, head.version)?.map(({ records }) => records);
+    return folds.since(at)?.map(({ records }) => records);
   }
 
   /** {@link Hold} {@link Cut} */

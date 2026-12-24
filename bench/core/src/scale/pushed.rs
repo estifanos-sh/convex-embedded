@@ -33,7 +33,7 @@ use std::process::ExitCode;
 use binding::{CallKind, CoreEffect, CoreInput};
 use value::{Object, Value};
 
-use super::answered::held;
+use super::answered::{held, watched};
 use super::device::Driven;
 use super::heavy::Socket;
 
@@ -49,21 +49,19 @@ enum Scale {
     Record,
 }
 /// The most documents a warm push reads and writes of each table; none of any other.
-const FLOOR: [(&str, u64, u64, Scale); 6] = [
+const FLOOR: [(&str, u64, u64, Scale); 5] = [
     // docs/spec/principles.yaml, Convex; docs/spec/fields/log.yaml, Snapshot: a record's row read
     // once and handed to its step, then patched, a patch reading its row again as the handler's
     // own `get` then `patch` does on plain Convex (convex-backend `database/src/transaction.rs`,
     // `patch_inner` calls `get_inner`; `reads.rs`, `record_read_document` counts every read)
     ("notes", 2, 1, Scale::Record),
-    // docs/spec/fields/merge.yaml, Floor
-    ("chunkFolds", 1, 2, Scale::Push),
     // docs/spec/mutations/admission.yaml, Counter, Clock; docs/spec/fields/log.yaml, Snapshot: read
     // in the push's transaction, then patched, which reads it again as the note's does
     ("admissions", 2, 1, Scale::Push),
     // docs/spec/mutations/admission.yaml, Resend
     ("receipts", 0, 1, Scale::Push),
-    // docs/spec/fields/log.yaml, Snapshot, Control; docs/spec/fields/merge.yaml, Versioned: read, then
-    // patched, as the admission is
+    // docs/spec/fields/log.yaml, Snapshot, Control; docs/spec/fields/merge.yaml, Versioned, Floor: read,
+    // then patched, as the admission is
     ("chunkHeads", 2, 1, Scale::Push),
     // docs/spec/sync/reset.md, Pushed
     ("contracts", 1, 0, Scale::Push),
@@ -84,8 +82,20 @@ const OWN: u64 = 1;
 const CALLS: u64 = 5;
 /// docs/spec/mutations/replay.yaml, Held
 const ADMITTED_COLD: (u64, u64) = (0, 1);
-/// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/sync/peers.yaml, Indexed
-const ONCE: f64 = 2.0;
+/// docs/spec/runtime/limits/transactions.yaml, Replay
+const ONCE: f64 = 1.0;
+/// docs/spec/sync/peers.yaml, Indexed: the names a fold that takes a text's head from another
+/// device reads, its own and the displaced one's a patch reads, and writes, the displaced one's.
+const TAKEN: (u64, u64) = (2, 1);
+/// docs/spec/sync/peers.yaml, Indexed: the name a hosted edit past its author's first reads.
+const NAMED_HOST: (u64, u64) = (1, 0);
+/// The turns two devices take in one text; each device's first gives it its index.
+const TURNS: usize = 8;
+/// A character the deployment's run of a `shout` writes as another (`notes:edit`).
+const SHOUTED: &str = "\u{f0000}";
+/// The hosted edits, and the corrected records, measured one after another; the first gives their
+/// author its index.
+const REPEATS: usize = 4;
 /// The exchanges the two devices and the socket may trade before the gate calls the run unquiet.
 const ROUNDS: usize = 100_000;
 
@@ -229,8 +239,9 @@ fn most(pushes: &[serde_json::Value]) -> BTreeMap<String, (u64, u64)> {
 }
 
 /// Whether every push read and wrote at most each table's [`FLOOR`], a record-scaled table's
-/// times the records it answered, and [`CUT`] more where it ended before its last record.
-fn floored(pushes: &[serde_json::Value]) -> bool {
+/// times the records it answered, [`CUT`] more where it ended before its last record, and of the
+/// text's dictionary at most `names`.
+fn floored(pushes: &[serde_json::Value], names: (u64, u64)) -> bool {
     pushes.iter().all(|push| {
         let answered = count(push, "answered");
         let cut = u64::from(count(push, "sent") > answered);
@@ -246,8 +257,11 @@ fn floored(pushes: &[serde_json::Value]) -> bool {
                         let (read, written, scale) = FLOOR
                             .iter()
                             .find(|(floored, _, _, _)| floored == table)
-                            .map_or((0, 0, Scale::Push), |(_, read, written, scale)| {
-                                (*read, *written, *scale)
+                            .map(|(_, read, written, scale)| (*read, *written, *scale))
+                            .unwrap_or(if table == "chunkNames" {
+                                (names.0, names.1, Scale::Push)
+                            } else {
+                                (0, 0, Scale::Push)
                             });
                         let (floor, more) = if at == 0 {
                             (read, CUT.0)
@@ -346,7 +360,7 @@ fn late(
     for (_, driven, _) in devices.iter() {
         driven.slow();
     }
-    let (late, _) = typed(socket, devices, depth, plain)?;
+    let (late, _) = typed(socket, devices, depth, &|id| keystroke(id, plain))?;
     let (uncovered, spilled) = replayable(socket)?;
     Ok((late.len() as u64, uncovered, spilled))
 }
@@ -402,7 +416,7 @@ fn typed(
     socket: &mut Socket,
     devices: &mut [(u32, Driven, String)],
     keystrokes: u64,
-    plain: bool,
+    keystroke: &dyn Fn(&str) -> Value,
 ) -> Result<(Vec<serde_json::Value>, u64), String> {
     let fenced = |devices: &[(u32, Driven, String)]| -> u64 {
         devices.iter().map(|(_, driven, _)| driven.ran().1).sum()
@@ -411,7 +425,7 @@ fn typed(
     for (session, driven, id) in devices.iter_mut() {
         socket.seat(*session);
         for _ in 0..keystrokes {
-            driven.call(CallKind::Mutation, "notes:edit", &keystroke(id, plain))?;
+            driven.call(CallKind::Mutation, "notes:edit", &keystroke(id))?;
         }
     }
     let before = socket.pushes()?.len();
@@ -463,14 +477,14 @@ fn pushed(
             socket.answer(&mut driven)?;
             devices.push((session, driven, id));
         }
-        let (cold, _) = typed(&mut socket, &mut devices, 1, plain)?;
+        let (cold, _) = typed(&mut socket, &mut devices, 1, &|id| keystroke(id, plain))?;
         for (session, driven, _) in &mut devices {
             socket.seat(*session);
             driven.drive(vec![CoreInput::Network { online: false }])?;
             socket.answer(driven)?;
             driven.heard = Some(Vec::new());
         }
-        let (warm, fences) = typed(&mut socket, &mut devices, depth, plain)?;
+        let (warm, fences) = typed(&mut socket, &mut devices, depth, &|id| keystroke(id, plain))?;
         let mut failures = Vec::new();
         for (session, driven, _) in &mut devices {
             socket.seat(*session);
@@ -512,7 +526,7 @@ fn pushed(
             written: pushes.iter().map(|push| count(push, "written")).sum(),
             tabled: tabled(pushes),
             most: most(pushes),
-            floored: floored(pushes),
+            floored: floored(pushes, (0, 0)),
             lag: lag(pushes),
             fences,
             overnamed: overnamed(pushes),
@@ -537,6 +551,99 @@ fn pushed(
     ran
 }
 
+const NAMES: [&str; 4] = [
+    "two devices taking turns in one text read two dictionary names a push and write one, and every other table within its floor",
+    "a hosted edit past its author's first reads one dictionary name and writes none",
+    "a device's keystroke after a hosted edit reads and writes no dictionary name",
+    "a record the deployment's run corrects reads at most one dictionary name and writes none past the first",
+];
+
+/// docs/spec/sync/peers.yaml, Indexed: two devices hold one note's text and take turns in it, then
+/// another client edits it, one device types again, and the deployment's run writes other text than
+/// the device's (`notes:edit`, `shout`).
+fn named(pack: &str, program: &str, dir: &Path) -> Result<[bool; NAMES.len()], String> {
+    let mut socket = Socket::open(program)?;
+    let dir = dir.join("named");
+    let ran = (|| -> Result<[bool; NAMES.len()], String> {
+        let mut devices = Vec::new();
+        for session in 0..2u32 {
+            socket.seat(session);
+            let mut driven = Driven::apart(pack, &dir.join(session.to_string()))?;
+            let id = match devices.first() {
+                None => held(&mut driven, &mut socket)?,
+                Some((_, _, id)) => {
+                    let id: &String = id;
+                    socket.answer(&mut driven)?;
+                    watched(&mut driven, &mut socket, id)?;
+                    id.clone()
+                }
+            };
+            devices.push((session, driven, id));
+        }
+        let stroke = |id: &str| keystroke(id, false);
+        let mut turns = Vec::new();
+        for turn in 0..TURNS {
+            let taker = &mut devices[turn % 2..=turn % 2];
+            turns.push(typed(&mut socket, taker, 1, &stroke)?.0);
+        }
+        let turns = turns.split_off(2).concat();
+        let id = devices[0].2.clone();
+        let mut hosted = Vec::new();
+        for _ in 0..REPEATS {
+            let edit = serde_json::json!({ "id": id, "pos": 0, "remove": 0, "text": "h" });
+            let answered = socket.respond("notes:edit", &edit)?;
+            if answered["success"] != true {
+                return Err(format!("a hosted edit answered {answered}"));
+            }
+            hosted.push(serde_json::json!({ "tabled": answered["spent"]["tabled"] }));
+        }
+        let hosted = hosted.split_off(1);
+        let last = &mut devices[(TURNS - 1) % 2..=(TURNS - 1) % 2];
+        let after = typed(&mut socket, last, 1, &stroke)?.0;
+        let run = serde_json::json!({ "id": id, "run": "named" });
+        socket.write("notes:move", &run)?;
+        socket.write("notes:flag", &serde_json::json!({ "run": "named" }))?;
+        let mut corrected = Vec::new();
+        for _ in 0..REPEATS {
+            let shout = |id: &str| {
+                let mut call = keystroke(id, false);
+                if let Value::Object(call) = &mut call {
+                    call.insert("mode", Value::String("shout".to_owned()));
+                    call.insert("text", Value::String(SHOUTED.to_owned()));
+                }
+                call
+            };
+            corrected.push(typed(&mut socket, last, 1, &shout)?.0);
+        }
+        let corrected = corrected.split_off(1).concat();
+        println!(
+            "named {}",
+            serde_json::json!({
+                "turns": { "pushes": turns.len(), "all": tabled(&turns) },
+                "hosted": { "runs": hosted.len(), "all": tabled(&hosted) },
+                "after": { "pushes": after.len(), "all": tabled(&after) },
+                "corrected": { "pushes": corrected.len(), "all": tabled(&corrected), "outcomes": corrected.iter().map(|push| push["outcomes"].clone()).collect::<Vec<_>>() },
+            })
+        );
+        let within = |pushes: &[serde_json::Value], bound: (u64, u64)| {
+            let (read, written) = most(pushes).get("chunkNames").copied().unwrap_or_default();
+            !pushes.is_empty() && read <= bound.0 && written <= bound.1
+        };
+        Ok([
+            turns.len() == TURNS - 2 && floored(&turns, TAKEN),
+            within(&hosted, NAMED_HOST),
+            within(&after, (0, 0)),
+            within(&corrected, NAMED_HOST)
+                && corrected
+                    .iter()
+                    .all(|push| push["outcomes"].get("rejected").is_none()),
+        ])
+    })();
+    socket.close();
+    std::fs::remove_dir_all(&dir).ok();
+    ran
+}
+
 fn per(count: u64, of: u64) -> f64 {
     #[expect(
         clippy::cast_precision_loss,
@@ -549,12 +656,12 @@ fn per(count: u64, of: u64) -> f64 {
 const GATES: [&str; 13] = [
     "a keystroke push makes one component call, fields:push, at depths 1, 19 and 1000",
     "a keystroke push's own code makes one nested call, fields:push, at depths 1, 19 and 1000",
-    "a warm push reads and writes at most each table's floor at depths 1, 19 and 1000: notes 2 and 1 a record answered, and 1 and 1 more where the call ends before its last record, chunkFolds 1 and 2, admissions 2 and 1, receipts 0 and 1, chunkHeads 2 and 1, contracts 1 and 0, any other table none",
+    "a warm push reads and writes at most each table's floor at depths 1, 19 and 1000: notes 2 and 1 a record answered, and 1 and 1 more where the call ends before its last record, admissions 2 and 1, receipts 0 and 1, chunkHeads 2 and 1, contracts 1 and 0, any other table none",
     "a held warm push makes at most five nested calls besides its records' steps, its one view among them, at depths 1, 19 and 1000",
     "two devices' pushes into disjoint rows meet no write conflict with each other or a job at depths 1, 19 and 1000",
     "every keystroke of both devices settles at depths 1, 19 and 1000",
     "a replica's first push writes its admission row once, an insert, and reads none of it",
-    "a replica's first push reads at most a warm push's documents and writes at most theirs and its ancestry row and dictionary entry",
+    "a replica's first push reads at most a warm push's documents and writes at most theirs and its ancestry row",
     "a push steps the application's run once a record it answers, at depths 1, 19 and 1000",
     "a warm push names its writer's answers acknowledged through at most two records before its own where the sync thread returns each fence before the next settlement, at depths 1, 19 and 1000",
     "a push behind another in its burst names acknowledged no answer settled after its fence began, at depths 1, 19 and 1000",
@@ -658,6 +765,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             }
         }
     }
+    let names = match named(pack, program, &dir) {
+        Ok(names) => names,
+        Err(error) => {
+            eprintln!("pushed names: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     std::fs::remove_dir_all(&dir).ok();
     let mut passed = [true; GATES.len()];
     for pushed in &measured {
@@ -669,10 +783,10 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             *pass &= judged;
         }
     }
-    for (gate, pass) in GATES.iter().zip(passed) {
+    for (gate, pass) in GATES.iter().zip(passed).chain(NAMES.iter().zip(names)) {
         println!("gate {}", serde_json::json!({ "gate": gate, "pass": pass }));
     }
-    if passed.iter().all(|pass| *pass) {
+    if passed.iter().chain(&names).all(|pass| *pass) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

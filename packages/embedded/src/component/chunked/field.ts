@@ -37,6 +37,7 @@ import type { Kept, Moved } from "./applied";
 import { Asks, type Asked } from "./asks";
 import { Authors } from "./authors";
 import { BOUND, Container, type Payload } from "./container";
+import { Dictionary } from "./dictionary";
 import type { Id } from "../server";
 import { Part } from "./part";
 import { Parts } from "./parts";
@@ -418,6 +419,7 @@ export class Field {
       seed,
       cursor: from?.cursor ?? UNFOLDED,
       ...(from?.row === undefined ? {} : { row: from.row }),
+      ...(from?.last === undefined ? {} : { last: from.last }),
       ...(from === undefined ? {} : { seeded: version }),
     };
     const next = { inc: from?.next ?? 0 };
@@ -904,6 +906,7 @@ export class Field {
 
   /** {@link Indexed} */
   async tied(edits: readonly Edited[], own: number, tie: Tie): Promise<Tied> {
+    const dictionary = new Dictionary(this.store, this.field, this.control);
     for (const edited of edits)
       for (const op of edited.ops)
         for (const span of op.spans)
@@ -911,8 +914,8 @@ export class Field {
             if (element.kind !== "at" || typeof element.author.who !== "number") continue;
             const index = element.author.who;
             if (index === own || this.#ties.has(index)) continue;
-            const named = await this.store.named(this.field, index);
-            this.#ties.set(index, named === null ? undefined : writerTie(named.writer));
+            const writer = await dictionary.writer(index);
+            this.#ties.set(index, writer === undefined ? undefined : writerTie(writer));
           }
     return await this.#loaded(() => this.#tied(edits, own, tie));
   }

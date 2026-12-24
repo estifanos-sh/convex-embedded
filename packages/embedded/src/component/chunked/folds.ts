@@ -1,31 +1,19 @@
 /** {@link Follow}, {@link Floor} */
 import { Hex } from "../../lib/digest";
 import { EmbeddedInvariantError } from "../../lib/error";
-import { LIMITS } from "../../lib/limits";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
-import { DocumentSize } from "../../lib/size";
 import type { Chunk } from "../../sequence/chunk/codec";
 import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
 import { Rank } from "../../sequence/chunk/rank";
-import type { Doc } from "../server";
 import { Addressed } from "./addressed";
 import { writerTie } from "./records";
-import { type Fields, type Store, stored } from "./store";
+import { type Fields, stored } from "./store";
 import { type Version, sameVersion } from "./version";
 import type { Follow } from "../../../../../docs/spec/fields/log.yaml";
 import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Patch } from "../../../../../docs/spec/mutations/revisions.yaml";
-
-/** {@link Floor} */
-export interface Kept {
-  readonly weight: number;
-  readonly oldest: number;
-}
-
-/** {@link Floor} */
-export type Filed = Fields<"chunkFolds">;
 
 export interface Landed {
   readonly writer: string;
@@ -50,103 +38,111 @@ export interface Folded {
   readonly entries: Uint8Array;
 }
 
+/** {@link Floor} */
+interface Kept {
+  readonly nonce: string;
+  /** {@link Patch} */
+  readonly digest: string;
+  readonly next: number;
+  readonly entries: Uint8Array;
+  readonly records: Uint8Array;
+}
+
+type Head = Pick<Fields<"chunkHeads">, "version" | "digest" | "folds">;
+
+/** {@link Floor} */
 export class Folds {
-  constructor(private readonly store: Store) {}
+  private constructor(
+    private readonly head: Head,
+    private readonly kept: readonly Kept[],
+  ) {}
 
   /** {@link Floor} */
-  static filed(
-    this: void,
-    field: string,
+  static decode(this: void, head: Head): Folds {
+    const kept: Kept[] = [];
+    const reader = new Reader(new Uint8Array(head.folds ?? new ArrayBuffer(0)));
+    while (!reader.done)
+      kept.push({
+        nonce: Hex.encode(reader.bytes()),
+        digest: Hex.encode(reader.bytes()),
+        next: reader.u32(),
+        entries: reader.bytes(),
+        records: reader.bytes(),
+      });
+    return new Folds(head, kept);
+  }
+
+  /** {@link Floor} */
+  keep(
     {
-      from,
-      version,
-      next,
-      digest,
-      entries,
-    }: { from: Version; version: Version; next: number; digest: string; entries: Uint8Array },
-    landed: readonly Landed[],
-    weight: number,
-  ): Filed | undefined {
-    const doc = {
-      field,
-      counter: version.counter,
-      nonce: version.nonce,
-      from,
-      digest,
-      next,
-      records: stored(new Uint8Array(0)),
-      entries: stored(entries),
-    };
-    const room = LIMITS.documentBytes - DocumentSize.measure(doc, LIMITS.longestId);
-    const encoded = landed.map(Folds.#record);
-    if (encoded.reduce((sum, record) => sum + record.length, 0) > weight) return undefined;
-    const out = new Bytes();
-    out.count(encoded.length);
-    for (const record of encoded) out.raw(record);
-    const records = out.finish();
-    return records.length > room ? undefined : { ...doc, records: stored(records) };
-  }
-
-  /** {@link Floor} */
-  async write(
-    doc: Filed,
-    { kept, weight }: { kept: Kept | undefined; weight: number },
-  ): Promise<Kept | undefined> {
-    const { field, counter } = doc;
-    await this.store.insert("chunkFolds", doc);
-    const start = kept?.oldest ?? counter;
-    const held = (kept?.weight ?? 0) + doc.records.byteLength;
-    if (held <= weight) return { weight: held, oldest: start };
-    let oldest: Doc<"chunkFolds"> | undefined;
-    for await (const doc of this.store.kept(field, start)) {
-      oldest = doc;
-      break;
+      landed,
+      ...fold
+    }: Pick<Kept, "digest" | "next" | "entries"> & {
+      readonly landed: readonly Landed[];
+    },
+    bound: number,
+  ): ArrayBuffer | undefined {
+    const records = new Bytes();
+    records.count(landed.length);
+    for (const each of landed) records.raw(Folds.#record(each));
+    const folds = [
+      ...this.kept,
+      { ...fold, nonce: this.head.version.nonce, records: records.finish() },
+    ].map(Folds.#encode);
+    let bytes = 0;
+    let from = folds.length;
+    for (; from > 0; from -= 1) {
+      bytes += folds[from - 1]?.length ?? 0;
+      if (bytes > bound) break;
     }
-    if (oldest === undefined || oldest.counter === counter) return { weight: held, oldest: start };
-    await this.store.delete("chunkFolds", oldest._id);
-    return { weight: held - Folds.#size(oldest), oldest: oldest.counter + 1 };
-  }
-
-  /** {@link Floor} */
-  async clear(field: string): Promise<void> {
-    for (const doc of await this.store.folds(field, -1))
-      await this.store.delete("chunkFolds", doc._id);
+    if (from === folds.length) return undefined;
+    const out = new Bytes();
+    for (const fold of folds.slice(from)) out.raw(fold);
+    return stored(out.finish());
   }
 
   /** {@link Patch} */
-  static rendered(
-    this: void,
-    docs: readonly Doc<"chunkFolds">[],
-    head: Pick<Doc<"chunkHeads">, "version" | "digest">,
-    seed: string,
-  ): Version | undefined {
-    if (head.digest === seed) return head.version;
-    let at: Version | undefined;
-    for (const doc of docs) if (doc.digest === seed) at = doc.from;
-    return at;
+  rendered(seed: string): Version | undefined {
+    if (this.head.digest === seed) return this.head.version;
+    for (let at = this.kept.length - 1; at >= 0; at -= 1)
+      if (this.kept[at]?.digest === seed) return this.#from(at);
+    return undefined;
   }
 
   /** {@link Follow} */
-  static reached(
-    this: void,
-    docs: readonly Doc<"chunkFolds">[],
-    version: Version,
-    to: Version,
-  ): Folded[] | undefined {
-    let at = version;
-    for (const doc of docs) {
-      if (doc.from.counter !== at.counter || doc.from.nonce !== at.nonce) return undefined;
-      at = { counter: doc.counter, nonce: doc.nonce };
-    }
-    if (at.counter !== to.counter || at.nonce !== to.nonce || sameVersion(at, version))
-      return undefined;
-    return docs.map((doc) => ({
-      counter: doc.counter,
-      nonce: doc.nonce,
-      next: doc.next,
-      records: new Uint8Array(doc.records),
-      entries: new Uint8Array(doc.entries),
-    }));
+  since(version: Version): Folded[] | undefined {
+    const at = this.kept.length - (this.head.version.counter - version.counter);
+    if (at >= this.kept.length || !sameVersion(this.#from(at), version)) return undefined;
+    return this.kept.slice(at).flatMap(({ next, entries, records }, past) => {
+      const to = this.#from(at + past + 1);
+      return to === undefined ? [] : [{ ...to, next, entries, records }];
+    });
+  }
+
+  #from(at: number): Version | undefined {
+    const { version } = this.head;
+    if (at === this.kept.length) return version;
+    const fold = this.kept[at];
+    return fold === undefined
+      ? undefined
+      : { counter: version.counter - this.kept.length + at, nonce: fold.nonce };
+  }
+
+  static #encode(this: void, fold: Kept): Uint8Array {
+    const out = new Bytes();
+    out.bytes(Folds.#hex(fold.nonce));
+    out.bytes(Folds.#hex(fold.digest));
+    out.u32(fold.next);
+    out.bytes(fold.entries);
+    out.bytes(fold.records);
+    return out.finish();
+  }
+
+  static #hex(this: void, text: string): Uint8Array {
+    const bytes = Hex.decode(text);
+    if (bytes === undefined)
+      throw new EmbeddedInvariantError("chunked: a kept fold names no writer, nonce or digest");
+    return bytes;
   }
 
   /** {@link Follow} */
@@ -161,12 +157,12 @@ export class Folds {
   }
 
   /** {@link Follow} */
-  static decode(this: void, records: Uint8Array): Landed[] {
+  static #landed(this: void, records: Uint8Array): Landed[] {
     const reader = new Reader(records);
     const landed: Landed[] = [];
     for (let left = reader.count(); left > 0; left -= 1) {
       const writer = Hex.encode(reader.bytes());
-      const index = reader.count();
+      const index = reader.u32();
       const counter = reader.i64();
       const ops = Addressed.decode(reader.bytes(), writerTie(writer));
       const rank = reader.bool() ? Rank.read(reader) : undefined;
@@ -179,7 +175,7 @@ export class Folds {
   /** {@link Patch} */
   static undone(this: void, parts: readonly Uint8Array[], writer: string): Undone[] | undefined {
     const undone: Undone[] = [];
-    for (const record of parts.flatMap((part) => Folds.decode(part))) {
+    for (const record of parts.flatMap((part) => Folds.#landed(part))) {
       if (record.writer === writer) continue;
       const edits: Edited[] = [];
       for (const { address, ops } of record.ops) {
@@ -206,17 +202,10 @@ export class Folds {
     return undone;
   }
 
-  static #size(this: void, doc: Doc<"chunkFolds">): number {
-    return doc.records.byteLength;
-  }
-
   static #record(this: void, landed: Landed): Uint8Array {
-    const writer = Hex.decode(landed.writer);
-    if (writer === undefined)
-      throw new EmbeddedInvariantError("chunked: a folded record's writer is not a writer");
     const out = new Bytes();
-    out.bytes(writer);
-    out.count(landed.index);
+    out.bytes(Folds.#hex(landed.writer));
+    out.u32(landed.index);
     out.i64(landed.counter);
     out.bytes(Addressed.encode(landed.ops, writerTie(landed.writer)));
     out.bool(landed.rank !== undefined);

@@ -16,7 +16,8 @@ import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
 
 import type { Kind } from "../../sequence/schema";
-import { Field, type Stored } from "./field";
+import { type Control, Field, type Stored } from "./field";
+import { Dictionary } from "./dictionary";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc } from "../server";
 import { type Folded, Folds } from "./folds";
@@ -118,7 +119,7 @@ export class Answers {
       replaced ||
       sameVersion(version, control.version)
         ? undefined
-        : Folds.reached(await this.reads.folds(field, version.counter), version, control.version);
+        : Folds.decode(control).since(version);
     if (folds !== undefined)
       return {
         kind: "followed",
@@ -215,25 +216,26 @@ export class Answers {
   async #named(
     field: string,
     digest: string,
-    control: { readonly version: Version; readonly seed: string; readonly seeded?: Version },
+    control: Control,
     entry: Version | undefined,
     writer: string | undefined,
     members: readonly Asked[],
     roomed: readonly string[],
   ): Promise<Named> {
-    const name = writer === undefined ? undefined : await this.reads.name(field, writer);
+    const dictionary = new Dictionary(this.reads, field, control);
+    const name = writer === undefined ? undefined : await dictionary.read(writer);
     const own = name?.index;
     const newest = name?.folded;
     const folded = new Map<string, number | undefined>();
     for (const member of roomed) {
-      const name = await this.reads.name(field, member);
+      const name = await dictionary.read(member);
       if (name?.folded !== undefined) folded.set(member, name.folded);
     }
     const asked = new Map(members.map(({ writer: member, ready }) => [member, ready]));
     for (const member of folded.keys()) if (!asked.has(member)) asked.set(member, undefined);
     const named: Member[] = [];
     for (const [member, ready] of asked) {
-      const index = await this.index(field, member);
+      const index = (await dictionary.read(member))?.index;
       const fed = folded.get(member);
       named.push({
         writer: member,
@@ -291,8 +293,8 @@ export class Answers {
     return (await this.reads.admission(writer))?.ended !== undefined;
   }
 
-  async index(field: string, writer: string): Promise<number | undefined> {
-    return (await this.reads.name(field, writer))?.index;
+  async dictionary(field: string): Promise<Dictionary> {
+    return new Dictionary(this.reads, field, await this.reads.head(field));
   }
 
   markers(writer: string): Promise<Doc<"chunkMarkers">[]> {

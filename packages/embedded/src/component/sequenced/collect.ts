@@ -39,7 +39,6 @@ type Indexed =
   | "fieldIds"
   | "fieldMoves"
   | "fieldPages"
-  | "chunkFolds"
   | "chunkBodies"
   | "chunkMaps"
   | "chunkNames";
@@ -205,7 +204,6 @@ export class Collect {
     { kind: "created", table: "fieldClocks" },
     { kind: "created", table: "fieldControl" },
     { kind: "created", table: "chunkHeads" },
-    { kind: "indexed", table: "chunkFolds", index: "by_counter", columns: ["counter"] },
     { kind: "indexed", table: "chunkBodies", index: "by_inc", columns: ["address", "inc", "part"] },
     { kind: "indexed", table: "chunkMaps", index: "by_version", columns: ["version"] },
     { kind: "indexed", table: "chunkNames", index: "by_index", columns: ["index"] },

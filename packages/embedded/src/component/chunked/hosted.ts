@@ -7,6 +7,7 @@ import { Author } from "../../sequence/chunk/author";
 import type { Kind } from "../../sequence/schema";
 import { equalValues } from "../../sequence/values";
 import { Authors } from "./authors";
+import { Dictionary } from "./dictionary";
 import { Field, PENDING, type Stored } from "./field";
 import type { Owned } from "./fold";
 import { Records } from "./records";
@@ -51,7 +52,8 @@ export class Host {
     if (opened !== undefined) await field.lay();
     const hoster = new Authors(hosted.field).hosted;
     const writer = hoster.hex;
-    const own = (await this.store.name(hosted.field, writer))?.index ?? PENDING;
+    const own =
+      (await new Dictionary(this.store, hosted.field, read).read(writer))?.index ?? PENDING;
     const next = { next: counter?.counter ?? 0 };
     const ops = Field.spell(
       await field.correction(hosted.value, hosted.written, Author.device(own), hoster.tie, next),

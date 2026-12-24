@@ -42,7 +42,13 @@ export const heldFieldValidator = () =>
     ...askedValidator(),
     unstarted: v.optional(v.literal(true)),
     named: v.optional(
-      v.object({ writer: v.string(), index: v.number(), version: versionValidator() }),
+      v.object({
+        writer: v.string(),
+        index: v.number(),
+        folded: v.optional(v.number()),
+        name: v.optional(v.id("chunkNames")),
+        version: versionValidator(),
+      }),
     ),
     read: v.optional(v.any()),
     digest: v.optional(v.string()),

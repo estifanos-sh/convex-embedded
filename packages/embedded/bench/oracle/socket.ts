@@ -979,6 +979,7 @@ class Socket {
                 read: spent.documentsRead,
                 written: spent.documentsWritten,
                 ranges: spent.databaseQueries,
+                tabled: this.#store.tabled,
               },
             }),
       };

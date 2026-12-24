@@ -3,6 +3,7 @@ import type { Born, Hold, Named, Reseeded } from "../../../../../docs/spec/field
 import type { Kind } from "../../sequence/schema";
 import { Addressed } from "./addressed";
 import { Container } from "./container";
+import { Dictionary } from "./dictionary";
 import { Field, PENDING } from "./field";
 import { Own } from "./own";
 import { Records, writerTie } from "./records";
@@ -62,7 +63,7 @@ export class Check {
       if (!recorded.kept) await recorded.own(asked.field, asked.writer);
       return recorded.snap;
     }
-    const named = await recorded.name(asked.field, asked.writer);
+    const named = await new Dictionary(recorded, asked.field, field.control).read(asked.writer);
     if (asked.digest !== field.control.digest) {
       await recorded.own(asked.field, asked.writer);
       return recorded.snap;

@@ -285,23 +285,16 @@ Floor:
     folding a row above it.
 
     A held field's floor is the version its oldest kept fold folded past: each fold that moves a
-    started field's version keeps the records it applied (fields/log.yaml, Follow) as one
-    document unless they alone outweigh the field's stored bytes, its head's state and chunk
-    bodies as written (a running total its control keeps, so the check reads nothing), or that
-    document (runtime/limits/documents.yaml, Document), which only a field near a row's own bound
-    reaches, whose follower the documents answer at about the records' cost; a fold that keeps its records
-    while those kept outweigh the field then deletes its oldest kept fold, one a fold, reached
-    from a counter its control keeps below every kept fold and past every deleted one, written in
-    the commit that deletes, reading that fold's own documents and never the next one's, so a fold
-    touches a bounded number of kept folds, the count it keeps never grows while they outweigh the
-    field, and each kept fold's records never outweighed the field it folded; a follower further behind
-    is answered the documents written past its version. A fold that re-seeds after an outside write,
-    holds the field raw or numbers a document (a split or a re-key, fields/log.yaml, Repointed)
-    keeps nothing, so no follow reaches past it and the floor collects the folds before it as it
-    passes them; a field started again keeps none. Deleting a fold
-    leaves the chunks at every version at or past the new floor as they were
-    (`lean/Embedded/Held.lean`, `collect_same`), and a follower below it is answered the documents
-    written past its version.
+    started field's version keeps the records it applied (fields/log.yaml, Follow) in the field's
+    head, in the one write the fold makes of it, and drops the oldest kept while those kept outweigh
+    the head's own state, its first chunk and its route, or the document has no room for them
+    (runtime/limits/documents.yaml, Document), so a head is at most twice its state and a fold reads
+    and writes no other document for what it keeps (`lean/Embedded/Chunks.lean`, `head_bound`). A
+    fold that re-seeds after an outside write, holds the field raw or numbers a document (a split or
+    a re-key, fields/log.yaml, Repointed) keeps nothing and drops those before it, so no follow
+    reaches past it. Dropping a fold leaves the chunks at every version at or past the new floor as
+    they were (`lean/Embedded/Held.lean`, `collect_same`), and a follower below it is answered the
+    documents written past its version.
 
     A text's re-key maps are weighed by the same yardstick. Its control keeps their running total,
     written in the commit of every map written or deleted, their least incarnation, the lesser of
@@ -313,10 +306,10 @@ Floor:
     whose incarnation it keeps as the least, so a fold reads at most the maps it deletes and one
     more (`lean/Embedded/Rekeyed.lean`, `fold_reads`, `fold_least`); the folds after it delete
     what a room left, with no job of their own (`drain`), so the maps outweigh the field only by
-    an excess those folds have yet to reach. A fold that deletes a map keeps no fold, deciding the
-    maps before its records, nor does one of a field a push's run wrote and its record did not hold,
-    whose maps the push deletes after all else it writes in the component, so no follow reaches past it and a follower below it is answered the
-    field's chunks and the floor they carry. The oldest kept fold and the least kept map are each
+    an excess those folds have yet to reach. A write that deletes a map drops every kept fold, a
+    push's of the maps of a field its run wrote and its record did not hold among them, which it
+    makes after all else it writes in the component, so no follow reaches past it and a follower
+    below it is answered the field's chunks and the floor they carry. The least kept map is
     reached from a key the control holds, never as the first of an open range, which reads past
     every entry deleted before it. A fold that writes a map re-keys, so it keeps
     no fold and no kept fold names a deleted map. A chunk answer carries the map floor, the least
