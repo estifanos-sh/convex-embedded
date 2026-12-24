@@ -840,8 +840,58 @@ fn onward(
 enum Ends {
     Taken,
     Refused,
+    /// Refused, her store emptied before she returned (docs/spec/storage/outbox.md, Reconcile).
+    Emptied,
     /// Taken, and the memo moved back in a second move.
     Returned,
+}
+
+impl Ends {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Taken => "waiting, taken",
+            Self::Refused => "waiting, refused",
+            Self::Emptied => "waiting, emptied and refused",
+            Self::Returned => "waiting, returned",
+        }
+    }
+}
+
+/// Alice's emptied store comes back into the deployment's reach: `memo` lands in it from `vault`'s
+/// list before the deployment decides what the store replays. It then holds the members her next
+/// label reads by their page alone.
+fn replayed(world: &mut World, (vault, memo): (&str, &str)) -> Result<(), String> {
+    world.socket.withhold("embedded:push");
+    world.refuse(0, false)?;
+    world.settle()?;
+    listed(world, 0, (vault, memo))?;
+    if world.socket.withholds() == 0 {
+        return Err("the emptied store sent no write again".to_owned());
+    }
+    let session = world.peer(0)?.session;
+    world.socket.seat(session);
+    let alice = world.peers.first_mut().ok_or("no such device")?;
+    world.socket.unwithhold(&mut alice.driven)?;
+    world.settle()?;
+    let args = object(&[("vault", Value::String(vault.to_owned()))]);
+    world
+        .call(0, CallKind::Query, "vaults:members", &args)
+        .map(drop)
+}
+
+/// The first memo's id at the deployment, and how many of the lines `wrote` it lacks there, one
+/// more where it stands in another vault than `home`.
+fn taken_lines(world: &mut World, home: &str, wrote: &[&str]) -> Result<(String, usize), String> {
+    let held = world.socket.rows("memos")?;
+    let row = held
+        .iter()
+        .find(|row| row["n"] == 0.0)
+        .ok_or("the deployment holds no memo")?;
+    let theirs = row["_id"].as_str().ok_or("a memo of no id")?.to_owned();
+    let text = row["lines"].to_string();
+    let unsent = wrote.iter().filter(|line| !text.contains(**line)).count()
+        + usize::from(row["vault"] != home);
+    Ok((theirs, unsent))
 }
 
 /// Alice adds a memo of A a line and moves it to B out of the deployment's reach, adds it another
@@ -854,14 +904,10 @@ fn waiting(
     ends: Ends,
 ) -> Result<(usize, usize, usize), String> {
     const RUN: &str = "moved-waiting";
-    let name = match ends {
-        Ends::Taken => "waiting, taken",
-        Ends::Refused => "waiting, refused",
-        Ends::Returned => "waiting, returned",
-    };
+    let name = ends.name();
     let dir = dir.join(name.replace([',', ' '], "-"));
     let (mut world, [a, b], [memo, _]) = apart((pack, program), &dir)?;
-    if ends == Ends::Refused {
+    if matches!(ends, Ends::Refused | Ends::Emptied) {
         world
             .socket
             .write("notes:flag", &serde_json::json!({ "run": RUN }))?;
@@ -911,8 +957,15 @@ fn waiting(
         shown = &a;
         wrong += lined(&mut world, "back", shown, &wrote)?;
     }
-    world.restart_between(0, true, &|_| Ok(()))?;
-    wrong += lined(&mut world, "reopened", shown, &wrote)?;
+    if ends == Ends::Emptied {
+        let alice = world.peer_mut(0)?;
+        alice.driven.corrupted();
+        alice.driven.drive(Vec::new())?;
+        world.settle()?;
+    } else {
+        world.restart_between(0, true, &|_| Ok(()))?;
+        wrong += lined(&mut world, "reopened", shown, &wrote)?;
+    }
     let mut early = 0;
     for at in [BOB, CAROL, DAVE] {
         let (heard, unread) = told(&world, (None, at), &memo);
@@ -923,6 +976,9 @@ fn waiting(
                 .count();
     }
     world.streamed = None;
+    if ends == Ends::Emptied {
+        replayed(&mut world, (&a, &memo))?;
+    }
     world.refuse(0, false)?;
     let (home, member) = if ends == Ends::Taken {
         (&b, CAROL)
@@ -930,15 +986,7 @@ fn waiting(
         (&a, BOB)
     };
     wrong += lined(&mut world, "answered", home, &wrote)?;
-    let held = world.socket.rows("memos")?;
-    let row = held
-        .iter()
-        .find(|row| row["n"] == 0.0)
-        .ok_or("the deployment holds no memo")?;
-    let theirs = row["_id"].as_str().ok_or("a memo of no id")?.to_owned();
-    let text = row["lines"].to_string();
-    let unsent = wrote.iter().filter(|line| !text.contains(**line)).count()
-        + usize::from(row["vault"] != home.as_str());
+    let (theirs, unsent) = taken_lines(&mut world, home, &wrote)?;
     if listed(&mut world, member, (home, &memo))? != Some(true) {
         return Err("a member does not hold the memo where it ended".to_owned());
     }
@@ -1651,6 +1699,8 @@ fn undecided(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
         let (early, unsent, wrong) = self::waiting(at, ends)?;
         waiting = (waiting.0 + early, waiting.1 + unsent, waiting.2 + wrong);
     }
+    let emptied = self::waiting(at, Ends::Emptied)?;
+    waiting = (waiting.0 + emptied.0, waiting.1 + emptied.1, waiting.2);
     let arrived = arrived(at)?;
     let crossed = crossed(at)?;
     let taken = taken(at)?;
@@ -1710,6 +1760,12 @@ fn undecided(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
             "a moved memo shows where its mover put it under what they wrote on their device, reopened too, and where the deployment left it once answered, there and on a member's",
             "wrong reads",
             count(onward.1 + waiting.2 + arrived.1 + taken.1 + taken.2),
+        ),
+        (
+            "P5",
+            "and where a refused move left it under a later label, on the mover's device whose store was emptied before the deployment answered, and on a member's",
+            "wrong reads",
+            count(emptied.2),
         ),
         (
             "P5",
