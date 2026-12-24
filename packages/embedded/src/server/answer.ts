@@ -245,7 +245,7 @@ export class Answer {
   #units({ table, rowId, units }: QueryRow, scoped: Keyed<true>): ArrayBuffer | undefined {
     return units === undefined || (!this.installation.roomed(table) && !scoped.has(table, rowId))
       ? undefined
-      : Embedded.encode(units);
+      : units;
   }
 
   static #change(this: void, { row, files, units }: Sent): Answered["changes"][number] {

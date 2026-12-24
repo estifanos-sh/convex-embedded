@@ -12,7 +12,7 @@ import {
 } from "../lib/error";
 import { reach } from "../contract/reach";
 import { record } from "../lib/record";
-import { inlineFields, unitValidator } from "../schema/embedded";
+import { inlineFields } from "../schema/embedded";
 import type { ComponentApi } from "../component/_generated/component";
 import type {
   FunctionReference,
@@ -149,7 +149,7 @@ export const trackedRowValidator = () =>
     /** docs/spec/runtime/schema.yaml, Versioned */
     embedded: v.optional(v.any()),
     /** docs/spec/sync/peers.yaml, Ranked */
-    units: v.optional(v.array(unitValidator())),
+    units: v.optional(v.bytes()),
     ...inlineFields(),
   });
 

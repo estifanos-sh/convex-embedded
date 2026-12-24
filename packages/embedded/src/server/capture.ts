@@ -1294,8 +1294,8 @@ export class Capture implements HostedReader {
       if (shown.kind === "split") row.lazy = [...shown.lazy];
       const versions = embedded.shown;
       if (versions !== undefined) row.embedded = versions;
-      const units = embedded.units;
-      if (units.length > 0 && this.#stands(table, rowId, whole, embedded)) row.units = units;
+      const units = embedded.held;
+      if (units !== undefined && this.#stands(table, rowId, whole, embedded)) row.units = units;
       return Object.assign(
         row,
         Embedded.inline({
