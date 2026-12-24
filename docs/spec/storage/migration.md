@@ -45,13 +45,14 @@ it, each stage before that one run once more to find it done.
 ## Abandoned
 
 A candidate holds what its source held as it was copied, so a store that opens on its active schema
-gives up any candidate in a commit before its first write, and deletes it as a replaced generation
-(Replaced): the next upgrade copies anew. A build from before this rule leaves the candidate, and
+or refuses an install (Failure) gives up any candidate in a commit before its next write, and
+deletes it as a replaced generation (Replaced): the next upgrade copies anew. A build from before this rule leaves the candidate, and
 an upgrade after one resumes the stale copy.
 
 ## Failure
 
-Any failure keeps the active generation and releases the candidate; a cutover whose compaction
+Any failure keeps the active generation and gives up the candidate (Abandoned) before the install is
+answered, a give-up the store fails owed as any step is (runtime/kernel.yaml, Broken); a cutover whose compaction
 fails, or that finds a file of calls left, is `EMBEDDED_STORAGE` (storage/outbox.md, Restored); a
 row the target schema refuses is `EMBEDDED_DEFINITION`, naming generation, table, row and remedy: as Convex refuses a
 schema push its documents do not match, no retry of the same definition clears it.

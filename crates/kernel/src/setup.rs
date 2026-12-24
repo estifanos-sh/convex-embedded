@@ -50,6 +50,8 @@ enum Stage {
     Materialize(i64),
     Check(i64),
     Cutover(i64),
+    /// docs/spec/storage/migration.md, Failure
+    Refused(StorageError),
     /// docs/spec/storage/migration.md, Install
     Ready,
     Delete,
@@ -57,8 +59,13 @@ enum Stage {
 
 /// docs/spec/storage/migration.md, Units
 pub enum Unit {
-    Ran { phase: &'static str, records: usize },
+    Ran {
+        phase: &'static str,
+        records: usize,
+    },
     Ready,
+    /// docs/spec/storage/migration.md, Failure
+    Refused(StorageError),
     Done,
 }
 
@@ -96,7 +103,23 @@ impl Setup {
 
     /// docs/spec/storage/migration.md, Failure
     const fn bound(&self) -> bool {
-        matches!(self.stage, Stage::Materialize(_) | Stage::Check(_))
+        matches!(
+            self.stage,
+            Stage::Materialize(_) | Stage::Check(_) | Stage::Refused(_)
+        )
+    }
+
+    /// docs/spec/storage/migration.md, Abandoned
+    const fn copied(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Copy(_)
+                | Stage::Policy(_)
+                | Stage::Finalize(_)
+                | Stage::Materialize(_)
+                | Stage::Check(_)
+                | Stage::Cutover(_)
+        )
     }
 
     /// docs/spec/storage/migration.md, Failure
@@ -108,13 +131,16 @@ impl Setup {
         Ok(())
     }
 
-    /// docs/spec/storage/migration.md, Failure
+    /// docs/spec/storage/migration.md, Failure; docs/spec/runtime/kernel.yaml, Broken
     pub fn step(&mut self, store: &storage::Step<'_>) -> Result<Unit, StorageError> {
-        let unit = self.unit(store);
-        if unit.is_err() {
-            self.release(store)?;
+        match self.unit(store) {
+            Err(error) if self.copied() => {
+                self.stage = Stage::Refused(error);
+                self.unit(store)
+            }
+            Err(error) if !matches!(self.stage, Stage::Refused(_)) => Ok(Unit::Refused(error)),
+            unit => unit,
         }
-        unit
     }
 
     fn unit(&mut self, store: &storage::Step<'_>) -> Result<Unit, StorageError> {
@@ -202,6 +228,10 @@ impl Setup {
                 migration.cutover(schema, *generation)?;
                 self.stage = Stage::Ready;
                 Unit::Ready
+            }
+            Stage::Refused(error) => {
+                migration.abandon()?;
+                Unit::Refused(error.clone())
             }
             Stage::Ready => Unit::Ready,
             Stage::Delete => {

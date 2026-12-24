@@ -679,8 +679,8 @@ Installed:
     worker places every file itself. The store's setup runs a unit a turn behind the maintenance its
     commits owe (storage/migration.md, Units); a pack this store has not seen open is trialled once
     and its digest recorded, a refused record costing only another trial (runtime/handlers.yaml,
-    Touched); a candidate whose bind was asked is released on any failure; a refusal leaves the
-    serving pack as the journal says (Journaled); the store's close refuses a placing or setup
+    Touched); a refusal gives up the candidate before it is answered (storage/migration.md, Failure)
+    and leaves the serving pack as the journal says (Journaled); the store's close refuses a placing or setup
     under way.
   from:
     [

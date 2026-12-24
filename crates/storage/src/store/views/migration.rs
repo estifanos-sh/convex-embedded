@@ -103,6 +103,14 @@ impl Migration<'_> {
         })
     }
 
+    /// docs/spec/storage/migration.md, Abandoned, Failure
+    #[inline(never)]
+    pub fn abandon(&self) -> Result<(), StorageError> {
+        self.unbind()?;
+        self.store
+            .read(|txn| txn.candidate_stale(txn.active_generation()?).map(drop))
+    }
+
     #[inline(never)]
     pub fn finalize(&self, schema: &StoreSchema, generation: i64) -> Result<(), StorageError> {
         self.store.read(|txn| {

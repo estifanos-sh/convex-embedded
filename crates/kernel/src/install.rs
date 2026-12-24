@@ -405,8 +405,10 @@ impl Core {
                 return Self::maintain(step);
             }
             // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Reopen
-            Err(_) if self.store.ended() => {}
-            Err(error) => {
+            Ok(Unit::Refused(_)) | Err(_) if self.store.ended() => {}
+            // docs/spec/runtime/kernel.yaml, Broken
+            Err(error) => return Err(error),
+            Ok(Unit::Refused(error)) => {
                 let answered = !self.install.installing();
                 let Some(setup) = self.install.take_setup() else {
                     return Ok(IDLE);
