@@ -152,34 +152,27 @@ const framing = async (
   const pushed = record.room;
   const writer = new Writer(new Uint8Array(record.writer)).hex;
   const counter = record.envelope.mutationId;
-  if (pushed === undefined)
-    return {
-      frames: [],
-      at: () => undefined,
-      placing: new UnitPlacement(writer, counter, []),
-      rooms: new Rows(),
-    };
-  await room.moved(pushed.sealed ?? []);
+  await room.moved(pushed?.sealed ?? []);
   const frames = await room.admit(
     {
       writer,
       counter,
       ...(record.moved === undefined ? {} : { moved: record.moved }),
     },
-    pushed.frames ?? [],
+    pushed?.frames ?? [],
     signer,
   );
   const rooms = new Rows<string>();
-  for (const { table, rowId, room: named } of pushed.units ?? [])
+  for (const { table, rowId, room: named } of pushed?.units ?? [])
     if (named !== undefined) rooms.set(table, rowId, named);
   const placing = new UnitPlacement(writer, counter, frames);
   if (frames.length > 0)
     await room.supersede(
       frames,
-      (pushed.units ?? []).flatMap(({ table, rowId, unit, cells }) =>
+      (pushed?.units ?? []).flatMap(({ table, rowId, unit, cells }) =>
         unit === "" ? cells.map((cell) => ({ table, rowId, cell })) : [],
       ),
-      pushed.plain === true && record.fields.length === 0,
+      pushed?.plain === true && record.fields.length === 0,
     );
   return {
     frames,

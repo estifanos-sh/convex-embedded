@@ -1785,20 +1785,23 @@ Joined:
 
 Filed:
   rule: >-
-    The component files a record's room records once, in the call that admits its counter: no stale,
-    held or again judgment files a frame, and a refusal admits its counter filing none
-    (sync/push.yaml, Refused). No later call admits that counter again: a resend of it is answered
+    The component reads a record's room frames in the call that admits its counter and files no
+    document of them: what that call renders or folds takes its reference from the frame the push
+    carries, and a deferred record's from the log row the call writes anyway (fields/log.yaml,
+    Hold), so what a writer pushed leaves nothing a frame and admitting one reads nothing
+    (`lean/Embedded/Insert.lean`, `carried_exact`); a fold of a record its call does not carry ends
+    `EMBEDDED_INVARIANT`. No later call admits that counter again: a resend of it is answered
     from its receipt (mutations/admission.yaml, Resend), a store reset replaying it under its claim
     meets that receipt too, for the deployment's reset keeps every admission and its counters
     (sync/reset.md, Kept), and a retirement ends the admission row in place
-    (mutations/admission.yaml, Retired). So admitting a frame reads no room record, and a frame sent
-    twice in one push is filed once.
+    (mutations/admission.yaml, Retired).
   from: [Headed, principles.NoLoss]
 
 Verified:
   rule: >-
-    The component keeps each room record's reference beside its run, 60 B, read from the header the
-    push carries, never from the pusher's word: it admits a frame only where the header names the
+    The component takes a room record's reference from the header the push carries, never from the
+    pusher's word: a record carries one frame a room, and one carrying two that differ is refused
+    `EMBEDDED_INVALID_ARGUMENT`; it admits a frame only where the header names the
     pushing record, its writer and counter the record's, and the key the room's logs give the
     header's author signed it, the account the audience log's entry at the author's account place,
     at or before the anchor whose entry digest is the header's, admits, and the device that

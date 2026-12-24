@@ -558,16 +558,6 @@ export default defineSchema({
   })
     .index("by_key", ["key"])
     .index("by_principal_and_name", ["principal", "name"]),
-  /** {@link Verified} */
-  roomRecords: defineTable({
-    writer: v.string(),
-    counter: v.number(),
-    room: v.string(),
-    digest: v.string(),
-    reference: v.bytes(),
-  })
-    .index("by_record", ["writer", "counter"])
-    .index("by_digest", ["digest"]),
   /** {@link SupersededLaw} */
   claims: defineTable(
     v.union(

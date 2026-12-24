@@ -133,15 +133,13 @@ export class Room {
   readonly #keys = new Map<string, { key: CryptoKey; raw: Uint8Array; era: Era } | null>();
   /** {@link VerifiedRule} */
   #signer: { readonly known: Signer | undefined; readonly found?: Signer } = { known: undefined };
-  readonly #frames: Frames;
+  readonly #frames = new Frames();
   /** {@link Housed} */
   readonly #units = new Cells<Written>();
   /** {@link Housed} */
   readonly #held = new Rows<{ units: readonly Unit[]; placed: ArrayBuffer | undefined }>();
 
-  constructor(private readonly ctx: MutationCtx) {
-    this.#frames = new Frames(ctx.db);
-  }
+  constructor(private readonly ctx: MutationCtx) {}
 
   /** {@link Housed} */
   holds(
@@ -199,7 +197,7 @@ export class Room {
     this.#signer = { known: signer };
     const out: Verified[] = [];
     const known = new Map<string, Framed>();
-    const filed = new Set<string>();
+    const digests = new Map<string, string>();
     for (const frame of frames) {
       const verified = await this.#verify(frame);
       if (
@@ -215,19 +213,16 @@ export class Room {
           "EMBEDDED_INVALID_ARGUMENT",
           "A room frame's header names another record, or its author's device key did not sign it.",
         );
-      if (!filed.has(verified.digest))
-        await this.ctx.db.insert("roomRecords", {
-          writer,
-          counter,
-          room: verified.room,
-          digest: verified.digest,
-          reference: verified.bytes,
-        });
-      filed.add(verified.digest);
+      if ((digests.get(verified.room) ?? verified.digest) !== verified.digest)
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "A record carries two different frames of one room.",
+        );
+      digests.set(verified.room, verified.digest);
       known.set(verified.room, Frames.decode(verified.bytes));
       out.push(verified);
     }
-    if (frames.length > 0) this.#frames.know(writer, counter, known);
+    this.#frames.know(writer, counter, known);
     return out;
   }
 
@@ -415,13 +410,13 @@ export class Room {
   }
 
   /** {@link Marked} */
-  async references(taken: readonly Taken[], room: string): Promise<Rendered[]> {
+  references(taken: readonly Taken[], room: string): Rendered[] {
     const scope = decodeNamed(room);
     const out: Rendered[] = [];
     for (const { writer, counter, reference: handed } of taken) {
       const reference =
         handed === undefined
-          ? (await this.#frames.framed(writer, counter)).get(room)?.reference
+          ? this.#frames.framed(writer, counter).get(room)?.reference
           : Frames.decode(handed).reference;
       out.push({
         writer,
@@ -448,7 +443,7 @@ export class Room {
     room: string,
   ): Promise<void> {
     if (taken.length > 0)
-      await this.render({ table, rowId, unit: name }, await this.references(taken, room), [name]);
+      await this.render({ table, rowId, unit: name }, this.references(taken, room), [name]);
   }
 
   /** {@link Marked} */

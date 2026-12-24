@@ -6,7 +6,6 @@ import { type Folded, Holder } from "./holder";
 import { Check } from "./check";
 import { Contract } from "../contract";
 import { Folds } from "./folds";
-import { Frames } from "../frames";
 import { FurtherReads } from "./further";
 import { Log } from "./log";
 import { ConvexStore } from "./store";
@@ -126,7 +125,7 @@ export class Stale implements Source {
     const entered: Entered[] = [];
     if (standing.length === 0) return entered;
     const live = Stale.#byRow(standing);
-    const { answers, taken, reserve } = await new Holder(this.#store, new Frames(this.ctx.db)).run(
+    const { answers, taken, reserve } = await new Holder(this.#store, this.room).run(
       Paged.encode(live.map(({ each, row }) => Stale.#asked(each, row))),
       owed,
     );

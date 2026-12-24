@@ -1,8 +1,8 @@
+import { hostedError } from "../lib/error";
 import { Reader } from "../lib/reader";
 import { Rank as Held } from "../sequence/chunk/rank";
 import { Reference } from "../sequence/room/reference";
-import type { QueryCtx } from "./server";
-import type { Verified, Folded } from "../../../../docs/spec/sync/peers.yaml";
+import type { Filed, Verified, Folded } from "../../../../docs/spec/sync/peers.yaml";
 
 /** {@link Verified} */
 export interface Framed {
@@ -14,8 +14,6 @@ export interface Framed {
 export class Frames {
   readonly #frames = new Map<string, ReadonlyMap<string, Framed>>();
 
-  constructor(private readonly db: QueryCtx["db"]) {}
-
   /** {@link Folded} */
   async ranks(
     writer: string,
@@ -24,7 +22,7 @@ export class Frames {
   ): Promise<Map<number, { rank: Held; bytes: ArrayBuffer }>> {
     const ranks = new Map<number, { rank: Held; bytes: ArrayBuffer }>();
     for (const counter of counters) {
-      const framed = (await this.framed(writer, counter)).get(room);
+      const framed = this.framed(writer, counter).get(room);
       if (framed !== undefined)
         ranks.set(counter, {
           rank: Held.room(Held.roomed(room), framed.reference.rank(0)),
@@ -39,19 +37,12 @@ export class Frames {
     this.#frames.set(`${writer}:${counter}`, frames);
   }
 
-  /** {@link Verified} */
-  async framed(writer: string, counter: number): Promise<ReadonlyMap<string, Framed>> {
-    const key = `${writer}:${counter}`;
-    const known = this.#frames.get(key);
-    if (known !== undefined) return known;
-    const frames = new Map<string, Framed>();
-    for (const { room, reference } of await this.db
-      .query("roomRecords")
-      .withIndex("by_record", (q) => q.eq("writer", writer).eq("counter", counter))
-      .collect())
-      frames.set(room, Frames.decode(reference));
-    this.#frames.set(key, frames);
-    return frames;
+  /** {@link Filed} */
+  framed(writer: string, counter: number): ReadonlyMap<string, Framed> {
+    const framed = this.#frames.get(`${writer}:${counter}`);
+    if (framed === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "a fold ranks a record its call does not carry");
+    return framed;
   }
 
   /** {@link Verified} */

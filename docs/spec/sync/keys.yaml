@@ -897,7 +897,7 @@ Slot:
     in the commit of its write (sync/peers.yaml, Headed), so the backup holds the very bytes the
     device before signed at those turns and never a second frame at one: the component verifies
     each under the key the room's logs give its author, the predecessor's, whatever key the
-    directory lists for the writer now (sync/peers.yaml, Verified), files their references, and the
+    directory lists for the writer now (sync/peers.yaml, Verified), and the
     units that render them move their marks as any push does (sync/reclaim.yaml, Copies). Once it unlocks and those pushes are answered, it appends its predecessor's `Remove`
     to its account's log, the key its store held naming that device, before any other append or
     push, so every frame the device before sent and never pushed, which no answer will decide, is
