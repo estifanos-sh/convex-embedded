@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core respanned writer",
+  "gate": "a member types twice while another member's mark stands in the row and not in the chunks their device holds, their core opened again between: the second, typed into the fold as the first was, lands (fields/base.yaml, Trailed, Restart; principles.yaml, NoLoss)",
+  "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
+  "cause": "the first write, typed into the fold, commits and ends the row's standing ahead, which takes a landing token; the reopened core knows no landing before the token it held, so the second write, from the landing the page was handed before the reopen, is refused EMBEDDED_REJECTED although the fold it was typed into still stands (docs/spec/fields/base.yaml, Restart). The keystroke is not lost: a page that stays hears the refusal, and one that left leaves a rejected revision holding its text"
+}

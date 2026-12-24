@@ -54,6 +54,10 @@ type Part = fn(&str, &str, &Path) -> Result<Vec<String>, String>;
 const BEHIND_RED: &str = "a member types into the text they are shown while an earlier write waits for their device's keys, and another member's mark lands before the keystroke runs, their app closed and opened between or not: the deployment keeps that mark, and keeps the keystroke or their device its refusal (storage/outbox.md, Parked; fields/base.yaml, Landed, Restart; principles.yaml, NoLoss)";
 /// The emptied part's verdict text.
 const EMPTIED_RED: &str = "a member types into the text they are shown while an earlier write waits for their device's keys, another member's mark lands on their device, and their app empties its store, as it opens or in place before it closes and opens again: the deployment keeps that mark, and keeps the keystroke or their device its refusal (fields/base.yaml, Landed, Restart; storage/outbox.md, Crossed; principles.yaml, NoLoss)";
+/// The respanned part's verdict text.
+const RESPANNED_RED: &str = "a member types twice while another member's mark stands in the row and not in the chunks their device holds, their core opened again between: the second, typed into the fold as the first was, lands (fields/base.yaml, Trailed, Restart; principles.yaml, NoLoss)";
+/// The raced part's verdict text.
+const RACED_RED: &str = "a member types their own mark after their device took none, one or each of the frames that bring another member's mark, their app open or reopened, their link dropped or not: typed into the text their page shows, the call runs on their device, and typed into the one the row held before its chunks landed it is the deployment's, and the deployment holds every mark once (fields/base.yaml, Trailed; queries/watches.yaml, Late; principles.yaml, NoLoss)";
 /// The holder part's verdict text.
 const HOLDER_RED: &str = "a member whose device was handed a text field's document types their own mark into their own paragraph of the text they were shown, their call forwarded after another member's mark landed there: the deployment compiles the forwarded call from the view its capability names and keeps both marks (fields/disclosure.yaml, Capability; sync/push.yaml, Forward; principles.yaml, NoLoss)";
 /// The projection part's verdict text.
@@ -802,6 +806,207 @@ fn two(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
         ));
     }
     world.socket.close();
+    Ok(faults)
+}
+
+/// Bob types twice while the row stands ahead of his chunks, his core opened again between: his first
+/// write ends that standing, and his page, handed nothing since, names the landing before it again.
+/// `Err` where the refused keystroke is lost: his page `stays` and hears no refusal, or left and his
+/// device keeps no rejected revision holding its text. The fault, while the fold it was typed into
+/// still stands, is the refusal.
+fn respanned(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for stays in [true, false] {
+        let dir = dir.join(format!("respanned-{stays}"));
+        let (mut world, note, _, _) = marked_past(pack, program, &dir)?;
+        let retitle =
+            |title: String| object(&[("id", note.clone()), ("title", Value::String(title))]);
+        let hers = marked(&shown_text(&world, 0)?, 0, 2).ok_or("no paragraph to mark")?;
+        let landed = world.peer(0)?.driven.landed;
+        retitled(&mut world, 0, &retitle(hers), landed)?;
+        while stepped(&mut world, 0)? {}
+        let bob = world.peers.get_mut(1).ok_or("no bob")?;
+        world.socket.seat(bob.session);
+        world.socket.moved(&mut bob.driven)?;
+        let landed = bob.driven.landed;
+        let first = marked(&shown_text(&world, 1)?, 1, 2).ok_or("no paragraph to mark")?;
+        let second = marked(&first, 1, 3).ok_or("no paragraph to mark")?;
+        retitled(&mut world, 1, &retitle(first), landed)?;
+        world.relaunched(1, true, &mut |mut driven| {
+            driven.relaunch_between(true, &|_| Ok(()))?;
+            Ok(driven)
+        })?;
+        let bob = world.peer_mut(1)?;
+        let attach = bob.driven.next_call();
+        bob.driven.drive(vec![CoreInput::Attach {
+            call: attach,
+            worker: "page".to_owned(),
+            client: "page".to_owned(),
+            generation: 1,
+            hosted: false,
+            carries: false,
+            held: false,
+            reset: false,
+            carried: Vec::new(),
+        }])?;
+        let Some(CoreAnswer::Attached { provider, .. }) = bob.driven.settled(attach) else {
+            return Err("the page attached as no provider".to_owned());
+        };
+        let call = bob.driven.next_call();
+        bob.driven.drive(vec![CoreInput::Call {
+            call,
+            request: CallRequest {
+                stand: Stand::Provider { provider },
+                landed,
+                ..request(CallKind::Mutation, "notes:retitle", &retitle(second))
+            },
+        }])?;
+        let mut answer = bob.driven.settled(call);
+        if !stays {
+            bob.driven.drive(vec![CoreInput::Gone {
+                worker: "page".to_owned(),
+            }])?;
+        }
+        world.settle_within(ROUNDS)?;
+        if answer.is_none() {
+            answer = world.peer_mut(1)?.driven.settled(call);
+        }
+        let deployment = deployed(&mut world, &note)?;
+        let called = world.call(1, CallKind::Query, "vaults:called", &object(&[]))?;
+        world.socket.close();
+        let kept = format!("{called:?}").contains("[w1r3]");
+        let heard = answer.as_ref().map(kind_of);
+        if deployment.contains("[w1r3]") {
+            continue;
+        }
+        if !(kept || stays && heard.as_deref().is_some_and(|heard| heard != "returned")) {
+            return Err(format!(
+                "his second keystroke is lost: his page (stays: {stays}) heard {heard:?} and his device keeps no text of it: {called:?}"
+            ));
+        }
+        faults.push(format!(
+            "his page (stays: {stays}) heard {heard:?} of his second keystroke, kept as a revision: {kept}"
+        ));
+    }
+    Ok(faults)
+}
+
+/// Which text Bob types into while another member's mark is on its way to his device.
+#[derive(Clone, Copy, Debug)]
+enum Raced {
+    /// The one his page shows once his device took this many of the frames that bring the mark.
+    Shown(usize),
+    /// The one his page showed, its landing kept, after the frame that puts the mark in the row and
+    /// his app reopened offline.
+    Reopened,
+    /// The one his page shows once his link dropped after that frame and a call of another note
+    /// answered him.
+    Dropped,
+    /// The row's, from the landing it went ahead of its chunks at.
+    Page,
+    /// The row's, from that landing, once its chunks landed too.
+    Passed,
+}
+
+/// Alice's mark lands on the deployment, Bob's device takes some of the frames that bring it, and
+/// he types his mark into the text `raced` names, from the landing he was handed with it. The
+/// faults, none when the deployment holds every mark once and his device sent the call to the
+/// deployment only where it held no fold of the text he typed into (fields/base.yaml, Trailed).
+fn raced_by(pack: &str, program: &str, dir: &Path, raced: Raced) -> Result<Vec<String>, String> {
+    let (mut world, note, _, _) = marked_past(pack, program, dir)?;
+    let retitle = |title: String| object(&[("id", note.clone()), ("title", Value::String(title))]);
+    let hers = marked(&shown_text(&world, 0)?, 0, 2).ok_or("the text has no paragraph to mark")?;
+    let landed = world.peer(0)?.driven.landed;
+    retitled(&mut world, 0, &retitle(hers), landed)?;
+    while stepped(&mut world, 0)? {}
+    let frames = match raced {
+        Raced::Shown(frames) => frames,
+        Raced::Reopened | Raced::Dropped | Raced::Page | Raced::Passed => 1,
+    };
+    if frames > 0 {
+        let bob = world.peers.get_mut(1).ok_or("no bob")?;
+        world.socket.seat(bob.session);
+        world.socket.moved(&mut bob.driven)?;
+    }
+    for _ in 1..frames {
+        stepped(&mut world, 1)?;
+    }
+    let mut since = 0;
+    (world.peer(1)?.driven.core)
+        .store_held(&mut |store| {
+            since = store.fields().landed()?;
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+    let since = i64::try_from(since).ok();
+    if matches!(raced, Raced::Dropped) {
+        world.network(1, false)?;
+        world.call(1, CallKind::Mutation, "notes:create", &object(&[]))?;
+    }
+    let (base, landed) = match raced {
+        Raced::Shown(_) | Raced::Reopened | Raced::Dropped => {
+            (shown_text(&world, 1)?, world.peer(1)?.driven.landed)
+        }
+        Raced::Page | Raced::Passed => (shown_text(&world, 0)?, since),
+    };
+    if matches!(raced, Raced::Dropped) && !base.contains("[w0r2]") && landed >= since {
+        return Err(format!(
+            "his page shows the text before alice's mark from landing {landed:?}, the row ahead since {since:?}"
+        ));
+    }
+    match raced {
+        Raced::Shown(_) | Raced::Dropped | Raced::Page => {}
+        Raced::Reopened => {
+            world.restart_between(1, false, &|_| Ok(()))?;
+            read_text(&mut world, 1, &note)?;
+        }
+        Raced::Passed => while stepped(&mut world, 1)? {},
+    }
+    let his = marked(&base, 1, 2).ok_or("the text has no paragraph to mark")?;
+    let from = wire(&mut world)?.len();
+    let answered = retitled(&mut world, 1, &retitle(his), landed)?;
+    let forwarded = wire(&mut world)?.iter().skip(from).any(|effect| {
+        matches!(effect, CoreEffect::Send { message, .. } if message.contains(r#""kind":"forward""#))
+    });
+    world.settle_within(ROUNDS)?;
+    if matches!(raced, Raced::Reopened | Raced::Dropped) {
+        world.network(1, true)?;
+        world.settle_within(ROUNDS)?;
+    }
+    let deployment = deployed(&mut world, &note)?;
+    let mut faults = parted(&world, &deployment, &["alice", "bob"]);
+    world.socket.close();
+    for mark in ["[w0r0]", "[w1r0]", "[w1r1]", "[w0r2]", "[w1r2]"] {
+        let times = deployment.matches(mark).count();
+        if times != 1 {
+            faults.push(format!(
+                "{raced:?}: the deployment holds {mark} {times} times, his call {answered}: {deployment:?}"
+            ));
+        }
+    }
+    if forwarded != matches!(raced, Raced::Page | Raced::Passed) {
+        faults.push(format!(
+            "{raced:?}: his device sent the call as a forward: {forwarded}"
+        ));
+    }
+    Ok(faults)
+}
+
+fn raced(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for raced in [
+        Raced::Shown(0),
+        Raced::Shown(1),
+        Raced::Shown(2),
+        Raced::Shown(3),
+        Raced::Reopened,
+        Raced::Dropped,
+        Raced::Page,
+        Raced::Passed,
+    ] {
+        let dir = dir.join(format!("raced-{raced:?}"));
+        faults.extend(raced_by(pack, program, &dir, raced)?);
+    }
     Ok(faults)
 }
 
@@ -6465,6 +6670,8 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let part = match args.first().map(String::as_str) {
         Some("two") => Some((two as Part, TWO_RED)),
         Some("holder") => Some((holder as Part, HOLDER_RED)),
+        Some("raced") => Some((raced as Part, RACED_RED)),
+        Some("respanned") => Some((respanned as Part, RESPANNED_RED)),
         Some("projection") => Some((projection as Part, PROJECTION_RED)),
         Some("reopened") => Some((reopened as Part, REOPENED_RED)),
         Some("reoffline") => Some((reoffline as Part, REOFFLINE_RED)),
@@ -6499,7 +6706,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|raced|respanned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };
