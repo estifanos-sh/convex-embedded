@@ -248,6 +248,8 @@ export class Run {
     this.#refuse();
     const { rows, fields } = this.capture.ledger.answer;
     const { restores, admitted, deferrals, cancels } = this.capture;
+    /** docs/spec/fields/sealed.yaml, Audience */
+    const priors = this.#replay === undefined ? this.capture.priors : [];
     const loaded = (await Loaded.decode(this.ctx)?.delta()) ?? "";
     const refiled = this.capture.refiled();
     return {
@@ -266,6 +268,7 @@ export class Run {
       ...(admitted.length === 0 ? {} : { admitted }),
       ...(deferrals.length === 0 ? {} : { roots: deferrals }),
       ...(cancels.length === 0 ? {} : { cancelled: cancels }),
+      ...(priors.length === 0 ? {} : { priors }),
       loaded,
       ...(this.files.claims.length === 0 ? {} : { files: this.files.claims }),
       ...(refiled.length === 0 ? {} : { refiled }),
@@ -723,11 +726,13 @@ export class Run {
       unmetered,
       read,
       units,
+      priors,
       asked,
     } = joined;
     tally?.add(asked);
     this.capture.admit(admitted ?? []);
     this.capture.defers(roots ?? [], cancelled ?? []);
+    this.capture.precede(priors ?? []);
     await loaded?.learned(learned);
     this.capture.watched(read ?? []);
     this.capture.lodge(units ?? []);

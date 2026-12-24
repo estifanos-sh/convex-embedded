@@ -1,4 +1,10 @@
-import { EmbeddedError, hostedError, hostedFailure, inadmissible } from "../lib/error";
+import {
+  EmbeddedError,
+  hostedError,
+  hostedFailure,
+  inadmissible,
+  movedRefused,
+} from "../lib/error";
 import { Cells } from "../lib/cells";
 import { Rows } from "../lib/rows";
 import type { GenericId, Value as ConvexValue } from "convex/values";
@@ -27,7 +33,7 @@ import type { Minted, Paginated, QueryRow } from "./query";
 import { Bounds } from "./bounds";
 import { Ledger } from "./ledger";
 import type { Change, Digests } from "./digests";
-import type { Cancel, Deferral, Root } from "./batch";
+import type { Cancel, Deferral, Root, Prior } from "./batch";
 import { ValueHasher } from "../lib/hash";
 import { Meter } from "../component/meter";
 import { UnitRow } from "../component/unitrow";
@@ -65,7 +71,7 @@ import type {
   Unframed,
   Sourced,
 } from "../../../../docs/spec/sync/peers.yaml";
-import type { Rooted, Stated } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Audience, Image, Rooted, Stated } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Located } from "../../../../docs/spec/runtime/dispatch.yaml";
@@ -164,6 +170,8 @@ export class Capture implements HostedReader {
   readonly #restores = new Cells();
   /** {@link Forwarded} */
   readonly #moved = new Rows<true>();
+  /** {@link Audience} */
+  readonly #priors = new Cells<Pick<Prior, "audience" | "digest">>();
   /** {@link Accessors} */
   readonly #returned = new Returned();
   /** {@link Unreturned} */
@@ -573,10 +581,63 @@ export class Capture implements HostedReader {
     current: GenericDocument | null,
     next: GenericDocument,
   ): void {
+    if (current === null) return;
+    this.#prior(table, id, current, next);
     const readers = this.installation.memberships.get(table);
-    if (readers === undefined || current === null) return;
+    if (readers === undefined) return;
     if ([readers.field, readers.audience].some((field) => !Object.is(current[field], next[field])))
       this.#moved.set(table, id, true);
+  }
+
+  /** {@link Audience} */
+  #prior(table: string, id: string, current: GenericDocument, next: GenericDocument): void {
+    if (this.source !== undefined) return;
+    for (const { field, audience } of this.installation.sealed.get(table) ?? []) {
+      const from = current[audience];
+      const held = current[field];
+      if (typeof from !== "string" || !(held instanceof ArrayBuffer)) continue;
+      if (Object.is(from, next[audience]) && Value.equal(held, next[field])) continue;
+      this.precede([
+        { table, rowId: id, field, audience: from, digest: this.#hasher.digest(held) },
+      ]);
+    }
+  }
+
+  /** {@link Audience} */
+  get priors(): Prior[] {
+    return [...this.#priors.entries()].map(([table, rowId, field, held]) => ({
+      table,
+      rowId,
+      field,
+      ...held,
+    }));
+  }
+
+  /** {@link Audience} */
+  precede(priors: readonly Prior[]): void {
+    for (const { table, rowId, field, audience, digest } of priors)
+      if (!this.#priors.has(table, rowId, field))
+        this.#priors.set(table, rowId, field, { audience, digest });
+  }
+
+  /** {@link Audience}, {@link Image} */
+  async resealed(): Promise<void> {
+    for (const { table, rowId, field, audience: from, digest } of this.priors) {
+      const row = await this.known(table, rowId);
+      const declared = this.installation.sealed.get(table)?.find((each) => each.field === field);
+      const to = declared === undefined ? undefined : row?.[declared.audience];
+      if (declared === undefined || typeof to !== "string" || to === from) continue;
+      if (this.#hasher.digest(row?.[field]) !== digest) continue;
+      const id = this.normalized(declared.table, to);
+      if (id !== null && (await this.keyless(declared.table, id)))
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `a move of ${table}.${field} between a keyed and a keyless audience of ${declared.table}`,
+        );
+      throw movedRefused(
+        `${table}.${field} of ${rowId} was moved to another audience by a device that does not hold it, so its value is still sealed to the audience it left.`,
+      );
+    }
   }
 
   /** {@link Seated} */

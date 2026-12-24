@@ -120,7 +120,8 @@ Rejected:
     `data.reason` `moved`, to a room record whose write carries an envelope sealed to a keyring
     other than the one the audience its own run leaves the row in roots, the row having moved, and
     to a move whose envelope swap names an old envelope the row no longer holds, each refused whole
-    and kept so (fields/sealed.yaml, Audience); and, with `data.reason` `signedOut`, the device's
+    and kept so, and to a forwarded call that moves a row and leaves its envelope as it was
+    (fields/sealed.yaml, Audience); and, with `data.reason` `signedOut`, the device's
     answer to a laid mutation whose account signed out on the device before it ran
     (runtime/kernel.yaml, Gated); and the device's answer to a declared write of a held field from
     a landing before the one its store held when the field was read in (fields/base.yaml, Restart).

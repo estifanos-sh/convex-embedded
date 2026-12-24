@@ -569,6 +569,13 @@ export function unreached(what: string): ReturnType<typeof hostedError> {
   return hostedError("EMBEDDED_UNSUPPORTED", reach("replicated", what));
 }
 
+/** {@link Rejected} */
+export function movedRefused(
+  message: string,
+): ConvexError<{ code: "EMBEDDED_REJECTED"; reason: "moved"; message: string }> {
+  return built(new ConvexError({ code: "EMBEDDED_REJECTED", message, reason: "moved" }));
+}
+
 /** {@link Hosted} {@link PeerRefused} */
 export function peerRefused(
   message: string,

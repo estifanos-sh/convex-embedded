@@ -261,9 +261,12 @@ Audience:
     digest of the old envelope it sealed again, and admission refuses a move whose row holds another
     at its admission, an edit sealed to the old audience committed after the mover read the row, so
     no swap reverts it blindly; and it refuses a record whose write carries an envelope sealed to a
-    keyring other than the one the audience its own run leaves the row in roots; each
+    keyring other than the one the audience its own run leaves the row in roots, and a call a
+    device forwards (fields/disclosure.yaml, Withheld) whose run moves a row under an envelope it
+    leaves as it was, for the deployment holds no key to seal it again; each
     `EMBEDDED_REJECTED` with `data.reason` `moved`, writing nothing, its author keeping it as a
-    `rejected` revision (mutations/admission.yaml, Superseded), and a device whose account is no
+    `rejected` revision (mutations/admission.yaml, Superseded), a forwarded call's only where no
+    caller is left to hear it (mutations/revisions.yaml, Called), and a device whose account is no
     member of the destination refuses a move of a row with a sealed field
     `EMBEDDED_INVALID_ARGUMENT`, writing nothing.
   from: [principles.Authorization, principles.Typed, principles.Convex]

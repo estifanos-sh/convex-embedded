@@ -309,6 +309,7 @@ export class Replays {
             `${table}.${field} of ${id} was written from a state its device no longer holds.`,
           );
     }
+    await capture.resealed();
     await capture.decides(new Digests(undefined, new Map(), "", new Map()));
     const value = result === undefined ? null : result;
     const refused = this.mutation.refusal(value, capture);

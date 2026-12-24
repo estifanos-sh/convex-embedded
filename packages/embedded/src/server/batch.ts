@@ -79,7 +79,7 @@ import type {
   Headed,
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
-import type { Opened, Image, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Audience, Opened, Image, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { CapabilityRefused, Reasked, Renewed } from "../../../../docs/spec/fields/feeds.yaml";
 
 /**
@@ -1036,6 +1036,17 @@ export const deferralValidator = () =>
   });
 export type Deferral = Infer<ReturnType<typeof deferralValidator>>;
 
+/** {@link Audience} */
+const priorValidator = () =>
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    field: v.string(),
+    audience: v.string(),
+    digest: v.string(),
+  });
+export type Prior = Infer<ReturnType<typeof priorValidator>>;
+
 /**
  * A nested call's answer to the run it joined ({@link SeatedLaw}): how far the run counted once it
  * returned, the rows it and its own calls wrote, each collaborative field they wrote, which its row
@@ -1068,6 +1079,8 @@ export const joinedValidator = () =>
     roots: v.optional(v.array(deferralValidator())),
     /** docs/spec/fields/sealed.yaml, Rooted */
     admitted: v.optional(v.array(v.object({ table: v.string(), id: v.string() }))),
+    /** docs/spec/fields/sealed.yaml, Audience */
+    priors: v.optional(v.array(priorValidator())),
     unmetered: readValidator(),
     /** docs/spec/sync/peers.yaml, Superseded */
     read: v.optional(v.array(cellValidator())),
