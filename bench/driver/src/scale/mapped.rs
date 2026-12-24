@@ -14,7 +14,8 @@
 //!   and with ten. Gated: the room's landing resolves each row's id at most once, whatever its
 //!   cells.
 //! - `shared`: one page of two rows naming one lineage, carried in each order over a store holding
-//!   neither row and one holding the first. Gated: the lineage is the last carried row's whole.
+//!   neither row and one holding the first. Gated: the lineage is the first carried row's whole, and
+//!   the other row stands whole under its own hosted id.
 //! - `membered`: a page of `n` and `10n` new rows landed, each row then rewritten, and the page let
 //!   go of. Gated: the entries each writes of the page's membership, a row at most two, one and two
 //!   (docs/spec/storage/layout.md, Memberships).
@@ -416,8 +417,8 @@ fn reread(dir: &Path, n: usize, before: Before) -> Result<(u64, u64), String> {
 
 /// One page of two rows naming one lineage, carried in each order over a store that holds neither
 /// and over one that holds the first: the landings after which the lineage's document, its landed
-/// copy and the hosted id it is named by are all the last carried row's
-/// (docs/spec/storage/ids.md, First).
+/// copy and the hosted id it is named by are all the first carried row's, and those of the other
+/// row's hosted id all its own (docs/spec/storage/ids.md, First).
 fn shared(dir: &Path) -> Result<u64, String> {
     let failed = |error: storage::StorageError| error.to_string();
     let lineage = minted(TABLE, 1);
@@ -465,18 +466,22 @@ fn shared(dir: &Path) -> Result<u64, String> {
                 .page()
                 .write(page(&order, 2))
                 .map_err(failed)?;
-            let last = ids[order[1]].as_str();
-            let titled = |row: Option<Value>| {
-                row.as_ref()
-                    .and_then(|row| row.get("title"))
-                    .and_then(Value::as_str)
-                    == Some(last)
+            let whole = |name: &str, row: usize| {
+                let hosted = ids[row].as_str();
+                let titled = |image: Option<Value>| {
+                    image
+                        .as_ref()
+                        .and_then(|image| image.get("title"))
+                        .and_then(Value::as_str)
+                        == Some(hosted)
+                };
+                Ok::<_, String>(
+                    titled(store.doc().image(TABLE, name).map_err(failed)?)
+                        && titled(store.remote().doc().base(TABLE, name).map_err(failed)?)
+                        && store.fields().hosted(TABLE, name).map_err(failed)? == hosted,
+                )
             };
-            right += u64::from(
-                titled(store.doc().image(TABLE, &lineage).map_err(failed)?)
-                    && titled(store.remote().doc().base(TABLE, &lineage).map_err(failed)?)
-                    && store.fields().hosted(TABLE, &lineage).map_err(failed)? == last,
-            );
+            right += u64::from(whole(&lineage, order[0])? && whole(&ids[order[1]], order[1])?);
         }
     }
     Ok(right)
@@ -573,7 +578,7 @@ pub(super) fn mapped(dir: &Path) -> Result<bool, String> {
     let right = shared(dir)?;
     held &= line(
         "mapped: a page of two rows naming one lineage, each order, one held before or none",
-        "landings leaving the last carried row's whole",
+        "landings leaving each row whole, the lineage the first carried row's",
         (4, 4),
         (right, right),
         "4",
