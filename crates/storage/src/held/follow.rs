@@ -277,10 +277,9 @@ fn ended(
         };
         run = linked(key, run, &rows(sip, landed)?);
         for (inc, chars) in entries(&folded) {
-            if let Some(entry) = written.iter_mut().find(|entry| entry.0 == inc) {
-                entry.1 = chars;
-            } else {
-                written.push((inc, chars));
+            match written.binary_search_by_key(&inc, |(inc, _)| *inc) {
+                Ok(at) => written[at].1 = chars,
+                Err(at) => written.insert(at, (inc, chars)),
             }
         }
         router = folded.router;
@@ -325,7 +324,7 @@ fn step(
 
 /// docs/spec/fields/log.yaml, Issued
 fn entries(folded: &Folded) -> Vec<(Inc, u32)> {
-    folded
+    let mut entries: Vec<(Inc, u32)> = folded
         .chunks
         .iter()
         .map(|chunk| {
@@ -334,7 +333,9 @@ fn entries(folded: &Folded) -> Vec<(Inc, u32)> {
                 u32::try_from(chunk.text.chars()).unwrap_or(u32::MAX),
             )
         })
-        .collect()
+        .collect();
+    entries.sort_unstable_by_key(|(inc, _)| *inc);
+    entries
 }
 
 /// docs/spec/fields/log.yaml, Issued

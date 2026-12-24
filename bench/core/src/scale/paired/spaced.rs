@@ -123,7 +123,7 @@ const EXCLUDED_RED: &str = "a member types into a text offline, the application'
 /// The issued part's verdict text.
 const ISSUED_RED: &str = "a member alone in a text, whose device made another row before, types six keystrokes, each settled before the next: the deployment draws no version of the text at random, and their device reads none of its own folds back (fields/log.yaml, Issued)";
 /// The together part's verdict text.
-const TOGETHER_RED: &str = "a member alone in a text types three keystrokes offline and comes back, one push carrying all three: the deployment folds them in one fold, draws no version of the text at random, keeps all three, and their device reads none of its own folds back (fields/log.yaml, Issued)";
+const TOGETHER_RED: &str = "a member alone in a text types three keystrokes offline and comes back, one push carrying all three, in a text of one chunk and at both ends of one of chunks apart: the deployment folds them in one fold, draws no version of the text at random, keeps all three, and their device reads none of its own folds back (fields/log.yaml, Issued)";
 /// The frozen part's verdict text.
 const FROZEN_RED: &str = "a member online types three keystrokes into a text, each the text their watch shows with one mark more, the second and third before the deployment answers anything the first asked: their watch shows each keystroke once it was typed, before the next is typed, and the deployment keeps all three (queries/watches.yaml, OwnWrites; fields/base.yaml, Device; principles.yaml, NoLoss)";
 /// The obliged part's verdict text.
@@ -4401,10 +4401,31 @@ fn issued(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
     Ok(faults)
 }
 
-/// The faults of [`TOGETHER_RED`]: the versions the deployment drew at random, the folds it made
-/// and the reads Alice's device made, over three keystrokes of hers one push carried.
+/// The faults of [`TOGETHER_RED`]: over a text of one chunk, then over one whose marked paragraphs
+/// lie in chunks apart, the push carrying a keystroke at its end, one at its start and one at its
+/// end again.
 fn together(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
-    let (mut world, note) = noted(program, pack, dir, ("shown", true))?;
+    let mut faults = together_in(pack, program, &dir.join("one"), 16, [0, 0, 0])?;
+    faults.extend(
+        together_in(pack, program, &dir.join("apart"), 200, [1, 0, 1])?
+            .into_iter()
+            .map(|fault| format!("in a text of chunks apart, {fault}")),
+    );
+    Ok(faults)
+}
+
+/// The versions the deployment drew at random, the keystrokes it lacks and the reads Alice's
+/// device made, over three keystrokes of hers one push carried, each in the paragraph `by` names,
+/// in a note of paragraphs `words` long.
+fn together_in(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    words: usize,
+    by: [usize; 3],
+) -> Result<Vec<String>, String> {
+    std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let (mut world, note) = noted_of(program, pack, dir, ("shown", true), ("notes:whole", words))?;
     let typed = marked(&shown_text(&world, 0)?, 0, 1).ok_or("the text has no paragraph to mark")?;
     let answered = retitled(&mut world, 0, &titled(&note, typed), None)?;
     if answered != "returned" {
@@ -4414,9 +4435,9 @@ fn together(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String
     let drawn = world.socket.drawn()?;
     let followed = world.socket.pulls("follow")?["runs"].clone();
     world.network(0, false)?;
-    for round in 2..=4 {
-        let typed =
-            marked(&shown_text(&world, 0)?, 0, round).ok_or("the text has no paragraph to mark")?;
+    for (round, by) in (2..).zip(by) {
+        let typed = marked(&shown_text(&world, 0)?, by, round)
+            .ok_or("the text has no paragraph to mark")?;
         let answered = retitled(&mut world, 0, &titled(&note, typed), None)?;
         if answered != "returned" {
             return Err(format!(
@@ -4430,15 +4451,15 @@ fn together(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String
     let read = world.socket.pulls("follow")?["runs"].clone();
     eprintln!(
         "{}",
-        serde_json::json!({ "versions drawn at random": random, "reads of the text before": followed, "after": read })
+        serde_json::json!({ "words": words, "versions drawn at random": random, "reads of the text before": followed, "after": read })
     );
     let deployment = deployed(&mut world, &note)?;
     world.socket.close();
     let mut faults = Vec::new();
-    for round in 1..=4 {
-        if !deployment.contains(&format!("[w0r{round}]")) {
+    for (round, by) in (2..).zip(by) {
+        if !deployment.contains(&format!("[w{by}r{round}]")) {
             faults.push(format!(
-                "the deployment's text lacks alice's keystroke {round}: {deployment:?}"
+                "the deployment's text lacks alice's keystroke {round}"
             ));
         }
     }
@@ -4495,8 +4516,20 @@ fn noted_by(
     program: &str,
     pack: &str,
     dir: &Path,
-    (run, started): (&str, bool),
+    seeded: (&str, bool),
     name: &str,
+) -> Result<(World, Value), String> {
+    noted_of(program, pack, dir, seeded, (name, 16))
+}
+
+/// [`noted_by`], each of the note's four paragraphs `words` times "lorem ipsum": 16 keep the text
+/// in one chunk, and 200 put its second and fourth paragraphs in chunks apart.
+fn noted_of(
+    program: &str,
+    pack: &str,
+    dir: &Path,
+    (run, started): (&str, bool),
+    (name, words): (&str, usize),
 ) -> Result<(World, Value), String> {
     let mut world = World::open(program)?;
     for (user, session) in [("alice", 1), ("bob", 2)] {
@@ -4508,7 +4541,7 @@ fn noted_by(
     world.settle_within(ROUNDS)?;
     let id = world.socket.write("notes:create", &serde_json::json!({}))?;
     let seed = (0..4)
-        .map(|k| format!("p{k} {}", "lorem ipsum ".repeat(16).trim_end()))
+        .map(|k| format!("p{k} {}", "lorem ipsum ".repeat(words).trim_end()))
         .collect::<Vec<_>>()
         .join("\n\n");
     world.socket.write(

@@ -840,7 +840,7 @@ Issued:
     record's seed under a domain that keys nothing else, of the version folded from and the index
     the fold applied the records under, then in turn the digest of each record's rows of the field
     as the push carried them, keyed by that record's seed, then their count and the chunks the fold
-    wrote, each by its incarnation and length. A fold that made a key map
+    wrote in incarnation order, each by its incarnation and length. A fold that made a key map
     issues random bits, as every other fold does (fields/merge.yaml, Versioned). A sent record
     keeps the last record of the field the push carrying it carries, written each time it is sent.
     A device whose

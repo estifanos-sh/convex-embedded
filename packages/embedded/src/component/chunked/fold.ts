@@ -607,7 +607,7 @@ export class Folder {
               control.version,
               sent.index,
               sent.records.map(({ rows }) => rows),
-              Folds.entries(text.chunks),
+              Folds.entries([...text.chunks].sort((left, right) => left.inc - right.inc)),
             ),
     };
     const handed = field.digest(asked.value);
