@@ -167,7 +167,7 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 25 alone (the formats of betas before it are not read: Frozen): big-endian
+This version writes and reads format 26 alone (the formats of betas before it are not read: Frozen): big-endian
 integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
 the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
@@ -177,7 +177,7 @@ the flash or of a 16 KiB kernel's cache holds both.
 | Bytes | Header field                                                                                                          |
 | ----- | --------------------------------------------------------------------------------------------------------------------- |
 | 0–7   | `CEOUTBOX`                                                                                                            |
-| 8     | the format, `0x19`                                                                                                    |
+| 8     | the format, `0x1A`                                                                                                    |
 | 9     | `0x01` when the other file of calls is left (Left), `0x00` otherwise                                                  |
 | 10    | `0x01` when the outbox was shut (closed with its last sync landed), `0x00` otherwise                                  |
 | 11    | zero                                                                                                                  |
@@ -192,11 +192,11 @@ the flash or of a 16 KiB kernel's cache holds both.
 
 Each payload is sealed (Frame), so no two lays of one epoch mix and the region's checksum confirms
 no guess of a payload without the key. A header copy is valid when its magic and the checksum of
-its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x19` and its tag holds. A file
-of calls is of another format when a copy of its header is valid and its byte 8 is not `0x19`,
+its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x1A` and its tag holds. A file
+of calls is of another format when a copy of its header is valid and its byte 8 is not `0x1A`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 25's whole layout: it holds no kept file's name in
+This section, Frame, Records and Items are format 26's whole layout: it holds no kept file's name in
 a header, no kept index's counts of the items a copy and the moves since it laid and of the
 partitions cleared since, no `cleared` item and no chunk sealed apart from an item (Kept, Compact).
 
