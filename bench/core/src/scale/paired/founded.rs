@@ -71,6 +71,11 @@
 //!   held by no device of its own. Today its rerun meets the stand-in its sealed pay was laid as
 //!   (docs/spec/fields/sealed.yaml, Laid) and refuses it `EMBEDDED_UNHELD`, keeping a `rejected`
 //!   revision whose pay is null; proposed, it waits as with the app alive (principles.NoLoss).
+//! - Bare: offline, alice creates a sealed vault in the bench application by a run that seals
+//!   nothing (`vaults:rooted`), then writes a sealed pay into it, and her store is emptied before
+//!   either is pushed. Once online one keyed keyring roots the vault and she opens the pay
+//!   (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Seals;
+//!   `lean/Embedded/Rode.lean`, Kept). Reopened is its control: the same with her store kept.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -100,6 +105,8 @@ const DEAD: &str = "the notes demo answers whoever joined by a link, still in th
 const RETURNED: &str = "a member removed from a space, shared or private, joins it again by a second link on the device he first joined on: the deployment takes his join and he reads the space by name (sync/keys.yaml, Invited, Admitted; sync/push.yaml, Answered)";
 const HEARD: &str = "a sealed vault created while its keys load on a device holding no key of its account, locked, which then goes offline with its app alive: the call waits, its caller unanswered, its outbox holding it once with its run, and the device keeps no revision of it, and no vault lands (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; mutations/revisions.yaml, Called)";
 const HALTED: &str = "proposed, changing fields/sealed.yaml, Laid: the same call with its app killed and opened offline still waits as it waited with the app alive, for a relaunch moves no fact it waits on, its outbox holding it once with its run and its sealed pay as an envelope its rerun can open, never a stand-in, which would lose the pay the user gave (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; principles.NoLoss)";
+const BARE: &str = "a sealed vault created offline by a run that seals nothing, a sealed pay written into it after, and the store emptied before either is pushed: once online the deployment holds the vault once, one keyed keyring rooting it, and its creator opens the pay (sync/keys.yaml, Borne; storage/outbox.md, Seals; principles.NoLoss)";
+const REOPENED: &str = "the same vault and pay with the app only opened again, its store kept, land and open (sync/keys.yaml, Borne)";
 const NAME: &str = "Founded";
 const APPEND: &str = "_embedded/keyrings:append";
 /// The words the bench deployment fails a function with (`packages/embedded/bench/oracle/socket.ts`,
@@ -1903,6 +1910,73 @@ fn halted(pack: &str, program: &str, dir: &Path, killed: bool) -> Result<Vec<Str
     ran
 }
 
+/// The faults of [`BARE`], where alice's store is `emptied`, or of [`REOPENED`].
+fn bare(pack: &str, program: &str, dir: &Path, emptied: bool) -> Result<Vec<String>, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        world.network(0, false)?;
+        let seats = object(&[
+            ("seats", Value::Float64(1.0)),
+            ("count", Value::Float64(0.0)),
+        ]);
+        let vault = world.call(0, CallKind::Mutation, "vaults:rooted", &seats)?;
+        let pay = object(&[("owner", text("alice")), ("salary", Value::Float64(7.0))]);
+        let stock = object(&[
+            ("vault", vault.clone()),
+            ("count", Value::Float64(1.0)),
+            ("pay", pay.clone()),
+        ]);
+        world.call(0, CallKind::Mutation, "vaults:stock", &stock)?;
+        if emptied {
+            world.peer(0)?.driven.unlaid()?;
+        }
+        world.restart_between(0, false, &|_| Ok(()))?;
+        world.network(0, true)?;
+        world.settle()?;
+        let vaults = world.socket.rows("vaults")?;
+        let [held] = vaults.as_slice() else {
+            return Ok(vec![format!(
+                "the deployment holds {} vaults, not alice's one",
+                vaults.len()
+            )]);
+        };
+        let mut faults = Vec::new();
+        if held["embedded"]["lineage"].as_str() != vault.as_str() {
+            faults.push("the deployment's vault is not the one alice created".to_owned());
+        }
+        let rings = rows_where(
+            &mut world.socket,
+            "keyrings",
+            "row",
+            &held["embedded"]["lineage"],
+        )?;
+        if rings.len() != 1 || rings.iter().any(|ring| ring["status"]["kind"] != "keyed") {
+            faults.push(format!(
+                "the vault has {} keyrings, not one keyed",
+                rings.len()
+            ));
+        }
+        let secrets = rows_where(&mut world.socket, "secrets", "vault", &held["_id"])?;
+        let [secret] = secrets.as_slice() else {
+            faults.push(format!(
+                "the vault holds {} secrets, not one",
+                secrets.len()
+            ));
+            return Ok(faults);
+        };
+        let named = object(&[("secret", text(secret["_id"].as_str().unwrap_or_default()))]);
+        match world.loaded(0, CallKind::Query, "vaults:secret", &named) {
+            Ok(Some(read)) if read.get("pay") == Some(&pay) => {}
+            Ok(Some(_)) => faults.push("alice reads her pay as its envelope".to_owned()),
+            Ok(None) => faults.push("alice's read of her pay never settles".to_owned()),
+            Err(error) => faults.push(format!("alice's read of her pay: {error}")),
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
 /// The waiting calls of `vaults:create` naming [`RUN`] that the closed store at `path` holds in
 /// its outbox under `standing`, each whether its sealed pay is laid as an envelope, which its rerun
 /// can open, rather than a stand-in (docs/spec/fields/sealed.yaml, Laid).
@@ -1952,7 +2026,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("founded"),
         PathBuf::from,
     );
-    let cases: [(&str, Case<'_>); 18] = [
+    let cases: [(&str, Case<'_>); 20] = [
         (SPACE, &|at| space(notes, program, at)),
         (FIRST, &|at| first(notes, program, at, false)),
         (UNREACHED, &|at| first(notes, program, at, true)),
@@ -1983,6 +2057,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         }),
         (HEARD, &|at| halted(pack, program, at, false)),
         (HALTED, &|at| halted(pack, program, at, true)),
+        (BARE, &|at| bare(pack, program, at, true)),
+        (REOPENED, &|at| bare(pack, program, at, false)),
     ];
     let mut pass = true;
     for (gate, case) in cases {
@@ -2004,6 +2080,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             DEAD => "dead",
             RETURNED => "returned",
             HEARD => "heard",
+            BARE => "bare",
+            REOPENED => "reopened",
             _ => "halted",
         });
         let faults = match std::fs::create_dir_all(&dir).and_then(|()| std::fs::create_dir(&at)) {
