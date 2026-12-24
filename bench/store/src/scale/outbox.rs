@@ -2570,8 +2570,14 @@ fn unjoined(n: usize) -> Result<bool, String> {
             crate::probe::unjoined(n, place).map_err(fail)?,
             crate::probe::unjoined(10 * n, place).map_err(fail)?,
         );
-        let rows: [Row<crate::probe::Unjoined>; 6] = [
+        let rows: [Row<crate::probe::Unjoined>; 7] = [
             (gate, "opens refused, of four", "opens", |at| at.refused),
+            (
+                gate,
+                "a whole compaction asked for while it fails, not refused EMBEDDED_STORAGE",
+                "compactions",
+                |at| at.compacted,
+            ),
             (
                 gate,
                 "calls the frames read before it hold, missing while it fails",
@@ -2748,6 +2754,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("once") => Some(once()),
         Some("relaid") => Some(relaid(10)),
         Some("unheaded") => Some(unheaded(10)),
+        Some("unjoined") => Some(unjoined(10)),
         Some("filled") => Some(filled(n)),
         Some("reopened") => Some(reopened(10_000, 7)),
         Some("held") => Some(cut_held(&std::env::temp_dir().join("device-harness"), n)),

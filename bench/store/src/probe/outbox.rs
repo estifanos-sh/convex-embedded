@@ -2340,6 +2340,7 @@ pub struct Unjoined {
     pub revived: u64,
     pub twice: u64,
     pub again: u64,
+    pub compacted: u64,
 }
 
 /// docs/spec/storage/outbox.md, Left
@@ -2387,6 +2388,11 @@ pub fn unjoined(n: usize, place: u8) -> Result<Unjoined, StorageError> {
     for at in 0..held {
         report.missing += u64::from(!outbox.holds(&id(at))?);
     }
+    report.compacted = u64::from(
+        !outbox
+            .compact_held()
+            .is_err_and(|error| error.code() == "EMBEDDED_STORAGE"),
+    );
     let again = id(total - 2);
     outbox.probe(&[Frame::Settled(id(0))])?;
     outbox.probe(&[marked(total - 2)])?;

@@ -237,6 +237,10 @@ impl Txn<'_> {
         active_generation: i64,
         target: &StoreContract,
     ) -> Result<(), StorageError> {
+        // docs/spec/storage/outbox.md, Restored
+        self.driver.fence(false)?;
+        self.driver
+            .outbox_keep(&mut crate::outbox::Outbox::compact_held)?;
         let previous_generation = self.driver.generation();
         // docs/spec/storage/outbox.md, Restored
         let relocated = {

@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core second pack",
-  "gate": "a local table a second pack drops and a third declares again, its rows not compacted between: rows lost",
-  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-  "cause": "a cutover compacts no outbox before its commit (crates/storage/src/store/migration/phases.rs, candidate_publish), so the restore the third pack's cutover owes reads the kept runs, which hold none of the rows, and ends what it owed (docs/spec/storage/outbox.md, Restored)"
-}

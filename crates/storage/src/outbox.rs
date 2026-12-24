@@ -222,6 +222,17 @@ fn unrenewed() -> StorageError {
     })
 }
 
+/// docs/spec/storage/outbox.md, Left, Restored
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn uncompacted() -> StorageError {
+    StorageError::Engine(lsm::Error::Io {
+        file: "outbox".to_owned(),
+        detail: "a file of calls a read of which fails is left, so nothing compacts".to_owned(),
+    })
+}
+
 /// docs/spec/storage/outbox.md, Frozen; docs/spec/storage/layout.md, Emptied
 #[cold]
 #[optimize(size)]
@@ -5334,7 +5345,10 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Compact
     /// docs/spec/storage/outbox.md, Restored
-    pub(crate) fn compact_held(&mut self) -> Result<(), StorageError> {
+    pub fn compact_held(&mut self) -> Result<(), StorageError> {
+        if self.other.left() {
+            return Err(uncompacted());
+        }
         if self.index.live() == 0 {
             return Ok(());
         }
