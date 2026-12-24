@@ -406,8 +406,6 @@ pub(crate) struct Session {
     pub(crate) lost: Option<(String, SessionRequestSeqNumber)>,
     /// docs/spec/sync/keys.yaml, Borne
     pub(crate) borne: super::keyrings::Borne,
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub(crate) asks: super::asks::Asks,
     following: Trail,
     /// docs/spec/sync/remote.yaml, Staged
     pub results_ts: Option<Timestamp>,
@@ -426,7 +424,6 @@ impl Session {
         ops: Operations,
     ) -> RemoteResult<Self> {
         let epoch = entropy.uuid();
-        let asks = super::asks::Asks::new(&mut entropy);
         let (id, numbered) = store.step(crate::store::Access::Session, |store| {
             Ok(store.session().open())
         })?;
@@ -453,7 +450,6 @@ impl Session {
             last_close_reason: "InitialConnect".to_owned(),
             lost: None,
             borne: super::keyrings::Borne::default(),
-            asks,
             following: Trail::default(),
             results_ts: None,
             epoch,

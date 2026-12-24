@@ -59,9 +59,9 @@ export const LIMITS_DECLARATION = {
   // docs/spec/sync/keys.yaml, Borne, Paged
   rootIndexRanges: 10,
   // docs/spec/runtime/limits/transactions.yaml, Page, Query
-  pageDocumentsRead: 3,
-  pageBytesRead: 809,
-  pageIndexRanges: 25,
+  pageDocumentsRead: 2,
+  pageBytesRead: 512,
+  pageIndexRanges: 24,
   // docs/spec/runtime/limits/transactions.yaml, Declared
   startIndexRanges: 17,
   stampIndexRanges: 31,

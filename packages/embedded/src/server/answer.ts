@@ -8,8 +8,7 @@ import type {
 
 import { Value } from "../client/value";
 import { unbase64 } from "../lib/base64";
-import { Hasher, Hex } from "../lib/digest";
-import { Domain } from "../lib/domain";
+import { Hex } from "../lib/digest";
 import { inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { Prints } from "../lib/prints";
@@ -23,7 +22,7 @@ import { pointerPart } from "../schema/id";
 import { Rows as Keyed } from "../lib/rows";
 import type { Installation } from "./installation";
 import { Position } from "./position";
-import type { Minted, QueryRow } from "./query";
+import { type Minted, type QueryRow, type Ranged, rangedValidator } from "./query";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Scope, Snapshot } from "../../../../docs/spec/sync/peers.yaml";
@@ -111,9 +110,7 @@ export const resultPartValidator = () =>
     /** {@link Lean} */
     resultKeys: v.optional(v.array(v.string())),
     /** {@link Unreturned} */
-    withheld: v.optional(v.literal(true)),
-    /** {@link Unreturned} */
-    asked: v.optional(v.string()),
+    withheld: v.optional(rangedValidator()),
     /** {@link Lean} */
     resultItems: v.optional(v.number()),
   });
@@ -126,8 +123,6 @@ export const askValidator = () =>
   v.object({
     /** {@link Scope} */
     scoped: v.optional(v.array(scopedValidator())),
-    /** {@link Unreturned} */
-    withheld: v.optional(v.string()),
     /** {@link Known} */
     known: v.optional(v.bytes()),
   });
@@ -165,7 +160,7 @@ export class Answer {
   async read(
     value: unknown,
     rows: readonly QueryRow[],
-    withheld: readonly { readonly table: string; readonly rowId: string }[],
+    withheld: Ranged | undefined,
     minted: readonly Minted[],
     ask: Ask,
   ): Promise<Answered> {
@@ -181,7 +176,7 @@ export class Answer {
     const sent: Sent[] = [];
     const scoped = new Keyed<true>();
     for (const { table, rowId } of ask.scoped ?? []) scoped.set(table, rowId, true);
-    const part = resultPart(value, rows, unreturned(withheld, ask.withheld), minted);
+    const part = resultPart(value, rows, withheld, minted);
     for (const row of rows)
       sent.push({ row, files: await this.#stored(row, stored), units: this.#units(row, scoped) });
     const known = Answer.#known(ask.known);
@@ -361,23 +356,10 @@ type Part = ReturnType<typeof resultPart>;
 type Sent = { row: QueryRow; files: string[]; units?: ArrayBuffer };
 
 /** {@link Unreturned} */
-function unreturned(
-  withheld: readonly { readonly table: string; readonly rowId: string }[],
-  asked: string | undefined,
-): { withheld: true } | { asked: string } | undefined {
-  const texts = [...new Set(withheld.map((row) => `${row.table}|${row.rowId}`))].sort();
-  if (texts.length === 0) return undefined;
-  const hasher = new Hasher(Domain.UNRETURNED);
-  for (const text of texts) hasher.text(text);
-  const digest = Hex.encode(hasher.finish());
-  return digest === asked ? { asked } : { withheld: true };
-}
-
-/** {@link Unreturned} */
 function resultPart(
   authored: unknown,
   held: readonly QueryRow[],
-  unreturned: { withheld: true } | { asked: string } | undefined,
+  withheld: Ranged | undefined,
   minted: readonly Minted[],
 ) {
   const matched = matchResult(authored, held);
@@ -385,7 +367,7 @@ function resultPart(
     ...(minted.length === 0
       ? matched
       : { ...matched, result: stood(matched.result, held, minted) }),
-    ...unreturned,
+    ...(withheld === undefined ? {} : { withheld }),
   };
 }
 

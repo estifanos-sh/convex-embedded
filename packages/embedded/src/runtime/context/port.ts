@@ -77,8 +77,6 @@ export const Op = {
   handle: 40,
   // docs/spec/runtime/shim.yaml, Asked; docs/spec/mutations/replay.yaml, Deployment
   audit: 41,
-  // docs/spec/runtime/shim.yaml, Asked; docs/spec/sync/pages.yaml, Unreturned
-  returned: 42,
 } as const;
 
 /** {@link Asked} */

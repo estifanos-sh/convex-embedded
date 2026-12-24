@@ -10,8 +10,7 @@ note: |
   `forget`, `reserve` and `bind`, and for a field held as chunks `chunks`'s `log`
   (the call's one write of its rows), `hosted`, and `unfolded` (one read of the held fields a
   replay leaves as found, in place of a `hosted` call each, docs/spec/fields/hosted.yaml,
-  Unnamed), `asks`'s `write` (a push's one write of the asks it carries, docs/spec/sync/pages.yaml,
-  Unreturned), and for the `directory` request, no record's
+  Unnamed), and for the `directory` request, no record's
   run, `directory`'s `write`, its one call (docs/spec/sync/peers.yaml, Members); any other is a
   call the one-call rule has to account for.
 files:
@@ -40,7 +39,6 @@ rule:
           - pattern: $A.component.contracts.reset
           - pattern: component.contracts.reset
           - pattern: $A.component.directory.write
-          - pattern: $A.component.asks.write
           - pattern: component.directory.write
           - pattern: $A.component.protocol.carried
           - pattern: component.protocol.carried

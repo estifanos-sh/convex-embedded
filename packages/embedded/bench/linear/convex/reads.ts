@@ -34,6 +34,21 @@ export const bump = replicated.mutation({
   },
 });
 
+/** Turns row 0 of `run` `off` and rewrites row `gone`, so the deployment refuses the write once
+ * another client deleted `gone`. */
+export const flip = replicated.mutation({
+  args: { run: v.string(), gone: v.id("reads") },
+  handler: async (ctx, { run, gone }) => {
+    const flag = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", 0))
+      .unique();
+    if (flag !== null) await ctx.db.patch(flag._id, { body: "off" });
+    await ctx.db.patch(gone, { body: "x" });
+    return null;
+  },
+});
+
 /** Rewrites row `id`'s body; refused on the deployment once another client deleted the row. */
 export const edit = replicated.mutation({
   args: { id: v.id("reads"), body: v.string() },
@@ -229,6 +244,70 @@ export const view = replicated.query({
       .unique();
     return { _id: head._id, run: head.run, detail: detail?.body ?? null };
   },
+});
+
+/** `same`, whatever it read: the one row 0 of `run`, a user, and the first row of the run it names. */
+export const chained = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const user = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", 0))
+      .unique();
+    if (user !== null)
+      await ctx.db
+        .query("reads")
+        .withIndex("by_run", (q) => q.eq("run", user.body))
+        .first();
+    return "same";
+  },
+});
+
+/** `same`, whether the one row 0 of `run` was read or its handler caught that there are two. */
+export const doubled = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    try {
+      await ctx.db
+        .query("reads")
+        .withIndex("by_run", (q) => q.eq("run", run).eq("n", 0))
+        .unique();
+    } catch {}
+    return "same";
+  },
+});
+
+/** The body of the one row 0 of `run`, never the row, `none`, or `many` where the handler caught that
+ * there are more. */
+export const single = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    try {
+      const row = await ctx.db
+        .query("reads")
+        .withIndex("by_run", (q) => q.eq("run", run).eq("n", 0))
+        .unique();
+      return row === null ? "none" : row.body;
+    } catch {
+      return "many";
+    }
+  },
+});
+
+/** `same`, having read row `id`. */
+export const named = replicated.query({
+  args: { id: v.id("reads") },
+  handler: async (ctx, { id }) => {
+    await ctx.db.get(id);
+    return "same";
+  },
+});
+
+/** The bodies of rows `ids`, each read by its id and none returned. */
+export const bodies = replicated.query({
+  args: { ids: v.array(v.id("reads")) },
+  handler: async (ctx, { ids }) =>
+    await Promise.all(ids.map(async (id) => (await ctx.db.get(id))?.body ?? null)),
 });
 
 /** Every row of `run`, read with no index. */

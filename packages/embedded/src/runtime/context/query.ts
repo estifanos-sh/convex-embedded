@@ -14,7 +14,7 @@ import { record } from "../../lib/record";
 import { Op } from "./port";
 import { captured, present } from "./values";
 import type { Turn } from "./turn";
-import type { Rebuilt } from "../../../../../docs/spec/queries/watches.yaml";
+import type { Rebuilt, Unreturned } from "../../../../../docs/spec/queries/watches.yaml";
 import type { Ahead, Built } from "../../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Built} {@link Ahead} {@link Rebuilt} */
@@ -228,7 +228,7 @@ export class Query implements AsyncIterableIterator<unknown> {
       );
     }
     const query = this.take_();
-    const page = await this.port.read(Op.page, {
+    return await this.port.read(Op.page, {
       query,
       ...present("cursor", fields.cursor),
       endCursor: captured(fields.endCursor ?? null),
@@ -236,14 +236,17 @@ export class Query implements AsyncIterableIterator<unknown> {
       maximumRowsRead: captured(fields.maximumRowsRead ?? null),
       ...present("maximumBytesRead", fields.maximumBytesRead),
     });
-    this.port.hand(page, "page");
-    return page;
   }
 
-  async collect(): Promise<unknown[]> {
+  collect(): Promise<unknown[]> {
+    return this.collected(false);
+  }
+
+  /** {@link Unreturned} */
+  private async collected(unique: boolean): Promise<unknown[]> {
     if (this.state.kind === "closed" || this.state.kind === "consumed") closed(this.state.kind);
     const executing = this.start();
-    await this.read(executing, true);
+    await this.read(executing, true, unique);
     const out = executing.rows;
     while (!executing.ended) {
       await this.read(executing, true);
@@ -265,7 +268,7 @@ export class Query implements AsyncIterableIterator<unknown> {
   }
 
   async unique(): Promise<unknown> {
-    const rows = await this.take(2);
+    const rows = await this.limit(2).collected(true);
     const [first, second] = rows;
     if (first === undefined) return null;
     if (second !== undefined) {
@@ -276,9 +279,14 @@ export class Query implements AsyncIterableIterator<unknown> {
   }
 
   /** {@link Ahead} */
-  private async read(executing: Streamed, all: boolean): Promise<void> {
-    const answer = record(await this.port.read(Op.next, { stream: executing.stream, all }));
-    this.port.hand(answer, "rows");
+  private async read(executing: Streamed, all: boolean, unique = false): Promise<void> {
+    const answer = record(
+      await this.port.read(Op.next, {
+        stream: executing.stream,
+        all,
+        ...(unique ? { unique } : {}),
+      }),
+    );
     executing.rows = Array.isArray(answer?.rows) ? answer.rows : [];
     executing.at = 0;
     executing.ended = answer?.done === true;

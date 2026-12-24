@@ -638,6 +638,14 @@ impl Session<'_, '_> {
             Err(_) => Some(Took::Unsaid),
             Ok(()) => (all && stream.exhausted).then_some(Took::All),
         };
+        // docs/spec/queries/watches.yaml, Unreturned
+        if argument.get("unique").and_then(Value::as_bool) == Some(true)
+            && !self.state.mutation
+            && !stream.system
+            && stream.def.placement == storage::TablePlacement::Replicated
+        {
+            self.state.tracker.unmatched |= !self.matched(&stream)?;
+        }
         let answer = filled.map(|()| {
             let rows = &stream.buffer;
             let write = |out: &mut Writer| {
@@ -768,6 +776,22 @@ impl Session<'_, '_> {
             }
             self.fetch(stream)?;
         }
+    }
+
+    /// docs/spec/queries/watches.yaml, Unreturned
+    fn matched(&self, stream: &Stream) -> Result<bool, Fault> {
+        let mut rows = stream.buffer.rows();
+        let row = match (rows.next(), rows.next()) {
+            (None, _) => return Ok(false),
+            (Some(_), Some(_)) => return Ok(true),
+            (Some(row), None) => row,
+        };
+        let row = Value::decode(row).map_err(|refusal| page_fault(&refusal))?;
+        let id = row.get("_id").and_then(Value::as_str).unwrap_or_default();
+        let sent = (self.env.store.remote().doc())
+            .sent(&stream.def.name, id)
+            .map_err(authored)?;
+        Ok(matches!(sent, Some(Value::Object(sent)) if Self::admits(stream, &sent)))
     }
 
     /// docs/spec/queries/watches.yaml, Rebuilt
@@ -1643,7 +1667,7 @@ impl Session<'_, '_> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Systems
-    fn system_admits(stream: &Stream, document: &Object) -> bool {
+    fn admits(stream: &Stream, document: &Object) -> bool {
         matches_bounds(document, &stream.index_fields, &stream.bounds)
             && stream
                 .filters
@@ -1692,7 +1716,7 @@ impl Session<'_, '_> {
         if Self::system_beyond(stream, &written.document) {
             return true;
         }
-        if Self::system_admits(stream, &written.document) {
+        if Self::admits(stream, &written.document) {
             read.ahead.push_back(written);
         }
         false
@@ -1737,7 +1761,7 @@ impl Session<'_, '_> {
         let mut staged: Vec<Written> = rows
             .into_iter()
             .filter_map(Written::decode)
-            .filter(|written| Self::system_admits(stream, &written.document))
+            .filter(|written| Self::admits(stream, &written.document))
             .collect();
         staged.sort_by(|a, b| {
             compare_keys(

@@ -406,7 +406,7 @@ impl PullResult {
     /// docs/spec/sync/pages.yaml, Lean, Unchanged
     fn digest(fields: &Spans<'_>, rows: &[PullResultRow]) -> String {
         let mut hash = Hasher::new(Domain::SKELETON);
-        for name in ["result", "withheld", "asked"] {
+        for name in ["result", "withheld"] {
             hash.bytes(fields.present(name).unwrap_or_default());
         }
         for row in rows {
@@ -675,17 +675,13 @@ impl PullPage {
             skeleton,
             rows,
             items,
-            withheld: match (
-                fields.optional_boolean("withheld")?,
-                fields.optional_string("asked")?,
-            ) {
-                (Some(true), None) => Some(storage::Unreturned::Withheld),
-                (None, Some(digest)) => Some(storage::Unreturned::Asked(
-                    Hex::array(&digest).ok_or_else(|| fields.invalid("asked", "a digest"))?,
-                )),
-                (None, None) => None,
-                _ => return Err(fields.invalid("withheld", "one verdict on the unreturned rows")),
-            },
+            withheld: fields
+                .optional_string("withheld")?
+                .map(|withheld| {
+                    storage::Unreturned::decode(&withheld)
+                        .ok_or_else(|| fields.invalid("withheld", "a mark of withheld rows"))
+                })
+                .transpose()?,
         };
         Ok(Self {
             members,

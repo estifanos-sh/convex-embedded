@@ -779,8 +779,6 @@ pub(crate) struct PushCall<'a> {
     pub record: Option<Json<'a>>,
     /// docs/spec/mutations/admission.yaml, Resend; docs/spec/sync/reclaim.yaml, Fresh
     pub replayed: bool,
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub asks: Option<&'a crate::driver::asks::Carry>,
 }
 
 impl<'a> PushCall<'a> {
@@ -837,9 +835,6 @@ impl<'a> PushCall<'a> {
                 "succeeds",
                 Json::Owned(Value::String(value::Hex::encode(&moved.succeeds.0))),
             ));
-        }
-        if let Some(asks) = self.asks {
-            request.push(("asks", asks.json()));
         }
         Json::Object(vec![("request", Json::Object(request))])
     }
@@ -1086,8 +1081,6 @@ pub(crate) struct PushAnswer {
     pub(crate) grants: Vec<RowGrant>,
     /// docs/spec/mutations/admission.yaml, Unbound
     pub(crate) unbound: bool,
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub(crate) asks: Option<crate::driver::asks::Paid>,
     pub(crate) trace: Hosted,
 }
 
@@ -1171,39 +1164,12 @@ impl RecordAnswer {
         let push = Spans::exact(
             shared.bytes(),
             "push answer",
-            &["answers", "chunks", "grants", "unbound", "asks", "trace"],
+            &["answers", "chunks", "grants", "unbound", "trace"],
         )?;
         let unbound = push
             .optional_boolean("unbound")?
             .is_some_and(|unbound| unbound);
         let trace = Hosted::decode(push.required("trace")?)?;
-        let asks = push
-            .present("asks")
-            .map(|bytes| {
-                let paid = Spans::exact(
-                    bytes,
-                    "push asks",
-                    &["written", "released", "swept", "past"],
-                )?;
-                let past = paid
-                    .optional_string("past")?
-                    .map(|past| {
-                        value::Hex::array::<16>(&past).ok_or_else(|| {
-                            RemoteError::protocol("a push's asks name no slot as past")
-                        })
-                    })
-                    .transpose()?;
-                Ok::<_, RemoteError>(crate::driver::asks::Paid {
-                    written: usize::try_from(paid.count("written")?).unwrap_or(usize::MAX),
-                    released: usize::try_from(paid.count("released")?).unwrap_or(usize::MAX),
-                    swept: if paid.boolean("swept")? {
-                        crate::driver::asks::Sweep::Swept
-                    } else {
-                        crate::driver::asks::Sweep::Owed { past }
-                    },
-                })
-            })
-            .transpose()?;
         let mut answered = push.array("answers")?;
         let answers = sent
             .zip(answered.by_ref())
@@ -1236,7 +1202,6 @@ impl RecordAnswer {
             landed,
             grants,
             unbound,
-            asks,
             trace,
         })
     }

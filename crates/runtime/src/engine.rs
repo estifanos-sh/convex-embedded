@@ -1540,15 +1540,6 @@ unsafe fn function(
     }
 }
 
-/// docs/spec/sync/pages.yaml, Unreturned
-pub(crate) fn rebuilt(ctx: *mut JSContext, bytes: &[u8]) -> JSValue {
-    let state = state(ctx);
-    state
-        .builder
-        .build(ctx, bytes, state.placeholder)
-        .unwrap_or(JSValue::UNDEFINED)
-}
-
 /// docs/spec/runtime/engine.yaml, Encoded
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unspelled {
@@ -1964,17 +1955,7 @@ fn built(ctx: *mut JSContext, state: &mut State, answered: &Answered<'_>) -> Res
         }
     }
     if let Some((handed, under)) = answered.handed
-        && Disclosure::hand(
-            ctx,
-            value,
-            handed,
-            under,
-            (
-                answered.row.unwrap_or(answered.value),
-                answered.row.is_some(),
-            ),
-        )
-        .is_err()
+        && Disclosure::hand(ctx, value, handed, under).is_err()
     {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_FreeValue(ctx, value) };
@@ -1984,7 +1965,7 @@ fn built(ctx: *mut JSContext, state: &mut State, answered: &Answered<'_>) -> Res
 }
 
 /// docs/spec/fields/disclosure.yaml, Unbuilt
-pub(crate) fn asked(ctx: *mut JSContext, op: u32, args: &[u8]) -> Result<(JSValue, Box<[u8]>), ()> {
+pub(crate) fn asked(ctx: *mut JSContext, op: u32, args: &[u8]) -> Result<JSValue, ()> {
     let Some(port) = live(ctx) else {
         throw(ctx, "the port is called outside a run");
         return Err(());
@@ -1997,7 +1978,6 @@ pub(crate) fn asked(ctx: *mut JSContext, op: u32, args: &[u8]) -> Result<(JSValu
             state
                 .builder
                 .build(ctx, answered.value, state.placeholder)
-                .map(|value| (value, answered.value.into()))
                 .map_err(|_| {
                     throw(ctx, "the port answered bytes that are not a value");
                 })

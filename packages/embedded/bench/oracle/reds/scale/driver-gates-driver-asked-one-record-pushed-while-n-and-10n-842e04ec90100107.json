@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "driver gates",
-  "gate": "driver asked: one record pushed while n and 10n held pages each withhold hosted rows, the record inserting one row",
-  "owner": "asked-own (T-01a29bd5-e7d9-759a-905c-4bb10e3855cd)",
-  "cause": "a record's push carries every ask the session owes, 10 at 10 held pages and 100 at 100 on main 8094c0a3, where only the page the row lands in is the write's to wait on: each ask written reruns its page's read before the deployment's transition carries the commit (docs/spec/sync/pages.yaml, Unreturned; docs/spec/principles.yaml, Cost); in the 10,000-page web fill the first create's push wrote 46 asks and the next push released the same 46"
-}

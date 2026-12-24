@@ -190,7 +190,6 @@ impl Carries {
             asked: None,
             record,
             replayed: false,
-            asks: None,
         };
         let bound = session.store.step(Partition, |store| {
             let mut envelope = PushEnvelope::decode(

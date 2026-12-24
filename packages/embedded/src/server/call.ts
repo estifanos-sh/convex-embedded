@@ -12,7 +12,6 @@ import { type Entry as OutcomeEntry, Outcome } from "../component/outcome";
 import type { Dropped } from "../component/sequenced/collect";
 import { Lineage } from "../component/sequenced/lineage";
 import type { Refused } from "../component/sequenced/answers";
-import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import { digest } from "../component/chunked/version";
 import type { Place } from "../component/chunked/heads";
 import { Taken } from "../component/sequenced/taken";
@@ -42,7 +41,6 @@ import {
   type Push,
   preparedCrossing,
   routedAnswerCrossing,
-  type Routed,
   type PushAnswer,
   type Pushed,
   type RecordAnswer,
@@ -112,8 +110,6 @@ export class Call {
   readonly #entered = new Rows<GenericDocument>();
   readonly #lineages: Lineages;
   #identity: string | undefined;
-  /** {@link Unreturned} */
-  #bound: CrossAnswer["bound"] = { kind: "unfiled" };
 
   constructor(
     private readonly ctx: Ctx,
@@ -130,13 +126,8 @@ export class Call {
       this.#inserted.set(table, localId, true);
   }
 
-  /** {@link Unreturned} */
-  get root(): string | undefined {
-    return this.#bound.kind === "filed" ? this.#bound.root : undefined;
-  }
-
   /** {@link Hold} */
-  static async push(ctx: Ctx, request: Push, installation: Installation): Promise<Routed> {
+  static async push(ctx: Ctx, request: Push, installation: Installation): Promise<PushAnswer> {
     const opened = await Session.open(ctx);
     const session = opened.read;
     const call = new Call(opened.served(ctx), request, installation);
@@ -148,7 +139,7 @@ export class Call {
       record.unrun !== undefined ||
       unplaced(installation.manifest, record.pushed.functionName, "mutation") !== undefined
     )
-      return { answer: await call.run(record), root: call.root };
+      return await call.run(record);
     const transport = new Transport(new Transport(record.pushed.functionName).module).run;
     const token = Nest.token();
     const carried = {
@@ -184,7 +175,7 @@ export class Call {
             ? undefined
             : { kind: "judged", judgment: { kind: "refused", error: Runs.limited(limit) } };
       if (ran === undefined) throw error;
-      return { answer: await call.run(record, ran), root: call.root };
+      return await call.run(record, ran);
     }
   }
 
@@ -193,20 +184,19 @@ export class Call {
     ctx: Ctx,
     carried: unknown,
     replaying: ReadonlyMap<string, Replays>,
-  ): Promise<Routed> {
+  ): Promise<PushAnswer> {
     const { push, record, session, token } = routedCrossing.decode(carried);
     const served = new Session(session).served(ctx);
     const target = replaying.get(record.pushed.functionName);
     if (target === undefined)
       throw hostedError("EMBEDDED_INVARIANT", `a push routed ${record.pushed.functionName} unrun`);
     const call = new Call(served, { ...push, record: record.pushed }, target.installation);
-    const answer = await call
+    return await call
       .run(record, { kind: "run", runs: new Runs(served, replaying) })
       .catch((error: unknown) => {
         const judged = Unfiled.decode(error)?.kind === "judged" && error instanceof ConvexError;
         throw judged ? Nest.part(token, error.data) : error;
       });
-    return { answer, ...(call.root === undefined ? {} : { root: call.root }) };
   }
 
   async #principal(): Promise<Principal | undefined> {
@@ -242,7 +232,6 @@ export class Call {
       record === undefined || record.unrun !== undefined
         ? { crossed: await this.#cross(crossing) }
         : await this.#ran(crossing, sized, record, ran);
-    this.#bound = crossed.bound;
     await this.#enter(crossed.final, crossed.final.owes ? stepped : undefined, stepped?.refiled);
     return await this.#answers(crossed);
   }
@@ -687,7 +676,7 @@ export class Call {
         ? {}
         : { chunks: crossed.chunks }),
       ...(grants.length === 0 ? {} : { grants: Paged.encode(grants) }),
-      ...(crossed.bound.kind === "unbound" ? { unbound: true } : {}),
+      ...(crossed.unbound === true ? { unbound: true } : {}),
       trace,
     };
   }

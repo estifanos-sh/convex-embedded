@@ -35,8 +35,9 @@ Logged:
 
 Answered:
   rule: >-
-    When a write resolves, every subscribed watch it changed has answered at or after it and no older
-    answer follows, on every runner, a browser leader's followers included.
+    When a write resolves, every subscribed watch it changed, save one held to the deployment's answer
+    (queries/watches.yaml, Unreturned), has answered at or after it and no older answer follows, on
+    every runner, a browser leader's followers included.
   from: [principles.Deterministic]
 
 Written:

@@ -110,6 +110,17 @@ enum Last {
     },
 }
 
+impl Last {
+    /// docs/spec/queries/watches.yaml, Holds
+    const fn stands(self) -> bool {
+        match self {
+            Self::Value { .. } => true,
+            Self::Error { connected, .. } => connected,
+            Self::None | Self::Unloaded => false,
+        }
+    }
+}
+
 /// docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, Holds
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ran {
@@ -436,8 +447,6 @@ pub(super) struct Hosts {
     moved: BTreeSet<Watch>,
     /// docs/spec/queries/watches.yaml, Upgraded
     withheld: BTreeSet<Watch>,
-    /// docs/spec/sync/pages.yaml, Unreturned
-    asks: Vec<(std::sync::Arc<remote::RemoteSubscription>, value::Digest)>,
     results: BTreeSet<String>,
     refused: BTreeSet<String>,
     /// docs/spec/queries/watches.yaml, Paged
@@ -1004,9 +1013,9 @@ fn keyed(ended: &str) -> bool {
 
 /// docs/spec/sync/pages.yaml, Stand
 fn past(entry: &ResultEntry) -> Vec<String> {
-    let Some(page) = (!entry.withheld.is_empty())
-        .then(|| entry.skeleton.get("page").and_then(Value::as_array))
-        .flatten()
+    let Some(page) = entry
+        .withheld
+        .and_then(|_| entry.skeleton.get("page").and_then(Value::as_array))
     else {
         return Vec::new();
     };

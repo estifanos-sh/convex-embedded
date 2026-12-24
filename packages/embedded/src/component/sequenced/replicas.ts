@@ -75,13 +75,6 @@ export interface Claimed {
 /** {@link Retired} */
 const RETIRE = Reference.encode<typeof internal.steps.retire>("steps:retire");
 
-/** {@link Bound} */
-export type Bond =
-  | { readonly kind: "held" }
-  | { readonly kind: "heir"; readonly root: string }
-  | { readonly kind: "unfiled" }
-  | { readonly kind: "unbound" };
-
 /** {@link AdmissionLaw}, {@link WriterLaw} */
 type Filed = Pick<Doc<"admissions">, "root" | "identity" | "readyThrough" | "ended">;
 
@@ -156,26 +149,14 @@ export class Replicas {
     root: string,
     identity: string | undefined,
   ): Promise<boolean> {
-    return (await Replicas.bond(db, row, root, identity)).kind !== "unbound";
-  }
-
-  /** {@link Bound} */
-  static async bond(
-    this: void,
-    db: QueryCtx["db"],
-    row: Doc<"admissions"> | null,
-    root: string,
-    identity: string | undefined,
-  ): Promise<Bond> {
     const held = Replicas.#bound(row, root, identity);
-    if (held !== undefined) return { kind: held ? "held" : "unbound" };
+    if (held !== undefined) return held;
     const last = await db
       .query("ancestry")
       .withIndex("by_root", (q) => q.eq("root", root))
       .order("desc")
       .first();
-    if (last === null) return { kind: "unfiled" };
-    return last.identity === identity ? { kind: "heir", root } : { kind: "unbound" };
+    return last === null || last.identity === identity;
   }
 
   /** {@link AdmissionLaw} {@link Asked} */
@@ -191,7 +172,7 @@ export class Replicas {
       caps?: true | undefined;
     },
   ): Promise<{
-    bond: Bond;
+    bound: boolean;
     answers: Answered[];
     admission: Admission;
     caps?: ArrayBuffer;
@@ -203,9 +184,8 @@ export class Replicas {
       Replicas.row(db, writer.hex),
     ]);
     const admission = row === null ? null : Replicas.#held(row);
-    const bond = await Replicas.bond(db, row, asked.root, asked.identity);
-    if (bond.kind === "unbound")
-      return { bond, answers: asked.records.map(() => Replicas.unbound()), admission };
+    if (!(await Replicas.binds(db, row, asked.root, asked.identity)))
+      return { bound: false, answers: asked.records.map(() => Replicas.unbound()), admission };
     let previous = -1;
     for (const { counter } of asked.records) {
       if (counter <= previous)
@@ -238,7 +218,7 @@ export class Replicas {
         ? (await Secret.open(db)).caps.slice().buffer
         : undefined;
     return {
-      bond,
+      bound: true,
       answers,
       admission,
       ...(caps === undefined ? {} : { caps }),
@@ -305,41 +285,6 @@ export class Replicas {
   ): Partial<Doc<"admissions">> {
     // docs/spec/storage/outbox.md, Twice
     return { ended, acked: (row.readyThrough ?? -1) + 1, slot: undefined };
-  }
-
-  /** docs/spec/sync/pages.yaml, Unreturned; docs/spec/mutations/admission.yaml, Bound */
-  static filed(
-    this: void,
-    row: Filed | null,
-    root: string,
-    identity: string | undefined,
-    bond: Bond | undefined,
-  ): string | undefined {
-    if (row === null) return bond?.kind === "heir" ? bond.root : undefined;
-    return row.readyThrough === undefined ||
-      row.ended === "retired" ||
-      Replicas.#bound(row, root, identity) !== true
-      ? undefined
-      : row.root;
-  }
-
-  /** docs/spec/sync/pages.yaml, Unreturned */
-  static async inherit(
-    this: void,
-    db: MutationCtx["db"],
-    writer: string,
-    root: string,
-    identity: string | undefined,
-    fresh: boolean,
-  ): Promise<boolean> {
-    const heir = await db
-      .query("heirs")
-      .withIndex("by_writer", (q) => q.eq("writer", writer))
-      .unique();
-    if (heir !== null) return heir.root === root && heir.identity === identity;
-    if (fresh)
-      await db.insert("heirs", { writer, root, ...(identity === undefined ? {} : { identity }) });
-    return true;
   }
 
   /** {@link Bound} */

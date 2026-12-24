@@ -40,7 +40,6 @@ import type {
   Worded,
 } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Load, Nested, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
-import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -183,29 +182,6 @@ export class Meter {
 
   /** {@link Guarded}, {@link Load} */
   static readonly CALL: Partial<Usage> = { databaseQueries: LIMITS.callIndexRanges };
-  /** {@link Nested} */
-  static readonly LOAD: Partial<Usage> = { databaseQueries: LIMITS.loadIndexRanges };
-  /** {@link Unreturned} */
-  static ask(this: void, row: number): Partial<Usage> {
-    return Meter.plus(Meter.swept(row), { databaseQueries: 1 });
-  }
-
-  /** {@link Unreturned} */
-  static swept(this: void, row: number): Partial<Usage> {
-    return {
-      databaseQueries: 1,
-      documentsRead: 2,
-      bytesRead: 2 * row,
-      documentsWritten: 1,
-      bytesWritten: row,
-    };
-  }
-
-  /** {@link Unreturned} */
-  static sweep(this: void, row: number): Partial<Usage> {
-    return { databaseQueries: 2, documentsRead: 1, bytesRead: row };
-  }
-
   /** {@link Owed} */
   static readonly OWED: Partial<Usage> = {
     databaseQueries: 6,

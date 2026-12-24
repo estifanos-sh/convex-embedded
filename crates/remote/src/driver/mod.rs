@@ -17,7 +17,6 @@ use crate::{
     upload::{RemoteUploadReply, RemoteUploadRequest},
 };
 
-pub(crate) mod asks;
 mod backlog;
 mod carried;
 pub mod clock;
@@ -293,8 +292,6 @@ enum Event<'a> {
     Listed,
     /// docs/spec/sync/reclaim.yaml, Keyed
     Keyed([u8; 32]),
-    /// docs/spec/sync/pages.yaml, Unreturned
-    Asked(Vec<(Arc<RemoteSubscription>, value::Digest)>),
 }
 
 /// docs/spec/sync/hosted.yaml, Logs; docs/spec/sync/remote.yaml, Routed
@@ -678,14 +675,6 @@ impl RemoteDriver {
         if !left.is_empty() {
             self.pushes.leave(left);
             self.event(names, now, Event::Listed);
-        }
-    }
-
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub fn asked(&mut self, turn: Turn<'_>, asked: Vec<(Arc<RemoteSubscription>, value::Digest)>) {
-        let Turn { now, names } = turn;
-        if !asked.is_empty() {
-            self.event(names, now, Event::Asked(asked));
         }
     }
 
@@ -1254,7 +1243,7 @@ impl RemoteDriver {
         let linked = self.session.linked();
         let mut tick = RemoteTick::default();
         let mut next = Next::Turn;
-        let taken = self.take(names, event, &mut tick, &mut next);
+        let taken = self.take(event, &mut tick, &mut next);
         if linked && !self.session.linked() {
             self.downloads.abandon(&mut self.session);
         }
@@ -1470,7 +1459,6 @@ impl RemoteDriver {
 
     fn take(
         &mut self,
-        names: &mut dyn Namer,
         event: Event<'_>,
         tick: &mut RemoteTick,
         next: &mut Next,
@@ -1479,7 +1467,6 @@ impl RemoteDriver {
             Event::Input(input) => input,
             Event::Due(cause) => return self.fire(cause, tick),
             Event::Listed => return Ok(()),
-            Event::Asked(asked) => return self.rows.unreturned(&mut self.session, names, asked),
             Event::Keyed(key) => {
                 return self
                     .session

@@ -21,11 +21,6 @@ impl Results<'_> {
         self.store.read(|txn| txn.result_withheld(rows, live))
     }
 
-    /// docs/spec/queries/watches.yaml, Unreturned
-    pub fn unreturned(&self, rows: &[(&str, &str)]) -> Result<Option<value::Digest>, StorageError> {
-        self.store.read(|txn| txn.result_unreturned(rows))
-    }
-
     pub fn latest(&self, prefix: &str, except: &str) -> Result<Option<String>, StorageError> {
         self.store.read(|txn| txn.result_latest(prefix, except))
     }

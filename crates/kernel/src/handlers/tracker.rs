@@ -391,8 +391,8 @@ pub(crate) struct Tracker {
     /// docs/spec/runtime/dispatch.yaml, Tracked, Readback
     pub(crate) foreign: bool,
     pub(crate) unreturned: bool,
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub(crate) returned: Option<rustc_hash::FxHashSet<Arc<str>>>,
+    /// docs/spec/queries/watches.yaml, Unreturned
+    pub(crate) unmatched: bool,
     /// docs/spec/runtime/dispatch.yaml, Tracked; docs/spec/fields/sealed.yaml, Served
     pub(crate) opened: super::Opened,
     /// docs/spec/fields/sealed.yaml, Served
@@ -412,16 +412,6 @@ impl Tracker {
     /// docs/spec/runtime/dispatch.yaml, Tracked
     pub(crate) fn rows(&mut self) -> Docs {
         std::mem::take(&mut self.docs)
-    }
-
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub(crate) fn held(&self) -> rustc_hash::FxHashMap<&str, &Arc<str>> {
-        let mut held = rustc_hash::FxHashMap::with_capacity_and_hasher(
-            self.docs.values().map(BTreeSet::len).sum(),
-            rustc_hash::FxBuildHasher,
-        );
-        held.extend(self.docs.values().flatten().map(|id| (&**id, id)));
-        held
     }
 
     /// docs/spec/runtime/dispatch.yaml, Tracked

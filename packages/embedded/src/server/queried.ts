@@ -11,6 +11,7 @@ import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { Answer, askValidator, type Answered } from "./answer";
 import { type Bounds, keysValidator } from "./bounds";
+import { Capture } from "./capture";
 import type { Evaluation } from "./evaluation";
 import { componentIdentity, type QueryRun, type Ran, type transportResultValidator } from "./query";
 import { Transport } from "./transport";
@@ -108,9 +109,9 @@ export class Queried {
         answered = await new Answer(ctx, installation).read(
           ran.value,
           ran.capture.derived(held.filter((row) => returned.has(row))),
-          held.flatMap((row) => (returned.has(row) ? [] : [row.kind === "read" ? row : row.row])),
+          Capture.ranged(held.filter((row) => !returned.has(row))),
           ran.capture.minted,
-          { ...transport.ask, withheld: await bounds.withheld(ctx, transport.ask.withheld) },
+          transport.ask,
         );
       } catch (thrown) {
         ran = {

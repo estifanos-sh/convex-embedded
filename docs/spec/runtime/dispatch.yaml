@@ -433,14 +433,14 @@ Served:
     subscription answers once the deployment's copy of what it reads has landed, loading until then
     (queries/watches.yaml, Online, Holds, Throws), as does a run that met pending file bytes
     (files/reads.yaml, Uninstalled), a field held only as a manifest (fields/disclosure.yaml,
-    Manifest) or a result with a withheld member (queries/watches.yaml, Unreturned); a copy it cannot read back over the
-    store is no stand-in, so a connected watch loads; the device's own write answers over the copy
-    (queries/watches.yaml, Overlay, OwnWrites, Refused); a deployment's refusal is thrown as it typed
-    it; and replication ended by a failure answers it. A run of the device alone, one not formed,
-    one whose pinned run read the device's own write, one that read pending bytes or a sealed file's
-    opened URL (fields/sealed.yaml, Served) waits for no copy. A run that read nothing runs again
-    only as a client starts, and offline the store answers. A run's value is decoded once and only
-    the rows a write since reached are asked of the store again.
+    Manifest) or a result kept from its run (queries/watches.yaml, Unreturned); a copy it cannot
+    read back over the store is no stand-in, so a connected watch loads; the device's own write
+    answers over the copy (queries/watches.yaml, Overlay, OwnWrites, Refused); a deployment's
+    refusal is thrown as it typed it; and replication ended by a failure answers it. A run of the
+    device alone, one not formed, one whose pinned run read the device's own write, one that read
+    pending bytes or a sealed file's opened URL (fields/sealed.yaml, Served) waits for no copy. A
+    run that read nothing runs again only as a client starts, and offline the store answers. A run's
+    value is decoded once and only the rows a write since reached are asked of the store again.
   from:
     [
       queries/watches.Online,

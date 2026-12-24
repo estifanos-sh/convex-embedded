@@ -136,6 +136,11 @@ export const mintedValidator = () =>
   });
 export type Minted = Infer<ReturnType<typeof mintedValidator>>;
 
+/** {@link Unreturned} */
+export const rangedValidator = () =>
+  v.union(v.literal("scan"), v.literal("unique"), v.literal("both"));
+export type Ranged = Infer<ReturnType<typeof rangedValidator>>;
+
 export const trackedRowValidator = () =>
   v.object({
     table: v.string(),
@@ -146,6 +151,8 @@ export const trackedRowValidator = () =>
     lazy: v.optional(v.array(v.string())),
     /** {@link Unreturned} */
     handed: v.optional(v.any()),
+    /** {@link Unreturned} */
+    ranged: v.optional(rangedValidator()),
     /** docs/spec/runtime/schema.yaml, Versioned */
     embedded: v.optional(v.any()),
     /** docs/spec/sync/peers.yaml, Snapshot */
@@ -674,6 +681,7 @@ async function disclosedRevisions(
           fields: disclosed.fields,
           merged: [],
           handed: rest,
+          ...(single ? {} : { ranged: "scan" as const }),
         },
       ]);
     }

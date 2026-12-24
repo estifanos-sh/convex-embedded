@@ -15,10 +15,6 @@ pub struct Open {
     pub function: String,
     pub args: Value,
     pub scoped: Vec<storage::RemotePrint>,
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub withheld: Option<value::Digest>,
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub slot: Option<[u8; 16]>,
     /// docs/spec/sync/pages.yaml, Known
     pub known: Vec<u8>,
 }
@@ -43,14 +39,8 @@ impl Open {
                 .collect();
             open = open.value("scoped", Value::Array(rows));
         }
-        if let Some(digest) = &self.withheld {
-            open = open.text("withheld", &::value::Hex::encode(digest));
-        }
         if !self.known.is_empty() {
             open = open.value("known", Value::Bytes(self.known.clone()));
-        }
-        if let Some(slot) = &self.slot {
-            open = open.text("slot", &::value::Hex::encode(slot));
         }
         open.read("functionName")
     }
@@ -134,7 +124,6 @@ impl PageAnswer {
             "resultKeys",
             "resultItems",
             "withheld",
-            "asked",
             "upTo",
         ])?;
         Ok(Self::Rows {

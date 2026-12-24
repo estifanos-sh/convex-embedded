@@ -29,7 +29,7 @@ import { Watched, type Cell } from "./watched";
 import type { Bases } from "./bases";
 import type { Gone, Forwarded } from "../../../../docs/spec/sync/keys.yaml";
 import type { Installation } from "./installation";
-import type { Minted, Paginated, QueryRow } from "./query";
+import type { Minted, Paginated, QueryRow, Ranged } from "./query";
 import { Bounds } from "./bounds";
 import { Ledger } from "./ledger";
 import type { Change, Digests } from "./digests";
@@ -108,8 +108,9 @@ export type Held =
       readonly embedded: Embedded;
       readonly merged: readonly string[];
       readonly shown: Shown;
+      readonly ranged: Ranged | undefined;
     }
-  | { readonly kind: "handed"; readonly row: QueryRow };
+  | { readonly kind: "handed"; readonly row: QueryRow; readonly ranged: Ranged | undefined };
 
 /** {@link Accessors} */
 type Shown =
@@ -125,6 +126,10 @@ type Shown =
 type Cancelled =
   | { readonly kind: "row" }
   | { readonly kind: "fields"; readonly fields: Set<string> };
+
+/** {@link Unreturned} */
+const joined = (held: Ranged | undefined, next: Ranged | undefined): Ranged | undefined =>
+  held === undefined || held === next ? next : next === undefined ? held : "both";
 
 export class Capture implements HostedReader {
   protected readonly real: HostedReader;
@@ -882,15 +887,26 @@ export class Capture implements HostedReader {
   }
 
   async #held(table: string, row: GenericDocument | null): Promise<GenericDocument[]> {
-    return row === null ? [] : await this.projected(table, [row], false, []);
+    return row === null ? [] : await this.projected(table, [row], undefined, []);
   }
 
   async projectRows(
     table: string,
     values: GenericDocument[],
     met: readonly string[] = [],
+    ranged: Exclude<Ranged, "both"> = "scan",
   ): Promise<GenericDocument[]> {
-    return await this.projected(table, values, true, met);
+    return await this.projected(table, values, ranged, met);
+  }
+
+  /** {@link Unreturned} */
+  async repeated(table: string, values: GenericDocument[]): Promise<void> {
+    if (this.reads !== undefined) await this.projected(table, values, "scan", []);
+  }
+
+  /** {@link Unreturned} */
+  static ranged(this: void, held: readonly Held[]): Ranged | undefined {
+    return held.reduce<Ranged | undefined>((all, { ranged }) => joined(all, ranged), undefined);
   }
 
   indexed(table: string, index: string): readonly string[] {
@@ -901,7 +917,7 @@ export class Capture implements HostedReader {
   protected async projected(
     table: string,
     values: GenericDocument[],
-    queried: boolean,
+    ranged: Ranged | undefined,
     met: readonly string[],
   ): Promise<GenericDocument[]> {
     const declared = this.installation.mergeFields.get(table);
@@ -912,7 +928,9 @@ export class Capture implements HostedReader {
     if (declared === undefined && this.reads === undefined)
       return values.map((value) =>
         watched(
-          queried ? Capture.bare(value) : new Lent(undefined, table, value, new Map(), value).row,
+          ranged === undefined
+            ? new Lent(undefined, table, value, new Map(), value).row
+            : Capture.bare(value),
         ),
       );
     const out: GenericDocument[] = [];
@@ -933,6 +951,7 @@ export class Capture implements HostedReader {
             fieldValue(fields, field) !== undefined && Veiled.decode(fields[field]) === undefined,
         ),
         shown: { kind: "whole", fields },
+        ranged: joined(this.#members.get(rowId)?.ranged, ranged),
       });
       /** {@link Owned} */
       out.push(watched(this.#lent(table, rowId, declared, fields)));
@@ -1049,7 +1068,12 @@ export class Capture implements HostedReader {
   add(rows: QueryRow[]): void {
     for (const row of rows) {
       this.#hold(row.table, row.rowId).handed = true;
-      if (!this.#members.has(row.rowId)) this.#members.set(row.rowId, { kind: "handed", row });
+      const held = this.#members.get(row.rowId);
+      const ranged = joined(held?.ranged, row.ranged);
+      this.#members.set(
+        row.rowId,
+        held === undefined ? { kind: "handed", row, ranged } : { ...held, ranged },
+      );
       this.nested.set(row.rowId, row);
       for (const { field } of row.merged) this.#note(row.rowId, root(field));
     }
@@ -1324,7 +1348,7 @@ export class Capture implements HostedReader {
       out.push(
         held.kind === "handed"
           ? {
-              kind: "handed",
+              ...held,
               row: {
                 ...held.row,
                 fields: kept,
@@ -1345,7 +1369,8 @@ export class Capture implements HostedReader {
   /** {@link Unreturned}, {@link Capability} */
   derived(held: readonly Held[]): QueryRow[] {
     return held.map((each) => {
-      if (each.kind === "handed") return each.row;
+      const { ranged } = each;
+      if (each.kind === "handed") return ranged === undefined ? each.row : { ...each.row, ranged };
       const { table, rowId, embedded, shown } = each;
       const whole = shown.kind === "whole" ? shown.fields : shown.whole;
       const row: QueryRow = {
@@ -1358,6 +1383,7 @@ export class Capture implements HostedReader {
         })),
       };
       if (shown.kind === "split") row.lazy = [...shown.lazy];
+      if (ranged !== undefined) row.ranged = ranged;
       const versions = embedded.shown;
       if (versions !== undefined) row.embedded = versions;
       const units = embedded.held;

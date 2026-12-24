@@ -26,37 +26,16 @@ export interface Original {
   readonly shown: ((key: string) => unknown) | undefined;
 }
 
-/** {@link Unreturned} */
-interface Named<F> {
-  readonly read: Record<string, true>;
-  first: F | undefined;
-}
-
 /** {@link Unreturned} {@link Installed} */
-export class Returned<F = never> {
-  readonly #named: Record<string, Named<F>> = CREATE(null);
+export class Returned {
+  readonly #read: Record<string, Record<string, true>> = CREATE(null);
 
   read(name: string, root: string): void {
-    this.#entry(name).read[root] = true;
+    (this.#read[name] ??= CREATE(null))[root] = true;
   }
 
   has(name: string, root: string): boolean {
-    return this.#named[name]?.read[root] === true;
-  }
-
-  /** {@link Unreturned} */
-  first(name: string, row: F): F {
-    const named = this.#entry(name);
-    if (named.first === undefined) named.first = row;
-    return named.first;
-  }
-
-  #entry(name: string): Named<F> {
-    const known = this.#named[name];
-    if (known !== undefined) return known;
-    const named: Named<F> = { read: CREATE(null), first: undefined };
-    this.#named[name] = named;
-    return named;
+    return this.#read[name]?.[root] === true;
   }
 
   /** {@link Wrote} */

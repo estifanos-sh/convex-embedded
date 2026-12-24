@@ -259,8 +259,7 @@ impl Client {
         self.driver.home(watches.turn(now), asked);
     }
 
-    /// docs/spec/sync/peers.yaml, Status, Enrolled; docs/spec/sync/pages.yaml, Unreturned,
-    /// Rewritten
+    /// docs/spec/sync/peers.yaml, Status, Enrolled; docs/spec/sync/pages.yaml, Rewritten
     pub(crate) fn placed(
         &mut self,
         now: Time,
@@ -271,16 +270,13 @@ impl Client {
         watches.placed(&moved.rows, outbox, broken);
         self.driver.unprint(watches.turn(now), &moved.unprinted);
         let released = self.driver.waited(watches.turn(now));
-        let asked = watches.asks();
         if moved.placed.is_empty()
             && moved.left.is_empty()
             && moved.followed.is_empty()
-            && asked.is_empty()
             && !released
         {
             return;
         }
-        self.driver.asked(watches.turn(now), asked);
         self.driver.followed(watches.turn(now), moved.followed);
         self.driver.placed(watches.turn(now), moved.placed);
         self.driver.left(watches.turn(now), moved.left);

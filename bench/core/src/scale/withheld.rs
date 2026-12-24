@@ -6,22 +6,21 @@
 //! answer is `true` once and, the row's body rewritten so Convex's subscription of the read runs it
 //! again, `true` again: the control that the read reached the row. `reads:shaped` returns a row
 //! whole until an offline write of this device makes it return the row's `_id` and body alone: the
-//! write shows at once, for a copy with no withheld member asks no digest of the device's run
+//! write shows at once, for the copy of a result that returned every row carries no mark
 //! (docs/spec/queries/watches.yaml, Unreturned, `OwnWrites`). `notes:redacted` returns a note held
-//! whole elsewhere with its collaborative plain text replaced, so the deployment withholds it; the
-//! device's run withholds it too, its collaborative value compared as built, and the device's own
-//! write to the note shows at once. `notes:literal`, `notes:assigned` and `notes:dropped` return
+//! whole elsewhere with its collaborative plain text replaced, so the deployment withholds it; its
+//! run reads the note by its id, which sets no mark, and the device's own write to the note shows
+//! at once. `notes:literal`, `notes:assigned` and `notes:dropped` return
 //! the note without returning it (an equal literal it never reads, an equal value it assigns
 //! unread, a field it reads and deletes), as do `notes:getter`, whose own getter answers an
 //! equal text, `notes:replaced`, which replaces the row's own accessor with such a getter, and
 //! `notes:unlisted`, which makes the row's own accessor non-enumerable so Convex omits it,
 //! `notes:installed`, `notes:literal` read while the application's `Reflect.getOwnPropertyDescriptor`
-//! answers nothing for a row, which the device's returned check never calls (docs/spec/runtime/shim.yaml,
-//! Installed), and `notes:disowned`, the note beside a `doc` it never read while the application's
-//! `Object.hasOwn` answers `false` for a value holding `items`, which the returned check's
-//! comparison never calls, and `notes:included`, the note at another `_creationTime`, read while
-//! the application's `Array.prototype.includes` answers `true` for that name: the device's own write of the
-//! note's run shows too. `notes:boxed`,
+//! answers nothing for a row, `notes:disowned`, the note beside a `doc` it never read while the
+//! application's `Object.hasOwn` answers `false` for a value holding `items`, and `notes:included`,
+//! the note at another `_creationTime`, read while the application's `Array.prototype.includes`
+//! answers `true` for that name, none of which the shim calls (docs/spec/runtime/shim.yaml,
+//! Installed): the device's own write of the note's run shows too. `notes:boxed`,
 //! `notes:wrapped`, `notes:twice` and `notes:owned` return the note whole under `note`, the second
 //! beside an undefined key Convex omits, the third beside a second copy of it whose getter throws,
 //! the fourth while the application's `Object.hasOwn` answers `false` for a row: each answers `{note}`, as
@@ -54,9 +53,20 @@
 //! store holds, as the deployment sent it, and the writes once online
 //! (docs/spec/queries/watches.yaml, Unreturned).
 //!
-//! A client that paid no ask opens `reads:exists`'s page read with no digest, with the digest of
-//! the row its run withholds and with another: it gets one answer for both digests, and the open
-//! naming none is answered (docs/spec/sync/pages.yaml, Unreturned; principles.Authorization).
+//! `reads:heavy` counts a run's rows and `reads:bodies` reads the same rows by id: the device's own
+//! offline insert leaves the count at the deployment's answer until the device is online, and its
+//! offline rewrite of a row shows at once in the bodies. A refused offline `reads:flip`, which turned
+//! the run of `reads:flagged` to fewer rows, leaves that watch the deployment's count, and the
+//! device's later offline insert shows in it once online
+//! (docs/spec/queries/watches.yaml, Unreturned).
+//!
+//! A read's answer marks the rows its run read and did not return by how it read them, a scan's or a
+//! `unique`'s, and one by id not at all: `reads:chained` answers one value whatever it reads, a
+//! `unique` user and, under the key that user names, a first row, and its mark tells the user from
+//! none and a row under the key from none, two bits where one bit alone tells the first;
+//! `reads:doubled`, catching a `unique` over two rows, is marked as a scan that found them, so
+//! `reads:single`, whose answer tells them apart, shows the deployment's though the device holds one
+//! (docs/spec/sync/pages.yaml, Unreturned; principles.Authorization).
 //!
 //! One more row counts the edit holds a watch keeps (docs/spec/queries/watches.yaml, Unreturned)
 //! once `reads:thrown`, which reads the newest row of a run and throws, has rerun offline over `n`
@@ -83,13 +93,18 @@ const ANY: &str = "withheld-any";
 const THROWN: &str = "withheld-thrown";
 const FLAGGED: &str = "withheld-flagged";
 const REOPENED: &str = "withheld-reopened";
+const REFUSED: &str = "withheld-refused";
+const GONE: &str = "withheld-gone";
+const USER: &str = "withheld-user";
+const ORG: &str = "withheld-org";
+const PUSH: &str = "embedded:push";
 /// The inserts the smaller size of the thrown row reruns `reads:thrown` over.
 const RERUNS: u32 = 100;
 
 /// What the device was handed, none where the control failed: the query never answered `true`.
 struct Withheld {
-    /// The answers a client with no paid ask got naming the withheld set's digest, then another.
-    guessed: [String; 3],
+    /// What each read's answer marked of the rows it did not return, by case ([`marks`]).
+    marks: Marks,
     /// The frames the deployment sent naming the row's id, or its table and id, or a body of it.
     named: Option<usize>,
     /// Whether the projection's watch showed the device's own offline write.
@@ -106,6 +121,9 @@ struct Withheld {
     /// joined that read, none where the control failed ([`hidden`]).
     hidden: Option<usize>,
 }
+
+/// The value and mark a page read answered, by case.
+type Marks = Vec<(&'static str, serde_json::Value, serde_json::Value)>;
 
 /// Whether the answer of a result with getters held what Convex reads of it, online and over the
 /// device's own offline write ([`once`]), by query.
@@ -277,6 +295,279 @@ fn uncovered(
     let online = published(&driven, watch);
     socket.close();
     Ok([before, offline, online])
+}
+
+/// Watches `query` over `args` as `watch`, and the rows `ids` each by its id beside it, so the
+/// device holds them whole.
+fn beside(
+    driven: &mut Driven,
+    socket: &mut Socket,
+    ids: &[String],
+    queries: &[(&str, Value)],
+) -> Result<(), String> {
+    driven.published = Some(Vec::new());
+    let rows = ids
+        .iter()
+        .map(|id| ("reads:row", object(&[("id", Value::String(id.clone()))])));
+    for (watch, (name, args)) in (1..).zip(queries.iter().cloned().chain(rows)) {
+        driven.drive(vec![CoreInput::Watch {
+            watch,
+            provider: 0,
+            request: request(CallKind::Query, name, &args),
+            hosted: true,
+        }])?;
+        socket.answer(driven)?;
+    }
+    Ok(())
+}
+
+/// Another client's row `n` of `run` holding `body`, by its id.
+fn theirs(socket: &mut Socket, run: &str, n: u32, body: &str) -> Result<String, String> {
+    let id = socket.write(
+        "reads:insert",
+        &serde_json::json!({ "run": run, "n": n, "body": body }),
+    )?;
+    id.as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("reads:insert answered {id}"))
+}
+
+/// docs/spec/queries/watches.yaml, Unreturned: what a count of a run's rows and the bodies of the
+/// same rows read by id show before the device's own insert and rewrite, over both offline, and
+/// once online.
+fn counted_by(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    socket.answer(&mut driven)?;
+    let ids = [
+        theirs(&mut socket, REFUSED, 0, "a")?,
+        theirs(&mut socket, REFUSED, 1, "b")?,
+    ];
+    let named = ids.iter().cloned().map(Value::String).collect();
+    let run = || ("run", Value::String(REFUSED.to_owned()));
+    let queries = [
+        (
+            "reads:heavy",
+            object(&[run(), ("count", Value::Float64(16.0))]),
+        ),
+        ("reads:bodies", object(&[("ids", Value::Array(named))])),
+    ];
+    beside(&mut driven, &mut socket, &ids, &queries)?;
+    let shown = |driven: &Driven| format!("{:?} {:?}", published(driven, 1), published(driven, 2));
+    let mut steps = vec![shown(&driven)];
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(&mut driven)?;
+    for (name, n) in [("reads:insert", 2.0), ("reads:bump", 0.0)] {
+        driven.call(
+            CallKind::Mutation,
+            name,
+            &object(&[
+                run(),
+                ("n", Value::Float64(n)),
+                ("body", Value::String("mine".to_owned())),
+            ]),
+        )?;
+    }
+    steps.push(shown(&driven));
+    driven.drive(vec![CoreInput::Network { online: true }])?;
+    socket.answer(&mut driven)?;
+    steps.push(shown(&driven));
+    socket.close();
+    Ok(steps)
+}
+
+/// docs/spec/queries/watches.yaml, Unreturned: what `reads:flagged` shows of a run whose rows 0,
+/// `on`, and 5 the device holds whole: online; once the deployment refused the device's offline
+/// `reads:flip`, another client having deleted a row it also rewrites; over the device's own insert
+/// of row 6 offline; and online again. Beside it, how many writes the deployment refused.
+fn refused(pack: &str, program: &str, dir: &Path) -> Result<(Vec<String>, usize), String> {
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    socket.answer(&mut driven)?;
+    let gone = theirs(&mut socket, GONE, 0, BODY)?;
+    let ids = [
+        theirs(&mut socket, REFUSED, 0, "on")?,
+        theirs(&mut socket, REFUSED, 5, BODY)?,
+        gone.clone(),
+    ];
+    let run = || ("run", Value::String(REFUSED.to_owned()));
+    let queries = [("reads:flagged", object(&[run()]))];
+    beside(&mut driven, &mut socket, &ids, &queries)?;
+    let shown = |driven: &Driven| format!("{:?}", published(driven, 1));
+    let mut steps = vec![shown(&driven)];
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(&mut driven)?;
+    driven.call(
+        CallKind::Mutation,
+        "reads:flip",
+        &object(&[run(), ("gone", Value::String(gone))]),
+    )?;
+    socket.write("reads:remove", &serde_json::json!({ "run": GONE, "n": 0 }))?;
+    driven.drive(vec![CoreInput::Network { online: true }])?;
+    socket.answer(&mut driven)?;
+    steps.push(shown(&driven));
+    let rejected = socket.rejected()?.len();
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(&mut driven)?;
+    driven.call(
+        CallKind::Mutation,
+        "reads:insert",
+        &object(&[
+            run(),
+            ("n", Value::Float64(6.0)),
+            ("body", Value::String(BODY.to_owned())),
+        ]),
+    )?;
+    steps.push(shown(&driven));
+    driven.drive(vec![CoreInput::Network { online: true }])?;
+    socket.answer(&mut driven)?;
+    steps.push(shown(&driven));
+    socket.close();
+    Ok((steps, rejected))
+}
+
+/// docs/spec/queries/watches.yaml, Unreturned: what `reads:single` shows, whose handler catches a
+/// `.unique()` over two rows of which the device holds one, online and then offline, and what
+/// `reads:shaped`, which catches nothing, shows online.
+fn caught(pack: &str, program: &str, dir: &Path) -> Result<[String; 3], String> {
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    socket.answer(&mut driven)?;
+    let held = theirs(&mut socket, REFUSED, 0, "a")?;
+    theirs(&mut socket, REFUSED, 0, "b")?;
+    let run = object(&[("run", Value::String(REFUSED.to_owned()))]);
+    let shaped = object(&[
+        ("run", Value::String(REFUSED.to_owned())),
+        ("n", Value::Float64(0.0)),
+    ]);
+    let queries = [("reads:single", run), ("reads:shaped", shaped)];
+    beside(&mut driven, &mut socket, &[held], &queries)?;
+    let shown = |driven: &Driven| format!("{:?}", published(driven, 1));
+    let online = shown(&driven);
+    let thrown = format!("{:?}", published(&driven, 2));
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(&mut driven)?;
+    let offline = shown(&driven);
+    socket.close();
+    Ok([online, offline, thrown])
+}
+
+/// docs/spec/queries/watches.yaml, Unreturned: every answer the watch of `reads:single` is handed,
+/// in order, over another client's row the device lacks and the device's own insert under the same
+/// key: unsent, the device offline and then online, or in flight, its push withheld and then
+/// answered.
+fn doubled_by(pack: &str, program: &str, dir: &Path, flying: bool) -> Result<Vec<String>, String> {
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    socket.answer(&mut driven)?;
+    theirs(&mut socket, REFUSED, 0, "theirs")?;
+    let run = || ("run", Value::String(REFUSED.to_owned()));
+    let queries = [("reads:single", object(&[run()]))];
+    beside(&mut driven, &mut socket, &[], &queries)?;
+    if flying {
+        socket.withhold(PUSH);
+    } else {
+        driven.drive(vec![CoreInput::Network { online: false }])?;
+    }
+    socket.answer(&mut driven)?;
+    driven.call(
+        CallKind::Mutation,
+        "reads:insert",
+        &object(&[
+            run(),
+            ("n", Value::Float64(0.0)),
+            ("body", Value::String("mine".to_owned())),
+        ]),
+    )?;
+    socket.answer(&mut driven)?;
+    if flying {
+        if socket.withholds() != 1 {
+            return Err(format!("{} pushes in flight, not one", socket.withholds()));
+        }
+        socket.unwithhold(&mut driven)?;
+    } else {
+        driven.drive(vec![CoreInput::Network { online: true }])?;
+        socket.answer(&mut driven)?;
+    }
+    socket.close();
+    Ok(driven
+        .published
+        .iter()
+        .flatten()
+        .filter(|publication| publication.watch == 1)
+        .filter_map(|publication| match publication.answer.as_ref()? {
+            CoreAnswer::Returned { value } => Some(format!("{:?}", Value::decode(value))),
+            other => Some(format!("{other:?}")),
+        })
+        .collect())
+}
+
+/// Prints whether a count and a by-id read, a caught `.unique()` over rows held in part, and a watch whose run a refused write turned, showed the
+/// device's own writes when their rule says.
+fn told(pack: &str, program: &str, dir: &Path) -> bool {
+    let counts = counted_by(pack, program, &dir.join("counted-by"));
+    let turned = refused(pack, program, &dir.join("refused"));
+    let caught = caught(pack, program, &dir.join("caught"));
+    let unsent = doubled_by(pack, program, &dir.join("unsent"), false);
+    let flying = doubled_by(pack, program, &dir.join("flying"), true);
+    let all = counts.and_then(|counts| Ok((counts, turned?, caught?, unsent?, flying?)));
+    let (counts, (turned, rejected), caught, unsent, flying) = match all {
+        Ok(all) => all,
+        Err(error) => {
+            eprintln!("withheld told: {error}");
+            return false;
+        }
+    };
+    let count = |n: f64| format!("{:?}", Some(Ok::<_, String>(Value::Float64(n))));
+    let bodies = |first: &str| {
+        let bodies = [first, "b"].map(|body| Value::String(body.to_owned()));
+        format!("{:?}", Some(Ok::<_, String>(Value::Array(bodies.to_vec()))))
+    };
+    let mixed = |n: f64, first: &str| format!("{} {}", count(n), bodies(first));
+    let read = counts == [mixed(2.0, "a"), mixed(2.0, "mine"), mixed(3.0, "mine")];
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "the device's own offline insert shows in a count of a run's rows once online and not before, and its offline rewrite shows at once in a list that reads the rows by id and returns their bodies (docs/spec/queries/watches.yaml, Unreturned)",
+            "pass": read,
+            "facts": { "shown": counts },
+        })
+    );
+    let kept = rejected == 1 && turned == [count(1.0), count(1.0), count(1.0), count(2.0)];
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "a count whose run the device's own refused write turned shows the deployment's count, over the device's later offline insert too, and that insert once online (docs/spec/queries/watches.yaml, Unreturned)",
+            "pass": kept,
+            "facts": { "shown": turned, "rejected": rejected },
+        })
+    );
+    let many = format!(
+        "{:?}",
+        Some(Ok::<_, String>(Value::String("many".to_owned())))
+    );
+    let [online, offline, thrown] = &caught;
+    let whole = *online == many && *offline == many && thrown.starts_with("Some(Err(");
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "a query whose handler caught a `unique` over two rows, of which the device holds one, shows the deployment's answer, online and offline, and one that caught nothing its error online (docs/spec/sync/pages.yaml, Unreturned; docs/spec/queries/watches.yaml, Unreturned; principles.Deterministic)",
+            "pass": whole,
+            "facts": { "shown": caught },
+        })
+    );
+    let one = |body: &str| format!("{:?}", Ok::<_, String>(Value::String(body.to_owned())));
+    let handed = [one("theirs"), one("many")];
+    let apart = unsent == handed && flying == handed;
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "a query whose `unique` found another client's row the device lacks keeps the deployment's answer over the device's own insert under that key, unsent, in flight and settled, never handed the row inserted, until the deployment answers both (docs/spec/queries/watches.yaml, Unreturned; principles.Deterministic)",
+            "pass": apart,
+            "facts": { "unsent": unsent, "in flight": flying },
+        })
+    );
+    read && kept && whole && apart
 }
 
 /// The body of each row `reads:headed` shows and whether it says more stand, or its failure.
@@ -859,30 +1150,84 @@ pub(super) fn answered(
         .ok_or_else(|| format!("{name} answered nothing"))
 }
 
-/// The answers a client with no paid ask gets opening `reads:exists`'s page read over the row `id`
-/// of `RUN`, which the run withholds, naming first the digest of that row and then another.
-fn guessed(socket: &mut Socket, id: &str) -> Result<[String; 3], String> {
-    let mut hasher = value::Hasher::new(value::Domain::UNRETURNED);
-    hasher.bytes(format!("reads|{id}").as_bytes());
-    let right = value::Hex::encode(&hasher.finish());
-    let args = serde_json::json!({ "run": RUN, "n": 0 });
-    let mut answers = Vec::new();
-    for (query, digest) in [(0, None), (1, Some(right)), (2, Some("00".repeat(32)))] {
-        let mut open = serde_json::json!({ "kind": "open" });
-        if let Some(digest) = digest {
-            open["withheld"] = serde_json::Value::String(digest);
-        }
-        answers.push(answered(
+/// What `reads:chained`, `reads:doubled` and `reads:named` answer and mark as the rows they read
+/// come to exist.
+fn marks(socket: &mut Socket) -> Result<Marks, String> {
+    let insert = |socket: &mut Socket, run: &str, body: &str| {
+        socket.write(
+            "reads:insert",
+            &serde_json::json!({ "run": run, "n": 0, "body": body }),
+        )
+    };
+    let read = |socket: &mut Socket, query: u32, name: &str, args: serde_json::Value| {
+        let text = answered(
             socket,
             None,
             query,
-            "reads:exists",
-            (&open, &args),
-        )?);
-    }
-    answers
-        .try_into()
-        .map_err(|_| "the reads answered twice".to_owned())
+            name,
+            (&serde_json::json!({ "kind": "open" }), &args),
+        )?;
+        let parsed = |text: &str| {
+            serde_json::from_str::<serde_json::Value>(text)
+                .map_err(|error| format!("{name} answered {text}: {error}"))
+        };
+        let within = |value: &serde_json::Value, key: &str| {
+            value[key]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{name} answered {text}"))
+        };
+        let answer = parsed(&within(&parsed(&text)?, "text")?)?;
+        let result = parsed(&within(&answer, "result")?)?;
+        Ok::<_, String>((result, answer["withheld"].clone()))
+    };
+    let mut marks = Marks::new();
+    let user = serde_json::json!({ "run": USER });
+    let (value, mark) = read(socket, 0, "reads:chained", user.clone())?;
+    marks.push(("no user", value, mark));
+    insert(socket, USER, ORG)?;
+    let (value, mark) = read(socket, 1, "reads:chained", user.clone())?;
+    marks.push(("a user naming no org", value, mark));
+    insert(socket, ORG, BODY)?;
+    let (value, mark) = read(socket, 2, "reads:chained", user.clone())?;
+    marks.push(("a user naming an org", value, mark));
+    insert(socket, USER, ORG)?;
+    let (value, mark) = read(socket, 3, "reads:doubled", user)?;
+    marks.push(("two users, the throw caught", value, mark));
+    let id = socket
+        .rows("reads")?
+        .iter()
+        .find(|row| row["run"] == ORG)
+        .and_then(|row| row["_id"].as_str().map(str::to_owned))
+        .ok_or("the org was not written")?;
+    let (value, mark) = read(socket, 4, "reads:named", serde_json::json!({ "id": id }))?;
+    marks.push(("an org read by id", value, mark));
+    Ok(marks)
+}
+
+/// Prints whether each read marked the rows it did not return as its spec rule says.
+fn marked(marks: &Marks) -> bool {
+    let expected = [None, Some("unique"), Some("both"), Some("scan"), None];
+    let pass = marks.len() == expected.len()
+        && marks
+            .iter()
+            .zip(expected)
+            .all(|((_, value, mark), expected)| value == "same" && mark.as_str() == expected);
+    let facts: Vec<_> = marks
+        .iter()
+        .map(|(case, value, mark)| {
+            serde_json::json!({ "case": case, "answer": value, "marks": mark, "one bit": !mark.is_null() })
+        })
+        .collect();
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "a read's answer marks the rows it read and did not return by a scan or a `unique` that found them, as a scan where it threw over two, and one read by id not at all (docs/spec/sync/pages.yaml, Unreturned; principles.Authorization)",
+            "pass": pass,
+            "facts": facts,
+        })
+    );
+    pass
 }
 
 fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
@@ -925,7 +1270,7 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
     let second = answered_true(&driven, watch);
     let heard = socket.heard.take().unwrap_or_default();
     let shown = projected(&mut driven, &mut socket)?;
-    let guessed = guessed(&mut socket, &id)?;
+    let marks = marks(&mut socket)?;
     socket.close();
     let redacted = redacted(pack, program, &dir.join("redacted"))?;
     let mut moved_by = Moved::new();
@@ -949,7 +1294,7 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
         boxed_by.push((query, held));
     }
     Ok(Withheld {
-        guessed,
+        marks,
         once: onced(pack, program, dir)?,
         hidden: hidden(pack, program, &dir.join("hidden"))?,
         shown,
@@ -965,21 +1310,6 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
                 .count()
         }),
     })
-}
-
-/// Prints whether a client with no paid ask got one answer whatever digest it named.
-fn blind(guessed: &[String; 3]) -> bool {
-    let [unasked, right, wrong] = guessed;
-    let blind = right == wrong && unasked != "failed" && unasked != "null";
-    println!(
-        "gate {}",
-        serde_json::json!({
-            "gate": "a client that paid no ask gets one answer whatever digest of the withheld set it names (docs/spec/sync/pages.yaml, Unreturned; principles.Authorization)",
-            "pass": blind,
-            "facts": { "unasked": unasked, "right": right, "wrong": wrong },
-        })
-    );
-    blind
 }
 
 pub(super) fn run(args: &[String]) -> ExitCode {
@@ -1004,6 +1334,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         .collect();
     let read_back = read_back(pack, program, &dir.join("reopened"));
     let ranged = ranged::run(pack, program, &dir);
+    let told = told(pack, program, &dir);
     let held = thrown(pack, program, &dir, RERUNS)
         .and_then(|small| Ok((small, thrown(pack, program, &dir, 10 * RERUNS)?)));
     std::fs::remove_dir_all(&dir).ok();
@@ -1034,7 +1365,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let blind = blind(&withheld.guessed);
+    let marked = marked(&withheld.marks);
     let pass = withheld.named == Some(0)
         && withheld.shown
         && withheld.redacted
@@ -1077,7 +1408,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             })
         );
     }
-    if pass && kept && covered && blind && returned && read_back && ranged {
+    if pass && kept && covered && marked && returned && read_back && ranged && told {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

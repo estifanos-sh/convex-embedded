@@ -16,7 +16,6 @@
 import { type GenericDocument, getFunctionAddress, type UserIdentity } from "convex/server";
 import { ConvexError, convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/values";
 
-import * as asks from "../../src/component/asks";
 import * as chunks from "../../src/component/chunks";
 import * as contracts from "../../src/component/contracts";
 import * as directory from "../../src/component/directory";
@@ -292,7 +291,6 @@ export class Registry {
     private readonly contexts: Readonly<Record<string, number>> = {},
   ) {
     for (const [module, exports] of Object.entries({
-      asks,
       chunks,
       contracts,
       directory,

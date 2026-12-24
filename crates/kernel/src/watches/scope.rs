@@ -34,11 +34,6 @@ impl Held {
         &self.canonical.subscription
     }
 
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub(super) fn shared(&self) -> Arc<RemoteSubscription> {
-        Arc::clone(&self.canonical.subscription)
-    }
-
     /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(super) fn same(&self, other: &Self) -> bool {
         self.pull == other.pull && self.canonical == other.canonical

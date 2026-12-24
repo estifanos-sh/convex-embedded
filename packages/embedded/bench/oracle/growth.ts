@@ -51,7 +51,6 @@ import { Retirement } from "../../src/component/retirement";
 import { retire as retireStep } from "../../src/component/steps";
 import { Revisions } from "../../src/component/revision";
 import type { MutationCtx } from "../../src/component/server";
-import { write as asksWrite } from "../../src/component/asks";
 import { Room } from "../../src/component/room";
 import { Skips } from "../../src/component/sequenced/skips";
 import { Admissions, type Signer } from "../../src/component/sequenced/admissions";
@@ -2671,103 +2670,6 @@ export class Growth {
    * retired writer files nothing; a fold's amends of a live writer read none of its slot; and a
    * resend's answer from a receipt with `n` and `10n` refused
    * fields copies them a field, not a field an amend */
-  /** docs/spec/sync/pages.yaml, Unreturned: a root's asks of an earlier session go by pushes, each
-   * deleting what its room allows, and the dead index entries they walk all told grow as the asks
-   * they delete do, never as their square. */
-  static async asked(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const write: unknown = Reflect.get(asksWrite, "_handler");
-    if (typeof write !== "function") throw new TypeError("asks:write registers no handler");
-    const [earlier, current, later] = ["1".repeat(16), "2".repeat(16), "3".repeat(16)];
-    const slot = (tag: string, at: number) => `${tag}${at.toString(16).padStart(16, "0")}`;
-    const [root, other] = ["r".repeat(64), "s".repeat(64)];
-    /** Pushes of session `current` over `rows` asks of `earlier` and `later` each, under `root` and
-     * `other`, until one answers the root swept; `forged` names the `past` of its first push. */
-    const swept = async (
-      rows: number,
-      forged?: string,
-    ): Promise<{ most: number; dead: number; pushes: number; left: number; kept: number }> => {
-      const store = new Versions();
-      store.unlimited = true;
-      await store.write(async (ctx) => {
-        for (const owner of [root, other])
-          for (const tag of [earlier, later])
-            for (let at = 0; at < rows; at += 1)
-              await ctx.db.insert("asks", {
-                slot: slot(tag, at),
-                root: owner,
-                identity: "",
-                digest: "d".repeat(64),
-              });
-      });
-      store.unlimited = false;
-      store.tombs = new Map();
-      let most = 0;
-      let dead = 0;
-      let past = forged;
-      for (let pushes = 1; pushes <= 10 * rows; pushes += 1) {
-        const before = store.counted;
-        const [read, walked] = [before.read, before.dead];
-        const answered: unknown = await store.write(
-          async (ctx) =>
-            await Reflect.apply(write, undefined, [
-              ctx,
-              {
-                root,
-                identity: "",
-                written: [{ slot: slot(current, pushes), digest: "d".repeat(64) }],
-                released: [],
-                sweep: { tag: current, rows: 8, ...(past === undefined ? {} : { past }) },
-              },
-            ]),
-        );
-        most = Math.max(most, store.counted.read - read + store.counted.dead - walked);
-        dead += store.counted.dead - walked;
-        if (Reflect.get(Object(answered), "kind") === "swept") {
-          const docs = await store.write(async (ctx) => await ctx.db.query("asks").collect());
-          const own = docs.filter((doc) => doc.root === root);
-          const ours = own.filter(
-            ({ slot }) => typeof slot === "string" && slot.startsWith(current),
-          );
-          return {
-            most,
-            dead,
-            pushes,
-            left: own.length - ours.length,
-            kept: ours.length + docs.filter((doc) => doc.root === other).length,
-          };
-        }
-        const next: unknown = Reflect.get(Object(answered), "past");
-        past = typeof next === "string" ? next : undefined;
-      }
-      throw new TypeError(`a sweep of ${rows} asks did not end in ${10 * rows} pushes`);
-    };
-    const small = await swept(100);
-    const big = await swept(1000);
-    const [few, many] = [small.dead / 200, big.dead / 2000];
-    let failed = 0;
-    const grown = many > 2 * few + SLACK || small.left + big.left > 0;
-    if (grown) failed += 1;
-    print(
-      `growth: ${grown ? "RED deployment" : "deployment"} pushes sweeping a root's 200 -> 2000 asks of other sessions: dead index entries walked ${small.dead} -> ${big.dead}, ${few.toFixed(2)} -> ${many.toFixed(2)} an ask, the most one push walked ${small.most} -> ${big.most}, over ${small.pushes} -> ${big.pushes} pushes, rows left ${small.left + big.left}`,
-    );
-    // A `past` the device names wrongly, past every row, inside its own session's prefix, between
-    // the earlier and later sessions or of a slot no root holds, costs a walk and keeps every row.
-    for (const [name, forged] of [
-      ["past every slot", "f".repeat(32)],
-      ["in its own session", slot(current, 5)],
-      ["between the sessions", slot(current, 0).replace(current, "2".repeat(15) + "9")],
-      ["before every slot", "0".repeat(32)],
-    ] as const) {
-      const ran = await swept(100, forged);
-      const red = ran.left > 0 || ran.kept !== ran.pushes + 200;
-      if (red) failed += 1;
-      print(
-        `growth: ${red ? "RED deployment" : "deployment"} a sweep whose first push names a past ${name}: rows of other sessions left ${ran.left}, the session's own and another root's kept ${ran.kept} of ${ran.pushes + 200}, over ${ran.pushes} pushes`,
-      );
-    }
-    return { failed };
-  }
-
   static async receipted(
     this: void,
     found: (red: Red) => void,
@@ -5149,7 +5051,6 @@ export class Growth {
    * docs/spec/runtime/limits/transactions.yaml, Query: a page read after its handler's own index
    * ranges reach `PAGE_LIMITS` answered; and Guarded: a run's every crossing of the component
    * refused typed where it cannot start ({@link Replay.spent}); and
-   * docs/spec/sync/pages.yaml, Unreturned: a push's asks never cost its record its transaction ({@link Replay.asked}); and
    * docs/spec/sync/pages.yaml, Chunked: a page whose answer outgrows the return limit while its
    * handler's value fits lands whole from its chunks, one whose value does not refused; and
    * docs/spec/queries/pagination.yaml, Journal: a query no subscription runs pins no end ({@link Replay.journaled}); and
@@ -5203,7 +5104,6 @@ export class Growth {
     );
     const failures = [
       ...(await new Replay(SEED).spent()),
-      ...(await new Replay(SEED).asked()),
       ...(await new Replay(SEED).rewritten()),
       ...(await new Replay(SEED).ended()),
       ...(await new Replay(SEED).skimmed()),

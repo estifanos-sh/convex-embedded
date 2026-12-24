@@ -5,9 +5,9 @@ use std::ffi::c_int;
 use std::collections::BTreeSet;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use value::{Tag, Value, Writer};
+use value::{Tag, Writer};
 
-use crate::engine::{asked, rebuilt, state};
+use crate::engine::{asked, state};
 use crate::port::{Handed, Kind, Stands, asked as op};
 use crate::sys::{self, JSAtom, JSContext, JSValue};
 
@@ -32,8 +32,6 @@ struct Open {
     /// docs/spec/fields/disclosure.yaml, Accessors
     marked: Vec<(Box<str>, Box<str>)>,
     batches: Vec<Batch>,
-    /// docs/spec/sync/pages.yaml, Unreturned
-    handed: FxHashMap<usize, usize>,
 }
 
 /// docs/spec/fields/disclosure.yaml, Unbuilt
@@ -49,31 +47,13 @@ struct Batch {
 /// docs/spec/fields/disclosure.yaml, Unbuilt
 struct Unread {
     key: JSAtom,
-    root: Box<str>,
     names: Box<[Box<str>]>,
     getter: JSValue,
     setter: JSValue,
     rows: BTreeSet<u32>,
-    carried: FxHashMap<u32, Carried>,
+    carried: FxHashMap<u32, JSValue>,
     assigned: FxHashSet<u32>,
-    /// docs/spec/sync/pages.yaml, Unreturned
-    read: FxHashMap<u32, Box<[u8]>>,
     asked: bool,
-}
-
-/// docs/spec/sync/pages.yaml, Unreturned
-struct Carried {
-    value: JSValue,
-    bytes: Box<[u8]>,
-}
-
-impl Default for Carried {
-    fn default() -> Self {
-        Self {
-            value: JSValue::UNDEFINED,
-            bytes: Box::default(),
-        }
-    }
 }
 
 const GET: c_int = 0;
@@ -90,7 +70,6 @@ impl Disclosure {
                 mutation: kind == Kind::Mutation,
                 marked: Vec::new(),
                 batches: Vec::new(),
-                handed: FxHashMap::default(),
             });
         }
         release(ctx, ended);
@@ -108,7 +87,6 @@ impl Disclosure {
         value: JSValue,
         handed: &Handed,
         under: &str,
-        bytes: (&[u8], bool),
     ) -> Result<(), ()> {
         let disclosure = &state(ctx).disclosure;
         let generation = disclosure.generation;
@@ -123,7 +101,6 @@ impl Disclosure {
             return Ok(());
         }
         let documents = documents(ctx, value, under);
-        let copies = copies(bytes, under, open.mutation, handed);
         let batch = open.batches.len();
         let mut made = Batch {
             table: handed.table.as_str().into(),
@@ -174,7 +151,7 @@ impl Disclosure {
                 // SAFETY: docs/spec/runtime/engine.yaml, Freed
                 unsafe {
                     if stands == Stands::Held {
-                        carry(ctx, row, unread, place, (copies.get(index), &root.key));
+                        carry(ctx, row, unread, place);
                     }
                     if sys::JS_DefinePropertyGetSet(
                         ctx,
@@ -204,8 +181,6 @@ impl Disclosure {
         }
         match &mut state(ctx).disclosure.run {
             Run::Open(open) => {
-                open.handed
-                    .extend(made.places.keys().map(|&row| (row, batch)));
                 open.batches.push(made);
             }
             Run::Closed => free(ctx, made),
@@ -257,14 +232,12 @@ impl Unread {
             }
             Some(Self {
                 key,
-                root: root.key.as_str().into(),
                 names: root.names.iter().map(|name| name.as_str().into()).collect(),
                 getter,
                 setter,
                 rows: BTreeSet::new(),
                 carried: FxHashMap::default(),
                 assigned: FxHashSet::default(),
-                read: FxHashMap::default(),
                 asked: false,
             })
         }
@@ -288,71 +261,10 @@ fn documents(ctx: *mut JSContext, value: JSValue, under: &str) -> Vec<JSValue> {
 }
 
 /// docs/spec/fields/disclosure.yaml, Accessors
-fn carry(
-    ctx: *mut JSContext,
-    row: JSValue,
-    unread: &mut Unread,
-    place: u32,
-    (copy, key): (Option<&Value>, &str),
-) {
+fn carry(ctx: *mut JSContext, row: JSValue, unread: &mut Unread, place: u32) {
     // SAFETY: docs/spec/runtime/engine.yaml, Freed
     let value = unsafe { sys::JS_GetProperty(ctx, row, unread.key) };
-    let bytes = copy
-        .and_then(|document| document.get(key))
-        .map_or_default(|field| field.encode().into_boxed_slice());
-    unread.carried.insert(place, Carried { value, bytes });
-}
-
-/// docs/spec/sync/pages.yaml, Unreturned
-fn copies((bytes, row): (&[u8], bool), under: &str, mutation: bool, handed: &Handed) -> Vec<Value> {
-    if mutation || !handed.stands.contains(&Stands::Held) {
-        return Vec::new();
-    }
-    let Ok(decoded) = Value::decode(bytes) else {
-        return Vec::new();
-    };
-    let held = if row {
-        decoded
-    } else {
-        match decoded {
-            Value::Object(mut object) => object.remove(under).unwrap_or(Value::Null),
-            _ => Value::Null,
-        }
-    };
-    match held {
-        Value::Array(items) => items,
-        held => vec![held],
-    }
-}
-
-/// docs/spec/sync/pages.yaml, Unreturned
-fn valued(bytes: &[u8], asking: &[u32], copying: bool) -> FxHashMap<u32, Box<[u8]>> {
-    if !copying {
-        return FxHashMap::default();
-    }
-    let Ok(decoded) = Value::decode(bytes) else {
-        return FxHashMap::default();
-    };
-    let (Some(Value::Array(at)), Some(Value::Array(values))) =
-        (decoded.get("at"), decoded.get("values"))
-    else {
-        return FxHashMap::default();
-    };
-    at.iter()
-        .zip(values)
-        .filter_map(|(at, value)| {
-            let Value::Float64(at) = at else {
-                return None;
-            };
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "docs/spec/fields/disclosure.yaml, Unbuilt"
-            )]
-            let index = *at as usize;
-            Some((*asking.get(index)?, value.encode().into_boxed_slice()))
-        })
-        .collect()
+    unread.carried.insert(place, value);
 }
 
 fn identity(ctx: *mut JSContext, row: JSValue) -> Option<(Box<str>, f64)> {
@@ -510,14 +422,12 @@ fn set(
 
 /// docs/spec/fields/disclosure.yaml, Accessors, Unbuilt
 fn take(ctx: *mut JSContext, this: JSValue, batch: usize, root: usize) -> Result<Option<Read>, ()> {
-    let (place, copying) = match &state(ctx).disclosure.run {
-        Run::Open(open) => (
-            open.batches
-                .get(batch)
-                .and_then(|batch| batch.places.get(&(this.ptr() as usize)).copied()),
-            !open.mutation,
-        ),
-        Run::Closed => (None, false),
+    let place = match &state(ctx).disclosure.run {
+        Run::Open(open) => open
+            .batches
+            .get(batch)
+            .and_then(|batch| batch.places.get(&(this.ptr() as usize)).copied()),
+        Run::Closed => None,
     };
     let own = if place.is_none() {
         identity(ctx, this).map(|(id, _)| id)
@@ -541,8 +451,7 @@ fn take(ctx: *mut JSContext, this: JSValue, batch: usize, root: usize) -> Result
         && let Some(carried) = unread.carried.remove(&place)
     {
         unread.rows.remove(&place);
-        unread.read.insert(place, carried.bytes);
-        hand_over(ctx, &handed.rows, place, key, carried.value);
+        hand_over(ctx, &handed.rows, place, key, carried);
         for name in &unmarked {
             disclose(ctx, &table, name)?;
         }
@@ -563,14 +472,14 @@ fn take(ctx: *mut JSContext, this: JSValue, batch: usize, root: usize) -> Result
     for name in &unmarked {
         disclose(ctx, &table, name)?;
     }
-    let (mut read, pending, mut bytes) = if asking.is_empty() {
+    let (mut read, pending) = if asking.is_empty() {
         Default::default()
     } else {
-        let (answer, bytes) = built(ctx, &table, &ids, &times, &names, reader.as_deref())?;
+        let answer = built(ctx, &table, &ids, &times, &names, reader.as_deref())?;
         let (read, pending) = answered(ctx, answer, &asking);
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_FreeValue(ctx, answer) };
-        (read, pending, valued(&bytes, &asking, copying))
+        (read, pending)
     };
     let mut reading = None;
     if let Run::Open(open) = &mut state(ctx).disclosure.run
@@ -587,20 +496,14 @@ fn take(ctx: *mut JSContext, this: JSValue, batch: usize, root: usize) -> Result
                 continue;
             }
             let carried = match read.remove(&at) {
-                Some(value) => Carried {
-                    value,
-                    bytes: bytes.remove(&at).unwrap_or_default(),
-                },
-                None => unread.carried.remove(&at).unwrap_or_default(),
+                Some(value) => value,
+                None => unread.carried.remove(&at).unwrap_or(JSValue::UNDEFINED),
             };
             if place.is_some_and(|place| place != at) {
                 unread.carried.insert(at, carried);
                 left.insert(at);
             } else {
-                if place == Some(at) {
-                    unread.read.insert(at, carried.bytes);
-                }
-                hand_over(ctx, &handed.rows, at, key, carried.value);
+                hand_over(ctx, &handed.rows, at, key, carried);
             }
         }
         reading = Some(place.is_none_or(|place| !left.contains(&place)));
@@ -644,68 +547,6 @@ fn hand_over(ctx: *mut JSContext, rows: &[JSValue], at: u32, key: JSAtom, value:
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_FreeValue(ctx, value) };
     }
-}
-
-/// docs/spec/sync/pages.yaml, Unreturned
-pub(crate) fn read(ctx: *mut JSContext, row: JSValue, root: &str) -> JSValue {
-    let original = match &state(ctx).disclosure.run {
-        Run::Open(open) => {
-            let at = row.ptr() as usize;
-            open.handed
-                .get(&at)
-                .and_then(|&batch| open.batches.get(batch))
-                .and_then(|batch| {
-                    let place = batch.places.get(&at)?;
-                    let unread = batch
-                        .roots
-                        .iter()
-                        .flatten()
-                        .find(|unread| &*unread.root == root)?;
-                    unread.read.get(place).cloned()
-                })
-        }
-        Run::Closed => None,
-    };
-    let Some(original) = original else {
-        return JSValue::NULL;
-    };
-    let mut value = rebuilt(ctx, &original);
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe { sys::JS_NewArrayFrom(ctx, 1, &raw mut value) }
-}
-
-/// docs/spec/sync/pages.yaml, Unreturned
-pub(crate) fn roots(ctx: *mut JSContext, row: JSValue) -> JSValue {
-    let Run::Open(open) = &state(ctx).disclosure.run else {
-        return JSValue::NULL;
-    };
-    let at = row.ptr() as usize;
-    let Some(batch) = open
-        .handed
-        .get(&at)
-        .and_then(|&batch| open.batches.get(batch))
-    else {
-        return JSValue::NULL;
-    };
-    let Some(&place) = batch.places.get(&at) else {
-        return JSValue::NULL;
-    };
-    let mut names: Vec<JSValue> = batch
-        .roots
-        .iter()
-        .flatten()
-        .filter(|unread| unread.rows.contains(&place))
-        .map(|unread| text(ctx, &unread.root))
-        .collect();
-    let Ok(count) = c_int::try_from(names.len()) else {
-        for name in names {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, name) };
-        }
-        return JSValue::NULL;
-    };
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe { sys::JS_NewArrayFrom(ctx, count, names.as_mut_ptr()) }
 }
 
 fn unmarked(
@@ -754,7 +595,7 @@ fn kept(
     let Some((id, time)) = identity(ctx, this) else {
         return Ok(None);
     };
-    let (answer, _) = built(
+    let answer = built(
         ctx,
         &table,
         std::slice::from_ref(&id),
@@ -793,7 +634,7 @@ fn disclose(ctx: *mut JSContext, table: &str, field: &str) -> Result<(), ()> {
     out.str("table");
     out.byte(Tag::STRING);
     out.str(table);
-    let (answer, _) = asked(ctx, op::DISCLOSE, &out.finish())?;
+    let answer = asked(ctx, op::DISCLOSE, &out.finish())?;
     // SAFETY: docs/spec/runtime/engine.yaml, Freed
     unsafe { sys::JS_FreeValue(ctx, answer) };
     Ok(())
@@ -807,7 +648,7 @@ fn built(
     times: &[f64],
     names: &[Box<str>],
     reader: Option<&str>,
-) -> Result<(JSValue, Box<[u8]>), ()> {
+) -> Result<JSValue, ()> {
     let mut out = Writer::new();
     out.byte(Tag::OBJECT);
     out.count(4 + usize::from(reader.is_some()));
@@ -921,7 +762,7 @@ fn free(ctx: *mut JSContext, batch: Batch) {
         }
         for unread in batch.roots.into_iter().flatten() {
             for (_, carried) in unread.carried {
-                sys::JS_FreeValue(ctx, carried.value);
+                sys::JS_FreeValue(ctx, carried);
             }
             sys::JS_FreeValue(ctx, unread.getter);
             sys::JS_FreeValue(ctx, unread.setter);

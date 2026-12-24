@@ -762,7 +762,12 @@ fn meet(
                 ));
             }
             store
-                .step(&mut |_| store.result().unreturned(&[(NOTES, &note(at))]).map(drop))
+                .step(&mut |_| {
+                    store
+                        .result()
+                        .withheld(&[(NOTES, &note(at))], Some(&|_| true))
+                        .map(drop)
+                })
                 .err()
         }
         Flaw::Frame | Flaw::Tail | Flaw::Format | Flaw::Mixed => None,

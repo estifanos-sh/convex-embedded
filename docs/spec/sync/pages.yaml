@@ -102,32 +102,31 @@ Nested:
 Watch:
   rule: >-
     One change runs each query it invalidates or newly subscribes once, however many devices hold
-    the same read (Caller), and the cost never grows with what a device holds that the change did not
-    touch. A page's queries are its open and, where its answer names more than one chunk, a set of
-    one a chunk (Chunked). Each of their runs is the page's query's own run, whole, in the read's
+    the same read (Caller), and the cost never grows with what a device holds that the change did
+    not touch. A page's queries are its open and, where its answer names more than one chunk, a set
+    of one a chunk (Chunked). Each of their runs is the page's query's own run, whole, in the read's
     transaction, in addition to the one crossing a read makes (Reduced). That crossing is the price
-    of the secret staying in the component, paid once a call. So a page's watch
-    is its open (its query's read, kind `open`, Transport), whose arguments are its query's own and
-    name nothing of the device: no answer changes them, so a device subscribes a page once, with
-    its open, and Convex runs it again only when a document or range its run read changes, never
-    adding or removing a subscription for a change or an answer but the chunk sets Chunked
-    replaces, and identical requests share one subscription key (Caller). A rerun answers the span
-    its subscription's journal pins (queries/pagination.yaml, Journal). A page is answered only by
-    its open: a page refused or owed runs again as its own open with its own Convex arguments
-    (Owed), and a field's tail is its own read under the field's capability, never a page's
-    (fields/feeds.yaml, Tail). Each answer is the run's
-    whole result at its snapshot, as a Convex query's is (Stateless): every row in page order,
-    whole as an open's (Lean), its withheld rows named by no more than its result's digest
-    (Unreturned). The device names each
-    row's fingerprint and lands the answer against its store, writing only the rows whose
-    fingerprints differ (Unchanged). An answer lands once its transition is past the device's own pushes' fence: Convex
-    holds every result of a transition valid at the version it reaches and transitions only
-    advance, so a landed answer is never older than one the page held, and a row a newer push wrote
-    answers over it until released (Applied). A keystroke into a collaborative field changes no
-    page, for its push writes no row (fields/log.yaml, Hold): other devices see it through the
-    field's feed, and the settle's render of the row reruns the pages that read the row once a
-    settle, as one plain write of the row would. A row whose field needs a later bound than any
-    change handed is read again on its own (fields/log.yaml, Reread).
+    of the secret staying in the component, paid once a call. So a page's watch is its open (its
+    query's read, kind `open`, Transport), whose arguments are its query's own and name nothing of
+    the device: no answer changes them, so a device subscribes a page once, with its open, and
+    Convex runs it again only when a document or range its run read changes, never adding or
+    removing a subscription for a change or an answer but the chunk sets Chunked replaces, and
+    identical requests share one subscription key (Caller). A rerun answers the span its
+    subscription's journal pins (queries/pagination.yaml, Journal). A page is answered only by its
+    open: a page refused or owed runs again as its own open with its own Convex arguments (Owed),
+    and a field's tail is its own read under the field's capability, never a page's
+    (fields/feeds.yaml, Tail). Each answer is the run's whole result at its snapshot, as a Convex
+    query's is (Stateless): every row in page order, whole as an open's (Lean), its withheld rows
+    told by no more than its result's mark (Unreturned). The device names each row's fingerprint and
+    lands the answer against its store, writing only the rows whose fingerprints differ (Unchanged).
+    An answer lands once its transition is past the device's own pushes' fence: Convex holds every
+    result of a transition valid at the version it reaches and transitions only advance, so a landed
+    answer is never older than one the page held, and a row a newer push wrote answers over it until
+    released (Applied). A keystroke into a collaborative field changes no page, for its push writes
+    no row (fields/log.yaml, Hold): other devices see it through the field's feed, and the settle's
+    render of the row reruns the pages that read the row once a settle, as one plain write of the
+    row would. A row whose field needs a later bound than any change handed is read again on its own
+    (fields/log.yaml, Reread).
   from:
     [
       Stateless,
@@ -168,15 +167,13 @@ Caller:
     A page's run is shared across callers as Convex's query cache shares a run: for reads of one
     function, arguments and journal, and of one identity only where the run observed it. So a read
     carries nothing of its device that the page's own arguments lack until it holds something to
-    carry (its scope, sync/peers.yaml, Scope; the rows it knows, Known; its withheld digest and
-    slot, Unreturned),
-    and a run observes the identity only if its handler or any query it calls, at any depth, read
-    it or a capability binds it (fields/disclosure.yaml, Capability: a rendered field's capability
-    seals the identity). An
-    observation in a call that then threw counts though its caller caught the throw,
-    so a nested answer and a nested throw each say whether they observed it: a watch of a page that
-    observes none and renders no field is one run for every caller watching its span, and any other
-    is one run a caller. A plain call of a replicated query (a Convex client's, or any function's
+    carry (its scope, sync/peers.yaml, Scope; the rows it knows, Known), and a run observes the
+    identity only if its handler or any query it calls, at any depth, read it or a capability binds
+    it (fields/disclosure.yaml, Capability: a rendered field's capability seals the identity). An
+    observation in a call that then threw counts though its caller caught the throw, so a nested
+    answer and a nested throw each say whether they observed it: a watch of a page that observes
+    none and renders no field is one run for every caller watching its span, and any other is one
+    run a caller. A plain call of a replicated query (a Convex client's, or any function's
     `runQuery`) answers its handler's value alone, which holds no capability, so it renders
     unsealed, reading no secret.
   from: [principles.Cost, principles.Authorization]
@@ -308,64 +305,25 @@ Unreturned:
     A device holds what its queries return, as a Convex client does. A row the run read or was
     handed, a nested query's with the rest, is returned when the result holds, at any depth, an
     object whose `_id` is the row's and that holds every key of the row, system fields included, at
-    the row's value, other keys allowed; a revision is returned the same way by its `revId` and
-    what the run was handed. No value or text is matched and no object's identity used: a projection, a
-    derived value, a redacted stub and a row with a key deleted are not returned, a row one of
-    whose fields the result does not hold is not whole, and neither is one holding a collaborative
-    field the run never read (fields/disclosure.yaml, Lazy, Returned), whatever value the result
-    holds in its place. The test runs once, over the top-level run's joined rows, and is one
-    function the deployment and the device both run. Every other row is withheld: the answer carries nothing of it, neither its
-    table nor its id, no change, fingerprint, member, body, lineage, manifest, capability or file,
-    and its result's part answers one bit of them. The page's read names the digest, under the
-    domain `remote/unreturned`, of the sorted set of the `table|id` texts of the hosted rows the
-    device's latest run that read such a row read and did not return (`withheld`), absent until one
-    did and kept, like the query's journal (queries/pagination.yaml, Journal), past the session
-    that held it while the query stays watched and the store stands in the partition the run read
-    (sync/auth/partitions.yaml, Session), and, once the device holds that digest, a fresh
-    slot it draws for each subscription of the
-    read (`slot`): a read that withheld nothing carries no slot, so equal reads share one run
-    (Caller), and the first digest the device holds for a read subscribes each of the read's
-    watches again, once, with its slot. Each change of it rides the device's next push, which
-    records it as the slot's ask (`asks`, keyed by slot,
-    holding its writer's root, the caller's token and digest) in the push's own transaction. A
-    writer's root is the one its admission row names, which every rotation of its replica keeps,
-    and for a writer that has admitted no record, the root its push names, where the last writer
-    that root filed was filed under the caller (mutations/admission.yaml, Bound), the push recording
-    the writer as that root's heir, once, so asks a fresh writer stages are paid by its first push,
-    whether or not that push holds a record. Until a record files the writer, a push of it naming
-    another root or identity than its heir's pays none, that record's push included; its retirement,
-    before or after its first record, deletes the rows of its heir's root and of the root its
-    ancestry files, as a filed writer's does; a push pays
-    none where its crossing refused its binding, found its writer retired or ended before admitting
-    a record, or found its root's last writer filed under another identity or none, so that write's
-    one rerun answers it; the read takes its slot's ask over its argument where its handler read no
-    identity (Caller) or the ask's token is the caller's, and a later change never subscribes the
-    read again. A push carries the asks the
-    argument room its records leave holds, and the deployment writes as many of them as its call's
-    transaction has room for, in order, and answers how many; the rest ride a later push. A slot is
-    its holder's to write: each write lands over whatever its row held, another root's included,
-    and a push is told an ask paid only for a write that landed, so a root a later holder displaced
-    reads that holder's ask, never its own. A slot a push carried or paid is released when the last watch
-    standing on it ends, its session's close among them, whether or not that push answered, and a
-    later push deletes its root's row; every slot a session draws starts with that session's own
-    prefix, and its pushes delete, in the room left, its root's rows of any other prefix until none
-    is left, so a root's rows are its live watches' and the retirement of any of its writers deletes
-    the rest. A push that leaves some answers the last slot it deleted, which the device's next push
-    names back to start past (principles.yaml, Cost); the deployment takes it only as where to
-    start, within the root the push binds, never one of the session's own prefix, and answers the
-    root swept only from a push that started from its first row, so a slot named wrongly costs a
-    walk and leaves no row for good. Until that push answers, the page answers `withheld` against
-    the ask it holds, so the device shows the deployment's live answers and runs nothing over the
-    page (queries/watches.yaml, Holds): after a write the device could not run (mutations/online.yaml, Deployment) or another
-    client's write changes the set, the device's next write onto that page renders only once its
-    push answers, one round trip later. The part answers nothing when the run withheld no
-    row, `withheld` when the digest of the set it withheld is not the one asked, and otherwise the
-    digest asked (`asked`). That bit is the one disclosure a withheld row makes: it answers whether
-    the digest asked, which a device may guess, names exactly the set the run withheld, each guess
-    costing a push, and a change to the withheld rows reaches the device only
-    where it flips the bit. The deployment
-    keeps what the run read in Convex's subscription of the read, which runs it again when such a
-    row changes.
+    the row's value, other keys allowed; a revision is returned the same way by its `revId` and what
+    the run was handed. No value or text is matched and no object's identity used: a projection, a
+    derived value, a redacted stub and a row with a key deleted are not returned, a row one of whose
+    fields the result does not hold is not whole, and neither is one holding a collaborative field
+    the run never read (fields/disclosure.yaml, Lazy, Returned), whatever value the result holds in
+    its place. The test runs once, on the deployment, over the top-level run's joined rows. Every
+    other row is withheld: the answer carries nothing of it, neither its table nor its id, no
+    change, fingerprint, member, body, lineage, manifest, capability or file. Its result's part
+    carries one mark of how the run came by them (`withheld`): `scan` where a range, a page, a
+    search or a revision list handed the run one, or a `.unique()` threw over more than one, though
+    its handler catches the throw, `unique` where a `.unique()` found one alone, `both` where each
+    did, and none otherwise. A row a query's own `.filter` dropped was handed to no run and sets
+    none. A row read by its id sets no mark, for the device's own run names that id
+    (queries/watches.yaml, Unreturned). So an answer tells its caller at most two bits about
+    withheld rows, whatever it asked, with no third mark, and a read names nothing of what a run
+    withheld. A range keyed by a value the caller chose is an existence test for that key, and a
+    `.unique()` one of existence and multiplicity: none, one or many. A change to withheld rows
+    reaches the device only where it flips a mark. The deployment keeps what the run read in
+    Convex's subscription of the read, which runs it again when such a row changes.
   from: [Fingerprint, principles.Authorization, principles.Convex]
   source:
     - name: Convex sync protocol
@@ -478,22 +436,20 @@ Attempt:
 
 Stateless:
   rule: >-
-    No page result is stored; slot metadata is collected (Unreturned). An open and its rerun are
-    each a query, answering what its run returns under the caller and writing nothing, and reading
-    no component state but the fields it renders, its slot's ask (Unreturned) and the keys its
-    capabilities are sealed under (Sealed), so a page is the device's alone; every open makes the
-    one component call that reads its keys and refuses a state of another contract (Sealed), an
-    answer sending a collaborative field seals its
-    capabilities with those keys over the row's hosted id (fields/lineage.yaml, FieldRef), reading
-    nothing per row, and its index ranges beside that call are Convex's own run of its query's.
-    What pins a page's span is Convex's journal, which the device holds (queries/pagination.yaml,
-    Journal); the device names its pages and subscribes each again with its journal, and a
-    deployment restored from a backup is caught up by every watch its restore runs again, as a
-    reopened store is (CatchUp). So a page discloses exactly what its run returns to the caller who
-    ran it, an answer held while the caller's identity changes is dropped (sync/auth/switch.yaml,
-    Ends), and a read reads no identity of its own. An open and a re-run name no replica, so the
-    same open or re-run from devices Convex answers alike (Caller) is one cached run, as the same
-    query of Convex's clients is.
+    No page result is stored. An open and its rerun are each a query, answering what its run returns
+    under the caller and writing nothing, and reading no component state but the fields it renders
+    and the keys its capabilities are sealed under (Sealed), so a page is the device's alone; every
+    open makes the one component call that reads its keys and refuses a state of another contract
+    (Sealed), an answer sending a collaborative field seals its capabilities with those keys over
+    the row's hosted id (fields/lineage.yaml, FieldRef), reading nothing per row, and its index
+    ranges beside that call are Convex's own run of its query's. What pins a page's span is Convex's
+    journal, which the device holds (queries/pagination.yaml, Journal); the device names its pages
+    and subscribes each again with its journal, and a deployment restored from a backup is caught up
+    by every watch its restore runs again, as a reopened store is (CatchUp). So a page discloses
+    exactly what its run returns to the caller who ran it, an answer held while the caller's
+    identity changes is dropped (sync/auth/switch.yaml, Ends), and a read reads no identity of its
+    own. An open and a re-run name no replica, so the same open or re-run from devices Convex
+    answers alike (Caller) is one cached run, as the same query of Convex's clients is.
   from: [principles.Authorization, principles.Cost, principles.Convex]
 
 Withheld:
@@ -808,12 +764,11 @@ Priced:
     charges its crossing (Reduced): the `_modules` read of every module the crossed component
     entry's static imports reach, itself among them, and the three its initialization reads
     (runtime/bundler.yaml, Counted), so 4 for an entry importing nothing, then the entry's one read
-    of the stamp's row, which answers both the stamp it refuses another contract by and the keys
-    it hands (Sealed), and for a read naming a slot, the one read of that slot's ask in the same
-    entry (Unreturned). The crossed entry imports only what it reads, so an import that grows its
-    graph is a cost the read shows, and the scale bench holds a page's read to its handler's run
-    beside that price.
-  from: [Reduced, Sealed, Unreturned, runtime/bundler.Counted, principles.Cost]
+    of the stamp's row, which answers both the stamp it refuses another contract by and the keys it
+    hands (Sealed). The crossed entry imports only what it reads, so an import that grows its graph
+    is a cost the read shows, and the scale bench holds a page's read to its handler's run beside
+    that price.
+  from: [Reduced, Sealed, runtime/bundler.Counted, principles.Cost]
   source:
     - name: Convex module loading
       what: >-

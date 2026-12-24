@@ -221,8 +221,8 @@ pub(crate) struct Reads {
     pub(crate) unreached: bool,
     /// docs/spec/queries/watches.yaml, Unreturned
     pub(crate) unreturned: bool,
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub(crate) returned: Option<rustc_hash::FxHashSet<std::sync::Arc<str>>>,
+    /// docs/spec/queries/watches.yaml, Unreturned
+    pub(crate) unmatched: bool,
     /// docs/spec/fields/sealed.yaml, Served
     pub(crate) opened: Opened,
     /// docs/spec/fields/sealed.yaml, Served
@@ -281,7 +281,7 @@ impl Reads {
             waiting: false,
             unreached: false,
             unreturned: false,
-            returned: None,
+            unmatched: false,
             opened: Opened::Unopened,
             refusals: Vec::new(),
             asked: tracker::Copied::default(),
@@ -912,8 +912,8 @@ fn unbounded_text(name: &str, crossed: &str) -> String {
 
 fn reads_of(state: &mut State, unreached: bool) -> Reads {
     let mut tracker = std::mem::take(&mut state.tracker);
-    let returned = tracker.returned.take();
-    let (waiting, foreign, unreturned) = (tracker.waiting, tracker.foreign, tracker.unreturned);
+    let (waiting, foreign) = (tracker.waiting, tracker.foreign);
+    let (unreturned, unmatched) = (tracker.unreturned, tracker.unmatched);
     let opened = std::mem::take(&mut tracker.opened);
     let refusals = std::mem::take(&mut tracker.refusals);
     let asked = std::mem::take(&mut tracker.asked);
@@ -927,7 +927,7 @@ fn reads_of(state: &mut State, unreached: bool) -> Reads {
         waiting,
         unreached,
         unreturned,
-        returned,
+        unmatched,
         opened,
         refusals,
         asked,

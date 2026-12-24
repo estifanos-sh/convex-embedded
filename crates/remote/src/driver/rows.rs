@@ -120,8 +120,6 @@ struct PageWatch {
     /// docs/spec/sync/hosted.yaml, Printed
     printed: Option<Box<[String]>>,
     first: First,
-    /// docs/spec/sync/pages.yaml, Unreturned
-    slot: Option<[u8; 16]>,
 }
 
 /// docs/spec/sync/hosted.yaml, Printed
@@ -188,15 +186,6 @@ pub(crate) struct HeldPage {
     seam: Option<Value>,
     /// docs/spec/queries/pagination.yaml, Journal
     journal: Option<Box<str>>,
-    /// docs/spec/sync/pages.yaml, Unreturned
-    slot: Option<Slotted>,
-}
-
-/// docs/spec/sync/pages.yaml, Unreturned
-#[derive(Debug, Clone, Copy)]
-struct Slotted {
-    slot: Option<[u8; 16]>,
-    sent: Option<value::Digest>,
 }
 
 /// docs/spec/sync/peers.yaml, Switched
@@ -574,7 +563,6 @@ impl HeldPage {
             currency: Currency::Unread,
             seam: page.seam,
             journal: page.journal.map(String::into_boxed_str),
-            slot: None,
         }
     }
 
@@ -598,9 +586,7 @@ impl HeldPage {
             function: self.function().to_owned(),
             args: self.args().clone(),
             scoped: Vec::new(),
-            withheld: None,
             known: Vec::new(),
-            slot: None,
         }
         .seam()
     }
@@ -652,7 +638,6 @@ impl HeldPage {
             currency: Currency::Unread,
             seam: self.seam.clone(),
             journal: self.journal.clone(),
-            slot: self.slot,
         }
     }
 
@@ -1828,12 +1813,9 @@ impl RowsLane {
         pulls: &mut PullLane,
     ) -> RemoteResult<()> {
         let scope = &mut pulls.scope;
-        // docs/spec/queries/pagination.yaml, Journal; docs/spec/sync/pages.yaml, Unreturned
+        // docs/spec/queries/pagination.yaml, Journal
         if !std::mem::replace(&mut self.scoped, true) {
-            let partition = session.store.partition()?;
-            session
-                .ops
-                .scoped(partition, &|key| scope.get(key).is_some());
+            session.ops.scoped(&|key| scope.get(key).is_some());
         }
         self.unread.append(&mut scope.unread());
         for key in left {
@@ -1845,7 +1827,7 @@ impl RowsLane {
             self.ledger.leave(key);
             self.unreread(key);
             self.repinning.remove(key);
-            session.ops.unnamed(key);
+            session.ops.journaled(key, None);
             self.stirred_behind.insert(key.clone());
         }
         for key in left {
@@ -2595,9 +2577,6 @@ impl RowsLane {
 
     pub(crate) fn clear(&mut self, session: &mut Session) {
         for watch in std::mem::take(&mut self.watches).into_values() {
-            if let Some(slot) = &watch.slot {
-                session.asks.disown(slot);
-            }
             session.base.unsubscribe(watch.subscriber_id);
         }
         self.tails.clear(session);
@@ -3067,21 +3046,16 @@ impl RowsLane {
         start: Start,
         own: bool,
     ) -> RemoteResult<()> {
-        let slot = Self::slotted(session, key);
-        let opened = self.begin(names, key, subscription, (start, slot));
+        let opened = self.begin(names, key, subscription, start);
         self.send(session, opened, own)
     }
 
     fn send(
         &mut self,
         session: &mut Session,
-        (mut held, mut open, pin): Opened,
+        (held, open, pin): Opened,
         own: bool,
     ) -> RemoteResult<()> {
-        open.withheld = session.ops.unreturned(&held.scope);
-        if let Some(slotted) = held.slot.as_mut() {
-            slotted.sent = open.withheld;
-        }
         self.pins.insert(held.scope.clone(), pin);
         self.asked.insert(held.scope.clone());
         self.owning += usize::from(own);
@@ -3103,7 +3077,7 @@ impl RowsLane {
         names: &mut dyn Namer,
         key: &Key,
         subscription: &Arc<RemoteSubscription>,
-        (start, slot): (Start, Option<[u8; 16]>),
+        start: Start,
     ) -> Opened {
         let pin = Self::pin(subscription);
         let own_args = match start {
@@ -3131,7 +3105,6 @@ impl RowsLane {
             currency: Currency::Unread,
             seam: None,
             journal: None,
-            slot: Some(Slotted { slot, sent: None }),
         };
         let mut held = held;
         let spent = self
@@ -3149,9 +3122,7 @@ impl RowsLane {
             function: held.function().to_owned(),
             args: held.args().to_owned(),
             scoped: Vec::new(),
-            withheld: None,
             known: held.printed(names),
-            slot,
         };
         (held, open, pin)
     }
@@ -3252,11 +3223,10 @@ impl RowsLane {
         let Some(held) = self.pages.get(&page_id) else {
             return Err(RemoteError::protocol("a re-run page names no query"));
         };
-        let (function, args, prints, withheld, known) = (
+        let (function, args, prints, known) = (
             held.function().to_owned(),
             held.args().clone(),
             held.prints.spell(names)?,
-            session.ops.unreturned(&held.scope),
             held.printed(names),
         );
         let scoped = Self::projected(session, &prints)?;
@@ -3264,8 +3234,6 @@ impl RowsLane {
             function,
             args,
             scoped,
-            withheld,
-            slot: None,
             known,
         };
         self.request(session, &request, Then::Rerun { page_id })?;
@@ -3404,43 +3372,24 @@ impl RowsLane {
             let (Some(stamp), Some(page)) = (stamp, self.pages.get(&page_id)) else {
                 continue;
             };
-            let Some(Slotted { slot, sent }) = page.slot else {
-                continue;
-            };
-            if !self.unwatched.contains(&page_id)
-                || !matches!(page.seam, Some(Value::Object(_)))
-                || (slot.is_none() && session.ops.unreturned(&page.scope).is_some())
-            {
+            if !self.unwatched.contains(&page_id) || !matches!(page.seam, Some(Value::Object(_))) {
                 continue;
             }
             let Some(subscriber_id) = session.base.share(subscriber) else {
                 continue;
             };
-            if let Some(slot) = slot {
-                session.asks.own(slot);
-                if let Some(latest) = session.ops.unreturned(&page.scope)
-                    && Some(latest) != sent
-                {
-                    session.asks.stage(&slot, latest);
-                }
-            }
             let watch = Box::new(PageWatch {
                 subscriber_id,
                 span: PageWatch::span(page),
                 taken: NonZeroU64::new(stamp),
                 printed: None,
                 first: First::Taken,
-                slot,
             });
             self.unwatched.remove(&page_id);
             self.printed.remove(&page_id);
             self.watching
                 .insert((subscriber_id.query(), Arc::clone(&page_id)));
-            if let Some(replaced) = self.watches.insert(Arc::clone(&page_id), watch)
-                && let Some(slot) = &replaced.slot
-            {
-                session.asks.disown(slot);
-            }
+            self.watches.insert(Arc::clone(&page_id), watch);
             self.applied(&page_id);
         }
         session.base.unsubscribe(subscriber);
@@ -4520,9 +4469,6 @@ impl RowsLane {
     fn unwatch(&mut self, session: &mut Session, page_id: &Arc<str>) -> Option<Box<PageWatch>> {
         let watch = self.watches.remove(page_id)?;
         self.ledger.moved(page_id);
-        if let Some(slot) = &watch.slot {
-            session.asks.disown(slot);
-        }
         session.base.unsubscribe(watch.subscriber_id);
         self.watching
             .remove(&(watch.subscriber_id.query(), Arc::clone(page_id)));
@@ -4547,14 +4493,11 @@ impl RowsLane {
         let Some(page) = self.pages.get(&page_id) else {
             return Ok(());
         };
-        let slot = Self::slotted(session, &page.scope);
         let open = Open {
             function: page.function().to_owned(),
             args: page.args().clone(),
             scoped,
-            withheld: session.ops.unreturned(&page.scope),
             known: page.printed(names),
-            slot,
         };
         let (path, args) = open.read()?;
         let landed = (page.primary() && journal.is_none())
@@ -4576,20 +4519,12 @@ impl RowsLane {
                 First::Taken
             },
             printed,
-            slot,
         });
         self.watching
             .insert((watch.subscriber_id.query(), Arc::clone(&page_id)));
         self.ledger.moved(&page_id);
         self.untaken.insert(Arc::clone(&page_id));
-        if let Some(slot) = slot {
-            session.asks.own(slot);
-        }
-        if let Some(replaced) = self.watches.insert(page_id, watch)
-            && let Some(slot) = &replaced.slot
-        {
-            session.asks.disown(slot);
-        }
+        self.watches.insert(page_id, watch);
         Ok(())
     }
 
@@ -4852,39 +4787,6 @@ impl RowsLane {
             pages::Answer::Refused,
             if again { Names::Held } else { Names::Other },
         )
-    }
-
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub(crate) fn unreturned(
-        &mut self,
-        session: &mut Session,
-        names: &mut dyn Namer,
-        asked: Vec<(Arc<RemoteSubscription>, value::Digest)>,
-    ) -> RemoteResult<()> {
-        let mut unslotted = Vec::new();
-        for (subscription, digest) in asked {
-            let key = Key::of(&subscription);
-            if !session.ops.withheld(&key, digest) {
-                continue;
-            }
-            for (_, page_id) in self.entry_pages(&key) {
-                match self.watches.get(page_id).map(|watch| watch.slot) {
-                    Some(Some(slot)) => session.asks.stage(&slot, digest),
-                    Some(None) => unslotted.push(Arc::clone(page_id)),
-                    None => {}
-                }
-            }
-        }
-        for page_id in unslotted {
-            self.rewatch(session, names, &page_id)?;
-        }
-        Ok(())
-    }
-
-    /// docs/spec/sync/pages.yaml, Unreturned, Caller
-    fn slotted(session: &mut Session, key: &Key) -> Option<[u8; 16]> {
-        session.ops.unreturned(key)?;
-        Some(session.asks.mint(&mut session.entropy))
     }
 
     /// docs/spec/sync/remote.yaml, Watched

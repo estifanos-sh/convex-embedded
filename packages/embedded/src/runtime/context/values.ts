@@ -85,13 +85,9 @@ export function argsOf(args: unknown): Record<string, unknown> {
 }
 
 /** {@link Serial} {@link Spelled} */
-export function captured(
-  value: unknown,
-  refused: Refused = "plain",
-  visit?: (object: Record<string, JSONValue>) => void,
-): JSONValue {
+export function captured(value: unknown, refused: Refused = "plain"): JSONValue {
   try {
-    return walked(value, visit);
+    return walked(value);
   } catch (error) {
     if (error instanceof Unwound) throw new Error(error.text(value));
     throw refused === "hosted" ? hosted(error) : error;
@@ -99,10 +95,7 @@ export function captured(
 }
 
 /** {@link Spelled} */
-function walked(
-  value: unknown,
-  visit: ((object: Record<string, JSONValue>) => void) | undefined,
-): JSONValue {
+function walked(value: unknown): JSONValue {
   if (value === undefined) throw new Unwound({ kind: "undefined" });
   if (value === null) return value;
   if (typeof value === "bigint") {
@@ -129,7 +122,7 @@ function walked(
     out.length = items.length;
     let at = 0;
     try {
-      for (; at < out.length; at += 1) if (at in items) out[at] = walked(items[at], visit);
+      for (; at < out.length; at += 1) if (at in items) out[at] = walked(items[at]);
       return out;
     } catch (error) {
       if (error instanceof Unwound) error.within(`[${at}]`);
@@ -153,13 +146,12 @@ function walked(
       key = entry[0];
       if (entry[1] === undefined) continue;
       validated(key);
-      out[key] = walked(entry[1], visit);
+      out[key] = walked(entry[1]);
     }
   } catch (error) {
     if (error instanceof Unwound) error.within(`.${key}`);
     throw error;
   }
-  visit?.(out);
   return out;
 }
 
@@ -461,7 +453,7 @@ function field(key: string): boolean {
 
 /** {@link Spelled} */
 export function spelled(value: unknown): string {
-  return STRINGIFY(convexToJson(value as Value));
+  return STRINGIFY(captured(value));
 }
 
 /** {@link Stale} */

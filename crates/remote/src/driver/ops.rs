@@ -132,13 +132,6 @@ impl Retry {
     }
 }
 
-/// docs/spec/queries/pagination.yaml, Journal; docs/spec/sync/pages.yaml, Unreturned
-#[derive(Default)]
-struct Named {
-    journal: Option<Box<str>>,
-    unreturned: Option<value::Digest>,
-}
-
 /// docs/spec/sync/remote.yaml, Tabled
 #[derive(Default)]
 pub struct Operations {
@@ -163,58 +156,36 @@ pub struct Operations {
     pub(crate) stale: usize,
     /// docs/spec/sync/remote.yaml, Retried
     pub(crate) reconnect: Reconnect,
-    /// docs/spec/queries/pagination.yaml, Journal; docs/spec/sync/pages.yaml, Unreturned
-    named: BTreeMap<Key, Named>,
-    /// docs/spec/sync/pages.yaml, Unreturned; docs/spec/sync/auth/partitions.yaml, Session
-    partition: Option<String>,
+    /// docs/spec/queries/pagination.yaml, Journal
+    journals: BTreeMap<Key, Box<str>>,
 }
 
 impl Operations {
     /// docs/spec/queries/pagination.yaml, Journal
     pub(crate) fn journal(&self, key: &Key) -> Option<&str> {
-        self.named.get(key)?.journal.as_deref()
+        self.journals.get(key).map(Box::as_ref)
     }
 
     /// docs/spec/queries/pagination.yaml, Journal
     pub(crate) fn journaled(&mut self, key: &Key, journal: Option<&str>) {
-        if let Some(named) = self.named.get_mut(key) {
-            named.journal = journal.map(Box::from);
-        } else if let Some(journal) = journal {
-            self.named.entry(key.clone()).or_default().journal = Some(Box::from(journal));
+        match journal {
+            Some(journal) => {
+                self.journals.insert(key.clone(), Box::from(journal));
+            }
+            None => {
+                self.journals.remove(key);
+            }
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub(crate) fn unreturned(&self, key: &Key) -> Option<value::Digest> {
-        self.named.get(key)?.unreturned
-    }
-
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub(crate) fn withheld(&mut self, key: &Key, digest: value::Digest) -> bool {
-        let named = self.named.entry(key.clone()).or_default();
-        named.unreturned.replace(digest) != Some(digest)
-    }
-
-    /// docs/spec/queries/pagination.yaml, Journal; docs/spec/sync/pages.yaml, Unreturned
-    pub(crate) fn unnamed(&mut self, key: &Key) {
-        self.named.remove(key);
-    }
-
-    /// docs/spec/queries/pagination.yaml, Journal; docs/spec/sync/pages.yaml, Unreturned
-    pub(crate) fn scoped(&mut self, partition: String, holds: &dyn Fn(&Key) -> bool) {
-        let moved = self.partition.as_ref() != Some(&partition);
-        self.named.retain(|key, named| {
-            if moved {
-                named.unreturned = None;
-            }
-            holds(key)
-        });
-        self.partition = Some(partition);
+    /// docs/spec/queries/pagination.yaml, Journal
+    pub(crate) fn scoped(&mut self, holds: &dyn Fn(&Key) -> bool) {
+        self.journals.retain(|key, _| holds(key));
     }
 
     /// docs/spec/sync/reset.md, Foreign
     pub(crate) fn foreign(&mut self) {
-        self.named.clear();
+        self.journals.clear();
     }
 
     /// docs/spec/sync/remote.yaml, Retried

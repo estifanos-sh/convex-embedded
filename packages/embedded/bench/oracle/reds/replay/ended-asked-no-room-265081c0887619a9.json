@@ -1,6 +1,0 @@
-{
-  "side": "replay",
-  "check": "ended asked no room",
-  "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
-  "cause": "a push's asks are paid from the room its call has left, and at no room the push of asked-0 still paid 8 of its 32 asks: the ask cost the protocol redesign removes, as one lean component crossing per write carries no ask backlog (docs/spec/mutations/admission.yaml, Asked)"
-}

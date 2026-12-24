@@ -4,18 +4,14 @@ import { commitTsPlaceholder } from "../lib/commit";
 import { serialized } from "../lib/error";
 import { errors } from "./chunks";
 import { Context } from "./context/context";
-import { Handouts } from "./context/handouts";
-import { Op } from "./context/port";
 import { spelled } from "./context/values";
 import type { Globals } from "./globals/globals";
 import { devtools, DEVTOOLS } from "./devtools";
 import { Keys, KEYS } from "./keys";
 import { type Hosted, Registry } from "./registry";
 import type { Installed, Recorded, Spelled } from "../../../../docs/spec/runtime/shim.yaml";
-import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 
 /** {@link Spelled} */
-const STRINGIFY = JSON.stringify;
 const PARSE = JSON.parse;
 
 /** {@link Recorded} {@link Installed} */
@@ -36,24 +32,13 @@ export class Script {
     globalThis.__script = {
       run: async (name, args) => {
         const registered = registry.resolve(name);
-        const handouts =
-          registered.kind === "query" ? new Handouts(this.globals.engine.natives.shim) : undefined;
         let ran: unknown;
         try {
-          ran = await Promise.resolve(
-            registered.handler(
-              handouts === undefined
-                ? context.for(registered)
-                : context.for(registered, 0, handouts),
-              args,
-            ),
-          );
+          ran = await Promise.resolve(registered.handler(context.for(registered), args));
         } catch (thrown) {
           throw serialized(thrown);
         }
-        return handouts === undefined
-          ? spelled(ran === undefined ? null : ran)
-          : this.#returned(handouts, ran);
+        return spelled(ran === undefined ? null : ran);
       },
       describe: () => spelled(registry.describe()),
       spelled,
@@ -61,13 +46,5 @@ export class Script {
       refused: (message, data) => errors().hostedFailure({ message, data }),
       commitTs,
     };
-  }
-
-  /** {@link Unreturned} {@link Spelled} */
-  #returned(handouts: Handouts, result: unknown): string {
-    const { value, ids } = handouts.returned(result);
-    const { port } = this.globals;
-    port.sync(Op.returned, { ids });
-    return STRINGIFY(value);
   }
 }

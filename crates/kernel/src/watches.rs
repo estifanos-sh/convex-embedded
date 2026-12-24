@@ -503,7 +503,7 @@ impl Watches {
         #[cfg(feature = "counters")]
         drop(hearing);
         let holds = awaits && self.holds(watch, &shown);
-        self.hold(watch, holds);
+        self.hold(watch, holds || matches!(shown, hosted::Shown::Kept));
         if !holds {
             if self.stalled(watch) {
                 self.late.insert(watch);

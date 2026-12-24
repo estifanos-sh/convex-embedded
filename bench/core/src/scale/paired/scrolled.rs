@@ -65,11 +65,6 @@ const KEYS: usize = 2047;
 const KEY: usize = 8000;
 /// What the call past the limit adds to the largest that lands.
 const BRIM: usize = 32;
-/// The held pages whose first row Alice's other client trashes before the call at the limit, each
-/// staging the page's ask: more than the room the driver's own measure leaves below Convex's.
-const STAGED: u32 = 8;
-/// The first of them, a step before every page the controls write.
-const FIRST: u32 = 10;
 /// The pages past the middle whose rows the controls write.
 const LATER: [u32; 2] = [2, 3];
 
@@ -136,7 +131,6 @@ fn scrolled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<Scrolled,
     // List 0's page ids at the middle step and the steps `LATER` past it, by their distance.
     let mut kept = BTreeMap::new();
     // List 0's first row at each step.
-    let mut firsts = Vec::new();
     for step in 0u32.. {
         if cursors.iter().all(Option::is_none) {
             break;
@@ -183,11 +177,6 @@ fn scrolled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<Scrolled,
                 (page.get("page"), loaded.get_mut(at as usize))
             {
                 *count += u64::try_from(rows.len()).unwrap_or(u64::MAX);
-                if at == 0
-                    && let Some(Value::String(id)) = rows.first().and_then(|row| row.get("_id"))
-                {
-                    firsts.push(id.clone());
-                }
                 let past = step.wrapping_sub(middle);
                 if at == 0 && (past == 0 || LATER.contains(&past)) {
                     let ids = rows
@@ -218,7 +207,7 @@ fn scrolled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<Scrolled,
     };
     let controls = controlled(&mut world, &space, &kept, held)?;
     let edged = match brim {
-        Some(last) => edged(&mut world, last, &firsts)?,
+        Some(last) => edged(&mut world, last),
         None => Vec::new(),
     };
     let recovered = recovered(&mut world, &space)?;
@@ -265,7 +254,7 @@ fn pushed(world: &mut World) -> Result<(), String> {
     )
 }
 
-/// The last key's length of the largest [`removing`] that lands with no ask staged.
+/// The last key's length of the largest [`removing`] that lands.
 fn brimmed(world: &mut World) -> Result<usize, String> {
     for _ in 0..2 {
         pushed(world)?;
@@ -284,105 +273,23 @@ fn brimmed(world: &mut World) -> Result<usize, String> {
     Ok(low)
 }
 
-/// The deployment's asks rows, each slot's digest.
-fn asked(world: &mut World) -> Result<BTreeMap<String, String>, String> {
-    Ok(world
-        .socket
-        .rows("asks")?
-        .iter()
-        .map(|row| (row["slot"].to_string(), row["digest"].to_string()))
-        .collect())
-}
-
-/// The slots whose digest `now` holds and `before` did not, or what dropped a row `before` held.
-fn paid(
-    before: &BTreeMap<String, String>,
-    now: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, String>, String> {
-    if let Some(slot) = before.keys().find(|slot| !now.contains_key(*slot)) {
-        return Err(format!("the asks row of slot {slot} was dropped"));
-    }
-    Ok(now
-        .iter()
-        .filter(|(slot, digest)| before.get(*slot) != Some(*digest))
-        .map(|(slot, digest)| (slot.clone(), digest.clone()))
-        .collect())
-}
-
-/// docs/spec/sync/pages.yaml, Unreturned: with [`STAGED`] pages' asks staged by Alice's other
-/// client's trashes, the largest call that lands alone lands, carrying fewer asks than are staged;
-/// a later small call pays every staged ask; and [`BRIM`] bytes more than that call is refused
-/// typed. What failed.
-fn edged(world: &mut World, last: usize, firsts: &[String]) -> Result<Vec<String>, String> {
-    // The controls' restore leaves its page's ask to the device's next push.
-    pushed(world)?;
-    world.socket.seat(ELSEWHERE);
-    for (request, at) in (1u32..).zip(FIRST..FIRST + STAGED) {
-        let id = firsts
-            .get(at as usize)
-            .ok_or_else(|| format!("no page {at} held"))?;
-        let trashed = world.socket.sent(
-            false,
-            &serde_json::json!({ "type": "Mutation", "requestId": request, "udfPath": "pages:trash", "args": [{ "id": id }] }),
-        );
-        if !trashed?
-            .iter()
-            .any(|frame| frame["type"] == "MutationResponse" && frame["success"] == true)
-        {
-            world.socket.seat(0);
-            return Err("Alice's other client could not trash a row".to_owned());
-        }
-    }
-    world.socket.seat(0);
-    world.settle()?;
-    let mut red = Vec::new();
-    let before = asked(world)?;
-    if let Err(refused) = removing(world, last) {
-        red.push(format!(
-            "the largest call that lands alone, made with pages' asks staged, was refused: {refused}"
-        ));
-    }
-    let edge = paid(&before, &asked(world)?)?;
-    if edge.len() >= STAGED as usize {
-        red.push(format!(
-            "the largest call that lands alone carried {} asks with {STAGED} staged",
-            edge.len()
-        ));
-    }
-    pushed(world)?;
-    let later = paid(&before, &asked(world)?)?;
-    if later.len() != STAGED as usize {
-        red.push(format!(
-            "a later push left {} of the {STAGED} staged asks paid",
-            later.len()
-        ));
-    }
-    if let Some(slot) = edge
-        .iter()
-        .find(|(slot, digest)| later.get(*slot) != Some(*digest))
-    {
-        red.push(format!(
-            "a later push replaced the ask of slot {} the call at the edge paid",
-            slot.0
-        ));
-    }
+/// [`BRIM`] bytes more than the largest call that lands is refused typed. What failed.
+fn edged(world: &mut World, last: usize) -> Vec<String> {
     match removing(world, last + BRIM) {
-        Ok(_) => red.push(format!(
+        Ok(_) => vec![format!(
             "a call {BRIM} bytes past the largest that lands landed"
-        )),
-        Err(refused) if refused.contains("EMBEDDED_INADMISSIBLE") => {}
-        Err(refused) => red.push(format!(
+        )],
+        Err(refused) if refused.contains("EMBEDDED_INADMISSIBLE") => Vec::new(),
+        Err(refused) => vec![format!(
             "a call {BRIM} bytes past the largest that lands was refused untyped: {refused}"
-        )),
+        )],
     }
-    Ok(red)
 }
 
 /// Every page held, a page filled into another space, the middle page's first row retitled, then
 /// the first row two pages on, and every row of the page after it trashed and its first restored.
-/// The restore runs on the deployment alone, so the emptied page's ask rides the device's next push
-/// (docs/spec/sync/pages.yaml, Unreturned); a restore of the page's second row from Alice's other
-/// client, the device writing nothing more, still reaches `held`, the watch of that page.
+/// A restore of the emptied page's second row from Alice's other client, the device writing nothing
+/// more, reaches `held`, the watch of that page.
 fn controlled(
     world: &mut World,
     space: &Value,

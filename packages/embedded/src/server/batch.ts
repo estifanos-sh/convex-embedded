@@ -16,7 +16,6 @@ import {
   errorValidator,
   heldAnswerValidator,
 } from "../component/sequenced/answers";
-import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Envelope } from "../component/sequenced/claim";
 import { Judged } from "../component/sequenced/judged";
 import { Taken } from "../component/sequenced/taken";
@@ -372,20 +371,8 @@ const pushValidator = () =>
     record: v.optional(pushedValidator()),
     carried: v.optional(v.literal(true)),
     asked: v.optional(v.array(v.object({ counter: v.number(), seed: v.string() }))),
-    /** {@link Unreturned} */
-    asks: v.optional(
-      v.object({
-        written: v.array(slotAskValidator()),
-        released: v.array(v.string()),
-        sweep: v.optional(v.string()),
-        past: v.optional(v.string()),
-      }),
-    ),
   });
 export type Push = Infer<ReturnType<typeof pushValidator>>;
-
-/** {@link Unreturned} */
-export const slotAskValidator = () => v.object({ slot: v.string(), digest: v.string() });
 
 /**
  * A push as its device sends it ({@link EnvelopeLaw}): its wire contract, its root only where it
@@ -579,15 +566,6 @@ export const pushAnswerValidator = () =>
     /** {@link Reasked} */
     grants: v.optional(pagedValidator(grantedValidator())),
     unbound: v.optional(v.literal(true)),
-    /** {@link Unreturned} */
-    asks: v.optional(
-      v.object({
-        written: v.number(),
-        released: v.number(),
-        swept: v.boolean(),
-        past: v.optional(v.string()),
-      }),
-    ),
     /** {@link Hosted} */
     trace: v.object({
       segments: v.array(v.object({ name: v.string(), ms: v.number() })),
@@ -597,12 +575,8 @@ export const pushAnswerValidator = () =>
     }),
   });
 export type PushAnswer = Infer<ReturnType<typeof pushAnswerValidator>>;
-/** {@link Hold}, docs/spec/sync/pages.yaml, Unreturned */
-const routedAnswerValidator = () =>
-  v.object({ answer: pushAnswerValidator(), root: v.optional(v.string()) });
-export type Routed = Infer<ReturnType<typeof routedAnswerValidator>>;
 /** {@link Hold} */
-export const routedAnswerCrossing = new Crossed(routedAnswerValidator);
+export const routedAnswerCrossing = new Crossed(pushAnswerValidator);
 /** {@link Hold} */
 export const routedCrossing = new Crossed(() =>
   v.object({
@@ -883,12 +857,7 @@ export const crossAnswerValidator = () =>
     segments: v.array(v.object({ name: v.string(), ms: v.number() })),
     final: finalValidator(),
     caps: v.optional(v.bytes()),
-    /** {@link Bound}, docs/spec/sync/pages.yaml, Unreturned */
-    bound: v.union(
-      v.object({ kind: v.literal("filed"), root: v.string() }),
-      v.object({ kind: v.literal("unfiled") }),
-      v.object({ kind: v.literal("unbound") }),
-    ),
+    unbound: v.optional(v.literal(true)),
   });
 export type CrossAnswer = Infer<ReturnType<typeof crossAnswerValidator>>;
 

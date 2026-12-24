@@ -120,24 +120,23 @@ Holds:
     field the store cannot read yet, Fields; fields/disclosure.yaml, Manifest), and answers once
     that lands, never `undefined` between, as Convex's client keeps a query's result, value or
     error, until the transition that moves it lands whole; one that has answered nothing yet loads.
-    A watch whose run's unreturned digest is not its result's keeps its answer offline too, since
-    only the deployment's answer moves it (Unreturned): its run offline answers the copy it last
-    showed, so it is handed nothing. A watch that answered a value and whose run reads other than
-    the copy it holds keeps that value and is handed nothing, never the run's own answer in its
-    place, while that copy cannot answer: offline when the store cannot read it back
-    (runtime/dispatch.yaml, Readback), and when a row of it is this device's edit, since the copy
-    read back over that row is neither the deployment's answer nor the run's
-    (principles.Deterministic), online even for a run over the device's own write, which offline
-    answers (OwnWrites). A run whose copy reads back, the deployment's answer, or the reconnect
-    answers it.
-    Every write it owes an answer for resolves only once it answers at or after the write
-    (mutations/settlement.yaml, Answered), as a Convex mutation resolves with the transition its
-    queries show it in; the session ends that wait by the answer, a refusal, or a move off
-    `online`, which runs the watch again from the store. A run that met a file whose bytes are
-    pending, which a standing session may never read (files/hosted.yaml, Absent), and a run of an
-    identity awaiting admission (runtime/kernel.yaml, Admitted) wait for no answer of the deployment's: they load (files/reads.yaml,
-    Uninstalled) and hold no write. A watch is one query under one set of arguments, as Convex's query
-    token is, so one opened under other arguments has answered nothing.
+    A watch Unreturned keeps from its run keeps its answer offline too, since only the deployment's
+    answer moves it: its run offline answers the copy it last showed, so it is handed nothing. A
+    watch that answered a value and whose run reads other than the copy it holds keeps that value
+    and is handed nothing, never the run's own answer in its place, while that copy cannot answer:
+    offline when the store cannot read it back (runtime/dispatch.yaml, Readback), and when a row of
+    it is this device's edit, since the copy read back over that row is neither the deployment's
+    answer nor the run's (principles.Deterministic), online even for a run over the device's own
+    write, which offline answers (OwnWrites). A run whose copy reads back, the deployment's answer,
+    or the reconnect answers it. Every write it owes an answer for, none that Unreturned keeps it
+    from, resolves only once it answers at or after the write (mutations/settlement.yaml, Answered),
+    as a Convex mutation resolves with the transition its queries show it in; the session ends that
+    wait by the answer, a refusal, or a move off `online`, which runs the watch again from the
+    store. A run that met a file whose bytes are pending, which a standing session may never read
+    (files/hosted.yaml, Absent), and a run of an identity awaiting admission (runtime/kernel.yaml,
+    Admitted) wait for no answer of the deployment's: they load (files/reads.yaml, Uninstalled) and
+    hold no write. A watch is one query under one set of arguments, as Convex's query token is, so
+    one opened under other arguments has answered nothing.
   from:
     [
       Online,
@@ -161,25 +160,27 @@ Throws:
 
 Unreturned:
   rule: >-
-    A held result a part of which answered for its unreturned rows (sync/pages.yaml, Unreturned)
-    runs on the device, a run over its own writes included (Rebuilt), only when no part answered
-    `withheld` and every part's asked digest is that of the hosted rows the device's run now reads
-    and does not return; a row the device minted is in neither set, and a part that answered
-    neither adds no condition, for the run's set is the union of its parts'. The
-    device's run returns a row by the deployment's test, over the fields it was handed and each
-    collaborative field its handler read at the value it first read, a revision as its revision
-    function returned it. A held result none of whose parts answered either asks no digest of the
-    run.
-    Otherwise the watch is that query's answer alone (Upgraded), never
-    covered, and changes only by the deployment's answer, online and offline alike: a write of
-    this device that deletes a row its copy returns leaves its watch the answer it last showed
-    until the deployment's copy at or after the write lands (Holds); a write to a row the run read
-    and did not return moves the watch only by that copy, as Convex's subscription of the run's
-    read set moves it; offline the write resolves at its commit and waits on no watch. A watch opened meanwhile answers, online, once that copy lands, and offline the copy
-    the store holds, read back as the deployment sent it: every row as its page last carried it,
-    each collaborative field of it included, a row a write of this device stands on read from the
-    row kept under that write (sync/pages.yaml, Rejected), and a row the device deleted still in
-    its place. A copy that cannot be read back so is refused `EMBEDDED_UNHELD` offline.
+    A run on the device answers a watch holding the deployment's copy, a run over its own writes
+    included (Rebuilt), only where every row the deployment's run read and did not return is one the
+    device's run can have met. So the watch is that query's answer alone (Upgraded) while the copy
+    is marked `scan`; while it is marked `unique` and a `.unique()` of the device's run found
+    nothing, or one row the deployment did not send under that key, which this device wrote there;
+    and while the device's run named by id a hosted row the store does not hold (Named). A mark is
+    the union of its parts' (sync/pages.yaml, Unreturned). A watch so answered is never covered, and
+    changes only by the deployment's answer, online and offline alike: a write of this device to a
+    list its handler filters after a scan, to a count of one, or to a list naming a child of each
+    row it does not return (a page's last edit) shows with the copy at or after the write, a row
+    made meanwhile being absent there, and one that deletes a row its copy returns leaves its watch
+    the answer it last showed until then (Holds). Over such a write a watch that has answered keeps
+    its answer and owes its client no run, online as offline, so the write settles, and every other
+    watch shows it, in the write's own turn (Landed). A write to a row the run read and did not
+    return moves the watch only by that copy, as Convex's subscription of the run's read set moves
+    it (`lean/Embedded/Marked.lean`, `agrees`, `caught`, `inserted`, `releases`). A watch opened
+    meanwhile answers, online, once that copy lands, and offline the copy the store holds, read back
+    as the deployment sent it: every row as its page last carried it, each collaborative field of it
+    included, a row a write of this device stands on read from the row kept under that write
+    (sync/pages.yaml, Rejected), and a row the device deleted still in its place. A copy that cannot
+    be read back so is refused `EMBEDDED_UNHELD` offline.
   from:
     [
       Holds,
@@ -265,17 +266,17 @@ Shown:
 Upgraded:
   rule: >-
     A row any held query returns whole is a stored row, whatever another query's run read of it. A
-    held result with a withheld member stays withheld whatever rows the store holds while its
-    run's unreturned digest is not its stored part's (Unreturned): it answers the deployment's
-    copy. Online a page counts only while a scope written this session names it and it is current
-    (sync/remote.yaml, Watched), never a dormant one (sync/pages.yaml, CatchUp), whose row no feed
-    or watch keeps current, nor one read and behind, whose held copy is not its answer: a
+    held result Unreturned keeps from the device's run answers the deployment's copy whatever rows
+    the store holds. Online a page counts only while a scope written this session names it and it is
+    current (sync/remote.yaml, Watched), never a dormant one (sync/pages.yaml, CatchUp), whose row
+    no feed or watch keeps current, nor one read and behind, whose held copy is not its answer: a
     result is withheld too while its run read a hosted row no counted page returns, one only dormant
     pages list (sync/pages.yaml, Closed) or none does, save one whose insert by this device is
     unreleased (sync/pages.yaml, Applied), since nothing tells the device another client's write to
-    it, so it answers the deployment's copy, loading until it lands (principles.Deterministic); offline
-    the store, dormant pages included, is the device's whole truth, so a row it holds is returned,
-    as it is online for a run that read a refused write's revision (mutations/revisions.yaml, Own).
+    it, so it answers the deployment's copy, loading until it lands (principles.Deterministic);
+    offline the store, dormant pages included, is the device's whole truth, so a row it holds is
+    returned, as it is online for a run that read a refused write's revision
+    (mutations/revisions.yaml, Own).
     Whether it is withheld so is asked at each run, the read rows first, before the run's own scope
     has landed or any copy is kept, so no local answer (a write's own run, a half split from its
     parent) shows such a row: until the deployment's copy lands it loads. A read
@@ -301,9 +302,9 @@ Named:
     (Throws), a query of the device alone, with no copy to show, loading until a held query returns
     the row: no answer names a row a run read and did not return (sync/pages.yaml, Unreturned), so
     the device cannot tell such a row from one gone, and `null` would say the row is gone. A query
-    whose own held result has a withheld member its run does not match answers that result's copy
-    instead, offline as online (Unreturned). A row this device's own pending write deleted reads absent. An indexed
-    read runs on what the store holds, as it does over rows no page ever listed.
+    holding its own result's copy answers that copy instead, offline as online (Unreturned). A row
+    this device's own pending write deleted reads absent. An indexed read runs on what the store
+    holds, as it does over rows no page ever listed.
   from: [Unreturned, Throws, principles.Deterministic, principles.Typed]
 
 OwnWrites:

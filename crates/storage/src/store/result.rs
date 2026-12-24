@@ -1,6 +1,5 @@
 use super::Txn;
 use std::borrow::Cow;
-use std::collections::BTreeSet;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -265,31 +264,6 @@ impl Txn<'_> {
             }
         }
         Ok(false)
-    }
-
-    /// docs/spec/queries/watches.yaml, Unreturned
-    pub(crate) fn result_unreturned(
-        &self,
-        read: &[(&str, &str)],
-    ) -> Result<Option<value::Digest>, StorageError> {
-        let identity = self.identity_key.read();
-        let mut named = BTreeSet::new();
-        self.driver.keys(&mut |keys| {
-            for &(table, local_id) in read {
-                if let Some(hosted) = keys.projection_hosted(&identity, table, local_id)? {
-                    named.insert(format!("{table}|{hosted}"));
-                }
-            }
-            Ok(())
-        })?;
-        if named.is_empty() {
-            return Ok(None);
-        }
-        let mut hash = value::Hasher::new(value::Domain::UNRETURNED);
-        for text in &named {
-            hash.bytes(text.as_bytes());
-        }
-        Ok(Some(hash.finish()))
     }
 
     pub(crate) fn result_delete(&self, key: &str) -> Result<(), StorageError> {

@@ -75,14 +75,66 @@ pub struct ResultEntry {
     pub page: Option<String>,
     pub skeleton_hash: Digest,
     /// docs/spec/sync/pages.yaml, Unreturned
-    pub withheld: Vec<Unreturned>,
+    pub withheld: Option<Unreturned>,
 }
 
 /// docs/spec/sync/pages.yaml, Unreturned
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unreturned {
-    Withheld,
-    Asked(Digest),
+    Scan,
+    Unique,
+    Both,
+}
+
+impl Unreturned {
+    #[must_use]
+    pub fn decode(mark: &str) -> Option<Self> {
+        match mark {
+            "scan" => Some(Self::Scan),
+            "unique" => Some(Self::Unique),
+            "both" => Some(Self::Both),
+            _ => None,
+        }
+    }
+
+    /// docs/spec/queries/watches.yaml, Unreturned
+    #[must_use]
+    pub const fn hides(self, empty: bool) -> bool {
+        match self {
+            Self::Scan | Self::Both => true,
+            Self::Unique => empty,
+        }
+    }
+
+    fn join(left: Option<Self>, right: Option<Self>) -> Option<Self> {
+        match (left, right) {
+            (None, mark) | (mark, None) => mark,
+            (Some(left), Some(right)) if left == right => Some(left),
+            (Some(_), Some(_)) => Some(Self::Both),
+        }
+    }
+
+    const fn code(mark: Option<Self>) -> usize {
+        match mark {
+            None => 0,
+            Some(Self::Scan) => 1,
+            Some(Self::Unique) => 2,
+            Some(Self::Both) => 3,
+        }
+    }
+
+    fn stored(code: usize) -> Result<Option<Self>, StorageError> {
+        match code {
+            0 => Ok(None),
+            1 => Ok(Some(Self::Scan)),
+            2 => Ok(Some(Self::Unique)),
+            3 => Ok(Some(Self::Both)),
+            _ => Err(StorageError::corrupt(
+                "a mark of withheld rows",
+                code.to_string(),
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -139,12 +191,11 @@ impl ResultParts {
     }
 
     /// docs/spec/sync/pages.yaml, Unreturned
-    pub fn withheld(&self) -> Result<Vec<Unreturned>, StorageError> {
-        let mut withheld = Vec::new();
-        for (_, bytes) in &self.parts {
-            withheld.append(&mut ResultEntry::unreturned(&mut Values::new(bytes))?);
-        }
-        Ok(withheld)
+    pub fn withheld(&self) -> Result<Option<Unreturned>, StorageError> {
+        self.parts.iter().try_fold(None, |mark, (_, bytes)| {
+            let part = ResultEntry::unreturned(&mut Values::new(bytes))?;
+            Ok(Unreturned::join(mark, part))
+        })
     }
 
     /// docs/spec/storage/layout.md, Parts
@@ -188,7 +239,7 @@ impl ResultEntry {
             rows,
             page,
             skeleton_hash,
-            withheld: Vec::new(),
+            withheld: None,
         }
     }
 
@@ -232,17 +283,11 @@ impl ResultEntry {
     }
 
     pub(crate) fn record(&self, mut record: Record, held: &[bool]) -> Record {
-        record = record.flag(self.page.is_some()).count(self.withheld.len());
-        if !self.withheld.is_empty() {
-            record = record.text(self.page.as_deref().unwrap_or_default());
-        }
-        for unreturned in &self.withheld {
-            record = match unreturned {
-                Unreturned::Withheld => record.flag(true),
-                Unreturned::Asked(digest) => record.flag(false).bytes(digest),
-            };
-        }
-        record = record.value(&self.skeleton).count(self.rows.len());
+        record = record
+            .flag(self.page.is_some())
+            .count(Unreturned::code(self.withheld))
+            .value(&self.skeleton)
+            .count(self.rows.len());
         let (mut path, mut table) = ("", "");
         for (at, row) in self.rows.iter().enumerate() {
             record = record
@@ -262,24 +307,9 @@ impl ResultEntry {
     /// docs/spec/sync/pages.yaml, Unchanged
     pub(crate) fn same(&self, bytes: &[u8]) -> Result<bool, StorageError> {
         let mut values = Values::new(bytes);
-        if values.flag()? != self.page.is_some() || values.count()? != self.withheld.len() {
-            return Ok(false);
-        }
-        if !self.withheld.is_empty() && values.text()? != self.page.as_deref().unwrap_or_default() {
-            return Ok(false);
-        }
-        for unreturned in &self.withheld {
-            let same = match unreturned {
-                Unreturned::Withheld => values.flag()?,
-                Unreturned::Asked(digest) => {
-                    !values.flag()? && values.bytes()? == digest.as_slice()
-                }
-            };
-            if !same {
-                return Ok(false);
-            }
-        }
-        Ok(bytes.ends_with(&self.skeleton_hash))
+        Ok(values.flag()? == self.page.is_some()
+            && values.count()? == Unreturned::code(self.withheld)
+            && bytes.ends_with(&self.skeleton_hash))
     }
 
     pub(crate) fn holds(bytes: &[u8]) -> Result<bool, StorageError> {
@@ -332,7 +362,7 @@ impl ResultEntry {
         let mut last: Option<value::Value> = None;
         for mut part in parts {
             hash.fixed(&part.skeleton_hash);
-            first.withheld.append(&mut part.withheld);
+            first.withheld = Unreturned::join(first.withheld, part.withheld);
             let Some(value::Value::Array(more)) = part.skeleton.get_mut("page") else {
                 return None;
             };
@@ -385,22 +415,9 @@ impl ResultEntry {
     }
 
     /// docs/spec/sync/pages.yaml, Unreturned
-    fn unreturned(values: &mut Values<'_>) -> Result<Vec<Unreturned>, StorageError> {
+    fn unreturned(values: &mut Values<'_>) -> Result<Option<Unreturned>, StorageError> {
         values.flag()?;
-        let count = values.count()?;
-        if count > 0 {
-            values.text()?;
-        }
-        let width = || StorageError::corrupt("an unreturned digest", "another width".to_owned());
-        let mut withheld = Vec::with_capacity(count);
-        for _ in 0..count {
-            withheld.push(if values.flag()? {
-                Unreturned::Withheld
-            } else {
-                Unreturned::Asked(values.bytes()?.try_into().map_err(|_| width())?)
-            });
-        }
-        Ok(withheld)
+        Unreturned::stored(values.count()?)
     }
 
     pub(crate) fn stored(

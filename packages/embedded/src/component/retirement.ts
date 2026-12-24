@@ -27,7 +27,6 @@ export const releaseValidator = v.union(
       }),
     ),
   }),
-  v.object({ kind: v.literal("asks"), root: v.string(), past: v.optional(v.string()) }),
   v.object({
     kind: v.literal("amends"),
     past: v.optional(v.object({ counter: v.number(), created: v.number() })),
@@ -41,13 +40,12 @@ export type Release = Infer<typeof releaseValidator>;
 export class Retirement {
   readonly #walk: Walk;
 
-  constructor(private readonly ctx: MutationCtx) {
+  constructor(ctx: MutationCtx) {
     this.#walk = new Walk(ctx);
   }
 
   /** {@link Retired} */
   async step(writer: string, replica: string, at: Release): Promise<Release | undefined> {
-    const { db } = this.ctx;
     const walk = this.#walk;
     const ranges: readonly [Release["kind"], () => Promise<Release | undefined>][] = [
       [
@@ -129,38 +127,6 @@ export class Retirement {
               };
             },
           );
-        },
-      ],
-      [
-        "asks",
-        async () => {
-          const filed = await db
-            .query("ancestry")
-            .withIndex("by_hex", (q) => q.eq("hex", writer))
-            .first();
-          // docs/spec/sync/pages.yaml, Unreturned
-          const heir = await db
-            .query("heirs")
-            .withIndex("by_writer", (q) => q.eq("writer", writer))
-            .unique();
-          const roots = [...new Set([filed?.root, heir?.root])].filter(
-            (root) => root !== undefined,
-          );
-          const resumed = at.kind === "asks" ? roots.indexOf(at.root) : 0;
-          for (const root of roots.slice(Math.max(0, resumed))) {
-            const after = at.kind === "asks" && at.root === root ? at.past : undefined;
-            const stopped = await walk.delete(
-              "asks",
-              walk.ranges("asks", "by_root_and_slot", [
-                (q) =>
-                  after === undefined ? q.eq("root", root) : q.eq("root", root).gt("slot", after),
-              ]),
-              ({ slot }): Release => ({ kind: "asks", root, past: slot }),
-            );
-            if (stopped !== undefined) return stopped;
-          }
-          if (heir !== null) await db.delete("heirs", heir._id);
-          return undefined;
         },
       ],
       [

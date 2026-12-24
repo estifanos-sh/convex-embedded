@@ -1209,11 +1209,9 @@ fn subscribed(
         .ok_or_else(|| format!("the device never subscribed to {path} again"))
 }
 
-/// A page of `watch:heads`, whose rows name their `n` alone and so are withheld, over rows another
-/// watch holds whole, while replication stops and starts and then while the application signs in as
-/// another user: a fault unless the page's first open after the one names the digest its run took
-/// and after the other names no digest and no slot, that digest being of rows the user before was
-/// disclosed (docs/spec/sync/pages.yaml, Unreturned; docs/spec/sync/auth/partitions.yaml, Session).
+/// A page of `watch:heads`, whose rows name their `n` alone, over rows another watch holds whole,
+/// while the application signs in as another user: a fault unless the page then lists its rows
+/// (docs/spec/sync/auth/partitions.yaml, Session).
 fn switched(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     let mut world = alone(pack, program, "bench", &dir.join("switched"))?;
     driven(&mut world)?.published = Some(Vec::new());
@@ -1225,21 +1223,8 @@ fn switched(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String
     opened(&mut world, 7100, &whole, &paging(100, Value::Null, 1))?;
     opened(&mut world, 7101, &Listed::Heads, &paging(4, Value::Null, 2))?;
     let mut faults = Vec::new();
-    let kept = subscribed(&mut world, "watch:heads", &|world| {
-        driven(world)?.replicate(false)?;
-        driven(world)?.replicate(true)
-    })?;
-    if !kept.contains("\"withheld\"") {
-        faults.push(format!(
-            "replication started again, the page opened with no digest: {kept}"
-        ));
-    }
-    let crossed = subscribed(&mut world, "watch:heads", &|world| switch(world, "bob"))?;
-    if crossed.contains("\"withheld\"") || crossed.contains("\"slot\"") {
-        faults.push(format!(
-            "signed in as another user, the page opened with the digest of the user before: {crossed}"
-        ));
-    }
+    switch(&mut world, "bob")?;
+    world.settle()?;
     let listed = numbers(&world, 7101);
     if listed.as_deref() != Some(&[0, 1, 2, 3]) {
         faults.push(format!(

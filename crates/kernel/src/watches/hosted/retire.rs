@@ -182,11 +182,7 @@ impl Watches {
                         .as_ref()
                         .is_some_and(|described| described.held.is_some())
                 })
-                .is_some_and(|entry| match entry.view.last {
-                    Last::Value { .. } => true,
-                    Last::Error { connected, .. } => connected,
-                    Last::None | Last::Unloaded => false,
-                })
+                .is_some_and(|entry| entry.view.last.stands())
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/queries/watches.yaml, Holds

@@ -67,19 +67,19 @@ Released:
 
 Returned:
   rule: >-
-    A page's run on the deployment whose result holds a row it was handed with a top-level field
-    the handler never read (no property read, spread or copy; a value the handler assigned is its
-    own) discloses that field as a read one. Only the row object itself, by an enumerable
-    field it was handed with and has not replaced, so discloses: an object that carries the row's `_id`, a getter
-    of the handler's own on any object, the row included, or a field the handler made
-    non-enumerable reads nothing of the row, another copy of the row the result does not hold is
-    never read by the test, and a result key Convex omits hides nothing beside it. Each end reads
-    the result once, by Convex's own serializing walk (each level's own enumerable string keys,
-    each read as it is reached, then its values in key order, undefined omitted, bytes copied as
-    they are reached), and that one copy is both what the test matches and what the answer
-    carries. A nested query's result is its caller's data, so its run reads what it returns. What
-    crosses peer to peer between a room's members is not a page's disclosure: every member's
-    devices receive the room's rows whole (sync/peers.yaml, Projected).
+    A page's run on the deployment whose result holds a row it was handed with a top-level field the
+    handler never read (no property read, spread or copy; a value the handler assigned is its own)
+    discloses that field as a read one. Only the row object itself, by an enumerable field it was
+    handed with and has not replaced, so discloses: an object that carries the row's `_id`, a getter
+    of the handler's own on any object, the row included, or a field the handler made non-enumerable
+    reads nothing of the row, another copy of the row the result does not hold is never read by the
+    test, and a result key Convex omits hides nothing beside it. The run's result is read once, by
+    Convex's own serializing walk (each level's own enumerable string keys, each read as it is
+    reached, then its values in key order, undefined omitted, bytes copied as they are reached), and
+    on the deployment that one copy is both what the test matches and what the answer carries. A
+    nested query's result is its caller's data, so its run reads what it returns. What crosses peer
+    to peer between a room's members is not a page's disclosure: every member's devices receive the
+    room's rows whole (sync/peers.yaml, Projected).
   from: [Accessors, Capability, sync/peers.Projected, principles.Cost, principles.Convex]
 
 Absent:

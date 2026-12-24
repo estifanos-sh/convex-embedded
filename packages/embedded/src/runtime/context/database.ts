@@ -73,7 +73,6 @@ async function read(port: Turn, system: boolean, table: unknown, id: unknown): P
     );
   }
   const answer = record(await port.read(Op.get, { id, ...present("table", table), system }));
-  port.hand(answer, "row");
   return answer?.row ?? null;
 }
 

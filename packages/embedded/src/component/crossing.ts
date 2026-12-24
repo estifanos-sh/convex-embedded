@@ -14,7 +14,7 @@ import { equalValues } from "../sequence/values";
 import { Embedded, type Written } from "../schema/embedded";
 import { DocumentSize } from "../lib/size";
 import { Patched } from "./chunked/patched";
-import { type Doc, type Id, type MutationCtx, type QueryCtx } from "./server";
+import { type Id, type MutationCtx, type QueryCtx } from "./server";
 import { DENIED, Keyrings } from "./keyring";
 import { Secret } from "./sequenced/secret";
 import { Carrier, type Decision } from "./carrier";
@@ -52,7 +52,7 @@ import {
   type Viewed,
 } from "./sequenced/admissions";
 import { Ancestry, type Move } from "./sequenced/ancestry";
-import { type Bond, Replicas } from "./sequenced/replicas";
+import { Replicas } from "./sequenced/replicas";
 import { UnitPlacement } from "./placing";
 import { UnitRow } from "./unitrow";
 import { Hex } from "../lib/digest";
@@ -463,12 +463,8 @@ export class Cross {
   readonly #dropped = new Rows<Dropped>();
   readonly #bornRows = new Rows<Ran["born"][number]>();
   readonly #spelled = new Map<string, string>();
-  /** docs/spec/sync/pages.yaml, Unreturned */
-  #named: Doc<"admissions"> | null | undefined;
   /** {@link Hold} */
   #viewed: Viewed | undefined;
-  /** docs/spec/sync/pages.yaml, Unreturned */
-  #bond: Bond | undefined;
 
   constructor(
     private readonly ctx: MutationCtx,
@@ -543,7 +539,10 @@ export class Cross {
         this.#room,
       );
     }
-    if (this.#admitted.kind === "unread") {
+    if (
+      this.#admitted.kind === "unread" &&
+      (record !== undefined || args.partition === undefined)
+    ) {
       let named;
       if (record === undefined) named = await Replicas.named(this.ctx.db, args.replicaId);
       else {
@@ -554,10 +553,11 @@ export class Cross {
             : await this.#heads.view();
         named = this.#viewed.admission;
       }
-      const bond = await Replicas.bond(this.ctx.db, named, args.replicaRoot, args.identity);
-      if (args.partition === undefined && bond.kind === "unbound") return await this.#unbind();
-      this.#named = named;
-      this.#bond = bond;
+      if (
+        args.partition === undefined &&
+        !(await Replicas.binds(this.ctx.db, named, args.replicaRoot, args.identity))
+      )
+        return await this.#unbind();
       if (this.#viewed !== undefined)
         this.#admitted = {
           kind: "viewed",
@@ -567,7 +567,13 @@ export class Cross {
     // docs/spec/fields/ids.yaml, Prefix; docs/spec/mutations/admission.yaml, Bound
     if (
       (args.retired ?? []).length > 0 &&
-      (args.partition === undefined || (this.#bond !== undefined && this.#bond.kind !== "unbound"))
+      (args.partition === undefined ||
+        (await Replicas.binds(
+          this.ctx.db,
+          await Replicas.named(this.ctx.db, args.replicaId),
+          args.replicaRoot,
+          args.identity,
+        )))
     )
       await Replicas.seal(this.ctx, {
         ...(args.identity === undefined ? {} : { identity: args.identity }),
@@ -582,7 +588,7 @@ export class Cross {
     const { args } = this;
     if ((args.asked ?? []).length === 0) return true;
     const admitting = this.#spent.now();
-    const { bond, answers, admission } = await Replicas.admit(this.ctx, {
+    const { bound, answers, admission } = await Replicas.admit(this.ctx, {
       replicaId: args.replicaId,
       ...(args.identity === undefined ? {} : { identity: args.identity }),
       root: args.replicaRoot,
@@ -590,8 +596,7 @@ export class Cross {
       records: args.asked ?? [],
     });
     this.#spent.add("admit", admitting);
-    if (bond.kind === "unbound") return false;
-    this.#bond = bond;
+    if (!bound) return false;
     this.#admitted = { kind: "asked", admissions: new Admissions(this.ctx, admission) };
     for (const told of answers) {
       this.#answer({ ...told, rows: [] });
@@ -606,24 +611,7 @@ export class Cross {
     const { asked = [], record } = this.args;
     for (const _ of [...asked, ...(record === undefined ? [] : [record])])
       this.#answer(Cross.#unbound());
-    return { ...(await this.#finish(undefined)), bound: { kind: "unbound" } };
-  }
-
-  /** docs/spec/sync/pages.yaml, Unreturned */
-  async #filed(): Promise<CrossAnswer["bound"]> {
-    const row =
-      this.#admitted.kind === "unread" ? this.#named : this.#admitted.admissions.admission;
-    const { replicaRoot, identity } = this.args;
-    const root =
-      row === undefined ? undefined : Replicas.filed(row, replicaRoot, identity, this.#bond);
-    if (root === undefined) return { kind: "unfiled" };
-    const writer = new Writer(new Uint8Array(this.#writer)).hex;
-    if (
-      this.#bond?.kind !== "held" &&
-      !(await Replicas.inherit(this.ctx.db, writer, root, identity, row === null))
-    )
-      return { kind: "unfiled" };
-    return { kind: "filed", root };
+    return { ...(await this.#finish(undefined)), unbound: true };
   }
 
   /** {@link Admitted} */
@@ -1221,7 +1209,6 @@ export class Cross {
             : await this.#admitted.admissions.secret()
           ).caps.slice().buffer
         : undefined;
-    const bound = await this.#filed();
     await Folder.retire(
       new ConvexStore(this.ctx),
       pending?.ran.outweighed ?? [],
@@ -1232,7 +1219,6 @@ export class Cross {
       ...(landed.length === 0 ? {} : { chunks: Paged.encode(landed) }),
       ...(caps === undefined ? {} : { caps }),
       contexts: pending === undefined ? 0 : 1 + pending.ran.contexts,
-      bound,
       segments: Object.entries(this.#spent.wire.spent).map(([name, ms]) => ({ name, ms })),
       final: {
         owes: pending !== undefined,

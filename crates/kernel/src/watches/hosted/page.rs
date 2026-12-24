@@ -182,7 +182,7 @@ impl Watches {
                     && match view.retained.as_ref() {
                         Some(kept) => {
                             let entry = kept.held.decode()?;
-                            entry.withheld.is_empty()
+                            entry.withheld.is_none()
                                 && entry
                                     .skeleton
                                     .get("continueCursor")

@@ -189,25 +189,24 @@ Listed:
     (Denial), a refused insert's row once it left, another replica's minted id the device has not
     named yet. No write of the device waits on it: a refused write resolved at its answer. A watch
     whose run read it answers that run where every row the run read is held whole, a refused write's
-    revision beside the deployment's; where its held result has a withheld member, the run cannot
-    answer and the deployment's copy does, as for any other read, so the refused write's revision
-    shows only through a query that returns the revisions it lists whole, or whose rows another
-    held query does (Own).
+    revision beside the deployment's; where Unreturned keeps its held result from its run
+    (queries/watches.yaml), the run cannot answer and the deployment's copy does, as for any other
+    read, so the refused write's revision shows only through a query that returns the revisions it
+    lists whole, or whose rows another held query does (Own).
   from:
     [Denial, Kept, sync/pages.Unreturned, queries/watches.Overlay, mutations/settlement.Answered]
 
 Own:
   rule: >-
     A refused write's revision is its device's alone and no deployment copy ever holds it, so a
-    watch whose run read one answers that run online as offline: a row it read counts as held
-    where any page the store keeps returns it whole, a dormant one included (sync/pages.yaml,
-    Held), and a copy of the deployment's landing does not replace the run. Closing the screen that
-    held the row's other queries, or reopening the store, so leaves the revision listed by every
-    query that lists it. Only a run that met a row no page the store keeps returns whole, or whose
-    held result has a withheld member (queries/watches.yaml, Unreturned), answers the deployment's
-    copy, which cannot list it. The trade: such a run
-    reads those rows as their pages last carried them, which no feed keeps current while the pages
-    are dormant, until a query naming them is subscribed again.
+    watch whose run read one answers that run online as offline: a row it read counts as held where
+    any page the store keeps returns it whole, a dormant one included (sync/pages.yaml, Held), and a
+    copy of the deployment's landing does not replace the run. Closing the screen that held the
+    row's other queries, or reopening the store, so leaves the revision listed by every query that
+    lists it. Only a run that met a row no page the store keeps returns whole, or whose held result
+    is kept from it (queries/watches.yaml, Unreturned), answers the deployment's copy, which cannot
+    list it. The trade: such a run reads those rows as their pages last carried them, which no feed
+    keeps current while the pages are dormant, until a query naming them is subscribed again.
   from:
     [
       Listed,

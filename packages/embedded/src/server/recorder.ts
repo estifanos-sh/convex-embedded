@@ -34,6 +34,7 @@ import type { Views } from "./views";
 import type { Bases } from "./bases";
 import type { Installation } from "./installation";
 import type { Pointed } from "./tally";
+import type { Ranged } from "./query";
 import type { Refiled } from "./batch";
 import {
   Capture,
@@ -171,14 +172,20 @@ export class Recorder extends Capture implements HostedWriter {
   protected override async projected(
     table: string,
     values: GenericDocument[],
-    queried: boolean,
+    ranged: Ranged | undefined,
     met: readonly string[],
   ): Promise<GenericDocument[]> {
     const declared = this.installation.mergeFields.get(table);
     const out: GenericDocument[] = [];
     for (const value of values)
       out.push(
-        this.entered(table, value, await this.overlaid(table, value, declared), queried, met),
+        this.entered(
+          table,
+          value,
+          await this.overlaid(table, value, declared),
+          ranged !== undefined,
+          met,
+        ),
       );
     return out;
   }

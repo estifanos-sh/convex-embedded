@@ -6,7 +6,7 @@ import { Contract } from "./contract";
 import { Roots, rootedValidator } from "./roots";
 import { Lineage, lineagedValidator } from "./sequenced/lineage";
 import { query, type QueryCtx } from "./server";
-import type { Priced, Sealed, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
+import type { Priced, Sealed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Hosted, Refused } from "../../../../docs/spec/sync/reset.md";
@@ -33,31 +33,18 @@ export const span = query({
   handler: async (ctx) => keys((await Contract.open(ctx.db)).row),
 });
 
-/** {@link Sealed}, {@link Refused}, {@link Priced}, {@link Unreturned} */
+/** {@link Sealed}, {@link Refused}, {@link Priced} */
 export const page = query({
   get args() {
-    return { slot: v.optional(v.string()) };
+    return {};
   },
   get returns() {
-    return v.object({
-      ...keysValidator().fields,
-      ask: v.optional(v.object({ identity: v.string(), digest: v.string() })),
-    });
+    return keysValidator();
   },
-  handler: async (ctx, { slot }) => {
+  handler: async (ctx) => {
     const contract = await Contract.open(ctx.db);
     if ((await contract.stance()) !== "current") throw stateRefused();
-    const held =
-      slot === undefined
-        ? null
-        : await ctx.db
-            .query("asks")
-            .withIndex("by_slot", (q) => q.eq("slot", slot))
-            .unique();
-    return {
-      ...keys(contract.row),
-      ...(held === null ? {} : { ask: { identity: held.identity, digest: held.digest } }),
-    };
+    return keys(contract.row);
   },
 });
 

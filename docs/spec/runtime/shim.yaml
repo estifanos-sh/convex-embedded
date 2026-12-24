@@ -107,17 +107,17 @@ Chunked:
 Asked:
   rule: >-
     Every member of `ctx` is one call of the handler port, whose operations are Convex's syscalls of
-    the same name (`convex/server/impl`), each argument the syscall's with Convex values in place
-    of their JSON, numbered as the core answers them and as the `script` contract digests. A read
+    the same name (`convex/server/impl`), each argument the syscall's with Convex values in place of
+    their JSON, numbered as the core answers them and as the `script` contract digests. A read
     answers from the run's version at once and its promise settles once the jobs queued before it
     have run, as Convex settles a run's async syscalls in one batch after its microtasks drain; a
     write stages and settles as a read; Convex's synchronous syscalls answer synchronously; and an
     action's `fetch`, timers, nested calls, scheduling and file bytes are effects the core performs
     and answers later, and its `vectorSearch` a read of the store as last committed
-    (search/consistency.yaml, Committed). The port also carries what the device adds: a nested call's start, end and
-    rollback, a logged line, the collaborative fields each table declares and their disclosure, the
-    rows a query's result returns (sync/pages.yaml, Unreturned), a restore's steps and the device's
-    keys.
+    (search/consistency.yaml, Committed). The port also carries what the device adds: a nested
+    call's start, end and rollback, a logged line, the collaborative fields each table declares and
+    their disclosure, whether a stream is a `.unique()`'s (queries/watches.yaml, Unreturned), a
+    restore's steps and the device's keys.
   from: [runtime/handlers.Owned, runtime/calls.Protocol, principles.Convex]
 
 Surfaced:

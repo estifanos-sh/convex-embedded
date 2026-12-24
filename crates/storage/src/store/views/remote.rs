@@ -806,6 +806,20 @@ impl RemoteDoc<'_> {
         })
     }
 
+    /// docs/spec/queries/watches.yaml, Unreturned
+    pub fn sent(
+        &self,
+        table: &str,
+        local_document_id: &str,
+    ) -> Result<Option<value::Value>, StorageError> {
+        self.store.read(|txn| {
+            Ident::decode(table)?;
+            Ok(txn
+                .origin_answered_row(table, local_document_id)?
+                .map(|(row, _)| row))
+        })
+    }
+
     pub fn base(
         &self,
         table: &str,

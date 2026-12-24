@@ -1,11 +1,9 @@
 import type { JSONValue } from "convex/values";
 
-import type { Handouts } from "./handouts";
 import type { Port } from "./port";
 import type { Ported } from "../ported";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Asked, Spelled } from "../../../../../docs/spec/runtime/shim.yaml";
-import type { Unreturned } from "../../../../../docs/spec/sync/pages.yaml";
 
 /** {@link Asked} {@link Serial}  */
 export class Turn implements Port {
@@ -15,14 +13,8 @@ export class Turn implements Port {
   constructor(
     private readonly port: Ported,
     readonly depth: number,
-    readonly handouts: Handouts | undefined,
     readonly limited: boolean,
   ) {}
-
-  /** {@link Unreturned} */
-  hand(answer: unknown, key: "row" | "rows" | "page"): void {
-    this.handouts?.hand(answer, key, this.depth);
-  }
 
   queue<T>(begin: () => Promise<T>): Promise<T> {
     this.queued += 1;

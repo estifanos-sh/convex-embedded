@@ -206,6 +206,7 @@ export class ProjectedQuery implements HostedQuery {
     const rows = await this.capture.turn.act(() => this.target.inner.take(2));
     const [first, second] = rows;
     if (first !== undefined && second !== undefined) {
+      await this.capture.repeated(this.table, rows);
       const ids = [first._id, second._id].map((id) => (typeof id === "string" ? id : ""));
       throw caught(
         mistaken(
@@ -218,6 +219,7 @@ export class ProjectedQuery implements HostedQuery {
       this.table,
       first === undefined ? [] : [first],
       this.#met,
+      "unique",
     );
     return this.capture.hand(this.table, row);
   }

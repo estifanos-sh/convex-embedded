@@ -67,16 +67,6 @@ impl Watches {
             Vec::new()
         };
         let unreturned = !read.is_empty() && step.result().withheld(&read, live)?;
-        let asking = digest(step, reads)?;
-        if online
-            && let Some(asking) = asking
-            && let Some(held) = self
-                .watched
-                .get(&watch)
-                .and_then(|entry| entry.view.scoped())
-        {
-            self.hosts.asks.push((held.shared(), asking));
-        }
         let kept = match self.watched.get_mut(&watch) {
             Some(entry) if self.hosts.scope.landed(key) || !online => {
                 if kept(step, &mut entry.view, key, spans)? {
@@ -87,15 +77,11 @@ impl Watches {
             }
             _ => None,
         };
-        let parts = kept.map(|kept| kept.held.withheld()).transpose()?;
-        let withheld = match &parts {
-            Some(parts) if !parts.is_empty() => unreturned
-                || !parts.iter().all(
-                    |part| matches!(part, storage::Unreturned::Asked(asked) if Some(*asked) == asking),
-                ),
-            Some(_) | None => unreturned,
-        };
         let copied = kept.is_some();
+        let marked = kept.map(|kept| kept.held.withheld()).transpose()?.flatten();
+        let withheld = unreturned
+            || copied && reads.unreturned
+            || marked.is_some_and(|mark| mark.hides(reads.unmatched));
         if let Some(entry) = self.watched.get_mut(&watch)
             && entry.view.cover == Cover::Sent
         {
@@ -145,6 +131,10 @@ impl Watches {
                 .reading
                 .insert(Readback::new(&kept.held.decode()?, step)?),
         };
+        // docs/spec/queries/watches.yaml, Unreturned, Landed
+        if own && view.last.stands() {
+            return Ok(Rows::Kept);
+        }
         if own || reading.moved() {
             return Err(StorageError::Unheld(entry.request.name.clone()));
         }
@@ -275,13 +265,6 @@ impl Watches {
                 None
             }
         }
-    }
-
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub(crate) fn asks(
-        &mut self,
-    ) -> Vec<(std::sync::Arc<remote::RemoteSubscription>, value::Digest)> {
-        std::mem::take(&mut self.hosts.asks)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Formed
@@ -676,19 +659,4 @@ fn paired(reads: &Reads, returned: Returned) -> Vec<u8> {
         return returned.bytes;
     }
     value::Entries::patched(&returned.bytes, &mut moved).unwrap_or(returned.bytes)
-}
-
-/// docs/spec/queries/watches.yaml, Unreturned; docs/spec/sync/pages.yaml, Unreturned
-fn digest(step: &storage::Step<'_>, reads: &Reads) -> Result<Option<value::Digest>, StorageError> {
-    let read: Vec<(&str, &str)> = reads
-        .set
-        .rows()
-        .filter(|(_, id)| {
-            reads
-                .returned
-                .as_ref()
-                .is_none_or(|returned| !returned.contains(*id))
-        })
-        .collect();
-    step.result().unreturned(&read)
 }
