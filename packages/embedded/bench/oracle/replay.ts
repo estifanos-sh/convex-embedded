@@ -326,6 +326,10 @@ const DRAINED = 20;
  * and the incarnation its padding map takes, past every one the text's folds mint. */
 const ACROSS = 3900;
 const PADDED = 1_000_000_000;
+const UNNUMBERED = PADDED + 1;
+/** {@link Replay.across}: what lies below the incarnation the append is keyed on once its map is
+ * deleted: nothing, a live chunk, or a kept map. */
+export type Past = "none" | "live" | "kept";
 /** {@link Replay.widened}: the forwarded calls kept, whose values pass what one collection step
  * reads, the characters each answers, and those of every id past the first's one. */
 const FORWARDED = 12;
@@ -1816,8 +1820,12 @@ export class Replay {
    * just before the first fold that deletes a map is answered the field's chunks, never that fold's
    * records: started, with every chunk that fold changed and a floor past every map it deleted;
    * and the device's append, keyed on the retired incarnation, is refused `embeddedRekey`, and keyed
-   * again lands once, past the text it read and before what the hosted edits appended. */
-  async across(): Promise<Failure | undefined> {
+   * again lands once, past the text it read and before what the hosted edits appended. An append
+   * past a `live` chunk is keyed on a second chunk instead, so the first stays live below the
+   * retired one and holds the map floor under it; past a `kept` map, hosted edits then grow that
+   * first chunk until a fold re-keys it, so a kept map lies below the deleted one. The same append
+   * naming an incarnation the field never numbered is no re-key's, and is not refused as one. */
+  async across(past: Past): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
         await this.#guard(async () => {
@@ -1839,7 +1847,7 @@ export class Replay {
           const read = "r".repeat(ACROSS);
           await this.#push([await this.#jot(key, ["body"], read)]);
           await this.#settle();
-          const late = await this.#jot(key, ["body"], "late");
+          let late = await this.#jot(key, ["body"], "late");
           const control = () => {
             const doc = this.#store.docs("chunkHeads").find((each) => each.field === field);
             const mapped = record(doc?.mapped);
@@ -1873,6 +1881,16 @@ export class Replay {
           for (let at = 0; maps().length === 0; at += 1) {
             if (at === RETIRED) return this.#fail("threw", `${RETIRED} appends wrote no map`);
             await hosted("h".repeat(APPENDED));
+          }
+          let keyed = read;
+          if (past !== "none") {
+            this.#counter -= 1;
+            keyed = body;
+            late = await this.#jot(key, ["body"], "late");
+            for (let at = 0; maps().length === 1; at += 1) {
+              if (at === RETIRED) return this.#fail("threw", `${RETIRED} appends wrote no map`);
+              await hosted("h".repeat(APPENDED));
+            }
           }
           const retired = maps().flatMap((doc) => (typeof doc.inc === "number" ? [doc.inc] : []));
           const before = control();
@@ -1970,7 +1988,7 @@ export class Replay {
             changed.length === 0 ||
             changed.some((inc) => !shipped.includes(inc)) ||
             typeof floor !== "number" ||
-            retired.some((inc) => inc >= floor) ||
+            (past === "none" && retired.some((inc) => inc >= floor)) ||
             shipped.some((inc) => inc < floor)
           )
             this.#fail(
@@ -1982,11 +2000,32 @@ export class Replay {
               return this.#fail("threw", `${DRAINED} edits left maps outweighing`);
             await hosted("a");
           }
-          const want = `${read}late${body.slice(read.length)}`;
-          const refused = await this.#push([late]).then(
-            () => undefined,
-            (error: unknown) => message(error),
-          );
+          let front = "";
+          if (past === "kept") {
+            const deleted = Math.max(...retired);
+            const lower = () =>
+              maps().some((doc) => typeof doc.inc === "number" && doc.inc < deleted);
+            for (let at = 0; !lower(); at += 1) {
+              if (at === RETIRED)
+                return this.#fail("threw", `${RETIRED} edits kept no map below ${deleted}`);
+              front = `${front}${"f".repeat(APPENDED)}`;
+              body = `${"f".repeat(APPENDED)}${body}`;
+              await hosted("");
+            }
+          }
+          const want = `${front}${keyed}late${body.slice(front.length + keyed.length)}`;
+          const answered = async (sent: Sent) =>
+            await this.#push([sent]).then(
+              () => undefined,
+              (error: unknown) => message(error),
+            );
+          const unnumbered = await answered(this.#renumbered(late, UNNUMBERED));
+          if (unnumbered === undefined || unnumbered.includes(Transport.REKEY))
+            this.#fail(
+              "refused",
+              `the append naming an incarnation the field never numbered answered ${unnumbered ?? "applied"}, not refused as unread`,
+            );
+          const refused = await answered(late);
           if (refused === undefined || !refused.includes(Transport.REKEY))
             this.#fail(
               "refused",
@@ -8311,6 +8350,24 @@ export class Replay {
       const row = model.get(key);
       if (row !== undefined) model.set(key, { ...row, ...values });
     });
+  }
+
+  /** `sent` with every run its one held text's ops name moved to incarnation `inc`. */
+  #renumbered(sent: Sent, inc: number): Sent {
+    const [held, ...rest] = sent.held;
+    if (held === undefined || rest.length > 0) this.#fail("threw", "a record of one held text");
+    const tie = writerTie(WRITER);
+    const rows = held.rows.map(({ address, row }) => {
+      const ops = Chunk.decode(new Uint8Array(row), Chunk.OWN, tie).ops.map((op) => ({
+        ...op,
+        spans: op.spans.map((span) => ({
+          ...span,
+          run: span.run.map((each) => (each.kind === "inc" ? { ...each, inc } : each)),
+        })),
+      }));
+      return { address, row: buffer(new Chunk(ops).encode(Chunk.OWN, tie)) };
+    });
+    return { ...sent, held: [{ ...held, rows }] };
   }
 
   /** `body` under the entropy its seed starts, what the deployment's functions log kept as its

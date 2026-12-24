@@ -3623,25 +3623,29 @@ export class Growth {
       if (judged.red && (worst === undefined || red.growth > worst.growth)) worst = red;
     }
     if (worst !== undefined) found(worst);
-    const across = await new Replay(SEED).across();
-    print(
-      across === undefined
-        ? "growth: deployment retired across a drain: a follow from before it took the field's chunks, and an append keyed on a retired incarnation landed once"
-        : `growth: deployment retired across a drain: ${across.check}: ${across.message}`,
-    );
-    if (across !== undefined)
-      found({
-        side: "deployment",
-        kind: "text",
-        axis: "maps across",
-        op: "retire",
-        counter: across.check,
-        small: 0,
-        big: 1,
-        growth: Number.POSITIVE_INFINITY,
-        units: [1, 1],
-        seed: SEED,
-      });
+    for (const kind of ["none", "live", "kept"] as const) {
+      const across = await new Replay(SEED).across(kind);
+      const past =
+        kind === "none" ? "" : kind === "live" ? " past a live chunk" : " past a kept map";
+      print(
+        across === undefined
+          ? `growth: deployment retired across a drain${past}: a follow from before it took the field's chunks, and an append keyed on a retired incarnation landed once`
+          : `growth: RED deployment retired across a drain${past}: ${across.check}: ${across.message}`,
+      );
+      if (across !== undefined)
+        found({
+          side: "deployment",
+          kind: "text",
+          axis: `maps across${past}`,
+          op: "retire",
+          counter: across.check,
+          small: 0,
+          big: 1,
+          growth: Number.POSITIVE_INFINITY,
+          units: [1, 1],
+          seed: SEED,
+        });
+    }
     const shrunk = await new Replay(SEED).retired(SHRUNK, PAST);
     if (shrunk.failure !== undefined) {
       print(
