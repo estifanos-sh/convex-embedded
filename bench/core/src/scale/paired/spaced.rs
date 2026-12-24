@@ -103,6 +103,8 @@ const UNWRITTEN_RED: &str = "a member types into a text offline while the note i
 const UNWATCHED_RED: &str = "a member types into a text they watch offline and drops the watch before they are back, so no page answer of their keystroke's fold is handed them: their device reads the fold once, no watch opened again (sync/link.yaml, Folded)";
 /// The departed part's verdict text.
 const DEPARTED_RED: &str = "a member reads a text, goes offline and types their own mark into it, edited in place or written whole, while another member moves its row out of the query and leaves the text alone, the text typed into before or still its seed, the query closed first or open: once back, no page returning the row, the deployment holds the row moved with their mark in it, a note they make next lands, and their device keeps no rejected revision, their core open throughout, or ended and opened again offline or after any frame of their return (fields/disclosure.yaml, Capability; fields/log.yaml, Unshown; principles.yaml, NoLoss)";
+/// The excluded part's verdict text.
+const EXCLUDED_RED: &str = "a member types into a text offline, the application's query stops returning the note to them meanwhile, and they come back, their text landed without a read at the version their last keystroke issued, or still at the version they were handed: either way the deployment keeps the keystroke, their watch answers null once they are back, their device reads the keystroke's fold once and keeps no revision rejected, and it ends the same (fields/log.yaml, Issued; fields/feeds.yaml, Renewed)";
 /// The obliged part's verdict text.
 const OBLIGED_RED: &str = "a member types into 10, 100 and 1,000 texts offline whose rows leave every query meanwhile, beside as many settled queries and as many closed: once back each text is refused in turn, a note they make last lands, and what their device counts of the answers it is owed grows at most twofold a text from each size to the next (sync/driver.yaml, Follow; principles.yaml, Cost)";
 /// The unnamed part's verdict text.
@@ -1473,17 +1475,18 @@ fn mixed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
 /// Device `at` watches `notes:whole` of `note`, which discloses the row, its answers kept in
 /// `published`.
 fn read_text(world: &mut World, at: usize, note: &Value) -> Result<(), String> {
+    read_as(world, at, note, "notes:whole")
+}
+
+/// Device `at`'s watch of the note by the query `name`, its publications kept.
+fn read_as(world: &mut World, at: usize, note: &Value, name: &str) -> Result<(), String> {
     let peer = world.peers.get_mut(at).ok_or("no such device")?;
     let provider = peer.provider;
     peer.driven.published = Some(Vec::new());
     peer.driven.drive(vec![CoreInput::Watch {
         watch: TYPED,
         provider,
-        request: request(
-            CallKind::Query,
-            "notes:whole",
-            &object(&[("id", note.clone())]),
-        ),
+        request: request(CallKind::Query, name, &object(&[("id", note.clone())])),
         hosted: true,
     }])
 }
@@ -3165,6 +3168,140 @@ fn departed_by(
     Ok((faults, rested))
 }
 
+/// What Alice's device ends with once `notes:wholeOpen` answers her no more: how often it read the
+/// fold of the keystroke she typed offline, the codes of the revisions it keeps rejected, whether
+/// her watch's last answer is null, and the follows it keeps.
+#[derive(Debug, PartialEq, Eq)]
+struct Excluded {
+    reads: Option<u64>,
+    rejected: Vec<String>,
+    gone: bool,
+    follows: usize,
+}
+
+/// [`Excluded`] of one world: Alice's text at the version she was handed (`matched` false), or
+/// landed with no read at the version a keystroke of hers issued, its page answer handed before
+/// its push's (`matched`); then a keystroke typed offline, the note closed to her outside, and
+/// her return.
+fn excluded_at(pack: &str, program: &str, dir: &Path, matched: bool) -> Result<Excluded, String> {
+    let (mut world, note) = noted_by(program, pack, dir, ("shown", true), "notes:wholeOpen")?;
+    let mut round = 1;
+    if matched {
+        let typed =
+            marked(&shown_text(&world, 0)?, 0, round).ok_or("the text has no paragraph to mark")?;
+        let followed = world.socket.pulls("follow")?["runs"].clone();
+        world.late = Some((0, "push", Vec::new()));
+        let online = retitled(&mut world, 0, &titled(&note, typed), None)?;
+        if online != "returned" {
+            return Err(format!("alice's write answered {online} within its turn"));
+        }
+        world.settle_within(ROUNDS)?;
+        let kept = world.late.take().map_or_else(Vec::new, |(_, _, kept)| kept);
+        if kept.is_empty() {
+            return Err("no answer of alice's push was held behind its page answer".to_owned());
+        }
+        world
+            .peers
+            .get_mut(0)
+            .ok_or("no alice")?
+            .withheld
+            .extend(kept);
+        world.settle_within(ROUNDS)?;
+        if world.socket.pulls("follow")?["runs"] != followed {
+            return Err(
+                "alice's device read the fold of a keystroke it was to land unread".to_owned(),
+            );
+        }
+        round += 1;
+    }
+    world.network(0, false)?;
+    let typed =
+        marked(&shown_text(&world, 0)?, 0, round).ok_or("the text has no paragraph to mark")?;
+    let offline = retitled(&mut world, 0, &titled(&note, typed), None)?;
+    if offline != "returned" {
+        return Err(format!(
+            "alice's offline write answered {offline} within its turn"
+        ));
+    }
+    world.socket.write(
+        "notes:rerun",
+        &serde_json::json!({ "id": json(&note), "run": "closed" }),
+    )?;
+    let followed = world.socket.pulls("follow")?["runs"].as_u64();
+    world.network(0, true)?;
+    world.settle_within(ROUNDS)?;
+    let deployment = deployed(&mut world, &note)?;
+    if !deployment.contains(&format!("[w0r{round}]")) {
+        return Err(format!(
+            "the deployment never ran alice's push: {deployment:?}"
+        ));
+    }
+    let reads = world.socket.pulls("follow")?["runs"]
+        .as_u64()
+        .zip(followed)
+        .map(|(now, before)| now - before);
+    let alice = world.peers.first().ok_or("no alice")?;
+    let latest = alice
+        .driven
+        .published
+        .as_ref()
+        .and_then(|published| {
+            published
+                .iter()
+                .rev()
+                .find(|publication| publication.subscribers.contains(&TYPED))
+        })
+        .and_then(|publication| publication.answer.as_ref());
+    let gone = matches!(latest, Some(CoreAnswer::Returned { value })
+        if matches!(Value::decode(value), Ok(Value::Null)));
+    let follows = alice.driven.core.follows();
+    let rejected = rejected(&mut world, 0)?;
+    world.socket.close();
+    Ok(Excluded {
+        reads,
+        rejected,
+        gone,
+        follows,
+    })
+}
+
+/// The faults of [`EXCLUDED_RED`]: what Alice's device ends with from the version her keystroke
+/// issued, beside the same from the version she was handed.
+fn excluded(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let handed = excluded_at(pack, program, &dir.join("handed"), false)?;
+    let issued = excluded_at(pack, program, &dir.join("issued"), true)?;
+    eprintln!(
+        "{}",
+        serde_json::json!({ "from the version handed": format!("{handed:?}"), "from the version issued": format!("{issued:?}") })
+    );
+    let mut faults = Vec::new();
+    for (from, ended) in [("handed", &handed), ("her keystroke issued", &issued)] {
+        if !ended.gone {
+            faults.push(format!(
+                "from the version {from}: alice's watch still answers the note closed to her"
+            ));
+        }
+        if ended.reads != Some(1) {
+            faults.push(format!(
+                "from the version {from}: alice's device read the fold of her keystroke {:?} times, where it reads it once",
+                ended.reads
+            ));
+        }
+        if !ended.rejected.is_empty() {
+            faults.push(format!(
+                "from the version {from}: alice's device keeps the keystroke the deployment kept as rejected {:?}",
+                ended.rejected
+            ));
+        }
+    }
+    if handed != issued {
+        faults.push(format!(
+            "alice's device ends {issued:?} from the version her keystroke issued, and {handed:?} from the version she was handed"
+        ));
+    }
+    Ok(faults)
+}
+
 /// The faults of [`UNANCHORED_RED`]: Bob's write whose row he dropped, and whose row left, beside a
 /// second page he opened offline that no first page stands before once he is back.
 #[expect(
@@ -3195,7 +3332,18 @@ fn noted(
     program: &str,
     pack: &str,
     dir: &Path,
+    seeded: (&str, bool),
+) -> Result<(World, Value), String> {
+    noted_by(program, pack, dir, seeded, "notes:whole")
+}
+
+/// [`noted`], Alice watching the note by the query `name`.
+fn noted_by(
+    program: &str,
+    pack: &str,
+    dir: &Path,
     (run, started): (&str, bool),
+    name: &str,
 ) -> Result<(World, Value), String> {
     let mut world = World::open(program)?;
     for (user, session) in [("alice", 1), ("bob", 2)] {
@@ -3215,7 +3363,7 @@ fn noted(
         &serde_json::json!({ "id": id, "plain": seed, "run": run }),
     )?;
     let note = Value::String(id.as_str().ok_or("the create returned no id")?.to_owned());
-    read_text(&mut world, 0, &note)?;
+    read_as(&mut world, 0, &note, name)?;
     world.settle_within(ROUNDS)?;
     if started {
         let first = marked(&shown_text(&world, 0)?, 0, 0).ok_or("no paragraph to mark")?;
@@ -7217,6 +7365,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("corrected") => Some((corrected as Part, CORRECTED_RED)),
         Some("unwatched") => Some((unwatched as Part, UNWATCHED_RED)),
         Some("departed") => Some((departed as Part, DEPARTED_RED)),
+        Some("excluded") => Some((excluded as Part, EXCLUDED_RED)),
         Some("unnamed") => Some((unnamed as Part, UNNAMED_RED)),
         Some("obliged") => Some((obliged as Part, OBLIGED_RED)),
         Some("backlog") => Some((backlog as Part, BACKLOG_RED)),
@@ -7234,7 +7383,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };

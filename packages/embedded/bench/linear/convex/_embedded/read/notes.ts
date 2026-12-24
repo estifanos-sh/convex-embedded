@@ -42,6 +42,7 @@ const $reads = new Transports($app, "notes").reads([
   "unlisted",
   "unnamed",
   "whole",
+  "wholeOpen",
   "wrapped",
 ]);
 
@@ -80,5 +81,6 @@ export const {
   unlisted,
   unnamed,
   whole,
+  wholeOpen,
   wrapped,
 } = $reads;

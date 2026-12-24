@@ -757,6 +757,15 @@ export const whole = replicated.query({
   handler: async (ctx, { id }) => await ctx.db.get(id),
 });
 
+/** Note `id` whole until its `run` is `"closed"`, then null: a reader the application removed. */
+export const wholeOpen = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const note = await ctx.db.get(id);
+    return note?.run === "closed" ? null : note;
+  },
+});
+
 /** The scalars the keystrokes of `run` removed, as the runs that stand removed them. */
 export const removals = replicated.query({
   args: { run: v.string() },

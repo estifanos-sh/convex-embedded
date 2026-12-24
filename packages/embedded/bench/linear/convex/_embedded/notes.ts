@@ -81,6 +81,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       unlisted: "query",
       unnamed: "query",
       whole: "query",
+      wholeOpen: "query",
       wrapped: "query",
       write: "mutation",
       writeRun: "mutation",
