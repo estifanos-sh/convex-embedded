@@ -5778,6 +5778,31 @@ export class Replay {
         failed.push(`a push of a patch the schema refuses threw ${message(error).slice(0, 200)}`);
       }
 
+      // docs/spec/principles.yaml, Convex: so does one a replace, a nested call or a field limit
+      // refuses.
+      const far = await row();
+      const reach = (step: string) => ({ id: far.id, job, steps: [step] });
+      try {
+        const answers = await push(
+          replica(),
+          ["fit", "tryfar", "mark"].map((step, counter) => wired("stride", reach(step), counter)),
+        );
+        await this.#registry.mutation("notes:stride", reach("tryfar"));
+        const { label, n } = this.#row(far.key);
+        const left = JSON.stringify([
+          answers.map((answer) => valueField(valueField(answer, "error") ?? null, "code") ?? null),
+          label,
+          n,
+          this.#store
+            .docs(this.#store.scoped(App.TABLE))
+            .filter((doc) => doc.key === `${far.key}-fit`).length,
+        ]);
+        if (left !== '[["EMBEDDED_INADMISSIBLE",null,null],"rbcdeipmrbcdeip",0,0]')
+          failed.push(`writes refused past a patch left ${left}`);
+      } catch (error) {
+        failed.push(`a push of writes refused past a patch threw ${message(error).slice(0, 200)}`);
+      }
+
       const draws = new Random(this.seed);
       const pick = <T>(from: readonly T[]): T | undefined =>
         from[Math.floor(draws.next() * from.length)];

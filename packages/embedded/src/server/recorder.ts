@@ -31,6 +31,7 @@ import { HeldKind } from "./held";
 import { Veiled } from "./veiled";
 import type { Usage } from "../lib/limit";
 import type { Views } from "./views";
+import { Writes } from "./writes";
 import type { Bases } from "./bases";
 import type { Installation } from "./installation";
 import type { Pointed } from "./tally";
@@ -212,8 +213,12 @@ export class Recorder extends Capture implements HostedWriter {
       for (const [field, { optional }] of declared) {
         const held = fieldValue(value, field);
         Recorder.present(table, field, held, optional === true);
-        if (held !== undefined && Veiled.decode(held) === undefined)
-          assignField(value, field, await this.#named(table, field, held));
+        if (held !== undefined && Veiled.decode(held) === undefined) {
+          const named = await this.#named(table, field, held);
+          // docs/spec/principles.yaml, Convex
+          new Writes(this, this.installation).fits(table, field, named);
+          assignField(value, field, named);
+        }
       }
     /** {@link Inline} */
     const lineage = this.lineages.minted(table, this.ledger.next(table));

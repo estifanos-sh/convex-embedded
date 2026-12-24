@@ -1,9 +1,9 @@
-import { ConvexError, type ValidatorJSON, type Value } from "convex/values";
+import type { ValidatorJSON, Value } from "convex/values";
 
 import { hashValue } from "../lib/hash";
 import { Domain } from "../lib/domain";
 import { Lineage, type Positions } from "../component/sequenced/lineage";
-import { EmbeddedInadmissibleError, hostedError } from "../lib/error";
+import { EmbeddedInadmissibleError, hostedError, inadmissible } from "../lib/error";
 import { worded, validateJson } from "../client/validate";
 import { fieldValue } from "../schema/field";
 import { checkFits } from "../sequence/fits";
@@ -195,9 +195,13 @@ export class Writes {
   }
 
   /** {@link FitsLaw} */
+  fits(table: string, field: string, value: Value): void {
+    const kind = this.installation.kinds.get(table)?.get(field);
+    if (kind !== undefined) Writes.#limited(() => checkFits(kind, value));
+  }
+
   /** {@link Schema} */
   check(table: string, field: string, value: Value): void {
-    const kind = this.installation.kinds.get(table)?.get(field);
     const definition = this.installation.mergeFields.get(table)?.get(field);
     const valid = (validator: ValidatorJSON) => this.#valid(value, validator, table, `.${field}`);
     if (definition?.kind === "text") valid({ type: "string" });
@@ -209,7 +213,7 @@ export class Writes {
     )
       valid(definition.validator);
     else if (definition?.kind === "count") valid({ type: "number" });
-    if (kind !== undefined) Writes.#limited(() => checkFits(kind, value));
+    this.fits(table, field, value);
   }
 
   static #limited(this: void, fits: () => void): void {
@@ -217,11 +221,7 @@ export class Writes {
       fits();
     } catch (error) {
       if (!(error instanceof EmbeddedInadmissibleError)) throw error;
-      throw new ConvexError({
-        code: "EMBEDDED_INADMISSIBLE",
-        refusal: "limitExceeded",
-        message: error.message,
-      });
+      throw inadmissible("limitExceeded", error.message);
     }
   }
 

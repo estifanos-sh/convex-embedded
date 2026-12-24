@@ -1159,6 +1159,24 @@ const spelled = (caught: unknown): string =>
 const labelled = makeFunctionReference<"mutation", { id: string; label: string }, null>(
   "notes:label",
 );
+const strided = makeFunctionReference<
+  "mutation",
+  { id: string; job: string; steps: string[] },
+  null
+>("notes:stride");
+/** docs/spec/runtime/limits/fields.yaml, Fits: items Convex holds, past 1 MiB as rendered. */
+const OVERFIT = Array.from({ length: 5000 }, () => ({ t: "t".repeat(180) }));
+const overfit = (key: string) => ({
+  key,
+  n: 0,
+  body: "",
+  rich: mirrored(""),
+  items: [],
+  blocks: OVERFIT,
+  nodes: [],
+  props: {},
+  meta: {},
+});
 const jotted = makeFunctionReference<"mutation", { id: string; note: string }, null>("notes:jot");
 const jottedBody = makeFunctionReference<"mutation", { id: string; body: string }, null>(
   "notes:jot",
@@ -3449,6 +3467,30 @@ const notes = {
                 await ctx.db.patch("notes", id, { label: `${label}t` });
               }
             break;
+          case "fit":
+            await ctx.db.insert("notes", overfit(`${row.key}-fit`));
+            break;
+          case "tryfar": {
+            const { _id, _creationTime, ...kept } = row;
+            const refused = {
+              r: () => Reflect.apply(ctx.db.replace, ctx.db, ["notes", id, { ...kept, n: "x" }]),
+              b: () => Reflect.apply(ctx.db.replace, ctx.db, ["notes", id, { ...kept, body: 5 }]),
+              c: () => ctx.runMutation(strided, { id, job, steps: ["bad"] }),
+              d: () => ctx.runMutation(strided, { id, job, steps: ["badbody"] }),
+              e: () => ctx.runMutation(strided, { id, job, steps: ["fit"] }),
+              i: () => ctx.db.insert("notes", overfit(`${row.key}-fit`)),
+              p: () => ctx.db.patch("notes", id, { blocks: OVERFIT }),
+            };
+            let caught = "";
+            for (const [name, write] of Object.entries(refused))
+              try {
+                await write();
+              } catch {
+                caught += name;
+              }
+            await ctx.db.patch("notes", id, { label: `${label}${caught}` });
+            break;
+          }
           // Its record names a function scheduled and its run schedules none.
           case "owe":
           // Its record edits the held text and its run writes none of it.
