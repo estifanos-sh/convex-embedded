@@ -50,7 +50,6 @@ export const FLIPS = {
   /** {@link Settled} */
   invariant: "EMBEDDED_INVARIANT",
 } as const;
-export type Flip = keyof typeof FLIPS;
 
 /** {@link Settled} */
 export const ROWS = 1024;

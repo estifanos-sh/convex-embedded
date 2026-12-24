@@ -517,8 +517,6 @@ export default defineSchema({
     pair: v.optional(pairValidator()),
     seed: v.optional(v.string()),
     wake: v.optional(v.string()),
-    /** docs/spec/fields/hosted.yaml, Write */
-    hosted: v.optional(v.string()),
     /** docs/spec/fields/conflicts.yaml, Framed */
     principal: v.optional(v.string()),
     /** docs/spec/fields/log.yaml, Hold */
@@ -527,7 +525,6 @@ export default defineSchema({
     .index("by_cursor", ["field", "ts", "seq"])
     .index("by_row", ["rowId", "ts", "seq"])
     .index("by_own", ["field", "writer", "ts", "seq"])
-    .index("by_hosted", ["hosted", "field", "ts", "seq"])
     .index("by_writer_row", ["writer", "rowId", "field", "ts", "seq"]),
   chunkMarkers: defineTable({
     writer: v.string(),

@@ -1,4 +1,3 @@
-import { Rows } from "../lib/rows";
 import type { EmbeddedErrorCode } from "../lib/error";
 import { Records } from "./chunked/records";
 import { Keyrings } from "./keyring";
@@ -26,8 +25,6 @@ import type { Flipped } from "../../../../docs/spec/fields/log.yaml";
 /** {@link Folded} */
 const LOGS = ["chunkRows", "fieldLog", "chunkMarkers"] as const;
 
-/** {@link Denied} */
-const WEDGED: EmbeddedErrorCode = "EMBEDDED_INVARIANT";
 /** {@link Flipped} */
 const FLIPPED: EmbeddedErrorCode = "EMBEDDED_REJECTED";
 
@@ -200,7 +197,6 @@ export class Reset {
   /** {@link Folded}, {@link Denied} */
   async *#chunked(after: number): AsyncGenerator<Read> {
     const controls = new Map<string, Doc<"chunkHeads"> | null>();
-    const failures = new Rows<string | undefined>();
     for await (const doc of this.ctx.db
       .query("chunkRows")
       .withIndex("by_creation_time", (q) => q.gte("_creationTime", after))) {
@@ -219,37 +215,18 @@ export class Reset {
       const { ts, seq, through } = control.cursor;
       const at = doc.ts;
       const past = typeof at !== "bigint" || at > ts || (at === ts && doc.seq > seq);
-      const { table, rowId } = control;
-      if (!failures.has(table, rowId))
-        failures.set(
-          table,
-          rowId,
-          Controls.failure(await new Controls(this.ctx.db).row(table, rowId))?.code,
-        );
-      const wedged = failures.get(table, rowId);
-      if (!past) yield read;
-      else if (wedged === undefined)
-        yield {
-          ...read,
-          unfolded: {
-            waits: {
-              kind: "chunked",
-              table: control.table,
-              rowId: control.rowId,
-              name: control.name,
-            },
-          },
-        };
-      else {
-        const resumed = at === ts && doc.seq === seq + 1 ? through : undefined;
-        const records = Records.decode(doc.records, doc.writer)
-          .records.filter(
-            ({ counter, retracted }) =>
-              retracted !== true && (resumed === undefined || counter > resumed),
-          )
-          .map(({ counter }) => ({ counter, code: WEDGED }));
-        yield { ...read, unfolded: { row: doc._id, writer: doc.writer, records } };
+      if (!past) {
+        yield read;
+        continue;
       }
+      const resumed = at === ts && doc.seq === seq + 1 ? through : undefined;
+      const records = Records.decode(doc.records, doc.writer)
+        .records.filter(
+          ({ counter, retracted }) =>
+            retracted !== true && (resumed === undefined || counter > resumed),
+        )
+        .map(({ counter }) => ({ counter, code: FLIPPED }));
+      yield { ...read, unfolded: { row: doc._id, writer: doc.writer, records } };
     }
   }
 
@@ -278,7 +255,7 @@ export class Reset {
       else if (cursor.wedged === undefined)
         yield {
           ...read,
-          unfolded: { waits: { kind: "logged", table: cursor.table, rowId: cursor.rowId } },
+          unfolded: { waits: { table: cursor.table, rowId: cursor.rowId } },
         };
       else yield denied(cursor.wedged);
     }

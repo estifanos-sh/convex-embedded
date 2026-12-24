@@ -36,14 +36,10 @@ import type {
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 
 /** {@link Folded} */
-export type Waited =
-  | { readonly kind: "logged"; readonly table: string; readonly rowId: string }
-  | {
-      readonly kind: "chunked";
-      readonly table: string;
-      readonly rowId: string;
-      readonly name: string;
-    };
+export interface Waited {
+  readonly table: string;
+  readonly rowId: string;
+}
 
 const HANDLE = "function://";
 

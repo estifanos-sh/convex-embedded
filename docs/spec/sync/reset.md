@@ -91,7 +91,7 @@ so no two slices run together and none waits on another's conflict.
 
 A write a push answered applied stands in its field's log until a settle folds it into its row
 (fields/log.yaml, Settled, Hold), and the log is state the reset clears, so the reset clears
-nothing while a row of a field's log, its chunks' or its sequenced log's, lies past its field's
+nothing while a row of a field's sequenced log lies past its field's
 cursor: its first slices read the chunk log, then the sequenced log, then the markers (Denied) by
 creation time from where the one before stopped (Slices), and a slice meeting such a row ends naming that row and its field
 and schedules that field's settle itself, through the application's handle (Minted), named beside
@@ -109,7 +109,8 @@ a collection (fields/log.yaml, Settled, Wedged, Collected): so a settle, and a p
 deleted row's fields, runs under any stamp until the reset's clearing begins, and does nothing
 after. A row of a field no control holds is not waited on: nothing folds it, and a collection
 deletes the control after the field's log, its write going with the row (fields/log.yaml,
-Collected). A wedged field's rows are not waited on: its fold met a failure no record ends, a bug
+Collected). A row of a held field's chunk log past its cursor is not waited on: a push folds its own
+record and logs none, so no settle folds one, and the reset denies its records (Denied). A wedged field's rows are not waited on: its fold met a failure no record ends, a bug
 reported on its control (fields/log.yaml, Wedged), and only a write, which the reset refuses, wakes
 its settle; so the reset clears them unfolded, each answered record in them denied first (Denied).
 Every settle ends in one of those commits: a throw in a settle's folds or in its one write of the
@@ -124,7 +125,8 @@ waiting on the settle it scheduled is not stalled while that settle's job is liv
 Before it clears the logs, the reset records each answered record whose outcome no device was told
 and the clearing would end: one of a wedged field past its cursor, with the wedge's code
 (`EMBEDDED_INVARIANT`); a sequenced log's refused row, which its device reads only from that log,
-with `EMBEDDED_REJECTED`; and each record a marker its device has not read names, a flip of a fold
+with `EMBEDDED_REJECTED`; one of a held field's chunk log past its cursor, which nothing folds, with
+`EMBEDDED_REJECTED`; and each record a marker its device has not read names, a flip of a fold
 that ran before the reset or while it waited, with the flip's own code, read after both logs, once
 every fold that could flip one ran (fields/log.yaml, Flipped). Each is recorded by writer, field and
 counter, with its code, no content (mutations/revisions.yaml, Denial), beside the epoch, where no

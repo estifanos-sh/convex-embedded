@@ -114,7 +114,6 @@ import type * as sequenced_kept from "../sequenced/kept.js";
 import type * as sequenced_keyed from "../sequenced/keyed.js";
 import type * as sequenced_keys from "../sequenced/keys.js";
 import type * as sequenced_lineage from "../sequenced/lineage.js";
-import type * as sequenced_lines from "../sequenced/lines.js";
 import type * as sequenced_lists from "../sequenced/lists.js";
 import type * as sequenced_log from "../sequenced/log.js";
 import type * as sequenced_marks from "../sequenced/marks.js";
@@ -265,7 +264,6 @@ const fullApi: ApiFromModules<{
   "sequenced/keyed": typeof sequenced_keyed;
   "sequenced/keys": typeof sequenced_keys;
   "sequenced/lineage": typeof sequenced_lineage;
-  "sequenced/lines": typeof sequenced_lines;
   "sequenced/lists": typeof sequenced_lists;
   "sequenced/log": typeof sequenced_log;
   "sequenced/marks": typeof sequenced_marks;
