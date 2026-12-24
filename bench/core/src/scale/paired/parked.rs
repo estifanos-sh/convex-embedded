@@ -1594,6 +1594,72 @@ fn cleared(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
     ran
 }
 
+/// Saves Bob's app makes with its source cleared as Alice's tab beside it signs in, one before the
+/// store stands for her and one after: they are no one's, so her admission neither runs nor refuses
+/// them, and each runs once signed out as her tab hides (docs/spec/runtime/kernel.yaml, Gated).
+fn beside(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let auth = peer.driven.next_call();
+        let provider = peer.provider;
+        peer.driven.drive(vec![CoreInput::Auth {
+            call: auth,
+            provider,
+            source: false,
+            fresh: true,
+        }])?;
+        world.settle()?;
+        let mut seen = world.socket.applied()?.len();
+        let flag = object(&[("run", text(RUN))]);
+        gated(&mut world, (1, Tab::Signed("alice")), FLAG, &flag)?;
+        let mut resting = vec![false; world.peers.len()];
+        for _ in 0..2 {
+            world.round(&mut resting)?;
+        }
+        let mut saves = Vec::new();
+        for _ in 0..2 {
+            let peer = world.peers.get_mut(1).ok_or("no bob")?;
+            let (call, made) = flagged(peer);
+            peer.driven.drive(vec![made])?;
+            saves.push(call);
+            world.settle()?;
+        }
+        let mut faults = Vec::new();
+        let runs = ran(&mut world, &mut seen)?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        for call in &saves {
+            if let Some(heard) = peer.driven.settled(*call) {
+                faults.push(format!(
+                    "a save answered {heard:?} while alice held the store"
+                ));
+            }
+        }
+        let (alice, _) = peer.tab.clone().ok_or("no alice tab")?;
+        peer.driven.drive(vec![CoreInput::Visibility {
+            provider: alice,
+            visible: false,
+        }])?;
+        world.settle()?;
+        let after = ran(&mut world, &mut seen)?;
+        if runs != ["notes as session-alice"] || after != ["notes as no one", "notes as no one"] {
+            faults.push(format!(
+                "beside alice the saves ran {runs:?}, and {after:?} once she hid"
+            ));
+        }
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        for call in saves {
+            let heard = peer.driven.settled(call);
+            if !matches!(heard, Some(CoreAnswer::Returned { .. })) {
+                faults.push(format!("a save heard {heard:?} once alice hid"));
+            }
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
 /// Bob's device relaunched offline, its source's first read failing, and the save he then makes on
 /// the guess of the store's person: its call.
 fn unreached(world: &mut World) -> Result<u32, String> {
@@ -2144,6 +2210,12 @@ fn signouts(pack: &str, program: &str, dir: &Path) -> bool {
         "a save made as its source clears runs signed out",
         &|at| cleared(pack, program, at),
     );
+    let beside = row(
+        dir,
+        "beside",
+        "saves of a cleared source wait out another tab's sign-in and run signed out",
+        &|at| beside(pack, program, at),
+    );
     let lost = std::cell::Cell::new(0);
     let withheld = [
         (
@@ -2189,7 +2261,7 @@ fn signouts(pack: &str, program: &str, dir: &Path) -> bool {
     given
         .into_iter()
         .chain(withheld)
-        .chain([cleared, kept])
+        .chain([cleared, beside, kept])
         .all(|pass| pass)
 }
 
