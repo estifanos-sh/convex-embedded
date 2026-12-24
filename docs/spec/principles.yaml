@@ -19,7 +19,8 @@ OnePath:
   rule: >-
     One implementation and one rule per behaviour: no arbitrary number, no threshold that switches
     algorithms, no fallback, no second read path. A size may decide what is kept, never what an
-    answer means. Every change starts from the existing
+    answer means. A step's size may divide work, never change its result or refuse it.
+    Every change starts from the existing
     primitives: it reuses or extends the receiver that already does the job and writes new code
     only where none fits, since a copy is a second path. Every write, access and sealing invariant
     has one choke point that every verb passes through, never a per-verb recheck. A refusal,
@@ -93,7 +94,8 @@ NoLoss:
     (storage/durability.md, Commit), is, while the host keeps that storage and its key, applied
     exactly once, or refused with a typed code, which a caller still waiting on it hears or, with
     none waiting, its device keeps as a `rejected` revision (mutations/revisions.yaml, Called);
-    never vanished, applied twice, silently partial, or retried forever. It outlives any end of the
+    never vanished, applied twice, silently partial, or retried forever. A write carries the state
+    its writer was shown and is applied against it. It outlives any end of the
     process once its frame is appended to the log, and a power cut only once a fence covering it
     has returned: until then a power cut or a failed sync may drop it. Three exceptions take even a
     fenced write: a frame that rots (storage/outbox.md, Rot); a kept item that does not read, and,
@@ -123,8 +125,8 @@ Authorization:
     no value that no answer of the reader's queries held; inside one, membership
     bounds disclosure: a table naming it discloses to its verified members what membership
     admits, whatever its queries return (fields/sealed.yaml, Audience), and confidentiality fails
-    closed: an audience without a verified keyless root is keyed. An id reveals nothing about its
-    row, and none can be derived from another.
+    closed: an audience without a verified keyless root is keyed. An id is never authority:
+    knowing one grants nothing.
   from: []
 
 Cost:

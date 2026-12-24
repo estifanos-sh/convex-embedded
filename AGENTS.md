@@ -99,10 +99,10 @@ protocol change is decided by them too, and only a new error code no existing on
 service or credential, or shared infrastructure goes to the owner.
 
 1. [Convex is the specification](docs/spec/principles.yaml): plain Convex behaves as Convex's does; offline differs only as a rule states.
-2. [One clean path](docs/spec/principles.yaml): one implementation per behaviour, with no fallback, arbitrary number or threshold. A size may decide what is kept, never what an answer means.
+2. [One clean path](docs/spec/principles.yaml): one implementation per behaviour, with no fallback, arbitrary number or threshold. A size may decide what is kept, never what an answer means. A step's size may divide work, never change its result or refuse it.
 3. [Events, never elapsed time](docs/spec/principles.yaml): every wait ends on an event it names; no timeout, poll or probe.
 4. [Reads are deterministic](docs/spec/principles.yaml): a shown answer changes only with its version or the pending writes.
-5. [No write is lost](docs/spec/principles.yaml): an accepted write is applied exactly once or refused with a typed code, save three named exceptions.
+5. [No write is lost](docs/spec/principles.yaml): an accepted write is applied exactly once or refused with a typed code, save three named exceptions. A write carries the state its writer was shown and is applied against it.
 6. [Authorization is the application's code](docs/spec/principles.yaml): outside an `e.audience` room, a sync answer carries no value that no answer of the reader's queries held.
 7. [Cost is what is required](docs/spec/principles.yaml): a path costs what it must read, write or return; a quadratic is a bug.
 8. [Typed and measured](docs/spec/principles.yaml): Embedded's failures are typed codes; size is reported, never gated. A new fault is one named case in the oracle, or in its domain's gate where the oracle cannot drive it, citing its rule.
