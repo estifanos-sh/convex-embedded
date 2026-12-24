@@ -288,14 +288,19 @@ export class Call {
     if (ran.kind !== "short" || ran.stood === 0) return { call, records, ran };
     const { stood, ended } = ran;
     const next = records[stood];
+    const standing = records.slice(0, stood);
     const again = await nested(
-      records.slice(0, stood),
+      standing,
       ended === undefined || next === undefined ? undefined : { ...next, run: ended },
     );
     // docs/spec/sync/push.yaml, Refused
-    return again.kind === "answered" || again.kind === "failed"
-      ? { call, records, ran: again }
-      : { call, records, ran: { kind: "failed", error: Call.#unfit() } };
+    const unfit =
+      again.kind === "short" || (again.kind === "judged" && again.judgment.kind !== "again");
+    return {
+      call,
+      records: standing,
+      ran: unfit ? { kind: "failed", error: Call.#unfit() } : again,
+    };
   }
 
   static #unfit(this: void): Error {

@@ -182,9 +182,10 @@ Refused:
     next call (Batch; runtime/limits/transactions.yaml, Started). The user timeout or memory ending
     a pass of several names no record at fault, so it fails the call whole, as does a second run
     that does not fit, and Sized halves the next down to a record alone, whose failure is its own. A
-    handler's throw is filed refused only for its writer's next counter run on the deployment's
-    arguments (mutations/replay.yaml, Admitted), so no handler's throw on a stale view is filed. The
-    nested call's limits keep back every crossing after the handler, the attempted settle's reads
+    second run its crossing answers again (fields/log.yaml, Hold) is rolled back and filed outside
+    the nested call, as a first run is. A handler's throw is filed refused only for its writer's
+    next counter run on the deployment's arguments (mutations/replay.yaml, Admitted), so no
+    handler's throw on a stale view is filed. The nested call's limits keep back every crossing after the handler, the attempted settle's reads
     and answers and the refusal crossing's costs alike, for its rollback undoes the handler's writes
     and schedules, not the reads, ranges and schedules they spent; a prepared-first record's limits
     also leave out what its preparing crossing spent. Every throw returns to the push: an
