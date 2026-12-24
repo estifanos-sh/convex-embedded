@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core removed device",
+  "gate": "a removed device's unlanded rows leave its account's other device as it reads the removal",
+  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+  "cause": "the account scope is seated with no removed device (crates/kernel/src/rooms/account.rs, seat), where a room is seated with the places its logs vacated, so the frames of a device the account log removed stay placed and show rows the deployment never admits"
+}

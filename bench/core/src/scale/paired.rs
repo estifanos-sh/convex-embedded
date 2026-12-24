@@ -88,6 +88,7 @@ pub(super) mod twice;
 pub(super) mod undone;
 pub(super) mod unfiled;
 pub(super) mod unopened;
+pub(super) mod unseated;
 
 /// The lineage the deployment's `row` pairs `hosted`, an id of `table`, with
 /// (docs/spec/fields/lineage.yaml, Packed).
