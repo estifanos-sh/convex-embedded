@@ -109,8 +109,8 @@ enum App {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Keychain {
     Read,
-    /// Refused ([`oracle::Act::Unslot`]): every read until the app opens again, as before the
-    /// device's first unlock, so the core holds no device key until its next open.
+    /// Refused ([`oracle::Act::Unslot`]): every read until the app opens again, so the core holds
+    /// no device key until its next open.
     Refused,
 }
 
@@ -376,7 +376,7 @@ impl Peer {
                 secret: None,
                 failure: Some(binding::HostFailure {
                     kind: binding::HostFailureKind::Refused,
-                    message: "the keychain is locked until the device's first unlock".to_owned(),
+                    message: "the device slot could not be read".to_owned(),
                 }),
                 marker: true,
             };

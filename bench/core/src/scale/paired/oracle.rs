@@ -552,9 +552,10 @@ pub(super) enum Act {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         answered: bool,
     },
-    /// Device `at`'s app relaunched in the background before the device's first unlock, its
-    /// keychain refusing every slot read until the app opens again, a read the store standing
-    /// elsewhere asks included (docs/spec/runtime/kernel.yaml, Slotted).
+    /// Device `at`'s app relaunched with its device slot unreadable, as a damaged slot or marker
+    /// file or a platform read error leaves it, every read of it refused until the app opens
+    /// again, a read the store standing elsewhere asks included
+    /// (docs/spec/runtime/kernel.yaml, Slotted).
     Unslot {
         at: usize,
     },
@@ -9586,7 +9587,8 @@ impl Rooms {
                     .and_then(rejected);
                 // A role asked before a second tab's sign-in moved the store waits in the partition
                 // it left (docs/spec/sync/auth/partitions.yaml, Unpushed).
-                let parted = self.ousted(at) && self.queued(at, Some("members:update"));
+                let parted =
+                    self.ousted(at) && self.queued(at, &|path, _| path == "members:update");
                 if held.as_deref() != Some(asked) && kept.is_none() && !parted {
                     self.failed.push((
                         "refused",
@@ -10297,6 +10299,7 @@ impl Rooms {
                         .as_ref()
                         .is_some_and(|expelled| expelled.space == made.space)
                     || self.turned(at)
+                    || self.withholding(at)
                 {
                     continue;
                 }
@@ -10422,7 +10425,11 @@ impl Rooms {
         let unheld: Vec<(String, usize)> = self
             .spaces
             .iter()
-            .filter(|(id, at)| !held.contains(*id) && !credits.inserted(**at, Some(id.as_str())))
+            .filter(|(id, at)| {
+                !held.contains(*id)
+                    && !credits.inserted(**at, Some(id.as_str()))
+                    && !self.withholding(**at)
+            })
             .map(|(id, at)| (id.clone(), *at))
             .collect();
         for (id, at) in unheld {
@@ -10735,7 +10742,11 @@ impl Rooms {
                     continue;
                 };
                 let made = &self.pages[page];
-                if made.bin != Bin::Out || made.space != self.space || self.turned(at) {
+                if made.bin != Bin::Out
+                    || made.space != self.space
+                    || self.turned(at)
+                    || self.withholding(at)
+                {
                     continue;
                 }
                 let id = made.id.clone();
@@ -11055,22 +11066,29 @@ impl Rooms {
             .is_ok_and(|peer| peer.keychain == Keychain::Refused)
     }
 
-    /// Whether device `at`'s outbox holds a call of `path`, any call where none.
-    fn queued(&self, at: usize, path: Option<&str>) -> bool {
+    /// Whether device `at`'s outbox holds a call `matching`.
+    fn queued(&self, at: usize, matching: &dyn Fn(&str, &Value) -> bool) -> bool {
         let mut held = false;
         self.world.peer(at).is_ok_and(|peer| {
             peer.driven
                 .core
-                .outbox_calls(&mut |call| held |= path.is_none_or(|path| call.path == path))
+                .outbox_calls(&mut |call| held |= matching(&call.path, &call.args))
                 .is_ok()
         }) && held
     }
 
-    /// Whether device `at`, its keychain refusing its slot, holds calls unsent: a push sealed
-    /// under a root whose records trail until its keys load holds every call behind it until it
-    /// opens again (docs/spec/sync/keys.yaml, Borne, Withheld).
+    /// Whether device `at`, holding no key (its keychain refusing its slot, or its account
+    /// locked), holds a push unsent for want of one, and every call behind it: a `spaces:create`,
+    /// whose root it has yet to sign, or a call carrying a sealed value, whose root's records
+    /// trail until its keys load (docs/spec/sync/keys.yaml, Borne, Withheld). Every watch reading
+    /// a table a replayed one writes loads until they go (docs/spec/storage/outbox.md, Hidden).
     fn withholding(&self, at: usize) -> bool {
-        self.unslotted(at) && self.queued(at, None)
+        (self.unslotted(at) || self.lock(at) != Lock::Open)
+            && self.queued(at, &|path, args| {
+                path == "spaces:create"
+                    || matches!(args, Value::Object(args)
+                        if args.values().any(|value| matches!(value, Value::Bytes(_))))
+            })
     }
 
     /// The savepoints block `block`'s page took so far.
