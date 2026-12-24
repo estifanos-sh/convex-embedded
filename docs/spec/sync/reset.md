@@ -377,7 +377,7 @@ store keeps every row, write, revision and file it holds.
 
 ## Emptied
 
-The store empties under the one lease its reopen takes, so no other open comes between, and the
+The store empties under the one lease its reopen (storage/end.md, Reopen) takes, so no other open comes between, and the
 engine's manifest goes first, so an emptying cut short leaves a store that opens empty, never one
 holding part of the earlier epoch: what the outbox kept, pairs of ids among it, comes back by the
 restore alone (storage/outbox.md, Restored).

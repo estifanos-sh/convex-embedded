@@ -20,7 +20,8 @@ its completion at its next run, or in the same turn where the host syncs inline.
 a time: an ask while one is out asks the next, handed once it returns, so the number an ask waits
 for is the one after every fence begun. A sync that fails ends the store, as a fence's does
 (storage/end.md, Turn). A fence returned covers every write before it began, so the store counts
-the fences begun and the highest number returned, by either kind. The store's thread never waits
+the fences begun and the highest number returned, by either kind, an instance reopened in place
+(storage/end.md, Reopen) from its own open. The store's thread never waits
 on an asked fence: what waits for it is a send (Sent), so a frame another end sent lands while this
 store's own fence syncs.
 

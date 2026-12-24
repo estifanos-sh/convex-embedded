@@ -134,6 +134,18 @@ struct Unwritten {
 }
 
 impl Peers {
+    /// docs/spec/storage/end.md, Reopen; docs/spec/sync/peers.yaml, Connection
+    pub(crate) fn follow(&mut self, ended: &mut Self, outbox: &mut Outbox) {
+        self.listens = std::mem::take(&mut ended.listens);
+        self.endpoint = match std::mem::take(&mut ended.endpoint) {
+            Endpoint::Open { relay, heard, .. } => {
+                outbox.effect(&CoreEffect::Unlisten);
+                Endpoint::Fenced { relay, heard }
+            }
+            endpoint => endpoint,
+        };
+    }
+
     /// docs/spec/runtime/kernel.yaml, Listened
     pub(crate) fn endpoint(
         &mut self,

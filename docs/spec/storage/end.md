@@ -23,7 +23,11 @@ no store reads the others' (Watches).
 
 ## Reopen
 
-The core then reopens the same path on every host: it stops the replication client, opens a new
+The core then reopens the same path on every host: it stops the replication client, and the
+device's peer endpoint where it stood open, asking it again behind that stop and carrying any other
+state of it over (sync/peers.yaml, Connection; runtime/kernel.yaml, Listened), so no link outlives
+the ended instance, nor any message held for its fence or its marker (storage/durability.md, Asked,
+Marker), opens a new
 instance with the same keys, and gives it what the host asked and has not withdrawn (the pack last
 installed, never one it heard refused, jobs, token providers, replication options, watches, routed
 once the pack installs), so the host serves on with no step of its own; an install the ended instance had not answered, its pack placing or its

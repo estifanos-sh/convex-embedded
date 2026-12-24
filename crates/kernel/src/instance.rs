@@ -170,6 +170,8 @@ impl Core {
         // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Watches
         std::mem::swap(&mut fresh.outbox, &mut self.outbox);
         fresh.outbox.sealer.unload();
+        fresh.outbox.refenced(fresh.store.fences());
+        fresh.peers.follow(&mut self.peers, &mut fresh.outbox);
         fresh.watches.follow(&self.watches, emptied);
         fresh.replication.follow(&self.replication);
         std::mem::swap(&mut fresh.client, &mut self.client);

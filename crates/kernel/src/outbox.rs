@@ -804,6 +804,12 @@ impl Outbox {
         returned
     }
 
+    /// docs/spec/storage/end.md, Reopen; docs/spec/storage/durability.md, Marker
+    pub(crate) fn refenced(&mut self, fences: u64) {
+        self.fences = fences;
+        self.hold = Hold::default();
+    }
+
     /// docs/spec/storage/durability.md, Asked, Marker
     fn advance(&mut self) {
         while matches!(

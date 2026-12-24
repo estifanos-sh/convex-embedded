@@ -2494,8 +2494,8 @@ Connection:
     drains (RFC 9000 10.2.1). That end tells the core of neither the dial its link ended nor one that
     closes as it opens: the link standing to the key answered that dial. No idle deadline ends a link and no
     keep-alive keeps one: a silent link stays open, and a far end that vanished leaves it standing
-    until one of these events. An endpoint that stops (the device's key gone, or its relay
-    moved) closes every link it holds before it goes, in the turn that stops it, so each far
+    until one of these events. An endpoint that stops (the device's key gone, its relay
+    moved, or its store reopened in place (storage/end.md, Reopen), a reset's emptying (sync/reset.md, Emptied) included) closes every link it holds before it goes, in the turn that stops it, so each far
     end hears the close; and its core takes the stop as every link's end, so an endpoint opened again
     dials anew and no link outlives the endpoint that held it. Early data rides a TLS session ticket
     an earlier link to that key issued; the endpoint keeps tickets for at most 256 far ends in
