@@ -406,20 +406,30 @@ impl Draft<'_> {
 
     /// docs/spec/sync/peers.yaml, Unsigned
     pub(super) fn unsigned(&mut self, order: &mut Order<'_, '_>) {
-        let refused = order.room.unsigned();
-        let Some(seed) = (!refused.is_empty())
+        let unsigned = order.room.unsigned();
+        let Some(seed) = (!unsigned.is_empty())
             .then(|| seal::Seed::take(self.secret.to_vec()))
             .flatten()
         else {
             return;
         };
-        for (writer, counter) in refused {
-            let principal = Principal {
-                writer,
-                counter,
-                ..Principal::default()
-            };
-            self.refused(order, principal, &mut |said| seed.said(said));
+        for (key, units) in unsigned {
+            self.sign(order, key, units, &mut |said| seed.said(said));
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Unsigned, Unmade
+    pub fn settled(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        principal: Principal,
+        units: &[u32],
+        sign: &mut dyn FnMut(&[u8]) -> [u8; 64],
+    ) {
+        if let Some((header, _)) = order.room.principal(&principal.writer, principal.counter) {
+            let key = (header.author, header.turn);
+            order.room.unsign(key, units.to_vec());
+            self.sign(order, key, units.to_vec(), sign);
         }
     }
 
@@ -433,17 +443,30 @@ impl Draft<'_> {
         let Some((header, _)) = order.room.principal(&principal.writer, principal.counter) else {
             return;
         };
-        let (author, turn, digest) = (header.author, header.turn, header.digest);
-        order.room.reject((author, turn));
-        if author == order.room.me() {
-            let units = order.room.units(author, turn);
+        let units = order.room.units(header.author, header.turn);
+        self.settled(order, principal, &units, sign);
+    }
+
+    /// docs/spec/sync/peers.yaml, Listed, Unsigned
+    fn sign(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        key: (Author, u32),
+        units: Vec<u32>,
+        sign: &mut dyn FnMut(&[u8]) -> [u8; 64],
+    ) {
+        let Some((header, _)) = order.room.header(key.0, key.1) else {
+            return;
+        };
+        let (digest, writer, counter) = (header.digest, header.writer, header.counter);
+        if key.0 == order.room.me() {
             if !units.is_empty() {
                 let signature = sign(&statement(&digest, &units));
-                self.deciding(order, None, (author, turn), Verdict { units, signature });
+                self.deciding(order, None, key, Verdict { units, signature });
             }
-            order.room.answered(&principal.writer, principal.counter);
+            order.room.answered(&writer, counter);
         }
-        self.kept.insert((author, turn));
+        self.kept.insert(key);
     }
 
     fn deciding(

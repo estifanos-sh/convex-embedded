@@ -326,12 +326,13 @@ pub(super) struct Held {
 }
 
 /// docs/spec/sync/peers.yaml, Ranked, Own
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Principal {
     Unnamed,
     Named,
     Owed,
-    Refused,
+    /// docs/spec/sync/peers.yaml, Unsigned
+    Unsigned(Vec<u32>),
 }
 
 /// docs/spec/sync/peers.yaml, Room
@@ -1026,11 +1027,11 @@ impl Room {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Own
-    fn restate(&mut self, record: (Author, u32), from: Principal, to: Principal) {
+    fn restate(&mut self, record: (Author, u32), from: &Principal, to: Principal) {
         if let Some(frame) = self
             .frames
             .get_mut(&record)
-            .filter(|frame| frame.principal == from)
+            .filter(|frame| frame.principal == *from)
         {
             frame.principal = to;
         }
@@ -1315,9 +1316,9 @@ impl Room {
             let removed = self.gone(key.0);
             let decided = removed || self.cut(key.0, key.1);
             let bodied = held.stage.bodied();
-            let owes = match held.principal {
+            let owes = match &held.principal {
                 Principal::Owed => true,
-                Principal::Refused => key.0 == self.me,
+                Principal::Unsigned(_) => key.0 == self.me,
                 Principal::Unnamed | Principal::Named => false,
             };
             if owes || !decided && bodied && !Self::settled(held) {
@@ -1394,12 +1395,12 @@ impl Room {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Unproved, Unsigned
-    pub fn reject(&mut self, key: (Author, u32)) {
+    /// docs/spec/sync/peers.yaml, Unproved, Unsigned, Unmade
+    pub fn unsign(&mut self, key: (Author, u32), units: Vec<u32>) {
         if let Some(held) = self.frames.get_mut(&key) {
-            held.principal = Principal::Refused;
-            let units = self.units(key.0, key.1).into_iter().collect();
-            self.withdraw(key, &units);
+            let taken = units.iter().copied().collect();
+            held.principal = Principal::Unsigned(units);
+            self.withdraw(key, &taken);
         }
     }
 
@@ -1407,26 +1408,28 @@ impl Room {
     #[must_use]
     pub fn awaits(&self, author: Author, turn: u32) -> crate::room::Answer {
         use crate::room::Answer;
-        match self.frames.get(&(author, turn)).map(|held| held.principal) {
+        match self.frames.get(&(author, turn)).map(|held| &held.principal) {
             Some(Principal::Owed) => Answer::Owed,
-            Some(Principal::Refused) => Answer::Refused,
+            Some(Principal::Unsigned(units)) => Answer::Unsigned(units.clone()),
             Some(Principal::Unnamed | Principal::Named) | None => Answer::Heard,
         }
     }
 
     /// docs/spec/sync/peers.yaml, Unsigned
     #[must_use]
-    pub fn unsigned(&self) -> Vec<([u8; 17], u64)> {
+    pub fn unsigned(&self) -> Vec<((Author, u32), Vec<u32>)> {
         self.frames
             .range((self.me, 0)..=(self.me, u32::MAX))
-            .filter(|(_, held)| held.principal == Principal::Refused)
-            .map(|(_, held)| (held.header.writer, held.header.counter))
+            .filter_map(|(key, held)| match &held.principal {
+                Principal::Unsigned(units) => Some((*key, units.clone())),
+                Principal::Unnamed | Principal::Named | Principal::Owed => None,
+            })
             .collect()
     }
 
     /// docs/spec/sync/peers.yaml, Kept
     pub fn owe(&mut self, author: Author, turn: u32) {
-        self.restate((author, turn), Principal::Named, Principal::Owed);
+        self.restate((author, turn), &Principal::Named, Principal::Owed);
     }
 
     #[must_use]

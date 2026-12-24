@@ -8,6 +8,15 @@ use crate::types::{Birth, RowKey};
 
 use super::{Applied, rejected_data};
 
+type Named<'a> = FxHashSet<(&'a str, &'a str)>;
+
+/// docs/spec/sync/peers.yaml, Unsigned, Unmade
+#[derive(Clone, Copy)]
+enum Owes<'a> {
+    Whole,
+    Rows(&'a Named<'a>),
+}
+
 /// docs/spec/mutations/settlement.yaml, Written
 type Carried<'a> = rustc_hash::FxHashMap<(&'a str, &'a str), &'a str>;
 
@@ -183,18 +192,12 @@ impl Txn<'_> {
         } = *applied;
         self.schedule_settled(schedules.iter().map(|mapping| mapping.local_id.as_str()))?;
         self.schedule_remote_complete(schedules, settlement.now_ms)?;
-        // docs/spec/mutations/settlement.yaml, Atomic
-        let mut dropped_rows = Vec::new();
-        for target in dropped {
-            let (_, removed) = self.remote_settle_rejected_dirty(
-                settlement.mutation_id,
-                (target.table, &target.local_document_id, target.retain),
-                settlement.expected_commit_seq,
-                settlement.now_ms,
-                settling,
-            )?;
-            dropped_rows.extend(removed);
-        }
+        let born = ids
+            .iter()
+            .map(|mapping| (mapping.table.as_str(), mapping.local_document_id.as_str()))
+            .collect::<FxHashSet<_>>();
+        let (unmade, mut dropped_rows) =
+            self.remote_settle_unmade(settlement, dropped, &born, settling)?;
         dropped_rows.extend(self.rev_unmade(settlement, revisions, settling)?);
         let committed_at = match &settlement.outcome {
             RemoteSettlementOutcome::Applied { committed_at, .. } => *committed_at,
@@ -240,18 +243,17 @@ impl Txn<'_> {
             )?;
         }
         self.remote_settled_write(projections)?;
-        let born = ids
-            .iter()
-            .map(|mapping| (mapping.table.as_str(), mapping.local_document_id.as_str()))
-            .collect::<FxHashSet<_>>();
         let mut projection =
             self.remote_settle_applied(projections, &born, settlement.expected_commit_seq)?;
         self.fields_rows_deleted(projections)?;
         dropped_rows.append(&mut projection.committed);
         projection.committed = dropped_rows;
-        projection
-            .committed
-            .extend(self.remote_settle_uncarried(settlement, &carried, &born, settling)?);
+        projection.committed.extend(self.remote_settle_uncarried(
+            settlement,
+            &carried,
+            (&born, &unmade),
+            settling,
+        )?);
         // docs/spec/mutations/revisions.yaml, Archive
         if settlement
             .rows
@@ -267,13 +269,46 @@ impl Txn<'_> {
             )?);
             projection.reroots.extend(retained);
         }
-        self.remote_push_complete(
+        projection.framed = self.remote_push_complete(
             settlement.mutation_id,
             settlement.expected_commit_seq,
             settling,
-            true,
+            Owes::Rows(&unmade),
         )?;
         Ok(projection)
+    }
+
+    /// docs/spec/sync/peers.yaml, Unmade; docs/spec/mutations/settlement.yaml, Atomic
+    fn remote_settle_unmade<'s>(
+        &self,
+        settlement: &RemoteSettlementWrite,
+        dropped: &'s [crate::types::RemoteRowTarget<'_>],
+        born: &Named<'_>,
+        settling: &'s super::super::revision::Subject<'_>,
+    ) -> Result<(Named<'s>, Vec<CommitResult>), StorageError> {
+        let mut unmade: Named<'_> = dropped
+            .iter()
+            .map(|target| (target.table, target.local_document_id.as_ref()))
+            .collect();
+        for viewed in settling.envelope.iter().flat_map(|it| &it.after_images) {
+            let (table, row_id) = viewed.row();
+            if !born.contains(&(table, row_id)) && self.origin_unmade(table, row_id)? {
+                unmade.insert((table, row_id));
+            }
+        }
+        let mut committed = Vec::new();
+        for (table, row_id) in &unmade {
+            let (_, removed) = self.remote_settle_rejected_dirty(
+                settlement.mutation_id,
+                (table, row_id, false),
+                settlement.expected_commit_seq,
+                settlement.now_ms,
+                settling,
+            )?;
+            committed.extend(removed);
+            self.origin_unmade_keep(table, row_id)?;
+        }
+        Ok((unmade, committed))
     }
 
     /// docs/spec/mutations/settlement.yaml, Written; docs/spec/mutations/replay.yaml, Untouched
@@ -281,7 +316,7 @@ impl Txn<'_> {
         &self,
         settlement: &RemoteSettlementWrite,
         carried: &Carried<'_>,
-        born: &FxHashSet<(&str, &str)>,
+        (born, unmade): (&Named<'_>, &Named<'_>),
         settling: &super::super::revision::Subject<'_>,
     ) -> Result<Vec<CommitResult>, StorageError> {
         let Some(envelope) = settling.envelope else {
@@ -297,7 +332,9 @@ impl Txn<'_> {
         let mut committed = Vec::new();
         for viewed in &envelope.after_images {
             let (table, row_id) = viewed.row();
-            if table == super::super::revision::REVISIONS || carried.contains_key(&(table, row_id))
+            if table == super::super::revision::REVISIONS
+                || carried.contains_key(&(table, row_id))
+                || unmade.contains(&(table, row_id))
             {
                 continue;
             }
@@ -616,6 +653,10 @@ impl Txn<'_> {
             reroots.extend(reroot);
             committed.extend(commit);
         }
+        // docs/spec/sync/peers.yaml, Unmade
+        for insert in settling.envelope.iter().flat_map(|it| &it.inserts) {
+            self.origin_unmade_keep(insert.table, &insert.local_id)?;
+        }
         self.held_stood(targets)?;
         // docs/spec/storage/outbox.md, Rejected; docs/spec/mutations/revisions.yaml, Called
         let replayed = match (refused, self.queued_replayed(settlement.mutation_id)?) {
@@ -650,11 +691,11 @@ impl Txn<'_> {
         )?;
         committed.extend(authoritative.committed);
         reroots.extend(authoritative.reroots);
-        self.remote_push_complete(
+        let framed = self.remote_push_complete(
             settlement.mutation_id,
             settlement.expected_commit_seq,
             settling,
-            false,
+            Owes::Whole,
         )?;
         Ok(AuthoritativeApplyResult {
             committed,
@@ -664,16 +705,17 @@ impl Txn<'_> {
             kept: Vec::new(),
             unprinted: Vec::new(),
             released: Vec::new(),
+            framed,
         })
     }
 
-    pub(in super::super) fn remote_push_complete(
+    fn remote_push_complete(
         &self,
         op_id: &str,
         commit_seq: i64,
         settling: &super::super::revision::Subject<'_>,
-        applied: bool,
-    ) -> Result<(), StorageError> {
+        owes: Owes<'_>,
+    ) -> Result<Vec<(String, Vec<u32>)>, StorageError> {
         if let Some(envelope) = settling.envelope {
             self.origin_removed_release(
                 envelope
@@ -690,33 +732,49 @@ impl Txn<'_> {
         self.origin_delete_held(OriginKind::PushReads, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushShown, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushReplayed, op_id.as_bytes())?;
-        self.push_frames_settle(op_id, applied)?;
+        let framed = self.push_frames_settle(op_id, owes)?;
         self.origin_delete_held(OriginKind::PushWritten, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushSealed, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushAllocated, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushSeals, op_id.as_bytes())?;
-        self.queued_drain()
+        self.queued_drain()?;
+        Ok(framed)
     }
 
-    /// docs/spec/sync/peers.yaml, Own, Unsigned
-    fn push_frames_settle(&self, op_id: &str, applied: bool) -> Result<(), StorageError> {
+    /// docs/spec/sync/peers.yaml, Own, Unsigned, Unmade
+    fn push_frames_settle(
+        &self,
+        op_id: &str,
+        owes: Owes<'_>,
+    ) -> Result<Vec<(String, Vec<u32>)>, StorageError> {
         let frames = self.queued_frames(op_id)?;
+        let mut settled = Vec::with_capacity(frames.len());
         if frames.is_empty() {
-            return Ok(());
+            return Ok(settled);
         }
         let identity = self.identity_key.read();
-        let said = if applied {
-            crate::room::Answer::Heard
-        } else {
-            crate::room::Answer::Refused
-        };
         self.driver.keys(&mut |keys| {
+            settled.clear();
             for pushed in &frames {
                 let header = sequence::room::Header::decode(&pushed.header, [0; 32])
                     .map_err(|refusal| StorageError::unread("a pushed frame's header", &refusal))?;
                 let author =
                     (u64::from(header.author.account) << 32) | u64::from(header.author.device);
-                keys.room_answered(&identity, &pushed.room, (author, header.turn), said)?;
+                let units = keys.room_answered(
+                    &identity,
+                    &pushed.room,
+                    (author, header.turn),
+                    &mut |frame| match owes {
+                        Owes::Rows(rows) if rows.is_empty() => Ok(Vec::new()),
+                        Owes::Rows(rows) => {
+                            crate::room::listed(frame, &pushed.room, &|table, row| {
+                                rows.contains(&(table, row))
+                            })
+                        }
+                        Owes::Whole => crate::room::listed(frame, &pushed.room, &|_, _| true),
+                    },
+                )?;
+                settled.push((pushed.room.clone(), units));
             }
             Ok(())
         })?;
@@ -729,7 +787,8 @@ impl Txn<'_> {
                 &crate::keyspace::origin::framed_key(room, op_id.as_bytes()),
             )?;
         }
-        self.origin_delete(OriginKind::PushRooms, op_id.as_bytes())
+        self.origin_delete(OriginKind::PushRooms, op_id.as_bytes())?;
+        Ok(settled)
     }
 
     /// docs/spec/sync/pages.yaml, Rejected

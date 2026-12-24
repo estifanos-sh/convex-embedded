@@ -144,7 +144,7 @@ impl Settlement<'_> {
             rows: self.answer.rows(),
             mapped,
             framed: framed(self.envelope),
-            rooms: rooms(self.envelope),
+            rooms: settled.projection.framed,
         });
         Ok((answered, settled.unkeyed))
     }
@@ -702,15 +702,6 @@ fn framed(envelope: &PushEnvelope) -> Option<crate::link::room::Principal> {
         .frames
         .iter()
         .find_map(|frame| crate::link::room::Principal::framed(&frame.room, &frame.header))
-}
-
-/// docs/spec/sync/peers.yaml, Released
-fn rooms(envelope: &PushEnvelope) -> Vec<String> {
-    envelope
-        .frames
-        .iter()
-        .map(|frame| frame.room.clone())
-        .collect()
 }
 
 fn uploads(envelope: &PushEnvelope, answer: &RecordAnswer) -> RemoteResult<()> {

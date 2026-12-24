@@ -712,13 +712,13 @@ impl Rooms {
         unasked(&mut self.wanted, &|key| places.holding(key).is_some());
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Released, Unsigned
     pub(crate) fn settled(
         &mut self,
         store: &storage::Step<'_>,
         principal: Principal,
         (mutation_id, rejected): (&str, bool),
-        framed: Option<&[String]>,
+        framed: Option<&[(String, Vec<u32>)]>,
     ) -> Result<Moved, StorageError> {
         self.decided(store, principal, Some((mutation_id, rejected)), framed)
     }
@@ -737,24 +737,31 @@ impl Rooms {
         store: &storage::Step<'_>,
         principal: Principal,
         settlement: Option<(&str, bool)>,
-        framed: Option<&[String]>,
+        framed: Option<&[(String, Vec<u32>)]>,
     ) -> Result<Moved, StorageError> {
         if self.held.is_empty() {
             return Ok(Moved::default());
         }
-        let framed: Option<BTreeSet<Scope>> = framed.map(|rooms| {
-            let named = rooms.iter().filter_map(|room| self.held.named(room));
-            named.map(|(scope, _)| scope.clone()).collect()
+        let framed: Option<BTreeMap<Scope, &[u32]>> = framed.map(|rooms| {
+            let named = rooms
+                .iter()
+                .filter_map(|(room, units)| Some((self.held.named(room)?.0, units)));
+            named
+                .map(|(scope, units)| (scope.clone(), units.as_slice()))
+                .collect()
         });
-        self.event(store, framed.as_ref(), |event, streams, seed| {
+        let only = framed.as_ref().map(|rooms| rooms.keys().cloned().collect());
+        self.event(store, only.as_ref(), |event, streams, seed| {
             let mut moved = Moved::default();
-            for (_, stream) in streams {
+            for (scope, stream) in streams {
+                let units = framed.as_ref().and_then(|rooms| rooms.get(scope).copied());
+                let units = units.unwrap_or_default();
                 moved.join(
                     stream
                         .lend_in(event, |stream, order| {
                             if let Some((mutation, rejected)) = settlement {
                                 order.room.claims_mut().settle(mutation, rejected);
-                                if !rejected {
+                                if units.is_empty() {
                                     order.room.answered(&principal.writer, principal.counter);
                                     return;
                                 }
@@ -762,7 +769,12 @@ impl Rooms {
                             let Some(seed) = seed else {
                                 return;
                             };
-                            stream.refused(order, principal, &mut |said| seed.said(said));
+                            let sign = &mut |said: &[u8]| seed.said(said);
+                            if settlement.is_some() {
+                                stream.settled(order, principal, units, sign);
+                            } else {
+                                stream.refused(order, principal, sign);
+                            }
                         })?
                         .1,
                 );

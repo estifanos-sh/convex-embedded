@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core unmade insert",
+  "gate": "a claim of a row in each of two rooms, the first's taken: the device takes back one row in one room, and each member lists the deployment's rows",
+  "owner": "unmade insert (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
+  "cause": "a member who reads the first vault lists the row the author's frame placed there, beside the row that took its place, on every read until he reads the second vault. The deployment's run made one insert, the second vault's, and answers it as ordinal 0, so it takes the lineage of the device's first insert, the first vault's (docs/spec/sync/remote.yaml, Settled). The answer leaves out ordinal 1 alone, so the author takes back the second vault's unit and none of the first's (docs/spec/sync/peers.yaml, Unmade), whose row now stands in another room, and a member who never reads that room keeps it. Older than the taking back: the same read is wrong without it"
+}

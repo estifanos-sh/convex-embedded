@@ -890,7 +890,9 @@ Unmade:
   rule: >-
     Of an applied record's room frame, the units its author takes back are those the frame holds of
     each insert of the queued push whose ordinal the answer leaves out (sync/remote.yaml, Settled),
-    found by the insert's lineage and by nothing else the answer says. A unit of another row whose
+    found by the insert's lineage and by nothing else the answer says; and those it holds of a row
+    an earlier record of the author's inserted and settled without making, applied or refused, which
+    the store marks unmade for as long as a queued write stands on it. A unit of another row whose
     value names an unmade one is not among them, and a frame that holds none gets no `rejected`, so
     a room hears only of its own rows.
   from: [Listed, Withdrawn, sync/remote.Settled, principles.Authorization]
@@ -900,6 +902,7 @@ Unmade:
     - Embedded.Rejected.unmade_any
     - Embedded.Rejected.unmade_follows
     - Embedded.Rejected.unmade_edited
+    - Embedded.Rejected.unmade_mended
     - Embedded.Rejected.unmade_unanswered
 
 Moved:

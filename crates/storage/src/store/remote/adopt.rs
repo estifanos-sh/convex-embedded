@@ -451,6 +451,7 @@ impl Txn<'_> {
             kept: Vec::new(),
             unprinted: Vec::new(),
             released: Vec::new(),
+            framed: Vec::new(),
         })
     }
 }

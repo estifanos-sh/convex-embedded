@@ -578,7 +578,9 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                 landed: full.then(value),
                 deleted: full,
             })
-            .to_vec(),
+            .into_iter()
+            .chain([Origin::Unmade])
+            .collect(),
         OriginKind::PushAuthor => vec![Origin::PushAuthor("runner:worker".to_owned())],
         OriginKind::PushRooms => vec![
             Origin::PushRooms(Vec::new()),
@@ -1814,12 +1816,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     },
                 )?;
             }
-            keys.room_answered(
-                IDENTITY,
-                ROW,
-                ((1 << 32) | 2, 5),
-                crate::room::Answer::Refused,
-            )?;
+            keys.room_answered(IDENTITY, ROW, ((1 << 32) | 2, 5), &mut |_| Ok(vec![0, 2]))?;
         }
         Table::RoomFacts => keys.room_fact_write(
             IDENTITY,

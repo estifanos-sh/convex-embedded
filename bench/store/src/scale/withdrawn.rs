@@ -403,6 +403,7 @@ enum Ended {
     Applied,
     Closed,
     Reseated,
+    Unmade,
     Refused,
     Emptied,
     Cleared,
@@ -417,6 +418,7 @@ fn died(dir: &Path, rows: usize, ended: Ended) -> Result<u64, StorageError> {
         Ended::Applied => "applied",
         Ended::Closed => "closed",
         Ended::Reseated => "reseated",
+        Ended::Unmade => "unmade",
         Ended::Refused => "refused",
         Ended::Emptied => "emptied",
         Ended::Cleared => "cleared",
@@ -439,18 +441,25 @@ fn died(dir: &Path, rows: usize, ended: Ended) -> Result<u64, StorageError> {
         targets: Vec::new(),
         projections: Vec::new(),
     };
+    let unmade = if ended == Ended::Unmade { rows / 2 } else { 0 };
     if ended == Ended::Closed {
         drop(writer.stream.take());
     }
     match ended {
         Ended::Unanswered => {}
-        Ended::Applied | Ended::Closed | Ended::Reseated => settle(
+        Ended::Applied | Ended::Closed | Ended::Reseated | Ended::Unmade => settle(
             &store,
             PUSH,
             seq,
             storage::RemoteSettlementOutcome::Applied {
                 ids: Vec::new(),
-                dropped: Vec::new(),
+                dropped: (0..unmade)
+                    .map(|at| storage::RemoteRowTarget {
+                        table: NOTES,
+                        local_document_id: note(at).into(),
+                        retain: false,
+                    })
+                    .collect(),
                 schedules: Vec::new(),
                 projections: Vec::new(),
                 revisions: std::sync::Arc::from(Vec::new()),
@@ -470,18 +479,13 @@ fn died(dir: &Path, rows: usize, ended: Ended) -> Result<u64, StorageError> {
         writer.reopened(ended == Ended::Emptied)?;
     }
     member.meets(&mut writer)?;
-    let refused = !matches!(
-        ended,
-        Ended::Unanswered | Ended::Applied | Ended::Closed | Ended::Reseated
-    );
-    member.strays(
-        rows,
-        &if refused {
-            whole(rows)
-        } else {
-            BTreeSet::new()
-        },
-    )
+    let taken = match ended {
+        Ended::Unanswered | Ended::Applied | Ended::Closed | Ended::Reseated | Ended::Unmade => {
+            whole(unmade)
+        }
+        Ended::Refused | Ended::Emptied | Ended::Cleared => whole(rows),
+    };
+    member.strays(rows, &taken)
 }
 
 /// Reads, on `peer`, the log that removed the writer's device from its account, its sibling seated.
@@ -945,7 +949,7 @@ fn frame(dir: &Path, case: &str, rows: usize, places: &[u32]) -> Result<Strays, 
 type Case = fn(&Path, usize) -> Result<u64, StorageError>;
 
 /// What each case holds and the units, links or messages it counts against it.
-const CASES: [(&str, Case); 15] = [
+const CASES: [(&str, Case); 16] = [
     (
         "withdrawn acknowledged: a member that acknowledged one verdict of a frame receives the other at its next link",
         acknowledged,
@@ -973,6 +977,10 @@ const CASES: [(&str, Case); 15] = [
     (
         "withdrawn reseated: a frame whose record applied stands once its author's open room is seated again before it hears so",
         |dir, rows| died(dir, rows, Ended::Reseated),
+    ),
+    (
+        "withdrawn unmade: the rows an applied record's run did not make fall at a member, and no other, once their author, killed between the answer and the signing, opens again",
+        |dir, rows| died(dir, rows, Ended::Unmade),
     ),
     (
         "withdrawn dropped: an undecided frame falls at a member once its author's account removes the author's device",

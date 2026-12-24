@@ -191,6 +191,32 @@ impl Core {
         self.store.standing().key()
     }
 
+    /// docs/spec/sync/peers.yaml, Unmade
+    #[cfg(feature = "counters")]
+    pub fn room_withdrawn(&self) -> Result<Vec<usize>, storage::StorageError> {
+        let rooms = self.store.rooms();
+        let mut withdrawn = Vec::new();
+        for room in rooms.framed()? {
+            let stored = rooms.read(&room)?;
+            let verdicts = stored.frames.iter().flat_map(|kept| &kept.verdicts);
+            withdrawn.push(verdicts.map(|verdict| verdict.units.len()).sum());
+        }
+        Ok(withdrawn)
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked
+    #[cfg(feature = "counters")]
+    pub fn room_undecided(&self) -> Result<Vec<String>, storage::StorageError> {
+        let rooms = self.store.rooms();
+        let mut undecided = Vec::new();
+        for room in rooms.framed()? {
+            for kept in &rooms.read(&room)?.frames {
+                undecided.extend(kept.undecided(&room)?);
+            }
+        }
+        Ok(undecided)
+    }
+
     /// docs/spec/storage/outbox.md, Live, Renames
     #[cfg(feature = "counters")]
     pub fn outbox_calls(

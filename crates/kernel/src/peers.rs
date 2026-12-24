@@ -108,7 +108,12 @@ enum RoomWork {
     Down,
     Land(Vec<(String, String, Vec<u8>)>),
     Landed(Vec<(String, String)>),
-    Settled(remote::link::room::Principal, String, bool, Vec<String>),
+    Settled(
+        remote::link::room::Principal,
+        String,
+        bool,
+        Vec<(String, Vec<u32>)>,
+    ),
     Refused(remote::link::room::Principal),
 }
 

@@ -377,6 +377,21 @@ export const fileless = replicated.mutation({
   handler: async (ctx, { vault, n }) => await ctx.db.insert("sealedFiles", { vault, n }),
 });
 
+/** Row `n` of each of `vaults`' files, naming none yet, unless the vault holds one already. */
+export const filed = replicated.mutation({
+  args: { vaults: v.array(v.id("vaults")), n: v.number() },
+  handler: async (ctx, { vaults, n }) => {
+    for (const vault of vaults) {
+      const held = await ctx.db
+        .query("sealedFiles")
+        .withIndex("by_vault", (q) => q.eq("vault", vault).eq("n", n))
+        .first();
+      if (held === null) await ctx.db.insert("sealedFiles", { vault, n });
+    }
+    return null;
+  },
+});
+
 /** A vault of `run` that seals nothing, its caller its one member. */
 export const keyless = replicated.mutation({
   args: { run: v.string() },

@@ -131,6 +131,7 @@ impl Txn<'_> {
             }
             Origin::QueuedBase(_)
             | Origin::Removed { .. }
+            | Origin::Unmade
             | Origin::QueuedRuntimes(_)
             | Origin::PushAuthor(_)
             | Origin::PushReads(_)

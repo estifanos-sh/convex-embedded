@@ -154,6 +154,8 @@ pub(crate) enum Origin {
         landed: Option<value::Value>,
         deleted: bool,
     },
+    /// docs/spec/sync/peers.yaml, Unmade
+    Unmade,
     QueuedRuntimes(Vec<crate::push::Runtime>),
     PushAuthor(String),
     PushReads(Vec<(String, String)>),
@@ -183,7 +185,7 @@ impl Origin {
             Self::Threshold(_) | Self::Marker => OriginKind::CandidatePolicy,
             Self::RemoteProjection { .. } => OriginKind::RemoteProjection,
             Self::QueuedBase(_) => OriginKind::QueuedBase,
-            Self::Removed { .. } => OriginKind::RemovedBase,
+            Self::Removed { .. } | Self::Unmade => OriginKind::RemovedBase,
             Self::QueuedRuntimes(_) => OriginKind::QueuedRuntimes,
             Self::PushAuthor(_) => OriginKind::PushAuthor,
             Self::PushReads(_) => OriginKind::PushReads,
@@ -226,9 +228,11 @@ impl Origin {
         match self {
             Self::PushEnvelope(envelope) => record.bytes(envelope),
             Self::Threshold(commit_seq) => record.flag(true).int(*commit_seq),
-            Self::Marker => record.flag(false),
+            Self::Marker | Self::Unmade => record.flag(false),
             Self::QueuedBase(image) => record.value(image),
-            Self::Removed { landed, deleted } => record.flag(*deleted).opt_value(landed.as_ref()),
+            Self::Removed { landed, deleted } => {
+                (record.flag(true).flag(*deleted)).opt_value(landed.as_ref())
+            }
             Self::PushAuthor(worker) => record.text(worker),
             Self::PushForwarded(forwarded) => record.int(forwarded.barrier),
             Self::PushLaid(waited) => record.flag(waited.witness.crossed()).opt_int(waited.landed),
@@ -402,10 +406,14 @@ impl Origin {
             OriginKind::RemoteProjection => Self::projection(&mut values)?,
             OriginKind::QueuedBase => Self::QueuedBase(values.value()?),
             OriginKind::RemovedBase => {
-                let deleted = values.flag()?;
-                Self::Removed {
-                    landed: values.opt_value()?,
-                    deleted,
+                if values.flag()? {
+                    let deleted = values.flag()?;
+                    Self::Removed {
+                        landed: values.opt_value()?,
+                        deleted,
+                    }
+                } else {
+                    Self::Unmade
                 }
             }
             OriginKind::QueuedRuntimes => {

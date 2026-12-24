@@ -52,7 +52,8 @@ frames (sync/keys.yaml, Slot), for no log entry names whom a device succeeded.
   arrival starts it again.
 * **An applied record's author takes back what the run left out** (`unmade_exact`, `unmade_author`,
   `unmade_peer`, `unmade_told`, `unmade_stops`, `unmade_forgotten`, `unmade_unanswered`,
-  `unmade_silent`, `unmade_any`, `unmade_follows`, `unmade_edited`): the
+  `unmade_silent`, `unmade_any`, `unmade_follows`, `unmade_edited`,
+  `unmade_mended`): the
   settlement's commit keeps the units of the rows the run did not make and a later one signs them,
   so the author shows none of them from the settlement on, a stop on either side of the signing
   loses no verdict, no unit the run made is ever listed, and a peer shows such a row until it hears
@@ -1551,6 +1552,20 @@ theorem unmade_edited :
     (∀ vs ∈ [[one, two], [two, one]],
       (d vs).shows g0 1 = false ∧ (d vs).shows g1 1 = false ∧ (d vs).shows g0 2 = true) ∧
       (d [two]).shows g0 1 = true := by decide
+
+/-- The author's next record edits the row the run never made and is applied: its run found no row 1
+and wrote row 2 alone. Its answer says nothing of row 1, so without a verdict of its own the frame
+shows it. The settlement of `g0` found row 1 unmade, so the author lists it of `g1` too, and the
+two verdicts, heard in either order, leave row 1 shown by neither frame and row 2 by both. -/
+theorem unmade_mended :
+    let one : Verdict := (g0.key, [1], 10)
+    let two : Verdict := (g1.key, [1], 10)
+    let d (vs : List Verdict) : Dev :=
+      { log := vs.foldl keep [.seat a1 10], landed := [], held := [g0, g1] }
+    (d [one]).shows g1 1 = true ∧
+      ∀ vs ∈ [[one, two], [two, one]],
+        (d vs).shows g0 1 = false ∧ (d vs).shows g1 1 = false ∧
+          (d vs).shows g0 2 = true ∧ (d vs).shows g1 2 = true := by decide
 
 /-- `g0` writes rows 1 and 2 and the run made row 2 alone. Stopped after the settlement and before
 the signing, the author still owes row 1, shows it nowhere, and tells the peer once it opens again;

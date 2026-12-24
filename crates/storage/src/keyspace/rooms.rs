@@ -22,7 +22,10 @@ const SHOWN: u8 = 2;
 /// docs/spec/sync/peers.yaml, Kept
 const OWED: i64 = 2;
 /// docs/spec/sync/peers.yaml, Unsigned
-const REFUSED: i64 = 4;
+const UNSIGNED: i64 = 4;
+
+/// docs/spec/sync/peers.yaml, Unsigned
+type Owed<'a> = dyn FnMut(&[u8]) -> Result<Vec<u32>, StorageError> + 'a;
 
 #[cold]
 #[optimize(size)]
@@ -42,20 +45,27 @@ fn verdicts(kept: Option<&[u8]>) -> Result<Vec<Verdict>, StorageError> {
     )
 }
 
-const fn flagged(answer: Answer) -> i64 {
+/// docs/spec/sync/peers.yaml, Own, Unsigned
+fn flagged(answer: &Answer) -> (i64, Option<Vec<u8>>) {
     match answer {
-        Answer::Heard => 0,
-        Answer::Owed => OWED,
-        Answer::Refused => REFUSED,
+        Answer::Heard => (0, None),
+        Answer::Owed => (OWED, None),
+        Answer::Unsigned(units) => {
+            let mut out = value::Writer::new();
+            Verdict::units(&mut out, units);
+            (UNSIGNED, Some(out.finish()))
+        }
     }
 }
 
 /// docs/spec/sync/peers.yaml, Own, Unsigned
-fn answer(flags: i64) -> Result<Answer, StorageError> {
-    match flags & !FRAMED {
-        0 => Ok(Answer::Heard),
-        OWED => Ok(Answer::Owed),
-        REFUSED => Ok(Answer::Refused),
+fn answer(flags: i64, units: Option<&[u8]>) -> Result<Answer, StorageError> {
+    match (flags & !FRAMED, units) {
+        (0, None) => Ok(Answer::Heard),
+        (OWED, None) => Ok(Answer::Owed),
+        (UNSIGNED, Some(units)) => Reader::whole(units, |input| input.list(&mut Reader::u32))
+            .map(Answer::Unsigned)
+            .map_err(|_| corrupt()),
         _ => Err(corrupt()),
     }
 }
@@ -109,7 +119,8 @@ impl Keys<'_> {
             return Ok(());
         }
         let frame = kept.frame.as_deref().unwrap_or_default();
-        let flags = if kept.frame.is_some() { FRAMED } else { 0 } | flagged(kept.answer);
+        let (said, units) = flagged(&kept.answer);
+        let flags = if kept.frame.is_some() { FRAMED } else { 0 } | said;
         let verdicts = (!kept.verdicts.is_empty()).then(|| {
             let mut out = value::Writer::new();
             out.list(&kept.verdicts, &mut |out, verdict| verdict.encode(out));
@@ -118,7 +129,8 @@ impl Keys<'_> {
         let record = Record::with_capacity(frame.len() + 80)
             .int(flags)
             .bytes(frame)
-            .opt_bytes(verdicts.as_deref());
+            .opt_bytes(verdicts.as_deref())
+            .opt_bytes(units.as_deref());
         self.write(key, record.into_bytes());
         Ok(())
     }
@@ -129,28 +141,45 @@ impl Keys<'_> {
         identity: &str,
         room: &str,
         (author, turn): (u64, u32),
-        said: Answer,
-    ) -> Result<(), StorageError> {
+        owing: &mut Owed<'_>,
+    ) -> Result<Vec<u32>, StorageError> {
         let Some(prefix) = self.room_held(Table::RoomFrames, identity, room)? else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let key = prefix.ordinal(author).ordinal(u64::from(turn));
         let Some(bytes) = self.read(key.clone())? else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let mut values = Values::new(&bytes);
         let flags = values.int()?;
-        if flags & OWED == 0 {
-            return Ok(());
-        }
         let frame = values.bytes()?;
-        let verdicts = values.opt_bytes()?;
+        let signed = values.opt_bytes()?;
+        let mut units = if flags & FRAMED == 0 {
+            Vec::new()
+        } else {
+            owing(frame)?
+        };
+        if !units.is_empty() {
+            for verdict in verdicts(signed)? {
+                units.retain(|unit| !verdict.units.contains(unit));
+            }
+        }
+        if flags & OWED == 0 && units.is_empty() {
+            return Ok(units);
+        }
+        let answer = if units.is_empty() {
+            Answer::Heard
+        } else {
+            Answer::Unsigned(units.clone())
+        };
+        let (said, owed) = flagged(&answer);
         let record = Record::with_capacity(frame.len() + 80)
-            .int(flags & !OWED | flagged(said))
+            .int(flags & FRAMED | said)
             .bytes(frame)
-            .opt_bytes(verdicts);
+            .opt_bytes(signed)
+            .opt_bytes(owed.as_deref());
         self.write(key, record.into_bytes());
-        Ok(())
+        Ok(units)
     }
 
     /// docs/spec/sync/peers.yaml, Kept
@@ -478,7 +507,7 @@ impl Keys<'_> {
                     turn,
                     frame: holds.then(|| frame.to_vec()),
                     verdicts: verdicts(values.opt_bytes()?)?,
-                    answer: answer(flags)?,
+                    answer: answer(flags, values.opt_bytes()?)?,
                 });
                 Ok(true)
             },

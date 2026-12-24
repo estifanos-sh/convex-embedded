@@ -149,9 +149,11 @@ impl Txn<'_> {
         local_id: &str,
         deleted: bool,
     ) -> Result<(), StorageError> {
-        let (kept, was) = self
-            .origin_removed(table, local_id)?
-            .unwrap_or((None, false));
+        let (kept, was) = match self.origin_removal(table, local_id)? {
+            Some(Origin::Removed { landed, deleted }) => (landed, deleted),
+            Some(Origin::Unmade) => return Ok(()),
+            _ => (None, false),
+        };
         let landed = self.origin_accepted_row(table, local_id)?.or(kept);
         self.origin_record_put(
             &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
@@ -168,6 +170,32 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
     ) -> Result<Option<(Option<Value>, bool)>, StorageError> {
+        match self.origin_removal(table, local_id)? {
+            Some(Origin::Removed { landed, deleted }) => Ok(Some((landed, deleted))),
+            _ => Ok(None),
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Unmade
+    pub(super) fn origin_unmade(&self, table: &str, local_id: &str) -> Result<bool, StorageError> {
+        let removal = self.origin_removal(table, local_id)?;
+        Ok(matches!(removal, Some(Origin::Unmade)))
+    }
+
+    /// docs/spec/sync/peers.yaml, Unmade
+    pub(super) fn origin_unmade_keep(
+        &self,
+        table: &str,
+        local_id: &str,
+    ) -> Result<(), StorageError> {
+        if !self.row_has_pending_edit(table, local_id)? {
+            return Ok(());
+        }
+        let key = origin_key(&[table.as_bytes(), local_id.as_bytes()]);
+        self.origin_record_put(&key, &Origin::Unmade)
+    }
+
+    fn origin_removal(&self, table: &str, local_id: &str) -> Result<Option<Origin>, StorageError> {
         let identity = self.identity_key.read();
         let record = self.driver.keys(&mut |keys| {
             keys.origin_read(
@@ -178,13 +206,9 @@ impl Txn<'_> {
             )
         })?;
         drop(identity);
-        match record
+        record
             .map(|record| Origin::decode(record.kind, &record.payload))
-            .transpose()?
-        {
-            Some(Origin::Removed { landed, deleted }) => Ok(Some((landed, deleted))),
-            _ => Ok(None),
-        }
+            .transpose()
     }
 
     /// docs/spec/sync/pages.yaml, Dropped

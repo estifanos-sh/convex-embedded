@@ -48,12 +48,13 @@ impl Verdict {
 }
 
 /// docs/spec/sync/peers.yaml, Own, Unsigned
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Answer {
     #[default]
     Heard,
     Owed,
-    Refused,
+    /// docs/spec/sync/peers.yaml, Listed
+    Unsigned(Vec<u32>),
 }
 
 /// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Committed
@@ -64,6 +65,19 @@ pub struct Kept {
     pub frame: Option<Vec<u8>>,
     pub verdicts: Vec<Verdict>,
     pub answer: Answer,
+}
+
+impl Kept {
+    /// docs/spec/sync/peers.yaml, Forked
+    #[cfg(feature = "counters")]
+    pub fn undecided(&self, room: &str) -> Result<Vec<String>, StorageError> {
+        let Some(frame) = self.frame.as_deref() else {
+            return Ok(Vec::new());
+        };
+        let (_, _, writes) = body_decode(frame, room).map_err(unread)?;
+        let writes = writes.unwrap_or_default();
+        Ok(writes.iter().map(|write| write.row.clone()).collect())
+    }
 }
 
 /// docs/spec/storage/durability.md, Marker
@@ -187,6 +201,27 @@ fn body_decode(bytes: &[u8], room: &str) -> Result<Body, Refusal> {
     let writes = input.option(&mut |input| input.list(&mut Named::decode))?;
     input.finish()?;
     Ok((header, signature, writes))
+}
+
+/// docs/spec/sync/peers.yaml, Listed, Unsigned, Unmade
+pub(crate) fn listed(
+    frame: &[u8],
+    room: &str,
+    takes: &dyn Fn(&str, &str) -> bool,
+) -> Result<Vec<u32>, StorageError> {
+    let (_, _, writes) = body_decode(frame, room).map_err(unread)?;
+    let writes = writes.unwrap_or_default();
+    let mut named = BTreeSet::new();
+    Ok(writes
+        .iter()
+        .enumerate()
+        .filter(|(_, write)| takes(&write.table, &write.row))
+        .filter(|(_, write)| {
+            let field = write.own.then_some(write.field.as_str());
+            named.insert((write.table.as_str(), write.row.as_str(), field))
+        })
+        .filter_map(|(op, _)| u32::try_from(op).ok())
+        .collect())
 }
 
 fn proof_decode(bytes: &[u8], room: &str) -> Result<Proof, Refusal> {
@@ -321,10 +356,10 @@ impl Order<'_, '_> {
                     }
                 }
             }
-            match kept.answer {
+            match &kept.answer {
                 Answer::Heard => {}
                 Answer::Owed => self.room.owe(key.0, key.1),
-                Answer::Refused => self.room.reject(key),
+                Answer::Unsigned(units) => self.room.unsign(key, units.clone()),
             }
             if !kept.verdicts.is_empty() {
                 let units = kept.verdicts.iter().flat_map(|verdict| &verdict.units);

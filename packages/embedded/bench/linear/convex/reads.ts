@@ -88,6 +88,15 @@ export const drop = replicated.mutation({
   },
 });
 
+/** Rewrites row `id`'s body where the row stands, and nothing where it does not. */
+export const mend = replicated.mutation({
+  args: { id: v.id("reads"), body: v.string() },
+  handler: async (ctx, { id, body }) => {
+    if ((await ctx.db.get(id)) !== null) await ctx.db.patch(id, { body });
+    return null;
+  },
+});
+
 /** Deletes row `n` of `run`. */
 export const remove = replicated.mutation({
   args: { run: v.string(), n: v.number() },
