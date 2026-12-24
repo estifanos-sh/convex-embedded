@@ -134,7 +134,7 @@ pub(super) struct Deployment {
     pub replaced: u64,
     pub retracted: u64,
     /// Records keyed on a seed of a value the row no longer held when their push came, run at
-    /// head (docs/spec/fields/log.yaml, Unlanded); and each such record by its writer's index.
+    /// head (docs/spec/fields/log.yaml, Outrun); and each such record by its writer's index.
     pub moved: u64,
     pub unkeyed: BTreeSet<(u32, i64)>,
     /// Records answered from a receipt of their seed whose held rows they minted again, each
@@ -860,7 +860,7 @@ impl Deployment {
     /// `refused` names it (its handler threw), or logged as `handler` says its handler wrote
     /// ([`Ran`]), `more` drawing what one that writes more writes over its ops' render. A call
     /// keyed on a seed of a value the field's first state is not the seed of runs at head
-    /// (`Head.moved`, docs/spec/fields/log.yaml, Unlanded): its ops dropped,
+    /// (`Head.moved`, docs/spec/fields/log.yaml, Outrun): its ops dropped,
     /// a handler that leaves the field or writes it as it read it retracted, one that writes more
     /// replaced by the correction from `S` to what it wrote, each to `unkeyed`; such a call that
     /// logs nothing starts nothing, as no row of it is logged. A call keyed against a control

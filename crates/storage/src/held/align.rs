@@ -1,4 +1,4 @@
-//! docs/spec/fields/log.yaml, Unlanded
+//! docs/spec/fields/log.yaml, Rekeyed, Matched, Mapped
 
 use std::rc::Rc;
 
@@ -183,7 +183,7 @@ impl Snakes {
 }
 
 impl Chars {
-    /// docs/spec/fields/log.yaml, Unlanded, Reseeded; docs/spec/principles.yaml, `NoLoss`
+    /// docs/spec/fields/log.yaml, Rekeyed, Rewritten, Reseeded; docs/spec/principles.yaml, `NoLoss`
     #[expect(clippy::too_many_lines, reason = "docs/spec/fields/log.yaml, Reseeded")]
     pub fn realign(
         &mut self,
@@ -366,7 +366,7 @@ impl Chars {
         self.apply(&[(own, None, ops.as_slice())], Vec::new(), router, self.own)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded; docs/spec/principles.yaml, Deterministic
+    /// docs/spec/fields/log.yaml, Leftover; docs/spec/principles.yaml, Deterministic
     pub fn unlanded(&mut self, counters: &[i64]) -> Result<(), StorageError> {
         self.refuse_where(counters, &|chars, record| {
             record.stage.phase() == Phase::Sent

@@ -781,7 +781,7 @@ pub struct Followed {
     pub owed: bool,
     /// docs/spec/sync/pages.yaml, Closed; docs/spec/fields/log.yaml, Owed
     pub pending: bool,
-    /// docs/spec/fields/log.yaml, Unlanded, Unrendered
+    /// docs/spec/fields/log.yaml, Landed, Unrendered
     pub bound: Option<i64>,
 }
 

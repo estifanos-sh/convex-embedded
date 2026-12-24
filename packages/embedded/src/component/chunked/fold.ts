@@ -43,7 +43,7 @@ import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 /** {@link Flipped} */
 export const FLIPS = {
   held: "EMBEDDED_INVARIANT",
-  /** docs/spec/fields/log.yaml, Unlanded */
+  /** docs/spec/fields/log.yaml, Outrun */
   seed: "EMBEDDED_REJECTED",
   bound: "EMBEDDED_INADMISSIBLE",
   /** docs/spec/runtime/limits/fields.yaml, Depth */

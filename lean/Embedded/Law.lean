@@ -99,7 +99,7 @@ deriving DecidableEq, Repr
 
 /-- What a counter's one filing decided of its held field: folded; nothing to fold, the field
 left unwritten, written back as read, or ops that are no work on the head; run at head as plain
-Convex on its argument (`docs/spec/fields/log.yaml`, Unlanded); or the record refused whole. -/
+Convex on its argument (`docs/spec/fields/log.yaml`, Lapsed); or the record refused whole. -/
 inductive Verdict where
   | applied
   | retracted

@@ -73,7 +73,7 @@ impl Field {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Digested
     #[must_use]
     pub const fn origin(&self) -> Option<u128> {
         match self {
@@ -85,7 +85,7 @@ impl Field {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Rekeyed
     #[must_use]
     pub fn foreign(&self, born: u128) -> bool {
         match self {
@@ -125,7 +125,7 @@ impl Field {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Sown
     #[must_use]
     pub const fn seeded(&self) -> bool {
         match self {
@@ -134,7 +134,7 @@ impl Field {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Sown
     pub fn stand(&mut self) {
         if let Self::Kinds(containers) = self {
             containers.stand();

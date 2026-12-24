@@ -60,7 +60,8 @@ import type {
   Prepared as Carried,
   Removed,
   Settled,
-  Unlanded,
+  Outrun,
+  Unstarted,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type {
   Cut as CutLaw,
@@ -105,7 +106,7 @@ export type Preparation =
 
 type Pushed = Pick<Sent, "counter" | "held">;
 
-/** {@link Unlanded} */
+/** {@link Outrun} */
 interface Unjudged {
   readonly counter: number;
   readonly ops: readonly Edited[];
@@ -136,7 +137,7 @@ interface Held {
   /** {@link Resent} */
   readonly logged: Logged[];
   digested?: { readonly value: Value; readonly digest: string };
-  /** {@link Unlanded} */
+  /** {@link Outrun} */
   pending?: Unjudged;
   pair?: Pair;
   /** {@link Hold} */
@@ -451,7 +452,7 @@ export class Push {
     );
   }
 
-  /** {@link Commands}, {@link Unlanded} */
+  /** {@link Commands}, {@link Outrun} */
   async prepare(record: Pushed, hosted: (id: string) => string | undefined): Promise<Preparation> {
     const spelling = new Names(hosted);
     const prep: Prep =
@@ -670,7 +671,7 @@ export class Push {
     return error instanceof ConvexError && recordOf(error.data)?.[Transport.REKEY] === true;
   }
 
-  /** {@link Carried}, {@link Turn}, {@link Respelled}, {@link Unlanded}, {@link Patch}, {@link Verdicts} */
+  /** {@link Carried}, {@link Turn}, {@link Respelled}, {@link Outrun}, {@link Unstarted}, {@link Patch}, {@link Verdicts} */
   async judge(
     record: Pushed,
     written: (place: Place) => Wrote | undefined,

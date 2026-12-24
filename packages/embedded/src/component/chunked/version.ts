@@ -3,8 +3,8 @@ import { type Infer, v } from "convex/values";
 
 import type {
   Reseeded,
-  Unlanded,
   Cursor as CursorLaw,
+  Digested,
 } from "../../../../../docs/spec/fields/log.yaml";
 import { Domain } from "../../lib/domain";
 import { ValueHasher, hashValue } from "../../lib/hash";
@@ -14,7 +14,7 @@ export type Version = Infer<ReturnType<typeof versionValidator>>;
 
 export const FIRST: Version = { counter: 0, nonce: "" };
 
-/** {@link Unlanded} */
+/** {@link Digested} */
 export const pairValidator = () =>
   v.object({
     control: v.optional(versionValidator()),

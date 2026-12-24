@@ -409,7 +409,7 @@ impl<'a> Diff<'a> {
         Self::named(base, written, writer, clock, clock..clock)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Matched
     pub fn named(
         base: &'a dyn Base,
         written: &Value,

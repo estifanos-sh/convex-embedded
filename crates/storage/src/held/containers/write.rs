@@ -22,7 +22,7 @@ use value::Value;
 
 use super::rekey::{Rekey, Theirs};
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Sown
 type Seeded = (Option<super::Origin>, Vec<(Vec<String>, super::Head)>);
 use super::send::ids;
 use super::{Containers, Docs, Draft, Head, Landed, Layer, Retired, Seed, Traces, undeclared};
@@ -154,20 +154,20 @@ impl Containers {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Sown
     pub(crate) fn stand(&mut self) {
         if self.seed == Seed::Own {
             self.seed = Seed::Stood;
         }
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Sown
     #[must_use]
     pub const fn seeded(&self) -> bool {
         matches!(self.seed, Seed::Own)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded; docs/spec/fields/kinds.yaml, Commands
+    /// docs/spec/fields/log.yaml, Rekeyed; docs/spec/fields/kinds.yaml, Commands
     pub fn reseed(
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
@@ -393,7 +393,7 @@ impl Containers {
         Ok(taken)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Rekeyed
     fn reseeded(&self, value: &Value) -> Result<Option<Seeded>, StorageError> {
         let first = Self::seed(self.kind.clone(), value)?;
         if first.raw.is_some() {
@@ -409,7 +409,7 @@ impl Containers {
         Ok(Some((origin, first.answered(addresses, maps)?)))
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Confirmed
     pub fn rebirth(
         &mut self,
         value: &Value,
@@ -427,7 +427,7 @@ impl Containers {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Confirmed
     pub fn reborn(
         &mut self,
         value: &Value,
@@ -473,7 +473,7 @@ impl Containers {
         self.reborn(&value, (None, None))
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Unstarted
     fn respell(&mut self, (from, index): (u32, u32)) {
         if self.foreign.is_empty() {
             return;
@@ -1023,7 +1023,7 @@ fn standing(router: &Router, inc: Inc) -> Option<Entry> {
     router.entries().get(rank).copied()
 }
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Refused
 #[derive(Debug)]
 pub struct Unkeyed {
     pub counter: i64,

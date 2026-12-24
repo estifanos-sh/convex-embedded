@@ -1239,7 +1239,7 @@ impl Txn<'_> {
         Ok(since)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Unlanded, Planted
     #[inline(never)]
     fn fields_typed(
         &self,
@@ -1358,7 +1358,7 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Landed
     fn fields_stand(
         &self,
         place: &FieldPlace,
@@ -1399,14 +1399,14 @@ impl Txn<'_> {
         Ok((self.fields_proved(place, seeded)? == base).then_some(seed))
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Landed
     fn fields_proved(&self, place: &FieldPlace, mut value: Value) -> Result<String, StorageError> {
         let runtime = self.store().runtime(&place.0)?;
         self.localize_ids(&runtime.def, &place.2, &mut value)?;
         Ok(digest_of(&value))
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Landed
     fn fields_compile(
         &self,
         place: &FieldPlace,
@@ -1505,7 +1505,7 @@ impl Txn<'_> {
         Ok(rows)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded; docs/spec/mutations/revisions.yaml, Named
+    /// docs/spec/fields/log.yaml, Lapsed; docs/spec/mutations/revisions.yaml, Named
     fn fields_shadows(
         &self,
         there: Place<'_>,
@@ -1601,7 +1601,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Lapsed
     pub(crate) fn fields_let_go(&self, place: &FieldPlace) -> Result<(), StorageError> {
         self.fields_shown(place)?;
         let identity = self.fields_identity();
@@ -1625,7 +1625,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/pages.yaml, Rewritten
+    /// docs/spec/fields/log.yaml, Lapsed; docs/spec/sync/pages.yaml, Rewritten
     fn fields_spend(
         &self,
         place: &FieldPlace,
@@ -2140,7 +2140,7 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/pages.yaml, Paired; docs/spec/fields/feeds.yaml, Renewed, Reasked;
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Lapsed
     pub(super) fn fields_read_grant(
         &self,
         table: &str,
@@ -4263,7 +4263,7 @@ impl Txn<'_> {
                     let kind = self.fields_kind(table, &def.field)?;
                     stays(self.fields_value(&place, &kind)?)
                 }
-                // docs/spec/fields/log.yaml, Unlanded
+                // docs/spec/fields/log.yaml, Lapsed
                 None => {
                     let place = (table.to_owned(), id.to_owned(), def.field.clone());
                     let Some(value) = self.fields_typed_last(&place)? else {

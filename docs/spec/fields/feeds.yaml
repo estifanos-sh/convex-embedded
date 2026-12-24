@@ -46,7 +46,7 @@ Tail:
     built before the writes names no bound, and its rerun may read rows the writes were not made on.
     It lands the field once a tail ends at the bound it waits under, its page's or its `open`'s
     (fields/log.yaml, Seeded): the writes compile on the log as far as it reaches (fields/log.yaml,
-    Unlanded), where a tail read past it would leave them no value to stand on and run them at head;
+    Landed), where a tail read past it would leave them no value to stand on and run them at head;
     a tail of `more` leaves the field `behind`, one of no row and no `more` clears it. Each event
     that leaves a field unread asks again, never elapsed time: a tail that read rows is read again
     once its write lands, naming the cursor it filed, one read an answer however much it moved, as a
@@ -95,7 +95,7 @@ CapabilityRefused:
 Unrevoked:
   rule: >-
     The device reports such a refusal and drops the capability the refused call named, a log
-    field's writes waiting under it waiting on it no more (fields/log.yaml, Unlanded) and a held
+    field's writes waiting under it waiting on it no more (fields/log.yaml, Lapsed) and a held
     field's waiting on another (fields/log.yaml, Unshown), until a page discloses the field under
     another; a field the device was handed another capability for since keeps that one
     and is opened under it again, whatever its `upTo`. The device stays online, the deployment being

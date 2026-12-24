@@ -8,7 +8,7 @@
 //! answer, every transition), driven sans-I/O with every timestamp the twin's own count. The
 //! deployment is the stand-in `twin/deployment.rs` names. After every step the reads are held to
 //! the Lean token model (`twin/model.rs`): a device's view after each of its steps is the model at
-//! its last landing with its own unsettled writes applied (docs/spec/fields/log.yaml, Unlanded),
+//! its last landing with its own unsettled writes applied (docs/spec/fields/log.yaml, Landed),
 //! and the row after a settle is the model.
 
 mod deployment;
@@ -185,7 +185,7 @@ struct Kept {
     rank: Option<sequence::chunk::rank::Rank>,
 }
 
-/// A record's refusal the model does not apply (docs/spec/fields/log.yaml, Unlanded).
+/// A record's refusal the model does not apply (docs/spec/fields/log.yaml, Stray).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Excused {
     /// By its device's re-key, its tree parent gone.
@@ -517,7 +517,7 @@ impl Device {
 
     /// The records that left pending: the refused ones named, and how many of them the re-key of
     /// a seed `foreign`, of another value than the field was born from, refused as writing onto
-    /// an item the two values do not hold alike (docs/spec/fields/log.yaml, Unlanded). A refusal
+    /// an item the two values do not hold alike (docs/spec/fields/log.yaml, Stray). A refusal
     /// already excused keeps that excuse.
     fn take(
         &mut self,
@@ -1398,7 +1398,7 @@ impl<'a> System<'a> {
 
     /// Device `d` stands at the deployment's state at `version` unless that is a field not
     /// started whose row its seed is not of, its records keyed on the seed until their push runs
-    /// them at head (docs/spec/fields/log.yaml, Unlanded): its view is then still its last
+    /// them at head (docs/spec/fields/log.yaml, Outrun): its view is then still its last
     /// landing's.
     fn took(&mut self, d: usize, version: u32, page: &Page, slot: &str) -> Out<()> {
         let device = self.devices.get_mut(d).ok_or("no device")?;
@@ -2035,7 +2035,7 @@ impl<'a> System<'a> {
         let rekeyed = device.rekeyed() > was;
         self.aligned
             .landed(&mut self.phased, rekeyed, (usage, answer), foreign);
-        // docs/spec/fields/log.yaml, Unlanded: a bare answer every record of the call applied
+        // docs/spec/fields/log.yaml, Unstarted: a bare answer every record of the call applied
         // names the digest of the view as the last of them left it, so the head becomes that
         // value's seed and the records written since go keyed on the row, never run at head.
         if flight.bare

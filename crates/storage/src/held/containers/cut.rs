@@ -920,7 +920,7 @@ impl Containers {
                 over.and_then(|over| over.chunks.get(&inc)),
                 head.chunks.get(&inc),
             ) {
-                // docs/spec/fields/log.yaml, Unlanded
+                // docs/spec/fields/log.yaml, Mapped
                 (Some(was), Some(now)) => match was.encode() {
                     Ok(was) => was == now.encode().map_err(crate::fields::engine)?,
                     Err(_) => false,

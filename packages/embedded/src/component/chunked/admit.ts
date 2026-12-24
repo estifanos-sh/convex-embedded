@@ -1,4 +1,10 @@
-import type { Hold, Prepared, Raw, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
+import type {
+  Hold,
+  Prepared,
+  Raw,
+  Unlanded,
+  Lapsed,
+} from "../../../../../docs/spec/fields/log.yaml";
 import type { Commands } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Turn, Verdicts, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
@@ -83,7 +89,7 @@ export class Admit {
     }
   }
 
-  /** {@link Unlanded} */
+  /** {@link Lapsed} */
   static unkeyed(this: void, wrote: Wrote): Wrote {
     switch (wrote) {
       case "none":

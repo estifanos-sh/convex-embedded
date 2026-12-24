@@ -130,7 +130,7 @@ interface Kept {
    * or by the device keying it again. */
   flipped?: true;
   /** The digest of the row value it was keyed on while the field was unstarted: its push waits
-   * for the chunk answer while the row holds another (docs/spec/fields/log.yaml, Unlanded). */
+   * for the chunk answer while the row holds another (docs/spec/fields/log.yaml, Rekeyed). */
   seeded?: string;
 }
 
@@ -879,7 +879,7 @@ export class System {
    * call answered its record, as the device pipelines them (docs/spec/sync/push.yaml, Batch, Serial). A call its view or log reads unread is rolled back
    * whole and sent again whole, as the device sends it ({@link Push.unread}). Records keyed on
    * an unstarted field's value the row no longer holds wait for the chunk answer: the device lands
-   * the field as it stands and keys them again there (docs/spec/fields/log.yaml, Unlanded). A
+   * the field as it stands and keys them again there (docs/spec/fields/log.yaml, Rekeyed). A
    * `raced` plain write commits once the device found its records keyed and before its push does,
    * so a record seeded on the value it replaced runs at head, its ops dropped. A push `began` on
    * an older version runs its transaction on that snapshot, beside the pushes committed since, as
@@ -1002,7 +1002,7 @@ export class System {
     )
       this.#beside = now;
     // A moved record's correction is keyed on the head its call seeded from the row at `now`,
-    // which its answer's chunks land on the device (docs/spec/fields/log.yaml, Unlanded).
+    // which its answer's chunks land on the device (docs/spec/fields/log.yaml, Rekeyed).
     if (outcomes.some((outcome) => "moved" in outcome)) device.at = now;
     this.#commit(
       stored ?? before,
@@ -1570,7 +1570,7 @@ export class System {
    * (docs/spec/fields/merge.yaml, Unsettled; docs/spec/fields/conflicts.yaml, Tombstone), stamped
    * with the landed head's pair as the device stamps a record at send. Only one keyed on a seed is
    * keyed again from its intent, a seed's keys being its value's positions
-   * (docs/spec/fields/log.yaml, Unlanded): an intent anchors an insert by the characters beside
+   * (docs/spec/fields/log.yaml, Mapped): an intent anchors an insert by the characters beside
    * it, so one whose neighbours the head deleted would land at the end. */
   async #rekey(d: number, version: number): Promise<Value> {
     const device = this.#devices[d];

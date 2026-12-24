@@ -8292,7 +8292,7 @@ export class Replay {
     }
   }
 
-  /** docs/spec/fields/log.yaml, Unlanded: a push answering a field unstarted with the digest of
+  /** docs/spec/fields/log.yaml, Unstarted: a push answering a field unstarted with the digest of
    * what its row holds makes that value's seed the field's head, and the device keys each record
    * it wrote since again onto it, so the records the push left go keyed on the row's value, under
    * the row's hosted id, never on the seed of the value an insert stored. */

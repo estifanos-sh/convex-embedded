@@ -225,7 +225,7 @@ pub static POSTS_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 #[cfg(feature = "counters")]
 pub static ANSWERS_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Matched
 #[cfg(feature = "counters")]
 pub static NAMES_COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 

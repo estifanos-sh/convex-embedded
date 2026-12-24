@@ -1168,7 +1168,7 @@ impl Txn<'_> {
         Ok(out)
     }
 
-    /// docs/spec/fields/merge.yaml, Assigned; docs/spec/fields/log.yaml, Unlanded;
+    /// docs/spec/fields/merge.yaml, Assigned; docs/spec/fields/log.yaml, Unstarted;
     /// docs/spec/storage/ids.md, First
     pub(super) fn held_respelled(
         &self,

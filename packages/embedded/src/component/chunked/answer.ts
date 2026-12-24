@@ -8,7 +8,7 @@ import type {
   Repointed,
   Reseeded,
   Slice,
-  Unlanded,
+  Digested,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed, Placed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Ahead, Sealed } from "../../../../../docs/spec/sync/reclaim.yaml";
@@ -27,7 +27,7 @@ import { FIRST, type Version, sameVersion, unseeded } from "./version";
 
 interface Named {
   readonly control: Version;
-  /** {@link Unlanded} */
+  /** {@link Digested} */
   readonly seed: string;
   /** {@link Flipped} */
   readonly seeded?: Version;

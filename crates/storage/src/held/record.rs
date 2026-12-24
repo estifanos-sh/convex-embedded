@@ -75,7 +75,7 @@ impl Version {
     };
 }
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Digested
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pair {
     pub control: Option<Version>,

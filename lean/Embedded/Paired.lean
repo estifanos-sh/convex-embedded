@@ -1,7 +1,8 @@
 /-!
 # A seed item with no pair on a log born from another value
 
-The model of `docs/spec/fields/log.yaml, Unlanded` for a held list a device seeded from the row's
+The model of `docs/spec/fields/log.yaml, Rekeyed,
+Stray` for a held list a device seeded from the row's
 value while the log was born from another value: the seed's ids name that value's positions and
 none of the log's, so a seed item pairs with the log's item by exact identity alone, the one item
 of the log whose whole value equals its own, where no other item of either side holds that value

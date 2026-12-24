@@ -60,7 +60,7 @@ Rotate:
     to retire its writer under, a re-key that refuses a record, a later retired writer holding the
     counters past the range) keeps its records answered under their writers, and each record it was
     to move leaves the field refused, kept as a `rejected` revision, its push going as its stub, as
-    a landing's refused re-key leaves one (fields/log.yaml, Unlanded). A record under such a writer
+    a landing's refused re-key leaves one (fields/log.yaml, Refused). A record under such a writer
     that no queued push carries was answered, as a sent one whose push left the queue is
     (fields/log.yaml, Removed): a carrier's push the store asked the answer of settled it, and it is
     never moved. A held field's moved records take the fresh writer's
@@ -182,7 +182,7 @@ Wait:
     device's own once it rotated, for no record of that writer is unanswered then; with none
     unanswered it lands as any writer's, taking no index for the replica (sync/peers.yaml,
     Indexed). Each wait ends on its own records' answers. A record at or below that folded record
-    goes as it stands, keyed on no answer (fields/log.yaml, Unlanded): the copy's pushes took the
+    goes as it stands, keyed on no answer (fields/log.yaml, Lapsed): the copy's pushes took the
     counters past the copy, so the deployment answers its push from a receipt, refuses it
     `reclaimed` or answers it `taken`, never running its rows (mutations/admission.yaml, Resend),
     and while an answer waits the queue's first push carries such a record, so the queue goes on
@@ -308,7 +308,7 @@ Owners:
     other record naming its items under the dictionary's index. A chunk answer asked as a
     retired writer can hold its records a power cut took back, which the deployment ran and no
     record of the field holds: each record pending when it lands leaves by folding the view again
-    whole over the head, never by the names it touched (fields/log.yaml, Unlanded, a foreign log
+    whole over the head, never by the names it touched (fields/log.yaml, Rekeyed, a foreign log
     likewise). A retired writer leaves the field once the field holds none of its records and a
     dictionary named it, or a status of it showed the dictionary holds no index of it, so none of
     its items stands in the view: an answered record's items stay there under its name until an

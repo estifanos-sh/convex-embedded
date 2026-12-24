@@ -34,7 +34,7 @@ impl Fold {
         self.diffed((Some(frontier), Some(shown)), dot, (mint, 0), written)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Mapped
     pub fn rewrite(
         &mut self,
         frontier: Option<&Frontier>,

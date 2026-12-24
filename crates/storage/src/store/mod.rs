@@ -180,7 +180,7 @@ pub struct EmbeddedStore {
     spare: Guarded<run::Spare>,
     names: Guarded<value::Names>,
     met: AtomicU64,
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Lapsed
     let_go: AtomicU64,
     /// docs/spec/fields/log.yaml, Flipped
     flipped: AtomicU64,

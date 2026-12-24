@@ -155,7 +155,7 @@ pub struct Chars {
     pub unsaved: Unsaved,
     /// docs/spec/fields/log.yaml, Raw
     pub raw: Option<Box<value::Value>>,
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Digested
     pub origin: Option<u128>,
     /// docs/spec/fields/log.yaml, Reseeded
     pub control: Option<Version>,

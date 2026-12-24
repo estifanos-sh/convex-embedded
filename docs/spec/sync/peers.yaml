@@ -60,7 +60,7 @@ Placed:
     (fields/log.yaml, Spent), it waits on its own row, whose arrival by the feed finds it fed. A field the member has not landed waits for its
     landing, unless the frame inserts its row or, for a held field, a record placed there names
     the seed it was keyed on and the member's row holds that field's value of the same digest
-    (fields/log.yaml, Unlanded; fields/merge.yaml, Born), a field the row holds none of being the
+    (fields/log.yaml, Sown; fields/merge.yaml, Born), a field the row holds none of being the
     empty value's (fields/disclosure.yaml, Absent): only then is the field seeded from the row,
     whose first state is the one the record keyed on, and a held record keyed on a started head
     waits for the landing, so no record folds over keys its author never held; a dot the member holds placed, fed, settled or spent is
@@ -1786,7 +1786,7 @@ Enrolled:
     session member's placed record does (Placed), at its placement and again at the store's open, so
     the field is held whether or not this end ever wrote it: the placement starts following the
     field and reading its canonical chunks from the deployment (fields/log.yaml, Followed,
-    Unlanded), and a disclosure or a room's opening starts none. A record placed before those chunks
+    Asked), and a disclosure or a room's opening starts none. A record placed before those chunks
     land follows them from its placement and folds over them once they land, over the field's row as
     it stood only until then, with the seed-digest check unchanged (Placed).
   from: [Folded, Placed, principles.NoLoss]

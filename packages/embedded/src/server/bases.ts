@@ -34,8 +34,8 @@ import type {
   Rendered,
   Snapshot,
   Stated,
-  Unlanded,
   Unplaced,
+  Digested,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
@@ -56,7 +56,7 @@ export interface RecordField {
   readonly row: ArrayBuffer;
   readonly ranged: boolean;
   readonly tail?: Tailed | undefined;
-  /** {@link Unlanded} */
+  /** {@link Digested} */
   readonly seed?: string | undefined;
 }
 
@@ -100,7 +100,7 @@ export class Bases {
   readonly #viewed = new Map<string, Viewed>();
   readonly #rendered = new Map<string, Cut[]>();
   readonly #digests = new Map<string, { value: Value | undefined; digest: string }>();
-  /** {@link Unlanded} */
+  /** {@link Digested} */
   readonly #unseeded = new Set<string>();
   #asked: Promise<void> | undefined;
   /** {@link Snapshot} */

@@ -105,8 +105,8 @@ import type {
   Spent as SpentLaw,
   Split,
   Stated,
-  Unlanded,
   Wedged,
+  Outrun,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Compared } from "../../../../docs/spec/fields/cost.yaml";
@@ -163,7 +163,7 @@ const seenValidator = () =>
   });
 
 /**
- * {@link Unlanded}: whether the field's first state is not the seed of the value whose digest
+ * {@link Outrun}: whether the field's first state is not the seed of the value whose digest
  * `seed` is, which a device's rows on a field it inserted are keyed on: a log's first row the
  * deployment's of that digest, or, the log holding none, a field no write started whose row (or
  * this call's adoption of it) holds that value.

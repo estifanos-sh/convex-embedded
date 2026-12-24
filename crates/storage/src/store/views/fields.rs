@@ -489,7 +489,7 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Lapsed
     #[must_use]
     pub fn let_go(&self) -> u64 {
         self.store

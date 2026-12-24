@@ -1,5 +1,5 @@
 /-!
-# A held field born in the device's own push (`docs/spec/fields/log.yaml, Unlanded`)
+# A held field born in the device's own push (`docs/spec/fields/log.yaml, Newborn`)
 
 One held field of one row, as the deployment holds it (`Field`): no row yet, a row the field never
 started on, or a field started from the seed of its row's value (`docs/spec/fields/merge.yaml,

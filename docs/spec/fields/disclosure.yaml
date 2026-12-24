@@ -111,8 +111,8 @@ Forwarded:
     runs it once it is reached
     (mutations/online.yaml, Offline), and with no deployment to answer it is refused
     `EMBEDDED_UNHELD`. A write of a field whose value the row
-    holds, or a blind `patch` of one it does not, is the device's (fields/log.yaml, Unlanded).
-  from: [Manifest, fields/log.Unlanded, principles.Authorization]
+    holds, or a blind `patch` of one it does not, is the device's (fields/log.yaml, Blind).
+  from: [Manifest, fields/log.Blind, principles.Authorization]
 
 Withheld:
   rule: >-

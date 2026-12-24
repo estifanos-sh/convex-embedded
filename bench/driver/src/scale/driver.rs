@@ -2273,7 +2273,7 @@ fn reprinted(dir: &Path) -> Result<usize, String> {
     Ok(kept)
 }
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Landed
 fn capped(dir: &Path, n: usize) -> Result<usize, String> {
     let (store, entropy) = store(dir, &format!("capped-{n}"))?;
     queued(&store, &schema(), (n, 0, 0))?;

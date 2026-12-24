@@ -12,7 +12,7 @@ A record is prepared before its handler runs (`docs/spec/fields/log.yaml`: Prepa
 the command bound, `docs/spec/fields/kinds.yaml, Commands`), one held field at a time: a field
 whose kind is not held is an invariant, a restored pair is rejected
 (`docs/spec/fields/merge.yaml, Versioned`), a field whose seed moved off the one the record was
-keyed on drops its ops and runs at head (`docs/spec/fields/log.yaml, Unlanded`), and its ops are
+keyed on drops its ops and runs at head (`docs/spec/fields/log.yaml, Outrun`), and its ops are
 checked on `S` (`Head.admit`): a raw row rejects
 (`docs/spec/fields/log.yaml, Raw`), a char, item or node another author minted, a tie its writer's
 does not spell, two writers under one tie, an index no writer holds, or a key `S` holds is an
@@ -265,7 +265,7 @@ theorem refused_by_refuse (s : State) (e : Event) (c : Code) (k : Cause)
     | exact fielded_refused _ c k h'
     | simp_all [step, fielded, barred]
 
-/-- docs/spec/fields/log.yaml, Unlanded: no record is refused for a moved seed alone. -/
+/-- docs/spec/fields/log.yaml, Outrun: no record is refused for a moved seed alone. -/
 theorem moved_unrefused (s : State) (c : Code) (k : Cause) (h : ∀ c' k', s ≠ .refused c' k') :
     (step s (.field .moved)).1 ≠ .refused c k := by
   cases s <;> simp_all [step, fielded]

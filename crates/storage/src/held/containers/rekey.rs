@@ -1,4 +1,4 @@
-//! docs/spec/fields/log.yaml, Unlanded
+//! docs/spec/fields/log.yaml, Rekeyed
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -121,7 +121,7 @@ struct Lane {
     siblings: Option<Siblings>,
 }
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Mapped
 #[derive(Default)]
 struct Siblings {
     groups: FxHashMap<Hung, Group>,
@@ -135,7 +135,7 @@ struct Group {
     anchored: Vec<u32>,
 }
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Rekeyed
 pub(super) struct Rekey {
     addresses: Vec<Vec<String>>,
     lanes: Vec<Lane>,
@@ -937,7 +937,7 @@ impl Lane {
     }
 }
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Reminted
 fn owned(op: &Op, own: u32) -> Result<Op, StorageError> {
     let mut op = op.clone();
     for span in op.spans_mut() {
@@ -959,7 +959,7 @@ fn placements(op: &Op) -> &[Span] {
     }
 }
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Matched
 fn paired(
     mine: &[&sequence::chunk::items::Item],
     theirs: &[&sequence::chunk::items::Item],
@@ -1144,7 +1144,7 @@ impl Siblings {
     }
 }
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Matched
 fn aligned(
     seed: &Text,
     lookup: Option<(&Text, &Maps)>,
@@ -1328,7 +1328,7 @@ fn retied(text: &Text, from: Tie, to: Tie) -> Result<Text, StorageError> {
     Ok(Text { segs })
 }
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Stray
 #[cold]
 #[optimize(size)]
 #[inline(never)]

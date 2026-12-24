@@ -1622,7 +1622,7 @@ fn parked(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
 
 /// Alice and Bob read a note's text; Bob goes offline, Alice's mark lands, and Bob types his own
 /// mark into the text he was shown, so a record keyed on the seed he took reaches a control that
-/// moved past it (fields/log.yaml, Unlanded). The faults, none when the deployment and both devices
+/// moved past it (fields/log.yaml, Resolved). The faults, none when the deployment and both devices
 /// keep both marks.
 fn seeded(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     moved(pack, program, dir, Mover::Member)
@@ -3817,7 +3817,7 @@ fn follows(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
 /// lands; Bob is handed the commits that moved his page, landing her row and its pair, and the
 /// deployment then stops sending his socket transitions. He types into her block, a row another
 /// replica minted (storage/ids.md, Settled), so his record waits for the field's chunks
-/// (fields/log.yaml, Unlanded): the deployment hears no push of his while it sends him nothing, and
+/// (fields/log.yaml, Sown): the deployment hears no push of his while it sends him nothing, and
 /// once his socket reopens the keystroke lands with nothing rejected.
 fn placed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     let dir = dir.join("placed");

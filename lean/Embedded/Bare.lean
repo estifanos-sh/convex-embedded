@@ -37,7 +37,7 @@ Expected`): one naming an id the state lacks is refused (`EMBEDDED_INVARIANT`,
   (`bare_spelled`), and its re-key pairs each of its items with the row's of the respelled id,
   none by value (`rekey_spelled`).
 - The device re-keys an unsent write of a seed onto the started field by item id
-  (`docs/spec/fields/log.yaml, Unlanded`): under the design the started field's ids are the
+  (`docs/spec/fields/log.yaml, Rekeyed`): under the design the started field's ids are the
   seed's, so each pairs with itself (`rekey_self`).
 - `Embedded/Reads.lean` holds with bare fields: the head a later call builds for a bare field is
   its row (`later_head`), the head the field's documents would hold (`bare_after`), so a record
@@ -327,7 +327,7 @@ theorem strip_moves :
         (fun s => (render s).map (·.2)) = some [7, 8] := by
   decide
 
-/-! ## The device's re-key (`docs/spec/fields/log.yaml, Unlanded`)
+/-! ## The device's re-key (`docs/spec/fields/log.yaml, Rekeyed`)
 
 A device's unsent write keyed on its seed of the row's value pairs each seed item with the
 started field's item of its id. Under the design the started field is the start of that value,

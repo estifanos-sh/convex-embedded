@@ -4,7 +4,7 @@ use rustc_hash::FxHashMap;
 use sequence::{Id, Kind, Values, Writer};
 use value::{Object, Reader, Refusal, Value, Writer as Bytes};
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Matched
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Names {
     pairs: Vec<(String, String)>,

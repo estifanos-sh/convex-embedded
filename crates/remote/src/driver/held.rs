@@ -2036,7 +2036,7 @@ impl Watch {
                     .collect();
                 asked = asked.value("members", Value::Array(members));
             }
-            // docs/spec/fields/log.yaml, Unlanded
+            // docs/spec/fields/log.yaml, Confirmed
             if let Some(seed) = origin {
                 asked = asked.text("seed", &format!("{seed:032x}"));
             }
@@ -2395,7 +2395,7 @@ fn retired(wire: &Spans<'_>) -> RemoteResult<Option<Inc>> {
         .transpose()
 }
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Unstarted
 fn unstarted(wire: &Spans<'_>) -> RemoteResult<Option<std::sync::Arc<Value>>> {
     wire.present("value")
         .map(|value| {

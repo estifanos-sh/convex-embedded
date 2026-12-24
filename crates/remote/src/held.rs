@@ -33,7 +33,7 @@ fn broken(what: &str) -> RemoteError {
     RemoteError::Protocol(format!("held: {what}"))
 }
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Confirmed
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Page {
     pub row: Option<Version>,
@@ -54,12 +54,12 @@ pub enum Chunks {
         page: Page,
         /// docs/spec/fields/log.yaml, Born
         own: Option<u32>,
-        /// docs/spec/fields/log.yaml, Unlanded
+        /// docs/spec/fields/log.yaml, Confirmed
         value: Option<Arc<Value>>,
     },
     Started {
         control: Version,
-        /// docs/spec/fields/log.yaml, Unlanded
+        /// docs/spec/fields/log.yaml, Confirmed
         seed: u128,
         /// docs/spec/fields/log.yaml, Reseeded
         seeded: Option<Version>,
@@ -264,7 +264,7 @@ pub struct Next {
 pub struct Transition {
     pub ts: u64,
     pub pages: Vec<(String, Page)>,
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Confirmed
     pub rows: Vec<(String, u128, Value)>,
     pub chunks: Vec<(String, Chunks)>,
     /// docs/spec/sync/link.yaml, Folded
@@ -903,7 +903,7 @@ struct Hold {
     page: Option<Page>,
     /// docs/spec/sync/link.yaml, Folded
     paged: u64,
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Confirmed
     refused: bool,
     /// docs/spec/sync/link.yaml, Folded
     chunked: u64,
@@ -912,7 +912,7 @@ struct Hold {
     pending: Awaited,
     /// docs/spec/sync/link.yaml, Folded
     ask: bool,
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Confirmed
     row: Option<(u128, Arc<Value>, Option<Respelled>)>,
     /// docs/spec/fields/log.yaml, Reseeded, Flipped
     seeded: Seeded,
@@ -1113,7 +1113,7 @@ struct Deferred {
 }
 
 impl Hold {
-    /// docs/spec/fields/log.yaml, Unlanded, Reseeded
+    /// docs/spec/fields/log.yaml, Digested, Reseeded
     fn pair(&self, held: &Field) -> Pair {
         let (control, row) = self.answered.map_or_else(
             || (held.control(), None),
@@ -1655,7 +1655,7 @@ impl Held {
         names.into_iter().cloned().collect()
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Unstarted
     pub fn retract(&self, fields: &mut Fields, through: u64) -> Out<Retracted> {
         let mut by: BTreeMap<&String, Vec<i64>> = BTreeMap::new();
         for (_, name, counter) in self
@@ -1680,7 +1680,7 @@ impl Held {
         Ok(Retracted { through, reborn })
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Unstarted
     pub fn unpend(&mut self, Retracted { through, reborn }: Retracted) {
         let kept = self
             .retracting
@@ -2476,7 +2476,7 @@ impl Held {
         Ok(settled)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Refused
     fn unkeyed(&mut self, name: &str, unkeyed: Vec<Unkeyed>) -> Vec<Settled> {
         if unkeyed.is_empty() {
             return Vec::new();
@@ -3057,7 +3057,7 @@ fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Edite
     out
 }
 
-/// docs/spec/fields/log.yaml, Unlanded, Raw; docs/spec/sync/reclaim.yaml, Ahead
+/// docs/spec/fields/log.yaml, Rekeyed, Raw; docs/spec/sync/reclaim.yaml, Ahead
 fn land(
     holding: &mut Hold,
     field: &mut Field,
@@ -3156,7 +3156,7 @@ fn land(
     Ok(unkeyed)
 }
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Unstarted
 fn unstarted(holding: &mut Hold, field: &Field, page: Page, value: Option<Arc<Value>>) {
     // docs/spec/fields/sealed.yaml, Unindexed
     if let Some(value) = value.filter(|value| !matches!(**value, Value::Bytes(_)))
@@ -3168,7 +3168,7 @@ fn unstarted(holding: &mut Hold, field: &Field, page: Page, value: Option<Arc<Va
 }
 
 impl Hold {
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Confirmed
     fn rebirth(&self, field: &mut Field) -> Out<bool> {
         let (Some((None, answered)), Some(origin)) = (self.answered, field.origin()) else {
             return Ok(false);
@@ -3200,7 +3200,7 @@ impl Hold {
     }
 }
 
-/// docs/spec/fields/log.yaml, Unlanded, Born, Prepared
+/// docs/spec/fields/log.yaml, Unstarted, Born, Prepared
 fn bare(
     holding: &mut Hold,
     field: &mut Field,
@@ -3489,7 +3489,7 @@ fn folds(status: Option<&Status>, counter: i64) -> bool {
     })
 }
 
-/// docs/spec/sync/link.yaml, Folded; docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/sync/link.yaml, Folded; docs/spec/fields/log.yaml, Unstarted
 fn forget_folded(name: &str, holding: &mut Hold, held: &mut Field) -> Out<Vec<Settled>> {
     let done = holding.pending.done(holding.chunked);
     let own: Vec<i64> = done.iter().filter_map(|dot| dot.owned()).collect();
@@ -3514,7 +3514,7 @@ fn forget_folded(name: &str, holding: &mut Hold, held: &mut Field) -> Out<Vec<Se
     Ok(settled)
 }
 
-/// docs/spec/fields/log.yaml, Unlanded, Born
+/// docs/spec/fields/log.yaml, Rekeyed, Born
 fn land_text(
     field: &mut Chars,
     own: Option<u32>,
@@ -3543,7 +3543,7 @@ fn seed_text(field: &mut Chars, own: Option<u32>, text: &str, digest: u128) -> O
     Ok(())
 }
 
-/// docs/spec/fields/log.yaml, Unlanded, Born
+/// docs/spec/fields/log.yaml, Rekeyed, Born
 fn lay_text(
     field: &mut Chars,
     own: Option<u32>,
@@ -3571,7 +3571,7 @@ fn lay_text(
     Ok(())
 }
 
-/// docs/spec/fields/log.yaml, Unlanded, Born
+/// docs/spec/fields/log.yaml, Mapped, Born
 fn relay(field: &mut Chars, chunk: &Chunk, ops: &mut Vec<Op>) -> Out<()> {
     let mut runs: HashMap<Run, u32> = HashMap::new();
     let mut held: Vec<(u32, i64, u32, State, Handle)> = Vec::new();
@@ -3606,7 +3606,7 @@ fn relay(field: &mut Chars, chunk: &Chunk, ops: &mut Vec<Op>) -> Out<()> {
             {
                 at += 1;
             }
-            // docs/spec/fields/log.yaml, Unlanded, Born
+            // docs/spec/fields/log.yaml, Mapped, Born
             let stands = match pieces.get(at) {
                 Some(&(_, first, len, state, handle)) if first <= off => match state {
                     State::Head => {
@@ -3720,7 +3720,7 @@ pub fn cut(cells: impl IntoIterator<Item = (Run, i64)>) -> Vec<Span> {
     spans
 }
 
-/// docs/spec/fields/log.yaml, Unlanded, Repointed
+/// docs/spec/fields/log.yaml, Rekeyed, Repointed
 fn land_containers(
     field: &mut Containers,
     own: Option<u32>,

@@ -63,7 +63,9 @@ import type {
   Lowered,
   Reads,
   Snapshot,
-  Unlanded,
+  Confirmed,
+  Unstarted,
+  Digested,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Borne } from "../../../../docs/spec/sync/keys.yaml";
@@ -98,7 +100,7 @@ export const pushedFieldValidator = () =>
     upTo: v.optional(v.int64()),
     argument: v.optional(v.string()),
     expected: v.optional(v.any()),
-    /** {@link Unlanded}: the digest of the value its device seeded a field of a row it inserted
+    /** {@link Digested}: the digest of the value its device seeded a field of a row it inserted
      * from, carried until the device holds the field's log. */
     seed: v.optional(v.string()),
   });
@@ -107,7 +109,7 @@ export type PushedField = Infer<ReturnType<typeof pushedFieldValidator>>;
 /** A record's write of a field the device holds as chunks: its rows as minted at send, one a
  * container it changed by its address (root first, then `Fold.addresses` order), the argument
  * it took as its declared whole value and that argument's edit where it differs from the row, and
- * the pair its call keyed against ({@link Unlanded}). */
+ * the pair its call keyed against ({@link Digested}). */
 /** A held field by its row and its reference, as a device names one it holds a record of that no
  * fold folded ({@link Batch}). */
 export const unfoldedValidator = () => v.object({ ...cellFields(), field: v.string() });
@@ -555,9 +557,9 @@ export const followedValidator = () =>
     });
 
 /** A held field holding no control: its row's version entry and its value's digest, the value a
- * first state would be born from ({@link Unlanded}); on a push's answer of a field it held bare,
+ * first state would be born from ({@link Unstarted}); on a push's answer of a field it held bare,
  * `own`, the index its judge gave the pusher, which the row's `_id`s of its items name
- * ({@link Born}); on a follow's, the value where the device's seed differs ({@link Unlanded}). */
+ * ({@link Born}); on a follow's, the value where the device's seed differs ({@link Confirmed}). */
 export const unstartedValidator = () =>
   v.object({
     kind: v.literal("unstarted"),

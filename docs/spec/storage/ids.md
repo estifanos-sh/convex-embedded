@@ -44,7 +44,7 @@ FieldRef), as it names any row a page landed under its lineage (First). A pair f
 replica's minted id, its row placed here by a room frame before its hosted row landed
 (docs/spec/sync/peers.yaml, Placed), is placed, never this store's own, and stays so as the row
 lands, so only an own insert's pair names a row this store inserted (docs/spec/fields/log.yaml,
-Unlanded).
+Newborn).
 
 ## Files
 

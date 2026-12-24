@@ -848,7 +848,7 @@ enum Left {
 /// A page's answer changing its first row, its second equal, and an answer of the second's tail
 /// come in one transition: the tail's refusal, or the end of its walk under a write waiting on it,
 /// whose landing spends the capability and drops the print the page's answer queued behind it
-/// still names (docs/spec/sync/pages.yaml, Rewritten; docs/spec/fields/log.yaml, Unlanded). The
+/// still names (docs/spec/sync/pages.yaml, Rewritten; docs/spec/fields/log.yaml, Landed). The
 /// page then answers again. The rows the page's membership holds after each answer, and whether it
 /// holds the second row's print.
 fn left(dir: &Path, how: Left) -> Result<([usize; 2], [bool; 2]), String> {

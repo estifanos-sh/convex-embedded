@@ -287,7 +287,7 @@ export class Tokens {
   }
 
   /** `intent` written again over `view`, as a device keys an unsent write again on the state it
-   * landed (docs/spec/fields/log.yaml, Unlanded): the value it leaves, or `undefined` where the
+   * landed (docs/spec/fields/log.yaml, Stray): the value it leaves, or `undefined` where the
    * view no longer holds what it names (a tree node's parent). */
   static apply(this: void, kind: Kind, view: Value, intent: Intent): Value | undefined {
     if (intent.op === "part") {

@@ -11,7 +11,7 @@
 //! fielded are outlines (`Kind::Outline`, each node declaring a text, docs/spec/fields/kinds.yaml,
 //! Composed), drawn from a stream of their own. Half the unstarted histories take a `move` in
 //! their first third, a plain write the twin draws, so the field starts from a value the devices'
-//! seeds are not of and their landings re-key (docs/spec/fields/log.yaml, Unlanded). A fourth
+//! seeds are not of and their landings re-key (docs/spec/fields/log.yaml, Rekeyed). A fourth
 //! stream draws what a device's call meets on the wire: a `fly` puts a device's unsent records on
 //! the wire, the deployment commits them at once and their answer lands only at that device's next
 //! push, sync, crash or reopen, so it writes on before the answer lands; and a born history, the

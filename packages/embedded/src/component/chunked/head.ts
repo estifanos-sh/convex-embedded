@@ -27,7 +27,8 @@ import type {
   Raw,
   Reseeded,
   Settled,
-  Unlanded,
+  Resolved,
+  Outrun,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 
@@ -131,7 +132,7 @@ export class Head {
     );
   }
 
-  /** {@link Unlanded} */
+  /** {@link Resolved}, {@link Outrun} */
   moved(pair: Pair | undefined): boolean {
     return (
       pair?.control === undefined &&

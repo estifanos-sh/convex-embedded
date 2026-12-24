@@ -363,7 +363,7 @@ impl Mints {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Refused
     fn unkeyed(store: &storage::Step<'_>, envelope: &mut PushEnvelope) -> RemoteResult<bool> {
         let fields = store.fields();
         let written = envelope.held.len();
@@ -450,7 +450,7 @@ struct Limit {
     synced: Option<i64>,
 }
 
-/// docs/spec/fields/log.yaml, Unlanded, Unshown
+/// docs/spec/fields/log.yaml, Refused, Unshown
 const UNKEYED: &str = "a collaborative field's write was refused before it was keyed";
 
 /// docs/spec/sync/remote.yaml, Batched

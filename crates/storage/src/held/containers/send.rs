@@ -207,7 +207,7 @@ impl Containers {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/reclaim.yaml, Owners
+    /// docs/spec/fields/log.yaml, Rekeyed; docs/spec/sync/reclaim.yaml, Owners
     pub const fn whole(&mut self) {
         self.unfolded = self.sequence;
     }

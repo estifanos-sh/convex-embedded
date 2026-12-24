@@ -702,7 +702,7 @@ Echo:
     (mutations/scheduler.yaml, Mapped). Nor does a push wait on a page: a record a field's landing
     holds back (fields/log.yaml, Unlanded) waits on the field's feed, read to the bound its own
     write or an `open` holds (fields/log.yaml, Seeded), never to a page's, save a record of a row
-    the device inserted, which waits for none (fields/log.yaml, Unlanded), and a capability the
+    the device inserted, which waits for none (fields/log.yaml, Newborn), and a capability the
     deployment does not take ends that wait. A record
     writing only rows the device files under their hosted ids holds none; one storing a file goes
     only once its upload filed the file under its hosted id (storage/ids.md, Files).
@@ -740,7 +740,7 @@ Paired:
     the bounds of the row's fields whose log the device has landed, which its fold renders whatever
     the bound, and keeps each other field's as its base's: a write of a field the device has not
     landed stands on the row's value under the bound that value came with, and its log lands only at
-    a bound rendering that value (fields/log.yaml, Unlanded). A field holding no capability keeps
+    a bound rendering that value (fields/log.yaml, Landed). A field holding no capability keeps
     none: its value came with no bound, and its waiting records end only on a read a capability asks
     (fields/feeds.yaml, Reasked), so it takes the page's at once. Each kept bound names the base it
     came with. The row's pending write ending moves, in the same transaction and once the row is written,
@@ -757,7 +757,7 @@ Paired:
       Applied,
       Rejected,
       mutations/replay.Based,
-      fields/log.Unlanded,
+      fields/log.Landed,
       fields/feeds.Reasked,
       principles.Deterministic,
       principles.Events,

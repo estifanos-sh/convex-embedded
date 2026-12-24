@@ -577,7 +577,7 @@ pub struct Folds {
     pub asked: u64,
     pub reads: u64,
     pub sharing: u64,
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Matched
     pub aligned: u64,
     pub keyed: u64,
     pub span: u64,
@@ -664,7 +664,7 @@ struct Itemwise {
     tighten: BTreeSet<Dot>,
 }
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Sown
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Seed {
     Landed,
@@ -766,7 +766,7 @@ pub struct Containers {
     /// docs/spec/fields/log.yaml, Raw
     pub raw: Option<Box<Value>>,
     pub(crate) seed: Seed,
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Digested
     pub origin: Option<Origin>,
     /// docs/spec/fields/log.yaml, Reseeded
     pub control: Option<Version>,
@@ -785,7 +785,7 @@ pub struct Containers {
     paged: Paged,
 }
 
-/// docs/spec/fields/log.yaml, Unlanded
+/// docs/spec/fields/log.yaml, Digested
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Origin {
     pub digest: u128,

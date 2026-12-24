@@ -54,8 +54,8 @@ import type {
   Hold,
   Owed,
   Spent,
-  Unlanded,
   Wedged,
+  Confirmed,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal as PrincipalRule } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type {
@@ -437,7 +437,7 @@ export class Pull {
     };
   }
 
-  /** {@link Follow}, {@link Unlanded} */
+  /** {@link Follow}, {@link Confirmed} */
   private async follow(
     ctx: GenericQueryCtx<GenericDataModel>,
     args: Extract<Infer<ReturnType<typeof pullRequestValidator>>, { kind: "follow" }>,

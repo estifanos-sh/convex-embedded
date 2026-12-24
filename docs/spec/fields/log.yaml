@@ -200,7 +200,7 @@ Carried:
     head already holds it at is the document the head holds, neither replaced nor written again, so
     an answer that carries the field whole, as the first after a reopen does, whose read names no
     version, costs the store what moved. A seed's answer, and the first started answer over the
-    device's own seed (Unlanded), replace every document they carry, for a seed shares incarnation
+    device's own seed (Rekeyed), replace every document they carry, for a seed shares incarnation
     numbers and entries with the log's first state but holds the value it was taken from, which a
     plain write may since have moved.
   from: [Paged, Unlanded, principles.Cost]
@@ -265,13 +265,13 @@ Reseeded:
     keyed against a control version the re-seed replaced (one below `seeded`, or another
     derivation at its counter) folds to nothing, for the outside write committed after it and
     overwrote what it wrote. A device's row keyed on a seed the control no longer holds is answered
-    re-keyed, and its record runs at head (Unlanded). A member's
+    re-keyed, and its record runs at head (Outrun). A member's
     pending row another writer placed (sync/peers.yaml, Placed) that names an incarnation the
     landing's control neither holds nor maps is keyed against a replaced version too: the landing
     that replaces the control forgets it, as the deployment folds it to nothing, and never re-keys
     it, for its writer's own device holds the record and keys it again or keeps its refusal. A row the
     deployment no longer holds renders no state to key on, and no answer will hand one, so a record
-    writing its held field is never re-keyed: it goes as one let go (Unlanded), carrying no row, and
+    writing its held field is never re-keyed: it goes as one let go (Lapsed), carrying no row, and
     runs at head as plain Convex, where its handler meets the row gone as Convex's does, and the
     records behind it go. A record keyed
     on a seed is keyed against the first state, counter 0, which every re-seed replaced. The first
@@ -279,14 +279,14 @@ Reseeded:
     it, so a device's record keyed against a state the re-seed replaced whose push answered it
     applied is in that value already: it lands as applied, its chars and items the head's the
     device's realignment finds in the re-seeded value, never keyed or sent again; one no answer
-    applied is re-keyed (Unlanded), a record minted into a call not yet sent among them: it is keyed
+    applied is re-keyed (Rekeyed), a record minted into a call not yet sent among them: it is keyed
     again and minted again on the new head, its pair naming that head, and only a record on the wire
     keeps the row it was sent with.
   from:
     [
       Named,
       Hold,
-      Unlanded,
+      Rekeyed,
       sync/peers.Placed,
       principles.Convex,
       principles.OnePath,
@@ -525,7 +525,7 @@ Born:
     collaborative column (Hold), that value is the insert's unless a write outside the log moved it.
     Every device holds the field on that seed, the empty value to the
     row's (`lean/Embedded/RichBorn.lean`); a start whose row such a write moved renders another
-    digest, and a record keyed on the old seed is Unlanded's to rekey or the settle's to refuse
+    digest, and a record keyed on the old seed is Rekeyed's to rekey or the settle's to refuse
     (Settled). A field of a row a record inserts and deletes logs nothing.
   from: [Started, Root, Hold, Hosted, Adopted, principles.Cost, principles.NoLoss]
 
@@ -910,10 +910,10 @@ Hosted:
     as the row holds it, rendered once a run and only when the handler reads the field, as any read
     of the row's fields (a spread, a serialization, a write of the row) reads it, and copied at that
     read as every field of the row is (mutations/replay.yaml, Owned). A field of a row the run inserted is bare (Born). Its counter is the hosted writer's (fields/hosted.yaml, Counter), so no two of its rows share a dot, and a write that leaves the field as it read it logs no row. A patch of a field not started keys its row on the seed of what the row held before
-    the handler wrote, as a device's record on it does (Unlanded), so the fold that starts the field
+    the handler wrote, as a device's record on it does (Sown), so the fold that starts the field
     from that value folds it with the devices' records keyed on that seed. A first value that is the
     kind's empty value compiles no row, and a device holding it lands on the empty log with no open
-    (Unlanded). A removal of a field that held no value starts nothing (Removed). A plain write of a
+    (Landed). A removal of a field that held no value starts nothing (Removed). A plain write of a
     field, which no replicated function runs (a plain mutation, a dashboard edit, a migration),
     moves the row with no log, and the next settle or inline settle (a mixed push's or a hosted run's) meets it as Adopted says. While a
     reset runs a patch logs nothing and stores the row alone (sync/reset.md, Hosted).
@@ -1128,7 +1128,7 @@ Prepared:
     (fields/sealed.yaml), and the document's byte bound against its size on the snapshot with the
     record's own growth (Bounded); a record failing one is refused, typed, writing nothing. The
     record's premises (that its ops render what its run wrote, Faithful; that its frontier names
-    only logged rows, Stated; that the seed it was keyed on is the field's, Unlanded; and that the
+    only logged rows, Stated; that the seed it was keyed on is the field's, Resolved; and that the
     row holds the document beside every write committed with it, Settled) a mixed record's push
     judges in its transaction, from the row as its transaction began (Snapshot) with its handler's
     writes and the unfolded log it reads there (Hold), and a pure record's settle judges at the
@@ -1412,7 +1412,7 @@ Unrendered:
     that the row waits, with its bound and how far each field read toward it, stands in each
     field's state, beside the frontier the field's document last rendered, so a reopen reads each
     through the bound again and renders the row with the last page. A field that lands while
-    the row waits (Unlanded) joins its round at what it landed through, which no tail can read
+    the row waits (Landed) joins its round at what it landed through, which no tail can read
     back: the bound rises to it where that is later, every other field read on to it, and a field
     landed short of the bound is read on to the bound under it once it no longer waits unlanded.
     Each round's bound rises at most once a field it joins, so each round ends, its backlog only
@@ -1472,7 +1472,7 @@ Unshown:
     somebody did, and a record whose text still stands is refused too. Offline the record waits.
   from:
     [
-      Unlanded,
+      Sown,
       Settled,
       sync/driver.Follow,
       principles.Authorization,
@@ -1491,188 +1491,270 @@ Followed:
     (sync/pages.yaml, Closed); a list's read never folds. Pages never overwrite a
     landed field or one with unlanded writes: the row's value is what its fold renders, or what
     those writes showed.
-  from: [Feed, Rendered, Unlanded, principles.Deterministic, principles.NoLoss]
+  from: [Feed, Rendered, Asked, principles.Deterministic, principles.NoLoss]
 
 Unlanded:
   rule: >-
     A write of a field whose log the device has not landed is not refused: the row's value is what
     it is written on, so it commits at once, online or offline, as a row of a local fold seeded from
-    that value, under the capability and bound the row last carried. A blind `patch` of a required
-    field the row lacks stands on no value the device holds, and Principle 1 decides it: it
-    replaces the deployment's as Convex's `patch` does, so its record goes at once carrying no row,
-    runs at head and is kept as a revision (fields/merge.yaml, Head), and a field followed until
-    then is let go. A value naming items of the
-    log seeds with its ids stripped, the fold minting its own and the store keeping each pair, so a
+    that value, under the capability and bound the row last carried. A value naming items of the log
+    seeds with its ids stripped, the fold minting its own and the store keeping each pair, so a
     write reaches the fold under the fold's ids and returns under the log's, and none leaves the
-    device. Its record waits. The feed
-    under that bound lands the log, and when the log renders the value the writes were made on, each
-    id named as the row shows it by the pairs filed by then (storage/ids.md, Named), against the
-    digest of the value the first such write stood on, its ids named as the row showed them then (a
-    pair or settlement filed in between that names one otherwise leaves no frontier rendering it,
-    and the field is let go, below), or
-    its seed does for a later bound past a log another device started, or the empty log does with no
-    open at all, each write becomes the row it would have been, on that frontier: it merges, and what others wrote since stands beside it. No
-    text doubles, for the local fold never reaches the log and a write past the landing is an
-    ordinary row on the rows before it. A page landing while the writes stand keeps the bound it hands
-    the field until they end (sync/pages.yaml, Paired). When no capability is held (no `open` is sent, the deployment
-    refusing one that carries none), the deployment takes none, a
-    write names an item the value it stands on did not hold, or no frontier renders that value, the local fold is dropped and the records go carrying no row: each
-    runs at head as plain Convex and is kept as a revision (fields/merge.yaml, Head), its after-image
-    holding what its write showed, and no landing holds it. A let-go spends the grant it stood
-    under, so what a later write costs is its own until a page hands another, and one a page handed
-    since stands: that write is unlanded anew, and a bound the read already answered applies that answer again at once, for no other
-    will come. A held field (fields/merge.yaml, Holds) lands no log: a write of one whose
-    chunks the device has not landed commits on its own seed of the row's value, the first state
-    that value is born as (fields/merge.yaml, Born), so the application writes back the ids it read,
-    and its record goes at once keyed on that seed, as Convex's client sends a mutation waiting on
-    no query (principles.Convex); one that waits on chunks no capability reads never runs at head
-    (Unshown). At the record's place, a record whose seed is the control's folds
-    as one keyed on the field's first state; one whose seed the control does not hold, a landing or
-    an outside write having moved the field since the value the device seeded from, runs at head as
-    plain Convex, on the arguments it was sent, and is kept as a revision (fields/merge.yaml, Head), for the deployment keeps no
-    state its head moved past. Where the head still renders that value nothing landed since, and
-    the run at head compiles exactly the device's edits, an item it moved moving
+    device. Its record waits. Offline the record stays local and unsent. A read of a field whose
+    value the row does not hold is refused offline (fields/disclosure.yaml, Manifest).
+  from: [Seeded, principles.Convex, principles.Events]
+
+Blind:
+  rule: >-
+    A blind `patch` of a required field the row lacks stands on no value the device holds, and
+    Principle 1 decides it: it replaces the deployment's as Convex's `patch` does, so its record
+    goes at once carrying no row, runs at head and is kept as a revision (fields/merge.yaml, Head),
+    and a field followed until then is let go.
+  from: [Unlanded, fields/merge.Head, principles.Convex]
+
+Landed:
+  rule: >-
+    The feed under the bound the write took (Unlanded) lands the log, and when the log renders the
+    value the writes were made on, each id named as the row shows it by the pairs filed by then
+    (storage/ids.md, Named), against the digest of the value the first such write stood on, its ids
+    named as the row showed them then (a pair or settlement filed in between that names one
+    otherwise leaves no frontier rendering it, and the field is let go (Lapsed)), or its seed does
+    for a later bound past a log another device started, or the empty log does with no open at all,
+    each write becomes the row it would have been, on that frontier: it merges, and what others
+    wrote since stands beside it. No text doubles, for the local fold never reaches the log and a
+    write past the landing is an ordinary row on the rows before it. A page landing while the writes
+    stand keeps the bound it hands the field until they end (sync/pages.yaml, Paired).
+  from: [Unlanded, Feed, Seeded, principles.Deterministic]
+
+Lapsed:
+  rule: >-
+    When no capability is held (no `open` is sent, the deployment refusing one that carries none),
+    the deployment takes none, a write names an item the value it stands on did not hold, or no
+    frontier renders that value, the local fold is dropped and the records go carrying no row: each
+    runs at head as plain Convex and is kept as a revision (fields/merge.yaml, Head), its
+    after-image holding what its write showed, and no landing holds it. A let-go spends the grant it
+    stood under, so what a later write costs is its own until a page hands another, and one a page
+    handed since stands: that write is unlanded anew, and a bound the read already answered applies
+    that answer again at once, for no other will come.
+  from: [Landed, fields/merge.Head]
+
+Sown:
+  rule: >-
+    A held field (fields/merge.yaml, Holds) lands no log: a write of one whose chunks the device has
+    not landed commits on its own seed of the row's value, the first state that value is born as
+    (fields/merge.yaml, Born), so the application writes back the ids it read, and its record goes
+    at once keyed on that seed, as Convex's client sends a mutation waiting on no query
+    (principles.Convex); one that waits on chunks no capability reads never runs at head (Unshown).
+  from: [Unlanded, fields/merge.Born, principles.Convex]
+
+Resolved:
+  rule: >-
+    At the record's place, a record whose seed is the control's folds as one keyed on the field's
+    first state; one whose seed the control does not hold, a landing or an outside write having
+    moved the field since the value the device seeded from, runs at head as plain Convex, on the
+    arguments it was sent, and is kept as a revision (fields/merge.yaml, Head), for the deployment
+    keeps no state its head moved past. Where the head still renders that value nothing landed
+    since, and the run at head compiles exactly the device's edits, an item it moved moving
     (fields/kinds.yaml, Diff).
+  from: [Sown, fields/merge.Head]
+
+Asked:
+  rule: >-
     Neither the disclosure of a row in a room this end holds nor the room's opening starts a follow
     of its held fields (Followed). A field a co-member's room record places into is seeded from the
     row's value so too, subject to the seed-digest check (sync/peers.yaml, Placed), and its chunks
     are asked for from that placement on, though no record of this device's waits on them
     (sync/peers.yaml, Enrolled).
-    A record of a row its own writer inserted, the field holding no answer, waits for none, whether it goes in the call carrying the insert or in a later one, the insert's settlement having filed the row's mapping (storage/ids.md, Settled), so no push of the writer's waits on a read (principles.Convex): the field's first state is the seed of the value the insert stored, the one the device seeded from, and each such record goes keyed on it, carrying that value's digest as below (`lean/Embedded/Burst.lean`, `born_applied`); a plain write or another writer's start between the insert and the settle that starts the field moves that seed, and the settle refuses the records keyed on the old one (Settled), each kept as a `rejected` revision (`born_moved`, `later_head`).
+  from: [Sown]
+
+Newborn:
+  rule: >-
+    A record of a row its own writer inserted, the field holding no answer, waits for none, whether
+    it goes in the call carrying the insert or in a later one, the insert's settlement having filed
+    the row's mapping (storage/ids.md, Settled), so no push of the writer's waits on a read
+    (principles.Convex): the field's first state is the seed of the value the insert stored, the one
+    the device seeded from, and each such record goes keyed on it, carrying that value's digest
+    (Digested) (`lean/Embedded/Burst.lean`, `born_applied`); a plain write or another writer's start
+    between the insert and the settle that starts the field moves that seed, and the settle refuses
+    the records keyed on the old one (Settled), each kept as a `rejected` revision (`born_moved`,
+    `later_head`).
+  from: [Sown, storage/ids.Settled, principles.Convex]
+
+Digested:
+  rule: >-
     Each record keyed on the seed carries in its pair the 16 B digest of the value the seed was
     taken from, never an answer's, so a plain write that moved the row before the first answer
-    leaves the record naming the value it was keyed on. A push that held a field born in its call
-    answers it unstarted with the digest of what its row holds and the index its judge gave the
-    pusher, the field bare (Born): its own records that push judged fold into the device's head
-    then, as no status will show them folded, save one it answered retracted, which folds nothing
-    and leaves the view at its rows' release (Prepared), a release that leaves the field holding no
-    record taking there the seed of the value a page answer named, as below, so the view stands on
-    the row's value without waiting on a later transition; and an answer naming the digest of the view as the
-    last of them left it, its own items named under that index, makes the head that value's seed,
-    the first state the field's next write starts from, every char or item the head held taking
-    that seed's key where the value keeps it, so nothing its folded records placed shows beside the
-    seed's copy of it: at once where records the device wrote
-    since stand unsent, each keyed again onto that seed by item id, each of its items the item of
-    the id that index spells, so their push is keyed on the row's value and applies, never run at
-    head, and each record another member of its peer session placed (sync/peers.yaml, Placed)
-    names each of those items it expects, or names as a parent, by the id that index spells where
-    the seed holds it (`lean/Embedded/Bare.lean`, `apply_map`), for the item it named under the
-    device's member index is that item; another
-    digest, a record replaced, leaves the head to the row's page as below, and where that digest is
-    the one the head was seeded from (the handler's correction took the row back to that value), the
-    records leave the head unfolded, so it stands as that seed, never showing what the row does not
-    hold. An answer that the field is unstarted
-    naming that digest, while the page agrees with it or landed after the page last moved (the
-    row deleted, or no page holding it since), confirms the seed as the deployment's first state
-    (fields/merge.yaml, Born); one naming another digest, a plain write having moved the row
-    since, beside a page answer that named the value of that digest, while the field holds no
-    record, takes that value's seed as the head, its digest the one later records carry, for a
-    seed's keys and ids are its value's positions. A follow names the digest of the value the
-    field's seed was taken from, and the deployment's unstarted answer carries the row's value
-    whenever its digest is another, so the head takes it though no page answer names the row again
-    (one that answers it unchanged, a store reopened, a page that landed before the answer): a
-    field never stands on a seed the row has left while nothing is owed to move it. A mixed record's push judges it in its transaction, as its inline settle reads the row's control (Hold), and a pure record is judged so at its settle (Settled): a field whose first state is not the seed of that value (a plain write replaced it after the answer and before the push commits, or another push started the field from another value) runs a mixed record at head, as Convex runs a mutation on whatever the row holds (fields/merge.yaml,
-    Head): its ops, keyed on a seed the field is not on, are dropped, never applied to a value they
-    were not keyed on, so `render(S + ops)` is `render(S)`; a handler that leaves the field, or
-    writes it as it read it, writes nothing of it and is retracted (Prepared), one that writes
-    another value is answered `replaced` by the correction to what it wrote (fields/merge.yaml,
-    Turn), and its other writes, a row it seated among them (mutations/nested.yaml, Seated), land as Convex lands them. A seed a write outside the log replaces after a pure record's push commits, or before its settle, is met at the record's place in the fold, which refuses the record there (Settled). A started
-    answer names the 16 B digest of the value the field was born from (its control's seed). One
-    naming another digest than the seed's, landing on a seed, stood or not, of a value that named
-    none of its items by the `_id`s the log placed, whose keys and ids are that value's positions
-    and so name none of the log's, keys each unsent write again as below, a list's or a tree's
-    item paired with the log's by exact identity alone: the one item of the log whose whole value
-    but `_id` and `parent` equals its own, where no other item of either value holds that value. No
-    natural key and no place pairs two items, for an edit applied to another item than the one it
-    was written on is lost unseen (principles.NoLoss). A stray is an item of the log no item of
-    the seed pairs with. While the log holds one, a write onto an item with no such pair (a set of
-    its fields, a move or a hang of it, or the anchor an insert, a move or a hang places its item
-    right after, for the re-key lands a key right after the one before it and an item with no pair
-    has no known place on the log, so landing it after an earlier one misplaces it unseen), and
-    whatever the log holds the parent a node is placed under, for the seed's ids name none of the
-    log's, is refused `EMBEDDED_REJECTED`, writing nothing, kept as a `rejected` revision of what
-    it showed (Settled). The item it lands before anchors nothing, the key landing right after the
-    one before it whatever follows. A drop (a delete or a remove) of an item with no such pair is
-    refused the same while the log holds a stray, for the stray may be that item with a field
-    another write set since, which no pair names, and dropping nothing would lose the delete of an
-    item the log still holds (principles.NoLoss). Where every item of the log pairs, the log holds
-    no item a seed item with no pair could be, for an item another write changed pairs with no
-    item of the seed, a stray, or with the one item of the seed its value now equals, which it then
-    is: that seed item is one the log no longer holds, as one another write removed is, so a drop,
-    a set, a move or a hang of it is one of nothing and a key placed right after it lands right
-    after the nearest paired item before it, as on a log born from the seed's value
-    (`lean/Embedded/Paired.lean`, `paired_drops`, `stray_loses`). A text's chars, which hold nothing
-    but their place and glyph, pair on the alignment of the two texts, the fewest chars deleted and
-    inserted between the seed's text and the log's. One sent keyed on the seed is the push's to
-    judge, above.
-    A started answer
-    that landed before the seed is asked for again from no version; and a started answer landing
-    on the seed (one an unstarted answer confirmed too, where the log was born from another value,
-    a bare push's replaced record having moved the row since, for its keys are not that seed's)
-    lays its chunks as the head and keys each unsent write again on them, in counter
-    order under its own counter, through one map from the seed's cells to the log's read once
-    for the field, at the cost of the two values' lengths and what they differ by: each write's
-    ops are rewritten through it at the logarithm of the field's length an op, with no fold or
-    render of the field a write, so what others wrote since the value the device seeded from
-    stands beside what it wrote. A list's or a tree's item maps to the log's of its id (or, the log
-    foreign, its pair above), and the longest run of those pairs the log keeps in order anchors
-    what is placed among them; a text's char maps to the char the log holds, as the same
-    character, under the key the seed holds it by as the log's first state keys it
-    (fields/merge.yaml, Born): a seed adopted under another tie than the writer at the dictionary's index 0, as a
-    seed of a row the first state rendered is (its items' `_id`s enter the digest its writer is
-    drawn from, which the value the deployment adopted lacked), is keyed for the lookup by the one
-    place its adoption minted, minted again under that writer's tie, each char keeping its offset,
-    which is the seed born again from its value under that tie; between two such chars the fewest chars deleted and inserted take the
-    seed's to the log's, not the write law's one window (fields/kinds.yaml, Diff), which would delete and write anew every char between two others wrote apart and so
-    lose a write keyed on one of them; a delete or a mark of a char or item with no image is
-    one of nothing. A key a write minted (an insert, a placed item, a move, a node hung) is
-    minted again on the log under the device's own writer, between the nearest key before it that
-    holds an image, a seed's anchor or a key an earlier write took, and the nearer of the nearest
-    such key after it and the log's first key after that one before it (the log's first, where
-    none is before it), so it lands right after the nearest standing neighbour before it, ahead of
-    what others placed there, as the re-key of a write over a char others deleted lands; an id a
-    write minted keeps itself. A container the answer does not carry stays the seed's, each key
-    and id its own image. A write the re-key refuses, by its map, by
-    the fold or past a record's commands
-    (fields/kinds.yaml, Commands), leaves the field and is refused with its code, kept as a `rejected` revision of
-    what it showed (Settled), and its push goes as its stub, which the deployment refuses unrun;
-    the field's other writes are keyed without it, and the answer lands. One refused once the
-    answer stands as the head refuses each later write of the field with it, each keyed over it.
-    Offline the record stays local and unsent. A read of a field whose value the row does not hold is refused offline (fields/disclosure.yaml, Manifest).
+    leaves the record naming the value it was keyed on.
+  from: [Newborn]
+
+Unstarted:
+  rule: >-
+    A push that held a field born in its call answers it unstarted with the digest of what its row
+    holds and the index its judge gave the pusher, the field bare (Born): its own records that push
+    judged fold into the device's head then, as no status will show them folded, save one it
+    answered retracted, which folds nothing and leaves the view at its rows' release (Prepared), a
+    release that leaves the field holding no record taking there the seed of the value a page answer
+    named (Confirmed), so the view stands on the row's value without waiting on a later transition;
+    and an answer naming the digest of the view as the last of them left it, its own items named
+    under that index, makes the head that value's seed, the first state the field's next write
+    starts from, every char or item the head held taking that seed's key where the value keeps it,
+    so nothing its folded records placed shows beside the seed's copy of it: at once where records
+    the device wrote since stand unsent, each keyed again onto that seed by item id, each of its
+    items the item of the id that index spells, so their push is keyed on the row's value and
+    applies, never run at head, and each record another member of its peer session placed
+    (sync/peers.yaml, Placed) names each of those items it expects, or names as a parent, by the id
+    that index spells where the seed holds it (`lean/Embedded/Bare.lean`, `apply_map`), for the item
+    it named under the device's member index is that item; another digest, a record replaced, leaves
+    the head to the row's page (Confirmed), and where that digest is the one the head was seeded
+    from (the handler's correction took the row back to that value), the records leave the head
+    unfolded, so it stands as that seed, never showing what the row does not hold.
+  from: [Digested, Prepared, principles.Deterministic]
+
+Confirmed:
+  rule: >-
+    An answer that the field is unstarted naming the digest the head was seeded from, while the page
+    agrees with it or landed after the page last moved (the row deleted, or no page holding it
+    since), confirms the seed as the deployment's first state (fields/merge.yaml, Born); one naming
+    another digest, a plain write having moved the row since, beside a page answer that named the
+    value of that digest, while the field holds no record, takes that value's seed as the head, its
+    digest the one later records carry, for a seed's keys and ids are its value's positions. A
+    follow names the digest of the value the field's seed was taken from, and the deployment's
+    unstarted answer carries the row's value whenever its digest is another, so the head takes it
+    though no page answer names the row again (one that answers it unchanged, a store reopened, a
+    page that landed before the answer): a field never stands on a seed the row has left while
+    nothing is owed to move it.
+  from: [Digested, fields/merge.Born]
+
+Outrun:
+  rule: >-
+    A mixed record's push judges it in its transaction, as its inline settle reads the row's control
+    (Hold), and a pure record is judged so at its settle (Settled): a field whose first state is not
+    the seed of that value (a plain write replaced it after the answer and before the push commits,
+    or another push started the field from another value) runs a mixed record at head, as Convex
+    runs a mutation on whatever the row holds (fields/merge.yaml, Head): its ops, keyed on a seed
+    the field is not on, are dropped, never applied to a value they were not keyed on, so `render(S
+    + ops)` is `render(S)`; a handler that leaves the field, or writes it as it read it, writes
+    nothing of it and is retracted (Prepared), one that writes another value is answered `replaced`
+    by the correction to what it wrote (fields/merge.yaml, Turn), and its other writes, a row it
+    seated among them (mutations/nested.yaml, Seated), land as Convex lands them. A seed a write
+    outside the log replaces after a pure record's push commits, or before its settle, is met at the
+    record's place in the fold, which refuses the record there (Settled).
+  from: [Digested, Prepared, fields/merge.Head, fields/merge.Turn]
+
+Rekeyed:
+  rule: >-
+    A started answer names the 16 B digest of the value the field was born from (its control's
+    seed). One naming another digest than the seed's, landing on a seed, stood or not, of a value
+    that named none of its items by the `_id`s the log placed, whose keys and ids are that value's
+    positions and so name none of the log's, keys each unsent write again (Mapped), a list's or a
+    tree's item paired with the log's by exact identity alone: the one item of the log whose whole
+    value but `_id` and `parent` equals its own, where no other item of either value holds that
+    value. One sent keyed on the seed is the push's to judge (Outrun). A started answer that landed
+    before the seed is asked for again from no version; and a started answer landing on the seed
+    (one an unstarted answer confirmed too, where the log was born from another value, a bare push's
+    replaced record having moved the row since, for its keys are not that seed's) lays its chunks as
+    the head and keys each unsent write again on them, in counter order under its own counter,
+    through one map from the seed's cells to the log's read once for the field, at the cost of the
+    two values' lengths and what they differ by: each write's ops are rewritten through it at the
+    logarithm of the field's length an op, with no fold or render of the field a write, so what
+    others wrote since the value the device seeded from stands beside what it wrote.
+  from: [Sown, principles.NoLoss, principles.Deterministic]
+
+Matched:
+  rule: >-
+    No natural key and no place pairs two items, for an edit applied to another item than the one it
+    was written on is lost unseen (principles.NoLoss). A stray is an item of the log no item of the
+    seed pairs with. A text's chars, which hold nothing but their place and glyph, pair on the
+    alignment of the two texts, the fewest chars deleted and inserted between the seed's text and
+    the log's.
+  from: [Rekeyed, principles.NoLoss]
+  source:
+    - name: Myers diff
+      what: the fewest deletes and inserts between the seed's text and the log's where they share no key, by the middle split of its furthest-reaching paths from both ends, in O((N + M) D) time and linear space over each such stretch
+      url: https://doi.org/10.1007/BF01840446
+
+Stray:
+  rule: >-
+    While the log holds a stray (Matched), a write onto an item with no such pair (a set of its
+    fields, a move or a hang of it, or the anchor an insert, a move or a hang places its item right
+    after, for the re-key lands a key right after the one before it and an item with no pair has no
+    known place on the log, so landing it after an earlier one misplaces it unseen), and whatever
+    the log holds the parent a node is placed under, for the seed's ids name none of the log's, is
+    refused `EMBEDDED_REJECTED`, writing nothing, kept as a `rejected` revision of what it showed
+    (Settled). The item it lands before anchors nothing, the key landing right after the one before
+    it whatever follows. A drop (a delete or a remove) of an item with no such pair is refused the
+    same while the log holds a stray, for the stray may be that item with a field another write set
+    since, which no pair names, and dropping nothing would lose the delete of an item the log still
+    holds (principles.NoLoss). Where every item of the log pairs, the log holds no item a seed item
+    with no pair could be, for an item another write changed pairs with no item of the seed, a
+    stray, or with the one item of the seed its value now equals, which it then is: that seed item
+    is one the log no longer holds, as one another write removed is, so a drop, a set, a move or a
+    hang of it is one of nothing and a key placed right after it lands right after the nearest
+    paired item before it, as on a log born from the seed's value (`lean/Embedded/Paired.lean`,
+    `paired_drops`, `stray_loses`).
+  from: [Matched, principles.NoLoss]
+
+Mapped:
+  rule: >-
+    A list's or a tree's item maps to the log's of its id (or, the log foreign, its pair, Rekeyed),
+    and the longest run of those pairs the log keeps in order anchors what is placed among them; a
+    text's char maps to the char the log holds, as the same character, under the key the seed holds
+    it by as the log's first state keys it (fields/merge.yaml, Born): a seed adopted under another
+    tie than the writer at the dictionary's index 0, as a seed of a row the first state rendered is
+    (its items' `_id`s enter the digest its writer is drawn from, which the value the deployment
+    adopted lacked), is keyed for the lookup by the one place its adoption minted, minted again
+    under that writer's tie, each char keeping its offset, which is the seed born again from its
+    value under that tie; between two such chars the fewest chars deleted and inserted take the
+    seed's to the log's, not the write law's one window (fields/kinds.yaml, Diff), which would
+    delete and write anew every char between two others wrote apart and so lose a write keyed on one
+    of them; a delete or a mark of a char or item with no image is one of nothing.
+  from: [Matched, fields/merge.Born]
+
+Reminted:
+  rule: >-
+    A key a write minted (an insert, a placed item, a move, a node hung) is minted again on the log
+    under the device's own writer, between the nearest key before it that holds an image, a seed's
+    anchor or a key an earlier write took, and the nearer of the nearest such key after it and the
+    log's first key after that one before it (the log's first, where none is before it), so it lands
+    right after the nearest standing neighbour before it, ahead of what others placed there, as the
+    re-key of a write over a char others deleted lands; an id a write minted keeps itself. A
+    container the answer does not carry stays the seed's, each key and id its own image.
+  from: [Mapped]
+
+Refused:
+  rule: >-
+    A write the re-key refuses, by its map, by the fold or past a record's commands
+    (fields/kinds.yaml, Commands), leaves the field and is refused with its code, kept as a
+    `rejected` revision of what it showed (Settled), and its push goes as its stub, which the
+    deployment refuses unrun; the field's other writes are keyed without it, and the answer lands.
+    One refused once the answer stands as the head refuses each later write of the field with it,
+    each keyed over it.
+  from: [Rekeyed, fields/kinds.Commands, principles.NoLoss]
+
+Planted:
+  rule: >-
     A log-kind field of a row the device inserted is landed at its insert on its seed (Born); its
     records carry that seed's digest until the feed brings the deployment's first row or an answer
     merges one, and a push whose field the seed does not start runs at head as a let-go field's.
+  from: [Unlanded, Outrun]
+
+Rewritten:
+  rule: >-
     A seed's key and a log's key can be one key naming different chars, so each record the alignment
     re-keys has its row written again with the head, its anchors and deletes naming the log's keys,
     for a reopen to place them on the chars the view held (principles.NoLoss). A record minted on
     the seed and unsent goes back to its anchors, one on the wire keeps its row for the push to
     judge, and a gap's key leaves as a char the alignment does not keep, so no key of the seed stays
-    and every key the view holds is of an incarnation its router ranks. A record sent keyed on a
-    seed of another value than the one the log was born from, which the push ran at head with its
-    ops dropped, leaves as folded with its chars still local, as a refused one does, never standing
-    in for a write the log did not take (principles.Deterministic); the records so leaving leave as
-    one refusal of them all.
-  from:
-    [
-      Feed,
-      Seeded,
-      Faithful,
-      Whole,
-      Prepared,
-      fields/merge.Head,
-      fields/merge.Born,
-      fields/merge.Turn,
-      fields/kinds.Commands,
-      storage/ids.Settled,
-      principles.Convex,
-      principles.NoLoss,
-      principles.Deterministic,
-      principles.Events,
-    ]
-  source:
-    - name: Myers diff
-      what: the fewest deletes and inserts between the seed's text and the log's where they share no key, by the middle split of its furthest-reaching paths from both ends, in O((N + M) D) time and linear space over each such stretch
-      url: https://doi.org/10.1007/BF01840446
+    and every key the view holds is of an incarnation its router ranks.
+  from: [Reminted, principles.NoLoss]
+
+Leftover:
+  rule: >-
+    A record sent keyed on a seed of another value than the one the log was born from, which the
+    push ran at head with its ops dropped, leaves as folded with its chars still local, as a refused
+    one does, never standing in for a write the log did not take (principles.Deterministic); the
+    records so leaving leave as one refusal of them all.
+  from: [Outrun, principles.Deterministic]
 
 Unlisted:
   rule: >-

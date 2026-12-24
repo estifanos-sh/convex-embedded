@@ -583,7 +583,7 @@ export class Replays {
     if (rendering) await capture.again(named);
     const started = await this.#started(verdicts, run);
     const written = verdicts.flatMap((verdict) => (verdict.verdict === "refused" ? [] : [verdict]));
-    // docs/spec/fields/merge.yaml, Head; docs/spec/fields/log.yaml, Unlanded, Born
+    // docs/spec/fields/merge.yaml, Head; docs/spec/fields/log.yaml, Lapsed, Born
     const outcome =
       headed || written.some(({ verdict }) => verdict === "head")
         ? "head"
