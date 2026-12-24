@@ -74,7 +74,7 @@ unwritten on failure (`double values[2] = {0, 0}`).
 ## 4. Threads and time
 
 No `std::thread`, `std::async`, sleep, timer, `std::chrono` deadline or polling loop (AGENTS.md,
-Principle 3; the time rule is enforced for Rust and TypeScript, and holds here too). The platform
+Principle 3; it holds Rust and TypeScript too, and here only a reader checks it). The platform
 code is the host's IO end: it starts a socket or a transfer and calls its `Done` or `Answer` exactly
 once, when the platform reports the end.
 

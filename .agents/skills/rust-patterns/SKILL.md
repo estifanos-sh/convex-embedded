@@ -1,6 +1,6 @@
 ---
 name: rust-patterns
-description: Convex Embedded's Rust conventions by canonical example from crates/ -- store views reached only through the `Txn` lock guard, a thin generic shell over one non-generic body, `&mut dyn FnMut` closures off hot paths, waits as states their inputs end (no async in the core), one error type per crate built `#[cold]` and `#[inline(never)]`, no unwrap, borrowing over cloning, the generated binary codec instead of serde, the memory and stack lints, the storage clock, panics caught at the store job boundary -- and where these override the generic rust-best-practices skill. Use whenever you write, edit, refactor or review Rust in crates/ (storage, lsm, sequence, remote, value, binding, node, host), touch Cargo.toml profiles or lints, or weigh a size or speed trade-off in shipped Rust.
+description: Convex Embedded's Rust conventions by canonical example from crates/ -- store views reached only through the `Txn` lock guard, a thin generic shell over one non-generic body, `&mut dyn FnMut` closures off hot paths, waits as states their inputs end (no async in the core), one error type per crate built `#[cold]` and `#[inline(never)]`, no unwrap, borrowing over cloning, the generated binary codec instead of serde, the memory and stack lints, the storage clock, panics caught at the store job boundary. Use whenever you write, edit, refactor or review Rust in crates/ (storage, lsm, sequence, remote, value, binding, node, host), touch Cargo.toml profiles or lints, or weigh a size or speed trade-off in shipped Rust.
 ---
 
 # Rust patterns
@@ -18,20 +18,23 @@ you save, so those are reported as you write; clippy needs the crate graph and r
 checks. A harness (`bench/*`, `tools/derive`) waives a lint it needs at its crate or module root with
 `#![expect(lint, reason = "...")]`; shipped code waives one only at the item, with its reason.
 
-## Where this overrides `rust-best-practices`
+## Defaults
 
-Load the generic skill for idiom; where it disagrees with this page, this page wins:
-
-| `rust-best-practices` says                                                     | Here                                                                                                                                                         |
-| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Prefer generics (static dispatch); `dyn` only for heterogeneous collections    | `dyn` is the default off a hot path; a generic function is a thin shell over one non-generic body; a hot path stays generic only where the bench shows it pays |
-| Type-state pattern (`PhantomData` states) for compile-time safety              | A long-lived process is an explicit `enum` and its `impl` (`State` in `crates/kernel/src/client.rs`); type states multiply monomorphized copies                                          |
-| `#[expect(lint)]` with a justification comment                                 | `#[expect(lint, reason = "...")]`: `allow_attributes` and `allow_attributes_without_reason` deny everything else (**enforced**)                              |
-| `thiserror` for libraries, `anyhow` for binaries                               | One concrete error type per crate, `thiserror` or hand-written; no `anyhow` (**enforced**: `clippy.toml` disallows its `Error`, `anyhow!`, `bail!`, `ensure!`) |
-| Tests: descriptive names, one assertion each, `insta` snapshots, doc tests     | No example suites (owner, 2026-11-29). Correctness is the seeded oracle (`--race oracle`), the bench's product checks and two-engine parity races, and cross-model review                |
-| `#![deny(missing_docs)]`; every `TODO` links an issue                          | Doc comments where the file around them has them, saying what the code cannot; no `TODO` left behind                                                        |
-| Benchmark with `--release`, criterion, flamegraph                              | Shipped artifacts build only through `node tools/build.ts`; measure with the bench or an in-process A/B (the `spike-method` skill)                       |
-| Serialize with serde                                                           | The generated binary codec; JSON only at the Convex sync edge                                                                                                |
+- `dyn` is the default off a hot path; a generic function is a thin shell over one non-generic body;
+  a hot path stays generic only where the bench shows it pays.
+- A long-lived process is an explicit `enum` and its `impl` (`State` in
+  `crates/kernel/src/client.rs`); type states multiply monomorphized copies.
+- A waiver is `#[expect(lint, reason = "...")]`: `allow_attributes` and
+  `allow_attributes_without_reason` deny everything else (**enforced**).
+- One concrete error type per crate, `thiserror` or hand-written; no `anyhow` (**enforced**:
+  `clippy.toml` disallows its `Error`, `anyhow!`, `bail!`, `ensure!`).
+- No example suites (owner, 2026-11-29). Correctness is the seeded oracle (`--race oracle`), the
+  bench's product checks and two-engine parity races, and cross-model review.
+- Doc comments where the file around them has them, saying what the code cannot; no `TODO` left
+  behind.
+- Shipped artifacts build only through `node tools/build.ts`; measure with the bench or an
+  in-process A/B (the `spike-method` skill).
+- Serialize with the generated binary codec; JSON only at the Convex sync edge.
 
 ## 1. Views reach the store only through `Txn`
 
@@ -205,8 +208,7 @@ first-class cost.
   through it: `cargo build` beside the `rlib` crate type silently drops LTO.
 - A crate earns its bytes: the host already provides sockets, HTTP, TLS, timers and randomness.
   Stock iroh, `iroh-relay` and tokio are dependencies of `bench/peer` alone (**enforced**:
-  the `engines` task). An unused dependency or build dependency fails the build (`cargo::unused_dependencies`,
-  **enforced**); `cargo machete` finds an unused dev-dependency, which the lint does not see.
+  the `engines` task). An unused dependency fails the `deps` task (`cargo machete`, **enforced**).
 - Speed is never bought with size without a measurement (brotli bytes beside the bench).
 - Every `unsafe` block carries a `// SAFETY:` comment saying why it is sound, and no such comment
   stands over safe code (**enforced**: `undocumented_unsafe_blocks`, `unnecessary_safety_comment`,

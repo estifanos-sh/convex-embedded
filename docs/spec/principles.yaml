@@ -18,7 +18,8 @@ Convex:
 OnePath:
   rule: >-
     One implementation and one rule per behaviour: no arbitrary number, no threshold that switches
-    algorithms, no fallback, no second read path. Every change starts from the existing
+    algorithms, no fallback, no second read path. A size may decide what is kept, never what an
+    answer means. Every change starts from the existing
     primitives: it reuses or extends the receiver that already does the job and writes new code
     only where none fits, since a copy is a second path. Every write, access and sealing invariant
     has one choke point that every verb passes through, never a per-verb recheck. A refusal,
@@ -41,7 +42,10 @@ OnePath:
 Events:
   rule: >-
     An outcome is decided by causal facts, counts or explicit state, and every wait ends when its
-    event arrives. A wait names the events that end it. In shipped code a wait for the absence of
+    event arrives: a reply, a socket's close or error, an `online`, `offline` or visibility change,
+    a lock grant or release, a worker or port message, a store completion. A wait names the events
+    that end it. No timeouts, polls, probes, grace periods or zero-delay yields; Convex's own client
+    (`BaseConvexClient`, `WebSocketManager`) is the reference for what a wait ends on. In shipped code a wait for the absence of
     future activity (no pending writes, an empty queue) is a wait on time and is a bug: wait for the
     writes before it, by id; reading the backlog as it stands, to choose optional work, waits on
     nothing (storage/maintenance.md, Called). Reach is one state: the core's link to the deployment
@@ -115,7 +119,8 @@ Authorization:
     guarantees this; Convex's client reauthenticates and resends an outstanding mutation over a new
     socket. Outside an `e.audience` room a query discloses exactly what its handler
     returns, and a deployment row needs a held query that disclosed it, the device's own rows and
-    pending writes holding by their own rules (sync/pages.yaml, Release); inside one, membership
+    pending writes holding by their own rules (sync/pages.yaml, Release), and a sync answer carries
+    no value that no answer of the reader's queries held; inside one, membership
     bounds disclosure: a table naming it discloses to its verified members what membership
     admits, whatever its queries return (fields/sealed.yaml, Audience), and confidentiality fails
     closed: an audience without a verified keyless root is keyed. An id reveals nothing about its
@@ -150,9 +155,9 @@ Typed:
     codec and structure check where they enter (deployment, peer) before the store takes them, so a
     later failed check is the store's own damage. Problems are
     found and gated as docs/engineering/shape.yaml, Gates states: a call's allowance is the union
-    of what every act since it allows, never replaced by the latest, and there is no example suite
-    beside the oracle, a fault it cannot drive landing as one gate row naming its rule. A failure seen live lands first
-    as a red row (an oracle tape or a domain gate) that its fix turns green.
+    of what every act since it allows, never replaced by the latest. A new fault is one named case
+    in the oracle, citing its rule. A failure seen live lands first as that case, red, and its fix
+    turns it green.
   from: []
 
 NoCompat:

@@ -58,8 +58,8 @@ let current: Partition | undefined; // module state: make it a field on its owne
 ## 2. Construction is `new`; the one factory is `static open`
 
 `static open(...)` exists only where construction does I/O, and it returns the instance. There are
-no `createX`, `buildX`, `bindX` or `makeX` functions and no `static of`, `make`, `init` or `create`
-(**enforced**: `no-make-of-init-factory`); `create` is reserved for persisted entities
+no `createX`, `buildX`, `bindX` or `makeX` functions (review) and no `static of`, `make`, `init` or
+`create` (**enforced**: `no-make-of-init-factory`); `create` is reserved for persisted entities
 (`rows.create`, `revisions.create`).
 
 **Canonical: `Artifact.open`, `packages/embedded/src/storage/artifact.ts`** (loads the addon, then
@@ -212,8 +212,8 @@ its reason.
   completion), never a timeout, poll, probe or zero-delay yield (**enforced**: `no-microtask-yield`
   on `queueMicrotask` and `setImmediate` outside the three yields by design).
 - Code the React Native host reaches runs on Hermes: no `toSorted`/`toReversed`/`toSpliced`,
-  no `Blob.arrayBuffer`/`stream`, `Object.groupBy` (**enforced**: oxlint
-  `no-restricted-properties`).
+  no `Blob.arrayBuffer`/`stream` (**enforced**: oxlint `no-restricted-properties`), and no
+  `Object.groupBy` (review).
 - Each behaviour has one implementation. The engine has two ports and no third:
   `packages/embedded/src/sequence` and `crates/sequence`, held to one output by `--race gates --rows parity`. A
   change to one is a change to both. A "reference" or "oracle" copy is dead code
