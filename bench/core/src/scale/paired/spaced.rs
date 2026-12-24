@@ -257,6 +257,8 @@ const REFUSED: &str = "R1: a member away types a keystroke and writes a sealed v
 const TITLED: &str = "V1: a watch whose query returns a field's value and never its row shows each write another caller lands on that row, collaborative or plain, whoever made the row, landed while its device is online or away (queries/watches.yaml, Holds, Unreturned; sync/pages.yaml, Unreturned; principles.yaml, Deterministic)";
 /// The unseen part's verdict text.
 const UNSEEN: &str = "W2: a member away whose run finds a row a co-member deleted gone, or writes one the co-member wrote with no read of it, and who returns alone does not push that write before its reconnect's answers land (sync/peers.yaml, Waited)";
+/// The noticed part's verdict text.
+const NOTICED: &str = "N1: two members typing at one place of one block at once have every keystroke applied, one of them rewritten where the handler's run at head wrote another text than its device showed: neither device's list of refused writes names it (mutations/revisions.yaml, Refused, Archive; fields/log.yaml, Prepared)";
 const PLACED: &str = "P1: a member's write to a co-member's block waits for the block's held field, never pushed keyed on a seed while no answer reached it, and lands merged once one does (storage/ids.md, Settled; fields/log.yaml, Unlanded)";
 
 const SWITCHED: &str = "T1: a page row whose only foreign write is a co-member's collaborative field made offline shows the deployment's copy once this end's unchanged answer lands, the co-member still away, and that write again once it lands (sync/peers.yaml, Released; sync/pages.yaml, Rewritten)";
@@ -1007,6 +1009,68 @@ fn raced(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
         let dir = dir.join(format!("raced-{raced:?}"));
         faults.extend(raced_by(pack, program, &dir, raced)?);
     }
+    Ok(faults)
+}
+
+/// Both members type at the end of one block at once, for [`TWO`] rounds. The faults, none when no
+/// device lists a refused write, since the deployment refused none ([`NOTICED`]).
+fn noticed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut world, space, [block, _]) = space(pack, program, &dir.join("noticed"), 0)?;
+    let id = world
+        .socket
+        .rows("blocks")?
+        .into_iter()
+        .find(|row| row["key"].as_str() == block.as_str())
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())))
+        .ok_or("the deployment holds no row for the block")?;
+    for at in 0..2 {
+        hold(&mut world, at, &id)?;
+    }
+    world.settle_within(ROUNDS)?;
+    for round in 1..=TWO {
+        for (by, letter) in ["a", "B"].into_iter().enumerate() {
+            let base = texted(&mut world, by)?;
+            let typed = object(&[
+                ("space", space.clone()),
+                ("block", block.clone()),
+                ("text", Value::String(format!("{base}{letter}"))),
+                ("base", Value::String(base)),
+            ]);
+            world
+                .peers
+                .get_mut(by)
+                .ok_or("no such device")?
+                .driven
+                .call(CallKind::Mutation, "blocks:type", &typed)
+                .map_err(|error| format!("round {round}: writer {by}'s type: {error}"))?;
+        }
+        world.settle_within(ROUNDS)?;
+    }
+    let refused = world.socket.rejected()?;
+    if !refused.is_empty() {
+        return Err(format!("the deployment refused {refused:?}"));
+    }
+    let mut faults = Vec::new();
+    for at in 0..2 {
+        let text = texted(&mut world, at)?;
+        let listed = world.call(at, CallKind::Query, "rev:unsaved", &paginated(&[]))?;
+        let listed = listed.get("page").and_then(Value::as_array);
+        let listed = listed.ok_or("the list of refused writes is no page")?;
+        eprintln!(
+            "{}",
+            serde_json::json!({ "device": at, "text": text, "cards": listed.len() })
+        );
+        faults.extend(listed.iter().map(|card| {
+            let read = |field: &str| card.get(field).and_then(Value::as_str);
+            format!(
+                "device {at} lists a refused write of {:?}, origin {:?}, code {:?}, where the deployment refused none",
+                read("table"),
+                read("origin"),
+                read("code"),
+            )
+        }));
+    }
+    world.socket.close();
     Ok(faults)
 }
 
@@ -6695,12 +6759,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("observed") => Some((observed as Part, OBSERVED)),
         Some("refused") => Some((refused as Part, REFUSED)),
         Some("projections") => Some((projections as Part, TITLED)),
+        Some("noticed") => Some((noticed as Part, NOTICED)),
         _ => None,
     };
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|raced|respanned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|raced|respanned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };

@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core applied notices",
+  "gate": "N1: two members typing at one place of one block at once have every keystroke applied, one of them rewritten where the handler's run at head wrote another text than its device showed: neither device's list of refused writes names it (mutations/revisions.yaml, Refused, Archive; fields/log.yaml, Prepared)",
+  "owner": "protocol design (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
+  "cause": "a record answered `replaced` was applied, and the value its device showed is kept as a revision (docs/spec/mutations/revisions.yaml, Archive); crates/storage/src/store/revision.rs, rev_list_indexed, writes every such revision a place and a notice, refused or not, where Refused says a write the deployment applies touches no notice, so the page says the edit was not saved and names no code"
+}

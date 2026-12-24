@@ -31,6 +31,7 @@ import { Passed } from "./passed";
 import { Bearer } from "./bearer";
 import type { Json } from "../runner/json";
 import { Reds } from "./reds";
+import { Told } from "./told";
 import { Waited } from "./waited";
 import { type Jotted, Replay, type Trailed, UNOWNED } from "./replay";
 import { MASK } from "./app";
@@ -187,6 +188,8 @@ const JOTTED = 100;
 /** The transports the records of {@link Growth.answered} run through. */
 /** {@link Bearer}'s row in `reds/`: a stamp reading its token's claims as Latin-1. */
 const BEARER = "nested bearer";
+/** {@link Told}'s row in `reds/`: a page told its mutation was taken before its answers left. */
+const TOLD = "nested told";
 const ANSWER = ["_embedded/transport/notes:split", `_embedded/transport/notes:${Transport.RUN}`];
 /** A text's `s` on the items axis, in characters. */
 const CHARACTERS = 5000;
@@ -5135,8 +5138,8 @@ export class Growth {
    * ({@link Replay.seated}) and defer ({@link Replay.deferred}), the room rows it writes alone
    * ({@link Replay.lodged}), the identity read it hands back
    * ({@link Replay.knowing}), what it may return ({@link Replay.bounded}), and what a client
-   * tells its application while its provider waits on another account ({@link Waited}), and
-   * whom a staged call's stamp names ({@link Bearer}). */
+   * tells its application while its provider waits on another account ({@link Waited}), when a
+   * page is told its mutation was taken ({@link Told}), and whom a staged call's stamp names ({@link Bearer}). */
   static async nested(
     this: void,
     _found: (red: Red) => void,
@@ -5160,6 +5163,10 @@ export class Growth {
       ...(await new Passed().run()).map((message) => ({ check: "passed", message })),
       ...(await new Named().run()).map((message) => ({ check: "named", message })),
       ...(await new Waited().run()).map((message) => ({ check: "waited", message })),
+      ...(await new Told().run(Replay.listed(TOLD) !== undefined)).map((message) => ({
+        check: "told",
+        message,
+      })),
       ...new Bearer()
         .run(Replay.listed(BEARER) !== undefined)
         .map((message) => ({ check: "bearer", message })),

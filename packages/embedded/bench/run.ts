@@ -759,6 +759,12 @@ const rowsOf = (venue: Venue): readonly Row[] => {
       ["scale", "spaced", "projections", pack, socket, dir("projections")],
       "costs",
     ],
+    [
+      "core applied notices",
+      core,
+      ["scale", "spaced", "noticed", notes, socket, dir("noticed")],
+      "costs",
+    ],
     ["core rooms down", core, ["scale", "downed", notes, socket, dir("downed")], "costs"],
     ["core reserved reads", core, ["scale", "reserved", notes, socket, dir("reserved")], "costs"],
     ["core known prints", core, ["scale", "known", notes, pack, socket, dir("known")], "costs"],
@@ -772,6 +778,12 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ],
     ["oracle signer era", "node", ["--no-warnings", cached("oracle-build/signers.mjs")], "costs"],
     ["oracle keyring reap", "node", ["--no-warnings", cached("oracle-build/reaped.mjs")], "costs"],
+    [
+      "demo title edits",
+      "node",
+      ["--no-warnings", join(workspace.root, "demos/notes/lib/title.check.ts")],
+      "costs",
+    ],
     [
       "oracle declared literals",
       "node",
