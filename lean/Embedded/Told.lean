@@ -2098,7 +2098,7 @@ its floor refuses, and one that changes nothing.
 An op names two things no slot of it holds. The heads of an entry's path are prefixes of the slot it puts, so
 they say no more than it, and a clear above takes both. A room record's rank is kept with a record only where an
 op of it left it as a floor, a slot beside the value it wrote, which the documents hold and answer; where none
-did it changed nothing, and the record is kept without it. -/
+did it changed nothing, and the record is kept without it (`idle_rank`); a device reads it only to fold. -/
 
 inductive Sent where
   | nest (id seat : Nat) (values : List (Slot × Nat))
@@ -2275,6 +2275,56 @@ theorem sent_untold {above : Int → Option Nat} {st : Fielded} {ops : List Sent
   | hang id seat => exact .inr shown
   | edit id touch => exact .inr shown
   | typed id at_ op => exact .inr shown
+
+/-- A room record's rank: the principal it ranks under and its place in that principal's order. -/
+structure Ranked where
+  principal : Nat
+  place : Nat
+deriving DecidableEq
+
+def Ranked.admits (rank : Ranked) : Option Ranked → Bool
+  | none => true
+  | some floor => floor.principal ≠ rank.principal ∨ floor.place < rank.place
+
+def Ranked.moves (rank : Ranked) : Option Ranked → Bool
+  | none => true
+  | some floor => floor.principal = rank.principal
+
+/-- A write of a slot that guards itself with a floor: a move, an assignment, an entry's put, take or unset. -/
+def floored (rank : Option Ranked) (value : Option Nat) (held : Option Nat × Option Ranked) :
+    Option Nat × Option Ranked :=
+  match rank with
+  | none => (value, held.2)
+  | some rank => if rank.admits held.2 then (value, if rank.moves held.2 then some rank else held.2) else held
+
+def flooring (rank : Option Ranked) (writes : List (Slot × Option Nat))
+    (slots : Slot → Option Nat × Option Ranked) : Slot → Option Nat × Option Ranked :=
+  writes.foldl (fun slots (at_, value) => fun s => if s = at_ then floored rank value (slots s) else slots s) slots
+
+/-- Each write is let through, and none leaves the rank as a floor. -/
+def Idle (rank : Ranked) : List (Slot × Option Nat) → (Slot → Option Nat × Option Ranked) → Prop
+  | [], _ => True
+  | (at_, value) :: later, slots =>
+    rank.admits (slots at_).2 = true ∧ rank.moves (slots at_).2 = false ∧
+      Idle rank later fun s => if s = at_ then floored (some rank) value (slots s) else slots s
+
+/-- **A rank no op left as a floor and none was refused by changed nothing**: the record folds to the same
+slots without it, so the fold keeps it without it. -/
+theorem idle_rank {rank : Ranked} (writes : List (Slot × Option Nat)) {slots : Slot → Option Nat × Option Ranked}
+    (idle : Idle rank writes slots) : flooring (some rank) writes slots = flooring none writes slots := by
+  induction writes generalizing slots with
+  | nil => rfl
+  | cons write later ih =>
+    obtain ⟨at_, value⟩ := write
+    have step : (fun s => if s = at_ then floored (some rank) value (slots s) else slots s) =
+        fun s => if s = at_ then floored none value (slots s) else slots s := by
+      funext s
+      by_cases here : s = at_
+      · subst here; simp [floored, idle.1, idle.2.1]
+      · simp [here]
+    have rest := ih idle.2.2
+    simp only [flooring, List.foldl_cons] at rest ⊢
+    rw [rest, step]
 
 /-- The fold as it stands, an op come ahead handed as a drop and the put that meets it as a put: the item's
 value 83 is told and the item never stood. -/
