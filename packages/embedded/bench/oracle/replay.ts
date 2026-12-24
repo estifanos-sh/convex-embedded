@@ -8379,6 +8379,60 @@ export class Replay {
     return { named: await answered(1), guessed, read };
   }
 
+  /** docs/spec/fields/log.yaml, Seeded; docs/spec/fields/lineage.yaml, Rendered: a list whose item
+   * names a block a device made is opened by its page's reader under either spelling of that block,
+   * the hosted id his page returned or the id its device minted, by which a device files it. */
+  async #namedMinted(): Promise<void> {
+    const { id, page, open } = await this.#listing(false);
+    this.#counter += 1;
+    const local = this.#local(App.BLOCKS);
+    const key = this.#key();
+    const made = this.#sent("block", { key }, this.#counter, key, false, [], local, () => {});
+    await this.#push([{ ...made, asked: true }]);
+    await this.#registry.drain(JOBS);
+    const block = this.#store.docs(this.#store.scoped(App.BLOCKS)).find((each) => each.key === key);
+    if (block === undefined) this.#fail("threw", "the device's block never landed");
+    const naming = (ref: string): Value => [{ t: "v1", ref }];
+    await this.#store.write(async (ctx) => {
+      await ctx.app.patch(id, { [REFS]: naming(block._id) });
+    });
+    for (const [spelled, ref] of [
+      ["the id its device minted", local],
+      ["its hosted id", String(block._id)],
+    ] as const)
+      if ((await open(naming(ref), await page())) === undefined)
+        this.#fail("read", `the open of a list naming a block by ${spelled} was answered nothing`);
+  }
+
+  /** docs/spec/fields/log.yaml, Seeded: a device's write that leaves the list as it was logs a row
+   * beside the seed in the seed's transaction and reruns no page, and the list's reader is still
+   * answered under the capability he was handed before it. */
+  async #namedUnmoved(): Promise<void> {
+    const other = await this.#listing(false);
+    await other.lay(1);
+    const { key, id, listed, page, open } = await this.#listing(false);
+    await this.#store.write(async (ctx) => {
+      await ctx.app.patch(id, { [REFS]: other.listed() });
+    });
+    const [shown, before] = [await page(), JSON.stringify(listed(), int64s)];
+    this.#counter += 1;
+    const same = this.#sent("trim", { id }, this.#counter, key, false, [], undefined, () => {});
+    await this.#push([{ ...same, asked: true }]);
+    await this.#registry.drain(JOBS);
+    const rows = this.#store.docs("fieldLog").filter((doc) => doc.rowId === id);
+    if (
+      JSON.stringify(listed(), int64s) !== before ||
+      rows.length !== 2 ||
+      rows[0]?.ts !== rows[1]?.ts
+    )
+      this.#fail(
+        "threw",
+        `the unmoving write logged ${rows.length} rows and left the list ${JSON.stringify(listed(), int64s)}`,
+      );
+    if ((await open(listed(), shown)) === undefined)
+      this.#fail("read", "the open of a list a later write left as it was answered nothing");
+  }
+
   /** docs/spec/fields/log.yaml, Seeded; principles.NoLoss: a reader the application still admits.
    * The open of what his page shows him is answered, whether nobody wrote since (`v1`) or his page
    * ran again over the write of `v7` that logged its seed, or an outside write's adoption, in its own
@@ -8397,6 +8451,8 @@ export class Replay {
       if (granted === undefined || !(await reads(granted, 7)))
         this.#fail("read", "the open of a list a later page shows was answered no reading of it");
     }
+    await new Replay(this.seed).#namedMinted();
+    await new Replay(this.seed).#namedUnmoved();
     const { key, id, of, listed, outside, lay, page } = await this.#listing(true);
     await outside(0);
     const kind = this.#app.installation.kinds.get(App.TABLE)?.get(REFS);
