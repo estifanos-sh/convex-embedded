@@ -1828,8 +1828,8 @@ export const unlogged = query({
   handler: async (ctx, { identity, rows }) => {
     const spent: number[] = [];
     for (const [at, { field, writer, counter }] of rows.entries()) {
-      const replica = await Replicas.row(ctx.db, writer);
-      if (replica === null || replica.identity !== identity) continue;
+      const replica = await Replicas.owned(ctx.db, writer, identity);
+      if (replica === undefined) continue;
       const doc = await logDot(ctx.db, field, writer, counter);
       if (doc === null && (replica.readyThrough ?? -1) >= counter - 1) spent.push(at);
     }
@@ -1874,8 +1874,7 @@ export const owed = query({
       const { hex } = ReplicaName.held(replica).writer;
       let held = ours.get(hex);
       if (held === undefined) {
-        const replica = await Replicas.row(ctx.db, hex);
-        held = replica !== null && replica.identity === identity;
+        held = (await Replicas.owned(ctx.db, hex, identity)) !== undefined;
         ours.set(hex, held);
       }
       if (!held) continue;

@@ -800,7 +800,10 @@ Status:
     read answered while the field's chunks wait on an own record's answer (sync/reclaim.Wait) is
     taken up with those chunks, in the transition that lands them, never before: a record it decides
     is in no view while the chunks that carry its fold are held back.
-  from: [Released, Placed, Stamp]
+
+    A status and a markers read answer the account that admitted the writer they name. Any other
+    caller is answered as for a writer the deployment never met.
+  from: [Released, Placed, Stamp, principles.Authorization]
 
 Markers:
   rule: >-
@@ -1859,10 +1862,11 @@ Tied:
     writer where its author's view holds one, and an end holding that writer under no index takes it
     before the rows unframe, renaming its view where it stands (Indexed), so the record's ids and
     keys name the landed items as the deployment's chunks do, offline as online; online the held
-    state reads the status of each room writer the field holds under no index and takes the index it
-    names, as it does a session member's (Indexed), and reads no other fact of it: no status, marker
+    state follows a field that holds a room writer under no index until the follow, which names the
+    writers of the placed records it holds (Placed), answers that writer's index, and takes it as it
+    does a session member's (Indexed), and reads no other fact of it: no status, marker
     or push counter decides a room record.
-  from: [Enrolled, Indexed]
+  from: [Enrolled, Indexed, Placed]
 
 Dropped:
   rule: >-

@@ -372,16 +372,22 @@ export class Pull {
     if (args.kind === "status") {
       if (ReplicaWriter.decode(args.writer) === undefined)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a status read names no replica's writer");
+      const identity = (await Principal.open(ctx))?.key;
       return await ctx.runQuery(component.chunks.status, {
+        ...(identity === undefined ? {} : { identity }),
         writer: args.writer,
         field: args.field,
         ...(args.record === undefined ? {} : { record: args.record }),
       });
     }
     if ("current" in args) return { markers: [] };
+    const identity = (await Principal.open(ctx))?.key;
     return {
       markers: [],
-      ...(await ctx.runQuery(component.chunks.member, { writer: args.member })),
+      ...(await ctx.runQuery(component.chunks.member, {
+        ...(identity === undefined ? {} : { identity }),
+        writer: args.member,
+      })),
     };
   }
 

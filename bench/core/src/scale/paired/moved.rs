@@ -272,6 +272,99 @@ fn turned(at: (&str, &str, &Path)) -> Result<usize, String> {
     Ok(shown.iter().filter(|shown| *shown == "on 0").count())
 }
 
+/// Bob adds a memo a line, which the deployment takes before he is cut off from its answer, and
+/// rewrites it, neither frame naming the index the deployment gave his writer. Alice, who `heard`
+/// both by their link before the line landed on her device, or the second once it had and she was
+/// away, returns while he is still away and leaves again: how many of her reads of the memo's lines,
+/// away again and once both returned, miss his rewrite (docs/spec/sync/peers.yaml, Tied).
+fn lined(at: (&str, &str, &Path), heard: bool) -> Result<usize, String> {
+    let name = if heard {
+        "lined, heard"
+    } else {
+        "lined, landed"
+    };
+    let (mut world, [a, _], [memo, _]) = pair(at, &name.replace(", ", "-"))?;
+    let memo = memo.as_str();
+    let line = |text: &str, rest: (&str, Value)| {
+        object(&[
+            ("memo", Value::String(memo.to_owned())),
+            ("line", Value::String(text.to_owned())),
+            rest,
+        ])
+    };
+    let add = |text: &str| line(text, ("run", Value::String("moved-lined".to_owned())));
+    let lines = |world: &mut World| read(world, 0, "vaults:lines", (&a, memo));
+    world.call(0, CallKind::Mutation, "vaults:addLine", &add("alices-line"))?;
+    world.settle()?;
+    // A held query that returns the row, so each device follows its list.
+    let row = object(&[
+        ("memo", Value::String(memo.to_owned())),
+        ("vault", Value::String(a.clone())),
+        ("read", Value::Float64(0.0)),
+    ]);
+    for at in 0..2 {
+        watch(&mut world, at, TURNED, "vaults:opened", &row)?;
+    }
+    world.settle()?;
+    let rewrite = |world: &mut World| {
+        let args = line("bobs-rewrite", ("nested", Value::Boolean(false)));
+        // His calls answer with a push the deployment has yet to read.
+        world.loaded(1, CallKind::Mutation, "vaults:reline", &args)?;
+        world.settle()
+    };
+    if heard {
+        world.refuse(0, true)?;
+    } else {
+        world.background(0)?;
+    }
+    world.socket.withhold("embedded:push");
+    world.loaded(1, CallKind::Mutation, "vaults:addLine", &add("bobs-line"))?;
+    world.settle()?;
+    if heard {
+        rewrite(&mut world)?;
+    }
+    world.socket.ran_first()?;
+    world.refuse(1, true)?;
+    if heard {
+        let shown = lines(&mut world)?;
+        if shown != "bobs-rewrite" {
+            return Err(format!("alice heard {shown} over the link"));
+        }
+        world.refuse(0, false)?;
+    } else {
+        world.foreground(0)?;
+        world.settle()?;
+    }
+    let landed = lines(&mut world)?;
+    world.refuse(0, true)?;
+    let mut shown = Vec::new();
+    if !heard {
+        rewrite(&mut world)?;
+        let unread = lines(&mut world)?;
+        if unread == landed {
+            return Err(format!("alice heard no rewrite over the link: {unread}"));
+        }
+        world.refuse(0, false)?;
+        world.refuse(0, true)?;
+    }
+    shown.push(lines(&mut world)?);
+    for at in [1, 0] {
+        world.refuse(at, false)?;
+    }
+    shown.push(lines(&mut world)?);
+    world.socket.close();
+    println!("moved {name}: landed {landed}, then {}", shown.join(" | "));
+    if landed != "alices-line,bobs-line" {
+        return Err(format!(
+            "alice's answer landed {landed}, not bob's line after hers"
+        ));
+    }
+    Ok(shown
+        .iter()
+        .filter(|shown| *shown != "bobs-rewrite")
+        .count())
+}
+
 /// The label and the count of memos Alice's [`TURNED`] watch last published.
 fn turns(world: &World) -> Result<String, String> {
     let alice = world.peers.first().ok_or("no alice")?;
@@ -2495,6 +2588,19 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         ),
         Err(error) => {
             eprintln!("RED turned: {error}");
+            false
+        }
+    };
+    pass &= match lined(at, true).and_then(|heard| Ok(heard + lined(at, false)?)) {
+        Ok(found) => bench_trace::exact(
+            "P9",
+            "a co-member's rewrite of a line of theirs the deployment took, heard over the link before that line lands or after, under no index, shows on that line offline, once the device has read the deployment since, and once it lands (docs/spec/sync/peers.yaml, Tied)",
+            "reads that miss the rewrite",
+            count(found),
+            0,
+        ),
+        Err(error) => {
+            eprintln!("RED lined: {error}");
             false
         }
     };

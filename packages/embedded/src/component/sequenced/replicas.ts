@@ -50,7 +50,7 @@ import type {
 } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Admitted, Held } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Pushed as PushedLaw } from "../../../../../docs/spec/sync/reset.md";
-import type { Moved } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Moved, Status } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Answered as AnsweredPush, Lost } from "../../../../../docs/spec/sync/push.yaml";
 import type { Sealed, Taken } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
@@ -117,6 +117,18 @@ export class Replicas {
       .query("admissions")
       .withIndex("by_writer", (q) => q.eq("writer", hex))
       .unique();
+  }
+
+  /** {@link Status}: `hex`'s admission, to the account that admitted it; to any other, as one the
+   * deployment never met. */
+  static async owned(
+    this: void,
+    db: QueryCtx["db"],
+    hex: string,
+    identity: string | undefined,
+  ): Promise<Doc<"admissions"> | undefined> {
+    const row = await Replicas.row(db, hex);
+    return row === null || row.identity !== identity ? undefined : row;
   }
 
   /** {@link Diverged} */

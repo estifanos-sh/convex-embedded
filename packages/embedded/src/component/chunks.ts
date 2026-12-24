@@ -21,6 +21,7 @@ import {
 } from "../server/batch";
 import { type Held, heldValidator } from "./chunked/holder";
 import { Ancestry } from "./sequenced/ancestry";
+import { Replicas } from "./sequenced/replicas";
 import { Capabilities } from "./sequenced/capabilities";
 import { Meter, readValidator } from "./meter";
 import { handlesValidator } from "./handles";
@@ -344,14 +345,23 @@ export const follow = query({
 /** {@link Indexed}, {@link Moved}, {@link Status} */
 export const status = query({
   get args() {
-    return { writer: v.string(), field: v.string(), record: v.optional(v.number()) };
+    return {
+      identity: v.optional(v.string()),
+      writer: v.string(),
+      field: v.string(),
+      record: v.optional(v.number()),
+    };
   },
   get returns() {
     return statusAnswerValidator();
   },
   handler: async (ctx, args) => {
+    if (
+      args.record === undefined ||
+      (await Replicas.owned(ctx.db, args.writer, args.identity)) === undefined
+    )
+      return {};
     const answers = new Answers(new ConvexReads(ctx));
-    if (args.record === undefined) return {};
     const dictionary = await answers.dictionary(args.field);
     const index = (await dictionary.read(args.writer))?.index;
     const next = await succeeded(ctx.db, answers, args.writer, dictionary);
@@ -365,10 +375,13 @@ export const status = query({
 /** {@link Ahead}, {@link Wait}, {@link Sealed} */
 export const member = query({
   get args() {
-    return { writer: v.string() };
+    return { identity: v.optional(v.string()), writer: v.string() };
   },
   get returns() {
     return memberValidator();
   },
-  handler: async (ctx, { writer }) => await new Answers(new ConvexReads(ctx)).standing(writer),
+  handler: async (ctx, { identity, writer }) => {
+    const admission = await Replicas.owned(ctx.db, writer, identity);
+    return admission === undefined ? {} : Answers.standing(admission);
+  },
 });

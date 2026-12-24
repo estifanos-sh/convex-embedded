@@ -1,4 +1,5 @@
 /** {@link Reseeded} {@link Slice} */
+import type { Doc } from "../server";
 import type { Value } from "convex/values";
 
 import type {
@@ -258,9 +259,10 @@ export class Answers {
   }
 
   /** {@link Ahead} {@link Sealed} */
-  async standing(writer: string): Promise<{ ready?: number; clock?: number; sealed?: true }> {
-    const admission = await this.reads.admission(writer);
-    if (admission === null) return {};
+  static standing(
+    this: void,
+    admission: Doc<"admissions">,
+  ): { ready?: number; clock?: number; sealed?: true } {
     return {
       ...(admission.readyThrough === undefined
         ? {}

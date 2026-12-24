@@ -38,8 +38,9 @@ Slice:
     the next slice resumes at that transaction's next place and a status query sees the record
     folded. A push folds its record of a field held as chunks in its own transaction, so no row of
     one waits, and an answer of the field at or past a push's commit shows the push's record folded:
-    a chunk answer so shows the asking writer's own records, and the status of another writer that
-    writer's, naming its index and the writer that succeeded it (sync/peers.yaml, Released). So a
+    a chunk answer so shows the asking writer's own records, and the status of its account's other
+    writer that writer's, naming its index and the writer that succeeded it (sync/peers.yaml,
+    Released). So a
     device holding its own pending records asks the field's chunks, one query, and no status query
     but a retired writer's; it forgets each record those chunks show folded as it lands them, and
     judges by it a record whose push answer arrives after them, committed at or below their

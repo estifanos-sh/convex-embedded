@@ -715,6 +715,21 @@ impl Socket {
         std::mem::take(&mut self.withheld).len()
     }
 
+    /// Runs the first frame withheld, its answer lost with the others, as a socket that closed once
+    /// the deployment had read that one alone does.
+    pub(super) fn ran_first(&mut self) -> Result<(), String> {
+        self.holding = None;
+        let mut withheld = std::mem::take(&mut self.withheld).into_iter();
+        let (socket, message) = withheld.next().ok_or("no frame was withheld")?;
+        let mut lost = Vec::new();
+        self.reply(
+            CoreEffect::Send { socket, message },
+            &|_| false,
+            None,
+            &mut lost,
+        )
+    }
+
     /// Stops [`Self::withhold`] and answers the frames withheld, in the order sent, then every
     /// round they start.
     pub(super) fn unwithhold(&mut self, driven: &mut Driven) -> Result<(), String> {

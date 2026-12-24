@@ -2699,12 +2699,6 @@ impl Held {
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
-            if holding.rooms.unnamed.contains_key(writer)
-                && let Some(index) = admission.index
-            {
-                field(fields, name)?.index(storage::held::ROOMED, *writer, index)?;
-                holding.rooms.unnamed.remove(writer);
-            }
             if holding.naming.contains_key(writer) {
                 let held = field(fields, name)?;
                 match admission.index {
@@ -2882,7 +2876,7 @@ impl Held {
         // docs/spec/fields/log.yaml, Issued
         let unlisted =
             !matches!(holding.page, Listed::Now(_)) && holding.pending.waits(self.writer);
-        let waits = unlisted || holding.rooms.telling();
+        let waits = unlisted || holding.rooms.telling() || !holding.rooms.unnamed.is_empty();
         let chunks = (behind || first || waits || holding.ask)
             .then(|| holding.answered.and_then(|(control, _)| control));
         let mut status: BTreeMap<Writer, Option<u64>> = BTreeMap::new();
@@ -2891,12 +2885,7 @@ impl Held {
                 status.entry(writer).or_default();
             }
         }
-        for writer in holding
-            .naming
-            .keys()
-            .into_iter()
-            .chain(holding.rooms.unnamed.keys())
-        {
+        for writer in holding.naming.keys() {
             let record = status.entry(writer).or_default();
             *record = Some(record.unwrap_or(0));
         }
@@ -3362,6 +3351,13 @@ fn landing(
             };
             if holding.pending.holds(writer) {
                 admit_status(field, (writer, named.admission), &mut answered)?;
+            }
+            // docs/spec/sync/peers.yaml, Tied
+            if holding.rooms.unnamed.contains_key(&writer)
+                && let Some(index) = named.admission.index
+            {
+                field.index(storage::held::ROOMED, writer, index)?;
+                holding.rooms.unnamed.remove(&writer);
             }
         }
         fold_answered(holding, answered, (at, ts));

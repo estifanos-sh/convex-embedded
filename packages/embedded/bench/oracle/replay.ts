@@ -9021,23 +9021,26 @@ export class Replay {
     return kinds;
   }
 
-  /** What a `status` read naming another replica's writer answers a caller who is not it, before that
-   * writer first writes a note's body and after. */
-  async #statusBeside(): Promise<[string, string]> {
+  /** What a `status` and a `markers` read naming another replica's writer answer, before that writer
+   * first writes a note's body and after: a caller of another account, or of the writer's own. */
+  async #statusBeside(caller: "another" | "own"): Promise<[string, string]> {
     const { key, id, viewed } = await this.#grown();
     const other = "e7".repeat(16);
-    const asked = async (): Promise<string> =>
-      JSON.stringify(
-        await this.#registry.query("embedded:pull", {
-          request: {
-            kind: "status",
-            writer: Hex.encode(Writer.replica(other).bytes),
-            field: Lineage.ref(App.TABLE, id, "body"),
-            record: 0,
-          },
-        }),
-        int64s,
-      );
+    const writer = Hex.encode(Writer.replica(other).bytes);
+    const asked = async (): Promise<string> => {
+      const bob = "https://oracle|bob";
+      if (caller === "another")
+        this.#registry.identity = { tokenIdentifier: bob, subject: "bob", issuer: "oracle" };
+      const field = Lineage.ref(App.TABLE, id, "body");
+      const answered: Value[] = [];
+      for (const request of [
+        { kind: "status", writer, field, record: 0 },
+        { kind: "markers", member: writer },
+      ])
+        answered.push(Registry.value(await this.#registry.query("embedded:pull", { request })));
+      this.#registry.identity = null;
+      return JSON.stringify(answered, int64s);
+    };
     const before = await asked();
     const body = `${viewed}theirs`;
     const view = await this.#view(key, "body", new Map(), new Map(), other);
@@ -9306,9 +9309,15 @@ export class Replay {
             ]);
           this.#alike(
             "barred status",
-            "a status read naming another's writer, once that writer wrote the body,",
-            await new Replay(this.seed).#statusBeside(),
+            "a status and a markers read naming another account's writer, once it wrote the body,",
+            await new Replay(this.seed).#statusBeside("another"),
           );
+          const [own, unmet] = await new Replay(this.seed).#statusBeside("own");
+          if (!own.includes('"index"') || !own.includes('"ready"') || unmet.includes('"index"'))
+            this.#fail(
+              "read",
+              `a status and a markers read of a writer of the caller's own account answered ${own} once it wrote the body, and ${unmet} before`,
+            );
           const told: string[] = [];
           for (const way of ["outside", "begun", "laid"] as const) {
             const { named, guessed, read } = await new Replay(this.seed).#namedBarred(way);
