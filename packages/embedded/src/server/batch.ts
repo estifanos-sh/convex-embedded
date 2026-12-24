@@ -823,6 +823,35 @@ export const judgmentValidator = () =>
   );
 export type Judgment = Infer<ReturnType<typeof judgmentValidator>>;
 
+/** docs/spec/sync/push.yaml, Refused */
+export const endedValidator = () =>
+  v.union(
+    v.object({ kind: v.literal("judged"), judgment: judgmentValidator() }),
+    v.object({ kind: v.literal("thrown"), thrown: thrownValidator() }),
+  );
+export type Ended = Infer<ReturnType<typeof endedValidator>>;
+
+/** {@link Hold}, docs/spec/sync/push.yaml, Refused */
+export const unfiledValidator = () =>
+  v.union(
+    v.object({ kind: v.literal("prepared"), step: v.any() }),
+    v.object({ kind: v.literal("thrown"), thrown: thrownValidator(), wrote: v.boolean() }),
+    v.object({
+      kind: v.literal("judged"),
+      judgment: judgmentValidator(),
+      admission: v.optional(v.any()),
+    }),
+    v.object({
+      kind: v.literal("short"),
+      stood: v.number(),
+      ended: v.optional(endedValidator()),
+    }),
+    v.object({ kind: v.literal("alone"), wrote: v.boolean() }),
+  );
+export type Unfile = Infer<ReturnType<typeof unfiledValidator>>;
+/** {@link Hold} */
+export const unfiledCrossing = new Crossed(unfiledValidator);
+
 /** {@link Hold}, docs/spec/sync/push.yaml, Refused, Resent */
 export const runValidator = () =>
   v.union(
@@ -897,7 +926,7 @@ export type CrossAsk = {
 };
 export type CrossReply =
   | CrossAnswer
-  | { readonly embeddedUnfiled: Value }
+  | { readonly embeddedUnfiled: Unfile }
   | { readonly kept: ForwardOutcome | "reclaimed" | "moved" | null };
 
 /**

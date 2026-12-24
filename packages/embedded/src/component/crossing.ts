@@ -64,11 +64,17 @@ import { View } from "./sequenced/view";
 import { Author } from "./sequenced/author";
 import { Uploads } from "./uploads";
 import type { Carried } from "./carried";
-import { Unfiled, type Unfile } from "./unfiled";
+import { Unfiled } from "./unfiled";
 import { digest } from "./chunked/version";
 import type { pushedValidator } from "./pushed";
 import { Row } from "../sequence/fold/row";
-import { type Deferral, type HandedRow, type HeldAnswer, type Judgment } from "../server/batch";
+import {
+  type Deferral,
+  type HandedRow,
+  type HeldAnswer,
+  type Judgment,
+  type Unfile,
+} from "../server/batch";
 import {
   type CrossAnswer,
   type CrossingArgs,
@@ -489,7 +495,7 @@ export class Cross {
   }
 
   /** {@link Hold} */
-  async run(): Promise<CrossAnswer | { embeddedUnfiled: Value }> {
+  async run(): Promise<CrossAnswer | { embeddedUnfiled: Unfile }> {
     if (!this.#inside) return await this.#run();
     const meter = new Meter(this.ctx);
     const standing = await meter.used();

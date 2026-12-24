@@ -36,6 +36,7 @@ import {
   type CrossReply,
   type Crossable,
   type CrossingArgs,
+  type Ended,
   encodeAnswer,
   type Final,
   type Granted,
@@ -55,7 +56,7 @@ import {
   routedCrossing,
   steppedCrossing,
 } from "./batch";
-import { type Ended, Unfiled } from "../component/unfiled";
+import { Unfiled } from "../component/unfiled";
 import { Digests } from "./digests";
 import { Folds } from "./folds";
 import { Handed } from "./handed";

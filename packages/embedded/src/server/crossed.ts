@@ -1,6 +1,7 @@
 import type { GenericValidator, Infer } from "convex/values";
 
 import { record } from "../lib/record";
+import { decodeValue } from "../runtime/context/values";
 import { Paged } from "./paged";
 import type { Analysis } from "../../../../docs/engineering/size.yaml";
 import type { Transport } from "../../../../docs/spec/mutations/replay.yaml";
@@ -17,6 +18,10 @@ export class Crossed<V extends GenericValidator> {
 
   decode(value: unknown): Infer<V> {
     return Crossed.#walk(this.#built, value, false) as Infer<V>;
+  }
+
+  read(value: unknown): Infer<V> | undefined {
+    return Crossed.#read(this.#built, value) as Infer<V> | undefined;
   }
 
   get #built(): V {
@@ -64,6 +69,48 @@ export class Crossed<V extends GenericValidator> {
       }
       default:
         return value;
+    }
+  }
+
+  static #read(this: void, validator: GenericValidator, value: unknown): unknown {
+    switch (validator.kind) {
+      case "any":
+        return decodeValue(value);
+      case "array": {
+        if (!Array.isArray(value)) return undefined;
+        const items: unknown[] = [];
+        for (const item of value) {
+          const read = Crossed.#read(validator.element, item);
+          if (read === undefined) return undefined;
+          items.push(read);
+        }
+        return items;
+      }
+      case "object": {
+        const fields = record(value);
+        if (fields === undefined) return undefined;
+        const out: Record<string, unknown> = {};
+        for (const [key, field] of Object.entries(validator.fields)) {
+          const optional = field.isOptional === "optional";
+          if (fields[key] === undefined) {
+            if (optional) continue;
+            return undefined;
+          }
+          const read = Crossed.#read(field, fields[key]);
+          if (read !== undefined) out[key] = read;
+          else if (!optional || field.kind !== "any") return undefined;
+        }
+        return out;
+      }
+      case "union": {
+        for (const member of validator.members) {
+          const read = Crossed.#read(member, value);
+          if (read !== undefined) return read;
+        }
+        return undefined;
+      }
+      default:
+        return Crossed.#fits(validator, value) ? value : undefined;
     }
   }
 
