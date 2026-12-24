@@ -27,9 +27,9 @@ wherever the store goes. The application may discard a waiting call. Every refus
 
 No record marks a held call. Refused in the sign-out's own commit, it stays refused through a
 restart; before one, a core that restarts holds it again from its next hand, which a carrier owes at
-every open, and an outbox holds a gated call through it. A sign-out no core holds a frame through,
-its core restarted or its page reopened and no hand since, leaves it for the next: the core knows
-only the frames it was handed, and this one's session may have its first answer on its way.
+every open, and an outbox holds a gated call through it. A frame the core does not hold when the
+store signs out, after a restart or a power cut, is judged as one first handed after it: it waits,
+for its session may have its first answer on its way, and the next sign-out ends it.
 
 `Rule` makes four of these choices: what finds a refused call again, whether a move unlays, whether
 it takes back a sent call too, and whether a call the record names outlives its person's sign-out.
@@ -350,6 +350,12 @@ example : (trace good (start .ada .bob false)
       [.hand, .judge, .restart, .signout, .hand, .judge]).map World.refusals = some 0 := by decide
 example : (trace good (start .ada .bob false) [.signout, .hand, .judge]).map
     World.refusals = some 0 := by decide
+
+/-- Left at the hand after that sign-out, it is held again, and the next sign-out refuses it. -/
+example : (trace good (start .ada .bob false)
+      [.hand, .judge, .restart, .signout, .hand, .judge, .admit .bob, .signout, .hand, .judge,
+        .hear]).map
+    (fun w => (w.frame, w.runs, w.refusals)) = some (false, 0, 1) := by decide
 
 /-- An app with no sign-in: its unset call runs. -/
 example : (trace good (start .unset .out false) [.hand, .judge, .send, .run, .hear]).map
