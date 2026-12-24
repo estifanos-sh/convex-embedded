@@ -1182,8 +1182,8 @@ kept folds say (`floor_handed`): an answer that checks the very folds it would h
 A fold applies its ops narrowed to what they meet and keeps those very ops, under the keys the characters
 stand under. One it cannot narrow so is kept as it applied, for a restore, under a bit that says no follow is
 handed it: an insert whose delete came ahead of it, a delete come ahead (docs/spec/sync/peers.yaml, Ahead),
-and any op that is no insert, delete or mark, which this model has none of. Keys are compared across kept folds alone: a re-key takes a document number, so it ends every kept
-fold. -/
+and any op that is no insert, delete or mark, which this model has none of. Keys are compared across kept
+folds alone: a re-key takes a document number, so it ends every kept fold. -/
 
 /-- One op a fold applied to a text, over its characters' keys. -/
 inductive Op where
