@@ -2,9 +2,8 @@
 //! the bench application's deployment in process (`heavy.rs`), for each rich-text keystroke into a
 //! note it holds (`notes:whole`) online, and for one reconnect with [`QUEUED`] keystrokes queued.
 //! A keystroke's follow is asked, asked again under the page's next capability once its push folds
-//! (docs/spec/fields/feeds.yaml, Renewed), and let go when its answer agrees with its page; one
-//! push carries a reconnect's whole queue (docs/spec/sync/push.yaml, Sized), so a reconnect's
-//! frames do not grow with it (principles.Cost). Gated with them: the reconnect's queue drains, and
+//! (docs/spec/fields/feeds.yaml, Renewed), and let go when its answer agrees with its page; a
+//! reconnect's frames do not grow with its queue (principles.Cost). Gated with them: the reconnect's queue drains, and
 //! so does a row's that
 //! follows its landed `body` and a `plain` the deployment wrote whole, whose queue holds a `plain`
 //! write naming a character the device has not landed before `body` keystrokes: that write, and

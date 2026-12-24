@@ -849,8 +849,8 @@ Issued:
     one push and the last of the next push's, compared after each record through that push's last,
     each folded without a split, lands those records there, a fold a version, and asks nothing; it
     marks folded the records it landed and no other. Any other answer folds no record past those
-    pushes and asks: a push carries every record waiting (sync/push.yaml, Sized), so that is as
-    many records as one push carried (`lean/Embedded/Issued.lean`, `land_sound`, `work_bounded`).
+    pushes and asks: a device's push carries one record (sync/push.yaml, Batch), so that is one
+    record a push (`lean/Embedded/Issued.lean`, `land_sound`, `work_bounded`).
   from: [principles.Cost, principles.Deterministic]
 
 Once:

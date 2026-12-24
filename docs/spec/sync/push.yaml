@@ -25,10 +25,9 @@ Clean:
 
 Batch:
   rule: >-
-    One `embedded:push` call carries every record then waiting, in counter order, up to the next
-    call that is no record, to its limit (Sized), to Convex's 8,192 array items and its argument
-    bytes, and to a record its answer keys again (fields/merge.yaml, Assigned). The deployment runs
-    them in passes, each one nested call of the module they name: the pass runs their handlers one
+    A device's `embedded:push` call carries one record, its writer's next in counter order, as a
+    plain Convex client's call carries one mutation. The deployment runs a call's records in
+    passes, each one nested call of the module they name: the pass runs their handlers one
     after another, each on the rows as those before it left them, then crosses into the component
     once, which judges and folds them in order (fields/log.yaml, Hold). A handler that calls a
     mutation (`ctx.runMutation`) is the last its pass runs, for that call may reach a component and
@@ -59,8 +58,8 @@ Batch:
 
 Serial:
   rule: >-
-    A device has at most one push unanswered and sends the next as its answer arrives, with every
-    record made meanwhile (Batch): a record is authored over what its device shows, so one sent
+    A device has at most one push unanswered and sends the next record as its answer arrives
+    (Batch): a record is authored over what its device shows, so one sent
     before the answer that corrects the last is `stale` wherever another writer types
     (fields/log.yaml, Prepared), and calls sent ahead would each be refused in turn. A call that is
     no record (an `upload`, a `forward`) goes in its place, after every record made before it is
@@ -183,7 +182,7 @@ Refused:
     handler or start meets a limit is not filed: its pass ends before it and it goes first in the
     next call (Batch; runtime/limits/transactions.yaml, Started). The user timeout or memory ending
     a pass of several names no record at fault, so it fails the call whole, as does a second run
-    that does not fit, and Sized halves the next down to a record alone, whose failure is its own. A
+    that does not fit; a device's call holds one record (Batch), so its failure is that record's. A
     second run its crossing answers again (fields/log.yaml, Hold) is rolled back and filed outside
     the nested call, as a first run is. A handler's throw is filed refused only for its writer's
     next counter run on the deployment's arguments (mutations/replay.yaml, Admitted), so no
@@ -215,16 +214,15 @@ Resent:
     1011 (Untyped). A 1011 is also what a query's system error, another call's, the sync worker's
     own timeout or an error after a commit raises, so no untyped failure blames a record until that
     record has failed alone. The failure of a call with no
-    record waits and goes again (Untyped). A call of several records that fails whole
-    moves none of them (Sized). After a call of one record
+    record waits and goes again (Untyped). After a record's call
     fails untyped the device leaves the session and sends that record again alone (Alone, and
     Isolated for one it had prepared first), on a session of its own that holds no query subscription and carries no other
     call, names no writer to seal (sync/reclaim.yaml, Sealed), its `upload` and `forward` calls held until that record is answered. Only a record that
     fails untyped again there, the one call of a session nothing else shares, goes as a stub
     (Stubbed), which carries the record's seed, so a counter the deployment already filed answers its receipt (mutations/admission.yaml, Claim) and only a counter never filed is filed
     refused in the deployment's words (Refused): a record that committed is never stubbed, a 1011 from a query or another call refuses no valid write, a record whose failure is deterministic is
-    refused the first time it fails alone, and none is retried forever. A stub that fails untyped ends replication (Ended; Untyped). A record answered `stale` (fields/log.yaml, Prepared) is sent again once (Prepared), as its answer arrives, the same counter and seed, prepared first: a fresh call whose first crossing prepares it from the deployment's head and whose transaction runs its handler once on what it prepared, so it is never answered `stale` again and no wait follows it: its filing crossing that still finds an argument other than the one it prepared, which only a fault can cause, files the record refused `EMBEDDED_REJECTED`, the invariant its error's data (Refused), so its counter is spent in order and the device keeps it as a `rejected` revision from that receipt, its handler run no third time; one that fails untyped goes again alone, still prepared first (Isolated). Every record then queued behind it that names a field it names was made without what others wrote there too, so one `stale` speaks for all of them: each goes prepared first from its first call, in whatever state it is sent, until the last record then queued is answered. So a backlog behind another writer hears one `stale` however long it is, and one more for each `stale` answer lost before it is heard; the device keeps none of this in its store, and a restart hears `stale` once more (`lean/Embedded/Law.lean` decides one history of three records, `backlog_linear`, and the same with a `stale` answer lost, `backlog_lost`). A record answered `reseal` (sync/keys.yaml, Resealed) ends its pass as a `stale` one does, and waits (Unloaded), holding its mutation, sending nothing, for the commit that seals its values again or leaves them, then is sent again once (Named), the same counter and seed, naming the sender handles the `reseal` named, until it is answered. Once the record is answered the device sends every
-    record waiting again (Batch). A close Convex marks as load (1013: a full queue, a conflict past
+    refused the first time it fails alone, and none is retried forever. A stub that fails untyped ends replication (Ended; Untyped). A record answered `stale` (fields/log.yaml, Prepared) is sent again once (Prepared), as its answer arrives, the same counter and seed, prepared first: a fresh call whose first crossing prepares it from the deployment's head and whose transaction runs its handler once on what it prepared, so it is never answered `stale` again and no wait follows it: its filing crossing that still finds an argument other than the one it prepared, which only a fault can cause, files the record refused `EMBEDDED_REJECTED`, the invariant its error's data (Refused), so its counter is spent in order and the device keeps it as a `rejected` revision from that receipt, its handler run no third time; one that fails untyped goes again alone, still prepared first (Isolated). Every record then queued behind it that names a field it names was made without what others wrote there too, so one `stale` speaks for all of them: each goes prepared first from its first call, in whatever state it is sent, until the last record then queued is answered. So a backlog behind another writer hears one `stale` however long it is, and one more for each `stale` answer lost before it is heard; the device keeps none of this in its store, and a restart hears `stale` once more (`lean/Embedded/Law.lean` decides one history of three records, `backlog_linear`, and the same with a `stale` answer lost, `backlog_lost`). A record answered `reseal` (sync/keys.yaml, Resealed) ends its pass as a `stale` one does, and waits (Unloaded), holding its mutation, sending nothing, for the commit that seals its values again or leaves them, then is sent again once (Named), the same counter and seed, naming the sender handles the `reseal` named, until it is answered. Once the record is answered the device sends the
+    records waiting again, each in its call (Batch). A close Convex marks as load (1013: a full queue, a conflict past
     Convex's retries) or the network's leaves each record in the state it was. A push a reset refuses
     (sync/reset.md, Held) ran nothing and ends the alone pass, for a session alone holds no query
     subscription and only the identity read ends that hold. An answer a
@@ -286,20 +284,6 @@ Resent:
           Stale: Prepared,
           Reseal: Unloaded,
         }
-
-Sized:
-  rule: >-
-    A push carries at most as many records as a limit the last push moved, and every one waiting
-    while there is none, as at first and once nothing waits. A push that files only some of its
-    records, none `stale`, met the end of its transaction's room and sets the limit to twice the
-    number it filed; one of several that fails whole, untyped or on a close Convex marks 1011 or
-    1013, sets it to half the number it carried; and one that files all it carried raises it to twice
-    that number, but no push raises it until every record made before the last whole failure is
-    filed. So a push that keeps failing comes to its one record (Resent), and wherever the deployment
-    stops each push, the pushes carry at most seven records a record made and those that fail whole
-    run at most two, beside a record's own failures alone and a push whose answer its socket took
-    (`lean/Embedded/Batched.lean`, `sent_bound`, `pushes_bound`, `burnt_bound`, `admits_one`).
-  from: [Batch, Resent, principles.Cost, principles.NoLoss]
 
 Behind:
   rule: >-

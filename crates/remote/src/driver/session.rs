@@ -150,8 +150,6 @@ enum End {
 
 /// docs/spec/sync/push.yaml, Lost
 const SYSTEM_CLOSE: u32 = 1011;
-/// docs/spec/sync/push.yaml, Resent
-const LOAD_CLOSE: u32 = 1013;
 
 /// docs/spec/sync/push.yaml, Lost
 const LIMITS: [&str; 10] = [
@@ -168,20 +166,18 @@ const LIMITS: [&str; 10] = [
 ];
 
 /// docs/spec/sync/push.yaml, Lost
-pub(crate) enum Lost {
-    Limit(String, SessionRequestSeqNumber),
-    Closed,
+pub(crate) struct Lost {
+    pub(crate) limit: String,
+    pub(crate) request: SessionRequestSeqNumber,
 }
 
 impl Lost {
     fn read(reason: &str, code: Option<u32>, base: &SyncClient) -> Option<Self> {
-        match (code, base.running()) {
-            (Some(SYSTEM_CLOSE), Some(request)) if LIMITS.contains(&reason) => {
-                Some(Self::Limit(reason.to_owned(), request))
-            }
-            (Some(SYSTEM_CLOSE | LOAD_CLOSE), _) => Some(Self::Closed),
-            _ => None,
-        }
+        let request = base.running()?;
+        (code == Some(SYSTEM_CLOSE) && LIMITS.contains(&reason)).then(|| Self {
+            limit: reason.to_owned(),
+            request,
+        })
     }
 }
 
