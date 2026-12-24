@@ -7,17 +7,11 @@ import { Reader } from "../../lib/reader";
 import { DocumentSize } from "../../lib/size";
 import { Writer as Bytes } from "../../lib/writer";
 import { Chunk } from "../../sequence/chunk/codec";
-import {
-  type Address,
-  type Edited,
-  Fold,
-  type Folded,
-  type Views,
-} from "../../sequence/chunk/fold";
-import { type Item, ItemId } from "../../sequence/chunk/items";
+import { type Address, type Edited, Fold, type Views } from "../../sequence/chunk/fold";
+import { ItemId } from "../../sequence/chunk/items";
 import { Keyeds } from "../../sequence/chunk/keyed";
-import { type Applied as Wrote, Valued } from "../../sequence/chunk/valued";
-import { type El, type Inc, Key, OWN, type Run, sameRun } from "../../sequence/chunk/key";
+import { Valued } from "../../sequence/chunk/valued";
+import { type El, type Inc, OWN, type Run } from "../../sequence/chunk/key";
 import { Author } from "../../sequence/chunk/author";
 import { KeyMap } from "../../sequence/chunk/map";
 import { KeyMaps } from "../../sequence/chunk/keymaps";
@@ -30,12 +24,13 @@ import { type Span, Text } from "../../sequence/chunk/text";
 import { textSeg } from "../../sequence/chunk/seg";
 import type { Tie } from "../../sequence/chunk/tie";
 import { type Kind, emptyValue, fieldKind, unnamedValue } from "../../sequence/schema";
-import { Values, equalValues, valueField, valueObject } from "../../sequence/values";
+import { Values, equalValues, valueField } from "../../sequence/values";
 import { Writer } from "../../sequence/writer";
 import type { Kept, Moved } from "./applied";
 import { Asks, type Asked } from "./asks";
 import { Authors } from "./authors";
 import { Correction, type Lent, type Sought, type Take } from "./correction";
+import { Draft, type Folded, type Write } from "./draft";
 import { BOUND, Container, type Payload } from "./container";
 import { Dictionary } from "./dictionary";
 import type { Id } from "../server";
@@ -51,7 +46,6 @@ import { Subtrees } from "./subtrees";
 import { FIRST, digest, reseeded } from "./version";
 import type { Composed, Plain, Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Assigned, Born, Floor } from "../../../../../docs/spec/fields/merge.yaml";
-import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 import type {
   Adopted,
   Bounded,
@@ -125,18 +119,6 @@ const declared = (kind: Kind, address: Address): Kind => {
   return at;
 };
 
-export interface Judged {
-  readonly held: boolean;
-  /** {@link Bounded} */
-  readonly bytes: number;
-}
-
-interface Taken {
-  readonly item: Item;
-  dropped: boolean;
-  readonly keys: Set<string>;
-}
-
 export type Control = Omit<Fields<"chunkHeads">, "state" | "parts" | "weight">;
 
 export type Stored = Fields<"chunkHeads"> & { readonly _id: Id<"chunkHeads"> };
@@ -177,17 +159,26 @@ interface Window {
   readonly hunks: readonly Hunk[];
 }
 
-/** {@link Follow} */
-interface Ran {
+/** {@link Bounded} {@link Framed} */
+export interface Submitted {
+  readonly edits: readonly Edited[];
+  readonly own: number;
+  readonly rank?: Rank | undefined;
+  readonly judge: Write["judge"];
+  readonly limit?: number | undefined;
+}
+
+/** {@link Follow} {@link Bounded} */
+export interface Recorded {
   readonly ops: readonly Edited[];
   readonly whole: boolean;
   readonly floored: boolean;
+  readonly refused: "held" | "over" | undefined;
 }
 
 export interface Written {
   readonly address: Address;
   readonly folded: Folded;
-  readonly applied: Wrote;
   readonly container: Container;
 }
 
@@ -205,7 +196,8 @@ export class Field {
   /** {@link Reseeded} */
   #first: First | undefined;
   #chain: Adoption[] = [];
-  #applied: Ran = { ops: [], whole: false, floored: false };
+  /** {@link Paged} */
+  #pending: { readonly version: number; readonly next: Inc } | undefined;
   #reached: string | undefined;
   #digested: { readonly value: Value; readonly digest: string } | undefined;
   /** {@link Raw} */
@@ -221,7 +213,7 @@ export class Field {
     private readonly store: Reads,
   ) {
     const nested = new Map(state.nested.map((each) => [named(each.address), each] as const));
-    for (const address of Fold.addresses(kind)) {
+    for (const address of new Fold(kind).addresses) {
       const at = declared(kind, address);
       const held = nested.get(named(address));
       const container =
@@ -296,9 +288,10 @@ export class Field {
 
   /** {@link Composed} */
   get #composed(): boolean {
-    return Fold.addresses(this.kind).some((address) => {
-      const at = Fold.at(this.kind, address);
-      return (at.kind === "list" || at.kind === "tree") && Fold.contained(at.item).length > 0;
+    const fold = new Fold(this.kind);
+    return fold.addresses.some((address) => {
+      const at = fold.at(address);
+      return (at.kind === "list" || at.kind === "tree") && new Fold(at.item).contained.length > 0;
     });
   }
 
@@ -386,17 +379,14 @@ export class Field {
     const inc = next.inc + 1;
     next.inc = inc;
     const segs = value.length === 0 ? [] : [textSeg([{ kind: "inc", inc }], 0, value)];
-    let seed: Chunk | undefined = new Chunk(inc, new Text(segs));
+    const seed = new Chunk(inc, new Text(segs));
     const router = new Router([{ inc, version: 0, chars: seed.text.chars }]);
-    const fold = new Fold("text", router, new KeyMaps(), {
-      read: (inc) => {
-        const read = seed ?? new Chunk(inc, new Text());
-        seed = undefined;
-        return read;
-      },
-    });
-    fold.chunk(inc);
-    const folded = fold.finish(BOUND, next, 0);
+    const draft = new Draft({ kind: "text" }, router, new KeyMaps(), { read: () => seed });
+    draft.chunk(inc);
+    const finish = { bound: BOUND, version: 0, next: next.inc };
+    const parts = [{ draft, own: undefined }];
+    next.inc = Draft.write({ parts, writes: [], bytes: 0, text: true, finish }).next ?? next.inc;
+    const folded = draft.finished ?? draft.unmoved;
     return { router: folded.router, chunks: folded.chunks, maps: folded.maps };
   }
 
@@ -416,8 +406,8 @@ export class Field {
       rowId: place.rowId,
       name: place.name,
       version,
-      writers: Math.max(from?.writers ?? 0, Fold.reserve(kind, value)),
-      adopted: Math.max(from?.writers ?? 0, Fold.reserve(kind, value)),
+      writers: Math.max(from?.writers ?? 0, new Fold(kind).reserve(value)),
+      adopted: Math.max(from?.writers ?? 0, new Fold(kind).reserve(value)),
       seed,
       ...(from?.row === undefined ? {} : { row: from.row }),
       ...(from?.last === undefined ? {} : { last: from.last }),
@@ -452,11 +442,11 @@ export class Field {
     const bodies: Body[] = [];
     const nested: Nested[] = [];
     let root: State | undefined;
-    for (const address of Fold.addresses(kind)) {
+    for (const address of new Fold(kind).addresses) {
       const at = declared(kind, address);
       const empty = Container.empty(at, next);
       const directory = Container.shelved(
-        Fold.content(at),
+        new Fold(at).content,
         empty.index,
         empty.directory,
         empty.valued ?? new Valued(),
@@ -613,7 +603,8 @@ export class Field {
       for (const op of edited.ops)
         for (const span of op.spans) {
           await this.#map(part, incOf(span.run));
-          for (const piece of part.fold.current(span, [own])) wanted.set(incOf(piece.run), "chunk");
+          for (const piece of part.draft.current(span, [own]))
+            wanted.set(incOf(piece.run), "chunk");
         }
       await this.#read(part, wanted);
     }
@@ -688,7 +679,7 @@ export class Field {
       for (const op of edited.ops)
         for (const span of op.spans) {
           await this.#map(part, incOf(span.run));
-          for (const piece of part.fold.current(span, [own]))
+          for (const piece of part.draft.current(span, [own]))
             if (!part.container.router.holds(incOf(piece.run))) return false;
         }
     }
@@ -725,7 +716,7 @@ export class Field {
 
   *#rendering(): Asked<Value> {
     yield* this.#whole();
-    return Fold.render(this.kind, this.#views);
+    return new Fold(this.kind).render(this.#views);
   }
 
   async spliced(opened: Value): Promise<Value> {
@@ -734,7 +725,7 @@ export class Field {
 
   *#splicing(opened: Value): Asked<Value> {
     if (this.#raw) return opened;
-    if (this.#adopted) return yield* this.#loading(() => Fold.render(this.kind, this.#views));
+    if (this.#adopted) return yield* this.#loading(() => new Fold(this.kind).render(this.#views));
     if (this.#composed) return yield* this.#rendering();
     const value = yield* Field.#naming(this.kind, opened, this.control.adopted);
     const wholes = new Set<string>();
@@ -746,12 +737,12 @@ export class Field {
           const name = named(part.address);
           const kind = part.container.kind;
           const held = wholes.has(name)
-            ? Fold.value(kind, part.view)
+            ? new Fold(kind).value(part.view)
             : part.spliced(Fold.reached(value, part.address) ?? emptyValue(kind) ?? null);
           if (held === undefined) return { whole: part };
           each.set(name, held);
         }
-        return { value: Fold.placed(this.kind, (address) => each.get(named(address)) ?? null) };
+        return { value: new Fold(this.kind).placed((address) => each.get(named(address)) ?? null) };
       });
       const { whole } = rendered;
       if (whole === undefined) return rendered.value;
@@ -767,9 +758,9 @@ export class Field {
   #presence(): void {
     const root = this.#root;
     if (root.container.content !== "keyed") return;
-    for (const address of Fold.addresses(this.kind).slice(1))
+    for (const address of new Fold(this.kind).contained)
       for (let depth = 1; depth <= address.length; depth++) {
-        const number = root.fold.directory.find(Keyeds.name(address.slice(0, depth)));
+        const number = root.draft.directory.find(Keyeds.name(address.slice(0, depth)));
         if (!root.container.holds(number, "slots")) root.container.reader.slots(number);
       }
   }
@@ -826,15 +817,11 @@ export class Field {
     }
   }
 
-  *#keeping(adoption: Adoption): Asked<boolean> {
+  *#keeping(adoption: Adoption): Asked<void> {
     this.#ties.set(adoption.index, adoption.writer.tie);
-    const refused = yield* this.#loading(() => this.#record(adoption.edits, adoption.index));
-    if (refused !== undefined) {
-      this.#ties.delete(adoption.index);
-      return false;
-    }
+    const submitted = [{ edits: adoption.edits, own: adoption.index, judge: "none" as const }];
+    yield* this.#loading(() => this.#write(submitted));
     this.#chain.push(adoption);
-    return true;
   }
 
   digest(value: Value, known?: string): string {
@@ -862,47 +849,14 @@ export class Field {
     this.#reached = held;
     const adoption =
       derived === undefined ? undefined : { ...derived, index: own, digest: held, value };
-    if (adoption === undefined || !(yield* this.#keeping(adoption))) {
+    if (adoption === undefined) {
       this.#raw = true;
       return [];
     }
+    yield* this.#keeping(adoption);
     this.#raw = false;
     this.#adopted = true;
     return adoption.edits;
-  }
-
-  #holds(text: Text, router: Router, piece: Span): boolean {
-    const index = text.upper(router, Key.char(piece.run, piece.off)) - 1;
-    const seg = text.segs[index];
-    if (
-      seg !== undefined &&
-      sameRun(seg.run, piece.run) &&
-      piece.off >= seg.off &&
-      piece.off < seg.end
-    )
-      return true;
-    const next = text.segs[index + 1];
-    return (
-      next !== undefined &&
-      sameRun(next.run, piece.run) &&
-      next.off > piece.off &&
-      next.off < piece.off + piece.len
-    );
-  }
-
-  #covered(text: Text, piece: Span): number {
-    let bytes = 0;
-    for (const seg of text.segs) {
-      const lo = Math.max(seg.off, piece.off);
-      const hi = Math.min(seg.end, piece.off + piece.len);
-      if (lo < hi && sameRun(seg.run, piece.run))
-        bytes += utf8(seg.part(lo - seg.off, hi - seg.off).text);
-    }
-    return bytes;
-  }
-
-  async judge(edits: readonly Edited[], own: number): Promise<Judged> {
-    return await this.#loaded(() => this.#judged(edits, own));
   }
 
   /** {@link Indexed} */
@@ -927,12 +881,12 @@ export class Field {
     let unnamed = false;
     const tables = new Map<Inc, Map<number, Tie>>();
     for (const edited of edits) {
-      const fold = this.#at(edited, own).fold;
+      const draft = this.#at(edited, own).draft;
       for (const op of edited.ops) {
         const places = PLACING.has(op.kind);
         if (!places && op.kind !== "ahead") continue;
         for (const span of op.spans) {
-          const beside = Field.#beside(fold, span, own, tables);
+          const beside = Field.#beside(draft, span, own, tables);
           for (const element of span.run) {
             if (element.kind !== "at" || typeof element.author.who !== "number") continue;
             const index = element.author.who;
@@ -956,7 +910,7 @@ export class Field {
   #collides(edits: readonly Edited[], own: number, tie: Tie): boolean {
     const tables = new Map<Inc, Map<number, Tie>>();
     for (const edited of edits) {
-      const fold = this.#at(edited, own).fold;
+      const draft = this.#at(edited, own).draft;
       for (const op of edited.ops)
         for (const span of op.spans) {
           for (const element of span.run)
@@ -969,7 +923,7 @@ export class Field {
               return true;
           if (
             PLACING.has(op.kind) &&
-            Field.#crowds(Field.#beside(fold, span, own, tables), own, tie)
+            Field.#crowds(Field.#beside(draft, span, own, tables), own, tie)
           )
             return true;
         }
@@ -992,16 +946,16 @@ export class Field {
   /** {@link Indexed} */
   static #beside(
     this: void,
-    fold: Fold,
+    draft: Draft,
     span: Span,
     own: number,
     tables: Map<Inc, Map<number, Tie>>,
   ): ReadonlyMap<number, Tie>[] {
-    return fold.current(span, [own]).map((piece) => {
+    return draft.current(span, [own]).map((piece) => {
       const inc = incOf(piece.run);
       let table = tables.get(inc);
       if (table === undefined) {
-        table = Field.#tables(fold.chunk(inc).text);
+        table = Field.#tables(draft.chunk(inc).text);
         tables.set(inc, table);
       }
       return table;
@@ -1017,121 +971,11 @@ export class Field {
     return ties;
   }
 
-  #judged(edits: readonly Edited[], own: number): Judged {
-    let held = false;
-    let bytes = this.bytes;
-    for (const edited of edits) {
-      const part = this.#at(edited, own);
-      const fold = part.fold;
-      const taken = new Map<string, Taken>();
-      for (const op of edited.ops) {
-        const places = op.kind === "insert" || op.kind === "put" || op.kind === "nest";
-        if (places || (op.kind === "delete" && this.text))
-          for (const span of op.spans)
-            for (const piece of fold.current(span, [own])) {
-              const text = fold.chunk(incOf(piece.run)).text;
-              if (places) held ||= this.#holds(text, fold.router, piece);
-              else bytes -= this.#covered(text, piece);
-            }
-        if (op.kind === "drop" || op.kind === "set") Field.#taking(part, op, own, taken);
-        bytes += Field.#added(op);
-      }
-      for (const { item, dropped, keys } of taken.values()) {
-        if (dropped) bytes -= sized(item.value);
-        else
-          for (const key of keys) {
-            const was = valueObject(item.value)?.[key];
-            if (was !== undefined) bytes -= sized(was);
-          }
-      }
-    }
-    return { held, bytes };
-  }
-
-  /** {@link Bounded} */
-  static #taking(
-    this: void,
-    part: Part,
-    op: Extract<Op, { kind: "drop" | "set" }>,
-    own: number,
-    taken: Map<string, Taken>,
-  ): void {
-    const id = op.id.resolved([own]);
-    let noted = taken.get(id.name);
-    if (noted === undefined) {
-      const placed = part.fold.placed(id);
-      const item =
-        placed === undefined
-          ? undefined
-          : part.container.reader.read(incOf(placed.key.run)).item(part.fold.router, placed.key);
-      if (item === undefined) return;
-      noted = { item, dropped: false, keys: new Set() };
-      taken.set(id.name, noted);
-    }
-    if (op.kind === "drop") noted.dropped = true;
-    else noted.keys.add(op.key);
-  }
-
-  static #added(op: Op): number {
-    switch (op.kind) {
-      case "insert":
-        return utf8(op.text);
-      case "put":
-      case "nest":
-        return op.items.reduce((n, item) => n + sized(item.value), 0);
-      case "mark":
-      case "set":
-        return op.value === undefined ? 0 : sized(op.value);
-      case "keyed":
-        return op.edit.kind === "assign" || op.edit.kind === "add" ? sized(op.edit.value) : 0;
-      case "delete":
-      case "drop":
-      case "move":
-      case "hang":
-      case "ahead":
-        return 0;
-    }
-  }
-
-  /** {@link Depth} */
-  #record(edits: readonly Edited[], own: number, rank?: Rank): Error | undefined {
-    const done: Part[] = [];
-    const applied: Edited[] = [];
-    let [whole, floored] = [true, false];
-    try {
-      for (const edited of this.#ordered(edits)) {
-        const part = this.#at(edited, own);
-        const holder = this.#within(part);
-        whole &&= holder === undefined || holder.fold.stands(holder.id);
-        this.#dropping(part, edited.ops, own);
-        const refused = part.record(edited.ops, own, rank);
-        if (refused !== undefined) {
-          for (const each of done) each.undo();
-          return refused;
-        }
-        done.push(part);
-        applied.push({ address: edited.address, ops: part.applied });
-        whole &&= part.whole;
-        floored ||= part.floored;
-      }
-    } catch (error) {
-      for (const each of done) each.undo();
-      throw error;
-    }
-    this.#applied = { ops: applied, whole, floored };
-    return undefined;
-  }
-
-  /** {@link Follow} */
-  get applied(): Ran {
-    return this.#applied;
-  }
-
   /** {@link Composed} */
   #dropping(part: Part, ops: readonly Op[], own: number): void {
     const kind = part.container.kind;
     if (kind.kind !== "list" && kind.kind !== "tree") return;
-    const paths = Fold.contained(kind.item);
+    const paths = new Fold(kind.item).contained;
     if (paths.length === 0) return;
     for (const each of ops) {
       const op = each.kind === "ahead" ? each.op : each;
@@ -1141,24 +985,86 @@ export class Field {
     }
   }
 
-  #ordered(edits: readonly Edited[]): Edited[] {
-    const rank = (edited: Edited): number => {
-      if (housed(edited.address) !== undefined) return 2;
-      const content = this.#part(edited.address).container.content;
-      return content === "tree" ? 0 : content === "text" || content === "marks" ? 2 : 1;
-    };
-    return [...edits].sort((a, b) => rank(a) - rank(b));
+  /** {@link Bounded} {@link Framed} {@link Follow} */
+  async write(submitted: readonly Submitted[], version?: number): Promise<Recorded[]> {
+    for (const { edits, own } of submitted) await this.need(edits, own);
+    return await this.#loaded(() => this.#write(submitted, version));
   }
 
-  async apply(
-    edits: readonly Edited[],
-    own: number,
-    judged: Judged,
-    rank?: Rank,
-  ): Promise<Error | undefined> {
-    const refused = await this.#loaded(() => this.#record(edits, own, rank));
-    if (refused === undefined) this.bytes = judged.bytes;
-    return refused;
+  /** {@link Paged} */
+  #write(submitted: readonly Submitted[], version?: number): Recorded[] {
+    if (this.#pending !== undefined)
+      throw new EmbeddedInvariantError("chunked: a record past a finish not yet written");
+    const reached = new Set<Part>();
+    const writes = submitted.map(({ edits, own, rank, judge, limit }) => ({
+      own,
+      rank,
+      judge,
+      limit,
+      changes: this.#ordered(edits.map((edited) => ({ edited, part: this.#at(edited, own) }))).map(
+        ({ edited: { address, ops }, part }) => {
+          this.#dropping(part, ops, own);
+          const holder = this.#within(part);
+          if (ops.length > 0) reached.add(part);
+          if (holder !== undefined) reached.add(holder.part);
+          return { address, part, holder, ops };
+        },
+      ),
+    }));
+    if (version !== undefined)
+      for (const part of this.#parts.values()) if (!part.draft.untouched) reached.add(part);
+    const parts = [...this.#parts.values()].filter((part) => reached.has(part));
+    const finish = version === undefined ? undefined : { bound: BOUND, version, next: this.next };
+    const outcome =
+      parts.length === 0
+        ? undefined
+        : Draft.write({
+            parts: parts.map((part) => ({
+              draft: part.draft,
+              own: part.container.housed === undefined ? undefined : part.container.last,
+            })),
+            writes: writes.map((write) => ({
+              ...write,
+              changes: write.changes.map(({ part, holder, ops }) => ({
+                draft: ops.length === 0 ? undefined : part.draft,
+                holder:
+                  holder === undefined ? undefined : { draft: holder.part.draft, id: holder.id },
+                ops,
+              })),
+            })),
+            bytes: this.bytes,
+            text: this.text,
+            finish,
+          });
+    for (const part of parts)
+      part.stand(outcome?.moved.get(part.draft) ?? [], outcome?.same ?? false);
+    if (version !== undefined) this.#pending = { version, next: outcome?.next ?? this.next };
+    return writes.map(({ changes }, at): Recorded => {
+      const ran = outcome?.ran[at];
+      if (ran !== undefined && ran.refused === undefined) this.bytes = ran.bytes;
+      return {
+        ops:
+          outcome === undefined
+            ? changes.map(({ address }) => ({ address, ops: [] }))
+            : (ran?.applied ?? []).map(({ change, ops }) => ({
+                address: (changes[change] as (typeof changes)[number]).address,
+                ops,
+              })),
+        whole: ran?.whole ?? true,
+        floored: ran?.floored ?? false,
+        refused: ran?.refused,
+      };
+    });
+  }
+
+  /** {@link Composed} */
+  #ordered<T extends { readonly edited: Edited; readonly part: Part }>(changes: readonly T[]): T[] {
+    const rank = ({ edited, part }: T): number => {
+      if (housed(edited.address) !== undefined) return 2;
+      const { content } = part.container;
+      return content === "tree" ? 0 : content === "text" || content === "marks" ? 2 : 1;
+    };
+    return [...changes].sort((a, b) => rank(a) - rank(b));
   }
 
   /** {@link Composed} */
@@ -1166,21 +1072,17 @@ export class Field {
     return await new Asks(this.#finishing(version)).answered();
   }
 
-  /** {@link Composed} */
+  /** {@link Composed} {@link Paged} */
   *#finishing(version: number): Asked<Written[]> {
-    for (const part of this.#parts.values())
-      yield* part.container.loading(new Map(part.fold.reached.map((number) => [number, "slots"])));
-    const next = { inc: this.next };
+    if (this.#pending === undefined) yield* this.#loading(() => this.#write([], version));
+    const pending = this.#pending;
+    if (pending?.version !== version)
+      throw new EmbeddedInvariantError("chunked: a finish computed at another version");
+    this.#pending = undefined;
     const written: Written[] = [];
-    for (const part of this.#parts.values()) {
-      const own = part.container.housed === undefined ? next : { inc: part.container.last };
-      written.push({
-        address: part.address,
-        ...part.finish(own, version),
-        container: part.container,
-      });
-    }
-    this.next = next.inc;
+    for (const part of this.#parts.values())
+      written.push({ address: part.address, folded: part.finish(), container: part.container });
+    this.next = pending.next;
     yield* this.#loading(() => this.#dropped());
     return written.filter(
       (each) => this.#parts.get(named(each.address))?.container === each.container,
@@ -1188,11 +1090,11 @@ export class Field {
   }
 
   /** {@link Composed} */
-  #within({ address }: Part): { readonly fold: Fold; readonly id: ItemId } | undefined {
+  #within({ address }: Part): { readonly part: Part; readonly id: ItemId } | undefined {
     const at = address.findIndex((key) => key.startsWith("$"));
     const id = ItemId.decode(address[at]?.slice(1) ?? "");
-    const fold = this.#parts.get(named(address.slice(0, at)))?.fold;
-    return id === undefined || fold === undefined ? undefined : { fold, id };
+    const part = this.#parts.get(named(address.slice(0, at)));
+    return id === undefined || part === undefined ? undefined : { part, id };
   }
 
   /** {@link Composed} */
@@ -1201,7 +1103,7 @@ export class Field {
       const part = this.#parts.get(name);
       if (part === undefined) continue;
       const holder = this.#within(part);
-      if (holder === undefined || holder.fold.placed(holder.id) !== undefined) continue;
+      if (holder === undefined || holder.part.draft.placed(holder.id) !== undefined) continue;
       this.#parts.delete(name);
       this.#gone.push(part);
     }
@@ -1235,7 +1137,7 @@ export class Field {
     const correction = new Correction(this.kind, author, tie);
     const sought: Sought[] = [];
     const lent: Lent[] = [];
-    for (const address of Fold.addresses(this.kind)) {
+    for (const address of new Fold(this.kind).addresses) {
       const part = this.#part(address);
       const kind = part.container.kind;
       const empty = emptyValue(kind) ?? null;
@@ -1265,13 +1167,13 @@ export class Field {
     const address = part.address;
     const old = await this.#loaded(() =>
       composed
-        ? Fold.value(kind, part.view, [address, this.#views])
+        ? new Fold(kind).value(part.view, [address, this.#views])
         : this.#adopted
-          ? Fold.value(kind, part.view)
+          ? new Fold(kind).value(part.view)
           : part.spliced(row),
     );
     if (old === undefined) throw new EmbeddedInvariantError("chunked: a container unspliced");
-    const router = part.fold.router;
+    const router = part.draft.router;
     const maps = part.maps;
     const base = { router, maps };
     if (container.content === "keyed") {
@@ -1281,7 +1183,7 @@ export class Field {
     }
     if (container.content === "tree") {
       const subtrees = new Subtrees(old, now);
-      const nodes = await this.#loaded(() => subtrees.standing(part.fold));
+      const nodes = await this.#loaded(() => subtrees.standing(part.draft));
       const wanted = new Map<Inc, Payload>();
       for (const node of nodes) wanted.set(incOf(node.key.run), "chunk");
       await this.#read(part, wanted);
@@ -1324,11 +1226,11 @@ export class Field {
     await this.#read(part, wanted);
     const takes: Take[] = [];
     for (const window of windows) {
-      const chunks = window.entries.map((entry) => part.fold.chunk(entry.inc));
+      const chunks = window.entries.map((entry) => part.draft.chunk(entry.inc));
       const start = window.entries[0]?.at ?? window.past;
       let end = window.past;
       const last = window.entries[window.entries.length - 1];
-      if (last !== undefined) end = last.at + part.fold.chunk(last.inc).text.chars;
+      if (last !== undefined) end = last.at + part.draft.chunk(last.inc).text.chars;
       const [first] = window.hunks;
       const final = window.hunks[window.hunks.length - 1];
       if (first === undefined || final === undefined) continue;
@@ -1461,9 +1363,9 @@ export class Field {
   ): { entries: { inc: Inc; at: number }[]; past: number } {
     let at = 0;
     const entries: { inc: Inc; at: number }[] = [];
-    for (const entry of part.fold.router.entries) {
+    for (const entry of part.draft.router.entries) {
       const chars = part.container.holds(entry.inc, "chunk")
-        ? part.fold.chunk(entry.inc).text.chars
+        ? part.draft.chunk(entry.inc).text.chars
         : entry.chars;
       const next = at + chars;
       const covers = next > from && at < Math.max(to, from + 1);
@@ -1498,16 +1400,12 @@ export class Field {
       await this.#read(part, new Map([[doc.inc, doc.holding]]));
       const stored = doc.holding === "chunk" ? container.chunk(doc.inc) : undefined;
       container.stand(doc.inc, doc.holding, new Uint8Array(doc.bytes));
-      if (stored !== undefined) part.fold.stand(doc.inc, stored);
+      if (stored !== undefined) part.draft.stand(doc.inc, stored);
       if (doc.holding === "ids")
         for (const entry of container.idsAt(doc.inc)?.entries ?? [])
           await this.#map(part, incOf(entry.run));
     }
     this.bytes = kept.bytes;
-  }
-
-  step(op: Op, own: number): void {
-    this.#root.fold.step(op, [own]);
   }
 
   static spell(this: void, edits: readonly Edited[], own: number): Edited[] {

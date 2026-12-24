@@ -91,7 +91,7 @@ export class Head {
     const own =
       named?.index ??
       (asked.born === true
-        ? Math.max(Fold.reserve(kind, value) + 1, await reads.floor())
+        ? Math.max(new Fold(kind).reserve(value) + 1, await reads.floor())
         : PENDING);
     let adopted = value;
     if (kept !== undefined && field.first === undefined) {
@@ -185,16 +185,13 @@ export class Head {
       default:
         return tied;
     }
-    const judged = await field.judge(edits, this.own);
-    if (judged.held) return { kind: "held" };
-    const refused = await field.apply(edits, this.own, judged);
-    return refused === undefined ? { kind: "taken" } : { kind: "fold", code: Head.#code(refused) };
+    const [ran] = await field.write([{ edits, own: this.own, judge: "held" }]);
+    return ran?.refused === undefined ? { kind: "taken" } : { kind: "held" };
   }
 
   reason(check: Check): string {
     switch (check.kind) {
       case "raw":
-      case "fold":
       case "taken":
         return check.kind;
       case "span":
@@ -227,20 +224,13 @@ export class Head {
     return `${who}/${author.minter}`;
   }
 
-  static #code(refused: Error): string {
-    return "code" in refused && typeof refused.code === "string"
-      ? refused.code
-      : "EMBEDDED_INVARIANT";
-  }
-
   async correct(written: Value): Promise<Edited[]> {
     const field = this.field;
     const counter = { next: this.#counter };
     const author = Author.deployment(this.own);
     const edits = await field.correction(this.value, written, author, this.tie, counter);
     this.#counter = counter.next;
-    const refused = await field.apply(edits, this.own, await field.judge(edits, this.own));
-    if (refused !== undefined) throw refused;
+    await field.write([{ edits, own: this.own, judge: "bytes" }]);
     return Field.spell(edits, this.own);
   }
 

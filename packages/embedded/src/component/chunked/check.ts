@@ -68,8 +68,7 @@ export class Check {
       if (!(await field.knows(ops, own))) return recorded.snap;
       await field.need(ops, own);
       if ((await field.tied(ops, own, tie)).kind === "unnamed") return recorded.snap;
-      const judged = await field.judge(ops, own);
-      if (!judged.held) await field.apply(ops, own, judged);
+      await field.write([{ edits: ops, own, judge: "held" }]);
     }
     await field.present();
     return recorded.snap;

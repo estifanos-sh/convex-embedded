@@ -124,18 +124,25 @@ impl Fold<'_> {
         let head = self.load_slots(first, docs)?.get(&prefix).cloned();
         let mut standing = 0;
         let mut above = Vec::new();
-        let mut number = first;
-        loop {
-            let slots = self.load_slots(number, docs)?;
+        let mut next = Some(first);
+        let mut lacking = None;
+        while let Some(number) = next {
+            next = self.directory.after(number, &prefix);
+            let slots = match self.load_slots(number, docs) {
+                Err(error @ Error::Absent(_)) => {
+                    lacking.get_or_insert(error);
+                    continue;
+                }
+                slots => slots?,
+            };
             let (taken, left) = slots.strip(&prefix, rank.as_ref(), &mut above);
             if taken > 0 {
                 self.restocked.insert(number);
             }
             standing += left;
-            let Some(after) = self.directory.after(number, &prefix) else {
-                break;
-            };
-            number = after;
+        }
+        if let Some(error) = lacking {
+            return Err(error);
         }
         if let Some(rank) = rank {
             let kept = if standing > 0 { head.as_ref() } else { None };

@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use value::{Reader, Value, Writer as Bytes};
 
 use crate::chunk::fold::correct::correct;
+use crate::chunk::fold::stored;
 use crate::fold::{Fold, Frontier, Row};
 use crate::id::{WRITER, Writer};
 use crate::{Error, Kind};
@@ -18,6 +19,7 @@ const ENCODE: u8 = 5;
 const WRITE: u8 = 6;
 const SETTLE: u8 = 7;
 const CORRECT: u8 = 8;
+const CHUNKS: u8 = 9;
 
 const ANSWERED: u8 = 0;
 const INVARIANT: u8 = 1;
@@ -96,6 +98,10 @@ fn answered(held: &mut Option<Fold>, input: &[u8]) -> Result<Vec<u8>, Error> {
     }
     if verb == CORRECT {
         correct(&kind(&mut reader)?, &mut reader, &mut out)?;
+        return Ok(out.finish());
+    }
+    if verb == CHUNKS {
+        stored::write(kind, &mut reader, &mut out)?;
         return Ok(out.finish());
     }
     let fold = held.as_mut().ok_or_else(unknown)?;

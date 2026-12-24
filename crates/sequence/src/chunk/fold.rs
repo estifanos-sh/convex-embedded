@@ -34,6 +34,8 @@ mod hold;
 mod load;
 mod put;
 mod step;
+#[cfg(feature = "component")]
+pub(crate) mod stored;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Content {
@@ -550,6 +552,8 @@ pub struct Fold<'a> {
     directory: Directory,
     slots: Hold<Slots>,
     restocked: ChosenSet<Inc>,
+    /// docs/engineering/shape.yaml, Engines
+    resumed: ChosenSet<Inc>,
     valued: Valued,
     values: Hold<Values, ()>,
     counts: Counts,
@@ -603,6 +607,7 @@ impl<'a> Fold<'a> {
             directory: Directory::default(),
             slots: Hold::default(),
             restocked: ChosenSet::default(),
+            resumed: ChosenSet::default(),
             valued: Valued::default(),
             values: Hold::default(),
             counts: Counts::default(),

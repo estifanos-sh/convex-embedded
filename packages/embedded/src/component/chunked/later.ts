@@ -50,7 +50,7 @@ export class Later {
   #steady(op: Op, address: Address): boolean {
     const item = address.findIndex((key) => key.startsWith("$"));
     const tree = item < 0 ? address : address.slice(0, item);
-    if (Fold.at(this.kind, tree).kind !== "tree") return true;
+    if (new Fold(this.kind).at(tree).kind !== "tree") return true;
     if (op.kind === "drop") this.#felled.add(JSON.stringify(tree));
     return op.kind === "drop" || !this.#felled.has(JSON.stringify(tree));
   }

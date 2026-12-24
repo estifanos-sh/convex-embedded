@@ -19,10 +19,6 @@ export class Values {
     public entries: Entry[] = [],
   ) {}
 
-  get last(): number {
-    return this.entries[this.entries.length - 1]?.id ?? 0;
-  }
-
   get(id: number): Value | undefined {
     const entry = this.entries[this.place(id)];
     return entry?.id === id ? entry.value : undefined;

@@ -1,7 +1,6 @@
-//! The chunk codec's parity: seeded chunks typed by device and deployment authors, their mark
+//! The chunk codec's gate: seeded chunks typed by device and deployment authors, their mark
 //! sections from stretches split and shuffled, rows whose spans stand in any offset order, and
-//! answers. Each line holds the bytes in hex, which `bench/walker.ts chunk codec` prints the same;
-//! the canonical mark spelling and every round trip are checked here.
+//! answers. Each line holds the bytes in hex; the canonical mark spelling and every round trip are checked here.
 
 use std::rc::Rc;
 

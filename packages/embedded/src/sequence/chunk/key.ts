@@ -132,10 +132,6 @@ export function runAuthor(run: Run): Author | undefined {
   return last?.kind === "at" && run.length >= 3 ? last.author : undefined;
 }
 
-export function runLevels(run: Run): number {
-  return 1 + Math.floor(run.length / 2);
-}
-
 export function resolveRun(run: Run, names: readonly number[]): Run {
   if (!run.some((element) => element.kind === "at" && namedPlace(element.author.who) !== undefined))
     return run;

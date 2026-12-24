@@ -63,11 +63,15 @@ const writeNumbered = <T extends { encode(): Uint8Array }>(
   }
 };
 
+export const writeMaps = (out: Bytes, maps: View["maps"] | undefined): void => {
+  const all = maps?.all ?? [];
+  out.count(all.length);
+  for (const map of all) out.bytes(Bytes.encode((inner) => map.write(inner)));
+};
+
 const writeBase = (out: Bytes, view: Pick<View, "router" | "maps">): void => {
   out.bytes(Bytes.encode((inner) => view.router.write(inner)));
-  const maps = view.maps.all;
-  out.count(maps.length);
-  for (const map of maps) out.bytes(Bytes.encode((inner) => map.write(inner)));
+  writeMaps(out, view.maps);
 };
 
 const writeDocuments = (out: Bytes, view: View): void => {
@@ -122,8 +126,9 @@ export class Correction {
   written(views: Views, written: Value, counter: { next: number }): Edited[] {
     const sought: Sought[] = [];
     const lent: Lent[] = [];
-    for (const address of Fold.addresses(this.kind)) {
-      const kind = Fold.at(this.kind, address);
+    const fold = new Fold(this.kind);
+    for (const address of fold.addresses) {
+      const kind = fold.at(address);
       const now =
         address.length === 0
           ? written
@@ -138,7 +143,7 @@ export class Correction {
   /** {@link Composed} */
   lent(views: Views, kind: Kind, address: Address, written: Value, shown?: Value): Lent[] {
     if ((kind.kind !== "list" && kind.kind !== "tree") || !Array.isArray(written)) return [];
-    const contained = Fold.contained(kind.item);
+    const contained = new Fold(kind.item).contained;
     if (contained.length === 0) return [];
     const held = new Map(
       Array.isArray(shown) ? shown.map((each) => [valueField(each, "_id"), each]) : [],

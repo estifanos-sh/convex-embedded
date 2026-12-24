@@ -13,13 +13,11 @@ import {
   incElement,
   offElement,
   sameElement,
-  runLevels,
 } from "./key";
 import { Author } from "./author";
 import { Marks } from "./marks";
 import { indexed, Names } from "./names";
 import type { Tie } from "./tie";
-import type { Router } from "./router";
 import { Parcel } from "./parcel";
 import { type Span, Text } from "./text";
 import { countScalars, scalarUnit } from "./scalars";
@@ -177,10 +175,6 @@ export function readSpans(reader: Reader, names: Names): Span[] {
   return spans;
 }
 
-const unlisted = (): never => {
-  throw new EmbeddedInvariantError("sequence: a list's op on a chunk that holds no items");
-};
-
 export class Chunk {
   /** {@link Ahead} */
   constructor(
@@ -193,130 +187,6 @@ export class Chunk {
 
   static list(inc: Inc, keys: Text, items: Item[]): Chunk {
     return new Chunk(inc, keys, new Marks([]), items);
-  }
-
-  put(router: Router, keys: Seg, items: readonly Item[]): boolean {
-    const list = this.items ?? unlisted();
-    const at = this.text.place(router, keys);
-    if (at === undefined) return false;
-    if (at > list.length)
-      throw new EmbeddedInvariantError("sequence: a chunk's items as many as its keys");
-    const after = list.splice(at);
-    for (const item of items)
-      list.push(item instanceof Parcel ? item : new Parcel(item.id, item, item.keyed));
-    for (const item of after) list.push(item);
-    return true;
-  }
-
-  take(router: Router, key: Span): Item | undefined {
-    const list = this.items ?? unlisted();
-    const piece = this.text.strike(router, key).pieces[0];
-    if (piece === undefined) return undefined;
-    if (piece.at >= list.length) unlisted();
-    return list.splice(piece.at, 1)[0];
-  }
-
-  item(router: Router, key: Span): Item | undefined {
-    const list = this.items ?? unlisted();
-    const piece = this.text.held(router, key).pieces[0];
-    return piece === undefined ? undefined : list[piece.at];
-  }
-
-  /** {@link Ahead} */
-  place(router: Router, ins: Seg): Span[] {
-    if (this.ahead.segs.length === 0) {
-      this.#fitted(router, ins);
-      return [];
-    }
-    const span = { run: ins.run, off: ins.off, len: ins.len };
-    const held = this.ahead.held(router, span);
-    if (held.pieces.length === 0) {
-      this.#fitted(router, ins);
-      return [];
-    }
-    const met: Span[] = [];
-    for (const piece of held.pieces) {
-      const seg = this.ahead.segs[piece.index];
-      if (seg !== undefined) met.push({ run: ins.run, off: seg.off + piece.from, len: piece.len });
-    }
-    const gaps = this.ahead.gaps(span, held);
-    this.ahead.remove(held);
-    for (const [lo, hi] of gaps) this.#fitted(router, ins.part(lo - ins.off, hi - ins.off));
-    return met;
-  }
-
-  #fitted(router: Router, ins: Seg): boolean {
-    let placed = false;
-    let rest: Seg | undefined = ins;
-    while (rest !== undefined) {
-      const whole: Seg = rest;
-      const cut = this.text.cut(router, whole);
-      rest = cut < whole.len ? whole.part(cut, whole.len) : undefined;
-      const part = cut < whole.len ? whole.part(0, cut) : whole;
-      const n = part.len;
-      const at = this.text.place(router, part);
-      if (at === undefined) continue;
-      this.marks = this.marks.open(at, n);
-      placed = true;
-    }
-    return placed;
-  }
-
-  strike(router: Router, span: Span): number {
-    const held = this.text.strike(router, span);
-    for (let at = held.pieces.length - 1; at >= 0; at--) {
-      const piece = held.pieces[at];
-      if (piece !== undefined) this.marks = this.marks.close(piece.at, piece.len);
-    }
-    return held.walked;
-  }
-
-  /** {@link Ahead} */
-  defer(router: Router, span: Span): readonly [number, number] {
-    const held = this.text.held(router, span);
-    const gaps = this.text.gaps(span, held);
-    this.text.remove(held);
-    for (let at = held.pieces.length - 1; at >= 0; at--) {
-      const piece = held.pieces[at];
-      if (piece !== undefined) this.marks = this.marks.close(piece.at, piece.len);
-    }
-    let kept = 0;
-    for (const [lo, hi] of gaps) {
-      const len = hi - lo;
-      const gap = { run: span.run, off: lo, len };
-      let had = 0;
-      for (const piece of this.ahead.strike(router, gap).pieces) had += piece.len;
-      kept += Math.max(len - had, 0);
-      this.keep(router, new Seg(span.run, lo, len, ""));
-    }
-    return [held.walked, kept];
-  }
-
-  keep(router: Router, seg: Seg): void {
-    this.ahead.keep(router, seg);
-  }
-
-  touching(router: Router, span: Span, key: string): number[] {
-    const held = this.text.held(router, span);
-    return this.marks.touching(
-      held.pieces.map((piece) => [piece.at, piece.len] as const),
-      key,
-    );
-  }
-
-  paint(
-    router: Router,
-    span: Span,
-    key: string,
-    id: number | undefined,
-  ): readonly [number, number] {
-    const held = this.text.held(router, span);
-    this.marks = this.marks.paint(
-      held.pieces.map((piece) => [piece.at, piece.len] as const),
-      key,
-      id,
-    );
-    return [held.walked, held.pieces.reduce((n, piece) => n + piece.len, 0)];
   }
 
   write(out: Bytes): void {
@@ -371,25 +241,5 @@ export class Chunk {
 
   static decodeList(bytes: Uint8Array, inc: Inc): Chunk {
     return Reader.whole(bytes, (reader) => Chunk.readList(reader, inc));
-  }
-
-  get runs(): readonly [number, number] {
-    let deep = 0;
-    for (const seg of this.text.segs) deep = Math.max(deep, runLevels(seg.run));
-    return [this.text.segs.length, deep];
-  }
-
-  clone(): Chunk {
-    return new Chunk(
-      this.inc,
-      this.text.clone(),
-      this.marks,
-      this.items?.map((item) =>
-        item instanceof Parcel
-          ? item.named(item.id)
-          : { id: item.id, value: item.value, keyed: item.keyed?.clone() },
-      ),
-      this.ahead.clone(),
-    );
   }
 }

@@ -3,8 +3,7 @@
 //! chunk core's keyed containers in each commit order, in rank order over it, and in each
 //! device's arrival order, one line a sequence holding what the oracle's holds of those folds
 //! (docs/spec/fields/conflicts.yaml, Framed). `plain` folds every record unframed, so no rank is
-//! ever compared: it must differ from the oracle. `packages/embedded/bench/walker/chunkoracle.ts`
-//! is the same harness over the TypeScript core.
+//! ever compared: it must differ from the oracle.
 //!
 //! The model's names are flat: `[field, s…]` names a register of `field`'s container, a strip of
 //! `[field, k…]` resets every name `k` opens, and a name may hold a value while longer ones extend

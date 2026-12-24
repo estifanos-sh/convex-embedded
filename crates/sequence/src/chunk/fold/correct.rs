@@ -10,7 +10,7 @@ use crate::chunk::items::{Ids, Item, ItemId};
 use crate::chunk::key::{Author, Minter, Tie, Who};
 use crate::chunk::keyed::Slots;
 use crate::chunk::list;
-use crate::chunk::map::{Map, Maps};
+use crate::chunk::map::Maps;
 use crate::chunk::op::{Op, Row};
 use crate::chunk::router::Router;
 use crate::chunk::text::Span;
@@ -33,23 +33,20 @@ struct Base {
 impl Base {
     fn read(reader: &mut Reader<'_>) -> Result<Self, Error> {
         let router = Reader::whole(reader.slice()?, Router::read)?;
-        let mut maps = Maps::default();
-        for _ in 0..reader.count()? {
-            maps.insert(Reader::whole(reader.slice()?, Map::read)?);
-        }
+        let maps = Maps::read(reader)?;
         Ok(Self { router, maps })
     }
 }
 
-struct Documents {
-    chunks: Vec<Chunk>,
-    ids: Vec<Ids>,
-    slots: Vec<Slots>,
-    values: Vec<Values>,
+pub(super) struct Documents {
+    pub(super) chunks: Vec<Chunk>,
+    pub(super) ids: Vec<Ids>,
+    pub(super) slots: Vec<Slots>,
+    pub(super) values: Vec<Values>,
 }
 
 impl Documents {
-    fn read(reader: &mut Reader<'_>, listed: bool) -> Result<Self, Error> {
+    pub(super) fn read(reader: &mut Reader<'_>, listed: bool) -> Result<Self, Error> {
         let mut chunk: fn(&[u8], u32) -> Result<Chunk, Refusal> = if listed {
             Chunk::decode_list
         } else {

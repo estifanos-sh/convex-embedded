@@ -20,11 +20,6 @@ export class Directory extends Directories<Uint8Array, Uint8Array> {
     return new Directory([{ number, first: new Uint8Array(), version: 0, entries: 0 }]);
   }
 
-  after(number: Inc, prefix: Uint8Array): Inc | undefined {
-    const shelf = this.next(number);
-    return shelf !== undefined && Slots.opens(shelf.first, prefix) ? shelf.number : undefined;
-  }
-
   clone(): Directory {
     return new Directory(this.copied());
   }

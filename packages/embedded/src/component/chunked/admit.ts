@@ -7,14 +7,12 @@ import type {
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Commands } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Turn, Verdicts, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
-import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
 
-/** {@link Raw} {@link Depth} */
+/** {@link Raw} */
 export type Check =
   | { readonly kind: "raw" | "crowded" | "unnamed" | "held" | "taken" }
-  | { readonly kind: "span" | "item" | "untied"; readonly said: string }
-  | { readonly kind: "fold"; readonly code: string };
+  | { readonly kind: "span" | "item" | "untied"; readonly said: string };
 
 /** {@link Hold} */
 export type View = "current" | "stale";
@@ -80,8 +78,6 @@ export class Admit {
       case "unnamed":
       case "held":
         return INVARIANT;
-      case "fold":
-        return check.code;
       case "taken":
         return undefined;
       default:

@@ -36,9 +36,9 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
   --race gates              the gates only a count, a byte or a second port can fail, one table
                             failing on any red: the rows of --rows
   --rows R,...              with --race gates; default parity,store,crypto,costs,peer
-                              parity      the merge engine's fold and chunk laws, the chunk
-                                          core's two ports' parity, and the keyed register against its Lean
-                                          oracle
+                              parity      the merge engine's fold and chunk laws, the chunk core's
+                                          gates and render parity, and the keyed register against
+                                          its Lean oracle
                               store       the LSM, the memtable, the outbox, the cipher, the index
                                           order and search
                               crypto      sealing, the sealer's layouts, ops and attacks, and
@@ -283,14 +283,12 @@ const foldTyping = async (prefix: string, say: string[]): Promise<string[]> => {
 };
 
 /**
- * The chunk core's gates and its two ports' parity (`bench/merge/src/merge/chunk.rs`,
- * `bench/walker/chunk.ts`): the adversarial search, the marks search, the hostile span, a mark's
- * documents a check, typing's and the containers' documents a check and a fold, the lists search,
- * the trees' and the keyed values' searches and documents an op, every kind's render and diff
- * through its field's containers, then a return by hand and the trees, keyed and kinds searches in
- * both ports, line for line, and the keyed register
- * of the Lean oracle (`lean/Oracle/Register.lean`) against both. Answers each red gate and each
- * line the ports part on.
+ * The chunk core's gates (`bench/merge/src/merge/chunk.rs`): the adversarial search, the marks
+ * search, the hostile span, a mark's documents a check, typing's and the containers' documents a
+ * check and a fold, the lists search, the trees' and the keyed values' searches and documents an
+ * op, every kind's render and diff through its field's containers, a return by hand, the kinds
+ * search in both ports, line for line (`bench/walker/chunk.ts`), and the keyed register of the Lean
+ * oracle (`lean/Oracle/Register.lean`). Answers each red gate and each line the ports part on.
  */
 const chunkParity = async (runner: string, prefix: string, say: string[]): Promise<string[]> => {
   const harness = built("bench-merge");
@@ -312,13 +310,7 @@ const chunkParity = async (runner: string, prefix: string, say: string[]): Promi
     ["keyedhostile"],
     ["kinds", "100"],
   ];
-  const parities = [
-    ["ahead"],
-    ["trees", "100"],
-    ["keyed", "100"],
-    ["keyedhostile"],
-    ["kinds", "30"],
-  ];
+  const parities = [["kinds", "30"]];
   const ran = gates.map((args) => workspace.job(harness, ["merge", "chunk", ...args]));
   const ported = parities.map((args) => ({
     rust: workspace.job(harness, ["merge", "chunk", ...args]),
@@ -353,10 +345,7 @@ const chunkParity = async (runner: string, prefix: string, say: string[]): Promi
   const lean = join(workspace.root, "lean");
   const drawn = at(prefix, "register-drawn-source.json");
   oracle.draw(1, 100, drawn);
-  const ports: Port[] = [
-    { name: "rust", program: harness, args: ["merge", "chunk", "oracle"] },
-    { name: "typescript", program: "node", args: [runner, "chunk", "oracle"] },
-  ];
+  const ports: Port[] = [{ name: "rust", program: harness, args: ["merge", "chunk", "oracle"] }];
   return [
     ...red,
     ...[

@@ -373,9 +373,7 @@ export class Push {
   static async #folded(this: void, head: Head, rows: readonly HostedRow[]): Promise<void> {
     for (const { writer, index, records } of rows)
       for (const record of Records.decode(records, writer).records) {
-        const refused = await Push.#applied(head, Records.folded(record), index);
-        if (refused !== undefined)
-          throw hostedError("EMBEDDED_INVARIANT", "a hosted row its field's fold took refused");
+        await Push.#applied(head, Records.folded(record), index);
       }
   }
 
@@ -412,9 +410,8 @@ export class Push {
     head: Head,
     ops: readonly Edited[],
     own = head.own,
-  ): Promise<Error | undefined> {
-    await head.field.need(ops, own);
-    return await head.field.apply(ops, own, await head.field.judge(ops, own));
+  ): Promise<void> {
+    await head.field.write([{ edits: ops, own, judge: "bytes" }]);
   }
 
   #step(event: Event): Stepped {

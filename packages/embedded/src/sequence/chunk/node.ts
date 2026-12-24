@@ -6,10 +6,6 @@ import { indexed } from "./names";
 export class Node {
   constructor(public parent: ItemId | undefined) {}
 
-  clone(): Node {
-    return new Node(this.parent);
-  }
-
   write(out: Bytes): void {
     out.bool(this.parent !== undefined);
     this.parent?.write(out, indexed());

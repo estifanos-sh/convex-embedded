@@ -210,6 +210,14 @@ pub struct Maps {
 }
 
 impl Maps {
+    pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let mut maps = Self::default();
+        for _ in 0..reader.count()? {
+            maps.insert(Reader::whole(reader.slice()?, Map::read)?);
+        }
+        Ok(maps)
+    }
+
     pub fn insert(&mut self, map: Map) {
         Rc::make_mut(&mut self.maps).insert(map.inc, Rc::new(map));
     }

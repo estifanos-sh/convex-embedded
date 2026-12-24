@@ -12,8 +12,6 @@
 //! committed write that dropped it, its count the increments since. Every head is checked after
 //! every fold, and every chunk and the directory read back from their bytes.
 //!
-//! `packages/embedded/bench/walker/chunkkeyed.ts`
-//! is the same harness over the TypeScript core.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -245,7 +243,7 @@ impl Container {
         keyed::diff(&self.kind, &slots, written).map_err(fault)
     }
 
-    /// The directory's and every chunk's bytes, FNV-1a, for the ports to compare: the chunk bytes
+    /// The directory's and every chunk's bytes, FNV-1a: the chunk bytes
     /// and the directory's.
     fn digest(&self, hash: &mut u32) -> Out<(usize, usize)> {
         let mut out = value::Writer::new();
@@ -843,7 +841,7 @@ pub(super) fn cost(members: usize, writers: usize) -> Out<serde_json::Value> {
     }))
 }
 
-/// What a hostile or long-lived container must still answer, one line the ports print alike: a
+/// What a hostile or long-lived container must still answer: a
 /// count's difference read at the bound of 2^53 - 1 and past it, a nested container's key reached
 /// and unset as a declared map's head while an assign of it is refused
 /// (docs/spec/fields/kinds.yaml, Composed), and a count summed past 2^53 exact, as the integer sum

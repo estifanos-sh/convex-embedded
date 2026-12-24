@@ -2575,7 +2575,7 @@ export class Replay {
     const minted = Field.spell(opened.diff(value, Author.device(own), tie, this.#offs), own);
     const ops: Edited[] = Addressed.decode(Addressed.encode(minted, tie), tie);
     await this.#store.read(this.#store.now, async () => {
-      await opened.apply(ops, own, await opened.judge(ops, own));
+      await opened.write([{ edits: ops, own, judge: "bytes" }]);
     });
     return {
       table: viewed.table,

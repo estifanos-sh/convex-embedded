@@ -2,7 +2,6 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import type { Inc } from "./key";
-import type { Seats } from "./seats";
 import { point } from "../point";
 
 export interface Edge<F, N> {
@@ -35,43 +34,6 @@ export class Directory<F, N> {
   find(name: N): Inc {
     const lo = point(this.shelves, (shelf) => this.edge.order(shelf.first, name) <= 0);
     return (this.shelves[Math.max(lo - 1, 0)] ?? unshelved()).number;
-  }
-
-  shelf(number: Inc): Shelf<F> {
-    return this.shelves[this.#ranks.get(number) ?? unshelved()] ?? unshelved();
-  }
-
-  next(number: Inc): Shelf<F> | undefined {
-    const rank = this.#ranks.get(number);
-    return rank === undefined ? undefined : this.shelves[rank + 1];
-  }
-
-  seat(seats: Seats<F>): void {
-    const first = this.shelves.findIndex((shelf) => seats.after.has(shelf.number));
-    if (first < 0) {
-      if (seats.after.size === 0) return;
-      unshelved();
-    }
-    const shelves: Shelf<F>[] = [];
-    const stack: Shelf<F>[] = [];
-    for (const each of this.shelves) {
-      stack.push(each);
-      for (let shelf = stack.pop(); shelf !== undefined; shelf = stack.pop()) {
-        for (const number of seats.after.get(shelf.number) ?? []) {
-          stack.push(seats.made.get(number) ?? unshelved());
-          seats.made.delete(number);
-        }
-        seats.after.delete(shelf.number);
-        shelves.push(shelf);
-      }
-    }
-    this.shelves.length = 0;
-    for (const shelf of shelves) this.shelves.push(shelf);
-    if (seats.after.size > 0 || seats.made.size > 0) unshelved();
-    for (let rank = first; rank < this.shelves.length; rank++) {
-      const shelf = this.shelves[rank];
-      if (shelf !== undefined) this.#ranks.set(shelf.number, rank);
-    }
   }
 
   protected copied(): Shelf<F>[] {

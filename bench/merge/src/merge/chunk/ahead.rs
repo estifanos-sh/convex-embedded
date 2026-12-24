@@ -1,7 +1,7 @@
 //! A session's return folded by hand in each content (docs/spec/sync/peers.yaml, Ahead): ahead
 //! deletes, drops and moves that fold before the rows that place what they name, a re-key between,
 //! and the inserts and puts that meet them. Each line carries what the field rendered, its kept
-//! and met counts and a digest of its bytes; `bench/walker.ts chunk ahead` prints the same lines.
+//! and met counts and a digest of its bytes.
 
 use std::rc::Rc;
 

@@ -41,13 +41,6 @@ export class Parcel implements Item {
     this.#bytes = undefined;
   }
 
-  named(id: ItemId): Parcel {
-    const out = new Parcel(id, { value: this.#value }, this.keyed?.clone());
-    out.#bytes = this.#bytes;
-    out.#read = this.#read;
-    return out;
-  }
-
   write(out: Bytes): void {
     this.id.write(out, indexed());
     if (this.#bytes === undefined) {

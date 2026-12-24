@@ -141,10 +141,12 @@ Waits:
 Engines:
   rule: >-
     The engine is `crates/sequence`: the device links it, and the component runs it as WebAssembly
-    (`tools/build.ts sequence`). `src/sequence` holds what the component still runs in TypeScript,
-    the chunk core's fold and render and the field log's rows, held to the crate's output by
-    `bench/run.ts --race gates --rows parity`; each part the module takes over deletes its
-    TypeScript. A "reference" or "oracle" copy beside them is dead code, and deleted.
+    (`tools/build.ts sequence`). A chunk core call keeps nothing for the next: it takes the
+    documents it may read and answers those it moved, or names those it lacks. `src/sequence` holds
+    what the component still runs in TypeScript, the chunk core's render and the field log's rows,
+    held to the crate's output by `bench/run.ts --race gates --rows parity`; each part the module
+    takes over deletes its TypeScript. A "reference" or "oracle" copy beside them is dead code, and
+    deleted.
   from: [principles.OnePath]
 
 Tables:

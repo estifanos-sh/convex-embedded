@@ -18,16 +18,6 @@ const unkeyed = (what: string): never => {
   throw new EmbeddedInvariantError(`sequence: a keyed container's ${what}`);
 };
 
-export interface Plan {
-  readonly heads: readonly Uint8Array[];
-  readonly act:
-    | { readonly kind: "put"; readonly name: Uint8Array; readonly value: Value }
-    | { readonly kind: "sum"; readonly name: Uint8Array; readonly difference: number }
-    | { readonly kind: "take"; readonly name: Uint8Array }
-    | { readonly kind: "strip"; readonly name: Uint8Array }
-    | { readonly kind: "none"; readonly name: Uint8Array };
-}
-
 class Entries {
   readonly #starts: number[] = [];
 
@@ -91,47 +81,6 @@ export class Keyeds {
     out.set(set);
     out.set(key, set.length);
     return out;
-  }
-
-  plan(path: readonly string[], edit: Edit): Plan {
-    const heads: Uint8Array[] = [];
-    let at: Kind | undefined = this.kind;
-    for (let depth = 0; depth < path.length; depth++) {
-      if (at?.kind !== "map") return unkeyed("path through a key that is not a declared map");
-      if (depth > 0) heads.push(Keyeds.name(path.slice(0, depth)));
-      at = fieldKind(at, path[depth] ?? "");
-    }
-    const here = Keyeds.name(path);
-    const inner = path.length > 0;
-    const kindAt = at?.kind;
-    if (kindAt === "value") return unkeyed("plain value declared under a map");
-    if (kindAt !== undefined && contained.has(kindAt)) {
-      if (edit.kind === "unset" && inner) return { heads, act: { kind: "strip", name: here } };
-      if (edit.kind === "reach" && inner) {
-        heads.push(here);
-        return { heads, act: { kind: "none", name: here } };
-      }
-      return unkeyed("edit a nested container's key does not take");
-    }
-    if (edit.kind === "assign" && (kindAt === undefined || kindAt === "cell"))
-      return { heads, act: { kind: "put", name: here, value: edit.value } };
-    if (edit.kind === "unset" && inner) return { heads, act: { kind: "strip", name: here } };
-    if (kindAt === "count" && edit.kind === "count")
-      return { heads, act: { kind: "sum", name: here, difference: edit.difference } };
-    if (kindAt === "count" && edit.kind === "reach" && inner)
-      return { heads, act: { kind: "sum", name: here, difference: 0 } };
-    if (kindAt === "set" && (edit.kind === "add" || edit.kind === "remove")) {
-      const name = Keyeds.member(here, edit.value);
-      if (inner) heads.push(here);
-      return edit.kind === "add"
-        ? { heads, act: { kind: "put", name, value: null } }
-        : { heads, act: { kind: "take", name } };
-    }
-    if ((kindAt === "map" || kindAt === "set") && edit.kind === "reach" && inner) {
-      heads.push(here);
-      return { heads, act: { kind: "none", name: here } };
-    }
-    return unkeyed("edit its key does not take");
   }
 
   render(slots: readonly Slots[]): Value {

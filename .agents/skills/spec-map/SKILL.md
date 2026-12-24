@@ -114,7 +114,7 @@ Rules:
   `docs/spec/runtime/limits/fields.yaml`.
 - `chunk/` (plain kinds) and `fold/` (rich text, lists and trees of objects): `docs/spec/fields/conflicts.yaml`,
   `docs/spec/fields/merge.yaml`.
-- `id.rs` / `id.ts`, `mint.rs` / `mint.ts`, `key.rs` / `key.ts`: `docs/spec/fields/ids.yaml`,
+- `id.rs` / `id.ts`, `mint.rs`, `key.rs` / `key.ts`: `docs/spec/fields/ids.yaml`,
   `docs/spec/fields/kinds.yaml` (Diff: set member order).
 
 ### Device store and replication: `crates/storage/`, `crates/remote/`, `crates/lsm/`

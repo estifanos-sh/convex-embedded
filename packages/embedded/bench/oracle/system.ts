@@ -628,7 +628,7 @@ export class System {
     if (held.retracted === true) return;
     if (await System.#placed(opened, held, own)) {
       for (const ops of [held.ops, held.correction ?? []])
-        if (ops.length > 0) await opened.apply(ops, own, await opened.judge(ops, own));
+        if (ops.length > 0) await opened.write([{ edits: ops, own, judge: "bytes" }]);
       return;
     }
     const tie = writerTie(device.writer);
@@ -638,7 +638,7 @@ export class System {
       if (next === undefined) continue;
       const minted = Field.spell(opened.diff(next, Author.device(own), tie, device.offs), own);
       const ops = Addressed.decode(Addressed.encode(minted, tie), tie);
-      await opened.apply(ops, own, await opened.judge(ops, own));
+      await opened.write([{ edits: ops, own, judge: "bytes" }]);
     }
   }
 
@@ -646,7 +646,7 @@ export class System {
   static async #placed(this: void, opened: Field, held: Kept, own: number): Promise<boolean> {
     try {
       for (const ops of [held.ops, held.correction ?? []])
-        if (ops.length > 0) await opened.judge(ops, own);
+        if (ops.length > 0 && !(await opened.knows(ops, own))) return false;
       return true;
     } catch (error) {
       if (invariant(error) && message(error).includes("holds no incarnation")) return false;
@@ -689,7 +689,7 @@ export class System {
       const { next, intent } = this.#tokens.write(this.history.kind, view, pick, at);
       const minted = Field.spell(opened.diff(next, Author.device(own), tie, device.offs), own);
       const ops = Addressed.decode(Addressed.encode(minted, tie), tie);
-      await opened.apply(ops, own, await opened.judge(ops, own));
+      await opened.write([{ edits: ops, own, judge: "bytes" }]);
       return {
         record: {
           counter: device.counter + 1,
@@ -1324,7 +1324,7 @@ export class System {
         held.pair = this.#pair(opened, !unstarted, version);
         if (unstarted) held.seeded = digest(value);
         else delete held.seeded;
-        await opened.apply(held.ops, own, await opened.judge(held.ops, own));
+        await opened.write([{ edits: held.ops, own, judge: "bytes" }]);
       }
       await opened.all();
       return await opened.render();

@@ -5,8 +5,6 @@ import { Writer as Bytes } from "../../lib/writer";
 import type { Inc } from "./key";
 import { Rank } from "./rank";
 import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
-import type { Follow } from "../../../../../docs/spec/fields/log.yaml";
-import { point } from "../point";
 
 /** {@link Framed} */
 export interface Slot {
@@ -36,186 +34,12 @@ export class Slots {
     return left.length - right.length;
   }
 
-  static least(this: void, low: Uint8Array, high: Uint8Array): Uint8Array {
-    let shared = 0;
-    while (shared < low.length && shared < high.length && low[shared] === high[shared]) shared += 1;
-    return high.slice(0, shared + 1);
-  }
-
   static opens(this: void, name: Uint8Array, prefix: Uint8Array): boolean {
     return name.length >= prefix.length && prefix.every((byte, at) => name[at] === byte);
   }
 
-  static same(this: void, left: Value, right: Value): boolean {
-    return Slots.order(Slots.#spelled(left), Slots.#spelled(right)) === 0;
-  }
-
-  /** {@link Follow} */
-  static changed(this: void, was: Value | undefined, now: Value | undefined): boolean {
-    return was === undefined || now === undefined ? was !== now : !Slots.same(was, now);
-  }
-
-  static #spelled(value: Value): Uint8Array {
-    const out = new Bytes();
-    out.value(value);
-    return out.finish();
-  }
-
-  #search(name: Uint8Array): [boolean, number] {
-    const at = point(this.entries, (slot) => Slots.order(slot.name, name) < 0);
-    const slot = this.entries[at];
-    return [slot !== undefined && Slots.order(slot.name, name) === 0, at];
-  }
-
-  get(name: Uint8Array): Value | undefined {
-    return this.slot(name)?.value;
-  }
-
-  slot(name: Uint8Array): Slot | undefined {
-    const [found, at] = this.#search(name);
-    return found ? this.entries[at] : undefined;
-  }
-
   get live(): Slot[] {
     return this.entries.filter((slot) => slot.value !== undefined);
-  }
-
-  put(name: Uint8Array, value: Value, rank?: Rank): boolean {
-    const [found, at] = this.#search(name);
-    const slot = found ? this.entries[at] : undefined;
-    if (slot !== undefined) {
-      const [floor, strip] = Slots.#floored(slot, rank, false);
-      const same =
-        Slots.#floors(slot.floor, floor) &&
-        (slot.strip === true) === strip &&
-        slot.value !== undefined &&
-        Slots.same(slot.value, value);
-      slot.value = value;
-      Slots.#floor(slot, floor, strip);
-      return !same;
-    }
-    const added: Slot = { name, value };
-    Slots.#floor(added, rank, false);
-    this.entries.splice(at, 0, added);
-    return true;
-  }
-
-  reach(name: Uint8Array, head: Value): boolean {
-    const [found, at] = this.#search(name);
-    const slot = found ? this.entries[at] : undefined;
-    if (slot === undefined) {
-      this.entries.splice(at, 0, { name, value: head });
-      return true;
-    }
-    if (slot.value !== undefined) return false;
-    slot.value = head;
-    return true;
-  }
-
-  sum(name: Uint8Array, sum: bigint): boolean {
-    const [found, at] = this.#search(name);
-    const slot = found ? this.entries[at] : undefined;
-    if (slot === undefined) {
-      this.entries.splice(at, 0, { name, value: sum });
-      return true;
-    }
-    const same = slot.value === sum;
-    slot.value = sum;
-    return !same;
-  }
-
-  take(name: Uint8Array, rank?: Rank): boolean {
-    const [found, at] = this.#search(name);
-    const slot = found ? this.entries[at] : undefined;
-    if (slot === undefined) return rank !== undefined && this.marked(name, rank, false);
-    const [floor, strip] = Slots.#floored(slot, rank, false);
-    if (floor === undefined) {
-      this.entries.splice(at, 1);
-      return true;
-    }
-    const same =
-      slot.value === undefined && floor.equals(slot.floor) && (slot.strip === true) === strip;
-    slot.value = undefined;
-    Slots.#floor(slot, floor, strip);
-    return !same;
-  }
-
-  strip(prefix: Uint8Array, rank: Rank | undefined, above: Uint8Array[]): [number, number] {
-    const [, from] = this.#search(prefix);
-    let taken = 0;
-    let stood = 0;
-    let at = from;
-    for (let slot = this.entries[at]; slot !== undefined; slot = this.entries[at]) {
-      if (!Slots.opens(slot.name, prefix)) break;
-      for (
-        let mark = above.at(-1);
-        mark !== undefined && !Slots.opens(slot.name, mark);
-        mark = above.at(-1)
-      )
-        above.pop();
-      const outranks =
-        Slots.order(slot.name, prefix) !== 0 && rank !== undefined && !rank.admits(slot.floor);
-      if (outranks && slot.strip === true) above.push(slot.name);
-      const outranked = outranks || above.length > 0;
-      const floor = slot.floor;
-      const floored = floor !== undefined && (rank === undefined || !rank.moves(floor));
-      if (outranked) {
-        stood += 1;
-        at += 1;
-      } else if (floored) {
-        if (slot.value !== undefined) taken += 1;
-        slot.value = undefined;
-        at += 1;
-      } else {
-        this.entries.splice(at, 1);
-        taken += 1;
-      }
-    }
-    return [taken, stood];
-  }
-
-  marked(name: Uint8Array, rank: Rank, marking: boolean, head?: Value): boolean {
-    const [found, at] = this.#search(name);
-    const slot = found ? this.entries[at] : undefined;
-    if (slot === undefined) {
-      const added: Slot = { name, value: head };
-      Slots.#floor(added, rank, marking);
-      this.entries.splice(at, 0, added);
-      return true;
-    }
-    const [floor, strip] = Slots.#floored(slot, rank, marking);
-    const same =
-      Slots.#floors(slot.floor, floor) &&
-      (slot.strip === true) === strip &&
-      (slot.value === undefined
-        ? head === undefined
-        : head !== undefined && Slots.same(slot.value, head));
-    slot.value = head;
-    Slots.#floor(slot, floor, strip);
-    return !same;
-  }
-
-  /** {@link Framed} */
-  static #floored(
-    this: void,
-    held: Slot,
-    rank: Rank | undefined,
-    strip: boolean,
-  ): [Rank | undefined, boolean] {
-    return rank !== undefined && rank.moves(held.floor)
-      ? [rank, strip]
-      : [held.floor, held.strip === true];
-  }
-
-  static #floor(this: void, slot: Slot, floor: Rank | undefined, strip: boolean): void {
-    if (floor === undefined) delete slot.floor;
-    else slot.floor = floor;
-    if (strip) slot.strip = true;
-    else delete slot.strip;
-  }
-
-  static #floors(this: void, left: Rank | undefined, right: Rank | undefined): boolean {
-    return left === undefined ? right === undefined : left.equals(right);
   }
 
   write(out: Bytes): void {
@@ -247,13 +71,6 @@ export class Slots {
     const out = new Bytes();
     this.write(out);
     return out.finish();
-  }
-
-  clone(): Slots {
-    return new Slots(
-      this.number,
-      this.entries.map((slot) => ({ ...slot })),
-    );
   }
 
   static read(this: void, reader: Reader, number: Inc): Slots {

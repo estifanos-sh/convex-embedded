@@ -7,7 +7,6 @@ import { readRun, writeRun } from "./codec";
 import { indexed, type Names } from "./names";
 import { type Inc } from "./key";
 import { Rank } from "./rank";
-import { compareStrings } from "../values";
 import { point } from "../point";
 
 export class Ids {
@@ -18,23 +17,6 @@ export class Ids {
     public sets: Assigned[] = [],
   ) {}
 
-  #assignedAt(id: ItemId, key: string): readonly [boolean, number] {
-    const order = (set: Assigned): number => set.id.order(id) || compareStrings(set.key, key);
-    const at = point(this.sets, (set) => order(set) < 0);
-    const set = this.sets[at];
-    return [set !== undefined && order(set) === 0, at];
-  }
-
-  assigned(id: ItemId, key: string): Rank | undefined {
-    const [found, at] = this.#assignedAt(id, key);
-    return found ? this.sets[at]?.rank : undefined;
-  }
-
-  assign(id: ItemId, key: string, rank: Rank): void {
-    const [found, at] = this.#assignedAt(id, key);
-    this.sets.splice(at, found ? 1 : 0, { id, key, rank });
-  }
-
   static #found(
     this: void,
     held: readonly { readonly id: ItemId }[],
@@ -44,39 +26,9 @@ export class Ids {
     return [held[at]?.id.order(id) === 0, at];
   }
 
-  awaits(id: ItemId): Kept | undefined {
-    const [found, at] = Ids.#found(this.kept, id);
-    return found ? this.kept[at] : undefined;
-  }
-
-  keep(kept: Kept): void {
-    const [found, at] = Ids.#found(this.kept, kept.id);
-    this.kept.splice(at, found ? 1 : 0, kept);
-  }
-
-  met(id: ItemId): Kept | undefined {
-    const [found, at] = Ids.#found(this.kept, id);
-    return found ? this.kept.splice(at, 1)[0] : undefined;
-  }
-
   get(id: ItemId): Placed | undefined {
     const [found, at] = Ids.#found(this.entries, id);
     return found ? this.entries[at] : undefined;
-  }
-
-  set(placed: Placed): void {
-    const [found, at] = Ids.#found(this.entries, placed.id);
-    this.entries.splice(at, found ? 1 : 0, placed);
-  }
-
-  remove(id: ItemId): void {
-    const [found, at] = Ids.#found(this.entries, id);
-    if (found) this.entries.splice(at, 1);
-    const lo = this.sets.findIndex((set) => set.id.order(id) >= 0);
-    if (lo < 0) return;
-    let hi = lo;
-    while (this.sets[hi]?.id.order(id) === 0) hi++;
-    this.sets.splice(lo, hi - lo);
   }
 
   write(out: Bytes): void {
@@ -140,17 +92,6 @@ export class Ids {
     const out = new Bytes();
     this.write(out);
     return out.finish();
-  }
-
-  clone(): Ids {
-    return new Ids(
-      this.number,
-      this.entries.map((entry) =>
-        entry.node === undefined ? entry : { ...entry, node: entry.node.clone() },
-      ),
-      [...this.kept],
-      [...this.sets],
-    );
   }
 
   static read(this: void, reader: Reader, number: Inc): Ids {

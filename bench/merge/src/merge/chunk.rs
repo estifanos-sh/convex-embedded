@@ -1,24 +1,18 @@
-//! The chunk core's gates and the parity its TypeScript port is held to
-//! (`packages/embedded/bench/run.ts --race merge`):
+//! The chunk core's gates (`packages/embedded/bench/run.ts --race gates --rows parity`):
 //!
 //! - `chunk search <seeds>` runs the adversarial search over every config and prints one
-//!   line each, with a digest of every seed's final chunks and router. `bench/walker.ts chunk
-//!   search` prints the same lines;
-//! - `chunk marks <seeds>` runs the same search with mark ops and its mark oracle,
-//!   and `bench/walker.ts chunk marks` prints the same lines;
+//!   line each, with a digest of every seed's final chunks and router;
+//! - `chunk marks <seeds>` runs the same search with mark ops and its mark oracle;
 //! - `chunk hostile` folds one row naming 1,000,000 offsets over 10 chars in 10 segments, as a
-//!   delete and as a mark: the segments walked must not pass the segments held. `bench/walker.ts
-//!   chunk hostile` prints the same line;
+//!   delete and as a mark: the segments walked must not pass the segments held;
 //! - `chunk ahead` folds a session's return by hand in a text, a list and a tree: ahead deletes,
 //!   drops and moves before the rows that place what they name, a re-key between, then those rows;
-//!   each line is the view, the kept and met counts and a digest, `bench/walker.ts chunk ahead`
-//!   prints the same lines (`chunk/ahead.rs`);
+//!   each line is the view, the kept and met counts and a digest (`chunk/ahead.rs`);
 //! - `chunk markcost` counts typists with a mark every 20 and every 2 keystrokes: a mark's
 //!   documents a check within 1.5x at 10x keystrokes and at 10x writers; its spans, row bytes and
 //!   the mark section's bytes are a report;
 //! - `chunk codec` encodes chunks with mark sections from seeded stretches in any order, and rows
-//!   and answers, one line each with their bytes in hex; `bench/walker.ts chunk codec` prints the
-//!   same lines;
+//!   and answers, one line each with their bytes in hex;
 //! - `chunk keystrokes` counts typists with the real codec, its documents a check flat in writers (100
 //!   writers within 1.5x of 10 at the same keystrokes); chunk bytes a live char are a report;
 //! - `chunk containers` counts the spike's 2,000-node tree in its inline layout, its documents a
@@ -26,8 +20,7 @@
 //!   counts and its documents a check flat in writers; chunk bytes a check are a report;
 //! - `chunk lists <seeds>` runs the lists search (`lists.rs`) over every config with the
 //!   identity oracle and prints one line each, with a digest of every seed's final chunks, router
-//!   and id index.
-//!   `bench/walker.ts chunk lists` prints the same lines;
+//!   and id index;
 //! - `chunk listcost` counts the spike's lists with real chunks and whole-array writes at 2,000
 //!   and 20,000 items and 10 and 100 writers: documents an op within 1.5x of the spike's 3.85 and
 //!   within 1.5x at 10x items and at 10x writers, no duplicate, one move a moving write; and two
@@ -39,7 +32,7 @@
 //! - `chunk trees <seeds>` runs the trees search (`trees.rs`) over every config with the
 //!   identity oracle (each standing node once, its parent, key and value as the commit-order rule
 //!   says, the fold's flips the oracle's, every device's mirror the head) and prints one line
-//!   each. `bench/walker.ts chunk trees` prints the same lines;
+//!   each;
 //! - `chunk treecost` counts the spike's trees with real chunks and whole-tree writes
 //!   at 2,000 and 20,000 nodes and 10 and 100 writers: documents an op within 1.5x of the spike's
 //!   5.65 and within 1.5x at 10x nodes, nothing lost, duplicated or misplaced;
@@ -48,25 +41,21 @@
 //!   the nodes takes past 2x the steps a node;
 //! - `chunk keyed <seeds>` runs the keyed search (`keyed.rs`) over every config with
 //!   its intent oracle (a count the sum of every increment meant, each set member and value as the
-//!   last committed write meant it) and prints one line each. `bench/walker.ts chunk keyed`
-//!   prints the same lines;
+//!   last committed write meant it) and prints one line each;
 //! - `chunk keyedhostile` reads a count's difference at and past 2^53 - 1, reaches, unsets and
 //!   assigns a nested container's key and sums a count past 2^53, and a set member's key reads
 //!   back (empty and `__proto__` field names, only minimal int64 keys) while a commit timestamp
-//!   member is refused; `bench/walker.ts chunk keyedhostile` prints the same
-//!   line;
+//!   member is refused;
 //! - `chunk keyedcost` counts an object holding a set of 2,000 and 20,000 members written by 10
 //!   and 100 writers: documents an op within 1.5x at 10x members and at 10x writers, the count
 //!   and the set exact;
 //! - `chunk oracle <fixture> [plain]` folds the keyed register's Lean fixtures (`lean/fixtures`)
 //!   through the keyed containers in each commit order, rank order and device order, one line a
 //!   sequence as `lake exe oracle register` prints its folds (`chunk/oracle.rs`); `plain` folds every
-//!   record unframed, which must differ from the oracle. `bench/walker.ts chunk oracle` prints
-//!   the same lines;
+//!   record unframed, which must differ from the oracle;
 //! - `chunk kinds <seeds>` runs every kind's field, an object's nested containers among them,
 //!   through `fold::render` and `fold::diff` (`kinds.rs`): a lone writer's every write renders back
 //!   as written, and one line a config with a digest of every render, row and chunk.
-//!   `bench/walker.ts chunk kinds` prints the same lines;
 //!
 //! Each prints its report line last, the size beside its counted cause
 //! (`docs/engineering/size.yaml`: size is reported, never gated).

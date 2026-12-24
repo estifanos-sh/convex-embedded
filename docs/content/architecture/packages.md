@@ -48,7 +48,7 @@ itself.
 | `server`      | the deployment: the builders and the `push` and `pull` endpoints                                                                         | the component                                                              |
 | `component`   | the deployment: the Convex component and its tables                                                                                      | `sequence` and the engine's Wasm module                                    |
 | `keyrings`    | the deployment: the keyring functions of sealed fields, generated into `_embedded/keyrings.ts`                                           | the component                                                              |
-| `sequence`    | the deployment only: the chunk core's TypeScript port and the log's rows                                                                 | held to `crates/sequence` by `--race gates --rows parity`                  |
+| `sequence`    | the deployment only: the chunk core's render and codecs, the log's rows                                                                  | held to `crates/sequence` by `--race gates --rows parity`                  |
 | `schema`      | build time and the deployment; field disclosure and sealing also in the pack                                                             |                                                                            |
 | `contract`    | declarations `tools/generate.ts` evaluates; the wire check at run time                                                                   | generates parts of `binding`, `value`, `host`, `storage`, `seal`           |
 | `lib`         | everywhere: the codec, errors, hashing, ids, cursors, `Signal`, time, the sealed layouts                                                 | mirrors `value` and `seal`                                                 |
@@ -136,8 +136,8 @@ helpers' device side) and `server/device/` are the parts a device bundles.
 reads, each one component call under the caller's principal. The deployment authorizes and orders;
 members' devices verify.
 
-**`sequence/`.** What the component still runs of `crates/sequence` in TypeScript, the chunk core
-and the field log's rows, imported only by the component and the server. No device path imports it.
+**`sequence/`.** What the component still runs of `crates/sequence` in TypeScript, the chunk core's
+render and codecs and the field log's rows, imported only by the component and the server. No device path imports it.
 
 ## Build time
 

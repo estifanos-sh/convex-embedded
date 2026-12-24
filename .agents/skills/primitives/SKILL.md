@@ -168,9 +168,9 @@ name what you reused in the report. The per-edit hook reports a copy as you writ
 ### The sequence engine
 
 - **Files:** `crates/sequence` (`chunk/` keys, mint, `chunk::rank::Rank`, `fold/`, `diff`,
-  `codec`). The component runs `fold/` as WebAssembly (`component.rs`,
+  `codec`). The component runs `fold/` and `chunk/`'s correction, record and finish as WebAssembly (`component.rs`,
   `packages/embedded/src/component/sequenced/fold.ts`); `packages/embedded/src/sequence` still ports
-  `chunk/`, held to one output by `--race gates --rows parity`.
+  `chunk/`'s render and codecs, held to one output by `--race gates --rows parity`.
 - **For:** ordering chars and items by key, chunks by router, framed writes by `Rank` (principal,
   stamp, chain, room form, op).
 - **Cost:** O(log s) per insert within a chunk of at most 4,096; mint is LogootSplit.

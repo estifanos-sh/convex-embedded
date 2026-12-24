@@ -2,8 +2,7 @@
 //! into a router of chunks, and devices that hold the head they last received plus their own
 //! pending records in the keys they were authored in, minted again in the head's keys on every
 //! head (fix 3). Every inserted char is a unique scalar, so the oracle reads identities, not
-//! text, and a mark's oracle the identities its author saw. `packages/embedded/
-//! bench/walker/chunk.ts` is the same harness over the TypeScript core.
+//! text, and a mark's oracle the identities its author saw.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -37,7 +36,7 @@ pub(super) fn fault(error: sequence::Error) -> String {
     error.to_string()
 }
 
-/// The seeded generator, the same in both ports.
+/// The seeded generator.
 pub(super) struct Random(u32);
 
 impl Random {
@@ -369,7 +368,7 @@ impl Container {
             .ok_or_else(|| format!("a mark's id {id} no value chunk holds"))
     }
 
-    /// The chunks' bytes, the router's and the value chunks', FNV-1a, for the ports to compare.
+    /// The chunks' bytes, the router's and the value chunks', FNV-1a.
     pub(super) fn digest(&self, hash: &mut u32) -> Out<usize> {
         let mut bytes = 0;
         let mut out = value::Writer::new();
@@ -996,7 +995,7 @@ impl Dev {
 /// whose author saw that char, none when it cleared it.
 /// The id a device's view names a mark's value by, and [`Container::head`] the deployment's: the
 /// FNV-1a hash of its spelling's hex, so equal values share one whichever ids the field's value
-/// chunks gave them (`bench/walker/chunk.ts` names them alike).
+/// chunks gave them.
 pub(super) fn named(value: Option<&Value>) -> Option<u32> {
     let value = value?;
     let mut hash: u32 = 0x811c_9dc5;

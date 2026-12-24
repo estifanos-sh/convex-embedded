@@ -12,7 +12,6 @@ import { Valued } from "./valued";
 import type { Values as MarkValues } from "./values";
 import type { Diff, Rich } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Valued as Held } from "../../../../../docs/spec/fields/log.yaml";
-import { point } from "../point";
 
 /** {@link Held} */
 export interface Stretch {
@@ -128,76 +127,6 @@ export class Marks {
       out.push({ from, key, to, value: valueField(mark, "value") ?? null });
     }
     return [text, out];
-  }
-
-  open(at: number, n: number): Marks {
-    const out: Stretch[] = [];
-    for (const stretch of this.stretches) {
-      const end = stretch.start + stretch.len;
-      if (stretch.start >= at) out.push({ ...stretch, start: stretch.start + n });
-      else if (end > at) {
-        out.push({ ...stretch, len: at - stretch.start });
-        out.push({ ...stretch, start: at + n, len: end - at });
-      } else out.push(stretch);
-    }
-    return new Marks(out);
-  }
-
-  close(at: number, n: number): Marks {
-    const hi = at + n;
-    const moved = (edge: number): number => (edge >= hi ? edge - n : Math.min(edge, at));
-    const out: Stretch[] = [];
-    for (const stretch of this.stretches) {
-      const start = moved(stretch.start);
-      const len = moved(stretch.start + stretch.len) - start;
-      if (len > 0) out.push({ ...stretch, start, len });
-    }
-    return new Marks(out);
-  }
-
-  touching(ranges: readonly (readonly [number, number])[], key: string): number[] {
-    const found = this.stretches.filter((stretch) => {
-      if (stretch.len === 0 || stretch.key !== key) return false;
-      const range = ranges[point(ranges, ([at, len]) => at + len < stretch.start)];
-      return range !== undefined && range[0] <= stretch.start + stretch.len;
-    });
-    return found.sort((a, b) => a.start - b.start).map((stretch) => stretch.id);
-  }
-
-  paint(
-    ranges: readonly (readonly [number, number])[],
-    key: string,
-    id: number | undefined,
-  ): Marks {
-    if (ranges.length === 0) return this;
-    const kept: Stretch[] = [];
-    const own: Stretch[] = [];
-    for (const stretch of this.stretches) {
-      if (stretch.key !== key) {
-        kept.push(stretch);
-        continue;
-      }
-      const end = stretch.start + stretch.len;
-      let start = stretch.start;
-      for (const [lo, n] of ranges) {
-        const hi = lo + n;
-        if (hi <= start) continue;
-        if (lo >= end) break;
-        if (lo > start) own.push({ ...stretch, start, len: lo - start });
-        start = Math.max(start, hi);
-      }
-      if (start < end) own.push({ ...stretch, start, len: end - start });
-    }
-    if (id !== undefined) for (const [start, len] of ranges) own.push({ start, len, key, id });
-    own.sort((a, b) => a.start - b.start);
-    const merged: Stretch[] = [];
-    for (const stretch of own) {
-      const last = merged[merged.length - 1];
-      if (last !== undefined && last.start + last.len === stretch.start && last.id === stretch.id)
-        merged[merged.length - 1] = { ...last, len: last.len + stretch.len };
-      else merged.push(stretch);
-    }
-    return new Marks([...kept, ...merged]);
   }
 
   write(out: Bytes, chars: number): void {

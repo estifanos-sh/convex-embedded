@@ -1,14 +1,12 @@
-//! The kinds' parity through a field's render and diff (`fold::render`, `fold::diff`;
-//! `packages/embedded/bench/walker/chunkkinds.ts` is the TypeScript half, the same harness): a
-//! deployment holding one field of each kind as its containers (a root, and an object's nested
-//! text, rich text, list and tree each a container of its own, and each item's text and rich text in a list of
-//! texts and a tree of notes, docs/spec/fields/kinds.yaml, Composed), and writers that each round read the field's value, change it as an application
-//! would and write it whole: `fold::diff` against the round's views, rows read back from their
-//! bytes, then every container folded in a shuffled commit order, the field rendered through each
-//! fold's view after every record (`Fold::view`), the last such render the one after its finish. A
-//! lone writer's every write must render back as it was written, its marks painted and its new
-//! items' `_id`s aside; with more writers the digest of every render, row and chunk must match the
-//! TypeScript core's, line for line.
+//! The kinds' gate through a field's render and diff (`fold::render`, `fold::diff`): a deployment
+//! holding one field of each kind as its containers (a root, and an object's nested text, rich
+//! text, list and tree each a container of its own, and each item's text and rich text in a list of
+//! texts and a tree of notes, docs/spec/fields/kinds.yaml, Composed), and writers that each round
+//! read the field's value, change it as an application would and write it whole: `fold::diff`
+//! against the round's views, rows read back from their bytes, then every container folded in a
+//! shuffled commit order, the field rendered through each fold's view after every record
+//! (`Fold::view`), the last such render the one after its finish. A lone writer's every write must
+//! render back as it was written, its marks painted and its new items' `_id`s aside.
 
 use std::collections::HashMap;
 
@@ -920,6 +918,16 @@ fn changed(random: &mut Random, value: &Value, fresh: &mut usize) -> Out<Value> 
     Ok(Value::Object(out))
 }
 
+/// A text edited, now and then grown past a chunk, so that an item's text re-keys.
+fn grown(random: &mut Random, text: &str) -> String {
+    let mut out = edited(random, text);
+    if random.next() < 0.2 {
+        let at = random.below(ALPHABET.len());
+        out.push_str(&ALPHABET.get(at).copied().unwrap_or("a").repeat(BOUND.chars));
+    }
+    out
+}
+
 /// A list of texts with one item put, dropped, moved or its text edited.
 fn texted(random: &mut Random, value: Option<&Value>) -> Value {
     let mut out = items(value);
@@ -936,7 +944,7 @@ fn texted(random: &mut Random, value: Option<&Value>) -> Value {
     } else {
         let at = random.below(out.len());
         if let Some(item) = out.get_mut(at) {
-            let t = edited(random, &text(item.get("t")));
+            let t = grown(random, &text(item.get("t")));
             let mut fields = fields(Some(item));
             fields.insert("t", Value::String(t));
             *item = Value::Object(fields);
@@ -976,7 +984,7 @@ fn noted(random: &mut Random, value: Option<&Value>) -> Out<Value> {
     } else if let Some(node) = under.get_mut(*at) {
         let mut fields = fields(Some(node));
         if r < 0.8 {
-            let t = edited(random, &text(fields.get("t")));
+            let t = grown(random, &text(fields.get("t")));
             fields.insert("t", Value::String(t));
         } else {
             let body = enriched(random, fields.get("body"));
@@ -1183,6 +1191,8 @@ fn rounds(
     let kind = name.kind();
     let mut counters = vec![0_i64; writers];
     let mut fresh = 0;
+    // The last writer's record folds a round late, so it is keyed before that round's re-keys.
+    let mut late: Vec<(u32, Vec<Edited>, Value)> = Vec::new();
     for round in 0..count {
         let head = field.render()?;
         let mut records: Vec<(u32, Vec<Edited>, Value)> = Vec::with_capacity(writers);
@@ -1196,6 +1206,11 @@ fn rounds(
             )?;
             tally.edits += 1;
             records.push((own, edited, written));
+        }
+        if writers > 1 {
+            let lagging = records.pop();
+            records.append(&mut late);
+            late.extend(lagging);
         }
         let mut order: Vec<usize> = (0..records.len()).collect();
         for at in (1..order.len()).rev() {

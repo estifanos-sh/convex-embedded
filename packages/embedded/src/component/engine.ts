@@ -23,6 +23,7 @@ const VERB = {
   write: 6,
   settle: 7,
   correct: 8,
+  chunks: 9,
 } as const;
 
 const STATUS = { answered: 0, invariant: 1, limited: 2, invalid: 3 } as const;
@@ -76,10 +77,19 @@ export class Engine {
   }
 
   /** {@link Listed} */
+  static chunked(this: void, write: (out: Bytes) => void): Reader {
+    return Engine.#stateless("chunks", write);
+  }
+
+  /** {@link Listed} */
   static correct(this: void, write: (out: Bytes) => void): Reader {
+    return Engine.#stateless("correct", write);
+  }
+
+  static #stateless(verb: "correct" | "chunks", write: (out: Bytes) => void): Reader {
     const engine = Engine.#kept ?? new Engine();
     Engine.#kept = undefined;
-    const answered = engine.call("correct", write);
+    const answered = engine.call(verb, write);
     Engine.#kept = engine;
     return answered;
   }

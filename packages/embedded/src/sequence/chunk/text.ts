@@ -39,10 +39,6 @@ export class Text {
     return out;
   }
 
-  clone(): Text {
-    return new Text(this.segs.map((seg) => new Seg(seg.run, seg.off, seg.len, seg.text)));
-  }
-
   upper(router: Router, key: Key): number {
     return point(this.segs, (seg) => router.cmp(seg.key, key) <= 0);
   }

@@ -24,12 +24,6 @@ export class KeyMaps {
     this.#maps.delete(inc);
   }
 
-  clone(): KeyMaps {
-    const out = new KeyMaps();
-    for (const map of this.#maps.values()) out.insert(map);
-    return out;
-  }
-
   standing(run: Run, off: number): [Run, number] | undefined {
     let now: [Run, number] | undefined = [run, off];
     for (;;) {

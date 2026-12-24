@@ -2,11 +2,11 @@
 import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
-import type { Fold } from "../../sequence/chunk/fold";
 import { ItemId } from "../../sequence/chunk/items";
 import { Flat } from "../../sequence/flat";
 import type { Vertex } from "../../sequence/chunk/tree";
 import { equalValues, valueObject } from "../../sequence/values";
+import type { Draft } from "./draft";
 import { Runs } from "./runs";
 import type { Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Intervals } from "../../../../../docs/spec/fields/log.yaml";
@@ -53,7 +53,7 @@ export class Subtrees {
         this.#take(up);
   }
 
-  standing(fold: Fold): Vertex[] {
+  standing(draft: Draft): Vertex[] {
     const out: Vertex[] = [];
     const viewed = [...this.#viewed]
       .map((text) => this.#was.get(text))
@@ -61,7 +61,7 @@ export class Subtrees {
       .sort((a, b) => a.at - b.at);
     for (const was of viewed) {
       const id = ItemId.decode(was.id);
-      const placed = id === undefined ? undefined : fold.placed(id);
+      const placed = id === undefined ? undefined : draft.placed(id);
       if (id === undefined || placed === undefined)
         throw new EmbeddedInvariantError("chunked: a tree's node the index does not hold");
       out.push({

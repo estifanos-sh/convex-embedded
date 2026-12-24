@@ -368,7 +368,7 @@ fn fuzz(seed: u32, o: &Config, marks: bool) -> Out<Ran> {
 }
 
 /// One line a config: its failures by kind, what it re-keyed, and a digest of every seed's final
-/// chunks and router, which the TypeScript port must print the same.
+/// chunks and router.
 pub(super) fn search(o: &Config, seeds: u32, marks: bool) -> Out<serde_json::Value> {
     let mut failures = 0;
     let mut threw = 0;

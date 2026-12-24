@@ -44,45 +44,6 @@ export class Router {
     return entry;
   }
 
-  seat(made: ReadonlyMap<Inc, readonly Entry[]>): number {
-    const first = this.#entries.findIndex((entry) => made.has(entry.inc));
-    if (first < 0) {
-      const [inc] = made.keys();
-      if (inc === undefined) return 0;
-      throw new EmbeddedInvariantError(`sequence: the router holds no incarnation ${inc}`);
-    }
-    const entries: Entry[] = [];
-    let replaced = 0;
-    const stack: Entry[] = [];
-    for (const each of this.#entries) {
-      stack.push(each);
-      for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
-        const parts = made.get(entry.inc);
-        if (parts === undefined) {
-          entries.push(entry);
-          continue;
-        }
-        replaced += 1;
-        this.#ranks.delete(entry.inc);
-        for (let at = parts.length - 1; at >= 0; at--) {
-          const part = parts[at];
-          if (part !== undefined) stack.push({ ...part });
-        }
-      }
-    }
-    this.#entries.length = 0;
-    for (const entry of entries) this.#entries.push(entry);
-    if (replaced !== made.size)
-      throw new EmbeddedInvariantError(
-        "sequence: a re-key of an incarnation the router never held",
-      );
-    for (let rank = first; rank < this.#entries.length; rank++) {
-      const entry = this.#entries[rank];
-      if (entry !== undefined) this.#ranks.set(entry.inc, rank);
-    }
-    return this.#entries.length - first;
-  }
-
   cmp(a: Key, b: Key): number {
     const x = a.inc;
     const y = b.inc;

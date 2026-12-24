@@ -3,23 +3,21 @@ import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
 import { Chunk } from "../../sequence/chunk/codec";
-import { type Address, Fold, type Next, type Folded, type View } from "../../sequence/chunk/fold";
+import { type Address, Fold, type View } from "../../sequence/chunk/fold";
 import { type Item, ItemId } from "../../sequence/chunk/items";
 import { type Inc, Key, sameRun } from "../../sequence/chunk/key";
 import { Keyeds } from "../../sequence/chunk/keyed";
 import { PLAIN, keyedSpans } from "../../sequence/chunk/list";
 import type { KeyMaps } from "../../sequence/chunk/keymaps";
 import { Marks, type Stretches } from "../../sequence/chunk/marks";
-import type { Op } from "../../sequence/chunk/op";
-import type { Rank } from "../../sequence/chunk/rank";
 import type { Router } from "../../sequence/chunk/router";
 import { type Slot, Slots } from "../../sequence/chunk/slots";
 import { type Span } from "../../sequence/chunk/text";
 import { scalarUnit } from "../../sequence/chunk/scalars";
-import type { Applied } from "../../sequence/chunk/valued";
 import { equalValues, valueObject } from "../../sequence/values";
-import { BOUND, type Container } from "./container";
-import type { Follow, Named } from "../../../../../docs/spec/fields/log.yaml";
+import type { Container } from "./container";
+import { Draft, type Folded, type Stood } from "./draft";
+import type { Named } from "../../../../../docs/spec/fields/log.yaml";
 import type { Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 type Piece = { readonly chunk: Chunk } | { readonly from: number; readonly to: number };
@@ -42,7 +40,7 @@ const unread = (): never => {
 const sameKey = (a: Span, b: Span): boolean => a.off === b.off && sameRun(a.run, b.run);
 
 export class Part {
-  #fold: Fold;
+  #draft: Draft;
   readonly #before: Router;
 
   constructor(
@@ -51,90 +49,60 @@ export class Part {
     readonly maps: KeyMaps,
   ) {
     this.#before = container.router.clone();
-    this.#fold = this.#open();
+    this.#draft = this.#open();
   }
 
-  get fold(): Fold {
-    return this.#fold;
+  get draft(): Draft {
+    return this.#draft;
   }
 
-  #open(): Fold {
+  #open(): Draft {
     const container = this.container;
-    const fold = new Fold(
-      container.content,
+    return new Draft(
+      container.kind,
       container.router.clone(),
       this.maps,
       container.reader,
       container.index.clone(),
       container.directory.clone(),
-      container.kind,
       container.valued.clone(),
     );
-    fold.following();
-    return fold;
   }
 
-  record(ops: readonly Op[], own: number, rank?: Rank): Error | undefined {
-    this.#fold.ranked(rank);
-    try {
-      return this.#fold.record(ops, [own]);
-    } finally {
-      this.#fold.ranked(undefined);
-    }
-  }
-
-  /** {@link Follow} */
-  get applied(): readonly Op[] {
-    return this.#fold.applied;
-  }
-
-  /** {@link Follow} */
-  get whole(): boolean {
-    return this.#fold.whole;
-  }
-
-  /** {@link Follow} */
-  get floored(): boolean {
-    return this.#fold.floored;
-  }
-
-  undo(): void {
-    this.#fold.revert();
+  /** {@link Paged} */
+  stand(documents: readonly Stood[], same: boolean): void {
+    const { finished } = this.#draft;
+    if (same && finished !== undefined)
+      this.container.show(finished.chunks, finished.ids, finished.slots, finished.applied.written);
+    else
+      for (const { number, payload, bytes } of documents)
+        this.container.stand(number, payload, bytes);
   }
 
   get view(): View {
-    return this.#fold.view();
+    return this.#draft.view();
   }
 
-  finish(next: Next, version: number): { folded: Folded; applied: Applied } {
-    const folded = this.#fold.finish(BOUND, next, version);
-    const reader = this.container.reader;
-    const applied = folded.counts.empty
-      ? { written: [], dropped: [] }
-      : folded.valued.apply(
-          folded.counts,
-          (number) =>
-            folded.values.find((values) => values.number === number) ??
-            reader.values?.(number) ??
-            unread(),
-          BOUND,
-          next,
-          version,
-        );
+  /** {@link Paged} */
+  finish(): Folded {
+    const { finished, untouched } = this.#draft;
+    if (finished === undefined && !untouched)
+      throw new EmbeddedInvariantError("chunked: a container's records with no finish");
+    const folded = finished ?? this.#draft.unmoved;
     this.container.wrote(
       folded.chunks,
       folded.ids,
       folded.slots,
       folded.router,
-      folded.index,
-      folded.directory,
+      folded.index ?? this.container.index,
+      folded.directory ?? this.container.directory,
       folded.encoded,
-      applied.written,
+      folded.applied.written,
       folded.valued,
-      applied.dropped,
+      folded.applied.dropped,
     );
-    this.#fold = this.#open();
-    return { folded, applied };
+    this.#draft = this.#open();
+    return folded;
   }
 
   /** {@link Named} */
@@ -160,7 +128,7 @@ export class Part {
       at.set(entry.inc, [offset, offset + entry.chars]);
       offset += entry.chars;
     }
-    return this.#fold.router.entries.map((entry): Piece => {
+    return this.#draft.router.entries.map((entry): Piece => {
       const chunk = this.container.chunk(entry.inc);
       if (chunk !== undefined) return { chunk };
       const [from, to] = at.get(entry.inc) ?? unread();
@@ -222,7 +190,7 @@ export class Part {
             stretch.key,
             base + stretch.start,
             base + stretch.start + stretch.len,
-            this.#fold.named(stretch.id),
+            this.#draft.named(stretch.id),
           );
       base += piece.chunk.text.chars;
     }
@@ -253,7 +221,7 @@ export class Part {
     const out: Value[] = [];
     for (const piece of this.#pieces()) {
       if ("chunk" in piece) {
-        for (const item of Fold.listed(this.container.kind, [piece.chunk])) out.push(item);
+        for (const item of new Fold(this.container.kind).listed([piece.chunk])) out.push(item);
         continue;
       }
       for (let at = piece.from; at < piece.to; at++) out.push(old[at] ?? unread());
@@ -264,7 +232,7 @@ export class Part {
   #keyed(old: Value): Value {
     const keyeds = new Keyeds(this.container.kind);
     const olds = keyeds.entries(old);
-    const shelves = this.#fold.directory.shelves;
+    const shelves = this.#draft.directory.shelves;
     const entries: Slot[] = [];
     let at = 0;
     shelves.forEach((shelf, index) => {
@@ -306,8 +274,8 @@ export class Part {
     }
     const before = new Map<string, Keyed>();
     const after = new Map<string, Keyed>();
-    for (const entry of this.#fold.router.entries) {
-      if (!this.#fold.holds(entry.inc)) continue;
+    for (const entry of this.#draft.router.entries) {
+      if (!this.#draft.holds(entry.inc)) continue;
       const now = this.container.chunk(entry.inc) ?? unread();
       const was = Chunk.decodeList(this.container.bytes(entry.inc), entry.inc);
       for (const [key, item] of keyedSpans([was])) before.set(item.id.text, { key, item });
@@ -326,7 +294,7 @@ export class Part {
     const entries = (item: Item): Value =>
       item.keyed === undefined ? {} : keyeds.render([item.keyed]);
     const shown = (item: Item): Record<string, Value> => {
-      const fields = valueObject(Fold.node(item, undefined, declared)) ?? unread();
+      const fields = valueObject(new Fold(declared).node(item, undefined)) ?? unread();
       const out: Record<string, Value> = {};
       for (const [key, held] of Object.entries(fields)) if (held !== undefined) out[key] = held;
       return out;
@@ -356,7 +324,7 @@ export class Part {
       const later: Keyed[] = [];
       for (const each of placing) {
         const id = each.item.id.text;
-        const parentId = this.#fold.placed(each.item.id)?.node?.parent;
+        const parentId = this.#draft.placed(each.item.id)?.node?.parent;
         const parent = parentId === undefined ? root : branches.get(parentId.text);
         if (parent === undefined || !standing(parent)) {
           later.push(each);
@@ -385,13 +353,13 @@ export class Part {
   }
 
   #hang(parent: Branch, branch: Branch, key: Span, after: ReadonlyMap<string, Keyed>): void {
-    const router = this.#fold.router;
+    const router = this.#draft.router;
     const at = Key.char(key.run, key.off);
     const keyOf = (sibling: Branch): Key => {
       const held = after.get(sibling.id)?.key;
       if (held !== undefined) return Key.char(held.run, held.off);
       const id = ItemId.decode(sibling.id);
-      const placed = id === undefined ? undefined : this.#fold.placed(id);
+      const placed = id === undefined ? undefined : this.#draft.placed(id);
       if (placed === undefined)
         throw new EmbeddedInvariantError("chunked: a tree's node the index does not hold");
       return Key.char(placed.key.run, placed.key.off);

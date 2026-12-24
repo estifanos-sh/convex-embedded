@@ -8,7 +8,6 @@
 //! (docs/spec/runtime/limits/fields.yaml, Depth). At every fold: each standing node once, none lost or extra, its parent, key and
 //! value as the oracle's, and the fold's flips the oracle's.
 //!
-//! `packages/embedded/bench/walker/chunktrees.ts` is the same harness over the TypeScript core.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -1188,8 +1187,7 @@ fn fuzz(seed: u32, o: &Config) -> Out<Ran> {
 }
 
 /// One line a config: its failures by kind, what it folded, reverted, flipped, re-keyed and
-/// split, and a digest of every seed's final chunks, router and index, which the TypeScript port
-/// must print the same.
+/// split, and a digest of every seed's final chunks, router and index.
 pub(super) fn search(o: &Config, seeds: u32) -> Out<serde_json::Value> {
     let (mut failures, mut threw) = (0, 0);
     let mut first: Option<String> = None;

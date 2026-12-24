@@ -58,6 +58,7 @@ export class Container {
   readonly #slots = new Map<Inc, Slots>();
   readonly #values = new Map<Inc, MarkValues>();
   readonly #stored = new Map<Inc, Uint8Array>();
+  readonly #stood = new Set<Inc>();
   reads = 0;
   readonly missing = new Map<Inc, Payload>();
   /** {@link Named} */
@@ -75,7 +76,7 @@ export class Container {
     /** docs/spec/fields/kinds.yaml, Composed */
     readonly housed?: Address,
   ) {
-    this.content = Fold.content(kind);
+    this.content = new Fold(kind).content;
     if (head === undefined) return;
     this.#chunks.set(head.chunk.inc, head.chunk);
     this.#stored.set(head.chunk.inc, head.bytes);
@@ -93,7 +94,7 @@ export class Container {
     housed?: Address,
   ): Container {
     const routed = Router.read(new Reader(router));
-    const content = Fold.content(kind);
+    const content = new Fold(kind).content;
     const shelves = directory === undefined ? undefined : new Reader(directory);
     const index = listed(content) && shelves !== undefined ? Index.read(shelves) : new Index();
     const keyed =
@@ -142,7 +143,7 @@ export class Container {
   }
 
   static empty(this: void, kind: Kind, next: Next): Empty {
-    const content = Fold.content(kind);
+    const content = new Fold(kind).content;
     next.inc += 1;
     const number = next.inc;
     if (content === "keyed")
@@ -209,6 +210,7 @@ export class Container {
 
   get reader(): Required<Chunks> {
     return {
+      stored: (number) => (this.#stood.has(number) ? undefined : this.#stored.get(number)),
       read: (inc) => this.#reached(this.#chunks, inc, "chunk"),
       ids: (number) => this.#reached(this.#ids, number, "ids"),
       slots: (number) => this.#reached(this.#slots, number, "slots"),
@@ -344,7 +346,33 @@ export class Container {
   stand(number: Inc, part: Payload, bytes: Uint8Array): void {
     if (!this.holds(number, part))
       throw new EmbeddedInvariantError(`chunked: document ${number} stood before it was read`);
+    this.#stood.add(number);
     this.#decode(number, part, bytes);
+  }
+
+  /** {@link Paged} */
+  show(
+    chunks: readonly Chunk[],
+    ids: readonly Ids[],
+    slots: readonly Slots[],
+    values: readonly MarkValues[],
+  ): void {
+    for (const chunk of chunks) {
+      this.#stood.add(chunk.inc);
+      this.#chunks.set(chunk.inc, chunk);
+    }
+    for (const each of ids) {
+      this.#stood.add(each.number);
+      this.#ids.set(each.number, each);
+    }
+    for (const each of slots) {
+      this.#stood.add(each.number);
+      this.#slots.set(each.number, each);
+    }
+    for (const each of values) {
+      this.#stood.add(each.number);
+      this.#values.set(each.number, each);
+    }
   }
 
   moved(): { readonly inc: Inc; readonly holding: Payload; readonly bytes: Uint8Array }[] {
@@ -451,6 +479,7 @@ export class Container {
     valued: Valued = this.valued,
     dropped: readonly Inc[] = [],
   ): void {
+    this.#stood.clear();
     for (const chunk of chunks) {
       this.#chunks.set(chunk.inc, chunk);
       this.#stored.set(chunk.inc, encoded.get(chunk.inc) ?? chunk.encode());

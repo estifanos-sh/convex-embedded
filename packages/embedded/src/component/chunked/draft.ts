@@ -1,0 +1,540 @@
+/** docs/engineering/shape.yaml, Engines */
+import type { Value } from "convex/values";
+
+import { EmbeddedInvariantError } from "../../lib/error";
+import { Reader } from "../../lib/reader";
+import { Writer as Bytes } from "../../lib/writer";
+import { Chunk } from "../../sequence/chunk/codec";
+import { Counts } from "../../sequence/chunk/counts";
+import { type Bound, type Chunks, type Content, Fold, type View } from "../../sequence/chunk/fold";
+import { Ids } from "../../sequence/chunk/ids";
+import { Index } from "../../sequence/chunk/index";
+import type { ItemId } from "../../sequence/chunk/items";
+import { resolveRun, type Inc } from "../../sequence/chunk/key";
+import type { KeyMaps } from "../../sequence/chunk/keymaps";
+import { KeyMap } from "../../sequence/chunk/map";
+import { Names } from "../../sequence/chunk/names";
+import type { Node } from "../../sequence/chunk/node";
+import { type Op, readOps, writeOps } from "../../sequence/chunk/op";
+import type { Rank } from "../../sequence/chunk/rank";
+import { Router } from "../../sequence/chunk/router";
+import { Directory } from "../../sequence/chunk/shelves";
+import { Slots } from "../../sequence/chunk/slots";
+import type { Span } from "../../sequence/chunk/text";
+import { Valued, type Applied } from "../../sequence/chunk/valued";
+import { Values as MarkValues } from "../../sequence/chunk/values";
+import type { Kind } from "../../sequence/schema";
+import { Engine, writeKind } from "../engine";
+import type { Payload } from "./container";
+import { writeMaps } from "./correction";
+import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type {
+  Bounded,
+  Follow,
+  Hold,
+  Paged,
+  Valued as Held,
+} from "../../../../../docs/spec/fields/log.yaml";
+import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
+import type { Cost } from "../../../../../docs/spec/principles.yaml";
+
+const DOCS = ["chunk", "ids", "slots", "values"] as const;
+
+type Doc = (typeof DOCS)[number];
+
+const JUDGE = { none: 0, bytes: 1, held: 2 } as const;
+const REFUSED = [undefined, "held", "over"] as const;
+
+export interface Stood {
+  readonly number: Inc;
+  readonly payload: Payload;
+  readonly bytes: Uint8Array;
+}
+
+interface Residue {
+  readonly chunks: ReadonlySet<Inc>;
+  readonly ids: ReadonlySet<Inc>;
+  readonly changed: ReadonlySet<Inc>;
+  readonly slots: ReadonlySet<Inc>;
+  readonly restocked: ReadonlySet<Inc>;
+  readonly values: ReadonlySet<Inc>;
+  readonly counts: Counts;
+}
+
+export interface Folded {
+  readonly router: Router;
+  readonly index: Index | undefined;
+  readonly directory: Directory | undefined;
+  readonly valued: Valued;
+  readonly maps: readonly KeyMap[];
+  readonly chunks: readonly Chunk[];
+  readonly ids: readonly Ids[];
+  readonly slots: readonly Slots[];
+  readonly applied: Applied;
+  readonly encoded: ReadonlyMap<Inc, Uint8Array>;
+}
+
+export interface Change {
+  readonly draft: Draft | undefined;
+  readonly holder: { readonly draft: Draft; readonly id: ItemId } | undefined;
+  readonly ops: readonly Op[];
+}
+
+export interface Write {
+  readonly own: number;
+  readonly rank: Rank | undefined;
+  /** {@link Bounded} */
+  readonly judge: keyof typeof JUDGE;
+  readonly limit: number | undefined;
+  readonly changes: readonly Change[];
+}
+
+export interface Ran {
+  /** {@link Bounded} */
+  readonly refused: (typeof REFUSED)[number];
+  readonly bytes: number;
+  /** {@link Follow} */
+  readonly whole: boolean;
+  /** {@link Follow} */
+  readonly floored: boolean;
+  readonly applied: readonly { readonly change: number; readonly ops: readonly Op[] }[];
+}
+
+export interface Call {
+  readonly parts: readonly { readonly draft: Draft; readonly own: number | undefined }[];
+  readonly writes: readonly Write[];
+  readonly bytes: number;
+  readonly text: boolean;
+  readonly finish:
+    | { readonly bound: Bound; readonly version: number; readonly next: number }
+    | undefined;
+}
+
+export interface Outcome {
+  readonly ran: readonly Ran[];
+  readonly moved: ReadonlyMap<Draft, readonly Stood[]>;
+  /** {@link Paged} */
+  readonly same: boolean;
+  readonly next: number | undefined;
+}
+
+class Loan {
+  readonly #lent = new Map<string, { holding: Doc; number: Inc; bytes: Uint8Array }>();
+  #unheld: { readonly error: unknown } | undefined;
+
+  constructor(private readonly reader: Chunks) {}
+
+  lend(holding: Doc, number: Inc): void {
+    const key = `${holding} ${number}`;
+    if (this.#lent.has(key)) return;
+    try {
+      this.#lent.set(key, { holding, number, bytes: this.#read(holding, number) });
+    } catch (error) {
+      this.#unheld ??= { error };
+    }
+  }
+
+  /** {@link Cost} */
+  whole(): void {
+    if (this.#unheld !== undefined) throw this.#unheld.error;
+  }
+
+  bytes(holding: Doc, number: Inc): Uint8Array | undefined {
+    return this.#lent.get(`${holding} ${number}`)?.bytes;
+  }
+
+  write(out: Bytes): void {
+    for (const holding of DOCS) {
+      const lent = [...this.#lent.values()].filter((each) => each.holding === holding);
+      out.count(lent.length);
+      for (const each of lent) {
+        out.u32(each.number);
+        out.bytes(each.bytes);
+      }
+    }
+  }
+
+  #read(holding: Doc, number: Inc): Uint8Array {
+    const payload = holding === "values" ? "slots" : holding;
+    const stored = this.reader.stored?.(number, payload);
+    if (stored !== undefined) return stored;
+    switch (holding) {
+      case "chunk":
+        return this.reader.read(number).encode();
+      case "ids":
+        return this.#held(this.reader.ids?.(number)).encode();
+      case "slots":
+        return this.#held(this.reader.slots?.(number)).encode();
+      case "values":
+        return this.#held(this.reader.values?.(number)).encode();
+    }
+  }
+
+  #held<T>(document: T | undefined): T {
+    if (document === undefined)
+      throw new EmbeddedInvariantError("chunked: a document its container does not hold");
+    return document;
+  }
+}
+
+export class Draft {
+  readonly content: Content;
+  #valued: Valued;
+  #residue: Residue = {
+    chunks: new Set(),
+    ids: new Set(),
+    changed: new Set(),
+    slots: new Set(),
+    restocked: new Set(),
+    values: new Set(),
+    counts: new Counts(),
+  };
+  #finished: Folded | undefined;
+
+  constructor(
+    readonly kind: Kind,
+    readonly router: Router,
+    readonly maps: KeyMaps,
+    private readonly reader: Chunks,
+    private readonly index?: Index,
+    readonly directory: Directory = new Directory(),
+    valued: Valued = new Valued(),
+  ) {
+    this.content = new Fold(kind).content;
+    this.#valued = valued;
+  }
+
+  get finished(): Folded | undefined {
+    return this.#finished;
+  }
+
+  get untouched(): boolean {
+    const { chunks, ids, changed, slots, restocked, values, counts } = this.#residue;
+    return (
+      chunks.size + ids.size + changed.size + slots.size + restocked.size + values.size === 0 &&
+      counts.counts.size === 0
+    );
+  }
+
+  get unmoved(): Folded {
+    return {
+      router: this.router,
+      index: this.index,
+      directory: this.directory,
+      valued: this.#valued,
+      maps: [],
+      chunks: [],
+      ids: [],
+      slots: [],
+      applied: { written: [], dropped: [] },
+      encoded: new Map(),
+    };
+  }
+
+  /** {@link Paged} */
+  chunk(inc: Inc): Chunk {
+    this.router.rank(inc);
+    const read = this.reader.read(inc);
+    this.stand(inc, read);
+    return read;
+  }
+
+  holds(inc: Inc): boolean {
+    return this.#residue.chunks.has(inc);
+  }
+
+  current(span: Span, names: readonly number[]): Span[] {
+    return this.maps.current(
+      { run: resolveRun(span.run, names), off: span.off, len: span.len },
+      Number.MAX_SAFE_INTEGER,
+      new Set(),
+    );
+  }
+
+  placed(id: ItemId): { readonly key: Span; readonly node: Node | undefined } | undefined {
+    const entry = this.#ids(this.#indexed.find(id)).get(id);
+    if (entry === undefined) return undefined;
+    const pieces = this.maps.current(
+      { run: entry.run, off: entry.off, len: 1 },
+      Number.MAX_SAFE_INTEGER,
+      new Set(),
+    );
+    const key = pieces[0];
+    if (key === undefined || pieces.length !== 1)
+      throw new EmbeddedInvariantError(
+        "sequence: an item's key that is not one key of the standing incarnations",
+      );
+    return { key, node: entry.node };
+  }
+
+  /** {@link Depth} */
+  view(): View {
+    const chunks = this.router.entries.map(({ inc }) => this.reader.read(inc));
+    const listed = this.content === "list" || this.content === "tree";
+    const ids = (listed ? this.#indexed.shelves : []).map(({ number }) => this.#ids(number));
+    const slots = (this.content === "keyed" ? this.directory.shelves : []).map(({ number }) => {
+      const held = this.reader.slots?.(number);
+      if (held === undefined) throw new EmbeddedInvariantError("chunked: a field with no slots");
+      return held;
+    });
+    const values = (this.content === "marks" ? this.#valued.shelves : []).map(({ number }) =>
+      this.#values(number),
+    );
+    return { router: this.router, maps: this.maps, chunks, ids, slots, values };
+  }
+
+  /** {@link Held} */
+  named(id: number): Value {
+    const number = this.#valued.find(id);
+    if (number === undefined)
+      throw new EmbeddedInvariantError("chunked: a rich text's value chunk");
+    return Valued.lookup([this.#values(number)], id);
+  }
+
+  /** {@link Hold} {@link Paged} */
+  stand(inc: Inc, stored: Chunk): void {
+    if (this.holds(inc)) return;
+    if (this.content === "marks") this.#residue.counts.count(stored, -1);
+    this.#residue = { ...this.#residue, chunks: new Set([...this.#residue.chunks, inc]) };
+  }
+
+  /** {@link Bounded} {@link Framed} {@link Follow} {@link Paged} */
+  static write(this: void, call: Call): Outcome {
+    const at = new Map(call.parts.map(({ draft }, index) => [draft, index]));
+    const loans = call.parts.map(({ draft }) => new Loan(draft.reader));
+    for (const write of call.writes)
+      for (const { draft, ops } of write.changes)
+        if (draft !== undefined)
+          draft.#lend(loans[at.get(draft) as number] as Loan, ops, write.own);
+    call.parts.forEach(({ draft }, part) => {
+      const loan = loans[part] as Loan;
+      draft.#lendValues(loan);
+      if (call.finish !== undefined) draft.#lendResidue(loan);
+    });
+    for (const loan of loans) loan.whole();
+    const index = (draft: Draft): number => {
+      const found = at.get(draft);
+      if (found === undefined)
+        throw new EmbeddedInvariantError("chunked: a record names a container the call left out");
+      return found;
+    };
+    for (;;) {
+      const reader = Engine.chunked((out) => {
+        out.bool(call.finish !== undefined);
+        if (call.finish !== undefined) {
+          const { bound, version, next } = call.finish;
+          for (const size of [bound.bytes, bound.chars, bound.runs, version, next]) out.u32(size);
+        }
+        out.bool(call.text);
+        out.i64(call.bytes);
+        out.count(call.parts.length);
+        call.parts.forEach(({ draft, own }, part) => {
+          writeKind(out, draft.kind);
+          out.bool(own !== undefined);
+          if (own !== undefined) out.u32(own);
+          writeMaps(out, draft.maps);
+          draft.#lentState(out, loans[part] as Loan);
+        });
+        out.count(call.writes.length);
+        for (const write of call.writes) {
+          out.u32(write.own);
+          out.bool(write.rank !== undefined);
+          write.rank?.write(out);
+          out.byte(JUDGE[write.judge]);
+          out.bool(write.limit !== undefined);
+          if (write.limit !== undefined) out.i64(write.limit);
+          out.count(write.changes.length);
+          for (const { draft, holder, ops } of write.changes) {
+            out.bool(draft !== undefined);
+            if (draft !== undefined) out.u32(index(draft));
+            out.bool(holder !== undefined);
+            if (holder !== undefined) {
+              out.u32(index(holder.draft));
+              out.str(holder.id.text);
+            }
+            if (draft !== undefined)
+              out.bytes(Bytes.encode((inner) => writeOps(inner, ops, new Names(1, 1))));
+          }
+        }
+      });
+      if (reader.byte() === 0) return Draft.#outcome(call, loans, reader);
+      for (let n = reader.count(); n > 0; n--) {
+        const loan = loans[reader.u32()];
+        const holding = DOCS[reader.byte()];
+        const number = reader.u32();
+        if (loan === undefined || holding === undefined)
+          throw new EmbeddedInvariantError("chunked: the engine named no document");
+        if (loan.bytes(holding, number) !== undefined)
+          throw new EmbeddedInvariantError(`chunked: the engine asked twice for ${holding}`);
+        loan.lend(holding, number);
+      }
+      for (const loan of loans) loan.whole();
+    }
+  }
+
+  static #outcome(call: Call, loans: readonly Loan[], reader: Reader): Outcome {
+    const ran = Array.from({ length: reader.count() }, (): Ran => {
+      const refused = REFUSED[reader.byte()];
+      const bytes = reader.i64();
+      const [whole, floored] = [reader.bool(), reader.bool()];
+      const applied = Array.from({ length: reader.count() }, () => ({
+        change: reader.u32(),
+        ops: Reader.whole(reader.bytes(), (inner) => readOps(inner, new Names(1, 1))),
+      }));
+      return { refused, bytes, whole, floored, applied };
+    });
+    const [finishing, split] = [reader.bool(), reader.bool()];
+    const moved = new Map<Draft, Stood[]>();
+    call.parts.forEach(({ draft }, part) => {
+      moved.set(draft, draft.#recorded(reader, loans[part] as Loan));
+    });
+    if (!finishing) return { ran, moved, same: false, next: undefined };
+    const next = reader.u32();
+    for (const { draft } of call.parts) draft.#finished = draft.#finishedRead(reader);
+    return { ran, moved, same: !split, next };
+  }
+
+  #lend(loan: Loan, ops: readonly Op[], own: number): void {
+    const listed = this.content === "list" || this.content === "tree";
+    for (const op of ops) {
+      for (const span of op.spans)
+        for (const { run } of this.current(span, [own])) {
+          const inc = run[0]?.kind === "inc" ? run[0].inc : undefined;
+          if (inc !== undefined && this.router.holds(inc)) loan.lend("chunk", inc);
+        }
+      const inner = op.kind === "ahead" ? op.op : op;
+      if (!listed) continue;
+      if (inner.kind === "drop" || inner.kind === "set" || inner.kind === "move")
+        loan.lend("ids", this.#indexed.find(inner.id.resolved([own])));
+      if (inner.kind === "put" || inner.kind === "nest")
+        for (const { id } of inner.items) loan.lend("ids", this.#indexed.find(id.resolved([own])));
+    }
+  }
+
+  /** {@link Held} */
+  #lendValues(loan: Loan): void {
+    if (this.content !== "marks") return;
+    for (const { number } of this.#valued.shelves) loan.lend("values", number);
+  }
+
+  #lendResidue(loan: Loan): void {
+    for (const inc of this.#residue.chunks) loan.lend("chunk", inc);
+    for (const number of this.#residue.ids) loan.lend("ids", number);
+    for (const number of this.#residue.slots) loan.lend("slots", number);
+    for (const number of this.#residue.values) loan.lend("values", number);
+  }
+
+  #lentState(out: Bytes, loan: Loan): void {
+    out.bytes(Bytes.encode((inner) => this.router.write(inner)));
+    const shelves = this.#shelves();
+    out.bool(shelves !== undefined);
+    if (shelves !== undefined) out.bytes(shelves);
+    const { chunks, ids, changed, slots, restocked, values, counts } = this.#residue;
+    const numbers = (of: ReadonlySet<number>): void => {
+      out.count(of.size);
+      for (const number of of) out.u32(number);
+    };
+    for (const each of [chunks, ids, changed, slots, restocked, values]) numbers(each);
+    out.count(counts.counts.size);
+    for (const [id, count] of counts.counts) {
+      out.u32(id);
+      out.i64(count);
+    }
+    numbers(counts.given);
+    loan.write(out);
+  }
+
+  #recorded(reader: Reader, loan: Loan): Stood[] {
+    const numbers = (): Set<number> =>
+      new Set(Array.from({ length: reader.count() }, () => reader.u32()));
+    const [chunks, ids, changed] = [numbers(), numbers(), numbers()];
+    const [slots, restocked, values] = [numbers(), numbers(), numbers()];
+    const counts = new Counts();
+    for (let n = reader.count(); n > 0; n--) counts.counts.set(reader.u32(), reader.i64());
+    for (const id of numbers()) counts.given.add(id);
+    this.#residue = { chunks, ids, changed, slots, restocked, values, counts };
+    this.#valued = Reader.whole(reader.bytes(), Valued.read);
+    const moved: Stood[] = [];
+    for (let n = reader.count(); n > 0; n--) {
+      const { holding, number, bytes } = Draft.#document(reader);
+      const lent = loan.bytes(holding, number);
+      if (lent !== undefined && Draft.#same(bytes, lent)) continue;
+      moved.push({ number, payload: holding === "values" ? "slots" : holding, bytes });
+    }
+    return moved;
+  }
+
+  #finishedRead(reader: Reader): Folded {
+    const router = Reader.whole(reader.bytes(), Router.read);
+    const shelves = reader.bytes();
+    const listed = this.content === "list" || this.content === "tree";
+    const index = listed ? Reader.whole(shelves, Index.read) : undefined;
+    const directory = this.content === "keyed" ? Reader.whole(shelves, Directory.read) : undefined;
+    const valued =
+      this.content === "marks" ? Reader.whole(shelves, Valued.read) : this.#valued.clone();
+    const maps = Array.from({ length: reader.count() }, () =>
+      Reader.whole(reader.bytes(), KeyMap.read),
+    );
+    const chunks: Chunk[] = [];
+    const ids: Ids[] = [];
+    const slots: Slots[] = [];
+    const written: MarkValues[] = [];
+    const encoded = new Map<Inc, Uint8Array>();
+    for (let n = reader.count(); n > 0; n--) {
+      const { holding, number, bytes } = Draft.#document(reader);
+      encoded.set(number, bytes);
+      if (holding === "ids") ids.push(Ids.decode(bytes, number));
+      else if (holding === "slots") slots.push(Slots.decode(bytes, number));
+      else if (holding === "values") written.push(MarkValues.decode(bytes, number));
+      else if (listed) chunks.push(Chunk.decodeList(bytes, number));
+      else chunks.push(Chunk.decode(bytes, number));
+    }
+    const dropped = Array.from({ length: reader.count() }, () => reader.u32());
+    const applied = { written, dropped };
+    return { router, index, directory, valued, maps, chunks, ids, slots, applied, encoded };
+  }
+
+  get #indexed(): Index {
+    if (this.index === undefined)
+      throw new EmbeddedInvariantError("sequence: a container with no id index");
+    return this.index;
+  }
+
+  #ids(number: Inc): Ids {
+    const held = this.reader.ids?.(number);
+    if (held === undefined)
+      throw new EmbeddedInvariantError("sequence: a container with no id index");
+    return held;
+  }
+
+  #values(number: Inc): MarkValues {
+    const held = this.reader.values?.(number);
+    if (held === undefined) throw new EmbeddedInvariantError("chunked: a rich text's value chunk");
+    return held;
+  }
+
+  #shelves(): Uint8Array | undefined {
+    switch (this.content) {
+      case "text":
+        return undefined;
+      case "keyed":
+        return Bytes.encode((out) => this.directory.write(out));
+      case "marks":
+        return Bytes.encode((out) => this.#valued.write(out));
+      case "list":
+      case "tree":
+        return Bytes.encode((out) => this.#indexed.write(out));
+    }
+  }
+
+  static #document(reader: Reader): { holding: Doc; number: Inc; bytes: Uint8Array } {
+    const holding = DOCS[reader.byte()];
+    if (holding === undefined)
+      throw new EmbeddedInvariantError("chunked: the engine named no document kind");
+    return { holding, number: reader.u32(), bytes: reader.bytes() };
+  }
+
+  static #same(a: Uint8Array, b: Uint8Array): boolean {
+    return a.length === b.length && a.every((byte, at) => b[at] === byte);
+  }
+}

@@ -24,33 +24,6 @@ export class Rank {
     return new Hasher(Domain.ROOM_RANK).text(name).finish().subarray(0, PRINCIPAL);
   }
 
-  at(op: number): Rank {
-    return new Rank(this.principal, this.room, op);
-  }
-
-  admits(floor: Rank | undefined): boolean {
-    if (floor === undefined || !Rank.#same(floor.principal, this.principal)) return true;
-    return this.#order(floor) > 0;
-  }
-
-  moves(floor: Rank | undefined): boolean {
-    return floor === undefined || Rank.#same(floor.principal, this.principal);
-  }
-
-  equals(other: Rank | undefined): boolean {
-    return (
-      other !== undefined && Rank.#same(this.principal, other.principal) && this.#order(other) === 0
-    );
-  }
-
-  #order(other: Rank): number {
-    return this.room.compare(other.room) || this.op - other.op;
-  }
-
-  static #same(this: void, left: Uint8Array, right: Uint8Array): boolean {
-    return left.length === right.length && left.every((byte, at) => right[at] === byte);
-  }
-
   write(out: Bytes): void {
     out.raw(this.principal);
     out.u32(this.room.era.successions);

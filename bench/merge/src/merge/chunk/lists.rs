@@ -9,7 +9,6 @@
 //!
 //! The `key` control routes a drop, a move and a set by the key their author saw, a move as a
 //! drop there and a put under a new id (the spike's "key only" arm): it must fail.
-//! `packages/embedded/bench/walker/chunklists.ts` is the same harness over the TypeScript core.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -307,8 +306,8 @@ impl List {
         Ok(())
     }
 
-    /// The router's, the directory's, every chunk's and every index chunk's bytes, FNV-1a, for
-    /// the ports to compare: the chunk bytes and the index bytes.
+    /// The router's, the directory's, every chunk's and every index chunk's bytes, FNV-1a:
+    /// the chunk bytes and the index bytes.
     pub(super) fn digest(&self, hash: &mut u32) -> Out<(usize, usize)> {
         let mut out = value::Writer::new();
         self.router.write(&mut out);
@@ -1321,7 +1320,7 @@ fn fuzz(seed: u32, o: &Config) -> Out<Ran> {
 }
 
 /// One line a config: its failures by kind, what it folded, re-keyed and split, and a digest of
-/// every seed's final chunks, router and index, which the TypeScript port must print the same.
+/// every seed's final chunks, router and index.
 pub(super) fn search(o: &Config, seeds: u32) -> Out<serde_json::Value> {
     let (mut failures, mut threw) = (0, 0);
     let mut first: Option<String> = None;

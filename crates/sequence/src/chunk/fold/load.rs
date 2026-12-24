@@ -132,7 +132,7 @@ impl Fold<'_> {
             let chunk = self
                 .held
                 .take(inc, &mut self.reads, &mut || self.reader.read(inc))?;
-            if self.content == Content::Marks {
+            if self.content == Content::Marks && !self.resumed.contains(&inc) {
                 self.counts.count(chunk, -1);
             }
         }
@@ -169,11 +169,15 @@ impl Fold<'_> {
             applied.whole = true;
             applied.floored = false;
         }
+        let mut lacking = None;
         for (at, op) in ops.iter().enumerate() {
             self.op = u32::try_from(at).unwrap_or(u32::MAX);
-            self.step(op, names)?;
+            match self.step(op, names) {
+                Err(error @ Error::Absent(_)) => drop(lacking.get_or_insert(error)),
+                ran => ran?,
+            }
         }
-        Ok(None)
+        lacking.map_or(Ok(None), Err)
     }
 
     /// docs/spec/fields/log.yaml, Follow

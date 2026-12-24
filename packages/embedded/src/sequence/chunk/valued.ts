@@ -3,8 +3,6 @@ import type { Value } from "convex/values";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
-import type { Counts } from "./counts";
-import type { Bound, Next } from "./fold";
 import type { Inc } from "./key";
 import { Values } from "./values";
 import { point } from "../point";
@@ -30,11 +28,6 @@ export class Valued {
     readonly shelves: Shelf[] = [],
   ) {}
 
-  give(last: number): number {
-    this.given = Math.max(this.given, last) + 1;
-    return this.given;
-  }
-
   static empty(this: void, number: Inc): Valued {
     return new Valued(0, [{ number, first: 1, version: 0 }]);
   }
@@ -42,83 +35,6 @@ export class Valued {
   find(id: number): Inc | undefined {
     const lo = point(this.shelves, (shelf) => shelf.first <= id);
     return this.shelves[Math.max(lo - 1, 0)]?.number;
-  }
-
-  reached(counts: Counts): Inc[] {
-    const out = new Set<Inc>();
-    for (const [id] of counts.changed) {
-      const number = this.find(id);
-      if (number !== undefined) out.add(number);
-    }
-    return [...out].sort((a, b) => a - b);
-  }
-
-  apply(
-    counts: Counts,
-    read: (number: Inc) => Values,
-    bound: Bound,
-    next: Next,
-    version: number,
-  ): Applied {
-    const held = new Map<Inc, Values>();
-    for (const [id, count] of counts.changed) {
-      const number = this.find(id) ?? unvalued();
-      let values = held.get(number);
-      if (values === undefined) held.set(number, (values = read(number)));
-      const at = values.place(id);
-      const entry = values.entries[at];
-      if (entry?.id !== id) return unvalued();
-      const refs = entry.refs + count;
-      if (refs < 0) return unvalued();
-      entry.refs = refs;
-    }
-    for (const values of held.values())
-      values.entries = values.entries.filter((entry) => entry.refs > 0);
-    const written: Values[] = [];
-    const dropped: Inc[] = [];
-    if (held.size === 0) return { written, dropped };
-    let count = this.shelves.length;
-    const placed = new Map<Inc, Shelf[]>();
-    for (const [number, values] of [...held].sort((a, b) => a[0] - b[0])) {
-      if (values.entries.length === 0 && count > 1) {
-        count -= 1;
-        placed.set(number, []);
-        dropped.push(number);
-        continue;
-      }
-      const pending = [values];
-      const made: Values[] = [];
-      for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
-        if (each.entries.length < 2 || each.encode().length <= bound.bytes) {
-          made.push(each);
-          continue;
-        }
-        const half = each.entries.splice(each.entries.length >> 1);
-        next.inc += 1;
-        pending.push(new Values(next.inc, half), each);
-      }
-      count += made.length - 1;
-      placed.set(
-        number,
-        made.map((each) => ({ number: each.number, first: each.entries[0]?.id ?? 0, version })),
-      );
-      written.push(...made);
-    }
-    const shelves: Shelf[] = [];
-    for (const shelf of this.shelves) {
-      const parts = placed.get(shelf.number);
-      if (parts === undefined) {
-        shelves.push(shelf);
-        continue;
-      }
-      placed.delete(shelf.number);
-      const [part, ...rest] = parts;
-      if (part !== undefined) shelves.push({ ...part, first: shelf.first }, ...rest);
-    }
-    this.shelves.length = 0;
-    for (const shelf of shelves) this.shelves.push(shelf);
-    if (placed.size > 0) return unvalued();
-    return { written, dropped };
   }
 
   clone(): Valued {
