@@ -317,7 +317,7 @@ export class QueryRun {
       db: capture,
       meta: {
         ...(evaluation?.pin(ctx.meta) ?? ctx.meta),
-        getTransactionMetrics: () => turn.after(metrics),
+        getTransactionMetrics: () => turn.after(async () => Meter.shown(await metrics())),
       },
       storage: {
         ...ctx.storage,

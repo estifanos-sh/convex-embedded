@@ -481,8 +481,9 @@ Text:
     file storage, `868554ba04ea5fe1b4c4b88136146865eeee3432`; a call's arguments and a return
     past their bound are refused in Convex's text too. The limit a refusal names is Convex's own, or
     the one an application's `transactionLimits` set; a reserve of Embedded's own (Page, Replay)
-    is counted in the `used` the run is shown, never named. The device's meter refuses with that
-    text and the deployment recognises the limit a refusal names by the phrase it opens with.
+    is counted in the `used` the run is shown, which never passes the limit, and never named. The
+    device's meter refuses with that text and the deployment recognises the limit a refusal names
+    by the phrase it opens with.
   from: [Convex, principles.Convex]
 
 Worded:

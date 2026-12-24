@@ -373,6 +373,17 @@ export class Meter {
     return out;
   }
 
+  /** {@link Text}: the metrics an application's handler is shown, `used` never past Convex's limit,
+   * as Convex's own `getTransactionMetrics` never shows it. */
+  static shown(this: void, metrics: TransactionMetrics): TransactionMetrics {
+    const out = { ...metrics };
+    for (const metric of Limit.METRICS) {
+      const { used, remaining } = metrics[metric];
+      out[metric] = { used: Math.min(used, Math.max(0, Limit.OF[metric] - remaining)), remaining };
+    }
+    return out;
+  }
+
   /** {@link Snapshot} */
   static spent(this: void, metrics: TransactionMetrics, read: Read): TransactionMetrics {
     const spend = (metric: keyof Read) => ({

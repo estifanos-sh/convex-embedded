@@ -6915,6 +6915,25 @@ export class Replay {
     });
   }
 
+  /** docs/spec/runtime/limits/transactions.yaml, Text: an open of `topped`, whose handler reads
+   * past the ranges its metrics show it, is shown no more than Convex's limit. */
+  async topped(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      const answer = await this.#landed(`${Transport.READS}/notes:topped`, {
+        [Transport.READ]: { kind: "open" },
+        [Transport.ARGS]: {},
+      });
+      if (valueField(answer, "result") !== "within")
+        this.#red(
+          "refused",
+          `topped, reading past the index ranges its metrics show, answered ${JSON.stringify(answer, int64s).slice(0, 300)}, not metrics within Convex's limit`,
+        );
+    });
+  }
+
   /** docs/spec/errors/codes.yaml, Forged: a page of `listed`, whose handler throws a `ConvexError`
    * naming `EMBEDDED_COMMIT_INDETERMINATE`, answered the application's error, no code of it. */
   async listed(): Promise<Failure | undefined> {

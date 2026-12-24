@@ -4967,6 +4967,7 @@ export class Growth {
       ...(await new Replay(SEED).rewritten()),
       ...(await new Replay(SEED).ended()),
       ...(await new Replay(SEED).skimmed()),
+      ...(await new Replay(SEED).topped()),
       ...(await new Replay(SEED).journaled()),
       ...(await new Replay(SEED).exhausted()),
       ...(await new Replay(SEED).cut()),

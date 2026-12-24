@@ -354,6 +354,7 @@ const NAMES = [
   "repeated",
   "admitted",
   "skimmed",
+  "topped",
   "branched",
   "idle",
   "budgeted",
@@ -557,6 +558,7 @@ const QUERIES: ReadonlySet<string> = new Set([
   "inherited",
   "paged",
   "skimmed",
+  "topped",
 ]);
 const memoed = makeFunctionReference<"mutation", { tallies: string[] }, null>("notes:memoed");
 const unmemoed = makeFunctionReference<"mutation", { tallies: string[] }, null>("notes:unmemoed");
@@ -2507,6 +2509,26 @@ const notes = {
       const padding = "x".repeat(pad * read.page.length);
       if (drawn !== true) return { ...read, pad: padding };
       return { ...read, pad: padding, drawn: [Math.random(), crypto.randomUUID()] };
+    },
+  }),
+  /** docs/spec/runtime/limits/transactions.yaml, Text: index ranges until the metrics it is shown
+   * leave none, then one more, answering `within` where those metrics never pass Convex's limit. */
+  topped: replicated.query({
+    args: {},
+    handler: async (ctx) => {
+      const ranges = async () => (await ctx.meta.getTransactionMetrics()).databaseQueries;
+      const skim = async (at: number) =>
+        await ctx.db
+          .query("notes")
+          .withIndex("by_key", (q) => q.eq("key", `top${at}`))
+          .first();
+      let at = 0;
+      while ((await ranges()).remaining > 0) await skim((at += 1));
+      await skim((at += 1));
+      const { used, remaining } = await ranges();
+      return used <= LIMITS.indexRanges && used + remaining <= LIMITS.indexRanges
+        ? "within"
+        : `used ${used}, remaining ${remaining}`;
     },
   }),
   /** docs/spec/runtime/limits/transactions.yaml, Query: the handler's own index ranges at

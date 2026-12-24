@@ -502,7 +502,7 @@ export class Run {
               Meter.spent(await ctx.meta.getTransactionMetrics(), this.#standing),
               this.#owing(),
             );
-            return tally?.shown(metrics) ?? metrics;
+            return Meter.shown(tally?.shown(metrics) ?? metrics);
           }),
       },
       runQuery: queryCall("mutation", this.#evaluation, (reference, args, options, drawn) => {
