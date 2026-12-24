@@ -1170,6 +1170,9 @@ fn replayed(world: &mut World, (vault, memo): (&str, &str)) -> Result<(), String
     world.socket.withhold("embedded:push");
     world.refuse(0, false)?;
     world.settle()?;
+    // Her device opens the vault: it links to the members of one whose row it holds alone.
+    let args = object(&[("vault", Value::String(vault.to_owned()))]);
+    super::ordered::watch(world, 0, 1, "vaults:named", &args)?;
     listed(world, 0, (vault, memo))?;
     if world.socket.withholds() == 0 {
         return Err("the emptied store sent no write again".to_owned());
@@ -1179,10 +1182,28 @@ fn replayed(world: &mut World, (vault, memo): (&str, &str)) -> Result<(), String
     let alice = world.peers.first_mut().ok_or("no such device")?;
     world.socket.unwithhold(&mut alice.driven)?;
     world.settle()?;
-    let args = object(&[("vault", Value::String(vault.to_owned()))]);
     world
         .call(0, CallKind::Query, "vaults:members", &args)
         .map(drop)
+}
+
+/// Alice's emptied store lands a memo of A and never A's own row: the reads of it by A's hosted id,
+/// in reach and out of it, that are not the deployment's.
+fn unopened_vault(at: (&str, &str, &Path)) -> Result<usize, String> {
+    let (mut world, [a, _], [memo, _]) = pair(at, "unopened")?;
+    relabel(&mut world, 0, &memo, "first")?;
+    let alice = world.peer_mut(0)?;
+    alice.driven.corrupted();
+    alice.driven.drive(Vec::new())?;
+    world.settle()?;
+    let (memo, _) = taken_lines(&mut world, &a, &[])?;
+    let args = object(&[("vault", Value::String(a.clone()))]);
+    world.call(0, CallKind::Query, "vaults:members", &args)?;
+    listed(&mut world, 0, (&a, &memo))?;
+    let online = mislabelled(&mut world, (0, "unopened, online"), (&a, &memo), "first")?;
+    world.network(0, false)?;
+    let offline = mislabelled(&mut world, (0, "unopened, offline"), (&a, &memo), "first")?;
+    Ok(online + offline)
 }
 
 /// The first memo's id at the deployment, and how many of the lines `wrote` it lacks there, one
@@ -2515,12 +2536,11 @@ fn decided(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
 /// their mover's device shows and sends.
 fn undecided(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
     let mut waiting = (0, 0, 0);
-    for ends in [Ends::Taken, Ends::Refused, Ends::Returned] {
+    for ends in [Ends::Taken, Ends::Refused, Ends::Returned, Ends::Emptied] {
         let (early, unsent, wrong) = self::waiting(at, ends)?;
         waiting = (waiting.0 + early, waiting.1 + unsent, waiting.2 + wrong);
     }
-    let emptied = self::waiting(at, Ends::Emptied)?;
-    waiting = (waiting.0 + emptied.0, waiting.1 + emptied.1, waiting.2);
+    let unopened = self::unopened_vault(at)?;
     let arrived = arrived(at)?;
     let crossed = crossed(at)?;
     let taken = taken(at)?;
@@ -2583,9 +2603,9 @@ fn undecided(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
         ),
         (
             "P5",
-            "and where a refused move left it under a later label, on the mover's device whose store was emptied before the deployment answered, and on a member's",
+            "a memo on a device that never read its vault's row, asked offline whether it stands in the vault its app names by the hosted id, answers as the deployment does",
             "wrong reads",
-            count(emptied.2),
+            count(unopened),
         ),
         (
             "P5",

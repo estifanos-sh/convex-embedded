@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core moved rows",
-  "gate": "P5 and where a refused move left it under a later label, on the mover's device whose store was emptied before the deployment answered, and on a member's",
-  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-  "cause": "a person moves a memo and adds it a line offline, their device's store is emptied by damage or an update, and the deployment then refuses the move and takes the line: offline, their device shows the memo in the vault that refused it, and a label they write there reaches no member by their link, until a list of the vault answers. 2 wrong reads: the outbox lays a call as what differs from its row's first queued image, never as what the call set, so a replayed line settles with the move's vault as its own (crates/storage/src/store/views/outbox.rs, replay; docs/spec/storage/outbox.md, Coded, Base)"
-}
