@@ -211,8 +211,10 @@ pub(super) fn pair(
     Ok((world, [a, b], memos))
 }
 
-/// The watch of `vaults:turned`.
+/// The watch of `vaults:turned`, or of `vaults:shelf`.
 const TURNED: u32 = 70;
+/// The watch of B's memos.
+const SHELF: u32 = 71;
 
 /// Alice watches `vaults:turned` of a memo in A over the memos of B, where the deployment holds one
 /// her device never read; with neither device reaching the deployment, Bob's label turns it to B
@@ -367,6 +369,11 @@ fn lined(at: (&str, &str, &Path), heard: bool) -> Result<usize, String> {
 
 /// The label and the count of memos Alice's [`TURNED`] watch last published.
 fn turns(world: &World) -> Result<String, String> {
+    under(world, "label")
+}
+
+/// The `field` of the row Alice's [`TURNED`] watch last published and the count of memos under it.
+fn under(world: &World, field: &str) -> Result<String, String> {
     let alice = world.peers.first().ok_or("no alice")?;
     let answer = (alice.driven.published.iter().flatten().rev())
         .find(|publication| publication.subscribers.contains(&TURNED))
@@ -375,12 +382,153 @@ fn turns(world: &World) -> Result<String, String> {
         return Ok(format!("{answer:?}"));
     };
     let value = Value::decode(value).map_err(|error| format!("{error:?}"))?;
-    let label = (value.get("row").and_then(|row| row.get("label"))).and_then(Value::as_str);
+    let label = (value.get("row").and_then(|row| row.get(field))).and_then(Value::as_str);
     let under = value
         .get("under")
         .and_then(Value::as_array)
         .map_or(0, <[Value]>::len);
     Ok(format!("{} {under}", label.unwrap_or("none")))
+}
+
+/// What Alice hears of Bob over their link, and then that the deployment refused.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    Nothing,
+    /// A line of the memo she holds.
+    Line,
+    /// A memo beside it, which the deployment never held.
+    Insert,
+}
+
+/// Alice's watch of `vaults:shelf` lists the two memos of the vault a ledger row stands in, A. Her
+/// device holds B's one memo too, by its own list. Cut off from the deployment, she hears what `told`
+/// says of B over their link, and then that the deployment refused it. No write of a memo is then
+/// unreleased, so once she moves the ledger row to B her own run answers the memo her store holds
+/// there (docs/spec/queries/watches.yaml, Rebuilt; docs/spec/sync/peers.yaml, Released). Whether
+/// the watch, cut off or once she returns, shows anything else.
+fn shelved(at: (&str, &str, &Path), told: Heard) -> Result<usize, String> {
+    let name = match told {
+        Heard::Nothing => "shelved",
+        Heard::Line => "shelved-line",
+        Heard::Insert => "shelved-insert",
+    };
+    let (mut world, [a, b], _) = pair(at, name)?;
+    let beside = another(&mut world, &b)?;
+    let list = object(&[("vault", Value::String(b.clone()))]);
+    for at in 0..2 {
+        watch(&mut world, at, SHELF, "vaults:memos", &list)?;
+    }
+    let ledger = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:referenced",
+        &object(&[
+            ("vault", Value::String(a)),
+            ("n", Value::Float64(0.0)),
+            ("length", Value::Float64(0.0)),
+            ("also", Value::Array(Vec::new())),
+            ("named", Value::Array(Vec::new())),
+        ]),
+    )?;
+    world.settle()?;
+    let line = |world: &mut World, at: usize, line: &str| {
+        let args = object(&[
+            ("memo", Value::String(beside.clone())),
+            ("line", Value::String(line.to_owned())),
+            ("run", Value::String(name.to_owned())),
+        ]);
+        world.call(at, CallKind::Mutation, "vaults:addLine", &args)?;
+        world.settle()
+    };
+    let reads = |world: &mut World, memo: &str, wanted: &str| {
+        let lines = read(world, 0, "vaults:lines", (&b, memo))?;
+        if lines == wanted {
+            return Ok(());
+        }
+        Err(format!(
+            "alice reads {lines:?} of memo {memo}, wanted {wanted:?}"
+        ))
+    };
+    line(&mut world, 0, "alice")?;
+    world.peer_mut(0)?.driven.published = Some(Vec::new());
+    let args = object(&[("ledger", ledger.clone())]);
+    watch(&mut world, 0, TURNED, "vaults:shelf", &args)?;
+    world.settle()?;
+    let online = under(&world, "vault")?;
+    for at in 0..2 {
+        world.refuse(at, true)?;
+    }
+    let heard = match told {
+        Heard::Nothing => None,
+        Heard::Line => {
+            line(&mut world, 1, "bob")?;
+            Some((beside.clone(), "alice,bob", "alice"))
+        }
+        Heard::Insert => {
+            let args = object(&[
+                ("vault", Value::String(b.clone())),
+                ("n", Value::Float64(3.0)),
+                ("text", Value::String("bob".to_owned())),
+                ("run", Value::String(name.to_owned())),
+            ]);
+            let made = world.call(1, CallKind::Mutation, "vaults:memo", &args)?;
+            world.settle()?;
+            let made = made
+                .as_str()
+                .ok_or("bob's insert named no memo")?
+                .to_owned();
+            Some((made, "", "absent"))
+        }
+    };
+    if let Some((memo, held, refused)) = heard {
+        reads(&mut world, &memo, held)?;
+        let run = serde_json::json!({ "run": name });
+        world.socket.write("notes:flag", &run)?;
+        world.refuse(1, false)?;
+        reads(&mut world, &memo, refused)?;
+    }
+    let args = object(&[("ledger", ledger), ("vault", Value::String(b.clone()))]);
+    world.call(0, CallKind::Mutation, "vaults:reshelve", &args)?;
+    world.settle()?;
+    let offline = under(&world, "vault")?;
+    world.refuse(0, false)?;
+    let returned = under(&world, "vault")?;
+    world.socket.close();
+    println!("{name}: online {online}, moved offline {offline}, returned {returned}");
+    Ok([offline, returned]
+        .iter()
+        .filter(|shown| **shown == online || !shown.ends_with(" 1"))
+        .count())
+}
+
+/// Prints the [`shelved`] row of each thing Alice hears, and whether all pass.
+fn shelves(at: (&str, &str, &Path)) -> bool {
+    let mut pass = true;
+    for (told, gate) in [
+        (
+            Heard::Nothing,
+            "a list turned offline to a vault whose memo the device holds shows the memo, none of its writes unreleased (docs/spec/queries/watches.yaml, Rebuilt)",
+        ),
+        (
+            Heard::Line,
+            "the same once a co-member's line of that memo, heard over the link, was refused (docs/spec/sync/peers.yaml, Released)",
+        ),
+        (
+            Heard::Insert,
+            "the same once a memo a co-member inserted there, heard over the link, was refused (docs/spec/sync/peers.yaml, Released)",
+        ),
+    ] {
+        pass &= match shelved(at, told) {
+            Ok(found) => {
+                bench_trace::exact("P8", gate, "answers without the memo", count(found), 0)
+            }
+            Err(error) => {
+                eprintln!("RED shelved: {error}");
+                false
+            }
+        };
+    }
+    pass
 }
 
 /// Who moves the memo out of the vault and back.
@@ -2604,6 +2752,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             false
         }
     };
+    pass &= shelves(at);
     let ran = decided(at).and_then(|mut gates| {
         gates.extend(undecided(at)?);
         gates.extend(sealed_again(at)?);

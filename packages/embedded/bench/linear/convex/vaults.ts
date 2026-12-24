@@ -45,10 +45,13 @@ async function member(ctx: QueryCtx, vault: GenericId<"vaults">): Promise<void> 
   if (!rows.some((row) => row.user === caller)) throw new ConvexError({ code: "NOT_A_MEMBER" });
 }
 
-/** `vault`'s memo `n` written `text`, inserted where it holds none, which only its member may. */
+/** `vault`'s memo `n` written `text`, inserted where it holds none, which only its member may, refused
+ * once the deployment flagged `run`. */
 export const memo = replicated.mutation({
-  args: { vault: v.id("vaults"), n: v.number(), text: sealedMemo },
-  handler: async (ctx, { vault, n, text }) => {
+  args: { vault: v.id("vaults"), n: v.number(), text: sealedMemo, run: v.optional(v.string()) },
+  handler: async (ctx, { vault, n, text, run }) => {
+    if (run !== undefined && (await flagged(ctx, run)))
+      throw new ConvexError({ code: "REFUSED", run });
     await member(ctx, vault);
     const held = await ctx.db
       .query("memos")
@@ -497,6 +500,29 @@ export const turned = replicated.query({
       .withIndex("by_vault", (q) => q.eq("vault", vault))
       .collect();
     return { row, seats, under };
+  },
+});
+
+/** Ledger row `ledger` and the memos of the vault it stands in: every row it reads, returned. */
+export const shelf = replicated.query({
+  args: { ledger: v.id("ledgers") },
+  handler: async (ctx, { ledger }) => {
+    const row = await ctx.db.get(ledger);
+    if (row === null) return null;
+    const under = await ctx.db
+      .query("memos")
+      .withIndex("by_vault", (q) => q.eq("vault", row.vault))
+      .collect();
+    return { row, under };
+  },
+});
+
+/** Ledger row `ledger` moved to `vault`. */
+export const reshelve = replicated.mutation({
+  args: { ledger: v.id("ledgers"), vault: v.id("vaults") },
+  handler: async (ctx, { ledger, vault }) => {
+    await ctx.db.patch(ledger, { vault });
+    return null;
   },
 });
 
