@@ -76,6 +76,7 @@
  * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`);
  * `{"documents": table}` how many documents the table holds (`{"frames": [], "documents": n}`); a held
  * text of a row wedged as a fold failing past one record leaves it (`{"wedge": {table, id, name}}`),
+ * the entry holding a keyring's first `Key` altered so its log splits (`{"fork": row}`),
  * the stamp's contract rotated so a reset begins (`{"rotate": true}`), the deployment named another
  * from then on (`{"rename": name}`), every journal it sealed so far unreadable to it
  * (`{"reseal": true}`), and every later patch of some
@@ -1568,6 +1569,23 @@ class Socket {
     }
   }
 
+  /** The entry holding the first `Key` of `row`'s keyring with its last byte, its signature's,
+   * altered (docs/spec/sync/keys.yaml, Split). */
+  async fork(row: string): Promise<void> {
+    const keyring = this.#store.docs("keyrings").find((doc) => doc.row === row);
+    await this.#store.write(async (ctx) => {
+      for (const entry of await ctx.db.query("entries").collect()) {
+        if (entry.keyring !== keyring?._id || entry.key === undefined) continue;
+        if (!(entry.bytes instanceof ArrayBuffer)) continue;
+        const bytes = new Uint8Array(entry.bytes.slice(0));
+        bytes[bytes.length - 1] ^= 255;
+        await ctx.db.patch("entries", entry._id, { bytes: bytes.buffer });
+        return;
+      }
+      throw new EmbeddedInvariantError(`socket: no keyring of ${row} holds a Key`);
+    });
+  }
+
   /** `table`'s row `id`'s held text `name` wedged (docs/spec/fields/log.yaml, Wedged): its row's
    * control holding a failure, which no settle folds past. */
   async wedge(table: string, id: string, name: string): Promise<string[]> {
@@ -1770,6 +1788,12 @@ for await (const line of createInterface({ input: process.stdin })) {
   const text = (from: unknown, name: string): string => String(Reflect.get(Object(from), name));
   if (wedged !== undefined) {
     await socket.wedge(text(wedged, "table"), text(wedged, "id"), text(wedged, "name"));
+    process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
+    continue;
+  }
+  const forked: unknown = Reflect.get(Object(asked), "fork");
+  if (typeof forked === "string") {
+    await socket.fork(forked);
     process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
     continue;
   }

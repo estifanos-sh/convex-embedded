@@ -1792,7 +1792,9 @@ Resealed:
     push waits, sending nothing, each named row's audience needed (sync/sealer.yaml, Needed), until
     its keys are loaded and its own verified log of each named handle's keyring holds the named generation,
     or the deployment answers that it roots no keyring there for the account or refuses the read,
-    or that log is split (Split), or the load of the device's keys failed (sync/sealer.yaml, Stood), where the device opens nothing and the resend is decided afresh; then, in one store commit that keeps the call's
+    or that log is split (Split), where the device opens nothing and the resend is decided afresh, a
+    keyring record its store cannot read ending the store and the wait with it (storage/end.md,
+    Corrupt); then, in one store commit that keeps the call's
     mutation id, seed, counter and place, it seals each value the push carries under a named
     handle's keyring again, opened at its place (fields/sealed.yaml, Bound) with the audience row the
     `reseal` names, a wrong one opening nothing: an after-image's table

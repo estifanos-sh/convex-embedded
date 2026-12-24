@@ -25,7 +25,7 @@ use binding::CallKind;
 use value::Value;
 
 use super::ordered::{
-    apart, booted, filed, member, opened, opens, pay, repay, seated, stock, text, watch,
+    apart, booted, filed, heard, member, opened, opens, pay, repay, seated, stock, text, watch,
 };
 use super::{App, Driven, Peer, World, object};
 use crate::scale::scratch;
@@ -183,17 +183,7 @@ fn unseated(pack: &str, program: &str, dir: &Path) -> Result<Landed, String> {
     world.network(1, false)?;
     repay(&mut world, 1, &vault, RUN, 2.0)?;
     emptying(&mut world)?;
-    world.socket.hearing = Some(2);
-    world.socket.heard = Some(Vec::new());
-    let mut leaving = Some(bob);
-    world.settle_each(super::ROUNDS, &mut |world| {
-        let pushed = (world.socket.heard.iter().flatten()).any(|frame| frame.contains(WRITE));
-        if !pushed {
-            return Ok(());
-        }
-        let Some(bob) = leaving.take() else {
-            return Ok(());
-        };
+    resealing(&mut world, |world| {
         let hosted = |world: &mut World, app: App| {
             if let Some(peer) = world.peers.get_mut(1) {
                 peer.app = app;
@@ -205,13 +195,87 @@ fn unseated(pack: &str, program: &str, dir: &Path) -> Result<Landed, String> {
         hosted(world, App::Foreground);
         removed
     })?;
-    if leaving.is_some() {
-        return Err("bob's emptied device pushed nothing".to_owned());
-    }
     Ok(Landed {
         refusals: refusals(&mut world)?,
         applied: paid(&mut world, &vault.secret)? != held,
     })
+}
+
+/// The world settled, `act` run once Bob's device was answered on its push of the write, before the
+/// deployment answers what that answer had it ask.
+fn resealing(
+    world: &mut World,
+    act: impl FnOnce(&mut World) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut act = Some(act);
+    world.socket.hearing = Some(2);
+    world.socket.heard = Some(Vec::new());
+    world.settle_each(super::ROUNDS, &mut |world| {
+        let pushed = (world.socket.heard.iter().flatten()).any(|frame| frame.contains(WRITE));
+        match act.take_if(|_| pushed) {
+            Some(act) => act(world),
+            None => Ok(()),
+        }
+    })?;
+    if act.is_some() {
+        return Err("bob's device pushed nothing".to_owned());
+    }
+    Ok(())
+}
+
+/// What ends a device's wait for the log a `reseal` names.
+#[derive(Clone, Copy)]
+enum Ends {
+    /// The deployment fails its read of the audience's keyring.
+    Refused,
+    /// The log it is answered splits.
+    Split,
+    /// Its own keys do not load.
+    Failed,
+}
+
+/// Bob's device is answered `reseal` and, as `ends` says, never holds the generation it names:
+/// whether his push was sent again and refused, the value the deployment held standing
+/// (docs/spec/sync/keys.yaml, Resealed).
+fn ended_by(pack: &str, program: &str, dir: &Path, ends: Ends) -> Result<Fact, String> {
+    let mut world = booted(pack, program, dir, &["bob", "carol"])?;
+    let vault = opened(&mut world, 2, RUN)?;
+    let carol = member(&mut world, &vault.local, "carol")?;
+    if matches!(ends, Ends::Failed) {
+        repay(&mut world, 1, &vault, RUN, 2.0)?;
+        world.settle()?;
+    }
+    let held = paid(&mut world, &vault.secret)?;
+    world.network(1, false)?;
+    repay(&mut world, 1, &vault, RUN, 3.0)?;
+    if matches!(ends, Ends::Failed) {
+        removed(&mut world, &vault.local, carol)?;
+        stock(&mut world, &vault.local, 1.0, 5.0)?;
+        world.settle()?;
+        world.relaunched(1, true, &mut |mut driven| {
+            driven.unpinned()?;
+            driven.relaunch_between(true, &|_| Ok(()))?;
+            Ok(driven)
+        })?;
+    } else {
+        emptying(&mut world)?;
+    }
+    resealing(&mut world, |world| match ends {
+        Ends::Refused => world.socket.fail(Some("_embedded/keyrings:reads")),
+        Ends::Split => {
+            let row = vault.local.as_str().ok_or("a vault is no id")?;
+            world.socket.fork(row)
+        }
+        Ends::Failed => Ok(()),
+    })?;
+    world.socket.fail(None)?;
+    let refusals = refusals(&mut world)?;
+    let applied = paid(&mut world, &vault.secret)? != held;
+    let sealed = matches!(ends, Ends::Failed);
+    Ok((
+        refusals == usize::from(!sealed) && applied == sealed,
+        format!("refused {refusals}, applied {applied}"),
+    ))
 }
 
 /// Bob's write's refusals and whether the deployment holds it.
@@ -965,10 +1029,94 @@ fn returned(pack: &str, program: &str, dir: &Path) -> Result<Fact, String> {
     ))
 }
 
+/// The deployment moves a memo Alice sealed in one vault to another, writing its vault alone: by a
+/// call of hers, which has a seat in both, straight and nested, and by its own mutation as she, as
+/// Bob, who has none in the other, and as no one runs it. No envelope enters a vault it was not
+/// sealed to, whichever run wrote the vault (docs/spec/fields/sealed.yaml, Audience).
+fn placed(pack: &str, program: &str, dir: &Path) -> Result<Fact, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let vault = opened(&mut world, 1, RUN)?;
+    let into = opened(&mut world, 0, "elsewhere")?;
+    let memo = memo(&mut world, &vault.local)?;
+    let args = serde_json::json!({ "memo": memo, "vault": into.hosted.as_str() });
+    let before = world.socket.rows("memos")?;
+    let mut answers = Vec::new();
+    for (session, path) in [
+        (1, "vaults:move"),
+        (1, "vaults:moveNested"),
+        (1, "vaults:place"),
+        (2, "vaults:place"),
+        (0, "vaults:place"),
+    ] {
+        world.socket.seat(session);
+        let answer = world.socket.write(path, &args).err().unwrap_or_default();
+        let refused =
+            answer.contains("EMBEDDED_REJECTED") && answer.contains("\"reason\":\"moved\"");
+        answers.push(format!("{path} as {session} refused {refused}"));
+    }
+    let stands = world.socket.rows("memos")? == before;
+    let refused = answers.iter().all(|answer| answer.ends_with("true"));
+    Ok((
+        stands && refused,
+        format!("stands {stands}, {}", answers.join(", ")),
+    ))
+}
+
+/// Alice's memo of `vault`, by the id the deployment gave it.
+fn memo(world: &mut World, vault: &Value) -> Result<String, String> {
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:memo",
+        &object(&[
+            ("vault", vault.clone()),
+            ("n", Value::Float64(0.0)),
+            ("text", Value::String("memo".to_owned())),
+        ]),
+    )?;
+    world.settle()?;
+    (world.socket.rows("memos")?.iter())
+        .find(|row| row["n"] == 0.0)
+        .and_then(|row| row["_id"].as_str().map(str::to_owned))
+        .ok_or_else(|| "the deployment holds no memo".to_owned())
+}
+
+/// Alice's store empties and, before a read brings her memo back, she moves it to another vault of
+/// hers: her device holds no text to seal again, so it forwards the call, whose run writes the vault
+/// alone. The deployment refuses it `moved` (docs/spec/fields/disclosure.yaml, Forwarded;
+/// docs/spec/fields/sealed.yaml, Audience).
+fn forwarded(pack: &str, program: &str, dir: &Path) -> Result<Fact, String> {
+    let mut world = booted(pack, program, dir, &[])?;
+    let vault = opened(&mut world, 0, RUN)?;
+    let into = opened(&mut world, 0, "elsewhere")?;
+    let memo = memo(&mut world, &vault.local)?;
+    let before = world.socket.rows("memos")?;
+    let alice = world.peers.get_mut(0).ok_or("no such device")?;
+    alice.driven.corrupted();
+    alice.driven.drive(Vec::new())?;
+    world.settle()?;
+    let mut answer = Ok(None);
+    let frames = heard(&mut world, 0, |world| {
+        let args = object(&[("memo", Value::String(memo)), ("vault", into.hosted)]);
+        answer = world.loaded(0, CallKind::Mutation, "vaults:move", &args);
+        world.settle()
+    })?;
+    let forwards = (frames.iter())
+        .filter(|frame| frame.contains("\"forward\"") && frame.contains("vaults:move"))
+        .count();
+    let stands = world.socket.rows("memos")? == before;
+    let answer = format!("{answer:?}");
+    let refused = answer.contains("EMBEDDED_REJECTED") && answer.contains("moved");
+    Ok((
+        forwards > 0 && stands && refused,
+        format!("forwards {forwards}, stands {stands}, answered {answer}"),
+    ))
+}
+
 /// Prints each gate a play of its own decides; whether all held.
 fn decided(pack: &str, program: &str, dir: &Path) -> bool {
     type Play = fn(&str, &str, &Path) -> Result<Fact, String>;
-    let plays: [(&str, &str, Play); 4] = [
+    let plays: [(&str, &str, Play); 9] = [
         (
             "hosted",
             "a call the deployment runs lands no value sealed under a record its caller never filed",
@@ -988,6 +1136,31 @@ fn decided(pack: &str, program: &str, dir: &Path) -> bool {
             "returned",
             "a member of both vaults whose late write is sealed to the one its row has left lands it readable to the other's members, or keeps it refused moved",
             returned,
+        ),
+        (
+            "placed",
+            "a run that moves a row to another vault and leaves its sealed value as it was is refused moved, whoever called it",
+            placed,
+        ),
+        (
+            "forwarded",
+            "a move its device forwards, holding no copy of the row to seal again, is refused moved",
+            forwarded,
+        ),
+        (
+            "refused",
+            "a write whose device waits to seal again and is refused the keyring's read is refused, never waiting for ever",
+            |pack, program, dir| ended_by(pack, program, dir, Ends::Refused),
+        ),
+        (
+            "split",
+            "a write whose device waits to seal again and is answered a log that splits is refused, never waiting for ever",
+            |pack, program, dir| ended_by(pack, program, dir, Ends::Split),
+        ),
+        (
+            "failed",
+            "a write whose device cannot load its keys to seal again is applied once its store is emptied and holds them, never waiting for ever",
+            |pack, program, dir| ended_by(pack, program, dir, Ends::Failed),
         ),
     ];
     let mut pass = true;

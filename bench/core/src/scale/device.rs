@@ -339,6 +339,12 @@ impl Driven {
         self.core.unlaid().map_err(|error| error.to_string())
     }
 
+    /// The store holds a pin its keys cannot read, so their next load fails
+    /// (docs/spec/sync/sealer.yaml, Stood).
+    pub(super) fn unpinned(&self) -> Result<(), String> {
+        self.core.unpinned().map_err(|error| error.to_string())
+    }
+
     /// The store's engine ended `Corrupt`, as bytes a checksum refuses end it: the core empties
     /// the store with no keep and reopens it in place (docs/spec/storage/end.md, Corrupt;
     /// docs/spec/storage/outbox.md, Kept).

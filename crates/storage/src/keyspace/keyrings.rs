@@ -522,6 +522,13 @@ impl Keys<'_> {
         Ok(any)
     }
 
+    /// docs/spec/sync/sealer.yaml, Stood
+    #[cfg(feature = "counters")]
+    pub(crate) fn keyrings_unpin(&mut self, principal: &str) {
+        let key = self.keyrings(PINS, principal).text("").into_bytes();
+        self.write(key, Vec::new());
+    }
+
     pub(crate) fn keyrings_pin(&mut self, principal: &str, pin: &KeyringPin) {
         let key = self.keyrings(PINS, principal).text(&pin.user).into_bytes();
         let record = Record::with_capacity(36).bytes(&pin.root);

@@ -452,6 +452,17 @@ impl EmbeddedStore {
         })
     }
 
+    /// docs/spec/sync/sealer.yaml, Stood
+    #[cfg(feature = "counters")]
+    pub fn unpinned(&self) -> Result<(), StorageError> {
+        let txn = self.lock();
+        let identity = txn.identity_key.read();
+        txn.driver.keys(&mut |keys| {
+            keys.keyrings_unpin(&identity);
+            Ok(())
+        })
+    }
+
     /// docs/spec/storage/outbox.md, Rot
     #[cfg(feature = "counters")]
     pub fn rotted(&self) -> Result<bool, StorageError> {

@@ -933,11 +933,10 @@ impl Core {
             return;
         };
         let seen = self.outbox.sealer.seen();
-        if !self.outbox.sealer.failed()
-            && self
-                .resealing
-                .as_ref()
-                .is_some_and(|(waiting, at)| *waiting == mutation_id && *at == seen)
+        if self
+            .resealing
+            .as_ref()
+            .is_some_and(|(waiting, at)| *waiting == mutation_id && *at == seen)
         {
             return;
         }

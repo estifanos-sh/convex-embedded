@@ -1226,7 +1226,7 @@ export class Capture implements HostedReader {
     { fields }: Celled,
   ): void {
     for (const { field, audience } of this.installation.sealed.get(table)?.values() ?? []) {
-      if (!fields.includes(field)) continue;
+      if (!fields.includes(field) && !fields.includes(audience)) continue;
       if (
         current !== null &&
         Object.is(current[audience], next[audience]) &&

@@ -2647,9 +2647,6 @@ impl Sealer {
         placed: Vec<(Vec<u8>, Place)>,
         reseals: &[remote::Reseal],
     ) -> Result<Option<Swaps>, StorageError> {
-        if self.failed() {
-            return Ok(Some(Vec::new()));
-        }
         let asking = self.stance.online();
         let Some(keys) = self.held.keys_mut() else {
             return Ok(None);
@@ -2711,11 +2708,6 @@ impl Sealer {
             }
         }
         Ok(Some(swaps))
-    }
-
-    /// docs/spec/sync/keys.yaml, Resealed; docs/spec/sync/sealer.yaml, Stood
-    pub(crate) const fn failed(&self) -> bool {
-        self.held.failure().is_some()
     }
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings

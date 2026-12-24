@@ -296,7 +296,7 @@ fn ordered(frames: &[String], function: &str, filed: bool) -> Option<bool> {
 }
 
 /// The frames device `at`'s socket carries while `act` plays.
-fn heard(
+pub(super) fn heard(
     world: &mut World,
     at: usize,
     act: impl FnOnce(&mut World) -> Result<(), String>,

@@ -75,6 +75,12 @@ impl Core {
         self.store.unlaid()
     }
 
+    /// docs/spec/sync/sealer.yaml, Stood
+    #[cfg(feature = "counters")]
+    pub fn unpinned(&self) -> Result<(), StorageError> {
+        self.store.unpinned()
+    }
+
     /// docs/spec/sync/auth/partitions.yaml, Principal
     #[cfg(feature = "counters")]
     #[must_use]

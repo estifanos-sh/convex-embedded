@@ -229,6 +229,7 @@ const SHELF: u32 = 71;
 /// no memo under it, the range no copy of hers covers (docs/spec/queries/watches.yaml, Rebuilt).
 fn turned(at: (&str, &str, &Path)) -> Result<usize, String> {
     let (mut world, [a, b], [memo, _]) = pair(at, "turned")?;
+    let like = another(&mut world, &b)?;
     let args = object(&[
         ("memo", Value::String(memo.clone())),
         ("vault", Value::String(b.clone())),
@@ -237,17 +238,21 @@ fn turned(at: (&str, &str, &Path)) -> Result<usize, String> {
         world.peer_mut(at)?.driven.published = Some(Vec::new());
         watch(&mut world, at, TURNED, "vaults:turned", &args)?;
     }
-    let beside = world
-        .socket
-        .rows("memos")?
-        .iter()
-        .find(|row| row["n"] == 1.0)
-        .map(|row| row["_id"].clone())
-        .ok_or("the deployment holds no second memo")?;
-    world.socket.write(
-        "vaults:place",
-        &serde_json::json!({ "memo": beside, "vault": b }),
-    )?;
+    let rows = world.socket.rows("memos")?;
+    let numbered = |n: f64| {
+        (rows.iter().find(|row| row["n"] == n))
+            .map(|row| (row["_id"].clone(), row["vault"].clone()))
+            .ok_or("the deployment holds no such memo")
+    };
+    let (own, left) = numbered(0.0)?;
+    let (beside, _) = numbered(1.0)?;
+    // Each under the text of a memo of the vault it enters (docs/spec/fields/sealed.yaml, Audience).
+    for args in [
+        serde_json::json!({ "memo": beside, "vault": b, "like": like }),
+        serde_json::json!({ "memo": like, "vault": left, "like": own }),
+    ] {
+        world.socket.write("vaults:place", &args)?;
+    }
     world.settle()?;
     let mut shown = vec![turns(&world)?];
     for at in 0..2 {

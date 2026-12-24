@@ -551,6 +551,13 @@ impl Socket {
         self.exchange(&line.to_string()).map(drop)
     }
 
+    /// The signature of the entry holding the first `Key` of `row`'s keyring altered, so a log read
+    /// from its root splits there (docs/spec/sync/keys.yaml, Split).
+    pub(super) fn fork(&mut self, row: &str) -> Result<(), String> {
+        self.exchange(&serde_json::json!({ "fork": row }).to_string())
+            .map(drop)
+    }
+
     /// Moves the stamp's contract to one no device holds, so the next round trip begins a reset.
     pub(super) fn rotate(&mut self) -> Result<(), String> {
         self.exchange(r#"{"rotate":true}"#).map(drop)
