@@ -23,6 +23,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
   manifest: {
     joined: {
       balloted: "mutation",
+      barred: "mutation",
       beside: "query",
       copied: "mutation",
       counted: "query",

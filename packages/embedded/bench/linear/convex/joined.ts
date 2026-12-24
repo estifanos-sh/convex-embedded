@@ -1,7 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
-import { type QueryCtx, replicated, revisions } from "./_embedded/joined";
+import { type MutationCtx, type QueryCtx, replicated, revisions } from "./_embedded/joined";
 import type { Snapshot } from "../../../../../docs/spec/fields/log.yaml";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Made, Replicas } from "../../../../../docs/spec/mutations/revisions.yaml";
@@ -285,17 +285,31 @@ export const reinstated = replicated.mutation({
   },
 });
 
+const unflagged = async (ctx: MutationCtx, kind: string): Promise<void> => {
+  const flagged = await ctx.db
+    .query("flags")
+    .withIndex("by_run", (q) => q.eq("run", kind))
+    .first();
+  if (flagged !== null) throw new ConvexError({ refused: "flagged" });
+};
+
 /** `kind` written to the row, refused where that kind is flagged, which only the deployment holds. */
 export const kinded = replicated.mutation({
   args: { id: v.id("pairs"), kind: v.string() },
   handler: async (ctx, { id, kind }) => {
     await ctx.db.patch(id, { kind });
-    const flagged = await ctx.db
-      .query("flags")
-      .withIndex("by_run", (q) => q.eq("run", kind))
-      .first();
-    if (flagged !== null) throw new ConvexError({ refused: "flagged" });
+    await unflagged(ctx, kind);
     return null;
+  },
+});
+
+/** A pair of `kind`, refused where that kind is flagged, which only the deployment holds. */
+export const barred = replicated.mutation({
+  args: { ...both, kind: v.string() },
+  handler: async (ctx, args) => {
+    const id = await ctx.db.insert("pairs", args);
+    await unflagged(ctx, args.kind);
+    return id;
   },
 });
 

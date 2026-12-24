@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core saved names",
+  "gate": "reads that show a device's own insert other than once before or after its answer, beside one stating its lineage",
+  "owner": "oracle reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+  "cause": "a page sends a row's own lineage as its embedded field holds it and nothing shows that the insert minting it put it there, so a row a plain mutation wrote stating the lineage of an unanswered insert lands on that insert and takes its mapping, and once the insert is answered a watch of both shows no answer (docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First)"
+}

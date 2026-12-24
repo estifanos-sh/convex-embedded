@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core saved names",
+  "gate": "rows a write to a device's own unanswered insert left other than it wrote them, beside one stating its lineage",
+  "owner": "oracle reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+  "cause": "a page sends a row's own lineage as its embedded field holds it and nothing shows that the insert minting it put it there, so a row a plain mutation wrote stating the lineage of an insert the deployment refused lands on that insert, and the device's later write of its own row reaches the other (docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First)"
+}

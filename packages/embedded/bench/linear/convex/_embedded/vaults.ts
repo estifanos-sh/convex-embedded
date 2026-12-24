@@ -172,6 +172,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
     },
     joined: {
       balloted: "mutation",
+      barred: "mutation",
       beside: "query",
       copied: "mutation",
       counted: "query",
@@ -392,6 +393,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
     raw: {
       count: "remote query",
       large: "remote mutation",
+      lineaged: "remote mutation",
       mutated: "remote mutation",
       narrow: "remote mutation",
       narrowed: "remote mutation",

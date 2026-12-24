@@ -9,6 +9,7 @@ export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "joined").register([
   "balloted",
+  "barred",
   "beside",
   "copied",
   "counted",
@@ -41,6 +42,7 @@ const $transports = new Transports($app, "joined").register([
 
 export const {
   balloted,
+  barred,
   beside,
   copied,
   counted,

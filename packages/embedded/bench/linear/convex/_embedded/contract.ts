@@ -175,6 +175,7 @@ const entries = {
   },
   joined: {
     balloted: { kind: "mutation", placement: "replicated", visibility: "public" },
+    barred: { kind: "mutation", placement: "replicated", visibility: "public" },
     beside: { kind: "query", placement: "replicated", visibility: "public" },
     copied: { kind: "mutation", placement: "replicated", visibility: "public" },
     counted: { kind: "query", placement: "replicated", visibility: "public" },
@@ -422,6 +423,7 @@ const entries = {
   raw: {
     count: { kind: "query", placement: "remote", visibility: "internal" },
     large: { kind: "mutation", placement: "remote", visibility: "internal" },
+    lineaged: { kind: "mutation", placement: "remote", visibility: "public" },
     mutated: { kind: "mutation", placement: "remote", visibility: "public" },
     narrow: { kind: "mutation", placement: "remote", visibility: "internal" },
     narrowed: { kind: "mutation", placement: "remote", visibility: "internal" },
@@ -874,7 +876,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "cd3ee3d8ca7437f8724c4b3b7c9c91e6d2f4680532d7267b2ab403e6b8c3302a";
+export const moduleGraphHash = "f7168a0db41934ad39ff6fa6a9bb21588e8361461f0b51975ac6faaa94af4c5d";
 
 export const schemaHash = "bba2120ca716bdce34e3348ef85d8d7af2561ac945257a0583793da7cabf00be";
 

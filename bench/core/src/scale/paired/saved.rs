@@ -26,6 +26,9 @@ const RECORDS: u32 = 9_401;
 const PAIRS: u32 = 9_402;
 /// Bob's watch of the same row and its revisions, asked by another revision's id.
 const ANOTHER: u32 = 9_403;
+/// Alice's watch of the row stating her row's lineage, alone, then of every pair.
+const STATED: u32 = 9_404;
+const BOTH: u32 = 9_405;
 /// The kind of pair the deployment refuses.
 const FLAGGED: &str = "flagged";
 const READS: [&str; 4] = ["get", "list", "newest", "scoped"];
@@ -58,20 +61,22 @@ fn apart(who: &str, answer: &Value, reads: &[&str], ids: &[Value; 2]) -> Vec<Str
 
 /// What Bob's watch last showed.
 fn shown(world: &World) -> Result<Value, String> {
-    let published = world
-        .peers
-        .get(1)
-        .and_then(|peer| peer.driven.published.as_ref())
-        .ok_or("bob publishes nothing")?;
+    published(world, 1, RECORDS)?.ok_or_else(|| "bob's watch shows no answer".to_owned())
+}
+
+/// What `watch` of device `at` last showed, where it shows an answer.
+fn published(world: &World, at: usize, watch: u32) -> Result<Option<Value>, String> {
+    let published =
+        (world.peer(at)?.driven.published.as_ref()).ok_or("the device publishes nothing")?;
     match published
         .iter()
-        .rfind(|publication| publication.subscribers.contains(&RECORDS))
+        .rfind(|publication| publication.subscribers.contains(&watch))
         .and_then(|publication| publication.answer.as_ref())
     {
-        Some(CoreAnswer::Returned { value }) => {
-            Value::decode(value).map_err(|error| error.to_string())
-        }
-        _ => Err("bob's watch shows no answer".to_owned()),
+        Some(CoreAnswer::Returned { value }) => Value::decode(value)
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        _ => Ok(None),
     }
 }
 
@@ -87,6 +92,9 @@ struct Apart {
     missed: Vec<String>,
     kept: Vec<String>,
     lineaged: Vec<String>,
+    strayed: Vec<String>,
+    early: Vec<String>,
+    hidden: Vec<String>,
 }
 
 /// The devices of Alice and Bob, and the two rows Alice makes, which only her device holds.
@@ -166,6 +174,11 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Apart, String> {
     found.missed = missed(pack, program, &dir.join("missed"))?;
     found.kept = kept(pack, program, &dir.join("kept"))?;
     found.lineaged = lineaged(pack, program, &dir.join("lineaged"))?;
+    [found.strayed, found.early, found.hidden] =
+        unanswered(pack, program, &dir.join("unanswered"))?;
+    found
+        .strayed
+        .extend(barred(pack, program, &dir.join("barred"))?);
     Ok(found)
 }
 
@@ -335,6 +348,211 @@ fn lineaged(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String
     Ok(found)
 }
 
+/// Bob's plain code writes a row stating `lineage` as its own.
+fn planted(world: &mut World, [one, two]: &[Value; 2], lineage: &str) -> Result<(), String> {
+    let nests = world.socket.rows("nests")?;
+    let hosted = |id: &Value| {
+        (nests.iter())
+            .find(|row| row["embedded"]["lineage"].as_str().map(text).as_ref() == Some(id))
+            .and_then(|row| row["_id"].as_str())
+            .map(text)
+            .ok_or_else(|| format!("the deployment holds no {id:?}"))
+    };
+    let row = object(&[
+        ("one", hosted(two)?),
+        ("two", hosted(one)?),
+        ("kind", text("stated")),
+        (
+            "lineage",
+            Value::Array(lineage.split('|').map(text).collect()),
+        ),
+    ]);
+    world.call(1, CallKind::Mutation, "raw:lineaged", &row)?;
+    Ok(())
+}
+
+/// Alice inserts a row the deployment refuses and writes it again, offline. Bob's row states its
+/// lineage, and her device lands it before the refusal arrives: what that write left the row.
+fn barred(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut world, ids) = seeded(pack, program, dir)?;
+    let [one, two] = &ids;
+    world
+        .socket
+        .insert("flags", &[serde_json::json!({ "run": FLAGGED })])?;
+    world.network(0, false)?;
+    let pair = object(&[
+        ("one", one.clone()),
+        ("two", two.clone()),
+        ("kind", text(FLAGGED)),
+    ]);
+    let id = world.call(0, CallKind::Mutation, "joined:barred", &pair)?;
+    let Value::String(lineage) = &id else {
+        return Err(format!("alice's row is {id:?}"));
+    };
+    let wrote = object(&[("id", id.clone()), ("kind", text("wrote"))]);
+    world.call(0, CallKind::Mutation, "joined:kinded", &wrote)?;
+    planted(&mut world, &ids, lineage)?;
+    world.late = Some((0, "push", Vec::new()));
+    world.network(0, true)?;
+    watch(
+        &mut world,
+        0,
+        STATED,
+        "joined:naming",
+        &object(&[("one", two.clone())]),
+    )?;
+    let kept = world.late.take().map_or_else(Vec::new, |(.., kept)| kept);
+    if kept.is_empty() {
+        return Err("no refusal of alice's insert came late".to_owned());
+    }
+    world.peer_mut(0)?.driven.drive(kept)?;
+    world.settle()?;
+    let rows = world.socket.rows("pairs")?;
+    world.socket.close();
+    Ok((rows.iter())
+        .filter(|row| rows.len() != 1 || row["kind"] != "stated")
+        .map(|row| format!("refused: {row}"))
+        .collect())
+}
+
+/// Alice inserts a row the deployment applies and answers late. Bob's plain code writes one stating
+/// its lineage as its own, which her device lands alone, and she writes her row by its `_id`: the
+/// rows other than hers that write reached, and what her reads show other than her row once and,
+/// once answered, both rows (docs/spec/storage/ids.md, First; docs/spec/sync/pages.yaml, Echo).
+fn unanswered(pack: &str, program: &str, dir: &Path) -> Result<[Vec<String>; 3], String> {
+    const WROTE: &str = "wrote";
+    let [mut strayed, mut early, mut hidden] = [Vec::new(), Vec::new(), Vec::new()];
+    for (stated, offline) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (mut world, ids) = seeded(pack, program, &dir.join(format!("{stated}-{offline}")))?;
+        world.late = Some((0, "push", Vec::new()));
+        let id = named(&mut world, &ids)?;
+        let Value::String(lineage) = &id else {
+            return Err(format!("alice's row is {id:?}"));
+        };
+        let misread = if stated { &mut hidden } else { &mut early };
+        let everything = object(&[]);
+        let [_, two] = &ids;
+        if stated {
+            planted(&mut world, &ids, lineage)?;
+            let naming = object(&[("one", two.clone())]);
+            watch(&mut world, 0, STATED, "joined:naming", &naming)?;
+        }
+        watch(&mut world, 0, BOTH, "joined:pairs", &everything)?;
+        let own = |read: &Option<Value>| match read {
+            Some(Value::Array(rows)) => (rows.iter())
+                .filter(|row| row.get("_id") == Some(&id))
+                .filter(|row| matches!(row.get("kind"), Some(kind) if *kind != text("stated")))
+                .count(),
+            _ => 0,
+        };
+        let shows = |read: &Option<Value>, held: usize| {
+            own(read) == 1 && matches!(read, Some(Value::Array(rows)) if rows.len() == held)
+        };
+        let held = 1 + usize::from(stated);
+        let wrote = object(&[("id", id.clone()), ("kind", text(WROTE))]);
+        world.loaded(0, CallKind::Mutation, "joined:kinded", &wrote)?;
+        let kept = world.late.take().map_or_else(Vec::new, |(.., kept)| kept);
+        if kept.is_empty() {
+            return Err("no answer of alice's insert came late".to_owned());
+        }
+        if offline {
+            world.network(0, false)?;
+            let read = world.loaded(0, CallKind::Query, "joined:pairs", &everything)?;
+            if !shows(&read, held) {
+                misread.push(format!("stated {stated}, unanswered and offline: {read:?}"));
+            }
+            world.network(0, true)?;
+        } else {
+            world.peer_mut(0)?.driven.drive(kept)?;
+            world.settle()?;
+        }
+        for (at, row) in world.socket.rows("pairs")?.iter().enumerate() {
+            if row["kind"] != if at == 0 { WROTE } else { "stated" } {
+                strayed.push(format!("stated {stated} offline {offline}: {row}"));
+            }
+        }
+        let read = published(&world, 0, BOTH)?;
+        if !shows(&read, held) {
+            misread.push(format!(
+                "stated {stated} offline {offline}, answered: {read:?}"
+            ));
+        }
+        world.socket.close();
+    }
+    Ok([strayed, early, hidden])
+}
+
+impl Apart {
+    /// Prints each gate; whether all hold.
+    fn gated(&self) -> bool {
+        [
+            (
+                "ids a revision its device wrote names its rows by before it lands, other than their own",
+                "ids",
+                &self.unlanded,
+            ),
+            (
+                "ids a refused write's revision names its rows by, once they land, other than their own",
+                "ids",
+                &self.refused,
+            ),
+            (
+                "ids a watched revision names its rows by, once they land, other than their own",
+                "ids",
+                &self.watched,
+            ),
+            (
+                "ids a revision read online names its rows by, other than their own",
+                "ids",
+                &self.online,
+            ),
+            (
+                "ids a revision read offline names its rows by, other than their own",
+                "ids",
+                &self.offline,
+            ),
+            (
+                "ids a restore answers its rows by, other than their own",
+                "ids",
+                &self.restored,
+            ),
+            (
+                "reads of a revision a watch opened over a row its device holds misses, once the deployment answered",
+                "reads",
+                &self.missed,
+            ),
+            (
+                "reads that show a revision another device removed, in a watch opened again, once the deployment answered",
+                "reads",
+                &self.kept,
+            ),
+            (
+                "orders in which a row stating another row's lineage as its own keeps a reader from listing both",
+                "orders",
+                &self.lineaged,
+            ),
+            (
+                "rows a write to a device's own unanswered insert left other than it wrote them, beside one stating its lineage",
+                "rows",
+                &self.strayed,
+            ),
+            (
+                "reads that show a device's own insert other than once before or after its answer",
+                "reads",
+                &self.early,
+            ),
+            (
+                "reads that show a device's own insert other than once before or after its answer, beside one stating its lineage",
+                "reads",
+                &self.hidden,
+            ),
+        ]
+        .map(|(name, unit, found)| bench_trace::exact("", name, unit, found.len() as u64, 0))
+        .into_iter()
+        .all(|pass| pass)
+    }
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale saved <pack> <socket> [dir]");
@@ -360,57 +578,10 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         serde_json::json!({
             "unlanded": found.unlanded, "refused": found.refused, "watched": found.watched, "online": found.online,
             "offline": found.offline, "restored": found.restored, "missed": found.missed, "kept": found.kept, "lineaged": found.lineaged,
+            "strayed": found.strayed, "early": found.early, "hidden": found.hidden,
         })
     );
-    let passes = [
-        (
-            "ids a revision its device wrote names its rows by before it lands, other than their own",
-            &found.unlanded,
-        ),
-        (
-            "ids a refused write's revision names its rows by, once they land, other than their own",
-            &found.refused,
-        ),
-        (
-            "ids a watched revision names its rows by, once they land, other than their own",
-            &found.watched,
-        ),
-        (
-            "ids a revision read online names its rows by, other than their own",
-            &found.online,
-        ),
-        (
-            "ids a revision read offline names its rows by, other than their own",
-            &found.offline,
-        ),
-        (
-            "ids a restore answers its rows by, other than their own",
-            &found.restored,
-        ),
-    ]
-    .map(|(name, apart)| bench_trace::exact("", name, "ids", apart.len() as u64, 0));
-    let missed = bench_trace::exact(
-        "",
-        "reads of a revision a watch opened over a row its device holds misses, once the deployment answered",
-        "reads",
-        found.missed.len() as u64,
-        0,
-    );
-    let kept = bench_trace::exact(
-        "",
-        "reads that show a revision another device removed, in a watch opened again, once the deployment answered",
-        "reads",
-        found.kept.len() as u64,
-        0,
-    );
-    let lineaged = bench_trace::exact(
-        "",
-        "orders in which a row stating another row's lineage as its own keeps a reader from listing both",
-        "orders",
-        found.lineaged.len() as u64,
-        0,
-    );
-    if missed && kept && lineaged && passes.into_iter().all(|pass| pass) {
+    if found.gated() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
