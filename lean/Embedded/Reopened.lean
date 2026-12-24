@@ -21,7 +21,9 @@ A run takes chunks only while they fit its reads and its answer crosses whole, a
 one that does not where the handler paginated (`outcome`). Past two rows, where Convex's `paginate`
 names a `splitCursor`, it answers without those chunks and asks to be split, which Convex's own
 client does, each half a page of its own; at two rows or fewer it answers without them. A run that
-paginated nothing fails, as Convex's past its read limit does.
+paginated nothing fails, as Convex's past its read limit does. A row answered without its chunks
+keeps the chunk read under its capability, and a page whose answer already crosses in several chunks
+is not subscribed again, for that answer may never complete while someone types.
 
 - Every answer leaves the device with the text as it stands, whatever folded since the version
   named or since the last answer (`rebuilds`, `loads`, `stays`): nothing depends on the round trip.
@@ -30,6 +32,11 @@ paginated nothing fails, as Convex's past its read limit does.
 - A page is subscribed again at most once for each writer while it stays open (`once_a_writer`),
   and never one whose text the device never held behind, so a lone writer reads nothing more
   (`lone`).
+- Every subscription in place names the writer the device is, unanswered ones too (`names_writer`);
+  refused, keeping the one named when the writer changes before the answer (`kept_retired`).
+- A row answered without its chunks catches up by its chunk read once no fold follows the run that
+  returned it (`read_at_pause`); refused, left to the page's later runs, which omit it again
+  (`short_strands`).
 - The hold is the state of that subscription unanswered; its answer, a split one or an error
   included, its removal or the socket closing ends it (`hold_ends`), so no hold waits on a client
   splitting, which one paging by hand never does. Refused, ended by the answer alone, for a
@@ -42,9 +49,7 @@ paginated nothing fails, as Convex's past its read limit does.
   a subscription naming no writer, or a writer since retired (`doubled`).
 - The row and its text land in one transition, so no watch is withheld (`lands_runs`).
 
-Not modelled: the rows answered without their chunks, whose texts stay behind as today until a
-half brings them;
-chunk maps of a re-key; marks; kinds other than text.
+Not modelled: chunk maps of a re-key; marks; kinds other than text.
 -/
 
 namespace Embedded.Reopened
@@ -273,15 +278,48 @@ theorem splits_end (rows : Nat) : (∀ n ∈ leaves rows, n ≤ 2) ∧ (leaves r
       intro n same
       omega
 
+/-! ## A row answered without its chunks -/
+
+/-- What brings a text's chunks. -/
+inductive Source where
+  /-- The page's own runs. -/
+  | page
+  /-- A chunk read under the row's capability, as for any row of a plain page. -/
+  | read
+deriving DecidableEq, Repr
+
+/-- A row is its page's to bring only where the page is carried and the run brought its chunks. -/
+def source (carried brought : Bool) : Source := if carried && brought then .page else .read
+
+/-- The read under the capability of the run at `t`, asked where nothing folded since, is answered
+and not renewed: the text lands. -/
+theorem read_at_pause (t : Text) (since : Nat) (named : since ≤ t.version) :
+    source true false = .read ∧ land t.keys (answer t since) = t.keys :=
+  ⟨rfl, rebuilds t [] since named⟩
+
+/-- Refused: left to the page, whose version named is fixed and whose later runs omit the chunk
+again, the text stays behind however many runs follow the last fold. -/
+theorem short_strands (runs : Nat) :
+    (List.replicate runs [none]).foldl land [[1]] = [[1]] := by
+  induction runs with
+  | zero => rfl
+  | succ n ih => rw [List.replicate_succ, List.foldl_cons]; exact ih
+
 /-! ## One page's subscription -/
 
 inductive Page where
   /-- Subscribed as today; its texts' reads are chunk reads under its capabilities. -/
   | plain
-  /-- Subscribed again with what the device holds, unanswered: newer transitions are not landed. -/
-  | unanswered
+  /-- Subscribed again naming `writer`, unanswered: newer transitions are not landed. -/
+  | unanswered (writer : Nat)
   /-- That subscription answered: every run of it brings its texts' chunks. -/
-  | carried
+  | carried (writer : Nat)
+deriving DecidableEq, Repr
+
+structure Sub where
+  /-- The writer the device is. -/
+  writer : Nat
+  page : Page
 deriving DecidableEq, Repr
 
 inductive Signal where
@@ -289,65 +327,134 @@ inductive Signal where
   | behind
   /-- A chunk read of one of its rows answers `renew`. -/
   | renewed
-  /-- The subscription answers, whatever the run's outcome. -/
-  | answered
+  /-- The subscription naming `writer` answers, whatever the run's outcome. -/
+  | answered (writer : Nat)
   /-- The device takes another writer: a key arrives, or it reclaims. -/
-  | renamed
+  | renamed (writer : Nat)
   /-- The page is closed, or replaced by its halves. -/
   | removed
   | closed
 deriving DecidableEq, Repr
 
-def Page.step : Page → Signal → Page
-  | .plain, .behind | .plain, .renewed => .unanswered
-  | .unanswered, .answered => .carried
-  | .unanswered, .removed | .unanswered, .closed => .plain
-  | .carried, .removed => .plain
-  | .carried, .renamed => .unanswered
-  | page, _ => page
+def Sub.step (s : Sub) : Signal → Sub
+  | .behind | .renewed =>
+    match s.page with
+    | .plain => { s with page := .unanswered s.writer }
+    | _ => s
+  | .answered writer =>
+    if s.page = .unanswered writer then { s with page := .carried writer } else s
+  | .renamed writer =>
+    match s.page with
+    | .plain => { s with writer }
+    | _ => ⟨writer, .unanswered writer⟩
+  | .removed => { s with page := .plain }
+  | .closed =>
+    match s.page with
+    | .unanswered _ => { s with page := .plain }
+    | _ => s
 
-theorem hold_ends :
-    Page.step .unanswered .answered ≠ .unanswered ∧
-      Page.step .unanswered .removed ≠ .unanswered ∧
-      Page.step .unanswered .closed ≠ .unanswered := by
+/-- A subscription in place names the writer the device is. -/
+def Named (s : Sub) : Prop := ∀ w, s.page = .unanswered w ∨ s.page = .carried w → w = s.writer
+
+theorem step_named (s : Sub) (named : Named s) (signal : Signal) : Named (s.step signal) := by
+  obtain ⟨writer, page⟩ := s
+  intro w at_
+  cases signal with
+  | behind => cases page <;> simp_all [Sub.step, Named]
+  | renewed => cases page <;> simp_all [Sub.step, Named]
+  | answered other =>
+    simp only [Sub.step] at at_ ⊢
+    split at at_
+    · next was =>
+      have : other = writer := named other (Or.inl was)
+      simp_all
+    · next was => simpa [was] using named w at_
+  | renamed other => cases page <;> simp_all [Sub.step]
+  | removed => simp [Sub.step] at at_
+  | closed => cases page <;> simp_all [Sub.step, Named]
+
+theorem names_writer (writer : Nat) (signals : List Signal) :
+    Named (signals.foldl Sub.step ⟨writer, .plain⟩) := by
+  have kept : ∀ (signals : List Signal) (s : Sub), Named s → Named (signals.foldl Sub.step s) := by
+    intro signals
+    induction signals with
+    | nil => exact fun _ named => named
+    | cons signal rest ih => exact fun s named => ih _ (step_named s named signal)
+  exact kept signals _ fun w at_ => by simp at at_
+
+/-- Refused: the unanswered subscription kept as it was named when the writer changes. Its answer
+then carries the retired writer for good, and the writer's records show twice (`doubled`). -/
+theorem kept_retired :
+    let keep : Sub → Signal → Sub := fun s signal =>
+      match s.page, signal with
+      | .unanswered _, .renamed writer => { s with writer }
+      | _, _ => s.step signal
+    [Signal.behind, .renamed 2, .answered 1].foldl keep ⟨1, .plain⟩ = ⟨2, .carried 1⟩ ∧
+      [Signal.behind, .renamed 2, .answered 1, .answered 2].foldl Sub.step ⟨1, .plain⟩
+        = ⟨2, .carried 2⟩ := by
   decide
+
+/-- The hold is the unanswered subscription: its own writer's answer, its removal or the socket
+closing ends it. -/
+theorem hold_ends (writer : Nat) :
+    let s : Sub := ⟨writer, .unanswered writer⟩
+    s.step (.answered writer) = ⟨writer, .carried writer⟩ ∧ s.step .removed = ⟨writer, .plain⟩ ∧
+      s.step .closed = ⟨writer, .plain⟩ := by
+  simp [Sub.step]
 
 /-- Once carried, nothing the device sees subscribes the page again while it stands and the writer
 is the same, however many rows of it change and however often it fails. -/
-theorem once_a_writer (signals : List Signal)
-    (same : ∀ s ∈ signals, s ≠ .removed ∧ s ≠ .renamed) :
-    signals.foldl Page.step .carried = .carried := by
+theorem once_a_writer (writer : Nat) (signals : List Signal)
+    (same : ∀ s ∈ signals, s ≠ .removed ∧ ∀ w, s ≠ .renamed w) :
+    signals.foldl Sub.step ⟨writer, .carried writer⟩ = ⟨writer, .carried writer⟩ := by
   induction signals with
   | nil => rfl
   | cons s rest ih =>
     have here := same s (List.mem_cons_self ..)
-    have kept : Page.step .carried s = .carried := by
-      cases s <;> first | exact absurd rfl here.1 | exact absurd rfl here.2 | rfl
+    have kept : Sub.step ⟨writer, .carried writer⟩ s = ⟨writer, .carried writer⟩ := by
+      cases s with
+      | removed => exact absurd rfl here.1
+      | renamed w => exact absurd rfl (here.2 w)
+      | behind => rfl
+      | renewed => rfl
+      | answered w => simp [Sub.step]
+      | closed => rfl
     rw [List.foldl_cons, kept]
     exact ih fun s member => same s (List.mem_cons_of_mem _ member)
 
 /-- A device that is never behind and never answered `renew`, as a writer typing alone, subscribes
 its page once. -/
-theorem lone (signals : List Signal) (quiet : ∀ s ∈ signals, s ≠ .behind ∧ s ≠ .renewed) :
-    signals.foldl Page.step .plain = .plain := by
-  induction signals with
-  | nil => rfl
-  | cons s rest ih =>
-    have here := quiet s (List.mem_cons_self ..)
-    have kept : Page.step .plain s = .plain := by
-      cases s <;> first | exact absurd rfl here.1 | exact absurd rfl here.2 | rfl
-    rw [List.foldl_cons, kept]
-    exact ih fun s member => quiet s (List.mem_cons_of_mem _ member)
+theorem lone (writer : Nat) (signals : List Signal)
+    (quiet : ∀ s ∈ signals, s ≠ .behind ∧ s ≠ .renewed) :
+    (signals.foldl Sub.step ⟨writer, .plain⟩).page = .plain := by
+  have kept : ∀ (signals : List Signal) (s : Sub), s.page = .plain →
+      (∀ e ∈ signals, e ≠ .behind ∧ e ≠ .renewed) → (signals.foldl Sub.step s).page = .plain := by
+    intro signals
+    induction signals with
+    | nil => exact fun _ plain _ => plain
+    | cons e rest ih =>
+      intro s plain quiet
+      have here := quiet e (List.mem_cons_self ..)
+      have step : (s.step e).page = .plain := by
+        cases e with
+        | behind => exact absurd rfl here.1
+        | renewed => exact absurd rfl here.2
+        | answered w => simp [Sub.step, plain]
+        | renamed w => simp [Sub.step, plain]
+        | removed => rfl
+        | closed => simp [Sub.step, plain]
+      exact ih _ step fun e member => quiet e (List.mem_cons_of_mem _ member)
+  exact kept signals _ rfl quiet
 
 /-- Refused: ended by its answer alone, the hold of a note closed within the round trip never
 ends. -/
-theorem removed_strands (signals : List Signal) (silent : ∀ s ∈ signals, s ≠ .answered) :
-    signals.foldl (fun page s => if s = .answered then .carried else page) Page.unanswered
-      = .unanswered := by
+theorem removed_strands (signals : List Signal) (silent : ∀ s ∈ signals, s ≠ .answered 1) :
+    signals.foldl (fun page s => if s = .answered 1 then Page.carried 1 else page)
+      (Page.unanswered 1) = .unanswered 1 := by
   induction signals with
   | nil => rfl
   | cons s rest ih =>
-    have other : s ≠ .answered := silent s (List.mem_cons_self ..)
+    have other : s ≠ .answered 1 := silent s (List.mem_cons_self ..)
     simp only [List.foldl_cons, other, ite_false]
     exact ih fun s member => silent s (List.mem_cons_of_mem _ member)
 
