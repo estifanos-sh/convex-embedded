@@ -9395,19 +9395,36 @@ impl Rooms {
             if !called && !savepoint && shown.as_ref().and_then(rejected).is_none() {
                 let (page, row, key) = (made.page, made.row.clone(), made.key.clone());
                 // A refusal the device keeps and its page does not show is no lost keystroke
-                // (docs/spec/mutations/revisions.yaml, Archive, Listed).
-                let mut kept = false;
+                // (docs/spec/mutations/revisions.yaml, Archive, Listed). An outbox replay's
+                // revision holds what was typed in its call alone, its images carrying no
+                // collaborative value (Called).
+                let mut kept = None;
                 if let (Some(id), Some(row)) = (self.named(at, page), row) {
                     self.block_revisions(at, &id, &row, &mut |revision| {
-                        kept = rejected(revision).is_some()
-                            && (revision.get("value"))
-                                .and_then(|value| value.get("text"))
+                        let keeps = |held: Option<&Value>| {
+                            held.and_then(|held| held.get("text"))
                                 .and_then(Value::as_str)
-                                .is_some_and(|text| text.contains('z'));
-                        kept
+                                .is_some_and(|text| Ledger::edit(text) == typed)
+                        };
+                        let holds = rejected(revision).is_some()
+                            && (keeps(revision.get("value"))
+                                || keeps(call_of(revision).and_then(|(_, args)| args)));
+                        if holds {
+                            kept = Some(created(revision));
+                        }
+                        holds
                     })?;
                 }
-                if kept {
+                if let Some(kept) = kept {
+                    // `rev:newest` orders revisions by `createdAt`, each saving device's own clock,
+                    // so another device's savepoint can stand over the refusal however early it
+                    // was saved.
+                    if shown.as_ref().is_some_and(|shown| {
+                        shown.get("origin").and_then(Value::as_str) == Some("savepoint")
+                            && created(shown) >= kept
+                    }) {
+                        continue;
+                    }
                     self.failed.push((
                         "closed",
                         format!(
@@ -11768,6 +11785,13 @@ fn patched(revision: &Value, row: &str, (key, landed): (&str, Landed)) -> bool {
             (Some(kept), Landed::Maybe) => kept.as_str() == Some(key),
             (Some(_), Landed::Never) => false,
         }
+}
+
+fn created(revision: &Value) -> f64 {
+    match revision.get("createdAt") {
+        Some(Value::Float64(at)) => *at,
+        _ => f64::NAN,
+    }
 }
 
 /// A revision's refusal code, where it is the `rejected` revision of a write the deployment
