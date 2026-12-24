@@ -1704,6 +1704,61 @@ theorem follow_sound {D : Type} {apply : D → List Op → D} {head : Kept D} (s
   rw [← lands.2.1]
   exact follow_untold lands.2.2 all
 
+/-! ### A follow that stops at its page's version
+
+A follow may be answered up to `p`, the version its page named, while the head goes on. A former reader then
+hears the head drop its folds, one version he may name after another, where a follow judged by the head alone
+turns every answer at once (`told_once`). -/
+
+/-- Whether a follow from `v` up to `p` is answered folds, over a head that keeps those from `least` on. -/
+def reaches (p least v : Nat) : Bool := least ≤ v ∧ v ≤ p
+
+/-- **An answer turns once**: folds dropped never come back. -/
+theorem reaches_once {p least later v : Nat} (grew : least ≤ later) (now : reaches p later v = true) :
+    reaches p least v = true := by
+  simp only [reaches, decide_eq_true_eq] at *; omega
+
+/-- How many times some answer of his turned, as the least version the head keeps goes from `least` through
+each of `then_`. -/
+def turns (p : Nat) : Nat → List Nat → Nat
+  | _, [] => 0
+  | least, next :: then_ => (if least < next ∧ least ≤ p then 1 else 0) + turns p next then_
+
+/-- `turns` counts just the drops that turn an answer he can ask for. -/
+theorem turns_heard {p least next : Nat} (grew : least ≤ next) :
+    (least < next ∧ least ≤ p) ↔ ∃ v, reaches p least v ≠ reaches p next v := by
+  constructor
+  · rintro ⟨lt, le⟩
+    refine ⟨least, ?_⟩
+    have : ¬ next ≤ least := by omega
+    simp [reaches, le, this]
+  · rintro ⟨v, ne⟩
+    by_cases lt : least < next
+    · refine ⟨lt, ?_⟩
+      by_cases le : least ≤ p
+      · exact le
+      · exact absurd (by simp only [reaches, decide_eq_decide]; omega) ne
+    · have : least = next := by omega
+      subst this; exact absurd rfl ne
+
+/-- **A former reader hears that a text went on at most once a fold kept behind his page**, and once more when
+the page's own version goes: `p - least` folds lead from `least` to `p`. -/
+theorem turns_bound (p : Nat) : ∀ (least : Nat) (then_ : List Nat), (least :: then_).Pairwise (· ≤ ·) →
+    turns p least then_ ≤ p + 1 - least
+  | _, [], _ => Nat.zero_le _
+  | least, next :: then_, grows => by
+    have on := turns_bound p next then_ (List.pairwise_cons.mp grows).2
+    have grew := (List.pairwise_cons.mp grows).1 next (by simp)
+    simp only [turns]
+    split <;> omega
+
+/-- The bound is met: a page at 5 over folds kept from 2 on, then dropped one at a time, turns the answers from
+2, 3, 4 and 5 in turn. -/
+theorem turns_met : turns 5 2 [3, 4, 5, 6, 7] = 4 ∧
+    [2, 3, 4, 5, 6].map (fun least => [2, 3, 4, 5].map (reaches 5 least)) =
+      [[true, true, true, true], [false, true, true, true], [false, false, true, true],
+        [false, false, false, true], [false, false, false, false]] := by decide
+
 /-! ### A restore, the other reader of the kept folds -/
 
 /-- What stands once a restore of `wrote` lands, `since` being the ops of the kept folds past the version it was
