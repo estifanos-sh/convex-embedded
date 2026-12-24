@@ -515,6 +515,45 @@ export const mark = replicated.mutation({
   },
 });
 
+/** `text` added to `memo`'s `marks` or `lines`, which only a member of its vault may, or, once the
+ * deployment flagged `run`, nothing, and refused where `refuses`
+ * (docs/spec/fields/log.yaml, Prepared, Spent). */
+export const append = replicated.mutation({
+  args: {
+    memo: v.id("memos"),
+    to: v.union(v.literal("marks"), v.literal("lines")),
+    text: v.string(),
+    run: v.string(),
+    refuses: v.boolean(),
+  },
+  handler: async (ctx, { memo, to, text, run, refuses }) => {
+    const row = await ctx.db.get(memo);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    if (await flagged(ctx, run)) {
+      if (refuses) throw new ConvexError({ code: "FLAGGED", id: memo });
+      return null;
+    }
+    if (to === "marks")
+      await ctx.db.patch(memo, { marks: [...(row.marks ?? []), { sub: [Number(text)] }] });
+    else await ctx.db.patch(memo, { lines: [...(row.lines ?? []), { text }] });
+    return null;
+  },
+});
+
+/** `memo`'s `marks` written whole, as its client shows them after its edit, which only a member of
+ * its vault may (docs/spec/fields/base.yaml, Declared). */
+export const remark = replicated.mutation({
+  args: { memo: v.id("memos"), marks: e.list(v.object({ sub: e.list(v.number()) })) },
+  handler: async (ctx, { memo, marks }) => {
+    const row = await ctx.db.get(memo);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    await ctx.db.patch(memo, { marks });
+    return null;
+  },
+});
+
 /** `memo`'s plain `label` written, which only a member of its vault may. */
 export const relabel = replicated.mutation({
   args: { memo: v.id("memos"), label: v.string() },

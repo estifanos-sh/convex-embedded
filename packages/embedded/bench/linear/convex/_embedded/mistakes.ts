@@ -600,6 +600,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
     unlanded: { refuse: "mutation" },
     vaults: {
       addLine: "mutation",
+      append: "mutation",
       attach: "mutation",
       attached: "query",
       born: "mutation",
@@ -674,6 +675,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       rehome: "mutation",
       relabel: "mutation",
       reline: "mutation",
+      remark: "mutation",
       remove: "mutation",
       rename: "mutation",
       renumber: "mutation",

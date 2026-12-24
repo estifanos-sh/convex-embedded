@@ -9,6 +9,7 @@ export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "vaults").register([
   "addLine",
+  "append",
   "attach",
   "attached",
   "born",
@@ -83,6 +84,7 @@ const $transports = new Transports($app, "vaults").register([
   "rehome",
   "relabel",
   "reline",
+  "remark",
   "remove",
   "rename",
   "renumber",
@@ -112,6 +114,7 @@ const $transports = new Transports($app, "vaults").register([
 
 export const {
   addLine,
+  append,
   attach,
   attached,
   born,
@@ -186,6 +189,7 @@ export const {
   rehome,
   relabel,
   reline,
+  remark,
   remove,
   rename,
   renumber,

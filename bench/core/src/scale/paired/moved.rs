@@ -58,7 +58,7 @@ fn each(moves: &[(&String, &String)]) -> Value {
 }
 
 /// Two memos Alice writes, the first in `at[0]` and the second in `at[1]`.
-fn memos(world: &mut World, at: [&String; 2]) -> Result<[String; 2], String> {
+pub(super) fn memos(world: &mut World, at: [&String; 2]) -> Result<[String; 2], String> {
     let mut written = [String::new(), String::new()];
     for ((slot, vault), n) in written.iter_mut().zip(at).zip([0.0, 1.0]) {
         let args = object(&[

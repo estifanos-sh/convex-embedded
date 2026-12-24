@@ -36,6 +36,18 @@
 //!   Opened again, it sends the record rewritten under its seed. The deployment answers it from its
 //!   receipt (docs/spec/mutations/admission.yaml, Claim), and her device keeps no
 //!   refusal of it and shows the marks the deployment holds.
+//! - `core lost beneath`: Alice adds to a memo's marks, a list written by its log, or its lines, one
+//!   held in chunks, above Bob's edit, which she heard over their link alone, then labels another
+//!   memo. Bob's record leaves the field as it stands on the deployment, where a page returned him
+//!   the memo and where none did, is refused there, never reaches it, reaches it after hers, or
+//!   reaches it once she removed him from the vault. Hers lands whichever it is, for Convex applies
+//!   an honest member's mutation, and the deployment can run this one's handler at head
+//!   (docs/spec/principles.yaml, Convex). docs/spec/fields/log.yaml, Stated, asks the refusal
+//!   today, so the fix amends that rule. The label lands behind it, and online she reads what the
+//!   deployment holds (docs/spec/sync/peers.yaml, Switched).
+//!   She writes the marks through her handler's own read, or hands them whole, Bob's among them.
+//!   The mark she adds on her second device, linked to her first, shows there too, as a line does
+//!   (docs/spec/sync/peers.yaml, Overlaid).
 //! - `core lost action`: a deployment action (`actions:echo`) the deployment runs and whose
 //!   socket dies before the device hears its answer: the device dials again and answers its caller
 //!   `Connection lost while action was in flight`, never sending it again, as Convex's client
@@ -48,8 +60,10 @@ use std::process::ExitCode;
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
-use super::moved::{pair, read, refusals};
+use super::audiences::{opened, vaults};
+use super::moved::{memos, pair, read, refusals};
 use super::ordered::watch;
+use super::reseated::approved;
 use super::{Cut, Dies, Severs, World, object, request};
 
 const RUN: &str = "lost";
@@ -519,6 +533,369 @@ fn lowered(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
     ])
 }
 
+/// What became of Bob's record, which Alice's stands on.
+#[derive(Clone, Copy, PartialEq)]
+enum Beneath {
+    /// Its handler left the field as it stood, a page having returned Bob the row.
+    Unwritten,
+    /// The same, no page having returned him the row.
+    Unshown,
+    Refused,
+    /// It never reaches the deployment.
+    Away,
+    /// It reaches the deployment after Alice's.
+    Later,
+    /// The same, once she removed him from the vault.
+    Removed,
+}
+
+/// The field the two write.
+#[derive(Clone, Copy, PartialEq)]
+enum Shared {
+    /// The marks, a list written by its log.
+    Marks,
+    /// The marks, Alice's call handing them whole.
+    Whole,
+    /// The lines, a list held in chunks.
+    Lines,
+}
+
+impl Shared {
+    const fn field(self) -> &'static str {
+        match self {
+            Self::Marks | Self::Whole => "marks",
+            Self::Lines => "lines",
+        }
+    }
+
+    /// What the deployment holds of it in the first memo.
+    fn deployed(self, world: &mut World) -> Result<String, String> {
+        let rows = world.socket.rows("memos")?;
+        let held = rows
+            .iter()
+            .find(|row| row["n"] == 0.0)
+            .and_then(|row| row[self.field()].as_array())
+            .ok_or("the deployment holds no list")?;
+        let parts: Vec<String> = held
+            .iter()
+            .map(|item| {
+                item["text"]
+                    .as_str()
+                    .map_or_else(|| item["sub"][0].to_string(), str::to_owned)
+            })
+            .collect();
+        Ok(parts.join(","))
+    }
+
+    /// Device `at` adds `text` to it in `memo`.
+    fn append(
+        self,
+        world: &mut World,
+        at: usize,
+        (memo, text): (&str, &str),
+        refuses: bool,
+    ) -> Result<(), String> {
+        let args = object(&[
+            ("memo", Value::String(memo.to_owned())),
+            ("to", Value::String(self.field().to_owned())),
+            ("text", Value::String(text.to_owned())),
+            ("run", Value::String(format!("{RUN}{at}"))),
+            ("refuses", Value::Boolean(refuses)),
+        ]);
+        world
+            .call(at, CallKind::Mutation, "vaults:append", &args)
+            .map(drop)
+    }
+
+    /// Alice adds "3" to it in `memo`, through the handler's read or handing it whole.
+    fn stand(self, world: &mut World, (vault, memo): (&str, &str)) -> Result<(), String> {
+        if self != Self::Whole {
+            return self.append(world, 0, (memo, "3"), false);
+        }
+        let args = object(&[
+            ("memo", Value::String(memo.to_owned())),
+            ("vault", Value::String(vault.to_owned())),
+            ("read", Value::Float64(0.0)),
+        ]);
+        let row = world.loaded(0, CallKind::Query, "vaults:opened", &args)?;
+        let Some(Value::Array(mut marks)) = row.as_ref().and_then(|row| row.get("marks")).cloned()
+        else {
+            return Err("alice reads no marks".to_owned());
+        };
+        marks.push(object(&[("sub", Value::Array(vec![Value::Float64(3.0)]))]));
+        let args = object(&[
+            ("memo", Value::String(memo.to_owned())),
+            ("marks", Value::Array(marks)),
+        ]);
+        world
+            .call(0, CallKind::Mutation, "vaults:remark", &args)
+            .map(drop)
+    }
+}
+
+/// What Alice's write came to.
+#[derive(Default)]
+struct Stood {
+    /// The codes her device keeps of refused writes, and the times the deployment's list was not
+    /// the one her write leaves.
+    missing: u64,
+    /// Her online reads other than the deployment's list.
+    apart: u64,
+    /// Her label of the other memo, where the deployment lacks it.
+    unlabelled: u64,
+}
+
+/// `core lost beneath`: Alice's write and her label, Bob's record settled as `beneath` says, read
+/// once she is back and, where he returns after her, once he is.
+fn beneath(at: (&str, &str, &Path), shared: Shared, beneath: Beneath) -> Result<Stood, String> {
+    let (mut world, [vault, _], [memo, other]) = pair(at, "beneath")?;
+    let query = format!("vaults:{}", shared.field());
+    let shows = |world: &mut World, at: usize| read(world, at, &query, (&vault, &memo));
+    let refuses = beneath == Beneath::Refused;
+    shared.append(&mut world, 0, (&memo, "0"), false)?;
+    world.settle()?;
+    let listed = object(&[("vault", Value::String(vault.clone()))]);
+    watch(&mut world, 0, WATCH, "vaults:memos", &listed)?;
+    watch(&mut world, 0, WATCH + 1, "vaults:members", &listed)?;
+    if beneath != Beneath::Unshown {
+        watch(&mut world, 1, WATCH, "vaults:memos", &listed)?;
+    }
+    world.settle()?;
+    shared.append(&mut world, 0, (&memo, "1"), false)?;
+    world.settle()?;
+    world.refuse(0, true)?;
+    world.refuse(1, true)?;
+    shared.append(&mut world, 1, (&memo, "2"), refuses)?;
+    world.settle()?;
+    let heard = shows(&mut world, 0)?;
+    if heard != "0,1,2" {
+        return Err(format!("alice did not hear bob's write: {heard}"));
+    }
+    shared.stand(&mut world, (&vault, &memo))?;
+    let label = object(&[
+        ("memo", Value::String(other)),
+        ("label", Value::String(RUN.to_owned())),
+    ]);
+    world.call(0, CallKind::Mutation, "vaults:relabel", &label)?;
+    if matches!(
+        beneath,
+        Beneath::Unwritten | Beneath::Unshown | Beneath::Refused
+    ) {
+        world.socket.write(
+            "notes:flag",
+            &serde_json::json!({ "run": format!("{RUN}1") }),
+        )?;
+        world.refuse(1, false)?;
+        let bare = shared.deployed(&mut world)?;
+        if bare != "0,1" {
+            return Err(format!("bob's record wrote the field: {bare}"));
+        }
+    }
+    if beneath == Beneath::Removed {
+        let rows = world.socket.rows("vaultMembers")?;
+        let bob = rows
+            .iter()
+            .filter(|row| row["vault"] == vault.as_str())
+            .filter_map(|row| row["user"].as_str())
+            .find(|user| user.contains("bob"))
+            .ok_or("the vault seats no bob")?;
+        let args = object(&[
+            ("vault", Value::String(vault.clone())),
+            ("user", Value::String(bob.to_owned())),
+        ]);
+        world.call(0, CallKind::Mutation, "vaults:remove", &args)?;
+    }
+    let alice = world.peer(0)?.session;
+    world.refuse(0, false)?;
+    world.socket.seat(alice);
+    world.settle()?;
+    let mut stood = Stood::default();
+    let mut look = |world: &mut World, whole: &[&str]| -> Result<(), String> {
+        let held = shared.deployed(world)?;
+        stood.missing += u64::from(!whole.contains(&held.as_str()));
+        stood.apart += u64::from(shows(world, 0)? != held);
+        Ok(())
+    };
+    look(&mut world, &["0,1,3"])?;
+    if matches!(beneath, Beneath::Later | Beneath::Removed) {
+        world.refuse(1, false)?;
+        world.settle()?;
+        let whole: &[&str] = if beneath == Beneath::Later {
+            &["0,1,2,3", "0,1,3,2"]
+        } else {
+            &["0,1,3"]
+        };
+        look(&mut world, whole)?;
+    }
+    let labelled = |row: &serde_json::Value| row["n"] == 1.0 && row["label"] == RUN;
+    stood.unlabelled = u64::from(!world.socket.rows("memos")?.iter().any(labelled));
+    stood.missing += refusals(&mut world, 0, &memo)?
+        .iter()
+        .filter(|code| !code.is_empty())
+        .count() as u64;
+    world.socket.close();
+    Ok(stood)
+}
+
+/// Alice's second device, approved before she makes the vault, adds "2" to `shared` away from the
+/// deployment, linked to her first: what the first shows.
+fn linked((pack, program, dir): (&str, &str, &Path), shared: Shared) -> Result<String, String> {
+    std::fs::remove_dir_all(dir).ok();
+    let (mut world, pay) = opened(pack, program, &dir.join("linked"))?;
+    approved(&mut world, pack, dir, "alice", 3, 0)?;
+    let made = vaults(&mut world, &pay, (1, 1), "linked")?;
+    let vault = made.first().ok_or("no vault")?;
+    let [memo, _] = memos(&mut world, [vault, vault])?;
+    let listed = object(&[("vault", Value::String(vault.clone()))]);
+    for (at, name) in ["vaults:memos", "vaults:named", "vaults:members"]
+        .into_iter()
+        .enumerate()
+    {
+        let watched = WATCH + u32::try_from(at).map_err(|error| error.to_string())?;
+        watch(&mut world, 0, watched, name, &listed)?;
+        watch(&mut world, 1, watched, name, &listed)?;
+    }
+    world.settle()?;
+    for (at, text) in [(1, "0"), (0, "1")] {
+        shared.append(&mut world, at, (&memo, text), false)?;
+        world.settle()?;
+    }
+    for at in 0..2 {
+        world.refuse(at, true)?;
+    }
+    shared.append(&mut world, 1, (&memo, "2"), false)?;
+    world.settle()?;
+    let query = format!("vaults:{}", shared.field());
+    let own = read(&mut world, 1, &query, (vault, &memo))?;
+    if own != "0,1,2" {
+        return Err(format!("her second device does not show its own: {own}"));
+    }
+    let shown = read(&mut world, 0, &query, (vault, &memo))?;
+    world.socket.close();
+    Ok(shown)
+}
+
+/// The marks' cases of `core lost beneath`: how Alice writes, what becomes of Bob's record, and the
+/// gates of [`Stood::missing`] and [`Stood::apart`].
+const UNDER: [(Shared, Beneath, [&str; 2]); 7] = [
+    (
+        Shared::Marks,
+        Beneath::Unwritten,
+        [
+            "marks refused or missing for standing on a peer's whose record left them as they stood",
+            "reads other than the deployment's after a mark stood on one whose record left them as they stood",
+        ],
+    ),
+    (
+        Shared::Marks,
+        Beneath::Unshown,
+        [
+            "marks refused or missing for standing on such a peer's no page returned the memo",
+            "reads other than the deployment's after a mark stood on such a peer's no page returned the memo",
+        ],
+    ),
+    (
+        Shared::Marks,
+        Beneath::Refused,
+        [
+            "marks refused or missing for standing on a peer's whose record was refused",
+            "reads other than the deployment's after a mark stood on one whose record was refused",
+        ],
+    ),
+    (
+        Shared::Marks,
+        Beneath::Away,
+        [
+            "marks refused or missing for standing on a peer's who never returns",
+            "reads other than the deployment's after a mark stood on one of a peer who never returns",
+        ],
+    ),
+    (
+        Shared::Marks,
+        Beneath::Later,
+        [
+            "marks refused or missing for standing on a peer's who returns later",
+            "reads other than the deployment's after a mark stood on one of a peer who returns later",
+        ],
+    ),
+    (
+        Shared::Marks,
+        Beneath::Removed,
+        [
+            "marks refused or missing for standing on a peer's she removed",
+            "reads other than the deployment's after a mark stood on one of a peer she removed",
+        ],
+    ),
+    (
+        Shared::Whole,
+        Beneath::Later,
+        [
+            "marks handed whole refused or missing for holding a peer's who returns later",
+            "reads other than the deployment's after marks handed whole held one of a peer who returns later",
+        ],
+    ),
+];
+
+/// `core lost beneath`
+fn stood(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
+    let mut counted = Vec::new();
+    let mut unlabelled = 0;
+    let mut run = |shared, under| -> Result<Stood, String> {
+        std::fs::remove_dir_all(dir).ok();
+        let stood = beneath((pack, program, dir), shared, under)?;
+        unlabelled += stood.unlabelled;
+        Ok(stood)
+    };
+    for (shared, under, [missing, apart]) in UNDER {
+        let stood = run(shared, under)?;
+        counted.push((missing, "writes", stood.missing, 0));
+        counted.push((apart, "reads", stood.apart, 0));
+    }
+    let mut lines = Stood::default();
+    for under in [
+        Beneath::Unwritten,
+        Beneath::Refused,
+        Beneath::Away,
+        Beneath::Later,
+        Beneath::Removed,
+    ] {
+        let stood = run(Shared::Lines, under)?;
+        lines.missing += stood.missing;
+        lines.apart += stood.apart;
+    }
+    counted.push((
+        "lines refused or missing for standing on a peer's, whatever became of his record",
+        "writes",
+        lines.missing,
+        0,
+    ));
+    counted.push((
+        "reads other than the deployment's after a line stood on a peer's",
+        "reads",
+        lines.apart,
+        0,
+    ));
+    counted.push((
+        "labels of another memo missing behind a write that stood on a peer's",
+        "writes",
+        unlabelled,
+        0,
+    ));
+    let line = linked((pack, program, dir), Shared::Lines)?;
+    if line != "0,1,2" {
+        return Err(format!(
+            "her first device does not show her second's line: {line}"
+        ));
+    }
+    counted.push((
+        "marks of her second device her first, linked to it, does not show offline",
+        "reads",
+        u64::from(linked((pack, program, dir), Shared::Marks)? != "0,1,2"),
+        0,
+    ));
+    Ok(counted)
+}
+
 /// Device 0 asks the action `name` with `args`: its call.
 fn act(world: &mut World, name: &str, args: &Value) -> Result<u32, String> {
     let peer = world.peers.first_mut().ok_or("no device")?;
@@ -609,7 +986,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("lost"),
         PathBuf::from,
     );
-    let cases: [Case; 8] = [
+    let cases: [Case; 9] = [
         ("core lost answer", answer),
         ("core lost forward", forward),
         ("core lost relaunched", relaunched),
@@ -617,6 +994,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ("core lost reforwarded", reforwarded),
         ("core lost reordered", reordered),
         ("core lost lowered", lowered),
+        ("core lost beneath", stood),
         ("core lost action", action),
     ];
     let mut pass = true;
