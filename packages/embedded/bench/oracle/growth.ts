@@ -5026,6 +5026,7 @@ export class Growth {
       for (const refused of [undefined, 0, 1, 2])
         failures.push(...(await new Replay(SEED).deferred(3, reads, refused)).failures);
     failures.push(...(await new Replay(SEED).crossed()));
+    failures.push(...(await new Replay(SEED).strewed()));
     const walked = async (n: number): Promise<[number, number]> => {
       const run = await new Replay(SEED).deferred(n, n, 0);
       failures.push(...run.failures);

@@ -297,6 +297,32 @@ const CROSSED = "nested refusal past a receipt";
 /** {@link Replay.crossed}'s row in `reds/`: a call main merges, refused past its push's own read
  * of its writer's admission row. */
 const NARROWED = "nested merge past a receipt";
+/** {@link Replay.strewed}'s row in `reds/`: a call main merges, refused past its push's own reads
+ * of the held fields it writes. */
+const STREWED = "nested merge past its fields' reads";
+/** {@link Replay.strewed}: the held texts one record writes, one command each, the most a record holds
+ * (docs/spec/fields/kinds.yaml, Commands), and the index ranges its handler may read beside them:
+ * `merges` what slice 2 of the push rebuild leaves it, `main` what main did. */
+const STREWN = [
+  { started: true, merges: 2191, main: 3217 },
+  { started: false, merges: 2935, main: 3704 },
+] as const;
+/** {@link Replay.strewed}'s row in `reds/`: a call that retires its own device, thrown for good. */
+const RETIRES = "nested retirement of its own device";
+const UNADMITTED = "a record its replica's admission row answers is not run";
+/** {@link Replay.strewed}: the index ranges a handler that retires its own device reads, from what
+ * leaves its crossing whole to what ends it before and after it reads its writer's admission row. */
+const RETIRING = Array.from({ length: 9 }, (_, at) => 2900 + at * 8);
+/** {@link Replay.beside}: what two pushes of one device share whatever fields they write, and the
+ * application's row, which each patches with what it rendered. */
+const SHARED: ReadonlySet<string> = new Set([
+  `/${App.TABLE}._id`,
+  "admissions._id",
+  "admissions.by_writer",
+  "chunkNames.by_row",
+]);
+/** {@link Replay.strewn}'s rows one record starts, few enough that every limit holds it. */
+const STARTING = 100;
 /** {@link Replay.argued}'s row in `reds/`: a mutation handed arguments that are no object. */
 const ARGUED = "argued mutation no object";
 /** Arguments a query declaring none never named. */
@@ -451,6 +477,7 @@ interface Sent {
     | "drewLate"
     | "staled"
     | "deferring"
+    | "strewing"
     | "oversending";
   readonly args: Record<string, Value>;
   readonly counter: number;
@@ -5742,6 +5769,161 @@ export class Replay {
         );
     });
     return { failures, walked, limited, thrown };
+  }
+
+  /** docs/spec/fields/log.yaml, Snapshot: a push of the first and the last of one started row's held
+   * texts, as their refs sort, beside a push of the one between: the indexes either reads what the
+   * other writes through, over which Convex would run the later again. */
+  async beside(): Promise<{ failures: Failure[]; indexes: string[] }> {
+    const indexes = new Set<string>();
+    const failures = await this.#judged(async () => {
+      const { key, id } = await this.#inserted();
+      const names = ["body", NOTE, ...TEXTS]
+        .map((name) => ({ name, ref: Lineage.ref(App.TABLE, id, name) }))
+        .sort((a, b) => (a.ref < b.ref ? -1 : 1))
+        .map(({ name }) => name);
+      await this.#push([await this.#jot(key, names, "seed")]);
+      await this.#settle();
+      const pushed = async (named: readonly string[]) => {
+        await this.#push([await this.#jot(key, named, "x")]);
+        return this.#store.footprint;
+      };
+      const outer = await pushed([...names.slice(0, 1), ...names.slice(-1)]);
+      const inner = await pushed(names.slice(1, 2));
+      for (const read of [
+        ...this.#store.overlap(outer.reads, inner.writes),
+        ...this.#store.overlap(inner.reads, outer.writes),
+      ])
+        indexes.add(`${read.table}.${"index" in read ? read.index : "_id"}`);
+    });
+    return { failures, indexes: [...indexes].sort() };
+  }
+
+  /** docs/spec/runtime/limits/transactions.yaml, Replay: one record writing the held body of each of
+   * `rows` rows, started by records of {@link STARTING} rows before it or holding no chunk, its
+   * handler reading `reads` index ranges of its own and first retiring its own device where it is
+   * `retiring`: how it was answered, the rows it wrote, and how the device's next record was. */
+  async strewn(
+    rows: number,
+    started: boolean,
+    reads = 0,
+    retiring = false,
+  ): Promise<{ failures: Failure[]; answered: string; kept: number; next?: string }> {
+    let answered = "nothing";
+    let kept = 0;
+    let next: string | undefined;
+    const failures = await this.#judged(async () => {
+      const keys = Array.from({ length: rows }, () => this.#key());
+      for (const key of keys) await this.#registry.mutation("notes:insert", { key });
+      for (const [at, { _id }] of this.#rows("key", keys).entries()) {
+        const key = keys[at];
+        if (key !== undefined && typeof _id === "string") this.#ids.set(key, _id);
+      }
+      const strew = async (
+        named: readonly string[],
+        body: string,
+        reads = 0,
+        retired = false,
+      ): Promise<number> => {
+        this.#counter += 1;
+        const held: HeldSent[] = [];
+        for (const key of named)
+          held.push(
+            await this.#held(
+              await this.#view(key, "body", new Map(), new Map()),
+              "body",
+              body,
+              this.#counter,
+              true,
+            ),
+          );
+        const ids = named.map((key) => this.#ids.get(key) ?? "");
+        const sent = this.#sent(
+          "strewing",
+          { ids, body, reads, ...(retired ? { retired: REPLICA } : {}) },
+          this.#counter,
+          named[0] ?? "",
+          false,
+          held,
+          undefined,
+          () => undefined,
+        );
+        await this.#push([{ ...sent, asked: true as const }]);
+        return this.#counter;
+      };
+      for (let at = 0; started && at < rows; at += STARTING)
+        await strew(keys.slice(at, at + STARTING), "a");
+      answered = this.#answers.get(await strew(keys, "ab", reads, retiring)) ?? "nothing";
+      kept = this.#rows("key", keys).filter(({ body }) => body === "ab").length;
+      if (retiring) next = this.#answers.get(await strew(keys.slice(0, 1), "abc")) ?? "nothing";
+    });
+    return { failures, answered, kept, ...(next === undefined ? {} : { next }) };
+  }
+
+  /** docs/spec/runtime/limits/transactions.yaml, Replay: a record of as many held texts as it may
+   * hold, each a row's, merges where its handler reads what {@link STREWN} leaves it, and past that is
+   * refused `limitExceeded`, writing nothing, at every room and never thrown, a refused run that
+   * retired its own device leaving the device its next record (docs/spec/fields/log.yaml, Hold); and a
+   * push reads no head of a field it does not name (docs/spec/fields/log.yaml, Snapshot). */
+  async strewed(): Promise<Failure[]> {
+    const { failures, indexes } = await new Replay(this.seed).beside();
+    const red = (message: string): void => {
+      failures.push({ step: 0, check: "refused", message });
+    };
+    const read = indexes.filter((index) => !SHARED.has(index));
+    if (read.length > 0)
+      red(`pushes of two fields of one row conflict on ${read.join(", ")}, which neither names`);
+    const refusal = "limitExceeded EMBEDDED_INADMISSIBLE limitExceeded";
+    let narrowed = false;
+    for (const { started, merges, main } of STREWN)
+      for (const reads of [merges, merges + 64, main, main + 1, LIMITS.indexRanges]) {
+        const rows = LIMITS.recordCommands;
+        const run = await new Replay(this.seed).strewn(rows, started, reads);
+        failures.push(...run.failures);
+        if (run.failures.length > 0) continue;
+        const merged = run.answered === "merge" && run.kept === rows;
+        if (!merged && (run.answered !== refusal || run.kept !== 0))
+          red(
+            `a push of ${rows} fields reading ${reads} answered ${run.answered}, ${run.kept} kept`,
+          );
+        if (reads === merges && !merged)
+          red(
+            `a push of ${rows} ${started ? "started" : "unstarted"} fields was refused its handler's ${reads} ranges`,
+          );
+        if (reads === main && !merged) narrowed = true;
+      }
+    let thrown = false;
+    let refused = false;
+    for (const reads of RETIRING) {
+      const run = await new Replay(this.seed).strewn(LIMITS.recordCommands, false, reads, true);
+      if (
+        run.answered === "nothing" &&
+        run.failures.some(({ message }) => message.includes(UNADMITTED))
+      ) {
+        thrown = true;
+        continue;
+      }
+      failures.push(...run.failures);
+      if (run.answered === refusal && run.kept === 0 && run.next === "merge") refused = true;
+      else
+        red(
+          `a push reading ${reads} whose rolled back run retired its own device answered ${run.answered}, ${run.kept} kept, and its device's next record ${run.next ?? "nothing"}`,
+        );
+    }
+    if (!refused) red("no push whose run retired its own device was refused");
+    if (thrown !== (Replay.listed(RETIRES) !== undefined))
+      red(
+        thrown
+          ? "a push whose run retired its own device threw"
+          : `no push whose run retired its own device threw: delete its row ${RETIRES} in bench/oracle/reds/`,
+      );
+    if (narrowed !== (Replay.listed(STREWED) !== undefined))
+      red(
+        narrowed
+          ? "a push whose handler reads what main leaves it was refused"
+          : `every push of strewing main merges merged: delete its row ${STREWED} in bench/oracle/reds/`,
+      );
+    return failures;
   }
 
   /** docs/spec/runtime/limits/transactions.yaml, Replay: a push whose handler leaves its transaction

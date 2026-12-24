@@ -327,6 +327,7 @@ const NAMES = [
   "strayed",
   "reread",
   "deferring",
+  "strewing",
   "known",
   "knownOver",
   "knowing",
@@ -1159,6 +1160,9 @@ const CONTEXTS = Object.fromEntries(
 );
 /** docs/spec/runtime/limits/transactions.yaml, Guarded: the bytes a loaded mask holds. */
 export const MASK = new Loads(CONTEXTS).bytes;
+/** docs/spec/sync/retention.yaml, Retired: the retirement an application runs. */
+const retire: FunctionReference<"mutation", "internal"> =
+  componentsGeneric().embedded.replicas.retire;
 /** docs/spec/sync/pages.yaml, Nested: the component path a carried nested query names. */
 export const INSTALLATION = componentIdentity(component);
 const embedded = defineEmbedded({
@@ -3103,6 +3107,26 @@ const notes = {
         if (remaining - 2 * PADDING < room) break;
         await ctx.db.get("parents", each);
       }
+      return null;
+    },
+  }),
+  /** docs/spec/runtime/limits/transactions.yaml, Replay: one held body written into each of `ids`,
+   * then its own device `retired` where it names one, then `reads` index ranges of its own read. */
+  strewing: replicated.mutation({
+    args: {
+      ids: v.array(v.id("notes")),
+      body: v.string(),
+      reads: v.number(),
+      retired: v.optional(v.string()),
+    },
+    handler: async (ctx, { ids, body, reads, retired }) => {
+      for (const id of ids) await ctx.db.patch("notes", id, { body });
+      if (retired !== undefined) await ctx.runMutation(retire, { replica: retired });
+      for (let at = 0; at < reads; at += 1)
+        await ctx.db
+          .query("notes")
+          .withIndex("by_key", (q) => q.eq("key", `strewn${at}`))
+          .first();
       return null;
     },
   }),
