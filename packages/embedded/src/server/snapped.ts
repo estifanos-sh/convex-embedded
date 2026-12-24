@@ -3,7 +3,6 @@ import type { GenericId } from "convex/values";
 
 import { Rows } from "../lib/rows";
 import { Settles } from "./settles";
-import type { Overlay } from "./overlay";
 import type { Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 
@@ -13,17 +12,10 @@ type Named = { readonly table: string; readonly rowId: string };
 export class Snapped {
   readonly #rows = new Rows<GenericDocument | null>();
 
-  /** docs/spec/sync/push.yaml, Refused */
-  #stale: boolean;
-
   constructor(
     private readonly ctx: Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery">,
     private readonly named: readonly Named[],
-    private readonly standing: Overlay,
-    behind = false,
-  ) {
-    this.#stale = !behind;
-  }
+  ) {}
 
   get(table: string, rowId: string): GenericDocument | null | undefined {
     return this.#rows.get(table, rowId);
@@ -35,14 +27,13 @@ export class Snapped {
   }
 
   /** {@link Snapshot} */
-  async stand(own: readonly Named[] = this.named): Promise<void> {
-    await this.read(this.began ? this.named : own);
+  async stand(): Promise<void> {
+    await this.read(this.named);
   }
 
   /** {@link Snapshot} */
   async row(table: string, rowId: string): Promise<GenericDocument | null> {
-    if (!this.#rows.has(table, rowId))
-      await this.read([{ table, rowId }, ...(this.began ? this.named : [])]);
+    if (!this.#rows.has(table, rowId)) await this.read([{ table, rowId }, ...this.named]);
     return this.#rows.get(table, rowId) ?? null;
   }
 
@@ -57,40 +48,13 @@ export class Snapped {
       else asked.push({ table, rowId, id });
     }
     if (asked.length === 0) return;
-    const { rows: read, at } = this.began
-      ? await Settles.read(
-          this.ctx,
-          asked.map(({ table, id }) => ({ table, id })),
-        )
-      : { rows: [], at: undefined };
+    const { rows: read, at } = await Settles.read(
+      this.ctx,
+      asked.map(({ table, id }) => ({ table, id })),
+    );
     const own = at === meta.getSnapshotTs();
     for (const [n, { table, rowId, id }] of asked.entries())
-      this.learn(
-        table,
-        rowId,
-        this.#over(table, rowId, own ? (read[n] ?? null) : await db.get(table, id)),
-      );
-  }
-
-  /** docs/spec/sync/push.yaml, Refused */
-  behind(patched: Iterable<readonly [string, string, unknown]>, wrote: boolean): void {
-    if (wrote) {
-      this.#rows.clear();
-      this.#stale = false;
-      return;
-    }
-    for (const [table, rowId] of patched) {
-      const row = this.#rows.get(table, rowId);
-      if (row !== undefined) this.#rows.set(table, rowId, this.#over(table, rowId, row));
-    }
-  }
-
-  get began(): boolean {
-    return this.#stale && this.standing.flushed === 0;
-  }
-
-  #over(table: string, rowId: string, row: GenericDocument | null): GenericDocument | null {
-    return row === null ? null : this.standing.over(table, rowId, row);
+      this.learn(table, rowId, own ? (read[n] ?? null) : await db.get(table, id));
   }
 
   /** docs/spec/fields/log.yaml, Inserted; docs/spec/mutations/nested.yaml, Seated */

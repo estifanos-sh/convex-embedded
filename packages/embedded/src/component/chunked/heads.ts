@@ -159,10 +159,6 @@ export class Heads {
     return await this.#push.prepare(record, hosted);
   }
 
-  async unrun(record: Held): Promise<void> {
-    await this.#push.unrun(record);
-  }
-
   reject(record: Held): ReturnType<Push["reject"]> {
     return this.#push.reject(record);
   }

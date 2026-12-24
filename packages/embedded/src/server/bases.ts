@@ -285,7 +285,7 @@ export class Bases {
 
   /** {@link Snapshot} */
   async stand(): Promise<void> {
-    await this.snapped.stand(this.rows);
+    await this.snapped.stand();
   }
 
   /** {@link Snapshot} */

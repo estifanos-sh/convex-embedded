@@ -51,7 +51,7 @@ transitions and loses nothing (`docs/spec/sync/frames.yaml`, Browser).
 | `Command`                | pull (push and re-run what is owed), authenticate, scope, action, mutation, subscribe, unsubscribe, close                                                                     |
 | `Operations`             | the in-flight round trips by op id, one waiter per lane; it outlives a driver and owns the reconnect clock                                                                    |
 | `Session`                | the link, the token and its confirmation, the session id, request numbering, close and silence                                                                                |
-| `PushLane`, `Settlement` | queued records out as batches; one record's answer applied in one store transaction                                                                                           |
+| `PushLane`, `Settlement` | queued records out, one a call; one record's answer applied in one store transaction                                                                                          |
 | `RowsLane`               | the deployment's copies of replicated queries: open, re-run, watch, let go                                                                                                    |
 | `Feeds`                  | one feed per collaborative field a held page discloses                                                                                                                        |
 | `held`                   | one writer's held collaborative fields and the one call it has on the wire (`docs/spec/sync/push.yaml`, Serial)                                                               |
@@ -66,10 +66,10 @@ transitions and loses nothing (`docs/spec/sync/frames.yaml`, Browser).
 
 ## The endpoints
 
-| Endpoint        | Kind            | What the driver asks                                                                                                                                                                                   |
-| --------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `embedded:push` | public mutation | a `batch` of records to replay; an upload's reservation (`upload`) and binding (`uploaded`); a held field's `open`; a deployment-decided mutation's `forward`; the device's `directory` row; a `reset` |
-| `embedded:pull` | public query    | `identity` (the contract check) and `contract`; a followed field's `tail`; a held field's `chunks`, `status` and `markers`; `resolve`, `owed` rows; the `directory`                                    |
+| Endpoint        | Kind            | What the driver asks                                                                                                                                                                                |
+| --------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `embedded:push` | public mutation | a record to replay (`push`); an upload's reservation (`upload`) and binding (`uploaded`); a held field's `open`; a deployment-decided mutation's `forward`; the device's `directory` row; a `reset` |
+| `embedded:pull` | public query    | `identity` (the contract check) and `contract`; a followed field's `tail`; a held field's `chunks`, `status` and `markers`; `resolve`, `owed` rows; the `directory`                                 |
 
 They are built in `packages/embedded/src/server` (`push.ts`, `pull.ts`) and exported by
 the application. A page's open is one call of its query's public `_embedded/read` entry with the
@@ -85,7 +85,7 @@ held fields' turn, then uploads and downloads, the directory, keyrings and carri
 finally release the turn's tick (the rows and tables it changed, the settlements it made) for the
 core's watches.
 
-The push lane keeps at most one call on the wire, carrying every record then waiting, sends the next
+The push lane keeps at most one call on the wire, carrying its writer's next record, sends the next
 on its answer, and settles in counter order (`docs/spec/sync/push.yaml`, Batch, Serial). A record is re-sent on each new connection, and the
 deployment answers one it already settled with its receipt, so it runs once.
 
@@ -120,7 +120,7 @@ core combines them.
 ## Invariants
 
 - **No timer, every wait ends on its input** (`docs/spec/sync/driver.yaml`; enforced by `crates/remote/clippy.toml`).
-- **One push batch at a time; settlements in order, each one store transaction**
+- **One push call at a time; settlements in order, each one store transaction**
   (`docs/spec/sync/push.yaml`; `docs/spec/mutations/admission.yaml`).
 - **The session is fenced to its identity partition**: a job for an old partition is refused
   (`docs/spec/sync/auth/partitions.yaml`, Session).
@@ -131,7 +131,7 @@ core combines them.
 
 ## Where the cost lives
 
-- Push batches carry up to Convex's array bound of records, or one after a failure. An open or
+- A push call carries one record. An open or
   a re-run goes one page a request, tiled in that request however many pieces it holds, since a
   page's run seeks its index and spends none of Convex's one paginated read a query; settled rows
   are released 256 a turn.

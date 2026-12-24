@@ -3,7 +3,8 @@
 
 `docs/spec/sync/push.yaml, Batch, Serial, Resent`. A device's push carries one record, the `send`
 step with `hi = known + 1`, which every size admits (`admits_one`), so each theorem here holds of
-it; the limit (`Size`) is a sender's that carries more, which no driver runs. The read is PROPOSED,
+it; the limit (`Size`) is a sender's that carries more, which no driver runs and the deployment
+refuses. The read is PROPOSED,
 for review: no code runs it yet. It changes `docs/spec/fields/feeds.yaml, Renewed`, which the driver runs today: a `renew`
 field waits for its page's next answer, and no run of the page's query is made apart for it.
 

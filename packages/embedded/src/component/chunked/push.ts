@@ -72,7 +72,6 @@ import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
 import type { Commands } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Seated as SeatedLaw } from "../../../../../docs/spec/mutations/nested.yaml";
-import type { Runs as RunsLaw } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Patch } from "../../../../../docs/spec/mutations/revisions.yaml";
 import type { Replay } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -628,15 +627,6 @@ export class Push {
     this.#caused = cause;
     for (const holding of new Set(touched)) await this.#rebuild(holding);
     return { kind: "refused" };
-  }
-
-  /** {@link RunsLaw} */
-  async unrun(record: Pushed): Promise<void> {
-    this.#step({ kind: "unrun" });
-    const holdings = new Set(
-      (record.held ?? []).flatMap(({ field }) => this.#fields.get(field) ?? []),
-    );
-    for (const holding of holdings) await this.#rebuild(holding);
   }
 
   reject(record: Pushed): { readonly error: Refused; readonly held: readonly HeldAnswer[] } {

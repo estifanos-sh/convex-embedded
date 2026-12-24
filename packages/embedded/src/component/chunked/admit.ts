@@ -42,7 +42,7 @@ export type Event =
   | { readonly kind: "field"; readonly fielded: Fielded }
   | { readonly kind: "wrote"; readonly wrote: Wrote }
   | { readonly kind: "again"; readonly code: string }
-  | { readonly kind: "ready" | "ran" | "corrected" | "unrun" | "answer" | "reject" | "drop" };
+  | { readonly kind: "ready" | "ran" | "corrected" | "answer" | "reject" | "drop" };
 
 export type State =
   | { readonly kind: "arrived" | "preparation" | "prepared" }
@@ -131,8 +131,6 @@ export class Admit {
         switch (event.kind) {
           case "ran":
             return Admit.#to({ kind: "executed", verdicts: [] });
-          case "unrun":
-            return Admit.#to({ kind: "arrived" });
           default:
             return this.#same();
         }

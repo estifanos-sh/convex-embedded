@@ -367,18 +367,6 @@ export class Meter {
     return out;
   }
 
-  /** {@link Snapshot} */
-  static since(
-    this: void,
-    standing: TransactionMetrics,
-    metrics: TransactionMetrics,
-  ): Partial<Usage> {
-    const usage = { ...Limit.OF };
-    for (const metric of Limit.METRICS)
-      usage[metric] = metrics[metric].used - standing[metric].used;
-    return usage;
-  }
-
   static spent(this: void, metrics: TransactionMetrics, read: Read): TransactionMetrics {
     const spend = (metric: keyof Read) => ({
       used: metrics[metric].used + read[metric],

@@ -9,8 +9,7 @@ import { builtData, hostedError, redacted, vouched } from "../lib/error";
 import { record as recordOf } from "../lib/record";
 import type { CrossingArgs, Push, Pushed, Step, Stepped, Thrown } from "./batch";
 import { Replays } from "./replays";
-import type { InPass } from "./run";
-import { GET_SESSION } from "./session";
+import type { Snapped } from "./snapped";
 import { Transport } from "./transport";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
@@ -28,8 +27,6 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
 /** {@link Hold}, docs/spec/fields/sealed.yaml, Rooted */
 export type Ran =
   | { readonly kind: "prepare" }
-  /** docs/spec/sync/push.yaml, Refused */
-  | { readonly kind: "before"; readonly wrote: boolean }
   | { readonly kind: "ran"; readonly ran: Stepped; readonly wrote: boolean }
   | { readonly kind: "thrown"; readonly thrown: Thrown; readonly wrote: boolean };
 
@@ -45,7 +42,7 @@ export class Runs {
     this: void,
     crossing: CrossingArgs,
     pushed: Pushed,
-    { prepared, first }: Pick<Step, "prepared"> & { readonly first: boolean },
+    prepared?: Step["prepared"],
   ): Step {
     const { args, ...rest } = pushed;
     const { from, succeeds } = crossing;
@@ -54,9 +51,7 @@ export class Runs {
       replicaRoot: crossing.replicaRoot,
       epoch: crossing.epoch,
       acked: crossing.acked,
-      ...(from === undefined || succeeds === undefined || !first
-        ? {}
-        : { moved: { from, succeeds } }),
+      ...(from === undefined || succeeds === undefined ? {} : { moved: { from, succeeds } }),
       ...(crossing.carried === true ? { carried: true as const } : {}),
       seq: pushed.counter + 1,
       pushed: rest,
@@ -70,7 +65,7 @@ export class Runs {
   }
 
   /** {@link Hold} */
-  async run(step: Step, passing: InPass): Promise<Ran> {
+  async run(step: Step, snapped: Snapped): Promise<Ran> {
     const { ctx } = this;
     const target = this.replaying.get(step.functionName);
     if (target === undefined)
@@ -89,17 +84,14 @@ export class Runs {
       new Transport(step.functionName).spelled,
     );
     const standing = await ctx.meta.getTransactionMetrics();
-    const { standing: laid, behind } = passing;
-    const { written } = laid;
-    const wrote = async (): Promise<boolean> =>
-      laid.torn || (await Runs.#wrote(ctx, standing, laid.written - written));
+    const wrote = async (): Promise<boolean> => await Runs.#wrote(ctx, standing);
     const { pushed, functionName, args } = step;
     const roots = pushed.roots?.length ?? 0;
     const reserve = Runs.#reserve(step, functionName, args, roots, target.installation);
-    const crossing = behind?.kept ?? Runs.crossing(target.installation);
+    const crossing = Runs.crossing(target.installation);
     // docs/spec/mutations/replay.yaml, Budget
     try {
-      const ran = await target.replay(guarded, step.args, step, opened, passing);
+      const ran = await target.replay(guarded, step.args, step, opened, snapped);
       await Runs.#held(ctx, standing, reserve, crossing);
       return {
         kind: "ran",
@@ -108,8 +100,6 @@ export class Runs {
       };
     } catch (error) {
       const unfiled = Unfiled.decode(error);
-      if (unfiled?.kind === "alone")
-        return { kind: "before", wrote: unfiled.wrote || (await wrote()) };
       try {
         if (unfiled?.kind !== "thrown") throw error;
         await Runs.#held(ctx, standing, reserve, crossing);
@@ -127,38 +117,11 @@ export class Runs {
   }
 
   /** docs/spec/sync/push.yaml, Refused */
-  static async #wrote(
-    this: void,
-    ctx: Ctx,
-    standing: TransactionMetrics,
-    laid: number,
-  ): Promise<boolean> {
+  static async #wrote(this: void, ctx: Ctx, standing: TransactionMetrics): Promise<boolean> {
     const { documentsWritten, functionsScheduled } = await ctx.meta.getTransactionMetrics();
     return (
-      documentsWritten.used > standing.documentsWritten.used + laid ||
+      documentsWritten.used > standing.documentsWritten.used ||
       functionsScheduled.used > standing.functionsScheduled.used
-    );
-  }
-
-  /** docs/spec/sync/push.yaml, Batch */
-  static names(this: void, value: unknown, ids: ReadonlySet<string>): boolean {
-    if (ids.size === 0) return false;
-    const minted = new Map<string, string>();
-    Runs.#minted(value, minted);
-    return [...minted.keys()].some((id) => ids.has(id));
-  }
-
-  /** {@link Started} */
-  static starting(
-    this: void,
-    push: Pick<Push, "epoch" | "acked">,
-    { functionName, args, fields, held, roots }: Pushed,
-    installation: Installation,
-  ): Partial<Usage> {
-    const { loads } = installation;
-    return Meter.plus(
-      Runs.#reserve(push, functionName, [args, fields, held], roots?.length ?? 0, installation),
-      Meter.plus(loads.of(GET_SESSION), loads.of(new Transport(functionName).run)),
     );
   }
 

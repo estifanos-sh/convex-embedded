@@ -582,20 +582,14 @@ export const pushAnswerValidator = () =>
     }),
   });
 export type PushAnswer = Infer<ReturnType<typeof pushAnswerValidator>>;
-/** {@link Batch} */
-export const passedValidator = () => v.object({ answer: pushAnswerValidator(), filed: v.number() });
-export type Passed = Infer<ReturnType<typeof passedValidator>>;
 /** {@link Hold} */
-export const routedAnswerCrossing = new Crossed(passedValidator);
+export const routedAnswerCrossing = new Crossed(pushAnswerValidator);
 /** {@link Hold} */
 export const routedValidator = () =>
   v.object({
     push: pushValidator().omit("records"),
-    records: v.array(crossedValidator()),
-    /** docs/spec/sync/push.yaml, Refused */
-    ended: v.optional(crossedRunValidator()),
-    /** docs/spec/fields/log.yaml, Snapshot */
-    behind: v.optional(v.literal(true)),
+    /** {@link Batch} */
+    record: crossedValidator(),
     session: v.optional(sessionValidator()),
     /** docs/spec/errors/codes.yaml, Forged */
     token: v.string(),
@@ -779,9 +773,6 @@ export type Owed = {
 export type Submission = Infer<ReturnType<typeof steppedValidator>>;
 export type Stepped = Submission & {
   readonly owed: readonly Owed[];
-  readonly seated: readonly Pick<Owed, "table" | "id" | "set">[];
-  /** docs/spec/sync/push.yaml, Batch */
-  readonly ends: boolean;
   /** docs/spec/sync/push.yaml, Refused */
   readonly wrote: boolean;
 };
@@ -830,14 +821,6 @@ export const judgmentValidator = () =>
   );
 export type Judgment = Infer<ReturnType<typeof judgmentValidator>>;
 
-/** docs/spec/sync/push.yaml, Refused */
-export const endedValidator = () =>
-  v.union(
-    v.object({ kind: v.literal("judged"), judgment: judgmentValidator() }),
-    v.object({ kind: v.literal("thrown"), thrown: thrownValidator() }),
-  );
-export type Ended = Infer<ReturnType<typeof endedValidator>>;
-
 /** {@link Hold}, docs/spec/sync/push.yaml, Refused */
 export const unfiledValidator = () =>
   v.union(
@@ -848,12 +831,6 @@ export const unfiledValidator = () =>
       judgment: judgmentValidator(),
       admission: v.optional(v.any()),
     }),
-    v.object({
-      kind: v.literal("short"),
-      stood: v.number(),
-      ended: v.optional(endedValidator()),
-    }),
-    v.object({ kind: v.literal("alone"), wrote: v.boolean() }),
   );
 export type Unfile = Infer<ReturnType<typeof unfiledValidator>>;
 /** {@link Hold} */

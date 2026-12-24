@@ -84,8 +84,6 @@ export class Lineages {
   readonly #tabled = new Map<string, string>();
   readonly #tables = new Map<number, string>();
   readonly #expected: { table: string; id: string }[] = [];
-  /** docs/spec/sync/push.yaml, Refused */
-  #earlier: ReadonlyMap<string, Named> = new Map();
   /** {@link Calls} */
   #inserting: { readonly text: string; ids?: ReadonlySet<string> } | undefined;
   /** {@link Inline} */
@@ -685,18 +683,8 @@ export class Lineages {
     this.#unknowns.clear();
   }
 
-  /** docs/spec/sync/push.yaml, Refused */
-  after(earlier: ReadonlyMap<string, Named>): void {
-    this.#earlier = earlier;
-  }
-
   #of(table: string, id: string): Known | undefined {
-    const held = this.#ids.get(id)?.get(table);
-    const named = held === undefined ? this.#earlier.get(id) : undefined;
-    if (named?.table !== table) return held;
-    const known: Known = named.id === id ? { lineage: named.lineage } : { hosted: named.id };
-    Lineages.#slot(this.#ids, id).set(table, known);
-    return known;
+    return this.#ids.get(id)?.get(table);
   }
 
   #at(table: string, id: string): Known {

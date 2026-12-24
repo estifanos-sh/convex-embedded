@@ -224,7 +224,7 @@ export class Push {
     if (request.records.length > 1)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A push call carries one record.");
     if (request.carried === true) Push.#carried(request);
-    return (await Call.push(ctx, request, this.installation)).answer;
+    return await Call.push(ctx, request, this.installation);
   }
 
   /** {@link Members} */

@@ -4,6 +4,12 @@
 `docs/spec/sync/push.yaml, Batch, Refused` and `docs/spec/fields/log.yaml, Hold`: how the deployment
 runs the call `Batched` sends.
 
+The deployment takes one record a call and refuses a call of more (`Batch`). That call is `push [r]`
+(`lone_once`), and a writer's calls one after another are `serial`, the nested call a record that
+every theorem here holds a pass to, so `closed_none` and `retired_last` are of those calls too. A
+pass of several records, the rest of this model, is a sender's that carries more, which no
+deployment runs.
+
 A pass is one nested mutation. It runs the handlers of the records it takes one after another, each
 on the rows as the handlers before it left them, then crosses into the component once. The crossing
 judges and folds the records in order. It goes on past a record only where the next handler ran on

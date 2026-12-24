@@ -36,7 +36,7 @@ import {
 import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
 import { DocumentSize } from "../../src/lib/size";
-import { routedAnswerCrossing, routedCrossing } from "../../src/server/batch";
+import { routedCrossing } from "../../src/server/batch";
 import { Transport } from "../../src/server/transport";
 import { Refusals } from "./refusals";
 import { type Ctx, type Doc, type Handed, type Tabled, type Used, Versions } from "./store";
@@ -685,11 +685,10 @@ export class Registry {
         handed.given = given;
         this.handed.set(called, handed);
         let restore: (() => void) | undefined;
-        const logged = (filed: number | undefined, undone: boolean): void => {
+        const logged = (undone: boolean): void => {
           if (job !== null || !called.startsWith(`${Transport.MODULE}/`)) return;
           const subject = this.identity?.subject ?? null;
-          for (const ran of Registry.#named(called, given).slice(0, filed))
-            this.applied.push({ ...ran, subject, undone });
+          this.applied.push({ ...Registry.#named(called, given), subject, undone });
         };
         this.#crossing(name, called);
         const nested = async (): Promise<{ held: unknown; json: JSONValue }> => {
@@ -712,12 +711,7 @@ export class Registry {
             return ran;
           });
           this.#cross(called, json, answer);
-          logged(
-            called.endsWith(`:${Transport.RUN}`)
-              ? routedAnswerCrossing.decode(answered).filed
-              : undefined,
-            false,
-          );
+          logged(false);
           if (called.startsWith(`${Transport.MODULE}/`) && called.endsWith(`:${Transport.RUN}`)) {
             this.stepped.calls += 1;
             this.stepped.bytes += bytes + JSON.stringify(answer).length;
@@ -727,7 +721,7 @@ export class Registry {
           return answered;
         } catch (error) {
           if (!this.keeping) restore?.();
-          logged(undefined, !this.keeping);
+          logged(!this.keeping);
           this.threw.push(called);
           throw error;
         } finally {
@@ -738,17 +732,17 @@ export class Registry {
     };
   }
 
-  /** The function and counter of each record the transport call `called` of `given` carries, in
-   * order, or the function a forward calls. */
+  /** The function and counter of the record the transport call `called` of `given` carries, or
+   * the function a forward calls. */
   static #named(
     this: void,
     called: string,
     given: unknown,
-  ): { path: string; counter: number | null }[] {
+  ): { path: string; counter: number | null } {
     if (!called.endsWith(`:${Transport.RUN}`))
-      return [{ path: new Transport(called).target, counter: null }];
-    const { records } = routedCrossing.decode(Reflect.get(Object(given), Transport.FIELD));
-    return records.map(({ pushed }) => ({ path: pushed.functionName, counter: pushed.counter }));
+      return { path: new Transport(called).target, counter: null };
+    const { pushed } = routedCrossing.decode(Reflect.get(Object(given), Transport.FIELD)).record;
+    return { path: pushed.functionName, counter: pushed.counter };
   }
 
   /** A nested query's or mutation's throw as its caller catches it: convex-backend formats the thrown value
