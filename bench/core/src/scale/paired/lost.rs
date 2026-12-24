@@ -821,6 +821,46 @@ fn beneath(at: (&str, &str, &Path), shared: Shared, beneath: Beneath) -> Result<
     Ok(stood)
 }
 
+/// Alice's "3" over Bob's "2", both away and linked, then Bob back alone and his record refused: what
+/// she reads before the deployment hears from her (docs/spec/fields/merge.yaml, Replaced).
+fn withdrawn(at: (&str, &str, &Path), shared: Shared) -> Result<String, String> {
+    let (mut world, [vault, _], [memo, _]) = pair(at, "withdrawn")?;
+    let query = format!("vaults:{}", shared.field());
+    let shows = |world: &mut World, at: usize| read(world, at, &query, (&vault, &memo));
+    shared.append(&mut world, 0, (&memo, "0"), false)?;
+    world.settle()?;
+    let listed = object(&[("vault", Value::String(vault.clone()))]);
+    watch(&mut world, 0, WATCH, "vaults:memos", &listed)?;
+    watch(&mut world, 0, WATCH + 1, "vaults:members", &listed)?;
+    watch(&mut world, 1, WATCH, "vaults:memos", &listed)?;
+    world.settle()?;
+    shared.append(&mut world, 0, (&memo, "1"), false)?;
+    world.settle()?;
+    world.refuse(0, true)?;
+    world.refuse(1, true)?;
+    shared.append(&mut world, 1, (&memo, "2"), true)?;
+    world.settle()?;
+    shared.append(&mut world, 0, (&memo, "3"), false)?;
+    world.settle()?;
+    let linked = shows(&mut world, 0)?;
+    if linked != "0,1,2,3" {
+        return Err(format!("alice does not show both edits: {linked}"));
+    }
+    world.socket.write(
+        "notes:flag",
+        &serde_json::json!({ "run": format!("{RUN}1") }),
+    )?;
+    world.refuse(1, false)?;
+    world.settle()?;
+    let left = shows(&mut world, 0)?;
+    let held = shared.deployed(&mut world)?;
+    if held != "0,1" {
+        return Err(format!("a record reached the deployment: {held}"));
+    }
+    world.socket.close();
+    Ok(left)
+}
+
 /// Alice's second device, approved before she makes the vault, adds "2" to `shared` away from the
 /// deployment, linked to her first: what the first shows.
 fn linked((pack, program, dir): (&str, &str, &Path), shared: Shared) -> Result<String, String> {
@@ -920,6 +960,37 @@ const UNDER: [(Shared, Beneath, [&str; 2]); 7] = [
     ),
 ];
 
+/// [`withdrawn`] of the marks and the lines: what of hers left her screen, what of his did not.
+fn away((pack, program, dir): (&str, &str, &Path)) -> Result<Counted, String> {
+    let (mut missing, mut kept) = (0, 0);
+    for shared in [Shared::Marks, Shared::Lines] {
+        std::fs::remove_dir_all(dir).ok();
+        let shown = withdrawn((pack, program, dir), shared)?;
+        missing += u64::from(!shown.contains('3'));
+        let stays = shown.contains('2');
+        if shared == Shared::Lines && stays {
+            return Err(format!(
+                "bob's device did not say his line was refused: {shown}"
+            ));
+        }
+        kept += u64::from(stays);
+    }
+    Ok(vec![
+        (
+            "writes of hers off her screen while she is away, the peer's edit they stood on refused",
+            "reads",
+            missing,
+            0,
+        ),
+        (
+            "refused edits of a peer's still on her screen while she is away, his device having said so",
+            "reads",
+            kept,
+            0,
+        ),
+    ])
+}
+
 /// `core lost beneath`
 fn stood(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
     let mut counted = Vec::new();
@@ -965,6 +1036,7 @@ fn stood(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
         unlabelled,
         0,
     ));
+    counted.extend(away((pack, program, dir))?);
     let line = linked((pack, program, dir), Shared::Lines)?;
     if line != "0,1,2" {
         return Err(format!(
