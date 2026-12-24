@@ -235,6 +235,14 @@ enum Row {
         entropy: u64,
         cause: String,
     },
+    /// A fault its steps commit themselves (`cause` names it), which `class`'s check must see: they
+    /// fail as `class` on every tree, or the check is blind. It excuses no seed.
+    Caught {
+        class: String,
+        steps: Vec<Act>,
+        entropy: u64,
+        cause: String,
+    },
 }
 
 impl Row {
@@ -258,6 +266,12 @@ impl Row {
                 entropy,
                 cause: text("cause")?,
             }),
+            "caught" => Some(Self::Caught {
+                class: text("class")?,
+                steps,
+                entropy,
+                cause: text("cause")?,
+            }),
             _ => None,
         }
     }
@@ -271,7 +285,7 @@ fn rows() -> Option<Vec<Row>> {
         .filter(|row| {
             matches!(
                 row.get("side").and_then(serde_json::Value::as_str),
-                Some("oracle" | "planted")
+                Some("oracle" | "planted" | "caught")
             )
         })
         .map(Row::decode)
@@ -318,8 +332,45 @@ pub(super) fn run(notes: &Notes, args: &[String]) -> ExitCode {
     }
 }
 
-/// The listed reds and the planted tapes, then `n` histories from seeds `from..`: whether every
-/// listed red still fails, every tape holds and every class was listed.
+/// Whether every planted tape of `rows` holds and every caught one fails as its class.
+fn stood(notes: &Notes, rows: &[Row]) -> Result<bool, String> {
+    let mut held = true;
+    for row in rows {
+        match row {
+            Row::Red { .. } => {}
+            Row::Planted {
+                class,
+                steps,
+                entropy,
+                cause,
+            } => {
+                if let (_, Some((check, found))) = replayed(notes, steps, *entropy)? {
+                    held = false;
+                    println!("planted {cause} ({class}) fails on this tree: {check}: {found}");
+                }
+            }
+            Row::Caught {
+                class: key,
+                steps,
+                entropy,
+                cause,
+            } => {
+                let (_, failed) = replayed(notes, steps, *entropy)?;
+                let found = failed.map(|(check, found)| class(check, &found));
+                if found.as_ref() != Some(key) {
+                    held = false;
+                    let found = found.as_deref().unwrap_or("nothing");
+                    println!("caught {cause} ({key}) is not seen: its tape fails as {found}");
+                }
+            }
+        }
+    }
+    Ok(held)
+}
+
+/// The listed reds and the planted and caught tapes, then `n` histories from seeds `from..`: whether
+/// every listed red still fails, every planted tape holds, every caught one is seen and every class
+/// was listed.
 fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
     let rows = rows().ok_or("packages/embedded/bench/oracle/reds/ does not decode")?;
     let listed: Vec<(&String, &Vec<Act>, u64, &String)> = rows
@@ -331,7 +382,7 @@ fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
                 entropy,
                 owner,
             } => Some((class, steps, *entropy, owner)),
-            Row::Planted { .. } => None,
+            Row::Planted { .. } | Row::Caught { .. } => None,
         })
         .collect();
     let mut held = true;
@@ -351,21 +402,7 @@ fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
             }
         }
     }
-    for row in &rows {
-        let Row::Planted {
-            class,
-            steps,
-            entropy,
-            cause,
-        } = row
-        else {
-            continue;
-        };
-        if let (_, Some((check, found))) = replayed(notes, steps, *entropy)? {
-            held = false;
-            println!("planted {cause} ({class}) fails on this tree: {check}: {found}");
-        }
-    }
+    held &= stood(notes, &rows)?;
     let mut classes: Vec<(String, Vec<u64>)> = Vec::new();
     let mut steps_taken = 0;
     let mut reacted = Vec::new();

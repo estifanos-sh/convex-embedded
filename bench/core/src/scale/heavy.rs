@@ -274,6 +274,14 @@ impl Socket {
     /// Each application mutation a device core's push ran so far, in order: its seat, function and
     /// the subject it ran as, `null` signed out.
     pub(super) fn applied(&mut self) -> Result<Vec<serde_json::Value>, String> {
+        let mut ran = self.ran()?;
+        ran.retain(|run| run["undone"].as_bool() == Some(false));
+        Ok(ran)
+    }
+
+    /// Each application mutation a device core's push ran, in order, those that rolled back too
+    /// (`undone`), with its record's answer and the documents its whole push wrote.
+    pub(super) fn ran(&mut self) -> Result<Vec<serde_json::Value>, String> {
         let answer = self.line(r#"{"applied":true}"#)?;
         Ok(answer["applied"].as_array().cloned().unwrap_or_default())
     }
@@ -535,6 +543,12 @@ impl Socket {
     pub(super) fn fail(&mut self, path: Option<&str>) -> Result<(), String> {
         self.exchange(&serde_json::json!({ "fail": path }).to_string())
             .map(drop)
+    }
+
+    /// Runs session `seat`'s next push of a record as `subject`, another account's.
+    pub(super) fn impersonate(&mut self, seat: u32, subject: &str) -> Result<(), String> {
+        let line = serde_json::json!({ "impersonate": { "seat": seat, "subject": subject } });
+        self.exchange(&line.to_string()).map(drop)
     }
 
     /// Moves the stamp's contract to one no device holds, so the next round trip begins a reset.

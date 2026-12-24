@@ -26,7 +26,8 @@
  * (`{"elapse": ms}`, as wall time passes, a token past its `exp` then refused), another
  * client's commits handed to the core's session unasked (`{"moved": true}`: one transition), every
  * later mutation of one path, and each record of it a push carries, failed untyped, and every later
- * run of a query of it once its handler returned (`{"fail": path}`, `{"fail": null}` to stop), as
+ * run of a query of it once its handler returned (`{"fail": path}`, `{"fail": null}` to stop), a
+ * session's next push of a record run as another account's subject (`{"impersonate": {seat, subject}}`), as
  * Convex fails a function with a deterministic error such as a transaction limit, the transaction of
  * every later mutation calling one path lost (`{"lose": path}`, `{"lose": null}` to stop), as a
  * nested call crossing a limit as its module loads loses it, the core's socket closed at its next
@@ -58,7 +59,7 @@
  * (`{"frames": [], "rejected": [{seat, mutation, path, inserts, code, reason, missing}]}`, {@link
  * Socket.rejected}); `{"decided": true}` each pushed record the deployment decided (`{"frames":
  * [], "decided": [{seat, mutation, path, args, outcome}]}`, {@link Socket.decided}); `{"applied": true}` each application mutation a device core's push ran and
- * the subject it ran as (`{"frames": [], "applied": [{seat, path, subject}]}`, {@link
+ * the subject it ran as (`{"frames": [], "applied": [{seat, path, subject, counter, undone, carried, outcome, wrote}]}`, {@link
  * Socket.applied}); `{"pulls": true}` each query's runs
  * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, most, failed, gets,
  * named, read, components, invalidated, diverged, cached, error}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that
@@ -217,7 +218,7 @@ import counterSchema from "../../../../node_modules/@convex-dev/sharded-counter/
 import { ConvexStore } from "../../src/component/chunked/store";
 import { authSession } from "./auth";
 import { Built } from "./built";
-import { Registry } from "./registry";
+import { Registry, type Applied } from "./registry";
 import { Validator } from "./validator";
 import { type Read, type Tabled, type Tables, Versions } from "./store";
 
@@ -460,6 +461,9 @@ class Socket {
   /** The path every mutation of which fails untyped, run or not, and every query of which fails
    * once its handler returned. */
   #failing: string | undefined;
+  /** The session whose next push of a record runs as another account's `subject`
+   * ({@link Socket.impersonate}). */
+  #impersonated: { seat: number; subject: string } | undefined;
   /** The key this deployment seals its journals under; it reads none sealed under another. */
   #key = 0;
   /** The ids whose point read every later lookup run refuses. */
@@ -532,7 +536,12 @@ class Socket {
   >();
   /** Each application mutation a device core's committed push ran, in order: the seat that sent
    * it, its function and the subject it ran as, `null` signed out. */
-  readonly applied: { seat: number; path: string; subject: string | null }[] = [];
+  readonly applied: (Applied & {
+    seat: number;
+    carried: boolean;
+    outcome: string | null;
+    wrote: number;
+  })[] = [];
   /** Each record a device core's session pushed that the deployment decided, in order: the seat
    * that sent it, its mutation id (the seed its device laid it under), function, arguments and
    * outcome, an applied one's verdict or the refusal its device archives. */
@@ -902,8 +911,11 @@ class Socket {
     }
     this.#store.lost = undefined;
     this.#registry.applied.splice(0);
-    if (own && name === "embedded:push")
-      this.#recorded(Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request"));
+    if (own && name === "embedded:push") {
+      const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
+      this.#recorded(request);
+      this.#registry.identity = this.#runner(request);
+    }
     let response: Record<string, JSONValue>;
     try {
       if (name === this.#failing || Socket.#failed(args, this.#failing))
@@ -913,15 +925,23 @@ class Socket {
       const crossing = new Map(this.#registry.entered);
       const reading = new Map(this.#registry.read);
       const stepping = { ...this.#registry.stepped };
-      const value = await this.#registry.mutation(
-        name,
-        jsonToConvex(Array.isArray(args) ? (args[0] ?? {}) : {}),
-      );
+      const user = this.#session.user;
+      const value = await this.#registry
+        .mutation(name, jsonToConvex(Array.isArray(args) ? (args[0] ?? {}) : {}))
+        .finally(() => {
+          if (own) this.#registry.identity = user;
+          this.#registry.keeping = false;
+        });
       const spent = this.#store.spent;
       if (own && name === "embedded:push") {
-        for (const run of this.#registry.applied.splice(0))
-          this.applied.push({ seat: this.#seat, ...run });
         const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
+        const outcomes = Socket.#told(request, value);
+        const carried = Reflect.get(Object(request), "carried") === true;
+        for (const run of this.#registry.applied.splice(0)) {
+          const outcome = run.counter === null ? null : (outcomes.get(run.counter) ?? null);
+          const wrote = spent?.documentsWritten ?? 0;
+          this.applied.push({ seat: this.#seat, ...run, carried, outcome, wrote });
+        }
         const length = (list: unknown): number => (Array.isArray(list) ? list.length : 0);
         const segments: unknown = Reflect.get(
           Object(Reflect.get(Object(value), "trace")),
@@ -1205,6 +1225,51 @@ class Socket {
     return [];
   }
 
+  /** Runs session `seat`'s next push of a record as `subject`, whoever its session is signed in as,
+   * and keeps what it wrote though it rolls back: no deployment does so, and the oracle's
+   * `identity` check is red where one did. */
+  impersonate(seat: number, subject: string): string[] {
+    this.#impersonated = { seat, subject };
+    return [];
+  }
+
+  /** Who a push of `request` runs as: its session's user, but an impersonated session's next push
+   * of a record. */
+  #runner(request: unknown): UserIdentity | null {
+    const user = this.#session.user;
+    const planted = this.#impersonated;
+    if (planted?.seat !== this.#seat || Socket.#carried(request).length === 0 || user === null)
+      return user;
+    this.#impersonated = undefined;
+    this.#registry.keeping = true;
+    const { subject } = planted;
+    return { ...user, subject, tokenIdentifier: `${user.issuer}|${subject}` };
+  }
+
+  /** The counter each of a push's answers is of: the asked ones' in order, then its records'. */
+  static #counters(request: unknown): number[] {
+    const asked: unknown = Reflect.get(Object(request), "asked");
+    return [
+      ...(Array.isArray(asked) ? asked : []).map((each: unknown) =>
+        Number(Reflect.get(Object(each), "counter")),
+      ),
+      ...Socket.#carried(request).map((record) => Number(Reflect.get(Object(record), "c"))),
+    ];
+  }
+
+  /** The outcome a push's `value` answers each counter with. */
+  static #told(request: unknown, value: unknown): Map<number, string> {
+    const answers: unknown = Reflect.get(Object(value), "answers");
+    const counters = Socket.#counters(request);
+    const outcomes = new Map<number, string>();
+    for (const [at, answer] of (Array.isArray(answers) ? answers : []).entries()) {
+      const counter = counters[at];
+      const outcome: unknown = Reflect.get(Object(answer), "outcome");
+      if (counter !== undefined && typeof outcome === "string") outcomes.set(counter, outcome);
+    }
+    return outcomes;
+  }
+
   /** A push's answers by outcome. */
   static #outcomes(value: unknown): Record<string, number> {
     const answers: unknown = Reflect.get(Object(value), "answers");
@@ -1273,12 +1338,7 @@ class Socket {
    * record its writer pushed is {@link Socket.decided}, each refused one {@link Socket.rejected}. */
   #answered(request: unknown, value: unknown): void {
     const writer = String(Reflect.get(Object(request), "replicaId"));
-    const records = Socket.#carried(request);
-    const asked: unknown = Reflect.get(Object(request), "asked");
-    const counters = (Array.isArray(asked) ? asked : []).map((each: unknown) =>
-      Number(Reflect.get(Object(each), "counter")),
-    );
-    for (const record of records) counters.push(Number(Reflect.get(Object(record), "c")));
+    const counters = Socket.#counters(request);
     const answers: unknown = Reflect.get(Object(value), "answers");
     for (const [at, answer] of (Array.isArray(answers) ? answers : []).entries()) {
       const outcome: unknown = Reflect.get(Object(answer), "outcome");
@@ -1687,6 +1747,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   const asked: unknown = JSON.parse(line);
   const seated: unknown = Reflect.get(Object(asked), "session");
   socket.seat(typeof seated === "number" ? seated : 0);
+  const impersonated = record(Reflect.get(Object(asked), "impersonate"));
+  if (impersonated !== undefined) {
+    const { seat, subject } = impersonated;
+    if (typeof seat !== "number" || typeof subject !== "string")
+      throw new EmbeddedInvariantError("socket: impersonate names no seat and subject");
+    process.stdout.write(`${JSON.stringify({ frames: socket.impersonate(seat, subject) })}\n`);
+    continue;
+  }
   const frame: unknown = Reflect.get(Object(asked), "frame");
   const other: unknown = Reflect.get(Object(asked), "other");
   const failing: unknown = Reflect.get(Object(asked), "fail");

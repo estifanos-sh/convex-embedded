@@ -447,6 +447,12 @@ pub(super) enum Act {
     Remint {
         at: usize,
     },
+    /// The deployment runs device `at`'s next push of a record as its co-member's account and keeps
+    /// what it wrote though it rolls back, as no deployment does: only a caught row asks it, for **identity** to fail (docs/spec/runtime/
+    /// kernel.yaml, Gated).
+    Impersonate {
+        at: usize,
+    },
     /// Device `at`, locked, unlocked with the recovery code its locked screen shows, which its
     /// synced slot holds (`keys:unlock`; docs/spec/sync/keys.yaml, Recovery, Unlock).
     Recover {
@@ -771,6 +777,7 @@ impl Act {
             Self::Unrefuse { .. } => 88,
             Self::Mark { .. } => 72,
             Self::Remint { .. } => 86,
+            Self::Impersonate { .. } => 89,
             Self::Hold { .. } => 73,
             Self::Rotate => 74,
             Self::Save { .. } => 75,
@@ -2606,7 +2613,7 @@ impl Rooms {
         let locks = (0..SECOND)
             .filter_map(|at| Some(((at, world.peers.get(at)?.user), Lock::Open)))
             .collect();
-        let setup = world.socket.applied()?.len();
+        let setup = world.socket.ran()?.len();
         let mut rooms = Self {
             world,
             seated: (0..SECOND).map(|at| (at, space.clone())).collect(),
@@ -6344,6 +6351,13 @@ impl Rooms {
                 let ranked = self.ranker(at)?;
                 self.search(at, query, ranked)?;
             }
+            Act::Impersonate { at } => {
+                let seat = self.world.peer(at)?.session;
+                let other = self.world.peer(1 - at)?.user;
+                self.world
+                    .socket
+                    .impersonate(seat, &format!("session-{other}"))?;
+            }
             Act::Remint { at } => {
                 let peer = self.world.peer_mut(at)?;
                 peer.driven.core.remint();
@@ -8112,35 +8126,57 @@ impl Rooms {
             .sum()
     }
 
-    /// Every application mutation a device's push ran ran as an account one of its calls of that
-    /// function was bound to as it was made, or as the first its provider named where its token
-    /// was unread then (docs/spec/runtime/kernel.yaml, Gated; **identity**).
+    /// Every application mutation a device's push ran, each record of a pass, is a call its device
+    /// made, or another device where it carries it, and ran as an account one of its calls of that
+    /// function was bound to as it was made, or as the first its provider named where its token was
+    /// unread then. The push of one that ran as any other account wrote nothing and answered it
+    /// `unbound` or not at all (docs/spec/runtime/kernel.yaml, Gated;
+    /// docs/spec/mutations/admission.yaml, Bound; **identity**).
     fn identified(&mut self) -> Result<(), String> {
         self.delivered();
-        let applied = self.world.socket.applied()?;
+        let ran = self.world.socket.ran()?;
         for (at, peer) in self.world.peers.iter().enumerate().take(DEVICES) {
             let seat = u64::from(peer.session);
-            for run in applied
+            for run in ran
                 .iter()
                 .skip(self.setup)
                 .filter(|run| run["seat"].as_u64() == Some(seat))
             {
-                let Some(path) = run["path"].as_str() else {
-                    continue;
-                };
+                let path = run["path"]
+                    .as_str()
+                    .ok_or("a push ran a mutation of no path")?;
                 let subject = run["subject"].as_str().map(str::to_owned);
-                let Some(bound) = self.bound.get(&(at, path.to_owned())) else {
-                    continue;
-                };
-                if bound.unread == 0 && bound.named.get(&subject).is_none_or(|count| *count == 0) {
+                let carried = run["carried"].as_bool() == Some(true);
+                let mut made = (self.bound.iter())
+                    .filter(|((by, name), _)| (carried || *by == at) && name == path)
+                    .map(|(_, bound)| bound)
+                    .peekable();
+                let ran = subject.as_deref().unwrap_or("no account");
+                if made.peek().is_none() {
                     self.failed.push((
                         "identity",
-                        format!(
-                            "device {at}'s {path} ran as {}, an account none of its calls was bound to",
-                            subject.as_deref().unwrap_or("no account")
-                        ),
+                        format!("device {at}'s push ran {path} as {ran}, a call no device made"),
                     ));
+                    continue;
                 }
+                if made.any(|bound| {
+                    bound.unread > 0 || bound.named.get(&subject).is_some_and(|count| *count > 0)
+                }) {
+                    continue;
+                }
+                let kept = run["wrote"].as_u64().is_some_and(|wrote| wrote > 0);
+                let outcome = run["outcome"].as_str();
+                if !kept && matches!(outcome, None | Some("unbound")) {
+                    continue;
+                }
+                self.failed.push((
+                    "identity",
+                    format!(
+                        "device {at}'s {path} ran as {ran}, an account none of its calls was bound to, {} kept and answered {}",
+                        if kept { "its writes" } else { "nothing" },
+                        outcome.unwrap_or("nothing")
+                    ),
+                ));
             }
         }
         Ok(())
@@ -9025,7 +9061,7 @@ impl Rooms {
             choices.push((Act::Empty { at }, 1));
             choices.push((Act::Backup { at }, 1));
             // Offered unweighted: a draw never takes it, so a seed's history stays what it was.
-            choices.push((Act::Remint { at }, 0));
+            choices.extend([Act::Remint { at }, Act::Impersonate { at }].map(|act| (act, 0)));
             if self.backed[at] {
                 choices.extend([false, true].map(|late| (Act::Rewind { at, late }, 1)));
             }

@@ -202,6 +202,14 @@ const parsed = (args: unknown): unknown => {
 class Unrun extends ApplicationError {}
 
 /** A function by its handler, and its kind but where another component's stands in for it. */
+/** One application mutation a caller's request ran ({@link Registry.applied}). */
+export interface Applied {
+  readonly path: string;
+  readonly subject: string | null;
+  readonly counter: number | null;
+  readonly undone: boolean;
+}
+
 interface Registered {
   readonly kind?: "Query" | "Mutation" | "Action";
   readonly run: Handler;
@@ -239,8 +247,12 @@ export class Registry {
   /** The application mutations a caller's request ran through their transport, each the function
    * a record's step names or a forward calls and the subject of the identity it ran as, `null`
    * signed out: who each push's records and forwards ran as (docs/spec/runtime/kernel.yaml,
-   * Gated). */
-  readonly applied: { path: string; subject: string | null }[] = [];
+   * Gated). `counter` is its record's, `null` a forward's; `undone` where its call threw and rolled
+   * back. */
+  readonly applied: Applied[] = [];
+  /** Whether a nested call that throws keeps its writes, as no Convex deployment does: a planted
+   * fault ({@link Socket.impersonate}). */
+  keeping = false;
   /** The documents each function's calls read, by the function called, those of the calls it
    * made included. */
   readonly read = new Map<string, number>();
@@ -673,6 +685,12 @@ export class Registry {
         handed.given = given;
         this.handed.set(called, handed);
         let restore: (() => void) | undefined;
+        const logged = (filed: number | undefined, undone: boolean): void => {
+          if (job !== null || !called.startsWith(`${Transport.MODULE}/`)) return;
+          const subject = this.identity?.subject ?? null;
+          for (const ran of Registry.#named(called, given).slice(0, filed))
+            this.applied.push({ ...ran, subject, undone });
+        };
         this.#crossing(name, called);
         const nested = async (): Promise<{ held: unknown; json: JSONValue }> => {
           this.#start(ctx, called);
@@ -694,13 +712,12 @@ export class Registry {
             return ran;
           });
           this.#cross(called, json, answer);
-          if (job === null && called.startsWith(`${Transport.MODULE}/`)) {
-            const subject = this.identity?.subject ?? null;
-            const paths = called.endsWith(`:${Transport.RUN}`)
-              ? Registry.#filed(given, answered)
-              : [new Transport(called).target];
-            for (const path of paths) this.applied.push({ path, subject });
-          }
+          logged(
+            called.endsWith(`:${Transport.RUN}`)
+              ? routedAnswerCrossing.decode(answered).filed
+              : undefined,
+            false,
+          );
           if (called.startsWith(`${Transport.MODULE}/`) && called.endsWith(`:${Transport.RUN}`)) {
             this.stepped.calls += 1;
             this.stepped.bytes += bytes + JSON.stringify(answer).length;
@@ -709,7 +726,8 @@ export class Registry {
           }
           return answered;
         } catch (error) {
-          restore?.();
+          if (!this.keeping) restore?.();
+          logged(undefined, !this.keeping);
           this.threw.push(called);
           throw error;
         } finally {
@@ -720,11 +738,17 @@ export class Registry {
     };
   }
 
-  /** The function of each record a push's pass `given` ran and filed, as it `answered`. */
-  static #filed(this: void, given: unknown, answered: unknown): string[] {
+  /** The function and counter of each record the transport call `called` of `given` carries, in
+   * order, or the function a forward calls. */
+  static #named(
+    this: void,
+    called: string,
+    given: unknown,
+  ): { path: string; counter: number | null }[] {
+    if (!called.endsWith(`:${Transport.RUN}`))
+      return [{ path: new Transport(called).target, counter: null }];
     const { records } = routedCrossing.decode(Reflect.get(Object(given), Transport.FIELD));
-    const { filed } = routedAnswerCrossing.decode(answered);
-    return records.slice(0, filed).map(({ pushed }) => pushed.functionName);
+    return records.map(({ pushed }) => ({ path: pushed.functionName, counter: pushed.counter }));
   }
 
   /** A nested query's or mutation's throw as its caller catches it: convex-backend formats the thrown value
