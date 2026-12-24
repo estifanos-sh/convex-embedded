@@ -44,7 +44,11 @@ pub(super) struct Budgets {
     pub(super) install: Owed<()>,
     pub(super) hosted: Owed<()>,
     /// docs/spec/mutations/online.yaml, Barrier
+    pub(super) low: Owed<()>,
+    /// docs/spec/mutations/online.yaml, Barrier
     pub(super) plain: Owed<()>,
+    /// docs/spec/runtime/kernel.yaml, Mapped
+    pub(super) mapped: Owed<()>,
     pub(super) stored: Owed<()>,
     pub(super) file: Owed<()>,
     /// docs/spec/runtime/kernel.yaml, Slotted
@@ -78,7 +82,9 @@ impl Default for Budgets {
             opened: Owed::Fresh(()),
             install: Owed::Fresh(()),
             hosted: Owed::Fresh(()),
+            low: Owed::Fresh(()),
             plain: Owed::Fresh(()),
+            mapped: Owed::Fresh(()),
             stored: Owed::Fresh(()),
             file: Owed::Fresh(()),
             slot: Owed::Fresh(()),

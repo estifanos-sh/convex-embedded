@@ -41,8 +41,8 @@ Barrier:
     Unkeyed, Looked), and the answer ends that wait: a keyless audience sends the call; a keyed one,
     a deployment's answer that shows this device no keyring of it, keys that cannot load, for the
     device key's slot or their load failed (sync/keys.yaml, Slot, Unlocked), or any other failure of
-    its keys, refuse it. A read of the store that fails as the step asks refuses nothing: the call
-    keeps its place and the read is owed (storage/end.md, Failed). An account
+    its keys, refuse it. A read of the store that fails at the barrier refuses nothing: the call keeps
+    its place there and the read is owed (storage/end.md, Failed). An account
     that leaves takes its call out of the queue, to wait for its next session (Offline), and a
     `reset()` erases it with its store; a `clear()` keeps it, as any unsent write
     (sync/auth/partitions.yaml, Clear). Where the call is refused the step sends a refusal in the

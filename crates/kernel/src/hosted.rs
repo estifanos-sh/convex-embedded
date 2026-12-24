@@ -511,6 +511,12 @@ impl Hosted {
         landed
     }
 
+    /// docs/spec/mutations/online.yaml, Barrier
+    fn hold(&mut self, asked: Asked, behind: impl Iterator<Item = Asked>) {
+        self.mutations.push(asked);
+        self.mutations.extend(behind);
+    }
+
     /// docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Parked
     pub(crate) const fn relaunched(&mut self) -> CallId {
         self.relaunches += 1;
@@ -1057,7 +1063,21 @@ impl Core {
             if self.unsent(open, deployed, &asked) {
                 continue;
             }
-            let Some(asked) = self.map_args(asked, Parked::Action) else {
+            let mapped = mapped(
+                &mut self.broken,
+                &mut self.budgets.hosted,
+                &self.store,
+                asked.args(),
+            );
+            let mapped = match mapped {
+                Ok(mapped) => mapped,
+                Err(error) => {
+                    let failure = Failure::from(error);
+                    self.settle(asked.call, CoreAnswer::Failed { failure });
+                    continue;
+                }
+            };
+            let Some(asked) = self.map_args(asked, mapped, Parked::Action) else {
                 continue;
             };
             let (Args::Given(args) | Args::Mapped(args)) = asked.args;
@@ -1120,7 +1140,10 @@ impl Core {
         }
         // docs/spec/storage/durability.md, Asked, Sent
         let unasked = self.hosted.unasked();
-        let read = self.stored(&mut |step| {
+        let held = (&*self.store, &mut self.broken);
+        let read = self.hosted.read(held, &mut self.budgets.low, |step| {
+            #[cfg(feature = "counters")]
+            storage::owed("low")?;
             let (low, _) = step.remote().envelope().span()?;
             let fence = if unasked {
                 Some(step.wal().fence_after()?)
@@ -1129,22 +1152,10 @@ impl Core {
             };
             Ok((low, fence, step.wal().fences()?))
         });
-        let (low, fences) = match read {
-            Ok((low, fence, fences)) => {
-                self.hosted.asked(fence);
-                (low, fences)
-            }
-            Err(error) => {
-                let answer = CoreAnswer::Failed {
-                    failure: Failure::from(error),
-                };
-                let calls: Vec<CallId> = std::mem::take(&mut self.hosted.deferred)
-                    .into_iter()
-                    .map(|(asked, _)| asked.call)
-                    .collect();
-                return self.refuse_unsent(&calls, &answer);
-            }
+        let Some((low, fence, fences)) = read else {
+            return;
         };
+        self.hosted.asked(fence);
         let ready = self
             .hosted
             .deferred
@@ -1156,7 +1167,10 @@ impl Core {
         if ready == 0 {
             return;
         }
-        let unshown = (self.broken).read(&self.store, &mut self.budgets.unshown, |step| {
+        let held = (&*self.store, &mut self.broken);
+        let unshown = self.hosted.read(held, &mut self.budgets.unshown, |step| {
+            #[cfg(feature = "counters")]
+            storage::owed("unshown")?;
             step.fields().unshown(1).map(|rows| !rows.is_empty())
         });
         let Some(owed) = unshown else {
@@ -1395,16 +1409,21 @@ impl Core {
             let asked = match self.plain(&asked) {
                 Plain::Sent => asked,
                 Plain::Refused => asked.refusing(remote::Refusal::Sealed),
-                Plain::Waits => {
-                    self.hosted.mutations.push(asked);
-                    self.hosted.mutations.extend(unsent);
-                    return;
-                }
+                Plain::Waits => return self.hosted.hold(asked, unsent),
             };
             let asked = if matches!(asked.args, Args::Mapped(_)) {
                 asked
             } else {
-                let Some(asked) = self.map_args(asked, Parked::Mutation) else {
+                let held = (&*self.store, &mut self.broken);
+                let mapped = self.hosted.read(held, &mut self.budgets.mapped, |step| {
+                    #[cfg(feature = "counters")]
+                    storage::owed("mapped")?;
+                    map(step, asked.args())
+                });
+                let Some(mapped) = mapped else {
+                    return self.hosted.hold(asked, unsent);
+                };
+                let Some(asked) = self.map_args(asked, mapped, Parked::Mutation) else {
                     continue;
                 };
                 asked
@@ -1457,31 +1476,21 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Mapped
-    fn map_args(&mut self, asked: Asked, park: fn(Asked) -> Parked) -> Option<Asked> {
-        match mapped(
-            &mut self.broken,
-            &mut self.budgets.hosted,
-            &self.store,
-            asked.args(),
-        ) {
-            Ok(Mapped::Ready(args)) => Some(asked.with(args)),
-            Ok(Mapped::Queued(row)) => {
+    fn map_args(
+        &mut self,
+        asked: Asked,
+        mapped: Mapped,
+        park: fn(Asked) -> Parked,
+    ) -> Option<Asked> {
+        match mapped {
+            Mapped::Ready(args) => Some(asked.with(args)),
+            Mapped::Queued(row) => {
                 self.hosted.park(row, park(asked));
                 None
             }
-            Ok(Mapped::Unmapped) => {
+            Mapped::Unmapped => {
                 self.outbox
                     .settle((&self.store, &mut self.broken), asked.call, unmapped());
-                None
-            }
-            Err(error) => {
-                self.outbox.settle(
-                    (&self.store, &mut self.broken),
-                    asked.call,
-                    CoreAnswer::Failed {
-                        failure: Failure::from(error),
-                    },
-                );
                 None
             }
         }

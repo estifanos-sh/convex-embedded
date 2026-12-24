@@ -32,7 +32,7 @@
 //! **unopened**: the relaunched device's key slot fails, so no answer can come and the first call
 //! is refused, never sent, and the second goes on.
 //!
-//! Then the read by which the barrier asks whether the call goes fails once, where the first call waited
+//! Then each read of the store the barrier takes fails once, where the first call waited
 //! **online**, **returned**, **relaunched** or **resent**, its answer lost before a relaunch: both
 //! calls still run once, in order, and no caller is told his failed. Failed twice, the read ends the
 //! store, and the next core over it runs both (docs/spec/storage/end.md, Failed;
@@ -56,7 +56,7 @@ const LAST: &str = "last";
 const REJECTED: &str = "EMBEDDED_REJECTED";
 const INADMISSIBLE: &str = "EMBEDDED_INADMISSIBLE";
 /// The reads the barrier takes of its store.
-const READS: [&str; 1] = ["plain"];
+const READS: [&str; 4] = ["low", "unshown", "plain", "mapped"];
 /// A name only the plain `pay` spells.
 const PAID: &str = "salary";
 
@@ -846,7 +846,11 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     }
     for case in Kept::UNREAD {
         for read in READS {
-            for failures in [1, 2] {
+            // These two are taken as a relaunched core boots: ended there, it leaves the harness no
+            // device to start again.
+            let boots = matches!(case, Kept::Relaunched | Kept::Resent)
+                && matches!(read, "low" | "unshown");
+            for failures in 1..=if boots { 1 } else { 2 } {
                 let at = dir.join(format!("{}-{read}-{failures}", case.name()));
                 passed &= kept(pack, program, &at, (case, Some((read, failures))));
             }
