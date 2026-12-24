@@ -1023,84 +1023,181 @@ enum Refusal {
     Attempts,
     /// The forced read after the refusal hands no token.
     Nobody,
-    /// The refused token names the store's own person, Bob, who saves after the give-up.
-    Own,
 }
 
 impl Refusal {
     /// The tokens the refused source hands its forced reads.
     fn refetched(self) -> VecDeque<String> {
         match self {
-            Self::Same | Self::Own => VecDeque::new(),
+            Self::Same => VecDeque::new(),
             Self::Attempts => (1..=3).map(|n| super::lapsed("carol", n)).collect(),
             Self::Nobody => VecDeque::from([String::new()]),
         }
     }
 }
 
-/// Bob's device, its store holding Bob, sets a source whose tokens the deployment refuses as
-/// `refusal` says, Carol's but where `Own`. A call made as the read begins is the refused
-/// person's: the link's give-up refuses it `signedOut`, never pushed. Where the person is Bob,
-/// the give-up ends the store's hold of him, so a save after it is refused `signedOut` and never
-/// runs (Guessed call binding; docs/spec/sync/auth/switch.yaml, Refused;
+/// Bob's device, its store holding Bob, sets a source whose tokens for Carol the deployment refuses
+/// as `refusal` says. A call made as the read begins is hers: the link's give-up refuses it
+/// `signedOut`, never pushed (Guessed call binding; docs/spec/sync/auth/switch.yaml, Refused;
 /// docs/spec/runtime/kernel.yaml, Gated).
 fn refused(pack: &str, program: &str, dir: &Path, refusal: Refusal) -> Result<Vec<String>, String> {
     let mut world = booted(pack, program, dir)?;
     let ran = (|| -> Result<Vec<String>, String> {
-        let flag = FLAG;
         world.socket.heard = Some(Vec::new());
-        let user = if refusal == Refusal::Own {
-            "bob"
-        } else {
-            "carol"
-        };
         let peer = world.peers.get_mut(1).ok_or("no bob")?;
-        let held = peer.driven.core.standing();
         let provider = peer.provider;
-        peer.token = super::lapsed(user, 0);
+        peer.token = super::lapsed("carol", 0);
         peer.refetched = refusal.refetched();
         let auth = peer.driven.next_call();
-        let call = peer.driven.next_call();
-        let made = CoreInput::Call {
-            call,
-            request: CallRequest {
-                stand: Stand::Provider { provider },
-                ..request(CallKind::Mutation, flag, &object(&[("run", text(RUN))]))
+        let (call, made) = flagged(peer);
+        peer.driven.drive(vec![
+            CoreInput::Auth {
+                call: auth,
+                provider,
+                source: true,
+                fresh: true,
             },
-        };
-        let set = CoreInput::Auth {
-            call: auth,
-            provider,
-            source: true,
-            fresh: true,
-        };
-        if refusal == Refusal::Own {
-            peer.driven.drive(vec![set])?;
-            world.settle()?;
-            world
-                .peers
-                .get_mut(1)
-                .ok_or("no bob")?
-                .driven
-                .drive(vec![made])?;
-        } else {
-            peer.driven.drive(vec![set, made])?;
-        }
+            made,
+        ])?;
         world.settle()?;
-        let pushed = pushed(&mut world, flag);
+        let pushed = pushed(&mut world, FLAG);
         let peer = world.peers.get_mut(1).ok_or("no bob")?;
         let heard = format!("{:?}", peer.driven.settled(call));
-        let standing = peer.driven.core.standing();
-        let mut faults = Vec::new();
-        if pushed != 0 || !heard.contains("signedOut") {
-            faults.push(format!(
-                "the call made as {user} was pushed {pushed} times, its caller heard {heard}"
-            ));
+        Ok(if pushed == 0 && heard.contains("signedOut") {
+            Vec::new()
+        } else {
+            vec![format!(
+                "the call made as carol was pushed {pushed} times, its caller heard {heard}"
+            )]
+        })
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The faults of how Bob's device keeps the one save refused as `user`'s was given up: the list its
+/// store shows signed out, and, where `user` is Bob, the one it shows him once he is back, which
+/// reads the save's arguments. No read named an account of another's on this device, so theirs are
+/// kept signed out and never read (docs/spec/mutations/revisions.yaml, Called).
+fn kept(world: &mut World, user: &str) -> Result<Vec<String>, String> {
+    let mut lists = Vec::new();
+    for bob in [false, true] {
+        if bob {
+            sourced(world, token("bob"))?;
         }
-        if refusal == Refusal::Own && standing == held {
+        let listed = world.call(1, CallKind::Query, "vaults:called", &object(&[]))?;
+        let refused: Vec<Option<Value>> = listed
+            .get("page")
+            .and_then(Value::as_array)
+            .ok_or("the list answered no page")?
+            .iter()
+            .filter(|revision| {
+                revision.get("path").and_then(Value::as_str) == Some(FLAG)
+                    && revision.get("code").and_then(Value::as_str) == Some("EMBEDDED_REJECTED")
+            })
+            .map(|revision| revision.get("data")?.get("args").cloned())
+            .collect();
+        lists.push(refused);
+    }
+    let typed = object(&[("run", text(RUN))]);
+    let expected = if user == "bob" {
+        [Vec::new(), vec![Some(typed)]]
+    } else {
+        [vec![Some(Value::Null)], Vec::new()]
+    };
+    Ok(if lists == expected {
+        Vec::new()
+    } else {
+        vec![format!(
+            "the refused save is listed signed out and to Bob as {lists:?}, not {expected:?}"
+        )]
+    })
+}
+
+/// Bob's save beside the link's give-up of `user`, whose tokens the deployment refuses: made
+/// before his host hears of it (`crossing`) it was made as `user`, so it is refused `signedOut`,
+/// never runs and is [`kept`]; made after, no source set since, it is no one's and runs once signed out, as
+/// Convex's client runs it once `tryToReauthenticate` clears its auth. The store no longer holds
+/// Bob, given up or not (docs/spec/sync/auth/switch.yaml, Refused; docs/spec/runtime/kernel.yaml,
+/// Gated).
+fn given(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (user, crossing): (&str, bool),
+) -> Result<Vec<String>, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let mut seen = world.socket.applied()?.len();
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let held = peer.driven.core.standing();
+        let (call, made) = flagged(peer);
+        let mut made = Some(made);
+        if crossing {
+            peer.crossing = made.take();
+        }
+        sourced(&mut world, super::lapsed(user, 0))?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        peer.driven.drive(made.into_iter().collect())?;
+        world.settle()?;
+        let runs = ran(&mut world, &mut seen)?;
+        let out = world.peers.get(1).ok_or("no bob")?.driven.core.standing();
+        let mut faults = Vec::new();
+        if crossing {
+            faults.extend(kept(&mut world, user)?);
+        }
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let heard = format!("{:?}", peer.driven.settled(call));
+        let (expected, answer): (&[&str], _) = if crossing {
+            (&[], "signedOut")
+        } else {
+            (&["notes as no one"], "Returned")
+        };
+        if peer.crossing.is_some() {
+            faults.push("the host never heard of the give-up".to_owned());
+        }
+        if runs != expected || !heard.contains(answer) {
+            faults.push(format!("the save ran {runs:?}, its caller heard {heard}"));
+        }
+        if out == held {
             faults.push(format!("the store still holds Bob's {held}"));
         }
         Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// Bob's save in the turn his app clears his source, before the store has left him: it is no one's
+/// and runs once signed out, as one made a turn later does (docs/spec/runtime/kernel.yaml, Gated).
+fn cleared(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let mut seen = world.socket.applied()?.len();
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let auth = peer.driven.next_call();
+        let provider = peer.provider;
+        let (call, made) = flagged(peer);
+        peer.driven.drive(vec![
+            CoreInput::Auth {
+                call: auth,
+                provider,
+                source: false,
+                fresh: true,
+            },
+            made,
+        ])?;
+        world.settle()?;
+        let runs = ran(&mut world, &mut seen)?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let heard = format!("{:?}", peer.driven.settled(call));
+        Ok(
+            if runs == ["notes as no one"] && heard.contains("Returned") {
+                Vec::new()
+            } else {
+                vec![format!("the save ran {runs:?}, its caller heard {heard}")]
+            },
+        )
     })();
     world.socket.close();
     ran
@@ -1188,6 +1285,25 @@ fn relaunched(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, Stri
     ran
 }
 
+/// The faults of a save Bob's device makes now, his store gone from him: it runs once as no one.
+fn signed_out(world: &mut World, seen: &mut usize) -> Result<Vec<String>, String> {
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    let (call, made) = flagged(peer);
+    peer.driven.drive(vec![made])?;
+    world.settle()?;
+    let runs = ran(world, seen)?;
+    let heard = world.peers.get_mut(1).ok_or("no bob")?.driven.settled(call);
+    Ok(
+        if runs == ["notes as no one"] && matches!(heard, Some(CoreAnswer::Returned { .. })) {
+            Vec::new()
+        } else {
+            vec![format!(
+                "a save made once the store left Bob ran {runs:?}, its caller heard {heard:?}"
+            )]
+        },
+    )
+}
+
 /// The read a call is made behind.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Behind {
@@ -1209,8 +1325,9 @@ enum Behind {
 
 /// Bob's core asks a source for his own read and the link's, and a call made behind the link's is
 /// made under it, not as whom the store still stands for: it runs once as whom the read named, or
-/// where it named no one is refused `signedOut` and never runs, Bob back or not (Guessed call binding;
-/// docs/spec/runtime/kernel.yaml, Gated).
+/// once signed out where it named no one, as one made once the store has left Bob does; where the
+/// core's own read then names Carol first it is refused `signedOut` and never runs, Bob back or not
+/// (Guessed call binding; docs/spec/runtime/kernel.yaml, Gated).
 fn dialed(pack: &str, program: &str, dir: &Path, behind: Behind) -> Result<Vec<String>, String> {
     let mut world = booted(pack, program, dir)?;
     let ran = (|| -> Result<Vec<String>, String> {
@@ -1285,23 +1402,25 @@ fn dialed(pack: &str, program: &str, dir: &Path, behind: Behind) -> Result<Vec<S
             "{:?}",
             world.peers.get_mut(1).ok_or("no bob")?.driven.settled(call)
         );
+        let mut faults = Vec::new();
+        if behind == Behind::Unnamed {
+            faults.extend(signed_out(&mut world, &mut seen)?);
+        }
         world.peers.get_mut(1).ok_or("no bob")?.unsigned = None;
         sourced(&mut world, token("bob"))?;
         let back = ran(&mut world, &mut seen)?;
         let (expected, answer): (&[&str], _) = match behind {
-            Behind::Unnamed | Behind::Crossed | Behind::Waited => (&[], "signedOut"),
+            Behind::Unnamed => (&["notes as no one"], "Returned"),
+            Behind::Crossed | Behind::Waited => (&[], "signedOut"),
             Behind::Again => (&["notes as session-bob.again"], "Returned"),
             Behind::Named | Behind::Failed => (&["notes as session-carol"], "Returned"),
         };
-        Ok(
-            if away == expected && back.is_empty() && heard.contains(answer) {
-                Vec::new()
-            } else {
-                vec![format!(
-                    "the call ran {away:?}, and {back:?} once Bob was back, its caller heard {heard}"
-                )]
-            },
-        )
+        if away != expected || !back.is_empty() || !heard.contains(answer) {
+            faults.push(format!(
+                "the call ran {away:?}, and {back:?} once Bob was back, its caller heard {heard}"
+            ));
+        }
+        Ok(faults)
     })();
     world.socket.close();
     ran
@@ -1461,11 +1580,6 @@ fn refusals(pack: &str, program: &str, dir: &Path) -> bool {
             "a call of a person whose forced read after a refusal names no one is refused",
             Refusal::Nobody,
         ),
-        (
-            "unheld",
-            "a save after the link gives up the store's own person never runs",
-            Refusal::Own,
-        ),
     ]
     .map(|(name, gate, refusal)| row(dir, name, gate, &|at| refused(pack, program, at, refusal)));
     let reopened = row(
@@ -1498,7 +1612,7 @@ fn refusals(pack: &str, program: &str, dir: &Path) -> bool {
         ),
         (
             "unnamed",
-            "a call made once the link's forced read named no one never runs",
+            "a call made once the link's forced read named no one runs signed out",
             Behind::Unnamed,
         ),
         (
@@ -1537,6 +1651,40 @@ fn refusals(pack: &str, program: &str, dir: &Path) -> bool {
         .chain(left)
         .chain([reopened, relaunched])
         .all(|pass| pass)
+}
+
+/// [`given`] for each save beside a give-up, and [`cleared`], each a row.
+fn signouts(pack: &str, program: &str, dir: &Path) -> bool {
+    let given = [
+        (
+            "given",
+            "a save after the link gives up the store's own person runs signed out",
+            ("bob", false),
+        ),
+        (
+            "given-other",
+            "a save after the link gives up another person runs signed out",
+            ("carol", false),
+        ),
+        (
+            "given-crossing",
+            "a save made before its host hears of the give-up never runs and is kept",
+            ("bob", true),
+        ),
+        (
+            "given-crossing-other",
+            "a save made before its host hears another's give-up never runs and is kept",
+            ("carol", true),
+        ),
+    ]
+    .map(|(name, gate, made)| row(dir, name, gate, &|at| given(pack, program, at, made)));
+    let cleared = row(
+        dir,
+        "cleared",
+        "a save made as its source clears runs signed out",
+        &|at| cleared(pack, program, at),
+    );
+    given.into_iter().chain([cleared]).all(|pass| pass)
 }
 
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
@@ -1579,6 +1727,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     });
     let guesses = guesses(pack, program, &dir);
     let refusals = refusals(pack, program, &dir);
+    let signouts = signouts(pack, program, &dir);
     let awaited = row(
         &dir,
         "awaiting",
@@ -1626,6 +1775,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         && listed
         && guesses
         && refusals
+        && signouts
         && awaited
         && reinstated
         && resigned

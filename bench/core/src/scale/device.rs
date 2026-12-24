@@ -159,6 +159,8 @@ pub(super) struct Driven {
     /// The providers whose source the host last set to none: signed out, so the host answers each
     /// of their token reads with no token (docs/spec/runtime/kernel.yaml, Admitted).
     pub(super) sourceless: BTreeSet<u32>,
+    /// The sources the core reported signed out and the host has not set or cleared since.
+    given: BTreeSet<u32>,
     /// Whether the core said its store ended for good (docs/spec/runtime/calls.yaml, Ended).
     pub(super) ended: bool,
     /// The idle answers the core gave owing maintenance a wake would pay, counted only for a gate
@@ -578,6 +580,7 @@ impl Driven {
             read: 0,
             watched: BTreeMap::new(),
             sourceless: BTreeSet::new(),
+            given: BTreeSet::new(),
             heard: None,
             staged: 0,
             peered: None,
@@ -664,6 +667,11 @@ impl Driven {
         self.identities.len()
     }
 
+    /// Whether the core reported `provider`'s source signed out since it was last set.
+    pub(super) fn given_up(&self, provider: u32) -> bool {
+        self.given.contains(&provider)
+    }
+
     /// Hands the core `inputs`, then runs it until it idles.
     pub(super) fn drive(&mut self, mut inputs: Vec<CoreInput>) -> Result<(), String> {
         for _ in 0..10_000 {
@@ -680,6 +688,7 @@ impl Driven {
                     CoreInput::Auth {
                         provider, source, ..
                     } => {
+                        self.given.remove(provider);
                         if *source {
                             self.sourceless.remove(provider);
                         } else {
@@ -752,6 +761,7 @@ impl Driven {
         let landed = &mut self.landed;
         let identities = &mut self.identities;
         let accounts = &mut self.accounts;
+        let given = &mut self.given;
         let watched = &self.watched;
         let (asked, tokens) = (&mut self.asked, &self.tokens);
         let ended = &mut self.ended;
@@ -795,14 +805,19 @@ impl Driven {
                     CoreEffect::Identity {
                         provider,
                         reported: Reported::Signed { authenticated },
-                    } => identities.push((
-                        provider,
-                        tokens
-                            .get(&provider)
-                            .cloned()
-                            .flatten()
-                            .filter(|_| authenticated),
-                    )),
+                    } => {
+                        if !authenticated {
+                            given.insert(provider);
+                        }
+                        identities.push((
+                            provider,
+                            tokens
+                                .get(&provider)
+                                .cloned()
+                                .flatten()
+                                .filter(|_| authenticated),
+                        ));
+                    }
                     CoreEffect::Landed { at } => {
                         *landed = Some(at);
                         if publishing && let Some(turns) = turns.as_mut() {

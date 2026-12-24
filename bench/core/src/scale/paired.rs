@@ -299,6 +299,8 @@ struct Peer {
     /// The tokens its own source hands its next forced reads, in order, an empty one naming no one;
     /// once none is left a forced read renews its token (docs/spec/sync/auth/switch.yaml, Refused).
     refetched: VecDeque<String>,
+    /// A call its app makes as the link gives its source up, before its host hears of it.
+    crossing: Option<CoreInput<'static>>,
     /// What the `peers` reports fold to since the device's core opened: their head and each room's
     /// part by its scope (docs/spec/sync/peers.yaml, Observed).
     reported: Option<Reported>,
@@ -459,6 +461,7 @@ impl Peer {
             unanswered: None,
             unsigned: None,
             refetched: VecDeque::new(),
+            crossing: None,
             reported: None,
             carried: 0,
             vault: None,
@@ -1003,6 +1006,9 @@ impl World {
                     }
                 }
             }
+        }
+        if peer.driven.given_up(peer.provider) {
+            inputs.extend(peer.crossing.take());
         }
         for effect in peer
             .driven
