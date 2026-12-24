@@ -497,7 +497,6 @@ impl Outbox<'_> {
                 batch.schedules = txn.replayed_jobs(call.allocated.schedules, &replayed.id)?;
                 let record = crate::push::Push {
                     mutation_id: replayed.id.clone(),
-                    logical_fingerprint: String::new(),
                     commit_seq: 0,
                     runtime: crate::push::Runtime {
                         schema_hash: replayed.schema_hash,

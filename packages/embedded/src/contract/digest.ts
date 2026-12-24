@@ -131,12 +131,6 @@ export const DIGEST_DECLARATION = {
     link: false,
     about: "The key a fold of one record alone keys its version by, from the record's seed.",
   },
-  fingerprint: {
-    path: "remote/fingerprint",
-    hash: "sha256",
-    link: false,
-    about: "A queued mutation's logical fingerprint.",
-  },
 
   value: {
     path: "value",

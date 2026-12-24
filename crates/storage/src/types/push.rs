@@ -309,7 +309,6 @@ impl Checkpoint {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Push {
     pub mutation_id: String,
-    pub logical_fingerprint: String,
     pub commit_seq: i64,
     pub runtime: Runtime,
     pub runtime_at: u32,
@@ -334,7 +333,6 @@ pub struct Push {
 impl Push {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.mutation_id);
-        out.str(&self.logical_fingerprint);
         out.i64(self.commit_seq);
         self.runtime.encode(out);
         out.u32(self.runtime_at);
@@ -377,7 +375,6 @@ impl Push {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             mutation_id: input.str()?,
-            logical_fingerprint: input.str()?,
             commit_seq: input.i64()?,
             runtime: Runtime::decode(input)?,
             runtime_at: input.u32()?,
@@ -597,7 +594,6 @@ impl<'a> CheckpointView<'a> {
 #[derive(Debug)]
 pub struct PushView<'a> {
     pub mutation_id: &'a str,
-    pub logical_fingerprint: &'a str,
     pub commit_seq: i64,
     pub runtime: RuntimeView<'a>,
     pub runtime_at: u32,
@@ -623,7 +619,6 @@ impl<'a> PushView<'a> {
     pub fn read(input: &mut Reader<'a>) -> Result<Self, Refusal> {
         Ok(Self {
             mutation_id: input.text()?,
-            logical_fingerprint: input.text()?,
             commit_seq: input.i64()?,
             runtime: RuntimeView::read(input)?,
             runtime_at: input.u32()?,

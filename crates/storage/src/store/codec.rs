@@ -140,13 +140,9 @@ pub(super) fn push_decode(
 
 pub(super) fn push_seq(bytes: &[u8]) -> Result<i64, StorageError> {
     let mut input = value::Reader::new(bytes);
-    input
-        .str()
-        .and_then(|_| input.str())
-        .and_then(|_| input.i64())
-        .map_err(|refusal| {
-            StorageError::corrupt("an origin record", format!("queued push: {refusal}"))
-        })
+    input.str().and_then(|_| input.i64()).map_err(|refusal| {
+        StorageError::corrupt("an origin record", format!("queued push: {refusal}"))
+    })
 }
 
 pub(super) fn push_view(bytes: &[u8]) -> Result<crate::push::PushView<'_>, StorageError> {

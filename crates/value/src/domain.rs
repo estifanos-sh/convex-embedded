@@ -45,8 +45,6 @@ impl Domain {
     pub const PRINT_KEY: Self = Self::new(b"convex-embedded/remote/record-print-key\0");
     /// The key a fold of one record alone keys its version by, from the record's seed.
     pub const VERSION_KEY: Self = Self::new(b"convex-embedded/remote/record-version-key\0");
-    /// A queued mutation's logical fingerprint.
-    pub const FINGERPRINT: Self = Self::new(b"convex-embedded/remote/fingerprint\0");
     /// A Convex value's encoding, as a replay or page names it.
     pub const VALUE: Self = Self::new(b"convex-embedded/value\0");
     /// A row's plain fields, without its system fields.
@@ -143,7 +141,6 @@ impl Domain {
         ("MEMBER", Self::MEMBER),
         ("PRINT_KEY", Self::PRINT_KEY),
         ("VERSION_KEY", Self::VERSION_KEY),
-        ("FINGERPRINT", Self::FINGERPRINT),
         ("VALUE", Self::VALUE),
         ("PLAIN", Self::PLAIN),
         ("REVISION", Self::REVISION),

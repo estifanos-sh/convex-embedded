@@ -5718,7 +5718,6 @@ fn carried_visits(dir: &Path, n: usize) -> Result<usize, String> {
             },
             push: storage::push::Push {
                 mutation_id: format!("m{at}"),
-                logical_fingerprint: String::new(),
                 commit_seq: 0,
                 runtime: storage::push::Runtime {
                     schema_hash: "0".repeat(64),

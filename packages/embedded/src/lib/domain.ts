@@ -54,8 +54,6 @@ export class Domain {
   static readonly PRINT_KEY = new Domain("convex-embedded/remote/record-print-key");
   /** The key a fold of one record alone keys its version by, from the record's seed. */
   static readonly VERSION_KEY = new Domain("convex-embedded/remote/record-version-key");
-  /** A queued mutation's logical fingerprint. */
-  static readonly FINGERPRINT = new Domain("convex-embedded/remote/fingerprint");
   /** A Convex value's encoding, as a replay or page names it. */
   static readonly VALUE = new Domain("convex-embedded/value");
   /** A row's plain fields, without its system fields. */
@@ -152,7 +150,6 @@ export class Domain {
     ["MEMBER", Domain.MEMBER],
     ["PRINT_KEY", Domain.PRINT_KEY],
     ["VERSION_KEY", Domain.VERSION_KEY],
-    ["FINGERPRINT", Domain.FINGERPRINT],
     ["VALUE", Domain.VALUE],
     ["PLAIN", Domain.PLAIN],
     ["REVISION", Domain.REVISION],

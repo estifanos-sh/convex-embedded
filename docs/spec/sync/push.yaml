@@ -338,8 +338,6 @@ Queued:
     it changed, never the row. An image of a row the push inserts is whole and stands on no base.
     Its `runtime` is held once beside the queue, among the partition's queued runtimes, which
     `runtimeAt` names by its place, and its strings are empty. Its `mutationId` is empty, the key
-    the store holds it under naming it, and so is its `logicalFingerprint`, the hash of the push
-    whole but for its images and `runtimeAt`. Every read of a push rebuilds each image whole against
-    its base, names its runtime's strings and its mutation id again and hashes its fingerprint, and
-    `unset` is empty.
+    the store holds it under naming it. Every read of a push rebuilds each image whole against its
+    base and names its runtime's strings and its mutation id again, and `unset` is empty.
   from: [mutations/nested.Framed, mutations/revisions.Named, fields/log.Lowered]

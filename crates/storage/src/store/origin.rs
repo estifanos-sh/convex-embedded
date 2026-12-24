@@ -942,8 +942,7 @@ impl Txn<'_> {
         identity: &str,
         push: &mut Push,
     ) -> Result<(), StorageError> {
-        let at = push.runtime_at;
-        push.runtime = usize::try_from(at)
+        push.runtime = usize::try_from(push.runtime_at)
             .ok()
             .and_then(|at| {
                 self.queued_runtimes(generation, identity)
@@ -952,16 +951,6 @@ impl Txn<'_> {
             })
             .transpose()?
             .ok_or_else(unheld)?;
-        let images = std::mem::take(&mut push.after_images);
-        let unset = std::mem::take(&mut push.unset);
-        push.runtime_at = 0;
-        push.logical_fingerprint.clear();
-        let mut hasher = value::Hasher::new(value::Domain::FINGERPRINT);
-        hasher.written(&mut |out| push.encode(out));
-        push.logical_fingerprint = value::Hex::encode(&hasher.finish());
-        push.runtime_at = at;
-        push.after_images = images;
-        push.unset = unset;
         Ok(())
     }
 

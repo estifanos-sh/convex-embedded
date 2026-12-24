@@ -700,7 +700,6 @@ impl Run {
             mutation_id: push.mutation_id.clone(),
             record: crate::push::Push {
                 mutation_id: push.mutation_id.clone(),
-                logical_fingerprint: String::new(),
                 commit_seq: 0,
                 runtime: crate::push::Runtime {
                     schema_hash: push.schema_hash.clone(),

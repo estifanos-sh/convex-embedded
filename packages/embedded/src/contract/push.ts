@@ -58,7 +58,6 @@ export const PUSH_DECLARATION = {
     Push: {
       fields: {
         mutationId: "str",
-        logicalFingerprint: "str",
         commitSeq: "i64",
         runtime: "Runtime",
         runtimeAt: "u32",

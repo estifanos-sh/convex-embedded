@@ -379,7 +379,6 @@ fn pushed() -> crate::push::Push {
     };
     crate::push::Push {
         mutation_id: "mutation".to_owned(),
-        logical_fingerprint: "fingerprint".to_owned(),
         commit_seq: 3,
         runtime: crate::push::Runtime {
             schema_hash: "schema".to_owned(),
