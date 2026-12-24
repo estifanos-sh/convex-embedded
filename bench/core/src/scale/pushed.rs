@@ -257,12 +257,14 @@ fn floored(pushes: &[serde_json::Value], names: (u64, u64)) -> bool {
                         let (read, written, scale) = FLOOR
                             .iter()
                             .find(|(floored, _, _, _)| floored == table)
-                            .map(|(_, read, written, scale)| (*read, *written, *scale))
-                            .unwrap_or(if table == "chunkNames" {
-                                (names.0, names.1, Scale::Push)
-                            } else {
-                                (0, 0, Scale::Push)
-                            });
+                            .map_or(
+                                if table == "chunkNames" {
+                                    (names.0, names.1, Scale::Push)
+                                } else {
+                                    (0, 0, Scale::Push)
+                                },
+                                |(_, read, written, scale)| (*read, *written, *scale),
+                            );
                         let (floor, more) = if at == 0 {
                             (read, CUT.0)
                         } else {

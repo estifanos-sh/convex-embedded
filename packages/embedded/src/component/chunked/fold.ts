@@ -345,8 +345,12 @@ export class Folder {
       const stored = await store.head(field);
       if (stored?.mapped === undefined || stored.mapped.weight <= stored.weight) continue;
       const { mapped, weight, version } = stored;
-      const room = await store.room(Meter.plus(owed, Folder.#left(stored, {}, mapped)));
-      const left = await new Folder(store).#retire({ field, mapped, weight, version }, room);
+      const { retired, whole } = Folder.#left(stored, {}, mapped);
+      const left = await new Folder(store).#retire(
+        { field, mapped, weight, version },
+        await store.room(Meter.plus(owed, whole)),
+        await store.room(Meter.plus(owed, retired)),
+      );
       if (left.retired)
         await store.patch("chunkHeads", stored._id, { mapped: left.mapped, folds: undefined });
     }
@@ -358,20 +362,21 @@ export class Folder {
     const waiting = folders.flatMap((folder) => {
       const unclosed = folder.#unclosed;
       if (unclosed === undefined) return [];
-      const owes = Folder.#left(unclosed.control, unclosed.patch, unclosed.mapped);
-      bytesWritten += owes.bytesWritten;
-      documentsWritten += owes.documentsWritten;
-      return [{ folder, unclosed }];
+      const { retired, whole } = Folder.#left(unclosed.control, unclosed.patch, unclosed.mapped);
+      bytesWritten += whole.bytesWritten;
+      documentsWritten += whole.documentsWritten;
+      return [{ folder, unclosed, retired, whole }];
     });
-    for (const { folder, unclosed } of waiting) {
-      const { field, control, mapped, patch } = unclosed;
+    for (const { folder, unclosed, retired, whole } of waiting) {
+      bytesWritten -= whole.bytesWritten;
+      documentsWritten -= whole.documentsWritten;
+      const beside = { bytesWritten, documentsWritten };
+      const { field, mapped, patch } = unclosed;
       const left = await folder.#retire(
         { field: field.field, mapped, weight: patch.weight, version: patch.version },
-        await folder.store.room({ bytesWritten, documentsWritten }),
+        await folder.store.room(Meter.plus(beside, whole)),
+        await folder.store.room(Meter.plus(beside, retired)),
       );
-      const owes = Folder.#left(control, patch, mapped);
-      bytesWritten -= owes.bytesWritten;
-      documentsWritten -= owes.documentsWritten;
       await folder.#close(unclosed, left.mapped, left.retired);
       folder.#unclosed = undefined;
     }
@@ -383,10 +388,16 @@ export class Folder {
     control: Unclosed["control"],
     patch: Patch<"chunkHeads">,
     mapped: Mapped | undefined,
-  ): Owes {
+  ): { readonly retired: Owes; readonly whole: Owes } {
     const { weight = 0, least = 0, collected = 0 } = mapped ?? {};
-    const head = { ...control, ...patch, mapped: { weight, least, collected } };
-    return { bytesWritten: DocumentSize.measure(head, LIMITS.longestId), documentsWritten: 1 };
+    const owes = (left: Patch<"chunkHeads">): Owes => ({
+      bytesWritten: DocumentSize.measure({ ...control, ...patch, ...left }, LIMITS.longestId),
+      documentsWritten: 1,
+    });
+    return {
+      retired: owes({ folds: undefined, mapped: { weight, least, collected } }),
+      whole: owes({ mapped }),
+    };
   }
 
   /** {@link Floor} */
@@ -408,9 +419,10 @@ export class Folder {
       weight,
       version,
     }: { field: string; mapped: Mapped | undefined; weight: number; version: Version },
+    first: number,
     room: number,
   ): Promise<{ mapped: Mapped | undefined; retired: boolean }> {
-    if (mapped === undefined || mapped.weight <= weight || room < 2)
+    if (mapped === undefined || mapped.weight <= weight || first < 1 || room < 2)
       return { mapped, retired: false };
     const gone: Doc<"chunkMaps">[] = [];
     let left = mapped.weight;
