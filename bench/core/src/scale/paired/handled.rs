@@ -1218,10 +1218,93 @@ fn memo(world: &mut World, vault: &Value) -> Result<String, String> {
         .ok_or_else(|| "the deployment holds no memo".to_owned())
 }
 
+/// The deployment's answers asking a device to seal a write again.
+fn reseals(frames: &[String]) -> usize {
+    let asked = |frame: &&String| frame.contains("\"reseal\"");
+    frames.iter().filter(asked).count()
+}
+
+/// Alice, offline, makes a vault, by a call that seals a value under its root (`sealing`) or one that
+/// roots it alone, and pays two secrets in it by calls behind that one. Back online every write lands
+/// as she sealed it, though her first push's answer is lost and it goes again (`resent`)
+/// (docs/spec/sync/keys.yaml, Borne, Ordered; docs/spec/sync/push.yaml, Batch).
+fn begun(world: &mut World, sealing: bool, resent: bool) -> Result<Fact, String> {
+    world.network(0, false)?;
+    let mut paid = Vec::new();
+    let vault = if sealing {
+        let args = [
+            ("run", Value::String(RUN.to_owned())),
+            ("pay", pay("alice", 1.0)),
+        ];
+        let made = world.call(0, CallKind::Mutation, "vaults:create", &object(&args))?;
+        paid.push((Value::String(text(&made, "secret")?), 1.0));
+        Value::String(text(&made, "vault")?)
+    } else {
+        let args = [
+            ("seats", Value::Float64(1.0)),
+            ("count", Value::Float64(0.0)),
+        ];
+        world.call(0, CallKind::Mutation, "vaults:rooted", &object(&args))?
+    };
+    for salary in [2.0, 3.0] {
+        let args = [("vault", vault.clone()), ("pay", pay("alice", salary))];
+        let secret = world.call(0, CallKind::Mutation, "vaults:entrust", &object(&args))?;
+        paid.push((secret, salary));
+    }
+    let session = world.peers.first().ok_or("no alice")?.session;
+    let frames = heard(world, 0, |world| {
+        if resent {
+            world.socket.withhold("embedded:push");
+        }
+        world.network(0, true)?;
+        if !resent {
+            return Ok(());
+        }
+        if world.socket.withholds() == 0 {
+            return Err("alice's push was never sent".to_owned());
+        }
+        world.socket.seat(session);
+        world.socket.unheard()?;
+        world.refuse(0, true)?;
+        world.refuse(0, false)
+    })?;
+    let carried = carries(&frames);
+    let reseals = reseals(&frames);
+    let landed = (world.socket.rows("secrets")?.iter())
+        .filter(|row| row["pay"]["$bytes"].is_string())
+        .count();
+    let refused = world.socket.rejected()?.len();
+    let opened = (paid.iter())
+        .filter(|(secret, salary)| opens(world, 0, secret, *salary))
+        .count();
+    let count = paid.len();
+    Ok((
+        landed == count && opened == count && refused == 0 && reseals == 0,
+        format!(
+            "records a push {carried:?}, landed {landed} of {count}, opened {opened}, refused {refused}, asked to seal again {reseals}"
+        ),
+    ))
+}
+
+/// [`begun`], its vault made by a call that seals and by one that does not.
+fn begins(pack: &str, program: &str, dir: &Path, resent: bool) -> Result<Fact, String> {
+    let mut held = true;
+    let mut bounds = Vec::new();
+    for sealing in [true, false] {
+        let name = if sealing { "sealing" } else { "rooting" };
+        let (each, bound) = apart(dir, name, |dir| {
+            begun(&mut booted(pack, program, dir, &[])?, sealing, resent)
+        })?;
+        held &= each;
+        bounds.push(format!("{name}: {bound}"));
+    }
+    Ok((held, bounds.join("; ")))
+}
+
 /// Prints each gate a play of its own decides; whether all held.
 fn decided(pack: &str, program: &str, dir: &Path) -> bool {
     type Play = fn(&str, &str, &Path) -> Result<Fact, String>;
-    let plays: [(&str, &str, Play); 12] = [
+    let plays: [(&str, &str, Play); 14] = [
         (
             "hosted",
             "a call the deployment runs lands no value sealed under a record its caller never filed",
@@ -1281,6 +1364,16 @@ fn decided(pack: &str, program: &str, dir: &Path) -> bool {
             "batched-rotated",
             "a write under the previous Key behind another in one push is sealed again and applied, and so are the writes before and behind it",
             |pack, program, dir| batched(pack, program, dir, true),
+        ),
+        (
+            "begun",
+            "a vault made offline and the first sealed writes in it behind it all land, none refused or sealed again",
+            |pack, program, dir| begins(pack, program, dir, false),
+        ),
+        (
+            "begun-resent",
+            "a vault made offline and the first sealed writes in it all land once though the push that carried its root goes again",
+            |pack, program, dir| begins(pack, program, dir, true),
         ),
     ];
     let mut pass = true;
