@@ -23,21 +23,6 @@ import type { FunctionReference } from "convex/server";
  */
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
-    asks: {
-      write: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          identity: string;
-          released: Array<string>;
-          root: string;
-          sweep?: { past?: string; rows: number; tag: string };
-          written: Array<{ digest: string; slot: string }>;
-        },
-        { kind: "swept" } | { kind: "owed"; past?: string },
-        Name
-      >;
-    };
     chunks: {
       follow: FunctionReference<
         "query",
@@ -635,12 +620,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | {
                 acked: number;
                 asked?: Array<{ counter: number; seed: string }>;
-                asks?: {
-                  past?: string;
-                  released: Array<string>;
-                  sweep?: string;
-                  written: Array<{ digest: string; slot: string }>;
-                };
                 caps?: true;
                 carried?: true;
                 epoch: string | null;
@@ -1067,10 +1046,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               same?: Array<number>;
               stamp?: number;
             }>;
-            bound:
-              | { kind: "filed"; root: string }
-              | { kind: "unfiled" }
-              | { kind: "unbound" };
             caps?: ArrayBuffer;
             chunks?: Array<
               Array<{
@@ -1156,6 +1131,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
             };
             segments: Array<{ ms: number; name: string }>;
+            unbound?: true;
           }
         | { kept: { value: any } | "reclaimed" | null },
         Name
@@ -2538,8 +2514,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       page: FunctionReference<
         "query",
         "internal",
-        { slot?: string },
-        { ask?: { digest: string; identity: string }; caps: ArrayBuffer },
+        {},
+        { caps: ArrayBuffer },
         Name
       >;
       rooted: FunctionReference<

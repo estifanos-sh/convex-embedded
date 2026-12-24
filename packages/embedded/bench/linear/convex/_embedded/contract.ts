@@ -442,15 +442,19 @@ const entries = {
     all: { kind: "query", placement: "replicated", visibility: "public" },
     any: { kind: "query", placement: "replicated", visibility: "public" },
     blocked: { kind: "query", placement: "replicated", visibility: "public" },
+    bodies: { kind: "query", placement: "replicated", visibility: "public" },
     bulk: { kind: "mutation", placement: "replicated", visibility: "public" },
     bump: { kind: "mutation", placement: "replicated", visibility: "public" },
     caught: { kind: "mutation", placement: "replicated", visibility: "public" },
+    chained: { kind: "query", placement: "replicated", visibility: "public" },
     claim: { kind: "mutation", placement: "replicated", visibility: "public" },
     counted: { kind: "query", placement: "replicated", visibility: "public" },
     counting: { kind: "query", placement: "replicated", visibility: "public" },
+    doubled: { kind: "query", placement: "replicated", visibility: "public" },
     edit: { kind: "mutation", placement: "replicated", visibility: "public" },
     exists: { kind: "query", placement: "replicated", visibility: "public" },
     flagged: { kind: "query", placement: "replicated", visibility: "public" },
+    flip: { kind: "mutation", placement: "replicated", visibility: "public" },
     found: { kind: "query", placement: "replicated", visibility: "public" },
     gated: { kind: "query", placement: "replicated", visibility: "public" },
     headed: { kind: "query", placement: "replicated", visibility: "public" },
@@ -461,6 +465,7 @@ const entries = {
     lone: { kind: "mutation", placement: "replicated", visibility: "public" },
     matched: { kind: "query", placement: "replicated", visibility: "public" },
     misused: { kind: "mutation", placement: "replicated", visibility: "public" },
+    named: { kind: "query", placement: "replicated", visibility: "public" },
     nested: { kind: "query", placement: "replicated", visibility: "public" },
     opened: { kind: "query", placement: "replicated", visibility: "public" },
     paged: { kind: "query", placement: "replicated", visibility: "public" },
@@ -476,6 +481,7 @@ const entries = {
     shaped: { kind: "query", placement: "replicated", visibility: "public" },
     shift: { kind: "mutation", placement: "replicated", visibility: "public" },
     shut: { kind: "mutation", placement: "replicated", visibility: "public" },
+    single: { kind: "query", placement: "replicated", visibility: "public" },
     spaced: { kind: "query", placement: "replicated", visibility: "public" },
     stray: { kind: "mutation", placement: "replicated", visibility: "public" },
     strayed: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -848,9 +854,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "5c340705d0320f26caf23e190951570e6486f165e342307659139393a7fca817";
+export const moduleGraphHash = "d3d0b01bb4744806416842ace484decb8f1997159be246210490622ee8afb26e";
 
-export const schemaHash = "7292f72ffbc752f8ef266cd6bf7dbf217836be5a2a976636ad565d2247848ae8";
+export const schemaHash = "fec3bd38167860b29b63ab6cd1bd3bf130fd79a17db35d7f157b18864faf2fdb";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

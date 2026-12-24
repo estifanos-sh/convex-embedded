@@ -33,8 +33,6 @@ impl Domain {
     pub const SKELETON: Self = Self::new(b"convex-embedded/remote/skeleton\0");
     /// A read's answer text, whole, which each of its chunks names.
     pub const CHUNK: Self = Self::new(b"convex-embedded/remote/chunk\0");
-    /// The rows a query's run read and did not return, as the sorted set of their table and id.
-    pub const UNRETURNED: Self = Self::new(b"convex-embedded/remote/unreturned\0");
     /// The pages of a result joined, by their skeletons' digests.
     pub const SKELETON_JOIN: Self = Self::new(b"convex-embedded/remote/skeleton-join\0");
     /// A hosted query subscription's function, arguments and cursor.
@@ -137,7 +135,6 @@ impl Domain {
         ("FUNCTION_RESULT", Self::FUNCTION_RESULT),
         ("SKELETON", Self::SKELETON),
         ("CHUNK", Self::CHUNK),
-        ("UNRETURNED", Self::UNRETURNED),
         ("SKELETON_JOIN", Self::SKELETON_JOIN),
         ("SUBSCRIPTION_KEY", Self::SUBSCRIPTION_KEY),
         ("PAGE_ID", Self::PAGE_ID),

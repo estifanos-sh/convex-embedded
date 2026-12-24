@@ -67,8 +67,9 @@ impl Watches {
             Vec::new()
         };
         let unreturned = !read.is_empty() && step.result().withheld(&read, live)?;
+        let current = self.current(key);
         let kept = match self.watched.get_mut(&watch) {
-            Some(entry) if self.hosts.scope.landed(key) || !online => {
+            Some(entry) if current || own || archived => {
                 if kept(step, &mut entry.view, key, spans)? {
                     entry.view.retained.as_ref()
                 } else {
@@ -88,13 +89,7 @@ impl Watches {
             entry.view.cover = Cover::Uncovered;
         }
         // docs/spec/queries/watches.yaml, Rebuilt, Call
-        let held = copied
-            || own
-                && match self.watched.get_mut(&watch) {
-                    Some(entry) => self::kept(step, &mut entry.view, key, spans)?,
-                    None => false,
-                };
-        if held && !withheld {
+        if copied && (current || own) && !withheld {
             match self.rebuilt(step, watch, reads)? {
                 Rows::Whole => {}
                 rows => return Ok(rows),
@@ -111,7 +106,7 @@ impl Watches {
         } else {
             self.hosts.withheld.remove(&watch);
         }
-        if !withheld || !copied {
+        if !withheld || !copied || !current {
             return Ok(Rows::of(withheld));
         }
         let Some(entry) = self.watched.get_mut(&watch) else {

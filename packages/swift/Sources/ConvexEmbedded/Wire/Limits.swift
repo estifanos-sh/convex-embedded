@@ -38,9 +38,9 @@ extension Wire {
     static let staleIndexRanges: Int = 3
     static let callIndexRanges: Int = 17
     static let rootIndexRanges: Int = 10
-    static let pageDocumentsRead: Int = 3
-    static let pageBytesRead: Int = 809
-    static let pageIndexRanges: Int = 25
+    static let pageDocumentsRead: Int = 2
+    static let pageBytesRead: Int = 512
+    static let pageIndexRanges: Int = 24
     static let startIndexRanges: Int = 17
     static let stampIndexRanges: Int = 31
     static let stampDocumentsWritten: Int = 2

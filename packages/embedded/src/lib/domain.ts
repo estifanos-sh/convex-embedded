@@ -42,8 +42,6 @@ export class Domain {
   static readonly SKELETON = new Domain("convex-embedded/remote/skeleton");
   /** A read's answer text, whole, which each of its chunks names. */
   static readonly CHUNK = new Domain("convex-embedded/remote/chunk");
-  /** The rows a query's run read and did not return, as the sorted set of their table and id. */
-  static readonly UNRETURNED = new Domain("convex-embedded/remote/unreturned");
   /** The pages of a result joined, by their skeletons' digests. */
   static readonly SKELETON_JOIN = new Domain("convex-embedded/remote/skeleton-join");
   /** A hosted query subscription's function, arguments and cursor. */
@@ -146,7 +144,6 @@ export class Domain {
     ["FUNCTION_RESULT", Domain.FUNCTION_RESULT],
     ["SKELETON", Domain.SKELETON],
     ["CHUNK", Domain.CHUNK],
-    ["UNRETURNED", Domain.UNRETURNED],
     ["SKELETON_JOIN", Domain.SKELETON_JOIN],
     ["SUBSCRIPTION_KEY", Domain.SUBSCRIPTION_KEY],
     ["PAGE_ID", Domain.PAGE_ID],

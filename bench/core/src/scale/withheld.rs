@@ -502,6 +502,59 @@ fn doubled_by(pack: &str, program: &str, dir: &Path, flying: bool) -> Result<Vec
         .collect())
 }
 
+/// docs/spec/queries/watches.yaml, Unreturned: what a count and a `unique` over another client's
+/// rows and a count of a run that had none show, the device's offline insert into each run queued,
+/// once it opens again online: before the deployment answers, and after.
+fn relaunched(pack: &str, program: &str, dir: &Path) -> Result<[Vec<String>; 2], String> {
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    socket.answer(&mut driven)?;
+    theirs(&mut socket, REFUSED, 0, "theirs")?;
+    theirs(&mut socket, REFUSED, 1, "theirs")?;
+    let run = |run: &str| ("run", Value::String(run.to_owned()));
+    let count = |of: &str| object(&[run(of), ("count", Value::Float64(16.0))]);
+    let queries = [
+        ("reads:heavy", count(REFUSED)),
+        ("reads:single", object(&[run(REFUSED)])),
+        ("reads:heavy", count(GONE)),
+    ];
+    beside(&mut driven, &mut socket, &[], &queries)?;
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(&mut driven)?;
+    for of in [REFUSED, GONE] {
+        driven.call(
+            CallKind::Mutation,
+            "reads:insert",
+            &object(&[
+                run(of),
+                ("n", Value::Float64(0.0)),
+                ("body", Value::String("mine".to_owned())),
+            ]),
+        )?;
+    }
+    driven.relaunch_between(true, &|_| Ok(()))?;
+    driven.unlocked()?;
+    driven.published = Some(Vec::new());
+    for (watch, (name, args)) in (1..).zip(&queries) {
+        driven.drive(vec![CoreInput::Watch {
+            watch,
+            provider: 0,
+            request: request(CallKind::Query, name, args),
+            hosted: true,
+        }])?;
+    }
+    let shown = |driven: &Driven| {
+        (1..=3)
+            .map(|watch| format!("{:?}", published(driven, watch)))
+            .collect()
+    };
+    let before = shown(&driven);
+    socket.answer(&mut driven)?;
+    let after = shown(&driven);
+    socket.close();
+    Ok([before, after])
+}
+
 /// Prints whether a count and a by-id read, a caught `.unique()` over rows held in part, and a watch whose run a refused write turned, showed the
 /// device's own writes when their rule says.
 fn told(pack: &str, program: &str, dir: &Path) -> bool {
@@ -510,8 +563,9 @@ fn told(pack: &str, program: &str, dir: &Path) -> bool {
     let caught = caught(pack, program, &dir.join("caught"));
     let unsent = doubled_by(pack, program, &dir.join("unsent"), false);
     let flying = doubled_by(pack, program, &dir.join("flying"), true);
-    let all = counts.and_then(|counts| Ok((counts, turned?, caught?, unsent?, flying?)));
-    let (counts, (turned, rejected), caught, unsent, flying) = match all {
+    let opened = relaunched(pack, program, &dir.join("relaunched"));
+    let all = counts.and_then(|counts| Ok((counts, turned?, caught?, unsent?, flying?, opened?)));
+    let (counts, (turned, rejected), caught, unsent, flying, [before, after]) = match all {
         Ok(all) => all,
         Err(error) => {
             eprintln!("withheld told: {error}");
@@ -567,7 +621,17 @@ fn told(pack: &str, program: &str, dir: &Path) -> bool {
             "facts": { "unsent": unsent, "in flight": flying },
         })
     );
-    read && kept && whole && apart
+    let loads =
+        before == ["None", "None", count(1.0).as_str()] && after == [count(3.0), many, count(1.0)];
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "a device opened again online over its own offline insert shows neither a count nor a `unique` that withholds another client's row until the deployment answers, and at once its insert in a count of a run that had none (docs/spec/queries/watches.yaml, Unreturned, OwnWrites; principles.Deterministic)",
+            "pass": loads,
+            "facts": { "before": before, "after": after },
+        })
+    );
+    read && kept && whole && apart && loads
 }
 
 /// The body of each row `reads:headed` shows and whether it says more stand, or its failure.
