@@ -115,11 +115,13 @@ export const stray = replicated.mutation({
   },
 });
 
-/** Row `n` of `run`, its body whether `id` is one of `strays`, which only the deployment tells. */
+/** Row `n` of `run`, its body whether `id` is one of `strays`, which only the deployment tells;
+ * refused with `data` when named. */
 export const strayed = replicated.mutation({
-  args: { run: v.string(), n: v.number(), id: v.string() },
-  handler: async (ctx, { run, n, id }) => {
+  args: { run: v.string(), n: v.number(), id: v.string(), data: v.optional(v.any()) },
+  handler: async (ctx, { run, n, id, data }) => {
     const named = await untyped(ctx.db, "normalizeId", ["strays", id]);
+    if (data !== undefined) throw new ConvexError(data);
     return await ctx.db.insert("reads", { run, n, body: named === null ? "foreign" : "named" });
   },
 });
@@ -477,16 +479,16 @@ export const headed = replicated.query({
 });
 
 /** The newest row of `run` by `n`, read and then refused, so each insert reruns it over another
- * row. */
+ * row; refused with `data` when named. */
 export const thrown = replicated.query({
-  args: { run: v.string() },
-  handler: async (ctx, { run }) => {
+  args: { run: v.string(), data: v.optional(v.any()) },
+  handler: async (ctx, { run, data }) => {
     const row = await ctx.db
       .query("reads")
       .withIndex("by_run", (q) => q.eq("run", run))
       .order("desc")
       .first();
-    throw new ConvexError(row === null ? "empty" : "thrown");
+    throw new ConvexError(data ?? (row === null ? "empty" : "thrown"));
   },
 });
 

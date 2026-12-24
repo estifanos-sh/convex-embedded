@@ -222,13 +222,18 @@ const CASES: [Case; 5] = [
 ];
 
 /// The rows of `table` whose `field` is `value`.
-fn holding(world: &mut World, table: &str, field: &str, value: &str) -> Result<u64, String> {
+pub(super) fn holding(
+    world: &mut World,
+    table: &str,
+    field: &str,
+    value: &str,
+) -> Result<u64, String> {
     let rows = world.socket.rows(table)?;
     Ok(rows.iter().filter(|row| row[field] == value).count() as u64)
 }
 
 /// The epoch of the component's state (docs/spec/sync/reset.md, Epoch).
-fn epoch(world: &mut World) -> Result<String, String> {
+pub(super) fn epoch(world: &mut World) -> Result<String, String> {
     let stamps = world.socket.rows("contracts")?;
     let status = stamps.first().map(|stamp| stamp["status"].clone());
     match status {
@@ -254,7 +259,7 @@ pub(super) fn forwards(world: &mut World, name: &str) -> Vec<(String, String)> {
 }
 
 /// The request of each frame heard since the last call, null where it carries none.
-fn requests(world: &mut World) -> Vec<serde_json::Value> {
+pub(super) fn requests(world: &mut World) -> Vec<serde_json::Value> {
     let heard = world.socket.heard.replace(Vec::new());
     heard
         .iter()

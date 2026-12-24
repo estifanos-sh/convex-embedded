@@ -3,8 +3,9 @@ import {
   internalQueryGeneric,
   makeFunctionReference,
   mutationGeneric,
+  queryGeneric,
 } from "convex/server";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
 import { Large } from "../large";
 import type { Elsewhere, Raw } from "../../../../../docs/spec/sync/drift.yaml";
@@ -201,5 +202,21 @@ export const renamed = internalMutationGeneric({
     const pair = await ctx.db.query("pairs").first();
     if (pair !== null) await ctx.db.insert("pairs", { one: pair.one, two: pair.two, kind });
     return null;
+  },
+});
+
+/** A plain Convex query that throws `data`: the `mismatched` row's. */
+export const queried = queryGeneric({
+  args: { data: v.any() },
+  handler: (_ctx, { data }) => {
+    throw new ConvexError(data);
+  },
+});
+
+/** A plain Convex mutation that throws `data`: the `mismatched` row's. */
+export const mutated = mutationGeneric({
+  args: { data: v.any() },
+  handler: (_ctx, { data }) => {
+    throw new ConvexError(data);
   },
 });
