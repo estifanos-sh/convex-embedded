@@ -5544,7 +5544,12 @@ export class Replay {
         ...(prepared ? { v: true } : {}),
       });
       type Wired = ReturnType<typeof wired>;
-      const push = async (replicaId: string, records: readonly Wired[]): Promise<Value[]> => {
+      const push = async (
+        replicaId: string,
+        records: readonly Wired[],
+        partition: string = EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+        named = records[0]?.c === 0,
+      ): Promise<Value[]> => {
         const from = records[0]?.c ?? 0;
         const send = async (whole: boolean): Promise<Value[]> =>
           await this.#registry
@@ -5553,8 +5558,7 @@ export class Replay {
                 kind: "push",
                 contract: CURRENT_WIRE_CONTRACT_ID,
                 replicaId,
-                partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-                ...(from === 0 ? {} : { acked: from - 1 }),
+                ...(named ? { partition } : { acked: from - 1 }),
                 held: {
                   writer: Hex.encode(Writer.replica(replicaId).bytes),
                   members: [],
@@ -5802,6 +5806,50 @@ export class Replay {
       } catch (error) {
         failed.push(`a push of writes refused past a patch threw ${message(error).slice(0, 200)}`);
       }
+
+      // docs/spec/mutations/admission.yaml, Bound, Partitioned: a device's records pushed as another
+      // account write nothing, whether the push names the partition or an answer, and land once as
+      // their own.
+      const [alice, bob] = ["alice", "bob"].map((subject) => ({
+        identity: { tokenIdentifier: `oracle|${subject}`, subject, issuer: "oracle" },
+        partition: Partition.encode(`oracle|${subject}`),
+      }));
+      if (alice === undefined || bob === undefined) throw new TypeError("two accounts");
+      for (const named of [true, false])
+        for (const steps of [["mark"], ["insert"], ["insert", "mark"]])
+          for (const records of [1, 3]) {
+            const at = await row();
+            const replicaId = replica();
+            const stands = (): string =>
+              JSON.stringify([
+                this.#row(at.key).label ?? "",
+                this.#store
+                  .docs(this.#store.scoped(App.PARENTS))
+                  .filter(({ key }) => key === at.key).length,
+              ]);
+            this.#registry.identity = alice.identity;
+            await push(replicaId, [wired("insert", { key: this.#key() }, 0)], alice.partition);
+            const sent = Array.from({ length: records }, (_, each) =>
+              wired("stride", { id: at.id, job, steps }, each + 1),
+            );
+            const before = stands();
+            this.#registry.identity = bob.identity;
+            const answers = await push(replicaId, sent, alice.partition, named);
+            const left = stands();
+            this.#registry.identity = alice.identity;
+            await push(replicaId, sent, alice.partition, false);
+            const landed = stands();
+            this.#registry.identity = null;
+            const outcomes = answers.map((answer) => valueText(valueField(answer, "outcome")));
+            const own = JSON.stringify([
+              steps.includes("mark") ? "m".repeat(records) : "",
+              steps.includes("insert") ? records : 0,
+            ]);
+            if (outcomes.some((each) => each !== "unbound") || left !== before || landed !== own)
+              failed.push(
+                `${records} records that ${steps.join(" and ")}, pushed as another account naming ${named ? "its partition" : "an answer"}, answered ${outcomes.join(", ")} and left ${left} where ${before} stood, then ${landed} once pushed as their own, not ${own}`,
+              );
+          }
 
       const draws = new Random(this.seed);
       const pick = <T>(from: readonly T[]): T | undefined =>
