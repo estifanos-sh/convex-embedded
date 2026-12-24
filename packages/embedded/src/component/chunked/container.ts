@@ -217,6 +217,8 @@ export class Container {
   }
 
   #reached<T>(from: Map<Inc, T>, number: Inc, part: Payload): T {
+    const seeded = from.has(number) ? undefined : this.seeded(number, part);
+    if (seeded !== undefined) this.hold(number, part, seeded);
     const held = from.get(number);
     if (held !== undefined) return held;
     this.missing.set(number, part);
