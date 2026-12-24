@@ -100,3 +100,4 @@ import Embedded.Told
 import Embedded.Moved
 import Embedded.Straight
 import Embedded.Typed
+import Embedded.Signed
