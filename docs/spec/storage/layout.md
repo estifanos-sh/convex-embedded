@@ -331,7 +331,7 @@ row's:
   its verdict not yet signed, one or neither: the push's settle and then the verdict's commit
   move it on, sync/peers.yaml, Unsigned), then the frame's wire form (its signed header's bytes, its signature, and its writes by name where it
   holds its body) and the list of verdicts that name it (each the op indexes of the units it withdraws, then its
-  signature, sync/peers.yaml, Listed, Joined), each where held. A frame decided is rewritten as its header or dropped in place, and its verdicts
+  signature, sync/peers.yaml, Listed, Union), each where held. A frame decided is rewritten as its header or dropped in place, and its verdicts
   outlive their frame until they retire, so the key goes once it holds neither. An author's last
   key is its turn in the room's vector, and the own author's names the turn, chain and fence
   this end resumes at (Forked keeps an author's last header), so no head is kept beside them; a

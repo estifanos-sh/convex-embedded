@@ -1546,7 +1546,7 @@ impl Room {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Joined
+    /// docs/spec/sync/peers.yaml, Union
     #[must_use]
     pub fn adds(&self, key: (Author, u32), units: &[u32], told: Option<&BTreeSet<u32>>) -> bool {
         let Some(held) = self.frames.get(&key) else {

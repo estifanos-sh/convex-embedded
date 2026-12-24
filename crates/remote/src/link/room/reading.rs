@@ -61,7 +61,7 @@ impl Outputs {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Joined, Kept
+/// docs/spec/sync/peers.yaml, Union, Kept
 #[derive(Clone, Default)]
 pub(super) struct Rejection {
     pub(super) units: BTreeSet<u32>,

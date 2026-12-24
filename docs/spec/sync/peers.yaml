@@ -704,8 +704,9 @@ Verdict:
     frame in the store, so a reopen decides the frame again: the units it withdraws, signed, under
     that same domain (Listed), by its author's own key, as the room's logs seat it; an end takes
     one only of a frame it holds, its body, its header alone or waiting, faulting the link that
-    brings a signature that does not verify, and relays no frame a `rejected` names once each of
-    its units is withdrawn or landed.
+    brings a signature that does not verify, save that one of an author the logs removed is
+    acknowledged and dropped, its link kept (Room), and relays no frame a `rejected` names once
+    each of its units is withdrawn or landed.
   from: [Released, Decided, sync/pages.Rejected]
 
 Unproved:
@@ -853,7 +854,7 @@ Listed:
     holds no body of the frame signs none.
   from: [Withdrawn, Signed, principles.Authorization]
 
-Joined:
+Union:
   rule: >-
     An end withdraws the units every `rejected` it heard of a room frame lists, in whatever order
     they came, so ends that heard the same ones show the same rows. It keeps and sends on one that
@@ -1386,8 +1387,11 @@ Room:
     its account's `Remove` or an account its audience's `Remove` drops leaves the room
     (`removed_dropped`): the ordered `Remove` decides its undecided frames, which leave every end's
     offline view in the commit that takes it, whatever verdict of them came before or comes after
-    (`lean/Embedded/Rejected.lean`, `remove_either`), its committed writes standing in the answer
-    (Overlaid), where a principal session's member keeps its placed cells (Members). A removed
+    (`lean/Embedded/Rejected.lean`, `gone_landed`, `remove_either`), its committed writes standing
+    in the answer (Overlaid), where a principal session's member keeps its placed cells (Members).
+    So a restored device's frames that have not landed, whose records its successor is about to
+    push, leave every other member's offline view at the predecessor's `Remove` and come back only
+    as their rows land. A removed
     member's own device learns it from its next read of the audience's log, which the deployment
     refuses carrying the log through the `Remove` (sync/keys.yaml, Appended): its keys verify the
     entry, its room leaves in the turn that takes it and dials the removed-from members no more,

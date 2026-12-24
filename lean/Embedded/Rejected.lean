@@ -2,7 +2,7 @@
 # A refused frame's verdict in the room's order
 
 A room frame its deployment refused is taken back by `Rejected` verdicts (docs/spec/sync/peers.yaml,
-Withdrawn, Listed, Joined). A device's log here is what it holds: the account and audience logs it
+Withdrawn, Listed, Union). A device's log here is what it holds: the account and audience logs it
 read, and the verdicts it heard, in the order it heard them, which differs between devices. A verdict
 lists the units of the frame it takes back, a unit being what one mark judges, a row's plain fields
 or one held field; a refusal of the whole record lists them all.
@@ -18,8 +18,9 @@ frames (sync/keys.yaml, Slot), for no log entry names whom a device succeeded.
   devices that heard the same verdicts, in any order and any number of times, show the same units,
   the union of what the verdicts list; and a device that keeps only a verdict adding a unit shows
   what one that keeps every verdict shows.
-* **A removal and a verdict cross harmlessly** (`remove_either`): a device that reads the author's
-  `Remove` before its verdict shows the frame as one that reads it after.
+* **A removal and a verdict cross harmlessly** (`gone_landed`, `remove_either`): a device that reads
+  the author's `Remove` before its verdict shows the frame as one that reads it after, and once it
+  read the `Remove` no other entry matters.
 * **The author signs, no other** (`signed_at_place`, `forged_nothing`, `sibling_cannot_squat`,
   `siblings_ordered`, `rejected_kept`): every verdict held was signed by the key seated at its
   author's place when it was heard, so a later removal voids none.
@@ -913,23 +914,25 @@ theorem kept_shows (d : Dev) (log : List Entry) (vs vs' : List Verdict)
   exact shows_agree { d with log := vs.foldl keep log } _ f
     ((one.trans (any_order log vs vs' h _)).trans two.symm)
 
+/-- Once the log holds a frame's author's departure, the frame shows as the landed rows alone decide
+it, whatever verdicts and removals the log holds and in whatever order. -/
+theorem gone_landed (d : Dev) (l : List Entry) (f : Header) (hg : goneIn l f.author = true) :
+    ({ d with log := l } : Dev).shows f = fun u => (d.row f u).getD false := by
+  funext u
+  have hr : ({ d with log := l } : Dev).row f u = d.row f u := rfl
+  unfold Dev.shows
+  rw [hr]
+  cases d.row f u <;> simp [hg]
+
 /-- A device that reads the author's `Remove` before a verdict on its frame shows the frame as one
 that reads it after, though the first holds no key to check the verdict by. -/
 theorem remove_either (d : Dev) (log : List Entry) (f : Header) (us : List Nat) (key : Nat) :
     ({ d with log := append (append log (.drop f.author)) (.reject f.key us key) } : Dev).shows f =
       ({ d with log := append (append log (.reject f.key us key)) (.drop f.author) } :
         Dev).shows f := by
-  have shut : ∀ l, goneIn l f.author = true →
-      ({ d with log := l } : Dev).shows f = fun u => (d.row f u).getD false := by
-    intro l hg
-    funext u
-    have hr : ({ d with log := l } : Dev).row f u = d.row f u := rfl
-    unfold Dev.shows
-    rw [hr]
-    cases d.row f u <;> simp [hg]
   have dropped : ∀ l, goneIn (append l (.drop f.author)) f.author = true := by
     intro l; simp only [append, gone_snoc, Entry.ends]; simp
-  rw [shut _ (dropped _), shut]
+  rw [gone_landed _ _ _ (dropped _), gone_landed]
   rcases append_cases (append log (.drop f.author)) (.reject f.key us key) with h | ⟨h, _⟩
   · rw [h]; exact dropped log
   · rw [h, gone_snoc, dropped log]; rfl
