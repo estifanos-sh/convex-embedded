@@ -17,6 +17,7 @@ export class CoreIdentity {
     if (answer.kind !== "provider")
       throw new EmbeddedInvariantError("the core numbered no provider for a client");
     this.host.provide(answer.provider, undefined);
+    this.loop.applying = answer.provider;
     return answer.provider;
   }
 
@@ -28,6 +29,11 @@ export class CoreIdentity {
   retire(provider: number): void {
     this.host.retire(provider);
     this.loop.give({ kind: "retire", provider });
+  }
+
+  // docs/spec/runtime/kernel.yaml, Acked
+  applied(provider: number, landed: number): void {
+    this.loop.give({ kind: "applied", provider, landed });
   }
 
   show(provider: number, visible: boolean): void {

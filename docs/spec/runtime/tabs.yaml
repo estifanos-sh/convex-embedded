@@ -166,12 +166,13 @@ Carried:
     generation (Superseded), holding each key its stamps let it run as as a sent mutation
     (storage/stage.yaml, Stamped), judged under the client's receipt (Suspended, Judge). It removes
     a key once an answer decides it, never acknowledges one, and once none waits names what the
-    stage still holds of the client, whose receipts stay; finding none, it names nothing and the
-    client's receipts go. A worker that dies or closes mid-carry leaves its undecided keys to the
-    next holder of the lock. A page whose own client lock the browser lets go of while the page
-    lives on (WebKit's back-forward cache) takes a new client before its next worker and carries the
-    old one like any other, each of its calls settling by its key's answer, or indeterminate once
-    another page carried it.
+    stage still holds of the client, whose receipts stay; finding none, or none once it carried, it
+    tells the leader the client ended, and the client's receipts and the landing it names
+    (runtime/kernel.yaml, Acked) go. A worker that dies or closes mid-carry leaves its undecided
+    keys to the next holder of the lock. A page whose own client lock the browser lets go of while
+    the page lives on (WebKit's back-forward cache) takes a new client before its next worker and
+    carries the old one like any other, each of its calls settling by its key's answer, or
+    indeterminate once another page carried it.
   from: [Superseded, Suspended, Receipt, Judge, principles.NoLoss]
 
 Handoff:

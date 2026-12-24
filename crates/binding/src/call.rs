@@ -3718,6 +3718,7 @@ pub enum CoreInput<'a> {
         carries: bool,
         held: bool,
         reset: bool,
+        landed: Option<i64>,
         carried: Vec<Carried>,
     },
     Ack {
@@ -3746,6 +3747,10 @@ pub enum CoreInput<'a> {
     },
     Retire {
         provider: u32,
+    },
+    Applied {
+        provider: u32,
+        landed: i64,
     },
     Jobs {
         local: bool,
@@ -3894,6 +3899,7 @@ impl<'a> CoreInput<'a> {
             Self::Heard { .. } => self.encode_heard(out),
             Self::Auth { .. } => self.encode_auth(out),
             Self::Retire { .. } => self.encode_retire(out),
+            Self::Applied { .. } => self.encode_applied(out),
             Self::Jobs { .. } => self.encode_jobs(out),
             Self::Stage { .. } => self.encode_stage(out),
             Self::Write { .. } => self.encode_write(out),
@@ -3907,7 +3913,7 @@ impl<'a> CoreInput<'a> {
             Self::Downloaded { .. } => self.encode_downloaded(out),
             Self::Network { .. } => self.encode_network(out),
             Self::Found { .. } => self.encode_found(out),
-            Self::Browsed => out.u64(37),
+            Self::Browsed => out.u64(38),
             Self::Endpoint { .. } => self.encode_endpoint(out),
             Self::Dialed { .. } => self.encode_dialed(out),
             Self::Linked { .. } => self.encode_linked(out),
@@ -3922,7 +3928,7 @@ impl<'a> CoreInput<'a> {
             Self::Observe { .. } => self.encode_observe(out),
             Self::Relay { .. } => self.encode_relay(out),
             Self::Visibility { .. } => self.encode_visibility(out),
-            Self::Pressed => out.u64(52),
+            Self::Pressed => out.u64(53),
         }
     }
 
@@ -4131,6 +4137,7 @@ impl<'a> CoreInput<'a> {
             carries,
             held,
             reset,
+            landed,
             carried,
         } = self
         else {
@@ -4145,6 +4152,9 @@ impl<'a> CoreInput<'a> {
         out.bool(*carries);
         out.bool(*held);
         out.bool(*reset);
+        out.option(landed.as_ref(), &mut |out, v0| {
+            out.i64(*v0);
+        });
         out.list(carried, &mut |out, v0| {
             v0.encode(out);
         });
@@ -4238,11 +4248,21 @@ impl<'a> CoreInput<'a> {
     }
 
     #[inline(never)]
+    fn encode_applied(&self, out: &mut Writer) {
+        let Self::Applied { provider, landed } = self else {
+            return;
+        };
+        out.u64(24);
+        out.u32(*provider);
+        out.i64(*landed);
+    }
+
+    #[inline(never)]
     fn encode_jobs(&self, out: &mut Writer) {
         let Self::Jobs { local } = self else {
             return;
         };
-        out.u64(24);
+        out.u64(25);
         out.bool(*local);
     }
 
@@ -4251,7 +4271,7 @@ impl<'a> CoreInput<'a> {
         let Self::Stage { call, url } = self else {
             return;
         };
-        out.u64(25);
+        out.u64(26);
         out.u32(*call);
         out.option(url.as_ref(), &mut |out, v0| {
             out.str(v0);
@@ -4263,7 +4283,7 @@ impl<'a> CoreInput<'a> {
         let Self::Write { call, op, input } = self else {
             return;
         };
-        out.u64(26);
+        out.u64(27);
         out.u32(*call);
         out.u32(*op);
         input.encode(out);
@@ -4274,7 +4294,7 @@ impl<'a> CoreInput<'a> {
         let Self::Open { call, storage_id } = self else {
             return;
         };
-        out.u64(27);
+        out.u64(28);
         out.u32(*call);
         out.str(storage_id);
     }
@@ -4284,7 +4304,7 @@ impl<'a> CoreInput<'a> {
         let Self::Release { op } = self else {
             return;
         };
-        out.u64(28);
+        out.u64(29);
         out.u32(*op);
     }
 
@@ -4293,7 +4313,7 @@ impl<'a> CoreInput<'a> {
         let Self::Connected { socket, failure } = self else {
             return;
         };
-        out.u64(29);
+        out.u64(30);
         out.u32(*socket);
         out.option(failure.as_ref(), &mut |out, v0| {
             v0.encode(out);
@@ -4305,7 +4325,7 @@ impl<'a> CoreInput<'a> {
         let Self::Frame { socket, text } = self else {
             return;
         };
-        out.u64(30);
+        out.u64(31);
         out.u32(*socket);
         out.str(text);
     }
@@ -4320,7 +4340,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(31);
+        out.u64(32);
         out.u32(*socket);
         out.str(reason);
         out.option(code.as_ref(), &mut |out, v0| {
@@ -4333,7 +4353,7 @@ impl<'a> CoreInput<'a> {
         let Self::Token { op, token, failure } = self else {
             return;
         };
-        out.u64(32);
+        out.u64(33);
         out.u32(*op);
         out.option(token.as_ref(), &mut |out, v0| {
             out.str(v0);
@@ -4348,7 +4368,7 @@ impl<'a> CoreInput<'a> {
         let Self::Uploaded { op, reply, failure } = self else {
             return;
         };
-        out.u64(33);
+        out.u64(34);
         out.u32(*op);
         out.option(reply.as_ref(), &mut |out, v0| {
             v0.encode(out);
@@ -4368,7 +4388,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(34);
+        out.u64(35);
         out.u32(*op);
         out.option(status.as_ref(), &mut |out, v0| {
             out.u32(*v0);
@@ -4383,7 +4403,7 @@ impl<'a> CoreInput<'a> {
         let Self::Network { online } = self else {
             return;
         };
-        out.u64(35);
+        out.u64(36);
         out.bool(*online);
     }
 
@@ -4392,7 +4412,7 @@ impl<'a> CoreInput<'a> {
         let Self::Found { key, addresses } = self else {
             return;
         };
-        out.u64(36);
+        out.u64(37);
         out.bytes(key);
         out.bytes(addresses);
     }
@@ -4407,7 +4427,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(38);
+        out.u64(39);
         out.bool(*open);
         out.option(relay.as_ref(), &mut |out, v0| {
             out.str(v0);
@@ -4422,7 +4442,7 @@ impl<'a> CoreInput<'a> {
         let Self::Dialed { key, link } = self else {
             return;
         };
-        out.u64(39);
+        out.u64(40);
         out.bytes(key);
         out.option(link.as_ref(), &mut |out, v0| {
             out.u32(*v0);
@@ -4434,7 +4454,7 @@ impl<'a> CoreInput<'a> {
         let Self::Linked { link, key, dialed } = self else {
             return;
         };
-        out.u64(40);
+        out.u64(41);
         out.u32(*link);
         out.bytes(key);
         out.bool(*dialed);
@@ -4450,7 +4470,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(41);
+        out.u64(42);
         out.u32(*link);
         out.u32(*channel);
         out.bytes(bytes);
@@ -4461,7 +4481,7 @@ impl<'a> CoreInput<'a> {
         let Self::Writable { link, channel } = self else {
             return;
         };
-        out.u64(42);
+        out.u64(43);
         out.u32(*link);
         out.u32(*channel);
     }
@@ -4476,7 +4496,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(43);
+        out.u64(44);
         out.u32(*link);
         out.option(channel.as_ref(), &mut |out, v0| {
             out.u32(*v0);
@@ -4489,7 +4509,7 @@ impl<'a> CoreInput<'a> {
         let Self::Unlinked { link, ended } = self else {
             return;
         };
-        out.u64(44);
+        out.u64(45);
         out.u32(*link);
         out.str(ended);
     }
@@ -4505,7 +4525,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(45);
+        out.u64(46);
         out.u32(*op);
         out.option(secret.as_ref(), &mut |out, v0| {
             out.bytes(v0);
@@ -4521,7 +4541,7 @@ impl<'a> CoreInput<'a> {
         let Self::Filled { op, failure } = self else {
             return;
         };
-        out.u64(46);
+        out.u64(47);
         out.u32(*op);
         out.option(failure.as_ref(), &mut |out, v0| {
             v0.encode(out);
@@ -4533,7 +4553,7 @@ impl<'a> CoreInput<'a> {
         let Self::Emptied { op, failure } = self else {
             return;
         };
-        out.u64(47);
+        out.u64(48);
         out.u32(*op);
         out.option(failure.as_ref(), &mut |out, v0| {
             v0.encode(out);
@@ -4545,7 +4565,7 @@ impl<'a> CoreInput<'a> {
         let Self::Marked { op, failure } = self else {
             return;
         };
-        out.u64(48);
+        out.u64(49);
         out.u32(*op);
         out.option(failure.as_ref(), &mut |out, v0| {
             v0.encode(out);
@@ -4557,7 +4577,7 @@ impl<'a> CoreInput<'a> {
         let Self::Observe { peers, keys, spans } = self else {
             return;
         };
-        out.u64(49);
+        out.u64(50);
         out.bool(*peers);
         out.bool(*keys);
         out.bool(*spans);
@@ -4568,7 +4588,7 @@ impl<'a> CoreInput<'a> {
         let Self::Relay { down } = self else {
             return;
         };
-        out.u64(50);
+        out.u64(51);
         out.option(down.as_ref(), &mut |out, v0| {
             out.str(v0);
         });
@@ -4579,13 +4599,13 @@ impl<'a> CoreInput<'a> {
         let Self::Visibility { provider, visible } = self else {
             return;
         };
-        out.u64(51);
+        out.u64(52);
         out.u32(*provider);
         out.bool(*visible);
     }
 
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(53)? {
+        Ok(match input.tag(54)? {
             0 => Self::decode_start(input)?,
             1 => Self::decode_stop(input)?,
             2 => Self::decode_flush(input)?,
@@ -4610,34 +4630,35 @@ impl<'a> CoreInput<'a> {
             21 => Self::decode_heard(input)?,
             22 => Self::decode_auth(input)?,
             23 => Self::decode_retire(input)?,
-            24 => Self::decode_jobs(input)?,
-            25 => Self::decode_stage(input)?,
-            26 => Self::decode_write(input)?,
-            27 => Self::decode_open(input)?,
-            28 => Self::decode_release(input)?,
-            29 => Self::decode_connected(input)?,
-            30 => Self::decode_frame(input)?,
-            31 => Self::decode_closed(input)?,
-            32 => Self::decode_token(input)?,
-            33 => Self::decode_uploaded(input)?,
-            34 => Self::decode_downloaded(input)?,
-            35 => Self::decode_network(input)?,
-            36 => Self::decode_found(input)?,
-            37 => Self::Browsed,
-            38 => Self::decode_endpoint(input)?,
-            39 => Self::decode_dialed(input)?,
-            40 => Self::decode_linked(input)?,
-            41 => Self::decode_received(input)?,
-            42 => Self::decode_writable(input)?,
-            43 => Self::decode_channeled(input)?,
-            44 => Self::decode_unlinked(input)?,
-            45 => Self::decode_slotted(input)?,
-            46 => Self::decode_filled(input)?,
-            47 => Self::decode_emptied(input)?,
-            48 => Self::decode_marked(input)?,
-            49 => Self::decode_observe(input)?,
-            50 => Self::decode_relay(input)?,
-            51 => Self::decode_visibility(input)?,
+            24 => Self::decode_applied(input)?,
+            25 => Self::decode_jobs(input)?,
+            26 => Self::decode_stage(input)?,
+            27 => Self::decode_write(input)?,
+            28 => Self::decode_open(input)?,
+            29 => Self::decode_release(input)?,
+            30 => Self::decode_connected(input)?,
+            31 => Self::decode_frame(input)?,
+            32 => Self::decode_closed(input)?,
+            33 => Self::decode_token(input)?,
+            34 => Self::decode_uploaded(input)?,
+            35 => Self::decode_downloaded(input)?,
+            36 => Self::decode_network(input)?,
+            37 => Self::decode_found(input)?,
+            38 => Self::Browsed,
+            39 => Self::decode_endpoint(input)?,
+            40 => Self::decode_dialed(input)?,
+            41 => Self::decode_linked(input)?,
+            42 => Self::decode_received(input)?,
+            43 => Self::decode_writable(input)?,
+            44 => Self::decode_channeled(input)?,
+            45 => Self::decode_unlinked(input)?,
+            46 => Self::decode_slotted(input)?,
+            47 => Self::decode_filled(input)?,
+            48 => Self::decode_emptied(input)?,
+            49 => Self::decode_marked(input)?,
+            50 => Self::decode_observe(input)?,
+            51 => Self::decode_relay(input)?,
+            52 => Self::decode_visibility(input)?,
             _ => Self::Pressed,
         })
     }
@@ -4772,6 +4793,7 @@ impl<'a> CoreInput<'a> {
             carries: input.bool()?,
             held: input.bool()?,
             reset: input.bool()?,
+            landed: input.option(&mut |input| input.i64())?,
             carried: input.list(&mut |input| Carried::decode(input))?,
         })
     }
@@ -4828,6 +4850,14 @@ impl<'a> CoreInput<'a> {
     fn decode_retire(input: &mut Reader<'a>) -> Result<Self, Refusal> {
         Ok(Self::Retire {
             provider: input.u32()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_applied(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Applied {
+            provider: input.u32()?,
+            landed: input.i64()?,
         })
     }
 
@@ -5114,6 +5144,7 @@ impl<'a> CoreInput<'a> {
                 carries,
                 held,
                 reset,
+                landed,
                 carried,
             } => CoreInput::Attach {
                 call,
@@ -5124,6 +5155,7 @@ impl<'a> CoreInput<'a> {
                 carries,
                 held,
                 reset,
+                landed,
                 carried,
             },
             Self::Ack {
@@ -5155,6 +5187,7 @@ impl<'a> CoreInput<'a> {
                 fresh,
             },
             Self::Retire { provider } => CoreInput::Retire { provider },
+            Self::Applied { provider, landed } => CoreInput::Applied { provider, landed },
             Self::Jobs { local } => CoreInput::Jobs { local },
             Self::Stage { call, url } => CoreInput::Stage { call, url },
             Self::Write { call, op, input } => CoreInput::Write { call, op, input },

@@ -63,6 +63,8 @@ export interface RunnerState {
   observed: boolean;
   /** {@link Shown} */
   hidden: boolean;
+  // docs/spec/runtime/kernel.yaml, Acked
+  landed?: number;
   peer?: Peer;
   post: (response: WorkerResponse) => void;
   /** {@link Dialed} */
@@ -165,6 +167,7 @@ export class Leader {
         generation: runner.generation,
         hosted: runner.remote !== undefined,
         ...attach,
+        ...(runner.landed === undefined ? {} : { landed: runner.landed }),
         carried: held.map(({ request, sent }) => ({
           ...carry(request, sent),
           owner: runner.client,
@@ -226,6 +229,7 @@ export class Leader {
       generation: message.generation,
       attach: { kind: "unattached", gone: new AbortController() },
       hidden: message.hidden,
+      ...(message.landed === undefined ? {} : { landed: message.landed }),
       id: message.workerId,
       observed: false,
       peer,
@@ -242,6 +246,15 @@ export class Leader {
   handle(runner: RunnerState, request: WorkerRequest): void {
     if (runner.attach.kind === "asked") runner.attach.queued.push(() => this.run(runner, request));
     else this.run(runner, request);
+  }
+
+  // docs/spec/runtime/kernel.yaml, Acked
+  applied(id: string, landed: number): void {
+    const runner = this.runners.get(id);
+    if (runner === undefined) return;
+    runner.landed = landed;
+    if (runner.attach.kind === "attached")
+      this.runtime.store.identity.applied(runner.attach.provider, landed);
   }
 
   private fated(runner: RunnerState, request: WorkerRequest, fate: Fate): void {
@@ -323,6 +336,7 @@ export class Leader {
         case "close":
           this.disconnect(runner);
           return Promise.resolve(undefined);
+        case "applied":
         case "keep":
         case "depart":
         case "init":
@@ -482,7 +496,9 @@ export class Leader {
   /** {@link Receipt} {@link CarriedLaw} */
   keep(worker: string, mutationIds: readonly string[], client?: string): void {
     const runner = this.runners.get(worker);
-    if (runner !== undefined && !this.runtime.abandoned)
+    if (runner === undefined) return;
+    if (client !== undefined && mutationIds.length === 0) this.lost(client);
+    else if (!this.runtime.abandoned)
       this.runtime.store.scope.keep(client ?? runner.client, mutationIds);
   }
 
@@ -583,6 +599,15 @@ export class Leader {
     runner.framing.set(transition, frames);
     transition.after(() => {
       runner.framing.delete(transition);
+      const { landed } = transition;
+      // docs/spec/runtime/kernel.yaml, Acked
+      if (
+        landed !== undefined &&
+        !frames.some(
+          (frame) => (frame.op === "landed" || frame.op === "watches") && frame.landed === landed,
+        )
+      )
+        frames.unshift({ landed, op: "landed" });
       const [only] = frames;
       runner.post(frames.length === 1 && only !== undefined ? only : { frames, op: "frames" });
     });

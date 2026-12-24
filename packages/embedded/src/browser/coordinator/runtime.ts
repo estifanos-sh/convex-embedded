@@ -67,6 +67,11 @@ export type OpenRuntime = (
 ) => Promise<Worker>;
 
 /** {@link Coordinated} {@link Build} */
+type Said =
+  | { mutationIds: string[]; op: "ack" }
+  | { client?: string; mutationIds: string[]; op: "keep" }
+  | { landed: number; op: "applied" };
+
 type State =
   | { kind: "unled" }
   | { kind: "apart"; term?: Term }
@@ -215,6 +220,7 @@ export class Coordinator {
       generation: init.generation,
       attach: { kind: "unattached", gone: new AbortController() },
       hidden: init.hidden === true,
+      ...(init.landed === undefined ? {} : { landed: init.landed }),
       id: this.workerId,
       observed: false,
       post: (response) => this.answer(response),
@@ -265,6 +271,8 @@ export class Coordinator {
         return this.depart();
       case "keep":
         return this.keep(request.mutationIds, request.client);
+      case "applied":
+        return this.applied(request.landed);
     }
     const { state } = this;
     if (state.kind === "fenced" || state.kind === "closed")
@@ -377,25 +385,24 @@ export class Coordinator {
   private acknowledge(mutationIds: string[] | undefined): void {
     if (mutationIds === undefined) return;
     if (this.state.kind === "leader") this.state.leader.acknowledge(this.workerId, mutationIds);
-    else if (this.state.kind === "follower" || this.state.kind === "asked")
-      this.inbox?.send({
-        mutationIds,
-        op: "ack",
-        term: this.state.term,
-        workerId: this.workerId,
-      });
+    else this.tell({ mutationIds, op: "ack" });
   }
 
   private keep(mutationIds: string[], client: string | undefined): void {
     if (this.state.kind === "leader") this.state.leader.keep(this.workerId, mutationIds, client);
-    else if (this.state.kind === "follower" || this.state.kind === "asked")
-      this.inbox?.send({
-        mutationIds,
-        op: "keep",
-        term: this.state.term,
-        workerId: this.workerId,
-        ...(client === undefined ? {} : { client }),
-      });
+    else this.tell({ mutationIds, op: "keep", ...(client === undefined ? {} : { client }) });
+  }
+
+  // docs/spec/runtime/kernel.yaml, Acked
+  private applied(landed: number): void {
+    this.runner.landed = landed;
+    if (this.state.kind === "leader") this.state.leader.applied(this.workerId, landed);
+    else this.tell({ landed, op: "applied" });
+  }
+
+  private tell(said: Said): void {
+    if (this.state.kind === "follower" || this.state.kind === "asked")
+      this.inbox?.send({ ...said, term: this.state.term, workerId: this.workerId });
   }
 
   private forward(held: Held): void {
@@ -503,6 +510,10 @@ export class Coordinator {
         if (message.workerId !== this.workerId)
           this.leading(message.term)?.keep(message.workerId, message.mutationIds, message.client);
         return;
+      case "applied":
+        if (message.workerId !== this.workerId)
+          this.leading(message.term)?.applied(message.workerId, message.landed);
+        return;
       case "erase": {
         this.heard(message.term);
         const { state } = this;
@@ -595,6 +606,7 @@ export class Coordinator {
       held: this.held,
       hidden: this.runner.hidden,
       identity: this.identity,
+      ...(this.runner.landed === undefined ? {} : { landed: this.runner.landed }),
       op: "attach",
       remote: this.init.remote,
       reset,

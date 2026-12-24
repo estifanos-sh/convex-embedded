@@ -28,6 +28,7 @@ export type Message =
       held: boolean;
       hidden: boolean;
       identity: RuntimeIdentity;
+      landed?: number;
       op: "attach";
       remote?: RemoteInit;
       reset: boolean;
@@ -38,6 +39,8 @@ export type Message =
   | { op: "request"; request: WorkerRequest; term: Term; workerId: string }
   | { op: "ended"; term: Term; workerId: string }
   | { mutationIds: readonly string[]; op: "ack"; term: Term; workerId: string }
+  // docs/spec/runtime/kernel.yaml, Acked
+  | { landed: number; op: "applied"; term: Term; workerId: string }
   | {
       client?: string;
       mutationIds: readonly string[];

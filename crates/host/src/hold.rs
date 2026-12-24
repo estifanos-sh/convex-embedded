@@ -65,6 +65,11 @@ impl<H> Holds<H> {
         client.at
     }
 
+    /// docs/spec/runtime/kernel.yaml, Acked
+    pub(crate) fn applied(&self, hold: u64) -> Option<i64> {
+        self.lock().get(&hold)?.at
+    }
+
     /// docs/spec/mutations/optimistic.yaml, Native
     pub(crate) fn held(&self, hold: u64) -> (u64, bool) {
         self.lock().get(&hold).map_or((0, false), |client| {

@@ -119,6 +119,7 @@ export class NativeStore implements StorePort {
       set: (provider, source, fresh) => installs.set(provider, source, fresh),
       retire: (provider) => installs.retire(provider),
       show: (provider, visible) => installs.show(provider, visible),
+      applied: (provider, landed) => installs.applied(provider, landed),
       held: (listener) => host.held(listener),
     };
     this.doc = {

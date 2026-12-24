@@ -69,6 +69,8 @@ export interface IdentitySurface {
   set(provider: number, source: AuthSource | undefined, fresh: boolean): Promise<void>;
   /** {@link Providers} */
   retire(provider: number): void;
+  // docs/spec/runtime/kernel.yaml, Acked
+  applied(provider: number, landed: number): void;
   /** {@link Shown} */
   show(provider: number, visible: boolean): void;
   /** {@link Providers} */
@@ -104,5 +106,7 @@ export interface Attach {
   held: boolean;
   /** {@link Judge} */
   reset: boolean;
+  // docs/spec/runtime/kernel.yaml, Acked
+  landed?: number;
   carried: Carried[];
 }

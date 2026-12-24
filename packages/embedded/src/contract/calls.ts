@@ -582,6 +582,8 @@ export const BINDING_DECLARATION = {
           carries: "flag",
           held: "flag",
           reset: "flag",
+          // docs/spec/runtime/kernel.yaml, Acked
+          landed: "i64?",
           carried: "Carried[]",
         },
         ack: { client: "str", mutationIds: "str[]" },
@@ -591,6 +593,8 @@ export const BINDING_DECLARATION = {
         heard: { fence: "str", leader: "str" },
         auth: { call: "u32", provider: "u32", source: "bool", fresh: "bool" },
         retire: { provider: "u32" },
+        // docs/spec/runtime/kernel.yaml, Acked
+        applied: { provider: "u32", landed: "i64" },
         // docs/spec/runtime/calls.yaml, Scheduler
         jobs: { local: "bool" },
         // docs/spec/runtime/calls.yaml, Files

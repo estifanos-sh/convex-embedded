@@ -170,7 +170,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
   private behind: { link: L; turn: Turn }[] = [];
   protected readonly watches = new Map<number, Watch>();
   /** {@link Device} */
-  private landed: number | undefined;
+  protected landed: number | undefined;
   /** {@link Signed} {@link Suspended} */
   private installed: { source: AuthSource | undefined; taken: boolean } | undefined;
   /** {@link Signed} */
@@ -302,6 +302,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
         settled,
       };
       this.pending.set(request.id, pending);
+      if (mutationId !== undefined) this.untaken.add(pending);
       staging?.((refused) => {
         if (this.pending.get(request.id) !== pending) return;
         if (refused !== undefined) {
@@ -535,7 +536,6 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
 
   private post(pending: PendingRequest<L>): void {
     pending.phase = "posted";
-    if (pending.mutationId !== undefined) this.untaken.add(pending);
     try {
       if (pending.link !== undefined) this.deliver(pending.link, pending.request);
     } catch (error) {
@@ -951,7 +951,8 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
 
   /** {@link Taken} */
   private awaits(link: L): boolean {
-    for (const pending of this.untaken) if (pending.link === link) return true;
+    for (const pending of this.untaken)
+      if (pending.link === undefined || pending.link === link) return true;
     return false;
   }
 
@@ -960,7 +961,11 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     if (this.behind.length === 0 || this.awaits(link)) return;
     const caught = this.behind.filter((each) => each.link === link);
     this.behind = this.behind.filter((each) => each.link !== link);
+    const { landed } = this;
     this.heard(caught.map(({ turn }) => turn));
+    // docs/spec/runtime/kernel.yaml, Acked
+    if (this.landed !== undefined && this.landed !== landed)
+      link.port.postMessage({ id: this.nextId++, landed: this.landed, op: "applied" });
   }
 
   /** {@link Subscribed} {@link Device} {@link Plain} */

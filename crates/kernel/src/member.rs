@@ -38,6 +38,7 @@ impl Core {
                 carries,
                 held,
                 reset,
+                landed,
                 carried,
             } => {
                 if matches!(self.phase, Phase::Closed(_)) {
@@ -54,6 +55,9 @@ impl Core {
                     );
                 }
                 let provider = self.number(hosted);
+                if let Some(landed) = landed {
+                    self.acked(provider, Some(u64::try_from(landed).unwrap_or(0)));
+                }
                 let judged = self.scope.attach(&Attachment {
                     worker: &worker,
                     client: &client,
@@ -104,6 +108,9 @@ impl Core {
                 if self.scope.ended(&client) {
                     self.receipts(Receipt::Clear { client });
                 }
+            }
+            CoreInput::Applied { provider, landed } => {
+                self.acked(provider, Some(u64::try_from(landed).unwrap_or(0)));
             }
             CoreInput::Heard { fence, leader } => {
                 if let Some(failure) = self.scope.heard(&fence, &leader) {
@@ -329,6 +336,7 @@ impl Core {
             | CoreInput::Keep { .. }
             | CoreInput::Gone { .. }
             | CoreInput::Ended { .. }
+            | CoreInput::Applied { .. }
             | CoreInput::Heard { .. }) => self.coordinated(input),
             CoreInput::Auth {
                 call,

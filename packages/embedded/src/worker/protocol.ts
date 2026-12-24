@@ -109,6 +109,8 @@ export interface InitRequest {
   floor?: string;
   /** {@link Shown} */
   hidden?: true;
+  // docs/spec/runtime/kernel.yaml, Acked
+  landed?: number;
 }
 
 /** {@link Instance} */
@@ -131,6 +133,8 @@ type Asked =
   | { id: number; op: "observe"; spans: boolean }
   // docs/spec/runtime/tabs.yaml, Receipt; docs/spec/runtime/tabs.yaml, Carried
   | { client?: string; id: number; mutationIds: string[]; op: "keep" }
+  // docs/spec/runtime/kernel.yaml, Acked
+  | { id: number; landed: number; op: "applied" }
   | { id: number; online: boolean; op: "network" }
   // docs/spec/sync/auth/claims.yaml, Shown
   | { id: number; op: "visibility"; visible: boolean }

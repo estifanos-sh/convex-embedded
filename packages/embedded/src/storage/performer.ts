@@ -74,6 +74,9 @@ export class Performer {
   private stamp: number | undefined;
   /** {@link Device} */
   handed: number | undefined;
+  // docs/spec/runtime/kernel.yaml, Acked
+  applying: number | undefined;
+  private told: number | undefined;
 
   constructor(
     private readonly inputs: Inputs,
@@ -110,7 +113,7 @@ export class Performer {
       this.answers.set(call, { resolve, reject, told, ordered, write });
       if (taken !== undefined) this.taking.set(call, taken);
       try {
-        this.inputs.give(given);
+        this.pass(given);
       } catch (error) {
         this.answers.delete(call);
         this.taking.delete(call);
@@ -133,12 +136,22 @@ export class Performer {
       const held = this.frames.get(socket);
       if (held === undefined) this.frames.set(socket, [resolve]);
       else held.push(resolve);
-      this.inputs.give({ kind: "frame", socket, text });
+      this.pass({ kind: "frame", socket, text });
     });
   }
 
   give(input: CoreInput): void {
-    if (this.state.kind === "open") this.inputs.give(input);
+    if (this.state.kind === "open") this.pass(input);
+  }
+
+  // docs/spec/runtime/kernel.yaml, Acked
+  private pass(input: CoreInput): void {
+    const { applying: provider, handed: landed } = this;
+    if (provider !== undefined && landed !== undefined && landed !== this.told) {
+      this.told = landed;
+      this.inputs.give({ kind: "applied", provider, landed });
+    }
+    this.inputs.give(input);
   }
 
   /** {@link Performed} {@link Turn} {@link Taken} */

@@ -280,6 +280,12 @@ final class Taken: @unchecked Sendable {
     return cem_hold_make(hold, &landed) ? landed : nil
   }
 
+  /// docs/spec/runtime/kernel.yaml, Acked
+  func applied() -> Int64? {
+    var landed: Int64 = 0
+    return cem_hold_applied(hold, &landed) ? landed : nil
+  }
+
   /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/swift.yaml, Handed
   func unmake() {
     guard cem_hold_unmake(hold) else { return }

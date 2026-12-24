@@ -640,6 +640,7 @@ impl Client {
             | CoreInput::Open { .. }
             | CoreInput::Release { .. }
             | CoreInput::Retire { .. }
+            | CoreInput::Applied { .. }
             | CoreInput::Visibility { .. }
             | CoreInput::Pressed => return,
         };

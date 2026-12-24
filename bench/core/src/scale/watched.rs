@@ -103,6 +103,7 @@ fn attached(driven: &mut Driven, worker: &str) -> Result<u32, String> {
         carries: false,
         held: false,
         reset: false,
+        landed: None,
         carried: Vec::new(),
     }])?;
     match driven.settled(call) {

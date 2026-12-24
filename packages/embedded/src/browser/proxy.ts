@@ -406,12 +406,7 @@ export class WorkerRunner extends PortRunner<Link> {
     const locks = this.global.navigator?.locks;
     if (stage === undefined || locks === undefined) return;
     let left = this.scan().get(client);
-    if (left === undefined || left.frames.length === 0) {
-      stage.unstamp(client);
-      const link = this.serving;
-      link?.port.postMessage({ client, id: this.nextId++, mutationIds: [], op: "keep" });
-      return;
-    }
+    if (left === undefined || left.frames.length === 0) return this.lost(client, stage);
     const found = left;
     await this.known;
     const staged = found.frames.map(({ mutationId }) => mutationId);
@@ -446,7 +441,13 @@ export class WorkerRunner extends PortRunner<Link> {
       await carrier.close();
       left = this.scan().get(client);
     }
-    if (left === undefined || left.frames.length === 0) stage.unstamp(client);
+    if (left === undefined || left.frames.length === 0) this.lost(client, stage);
+  }
+
+  /** {@link Carried} */
+  private lost(client: string, stage: Stage): void {
+    stage.unstamp(client);
+    this.serving?.port.postMessage({ client, id: this.nextId++, mutationIds: [], op: "keep" });
   }
 
   /** {@link Stamped} */
@@ -780,6 +781,7 @@ export class WorkerRunner extends PortRunner<Link> {
           ...(compiling === undefined ? {} : { compiling: true }),
           ...(this.floor === undefined ? {} : { floor: this.floor }),
           ...(this.hidden ? { hidden: true as const } : {}),
+          ...(this.landed === undefined ? {} : { landed: this.landed }),
         });
         this.sent(link);
         link.posted.resolve();

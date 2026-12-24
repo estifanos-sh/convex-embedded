@@ -127,6 +127,8 @@ internal class Device private constructor(
   private val watches = HashMap<Long, Follower>()
   /// docs/spec/fields/base.yaml, Device; docs/spec/runtime/calls.yaml, Landed
   private var stamp: Long? = null
+  /// docs/spec/runtime/kernel.yaml, Acked
+  private var told: Long? = null
 
   /// docs/spec/runtime/kotlin.yaml, Serial, Closed
   @Volatile
@@ -226,6 +228,20 @@ internal class Device private constructor(
 
   /// docs/spec/runtime/kotlin.yaml, Serial
   override fun give(input: CoreInput): Long {
+    applied()
+    return pass(input)
+  }
+
+  /// docs/spec/runtime/kernel.yaml, Acked
+  private fun applied() {
+    val provider = identity.current ?: return
+    val landed = taken.applied() ?: return
+    if (landed == told) return
+    told = landed
+    pass(CoreInput.Applied(provider, landed))
+  }
+
+  private fun pass(input: CoreInput): Long {
     val open = state as? State.Open ?: return 0L
     val out = Writer()
     writeInput(out, input)
@@ -795,6 +811,12 @@ internal class Taken {
   fun make(): Long? {
     val landed = LongArray(1)
     return if (Native.holdMake(hold, landed)) landed[0] else null
+  }
+
+  /// docs/spec/runtime/kernel.yaml, Acked
+  fun applied(): Long? {
+    val landed = LongArray(1)
+    return if (Native.holdApplied(hold, landed)) landed[0] else null
   }
 
   fun unmake() {

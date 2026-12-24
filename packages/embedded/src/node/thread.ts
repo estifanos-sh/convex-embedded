@@ -105,6 +105,13 @@ export class Thread {
         );
     }
     const { runner } = this;
+    // docs/spec/runtime/kernel.yaml, Acked
+    if (request.op === "applied") {
+      if (runner !== undefined) runner.landed = request.landed;
+      if (this.state.kind === "live")
+        this.state.leader.applied(this.state.runner.id, request.landed);
+      return;
+    }
     if (runner !== undefined && request.op === "observe") {
       runner.observed = request.spans;
       if (this.state.kind === "live") this.state.leader.runtime.trace.moved();

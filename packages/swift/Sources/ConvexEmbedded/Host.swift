@@ -69,6 +69,8 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   private let shut = Shut()
   /// docs/spec/runtime/swift.yaml, Handed
   private var stamp: Int64?
+  /// docs/spec/runtime/kernel.yaml, Acked
+  private var told: Int64?
   /// docs/spec/fields/base.yaml, Device; docs/spec/runtime/swift.yaml, Handed
   let taken: Taken
   /// docs/spec/runtime/swift.yaml, Authed
@@ -357,6 +359,10 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   private func numbered(_ input: Wire.CoreInput) -> UInt32? {
     guard let core else { return nil }
     do {
+      if let provider, let landed = taken.applied(), landed != told {
+        told = landed
+        _ = try core.give([.applied(provider: provider, landed: landed)])
+      }
       return try core.give([input])
     } catch {
       fail(error)

@@ -84,6 +84,9 @@ internal object Native {
 
   external fun holdMake(hold: Long, landed: LongArray): Boolean
 
+  /** docs/spec/runtime/kernel.yaml, Acked */
+  external fun holdApplied(hold: Long, landed: LongArray): Boolean
+
   external fun holdHeld(hold: Long, releases: LongArray): Boolean
 
   external fun holdUnmake(hold: Long): Boolean

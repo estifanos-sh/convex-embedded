@@ -51,6 +51,12 @@ pub extern "C" fn cem_hold_make(hold: u64, landed: &mut i64) -> bool {
     HOLDS.make(hold).inspect(|at| *landed = *at).is_some()
 }
 
+/// docs/spec/runtime/kernel.yaml, Acked
+#[unsafe(no_mangle)]
+pub extern "C" fn cem_hold_applied(hold: u64, landed: &mut i64) -> bool {
+    HOLDS.applied(hold).inspect(|at| *landed = *at).is_some()
+}
+
 /// docs/spec/mutations/optimistic.yaml, Plain
 #[unsafe(no_mangle)]
 pub extern "C" fn cem_hold_held(hold: u64, releases: &mut u64) -> bool {

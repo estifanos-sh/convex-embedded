@@ -51,6 +51,7 @@ pub(super) fn attached(
         carries: true,
         held: false,
         reset: false,
+        landed: None,
         carried: mutations
             .iter()
             .map(|mutation| binding::Carried {

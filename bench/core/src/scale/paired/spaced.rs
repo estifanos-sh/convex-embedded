@@ -865,6 +865,7 @@ fn respanned(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, Strin
             carries: false,
             held: false,
             reset: false,
+            landed: None,
             carried: Vec::new(),
         }])?;
         let Some(CoreAnswer::Attached { provider, .. }) = bob.driven.settled(attach) else {
@@ -2420,6 +2421,7 @@ fn parked(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
         carries: false,
         held: false,
         reset: false,
+        landed: None,
         carried: Vec::new(),
     }])?;
     let Some(CoreAnswer::Attached { provider, .. }) = alice.driven.settled(attach) else {

@@ -46,6 +46,23 @@ pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_holdClose<'
     drop(HOLDS.close(store(hold)));
 }
 
+fn landing<'local>(
+    env: &mut EnvUnowned<'local>,
+    context: &str,
+    landed: &JLongArray<'local>,
+    read: impl Fn() -> Option<i64>,
+) -> jboolean {
+    bridge(env, context, &mut |env| {
+        let Some(at) = read() else {
+            return Ok(false);
+        };
+        landed
+            .set_region(env, 0, &[at])
+            .map_err(|error| host_error(format!("no landing slot: {error}")).marker())?;
+        Ok(true)
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_holdMake<'local>(
     mut env: EnvUnowned<'local>,
@@ -53,14 +70,19 @@ pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_holdMake<'l
     hold: jlong,
     landed: JLongArray<'local>,
 ) -> jboolean {
-    bridge(&mut env, "hold make", &mut |env| {
-        let Some(at) = HOLDS.make(store(hold)) else {
-            return Ok(false);
-        };
-        landed
-            .set_region(env, 0, &[at])
-            .map_err(|error| host_error(format!("no landing slot: {error}")).marker())?;
-        Ok(true)
+    landing(&mut env, "hold make", &landed, || HOLDS.make(store(hold)))
+}
+
+/// docs/spec/runtime/kernel.yaml, Acked
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_holdApplied<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    hold: jlong,
+    landed: JLongArray<'local>,
+) -> jboolean {
+    landing(&mut env, "hold applied", &landed, || {
+        HOLDS.applied(store(hold))
     })
 }
 
