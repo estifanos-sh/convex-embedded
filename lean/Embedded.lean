@@ -105,3 +105,4 @@ import Embedded.Moved
 import Embedded.Straight
 import Embedded.Typed
 import Embedded.Signed
+import Embedded.Argued
