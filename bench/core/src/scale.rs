@@ -265,6 +265,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("late") => paired::late::run(&args[1..]),
         Some("linked") => paired::linked::run(&args[1..]),
         Some("swung") => paired::swung::run(&args[1..]),
+        Some("aliased") => paired::aliased::run(&args[1..]),
         Some("saved") => paired::saved::run(&args[1..]),
         Some("overlaid") => paired::overlaid::run(&args[1..]),
         Some("repointed") => paired::repointed::run(&args[1..]),

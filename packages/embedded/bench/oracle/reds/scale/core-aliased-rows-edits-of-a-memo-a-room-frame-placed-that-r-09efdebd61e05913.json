@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core aliased rows",
+  "gate": "edits of a memo a room frame placed that reach a copy plain code made of its row without its lineage, or miss it",
+  "owner": "oracle reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+  "cause": "a landed row is named by the lineage of the frame its cells' sources stand in as well as by its own (crates/storage/src/store/room/landing.rs, inserted), and a copy keeps the sources of the row it was made of, so a copy landing before the row takes its lineage, and an edit of the row is bound to the copy (docs/spec/storage/ids.md, First; docs/spec/sync/pages.yaml, Echo)"
+}

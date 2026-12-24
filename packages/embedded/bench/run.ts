@@ -874,6 +874,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core late names", core, ["scale", "late", pack, socket, dir("late")], "costs"],
     ["core linked files", core, ["scale", "linked", pack, socket, dir("linked")], "costs"],
     ["core swung pairs", core, ["scale", "swung", pack, socket, dir("swung")], "costs"],
+    ["core aliased rows", core, ["scale", "aliased", pack, socket, dir("aliased")], "costs"],
     ["core saved names", core, ["scale", "saved", pack, socket, dir("saved")], "costs"],
     ["core overlaid rows", core, ["scale", "overlaid", pack, socket, dir("overlaid")], "costs"],
     ["core spelled reads", core, ["scale", "spelled", pack, socket, dir("spelled")], "costs"],
