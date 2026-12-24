@@ -6,10 +6,12 @@
 //! leaves it out (`borns:unset`), as Convex removes a field either way (docs/spec/fields/log.yaml,
 //! Removed): it is absent from her store's read at once, from the deployment's row once she is
 //! online and synced, and from her store's read then, while a patch leaves the row's other fields
-//! standing. Then, in a world of her device and Bob's per case, the text's follow outlives every
-//! way a page comes to carry the row without it, removed by either device, hidden from its reader
-//! or with a write of hers pending: each write reaches the deployment once or is kept `rejected`,
-//! and her reads go on answering (docs/spec/sync/driver.yaml, Follow).
+//! standing. A field emptied and then removed ends without its key, and one removed and then
+//! written empty ends with it, on her device and the deployment, whoever ran the last write. Then,
+//! in a world of her device and Bob's per case, the text's follow outlives every way a page comes
+//! to carry the row without it, removed by either device, hidden from its reader or with a write
+//! of hers pending: each write reaches the deployment once or is kept `rejected`, and her reads go
+//! on answering (docs/spec/sync/driver.yaml, Follow).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -187,6 +189,163 @@ fn measured(pack: &str, program: &str, dir: &Path, offline: bool) -> Result<Coun
     ])
 }
 
+/// A value of `field` that is not its kind's empty one.
+fn full(field: &str) -> Value {
+    match field {
+        "text" => Value::String("seed".to_owned()),
+        "count" => Value::Float64(1.0),
+        _ => object(&[(
+            "items",
+            Value::Array(vec![object(&[("n", Value::Float64(0.0))])]),
+        )]),
+    }
+}
+
+/// The collaborative fields [`keyed`] writes, each with its kind's empty value.
+fn empties() -> [(&'static str, Value); 3] {
+    [
+        ("text", Value::String(String::new())),
+        ("doc", object(&[])),
+        ("count", Value::Float64(0.0)),
+    ]
+}
+
+/// How a field comes to its kind's empty value and its key to move.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keyed {
+    /// Emptied, then removed by a patch.
+    Patched,
+    /// Emptied, then removed by a replace.
+    Replaced,
+    /// Inserted empty, which starts no field, then removed.
+    Unstarted,
+    /// Emptied, then removed by a run no device made.
+    Hosted,
+    /// Removed, then written empty.
+    Written,
+    /// Inserted without it, then written empty.
+    Stated,
+}
+
+impl Keyed {
+    const ALL: [Self; 6] = [
+        Self::Patched,
+        Self::Replaced,
+        Self::Unstarted,
+        Self::Hosted,
+        Self::Written,
+        Self::Stated,
+    ];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Patched => "emptied, then removed by a patch",
+            Self::Replaced => "emptied, then removed by a replace",
+            Self::Unstarted => "inserted empty, then removed",
+            Self::Hosted => "emptied, then removed by the deployment's own run",
+            Self::Written => "removed, then written empty",
+            Self::Stated => "inserted without it, then written empty",
+        }
+    }
+
+    /// Alice's writes of `field` over a row holding it.
+    fn writes(self, field: &str, empty: &Value, id: &Value) -> Vec<(&'static str, Value)> {
+        let args = |name: &str, value: Value| {
+            object(&[
+                ("id", id.clone()),
+                ("field", Value::String(field.to_owned())),
+                (name, value),
+            ])
+        };
+        let empties = || ("borns:put", args("value", empty.clone()));
+        let removes = |how: &str| ("borns:unset", args("how", Value::String(how.to_owned())));
+        match self {
+            Self::Patched => vec![empties(), removes("patch")],
+            Self::Replaced => vec![empties(), removes("replace")],
+            Self::Unstarted => vec![removes("patch")],
+            Self::Hosted | Self::Stated => vec![empties()],
+            Self::Written => vec![removes("patch"), empties()],
+        }
+    }
+}
+
+/// Each case's fields as the deployment's row and Alice's read hold them once synced, over her one
+/// device: the last write decides whether the row holds the key, as plain Convex's does
+/// (docs/spec/fields/log.yaml, Removed).
+fn keyed(pack: &str, program: &str, dir: &Path, offline: bool) -> Result<Counted, String> {
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
+    let mut ids = Vec::new();
+    for case in Keyed::ALL {
+        for (field, empty) in empties() {
+            let (inserted, last) = match case {
+                Keyed::Unstarted => (field, empty.clone()),
+                Keyed::Stated if field == "text" => ("count", full("count")),
+                Keyed::Stated => ("text", full("text")),
+                _ => (field, full(field)),
+            };
+            let run = format!("{field} {}", case.name());
+            let args = object(&[
+                ("run", Value::String(run)),
+                ("how", Value::String("alone".to_owned())),
+                ("field", Value::String(inserted.to_owned())),
+                ("last", last),
+            ]);
+            let id = world.call(0, CallKind::Mutation, "borns:insert", &args)?;
+            ids.push((case, field, empty, id));
+        }
+    }
+    world.settle()?;
+    if offline {
+        world.network(0, false)?;
+    }
+    for (case, field, empty, id) in &ids {
+        for (path, args) in case.writes(field, empty, id) {
+            world.loaded(0, CallKind::Mutation, path, &args)?;
+        }
+    }
+    if offline {
+        world.network(0, true)?;
+    }
+    world.settle()?;
+    let named = |row: &serde_json::Value, case: Keyed, field: &str| {
+        row["run"] == format!("{field} {}", case.name()).as_str()
+    };
+    let rows = world.socket.rows("borns")?;
+    for (field, _) in empties() {
+        let row = rows.iter().find(|row| named(row, Keyed::Hosted, field));
+        let id = &row.ok_or("no deployed row")?["_id"];
+        let args = serde_json::json!({ "id": id, "field": field, "how": "patch" });
+        world.socket.write("borns:unset", &args)?;
+    }
+    world.settle()?;
+    let rows = world.socket.rows("borns")?;
+    let online = if offline { "offline" } else { "online" };
+    let mut counted: Counted = Vec::new();
+    for case in Keyed::ALL {
+        let absent = !matches!(case, Keyed::Written | Keyed::Stated);
+        let (mut deployed, mut shown) = (0, 0);
+        for (_, field, _, id) in ids.iter().filter(|(at, ..)| *at == case) {
+            let row = rows.iter().find(|row| named(row, case, field));
+            deployed += u64::from(hosted(row, field).0 == absent);
+            shown += u64::from(judged(read(&mut world, id)?.as_ref(), field).0 == absent);
+        }
+        for (what, count) in [("deployment's row", deployed), ("device's read", shown)] {
+            counted.push((
+                format!(
+                    "fields whose key the {what} holds as the last write left it, {} {online}",
+                    case.name()
+                ),
+                "fields",
+                count,
+                3,
+            ));
+        }
+    }
+    world.socket.close();
+    Ok(counted)
+}
+
 /// The way a page comes to carry a row without its text (docs/spec/fields/log.yaml, Removed).
 #[derive(Clone, Copy)]
 enum Case {
@@ -196,6 +355,8 @@ enum Case {
     Offline,
     /// Alice removes it, then Bob sets it again.
     Theirs,
+    /// Alice removes it offline while Bob writes another value, which stands beside the removal.
+    Beside,
     /// Alice watches only `borns:shown`, which hides it once the tag says so, then Bob writes it.
     Hidden,
     /// Alice watches `borns:row` and `borns:shown`; the second hides it, then Bob writes it.
@@ -207,10 +368,11 @@ enum Case {
 }
 
 impl Case {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Again,
         Self::Offline,
         Self::Theirs,
+        Self::Beside,
         Self::Hidden,
         Self::Paged,
         Self::Queued,
@@ -221,6 +383,7 @@ impl Case {
         match self {
             Self::Again => "removed and set again by its device",
             Self::Theirs => "removed and set again by another device",
+            Self::Beside => "removed offline by its device while another writes it",
             Self::Hidden => "a page its reader may not see the text on",
             Self::Paged => "one page hiding the text while another returns it",
             Self::Offline => "removed and set again offline by its device",
@@ -234,16 +397,19 @@ impl Case {
         match self {
             Self::Hidden => &["borns:shown"],
             Self::Paged => &["borns:row", "borns:shown"],
-            Self::Again | Self::Offline | Self::Theirs | Self::Queued | Self::Refused => {
-                &["borns:row"]
-            }
+            Self::Again
+            | Self::Offline
+            | Self::Theirs
+            | Self::Beside
+            | Self::Queued
+            | Self::Refused => &["borns:row"],
         }
     }
 
     /// The text the deployment's row ends with, none where it ends removed.
     const fn ends(self) -> Option<&'static str> {
         match self {
-            Self::Again | Self::Offline => Some("again"),
+            Self::Again | Self::Offline | Self::Beside => Some("again"),
             Self::Theirs | Self::Hidden | Self::Paged => Some("his"),
             Self::Queued => Some("mine"),
             Self::Refused => None,
@@ -322,6 +488,12 @@ fn acted(world: &mut World, id: &Value, case: Case) -> Result<u64, String> {
         Case::Theirs => {
             settled += u64::from(unset(world, 0, id)?);
             settled += u64::from(put(world, 1, id, "text", "his")?);
+        }
+        Case::Beside => {
+            world.network(0, false)?;
+            settled += u64::from(unset(world, 0, id)?);
+            settled += u64::from(put(world, 1, id, "text", "again")?);
+            world.network(0, true)?;
         }
         Case::Hidden | Case::Paged => {
             settled += u64::from(put(world, 0, id, "tag", "hidden")?);
@@ -857,7 +1029,10 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let mut pass = true;
     for offline in [false, true] {
         let at = dir.join(if offline { "offline" } else { "online" });
-        let measured = measured(pack, program, &at, offline);
+        let measured = measured(pack, program, &at, offline).and_then(|mut counted| {
+            counted.extend(keyed(pack, program, &at.join("keyed"), offline)?);
+            Ok(counted)
+        });
         std::fs::remove_dir_all(&at).ok();
         let counted = match measured {
             Ok(counted) => counted,
