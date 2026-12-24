@@ -32,6 +32,7 @@ import type * as chunked_holder from "../chunked/holder.js";
 import type * as chunked_hosted from "../chunked/hosted.js";
 import type * as chunked_imprint from "../chunked/imprint.js";
 import type * as chunked_kind from "../chunked/kind.js";
+import type * as chunked_later from "../chunked/later.js";
 import type * as chunked_log from "../chunked/log.js";
 import type * as chunked_part from "../chunked/part.js";
 import type * as chunked_parts from "../chunked/parts.js";
@@ -184,6 +185,7 @@ const fullApi: ApiFromModules<{
   "chunked/hosted": typeof chunked_hosted;
   "chunked/imprint": typeof chunked_imprint;
   "chunked/kind": typeof chunked_kind;
+  "chunked/later": typeof chunked_later;
   "chunked/log": typeof chunked_log;
   "chunked/part": typeof chunked_part;
   "chunked/parts": typeof chunked_parts;

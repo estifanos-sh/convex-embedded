@@ -184,14 +184,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       member: FunctionReference<
         "query",
         "internal",
-        { writer: string },
+        { identity?: string; writer: string },
         { clock?: number; ready?: number; sealed?: true },
         Name
       >;
       status: FunctionReference<
         "query",
         "internal",
-        { field: string; record?: number; writer: string },
+        { field: string; identity?: string; record?: number; writer: string },
         {
           index?: number;
           next?: {

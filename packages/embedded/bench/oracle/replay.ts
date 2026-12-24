@@ -9834,6 +9834,34 @@ export class Replay {
             if (expected === UNTOLD && told[1] !== UNTOLD)
               this.#fail("read", `a first follow past ${name} ${said} was ${told[1]}`);
           }
+          // docs/spec/fields/log.yaml, Follow; principles.Authorization
+          for (const order of ["before", "after"] as const) {
+            const told = await new Replay(this.seed).#taken(
+              TASKS,
+              [{ t: "parent" }, { t: "beside" }],
+              async (replay, key) => {
+                const [parent = null, beside = null] = valueItems(replay.#rowValue(key, TASKS));
+                const child = { t: secret, parent: valueText(valueField(parent, "_id")) };
+                const put = [parent, child, beside];
+                const dropped = await replay.#made(key, TASKS, [beside], "e3".repeat(16));
+                const made = await replay.#made(key, TASKS, put, "e2".repeat(16));
+                const writes = [
+                  async () => await replay.#wrote(key, TASKS, put, "e2", { made }),
+                  async () => await replay.#wrote(key, TASKS, [beside], "e3", { made: dropped }),
+                ];
+                return async () => {
+                  for (const write of order === "after" ? writes : writes.reverse()) await write();
+                };
+              },
+              secret,
+              false,
+            );
+            this.#alike(
+              `hidden child, node dropped ${order}`,
+              `a reader's follow of a tree, and a first follow, once a child was put under a node another writer dropped ${order} it, no page showing it,`,
+              [told.map((each) => each.replace(/.*, /, "")).join(), "untold,untold"],
+            );
+          }
           // docs/spec/fields/log.yaml, Feed; principles.Authorization
           const lists: [string, (item: Value) => Value][] = [
             [REFS, (item) => [item, { t: secret }]],
