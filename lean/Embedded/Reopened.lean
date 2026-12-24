@@ -4,37 +4,46 @@ import Embedded.Handed
 docs/spec/fields/base.yaml, Handed. A device behind a held text catches up today by a chunk read
 asked after its page, under that page's capability, which answers `renew` once anything folded
 since: far from the deployment, beside a writer, it never does, and the device's watch is withheld
-(`Handed.ahead_deletes`). This model is the rule that closes it. Once a page shows a held text
-behind, or a chunk read of one of its rows answers `renew`, the device subscribes that page again,
-once, naming its writer and the version of each text it holds. While the new subscription is
-unanswered the device reads what arrives and lands none of it, the transition that showed the text
-behind included. From then on every run of that page answers, with
-the rows it returns, each chunk changed since the version named, and every chunk of a text the
-device named none of.
+(`Handed.ahead_deletes`). This model is the rule that closes it. Once a page shows a held text at
+another pair, version or value, than the device holds or issues, or a chunk read of one of its rows
+answers `renew`, the device subscribes that page again, once for each writer it is, naming that
+writer and the version of each text it holds. While the new subscription is unanswered the device
+reads what arrives and lands none of it, the transition that showed the text behind included. From
+then on every run of that page answers, with the rows it returns, each chunk changed since the
+version named, and every chunk of a text the device named none of.
 
 A text is its chunks' positions, in order; a position keeps its character for life. A fold replaces
 any chunks' positions, splits included, and stamps each chunk it changed with its version. An
 answer is made of the chunks as they stand in the run that returns the value, and nothing kept of
 their past.
 
+A run takes chunks only while they fit its reads and its answer crosses whole, and never throws for
+one that does not, but where the handler returned no page (`outcome`). A page of more than two rows,
+which Convex's `paginate` names a `splitCursor` for, asks to be split: the device lands nothing of
+it but that, so Convex's own client splits it, and each half is a page of its own. A page of two
+rows or fewer is answered without those chunks. A run that returned no page fails, as Convex's past
+its read limit does.
+
 - Every answer leaves the device with the text as it stands, whatever folded since the version
-  named or since the last answer (`rebuilds`, `loads`, `stays`): nothing depends on the round trip,
-  and no second subscription follows.
+  named or since the last answer (`rebuilds`, `loads`, `stays`): nothing depends on the round trip.
 - Every chunk sent is a chunk of the text returned (`shown_only`). Refused, a list of the folds' own
   added and removed positions, which names characters no answer showed (`list_leaks`).
-- A page is subscribed again at most once while it stays open (`switches_once`), and never one
-  whose text the device never held behind, so a lone writer reads nothing more (`lone`).
+- A page is subscribed again at most once for each writer while it stays open (`once_a_writer`),
+  and never one whose text the device never held behind, so a lone writer reads nothing more
+  (`lone`).
 - The hold is the state of that subscription unanswered; its answer, an error included, its
   removal or the socket closing ends it (`hold_ends`). Refused, ended by the answer alone, for a
   removed subscription is answered by nothing (`removed_strands`).
+- A paged handler is never failed (`paged_served`), and splitting ends, in pages of at most two
+  rows that hold every row (`splits_end`).
+- A write made outside a replicated function moves the value and no version: it is behind by the
+  pair (`outside_write`).
 - The answer says how many of the writer's records it holds, so each shows once (`once`); refused,
-  a subscription naming no writer (`doubled`).
+  a subscription naming no writer, or a writer since retired (`doubled`).
 - The row and its text land in one transition, so no watch is withheld (`lands_runs`).
 
-A run that cannot read its answer's chunks splits its page or fails, never answering without them,
-so no state holds a partial answer. A failure is that subscription's answer: it stays, to run again,
-and the page is not subscribed a third time. Not modelled: that limit; chunk maps of a re-key; marks; kinds
-other than text.
+Not modelled: a page of two rows or fewer whose chunks do not fit, whose text stays behind as today;
+chunk maps of a re-key; marks; kinds other than text.
 -/
 
 namespace Embedded.Reopened
@@ -200,6 +209,69 @@ theorem lands_runs (rule : Handed.Rule) (s : Handed.State) (to : Nat) (held : s.
     (Handed.move s (.landed to)).withheld rule = false := by
   simp [Handed.move, held, placed, row, field, Handed.State.withheld]
 
+/-! ## What a page holds of a text -/
+
+structure Pair where
+  version : Nat
+  digest : Nat
+deriving DecidableEq, Repr
+
+def behind (held shown : Pair) : Bool := decide (held ≠ shown)
+
+/-- Refused: a plain write of the text leaves its version, so a trigger on the version alone never
+fires for it, and the row is not one a chunk read follows. -/
+theorem outside_write :
+    let held : Pair := ⟨3, 7⟩
+    let shown : Pair := ⟨3, 8⟩
+    decide (held.version ≠ shown.version) = false ∧ behind held shown = true := by
+  decide
+
+/-! ## What a run with chunks to bring answers -/
+
+inductive Outcome where
+  /-- The rows and every chunk asked. -/
+  | whole
+  /-- The page asks to be split. -/
+  | split
+  /-- The rows, without the chunks that did not fit. -/
+  | short
+  /-- The run throws. -/
+  | failed
+deriving DecidableEq, Repr
+
+/-- `rows` is what `paginate` read, where the handler returned a page. -/
+def outcome (fits : Bool) (rows : Option Nat) : Outcome :=
+  if fits then .whole else
+  match rows with
+  | none => .failed
+  | some rows => if 2 < rows then .split else .short
+
+theorem paged_served (fits : Bool) (rows : Nat) : outcome fits (some rows) ≠ .failed := by
+  unfold outcome
+  cases fits <;> simp
+  split <;> decide
+
+/-- The pages a page of `rows` rows becomes where no page of more than two fits: split after the
+middle row, as its split cursor stands. -/
+def leaves (rows : Nat) : List Nat :=
+  if _h : 2 < rows then leaves (rows / 2) ++ leaves (rows - rows / 2) else [rows]
+termination_by rows
+decreasing_by all_goals omega
+
+theorem splits_end (rows : Nat) : (∀ n ∈ leaves rows, n ≤ 2) ∧ (leaves rows).sum = rows := by
+  induction rows using Nat.strongRecOn with
+  | ind rows ih =>
+    rw [leaves]
+    by_cases h : 2 < rows
+    · have left := ih (rows / 2) (by omega)
+      have right := ih (rows - rows / 2) (by omega)
+      simp only [h, dite_true, List.mem_append, List.sum_append_nat, left.2, right.2]
+      exact ⟨fun n member => member.elim (left.1 n) (right.1 n), by omega⟩
+    · simp only [h, dite_false, List.mem_singleton, List.sum_cons, List.sum_nil, Nat.add_zero,
+        and_true]
+      intro n same
+      omega
+
 /-! ## One page's subscription -/
 
 inductive Page where
@@ -207,46 +279,55 @@ inductive Page where
   | plain
   /-- Subscribed again with what the device holds, unanswered: newer transitions are not landed. -/
   | unanswered
-  /-- That subscription answered: every run of it brings its texts' chunks, or an error. -/
+  /-- That subscription answered: every run of it brings its texts' chunks. -/
   | carried
 deriving DecidableEq, Repr
 
 inductive Signal where
-  /-- The page shows a held text at a version the device neither holds nor issues. -/
+  /-- The page shows a held text at another pair than the device holds or issues. -/
   | behind
   /-- A chunk read of one of its rows answers `renew`. -/
   | renewed
+  /-- The subscription answers, whole, short or with an error. -/
   | answered
-  /-- The subscription's run threw, as one past its read limit. -/
-  | failed
+  /-- The subscription answers that the page is to be split. -/
+  | split
+  /-- The device takes another writer: a key arrives, or it reclaims. -/
+  | renamed
+  /-- The page is closed, or replaced by its halves. -/
   | removed
   | closed
 deriving DecidableEq, Repr
 
 def Page.step : Page → Signal → Page
   | .plain, .behind | .plain, .renewed => .unanswered
-  | .unanswered, .answered | .unanswered, .failed => .carried
+  | .unanswered, .answered => .carried
   | .unanswered, .removed | .unanswered, .closed => .plain
   | .carried, .removed => .plain
+  | .carried, .renamed => .unanswered
   | page, _ => page
 
+/-- A split is no answer: the page holds until its halves replace it. -/
 theorem hold_ends :
-    Page.step .unanswered .answered ≠ .unanswered ∧ Page.step .unanswered .failed ≠ .unanswered ∧
-      Page.step .unanswered .removed ≠ .unanswered ∧ Page.step .unanswered .closed ≠ .unanswered := by
+    Page.step .unanswered .answered ≠ .unanswered ∧
+      Page.step .unanswered .removed ≠ .unanswered ∧
+      Page.step .unanswered .closed ≠ .unanswered ∧
+      Page.step .unanswered .split = .unanswered := by
   decide
 
-/-- Once carried, nothing the device sees subscribes the page again while the subscription stands:
-so no page subscribes again twice, however many rows of it change and however often it fails. -/
-theorem switches_once (signals : List Signal) (stands : ∀ s ∈ signals, s ≠ .removed) :
+/-- Once carried, nothing the device sees subscribes the page again while it stands and the writer
+is the same, however many rows of it change and however often it fails. -/
+theorem once_a_writer (signals : List Signal)
+    (same : ∀ s ∈ signals, s ≠ .removed ∧ s ≠ .renamed) :
     signals.foldl Page.step .carried = .carried := by
   induction signals with
   | nil => rfl
   | cons s rest ih =>
-    have here := stands s (List.mem_cons_self ..)
+    have here := same s (List.mem_cons_self ..)
     have kept : Page.step .carried s = .carried := by
-      cases s <;> first | exact absurd rfl here | rfl
+      cases s <;> first | exact absurd rfl here.1 | exact absurd rfl here.2 | rfl
     rw [List.foldl_cons, kept]
-    exact ih fun s member => stands s (List.mem_cons_of_mem _ member)
+    exact ih fun s member => same s (List.mem_cons_of_mem _ member)
 
 /-- A device that is never behind and never answered `renew`, as a writer typing alone, subscribes
 its page once. -/
@@ -257,7 +338,7 @@ theorem lone (signals : List Signal) (quiet : ∀ s ∈ signals, s ≠ .behind �
   | cons s rest ih =>
     have here := quiet s (List.mem_cons_self ..)
     have kept : Page.step .plain s = .plain := by
-      cases s <;> simp [Page.step] at here ⊢
+      cases s <;> first | exact absurd rfl here.1 | exact absurd rfl here.2 | rfl
     rw [List.foldl_cons, kept]
     exact ih fun s member => quiet s (List.mem_cons_of_mem _ member)
 
@@ -289,8 +370,8 @@ theorem once (folded sent : Nat) (made : folded ≤ sent) :
   congr 1
   omega
 
-/-- Refused: a subscription that names no writer is told nothing of the writer's records, and the
-pushed, unanswered one shows twice. -/
+/-- Refused: a subscription that names no writer, or one since retired, is told nothing of the
+writer's records, and the pushed, unanswered one shows twice. -/
 theorem doubled : records 1 0 1 = [1, 1] := by
   decide
 
