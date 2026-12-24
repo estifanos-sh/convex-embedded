@@ -452,6 +452,11 @@ impl Txn<'_> {
         landed: &crate::room::LandedUnits,
     ) -> Result<(), StorageError> {
         for (table, row, landings) in landed {
+            // docs/spec/storage/ids.md, First
+            let locus = value::RowId::decode(row)
+                .map(|id| self.id_resolve(table, id))
+                .transpose()?;
+            let row = &*super::order::Facts::located(row, locus.as_ref());
             let projection = self.origin_projection(table, row)?;
             let mut units = projection
                 .as_ref()

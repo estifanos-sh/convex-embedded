@@ -792,8 +792,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                             mutationId: string;
                             origin:
                               | "rejected"
-                              | "savepoint"
                               | "replaced"
+                              | "savepoint"
                               | "displaced"
                               | "delete";
                             parentRevId?: string;
@@ -2012,7 +2012,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           deleted: boolean;
           mutationId: string;
           origin:
-            "rejected" | "savepoint" | "replaced" | "displaced" | "delete";
+            "rejected" | "replaced" | "savepoint" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
           rowId: string;
@@ -2065,7 +2065,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           deleted: boolean;
           mutationId: string;
           origin:
-            "rejected" | "savepoint" | "replaced" | "displaced" | "delete";
+            "rejected" | "replaced" | "savepoint" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
           row?: { fields: any; id: string };
@@ -2126,7 +2126,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             deleted: boolean;
             mutationId: string;
             origin:
-              "rejected" | "savepoint" | "replaced" | "displaced" | "delete";
+              "rejected" | "replaced" | "savepoint" | "displaced" | "delete";
             parentRevId?: string;
             revId: string;
             row?: { fields: any; id: string };
@@ -2176,7 +2176,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           deleted: boolean;
           mutationId: string;
           origin:
-            "rejected" | "savepoint" | "replaced" | "displaced" | "delete";
+            "rejected" | "replaced" | "savepoint" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
           row?: { fields: any; id: string };
@@ -2227,8 +2227,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 mutationId: string;
                 origin:
                   | "rejected"
-                  | "savepoint"
                   | "replaced"
+                  | "savepoint"
                   | "displaced"
                   | "delete";
                 parentRevId?: string;
@@ -2269,8 +2269,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 mutationId: string;
                 origin:
                   | "rejected"
-                  | "savepoint"
                   | "replaced"
+                  | "savepoint"
                   | "displaced"
                   | "delete";
                 parentRevId?: string;
@@ -2331,8 +2331,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 mutationId: string;
                 origin:
                   | "rejected"
-                  | "savepoint"
                   | "replaced"
+                  | "savepoint"
                   | "displaced"
                   | "delete";
                 parentRevId?: string;
@@ -2373,8 +2373,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 mutationId: string;
                 origin:
                   | "rejected"
-                  | "savepoint"
                   | "replaced"
+                  | "savepoint"
                   | "displaced"
                   | "delete";
                 parentRevId?: string;
@@ -2439,8 +2439,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   mutationId: string;
                   origin:
                     | "rejected"
-                    | "savepoint"
                     | "replaced"
+                    | "savepoint"
                     | "displaced"
                     | "delete";
                   parentRevId?: string;
@@ -2481,8 +2481,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   mutationId: string;
                   origin:
                     | "rejected"
-                    | "savepoint"
                     | "replaced"
+                    | "savepoint"
                     | "displaced"
                     | "delete";
                   parentRevId?: string;
@@ -2538,7 +2538,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           deleted: boolean;
           mutationId: string;
           origin:
-            "rejected" | "savepoint" | "replaced" | "displaced" | "delete";
+            "rejected" | "replaced" | "savepoint" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
           rowId: string;
@@ -2555,7 +2555,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           deleted: boolean;
-          origin: "savepoint" | "replaced" | "displaced" | "delete";
+          origin: "savepoint" | "displaced" | "delete";
           replay?: { createdAt: number; mutationId: string };
           revId?: string;
           rowId: string;
@@ -2593,7 +2593,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           deleted: boolean;
           mutationId: string;
           origin:
-            "rejected" | "savepoint" | "replaced" | "displaced" | "delete";
+            "rejected" | "replaced" | "savepoint" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
           rowId: string;
@@ -2639,7 +2639,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           deleted: boolean;
           mutationId: string;
           origin:
-            "rejected" | "savepoint" | "replaced" | "displaced" | "delete";
+            "rejected" | "replaced" | "savepoint" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
           row?: { fields: any; id: string };

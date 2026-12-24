@@ -1,5 +1,5 @@
 {
-  "side": "oracle",
+  "side": "planted",
   "class": "online | device # shows page #'s body other than the deployment holds it",
   "steps": [
     {
@@ -34,5 +34,5 @@
   ],
   "entropy": 229,
   "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
-  "cause": "once the world is quiet, device 0 shows page 0's blocks with bodies other than the deployment holds. Drawn by seed 229 on be8efabe78; its tape is red on 0209134b32 too"
+  "cause": "seed 229: a block two devices dragged lands in a store emptied by a rotation, and the device's own older frame comes back after it; the landing kept the block's marks under its hosted id where a room reads them under the id the store files it by, so the older order showed over the deployment's (docs/spec/sync/peers.yaml, Landed; docs/spec/storage/ids.md, First)"
 }
