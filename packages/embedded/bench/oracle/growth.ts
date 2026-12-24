@@ -76,6 +76,7 @@ import { Mutation } from "../../src/server/mutation";
 import { Readings } from "../../src/server/readings";
 import { Views } from "../../src/server/views";
 import { Lent } from "../../src/server/lent";
+import { Returned } from "../../src/lib/returned";
 import { Clones } from "../../src/server/clones";
 import { Watched } from "../../src/server/watched";
 import { UnitRow } from "../../src/component/unitrow";
@@ -3841,7 +3842,9 @@ export class Growth {
   /** docs/spec/mutations/replay.yaml, Owned; docs/spec/sync/pages.yaml, Unreturned: every sequence
    * of up to three operations on a lent query row answers as on the plain object, a field is noted
    * once its held value reaches code (a get, or a descriptor read once it is data), and it stays
-   * handed until a value is written over it or it is deleted. */
+   * handed until a value is written over it or it is deleted. The answer's copy of the row is the
+   * plain object's, and discloses the field exactly where the row still hands it
+   * (docs/spec/fields/disclosure.yaml, Returned). */
   static #differential(this: void): string[] {
     const shown = (value: unknown): string => String(JSON.stringify(value));
     const described = (row: object): string => {
@@ -3974,6 +3977,20 @@ export class Growth {
         said.push(`noted [${noted.join()}], not [${expected.join()}]`);
       if (lent.handed("body") !== handed)
         said.push(`handed ${String(!handed)}, not ${String(handed)}`);
+      const returned = new Returned();
+      const copied = shown(
+        returned.wrote(lent.row, () => ({
+          name: "notes:1",
+          handed: (field) => lent.handed(field),
+          shown: (field) => lent.shown(field),
+        })),
+      );
+      const copy = shown(new Returned().wrote(plain, () => undefined));
+      if (copied !== copy) said.push(`copied ${copied}, not ${copy}`);
+      const discloses =
+        handed && Object.getOwnPropertyDescriptor(plain, "body")?.enumerable === true;
+      if (returned.has("notes:1", "body") !== discloses)
+        said.push(`its copy discloses ${String(!discloses)}, not ${String(discloses)}`);
       if (described(lent.row) !== described(plain))
         said.push(`ends ${described(lent.row)}, not ${described(plain)}`);
       const mine = shown(Reflect.get(lent.row, "body"));

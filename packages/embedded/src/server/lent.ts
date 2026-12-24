@@ -8,6 +8,7 @@ import { Views } from "./views";
 import type { Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Hosted } from "../../../../docs/spec/fields/log.yaml";
 import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
+import type { Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 
 /** {@link Unreturned} */
 export interface Noted {
@@ -147,6 +148,15 @@ export class Lent implements ProxyHandler<GenericDocument> {
     return this.#noting?.handed.has(field) === true;
   }
 
+  /** {@link Returned} */
+  shown(field: string): { readonly value: unknown } | undefined {
+    const own = Reflect.getOwnPropertyDescriptor(this.#target, field);
+    if (own?.enumerable !== true) return undefined;
+    if (this.#lent(field)) return { value: this.#noting?.lending.get(field)?.held };
+    if (this.#own.has(field)) return { value: Reflect.get(this.#target, field, this.row) };
+    return { value: this.#held(field) };
+  }
+
   /** {@link Unreturned} */
   #lent(top: string): boolean {
     const get = this.#noting?.lending.get(top)?.get;
@@ -207,14 +217,18 @@ export class Lent implements ProxyHandler<GenericDocument> {
     return Views.viewed(this.stored, (this.#embedded ??= Embedded.decode(this.stored)), field);
   }
 
+  /** {@link Hosted} */
+  #held(field: string): unknown {
+    const kind = this.viewing.get(field);
+    return kind !== undefined && this.views !== undefined && this.#viewed(field)
+      ? this.views.read(this.table, this.stored, field, kind)
+      : this.#target[field];
+  }
+
   /** {@link Owned}, {@link Hosted} */
   #take(target: GenericDocument, field: string): void {
     if (this.#own.has(field) || !Object.hasOwn(target, field)) return;
-    const kind = this.viewing.get(field);
-    const held: unknown =
-      kind !== undefined && this.views !== undefined && this.#viewed(field)
-        ? this.views.read(this.table, this.stored, field, kind)
-        : target[field];
+    const held = this.#held(field);
     Value.put(target, field, typeof held === "object" && held !== null ? Value.clone(held) : held);
     this.#own.add(field);
   }

@@ -19,6 +19,13 @@ export interface Handed {
   readonly merged: readonly string[];
 }
 
+/** {@link Wrote} */
+export interface Original {
+  readonly name: string;
+  handed(key: string): boolean;
+  shown(key: string): { readonly value: unknown } | undefined;
+}
+
 /** {@link Unreturned} */
 interface Named<F> {
   readonly read: Record<string, true>;
@@ -53,10 +60,7 @@ export class Returned<F = never> {
   }
 
   /** {@link Wrote} */
-  wrote(
-    result: unknown,
-    handed: (row: object) => { readonly name: string; handed(key: string): boolean } | undefined,
-  ): unknown {
+  wrote(result: unknown, handed: (row: object) => Original | undefined): unknown {
     if (typeof result !== "object") return result;
     if (result instanceof ArrayBuffer) return new Uint8Array(result).slice().buffer;
     if (Array.isArray(result)) {
@@ -64,19 +68,29 @@ export class Returned<F = never> {
       return items.map((item) => this.wrote(item, handed));
     }
     if (!Returned.#plain(result)) return result;
-    const fields = new Map<string, unknown>();
+    const fields: { readonly key: string; readonly value: unknown }[] = [];
     const original = handed(result);
+    let ordered = true;
     for (const key of Reflect.ownKeys(result)) {
-      if (typeof key !== "string" || !Object.prototype.propertyIsEnumerable.call(result, key))
-        continue;
-      if (original?.handed(key) === true) this.read(original.name, key);
-      fields.set(key, Reflect.get(result, key));
+      if (typeof key !== "string") continue;
+      let value: unknown;
+      if (original === undefined) {
+        if (!Object.prototype.propertyIsEnumerable.call(result, key)) continue;
+        value = Reflect.get(result, key);
+      } else {
+        const shown = original.shown(key);
+        if (shown === undefined) continue;
+        if (original.handed(key)) this.read(original.name, key);
+        value = shown.value;
+      }
+      const last = fields.at(-1);
+      if (last !== undefined && last.key > key) ordered = false;
+      fields.push({ key, value });
     }
+    if (!ordered) fields.sort((a, b) => (a.key < b.key ? -1 : 1));
     const copied: Record<string, unknown> = {};
-    for (const key of [...fields.keys()].sort()) {
-      const value = fields.get(key);
+    for (const { key, value } of fields)
       if (value !== undefined) Value.put(copied, key, this.wrote(value, handed));
-    }
     return copied;
   }
 
