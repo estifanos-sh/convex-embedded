@@ -7,8 +7,10 @@
 //! writes his member row again, he is removed once and the row seats him in no Key; his
 //! membership moved by Alice offline to a vault he was removed from and deleted there, he sits in
 //! neither; his membership moved by Alice between two vaults she holds, he sits in the one his row
-//! names, the deployment taking the move or refusing it; and removed while two of Alice's devices
-//! hold the vault, he is removed once.
+//! names, the deployment taking the move or refusing it; removed, added or moved by Alice offline
+//! and her store emptied before she returns, or once the write landed and its keyring entry did not,
+//! as an upgrade empties it, the keyring follows his row as it does where her store is kept; and
+//! removed while two of Alice's devices hold the vault, he is removed once.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -28,6 +30,8 @@ type Judged = (u64, String, bool);
 /// Alice's watches of the members of the vault Bob's row leaves and of the one it is moved to.
 const FROM: u32 = 71;
 const TO: u32 = 72;
+/// The function a keyring append calls.
+const APPEND: &str = "_embedded/keyrings:append";
 
 /// The vault's keyring as the deployment holds it.
 struct Ring {
@@ -297,6 +301,159 @@ fn rehomed(
     Ok((moved, ring(&mut world, &vault)?, ring(&mut world, &other)?))
 }
 
+/// The membership write Alice's device makes offline ([`upgraded`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unsent {
+    /// Bob's row deleted.
+    Removed,
+    /// Bob's row inserted again once he was removed.
+    Added,
+    /// Bob's row moved to a vault he never sat in.
+    Moved,
+}
+
+/// What becomes of Alice's store before she reaches the deployment again ([`upgraded`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Store {
+    /// It is kept.
+    Kept,
+    /// It is emptied, the write still queued.
+    Emptied,
+    /// It is emptied once the deployment took the write and none of its keyring entries.
+    Landed,
+}
+
+/// The rows seating `user` in the vault the deployment holds.
+fn sits(world: &mut World, of: &Vault, user: &str) -> Result<usize, String> {
+    let rows = world.socket.rows("vaultMembers")?;
+    Ok(rows
+        .iter()
+        .filter(|row| {
+            row["user"].as_str() == Some(user) && row["vault"].as_str() == of.hosted.as_str()
+        })
+        .count())
+}
+
+/// Alice makes `unsent` offline and relaunches, her store as `store` says, its outbox kept, then
+/// returns and shows the vaults again: Bob's rows of the vault and of the other, and their rings
+/// (docs/spec/sync/keys.yaml, Owed; docs/spec/principles.yaml, `NoLoss`).
+fn upgraded(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    unsent: Unsent,
+    store: Store,
+) -> Result<[(usize, Ring); 2], String> {
+    let (mut world, vault, bob) = seated(pack, program, dir)?;
+    let other = opened(&mut world, 0, RUN)?;
+    listed(&mut world, &vault, &other)?;
+    if unsent == Unsent::Added {
+        removed(&mut world, 0, &vault.local, &bob)?;
+    }
+    world.network(0, false)?;
+    let (of, user) = (vault.local.clone(), Value::String(bob.clone()));
+    let (name, args) = match unsent {
+        Unsent::Removed => ("vaults:remove", object(&[("vault", of), ("user", user)])),
+        Unsent::Added => (
+            "vaults:sit",
+            object(&[
+                ("vault", of),
+                ("user", user),
+                ("sits", Value::Boolean(true)),
+                ("run", Value::String(RUN.to_owned())),
+            ]),
+        ),
+        Unsent::Moved => (
+            "vaults:rehome",
+            object(&[("from", of), ("to", other.local.clone()), ("user", user)]),
+        ),
+    };
+    world.call(0, CallKind::Mutation, name, &args)?;
+    if store == Store::Landed {
+        world.socket.withhold(APPEND);
+        world.network(0, true)?;
+        world.network(0, false)?;
+        if world.socket.unread() == 0 {
+            return Err("the write left no keyring entry unread".to_owned());
+        }
+        let landed = match unsent {
+            Unsent::Removed => [0, 0],
+            Unsent::Added => [1, 0],
+            Unsent::Moved => [0, 1],
+        };
+        let sits = [
+            sits(&mut world, &vault, &bob)?,
+            sits(&mut world, &other, &bob)?,
+        ];
+        if sits != landed {
+            return Err(format!(
+                "his rows {sits:?} of {landed:?} once the write landed"
+            ));
+        }
+    }
+    if store != Store::Kept {
+        world.peer(0)?.driven.unlaid()?;
+    }
+    world.restart_between(0, false, &|_| Ok(()))?;
+    listed(&mut world, &vault, &other)?;
+    world.network(0, true)?;
+    world.settle()?;
+    let mut held = |of: &Vault| -> Result<(usize, Ring), String> {
+        Ok((sits(&mut world, of, &bob)?, ring(&mut world, of)?))
+    };
+    Ok([held(&vault)?, held(&other)?])
+}
+
+/// The rows of a membership write queued as its device's store is emptied ([`upgraded`]).
+fn upgrades(pack: &str, program: &str, dir: &Path, line: &mut dyn FnMut(&str, Judged)) {
+    let of = |(rows, ring): &(usize, Ring)| (*rows, ring.members, ring.wrapped);
+    for (what, unsent, expected) in [
+        (
+            "a member removed offline leaves the vault's keyring, the newest Key wrapped to those who stay",
+            Unsent::Removed,
+            [(0, 1, 1), (0, 1, 1)],
+        ),
+        (
+            "a member removed and added again offline sits in the vault's keyring, the newest Key wrapped to him",
+            Unsent::Added,
+            [(1, 2, 2), (0, 1, 1)],
+        ),
+        (
+            "a member moved offline to another vault leaves the keyring of the one and sits in the other's",
+            Unsent::Moved,
+            [(0, 1, 1), (1, 2, 2)],
+        ),
+    ] {
+        for (when, store) in [
+            ("once his remover's app relaunched", Store::Kept),
+            (
+                "though the store was emptied before the write was sent",
+                Store::Emptied,
+            ),
+            (
+                "though the store was emptied once the write landed and its keyring entry did not",
+                Store::Landed,
+            ),
+        ] {
+            let at = format!("upgraded-{}-{}", unsent as u8, store as u8);
+            line(
+                &format!("{what}, {when}"),
+                apart(dir, &at, |dir| upgraded(pack, program, dir, unsent, store)).map_or_else(
+                    |error| (0, error, false),
+                    |rings| {
+                        let held = [of(&rings[0]), of(&rings[1])];
+                        (
+                            rings[0].1.removals,
+                            format!("his rows, members and wraps of each {held:?} of {expected:?}"),
+                            held == expected,
+                        )
+                    },
+                ),
+            );
+        }
+    }
+}
+
 /// Alice's laptop, device 3, holds the vault too when her phone removes Bob.
 fn devices(pack: &str, program: &str, dir: &Path) -> Result<Ring, String> {
     let (mut world, vault, bob) = seated(pack, program, dir)?;
@@ -419,6 +576,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ),
     );
     moves(pack, program, &dir, &mut line);
+    upgrades(pack, program, &dir, &mut line);
     line(
         "a member removed while two devices of the remover hold the vault is removed once",
         apart(&dir, "devices", |dir| devices(pack, program, dir)).map_or_else(

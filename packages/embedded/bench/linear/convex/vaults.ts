@@ -52,6 +52,25 @@ async function member(ctx: QueryCtx, vault: GenericId<"vaults">): Promise<void> 
   if (!rows.some((row) => row.user === caller)) throw new ConvexError({ code: "NOT_A_MEMBER" });
 }
 
+/** `user` seated in `vault` where `sits`, his rows of it deleted otherwise, refused once the
+ * deployment flagged `run` (docs/spec/sync/keys.yaml, Owed). */
+export const sit = replicated.mutation({
+  args: { vault: v.id("vaults"), user: v.string(), sits: v.boolean(), run: v.string() },
+  handler: async (ctx, { vault, user, sits, run }) => {
+    if (await flagged(ctx, run)) throw new ConvexError({ code: "REFUSED", run });
+    await member(ctx, vault);
+    if (sits) {
+      await ctx.db.insert("vaultMembers", { vault, user });
+      return;
+    }
+    const rows = await ctx.db
+      .query("vaultMembers")
+      .withIndex("by_vault_and_user", (q) => q.eq("vault", vault).eq("user", user))
+      .collect();
+    for (const row of rows) await ctx.db.delete(row._id);
+  },
+});
+
 /** `vault`'s memo `n` written `text`, inserted where it holds none, which only its member may, refused
  * once the deployment flagged `run`. */
 export const memo = replicated.mutation({

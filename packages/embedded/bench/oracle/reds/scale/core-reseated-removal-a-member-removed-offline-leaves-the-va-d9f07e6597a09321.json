@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core reseated removal",
+  "gate": "a member removed offline leaves the vault's keyring, the newest Key wrapped to those who stay, though the store was emptied before the write was sent",
+  "owner": "upgraded removals (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+  "cause": "a queued delete is laid in the outbox as its table and row alone, and what it owes is read from the row as it stood before, which an emptied store no longer holds: the delete is replayed and lands, no `Remove` is owed, and the member keeps the vault's keys (docs/spec/sync/sealer.yaml, Owes; docs/spec/storage/outbox.md, Images)"
+}

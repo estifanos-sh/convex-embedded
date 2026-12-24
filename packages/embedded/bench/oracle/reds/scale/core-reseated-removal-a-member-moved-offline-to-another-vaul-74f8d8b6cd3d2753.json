@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core reseated removal",
+  "gate": "a member moved offline to another vault leaves the keyring of the one and sits in the other's, though the store was emptied once the write landed and its keyring entry did not",
+  "owner": "upgraded removals (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+  "cause": "a landed write's call leaves the outbox as it settles, so the keyring entry it still owes is kept in the store alone, and an emptied store holds neither the write nor its debt: the keyring never follows the row (docs/spec/sync/keys.yaml, Owed; docs/spec/storage/outbox.md, Reconcile)"
+}

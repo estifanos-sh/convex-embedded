@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core reseated removal",
+  "gate": "a member moved offline to another vault leaves the keyring of the one and sits in the other's, though the store was emptied before the write was sent",
+  "owner": "upgraded removals (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+  "cause": "the outbox spells an image's ids as hosted and an emptied store holds no lineage of the vault, so the replay's digest of the membership row is taken over the hosted id, where the deployment takes it over the vault's lineage: no digest names the row and the honest write is refused `EMBEDDED_UNHELD`, kept rejected (docs/spec/sync/keys.yaml, Forwarded; docs/spec/sync/push.yaml, Answered; docs/spec/storage/outbox.md, Args); and once such a write lands, the replayed `Add` asks for the vault's keyring by that hosted id, where the component files it under the lineage alone, so it is answered none and waits, and a move's `Remove` finds no row it left (docs/spec/sync/keys.yaml, Hosted; docs/spec/sync/sealer.yaml, Owes)"
+}
