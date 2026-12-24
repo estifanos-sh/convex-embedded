@@ -21,7 +21,10 @@
 //!   (docs/spec/storage/layout.md, Memberships).
 //! - `reread`: a page of `n` and `10n` rows landed over each state a device can hold a row in
 //!   before it lands ([`Before`]). Gated: every row reads as that state leaves it, and each row
-//!   added costs the store reads its state needs ([`Before::reads`]).
+//!   added costs the store reads its state needs ([`Before::reads`]). The same page landed again
+//!   with a room mark on each row. Gated: a mark adds one read, the record it is written into, the
+//!   page's marks one, their count, and a room seated after the landing reads it under the id the
+//!   store files the row by (docs/spec/sync/peers.yaml, Landed).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -364,10 +367,68 @@ fn frames(store: &storage::EmbeddedStore, n: usize) -> Result<(), String> {
         .ok_or_else(|| "the frames placed no row".to_owned())
 }
 
-/// The store entries and ranges a page's landing of `n` rows reads, and how many of the rows then
-/// read as `before` leaves them.
-fn reread(dir: &Path, n: usize, before: Before) -> Result<(u64, u64), String> {
-    let name = format!("mapped-reread-{before:?}-{n}");
+/// One mark on each of the rows `0..n`, as a page's answer carries them.
+fn marks(n: usize) -> storage::room::LandedUnits {
+    let author = sequence::room::Author {
+        account: 1,
+        device: 1,
+    };
+    let mut marks = sequence::room::Marks::default();
+    marks.take(
+        &sequence::room::Scope::Audience {
+            audience: "room".to_owned(),
+        },
+        author,
+        1,
+    );
+    let landing = storage::room::UnitLanded {
+        ts: Some(2),
+        marks,
+        cells: vec![("title".to_owned(), None)],
+        minted: Vec::new(),
+    };
+    (0..n)
+        .map(|at| {
+            (
+                TABLE.to_owned(),
+                convex_id(at),
+                vec![(String::new(), landing.clone())],
+            )
+        })
+        .collect()
+}
+
+/// How many of the rows `0..n` a room seated now reads a landed mark of, by the id each is filed
+/// under.
+fn found(store: &storage::EmbeddedStore, n: usize, before: Before) -> Result<u64, String> {
+    let me = sequence::room::Author {
+        account: 1,
+        device: 1,
+    };
+    let scope = sequence::room::Scope::Audience {
+        audience: "room".to_owned(),
+    };
+    let handle = store.rooms().seat(storage::room::Room::new(me, scope));
+    let mut found = 0;
+    store
+        .rooms()
+        .event(|event| {
+            event.order((handle, "room"), |order| {
+                found = (0..n)
+                    .filter(|at| order.facts.landed(TABLE, &before.id(*at), "").is_some())
+                    .count();
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    store.rooms().close(handle);
+    Ok(found as u64)
+}
+
+/// The store entries and ranges a page's landing of `n` rows reads, each carrying a room mark where
+/// `marked`, how many of the rows then read as `before` leaves them, and how many a room reads a
+/// mark of.
+fn reread(dir: &Path, n: usize, before: Before, marked: bool) -> Result<(u64, u64, u64), String> {
+    let name = format!("mapped-reread-{before:?}-{n}-{marked}");
     let failed = |error: storage::StorageError| error.to_string();
     let store = if before == Before::Own {
         let (store, _) = store(dir, &name)?;
@@ -388,7 +449,10 @@ fn reread(dir: &Path, n: usize, before: Before) -> Result<(u64, u64), String> {
         Before::Placed => frames(&store, n)?,
         Before::Hosted | Before::Minted | Before::Own => {}
     }
-    let page = listing(before, n, 2);
+    let mut page = listing(before, n, 2);
+    if marked {
+        page.landed = marks(n);
+    }
     let touched =
         storage::operated(&mut || store.remote().page().write(&page).map(drop)).map_err(failed)?;
     let title = |row: Option<Value>| {
@@ -413,7 +477,7 @@ fn reread(dir: &Path, n: usize, before: Before) -> Result<(u64, u64), String> {
         .values()
         .map(|[read, _, ranged]| read + ranged)
         .sum();
-    Ok((read, right))
+    Ok((read, right, found(&store, n, before)?))
 }
 
 /// One page of two rows naming one lineage, carried in each order over a store that holds neither
@@ -522,6 +586,53 @@ fn membered(dir: &Path, n: usize) -> Result<bool, String> {
     Ok(held)
 }
 
+fn landed_reads(dir: &Path, n: usize) -> Result<bool, String> {
+    let mut held = true;
+    for before in Before::ALL {
+        let ((small, right, _), (large, all, _)) = (
+            reread(dir, n, before, false)?,
+            reread(dir, 10 * n, before, false)?,
+        );
+        held &= line(
+            &format!("mapped: a page's landing of rows held as {before:?} reads as it leaves them"),
+            "rows",
+            (n as u64, 10 * n as u64),
+            (right, all),
+            "every row",
+            right == n as u64 && all == 10 * n as u64,
+        );
+        let most = before.reads();
+        held &= line(
+            &format!("mapped: a page's landing of rows held as {before:?}, each row added"),
+            "store entries and ranges read",
+            (n as u64, 10 * n as u64),
+            (small, large),
+            &format!("<= {most} a row added"),
+            large - small <= most * 9 * n as u64,
+        );
+        let (marked, _, found) = reread(dir, n, before, true)?;
+        held &= line(
+            &format!("mapped: a page's landing of {n} rows held as {before:?}, bare and marked"),
+            "store entries and ranges read",
+            (0, n as u64),
+            (small, marked),
+            "<= one a marked row more, and one a page",
+            marked.saturating_sub(small) <= n as u64 + 1,
+        );
+        held &= line(
+            &format!(
+                "mapped: a room seated after a landing of rows held as {before:?} reads their marks"
+            ),
+            "rows",
+            (n as u64, n as u64),
+            (found, found),
+            "every row",
+            found == n as u64,
+        );
+    }
+    Ok(held)
+}
+
 pub(super) fn mapped(dir: &Path) -> Result<bool, String> {
     let n = 100;
     let (_, _, [small, few, opened]) = paged(dir, "mapped-page-n", n)?;
@@ -595,26 +706,6 @@ pub(super) fn mapped(dir: &Path) -> Result<bool, String> {
         one <= n as u64 && ten <= n as u64,
     );
     held &= membered(dir, n)?;
-    for before in Before::ALL {
-        let ((small, right), (large, all)) =
-            (reread(dir, n, before)?, reread(dir, 10 * n, before)?);
-        held &= line(
-            &format!("mapped: a page's landing of rows held as {before:?} reads as it leaves them"),
-            "rows",
-            (n as u64, 10 * n as u64),
-            (right, all),
-            "every row",
-            right == n as u64 && all == 10 * n as u64,
-        );
-        let most = before.reads();
-        held &= line(
-            &format!("mapped: a page's landing of rows held as {before:?}, each row added"),
-            "store entries and ranges read",
-            (n as u64, 10 * n as u64),
-            (small, large),
-            &format!("<= {most} a row added"),
-            large - small <= most * 9 * n as u64,
-        );
-    }
+    held &= landed_reads(dir, n)?;
     Ok(held)
 }

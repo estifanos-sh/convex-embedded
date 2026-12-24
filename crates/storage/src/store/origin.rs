@@ -447,16 +447,17 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Landed
-    pub(in super::super) fn origin_units_land(
+    pub(super) fn origin_units_land(
         &self,
         landed: &crate::room::LandedUnits,
+        ids: &super::remote::Ids,
     ) -> Result<(), StorageError> {
         for (table, row, landings) in landed {
             // docs/spec/storage/ids.md, First
-            let locus = value::RowId::decode(row)
-                .map(|id| self.id_resolve(table, id))
-                .transpose()?;
-            let row = &*super::order::Facts::located(row, locus.as_ref());
+            let row = ids
+                .get(table, row)
+                .and_then(super::remote::Resolved::local)
+                .unwrap_or(row);
             let projection = self.origin_projection(table, row)?;
             let mut units = projection
                 .as_ref()

@@ -251,7 +251,7 @@ impl Txn<'_> {
             &mut ids,
         )?;
         projection.unprinted = unprinted;
-        self.origin_units_land(&pull.landed)?;
+        self.origin_units_land(&pull.landed, &ids)?;
 
         let PartsDisclosure {
             replacing,
