@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core saved names",
+  "gate": "reads of a revision a watch opened over a row its device holds misses, once the deployment answered",
+  "owner": "oracle reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+  "cause": "the watch's run before the deployment's copy landed is kept, though it read the absence of the revision the copy first disclosed: no revision is a row the readback compares, so the run agrees with the copy row for row and answers itself, as does a run that read the device's own refused revision (crates/kernel/src/watches/hosted/page.rs, landing; docs/spec/queries/watches.yaml, Kept)"
+}

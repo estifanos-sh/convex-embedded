@@ -5,7 +5,9 @@
 //! lists those. Each device then reads online and offline, and restores the revision offline.
 //! Plain Convex reads one id for a row wherever it is named, so each answer names both rows as the
 //! row beside it does (docs/spec/storage/ids.md, Unnamed), and `scoped` finds the revision by the
-//! id its reader holds (docs/spec/mutations/revisions.yaml, Scope).
+//! id its reader holds (docs/spec/mutations/revisions.yaml, Scope). A watch Bob opens online of a
+//! row his device holds shows its revision once the deployment answered
+//! (docs/spec/queries/watches.yaml, Online).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -80,6 +82,7 @@ struct Apart {
     online: Vec<String>,
     offline: Vec<String>,
     restored: Vec<String>,
+    missed: Vec<String>,
 }
 
 /// The devices of Alice and Bob, and the two rows Alice makes, which only her device holds.
@@ -104,10 +107,9 @@ fn seeded(pack: &str, program: &str, dir: &Path) -> Result<(World, [Value; 2]), 
     Ok((world, ids))
 }
 
-fn measured(pack: &str, program: &str, dir: &Path) -> Result<Apart, String> {
-    let (mut world, ids) = seeded(pack, program, &dir.join("saved"))?;
-    let run = object(&[("run", text(RUN))]);
-    let [one, two] = &ids;
+/// Alice's row naming the two.
+fn named(world: &mut World, ids: &[Value; 2]) -> Result<Value, String> {
+    let [one, two] = ids;
     let pair = [
         ("one", one.clone()),
         ("two", two.clone()),
@@ -115,11 +117,23 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Apart, String> {
     ];
     let id = world.call(0, CallKind::Mutation, "joined:named", &object(&pair))?;
     world.settle()?;
+    Ok(id)
+}
+
+/// The arguments that read the revision Alice saves of the row `id`.
+fn recorded(world: &mut World, id: Value) -> Result<Value, String> {
     let saved = object(&[("id", id.clone())]);
+    let rev = world.call(0, CallKind::Mutation, "joined:recorded", &saved)?;
+    Ok(object(&[("id", id), ("revId", rev)]))
+}
+
+fn measured(pack: &str, program: &str, dir: &Path) -> Result<Apart, String> {
+    let (mut world, ids) = seeded(pack, program, &dir.join("saved"))?;
+    let run = object(&[("run", text(RUN))]);
+    let id = named(&mut world, &ids)?;
     let mut found = Apart::default();
     world.network(0, false)?;
-    let rev = world.call(0, CallKind::Mutation, "joined:recorded", &saved)?;
-    let asked = object(&[("id", id), ("revId", rev)]);
+    let asked = recorded(&mut world, id)?;
     let read = world.call(0, CallKind::Query, "joined:records", &asked)?;
     found.unlanded = apart("alice", &read, &READS, &ids);
     world.network(0, true)?;
@@ -145,30 +159,72 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Apart, String> {
     }
     world.socket.close();
     found.refused = refused(pack, program, &dir.join("refused"))?;
+    found.missed = missed(pack, program, &dir.join("missed"))?;
     Ok(found)
 }
 
 /// Bob's write of a pair the deployment's own code made, refused while his device holds neither row
-/// it names, and the revision his device keeps of it, read once it lists both.
-fn refused(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
-    let (mut world, ids) = seeded(pack, program, dir)?;
-    let [one, two] = &ids;
+/// it names: the arguments that read the revision his device keeps of it.
+fn flagged(world: &mut World, ids: &[Value; 2]) -> Result<Value, String> {
+    let [one, two] = ids;
     let flag = object(&[("run", text(FLAGGED))]);
     world.call(0, CallKind::Mutation, "notes:flag", &flag)?;
     let pair = object(&[("one", one.clone()), ("two", two.clone())]);
     let made = world.call(0, CallKind::Mutation, "raw:paired", &pair)?;
     world.settle()?;
-    watch(&mut world, 1, PAIRS, "joined:pairs", &object(&[]))?;
+    watch(world, 1, PAIRS, "joined:pairs", &object(&[]))?;
     let kind = object(&[("id", made.clone()), ("kind", text(FLAGGED))]);
     world.call(1, CallKind::Mutation, "joined:kinded", &kind)?;
     world.settle()?;
+    Ok(object(&[("id", made), ("revId", text("main"))]))
+}
+
+/// The revision of Bob's refused write, read once he lists the rows it names.
+fn refused(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut world, ids) = seeded(pack, program, dir)?;
+    let asked = flagged(&mut world, &ids)?;
     let run = object(&[("run", text(RUN))]);
     world.call(1, CallKind::Query, "nests:list", &run)?;
     world.settle()?;
-    let asked = object(&[("id", made), ("revId", text("main"))]);
     let read = world.call(1, CallKind::Query, "joined:records", &asked)?;
     world.socket.close();
     Ok(apart("bob", &read, &["list", "newest", "scoped"], &ids))
+}
+
+/// The reads of a revision Alice saved that Bob's watch misses once the deployment answered
+/// (docs/spec/queries/watches.yaml, Kept): his device held the row before the watch opened and not
+/// that revision, beside none of the row's, and beside his own refused write's.
+fn missed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut missed = Vec::new();
+    for refusing in [false, true] {
+        let (mut world, ids) = seeded(pack, program, &dir.join(refusing.to_string()))?;
+        let id = if refusing {
+            let asked = flagged(&mut world, &ids)?;
+            asked.get("id").cloned().ok_or("no row is flagged")?
+        } else {
+            let id = named(&mut world, &ids)?;
+            world.settle()?;
+            watch(&mut world, 1, PAIRS, "joined:pairs", &object(&[]))?;
+            world.settle()?;
+            id
+        };
+        let asked = recorded(&mut world, id)?;
+        world.settle()?;
+        watch(&mut world, 1, RECORDS, "joined:records", &asked)?;
+        world.settle()?;
+        let answer = shown(&world)?;
+        world.socket.close();
+        let rev = asked.get("revId");
+        for read in READS {
+            if answer.get(read).and_then(|revision| revision.get("revId")) != rev {
+                missed.push(format!(
+                    "refusing {refusing} {read}: {:?}",
+                    answer.get(read)
+                ));
+            }
+        }
+    }
+    Ok(missed)
 }
 
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
@@ -195,7 +251,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         "{RUN} {}",
         serde_json::json!({
             "unlanded": found.unlanded, "refused": found.refused, "watched": found.watched, "online": found.online,
-            "offline": found.offline, "restored": found.restored,
+            "offline": found.offline, "restored": found.restored, "missed": found.missed,
         })
     );
     let passes = [
@@ -225,7 +281,14 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ),
     ]
     .map(|(name, apart)| bench_trace::exact("", name, "ids", apart.len() as u64, 0));
-    if passes.into_iter().all(|pass| pass) {
+    let missed = bench_trace::exact(
+        "",
+        "reads of a revision a watch opened over a row its device holds misses, once the deployment answered",
+        "reads",
+        found.missed.len() as u64,
+        0,
+    );
+    if missed && passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
