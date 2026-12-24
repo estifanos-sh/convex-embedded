@@ -10,7 +10,13 @@ import { type Kind, emptyValue } from "../../sequence/schema";
 import { equalValues, valueObject } from "../../sequence/values";
 import { Kept } from "./kept";
 import { sameValue } from "./same";
-import type { Adopted, Removed, Rendered, Spliced } from "../../../../../docs/spec/fields/log.yaml";
+import type {
+  Adopted,
+  Keyed,
+  Removed,
+  Rendered,
+  Spliced,
+} from "../../../../../docs/spec/fields/log.yaml";
 import { scalars } from "../../sequence/text/delta";
 
 const stepValidator = () => v.union(v.string(), v.number());
@@ -153,8 +159,15 @@ export function pathSteps(path: Path): string[] {
 export function applyCuts(value: Value | undefined, cuts: readonly Cut[]): Value | undefined {
   let out = value;
   const texts = new Map<string, Extract<Cut, { kind: "text" }>[]>();
-  for (const cut of cuts) {
-    if (cut.kind === "presence") continue;
+  for (let at = 0; at < cuts.length; at += 1) {
+    const cut = cuts[at];
+    if (cut === undefined || cut.kind === "presence") continue;
+    if (cut.kind === "member") {
+      const run = memberRun(cuts, at, JSON.stringify(cut.path));
+      out = atPath(out, cut.path, (held) => cutMembers(held, run));
+      at += run.length - 1;
+      continue;
+    }
     if (cut.kind === "text") {
       const key = JSON.stringify(cut.path);
       const held = texts.get(key);
@@ -169,16 +182,6 @@ export function applyCuts(value: Value | undefined, cuts: readonly Cut[]): Value
           if (cut.value === undefined) delete fields[cut.key];
           else fields[cut.key] = cut.value;
           return fields;
-        }
-        case "member": {
-          const members = Array.isArray(held) ? [...held] : [];
-          const key = memberKey(cut.member);
-          let at = 0;
-          while (at < members.length && memberKey(members[at] ?? null) < key) at++;
-          const there = at < members.length && memberKey(members[at] ?? null) === key;
-          if (cut.present && !there) members.splice(at, 0, cut.member);
-          else if (!cut.present && there) members.splice(at, 1);
-          return members;
         }
         case "value":
           return cut.value;
@@ -229,6 +232,31 @@ function atPath(
   if (next === undefined) delete fields[step];
   else fields[step] = next;
   return fields;
+}
+
+type MemberCut = Extract<Cut, { kind: "member" }>;
+
+function memberRun(cuts: readonly Cut[], from: number, path: string): MemberCut[] {
+  const run: MemberCut[] = [];
+  for (let at = from; at < cuts.length; at += 1) {
+    const cut = cuts[at];
+    if (cut?.kind !== "member" || JSON.stringify(cut.path) !== path) break;
+    run.push(cut);
+  }
+  return run;
+}
+
+/** {@link Keyed} */
+function cutMembers(held: Value | undefined, cuts: readonly MemberCut[]): Value[] {
+  const members = new Map(
+    (Array.isArray(held) ? held : []).map((member) => [memberKey(member), member]),
+  );
+  for (const { member, present } of cuts) {
+    const key = memberKey(member);
+    if (!present) members.delete(key);
+    else if (!members.has(key)) members.set(key, member);
+  }
+  return [...members].sort(([a], [b]) => compare(a, b)).map(([, member]) => member);
 }
 
 function cutText(held: Value | undefined, cuts: readonly Extract<Cut, { kind: "text" }>[]): Value {

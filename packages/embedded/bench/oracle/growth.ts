@@ -16,6 +16,7 @@
  * counted here; the device side counts the Rust allocator's.
  */
 import { Walk } from "../../src/schema/id";
+import { applyCuts } from "../../src/component/sequenced/cut";
 import type { ObjectFieldType, ValidatorJSON, Value } from "convex/values";
 import { Seal } from "../../src/lib/seal";
 
@@ -2117,6 +2118,33 @@ export class Growth {
     return { failed };
   }
 
+  /** docs/spec/principles.yaml, Cost: the reads of a set's 1,000 members, each an array, that
+   * cutting `cut` more in takes. */
+  static #cutting(this: void, cut: number): number {
+    let reads = 0;
+    const members = Array.from(
+      { length: 1_000 },
+      (_, at) =>
+        new Proxy([at], {
+          get: (target, key) => {
+            reads += 1;
+            const read: unknown = Reflect.get(target, key);
+            return read;
+          },
+        }),
+    );
+    applyCuts(
+      members,
+      Array.from({ length: cut }, (_, at) => ({
+        kind: "member" as const,
+        path: [],
+        member: [1_000 + at],
+        present: true,
+      })),
+    );
+    return reads;
+  }
+
   /** docs/spec/principles.yaml, Cost, OnePath: a push that adds members to a logged set reads no
    * more for those pushed before it that no settle folded ({@link Replay.unsettled}): 100 of them
    * against 1,000, and a member added on a snapshot before its removal, committed after it folded, stays
@@ -2162,7 +2190,13 @@ export class Growth {
     print(
       `growth: ${jumbled > 0 ? "RED " : ""}deployment sets a plain write left, in order, out of it or repeating a member: ${jumbled} wrong`,
     );
-    return { failed: Number(wrong || grew) + Number(lost) + jumbled };
+    const small = Growth.#cutting(10);
+    const big = Growth.#cutting(100);
+    const walked = big > small;
+    print(
+      `growth: ${walked ? "RED " : ""}deployment 10 and 100 members cut into a set of 1,000: ${small} -> ${big} reads of the members it held`,
+    );
+    return { failed: Number(wrong || grew) + Number(lost) + jumbled + Number(walked) };
   }
 
   /** docs/spec/fields/log.yaml, Dead; docs/spec/principles.yaml, Cost: the settle that buries a
