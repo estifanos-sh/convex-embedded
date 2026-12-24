@@ -75,7 +75,7 @@ turns across its writers (sync/peers.yaml, Forked). Every frame a room holds, it
 other end's it took, is kept in the store's room frames in the transaction of the event that took
 or wrote it (its own in the commit of the write it projects, beside the frames that write's push
 carries), before that fence, as one record keyed by its author and turn: its wire form (its
-signed header, its signature, its writes by name), with the signature of the verdict that names
+signed header, its signature, its writes by name), with the verdict that names
 it beside it and, for an own frame, whether its record's answer is owed, the record rewritten in
 place as the frame is decided and dropped once it holds neither. The room's signed facts (a
 membership delete, a proof of least cut, a unit's last landing) are kept the same way, each under

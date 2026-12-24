@@ -762,15 +762,7 @@ impl Rooms {
                             let Some(seed) = seed else {
                                 return;
                             };
-                            let Some((header, _)) =
-                                order.room.principal(&principal.writer, principal.counter)
-                            else {
-                                return;
-                            };
-                            let signature =
-                                seed.said(&remote::link::room::statement(&header.digest));
-                            stream.deciding(order, None, (header.author, header.turn), signature);
-                            order.room.answered(&principal.writer, principal.counter);
+                            stream.refused(order, principal, &mut |said| seed.said(said));
                         })?
                         .1,
                 );

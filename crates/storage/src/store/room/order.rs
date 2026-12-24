@@ -171,7 +171,7 @@ pub(super) enum Stage {
 }
 
 impl Stage {
-    const fn bodied(self) -> bool {
+    pub(super) const fn bodied(self) -> bool {
         matches!(self, Self::BodyAhead | Self::Placed { .. } | Self::Cut)
     }
 
@@ -316,8 +316,8 @@ pub(super) struct Held {
     pub(super) values: Vec<Option<value::Value>>,
     pub(super) stage: Stage,
     pub(super) depth: u64,
-    /// docs/spec/sync/peers.yaml, Verdict
-    pub(super) rejected: bool,
+    /// docs/spec/sync/peers.yaml, Withdrawn
+    pub(super) withdrawn: Option<BTreeSet<UnitKey>>,
     /// docs/spec/sync/peers.yaml, Ranked
     pub(super) under: u32,
     /// docs/spec/sync/peers.yaml, Committed
@@ -804,7 +804,9 @@ impl Room {
         let mut placed = Vec::with_capacity(writes.len());
         let mut settled = 0_u32;
         for (write, rank) in writes {
-            if self.marked(write.unit(), key.0, key.1, landings) {
+            if self.withdrawn(write.unit(), key)
+                || self.marked(write.unit(), key.0, key.1, landings)
+            {
                 settled = settled.saturating_add(1);
             } else if !self.decided(write.unit(), key.0, key.1, landings) {
                 placed.push((write, rank));
@@ -909,7 +911,7 @@ impl Room {
 
     fn out(&mut self, cell: &CellKey, key: (Author, u32, u32)) -> bool {
         self.moved.insert(cell.clone());
-        let live = self.live(key.0, key.1);
+        let live = self.live(key.0, key.1) && !self.withdrawn(&cell.unit, (key.0, key.1));
         let value = self
             .value(key.0, key.1, key.2)
             .filter(|value| matches!(value, value::Value::Bytes(_) | value::Value::Array(_)))
@@ -1106,13 +1108,16 @@ impl Room {
         self.frames
             .get(&(author, turn))
             .is_some_and(|held| held.stage.bodied())
-            && !self.rejected((author, turn))
             && !self.removed.contains(&author.account)
             && !self.cut(author, turn)
     }
 
-    pub(super) fn rejected(&self, key: (Author, u32)) -> bool {
-        self.frames.get(&key).is_some_and(|held| held.rejected)
+    /// docs/spec/sync/peers.yaml, Withdrawn
+    fn withdrawn(&self, unit: &UnitKey, key: (Author, u32)) -> bool {
+        self.frames
+            .get(&key)
+            .and_then(|held| held.withdrawn.as_ref())
+            .is_some_and(|units| units.contains(unit))
     }
 
     pub fn decided(
@@ -1122,7 +1127,7 @@ impl Room {
         turn: u32,
         landings: &mut dyn Snapshots,
     ) -> bool {
-        self.rejected((author, turn))
+        self.withdrawn(unit, (author, turn))
             || self.removed.contains(&author.account)
             || self.marked(unit, author, turn, landings)
     }
@@ -1244,8 +1249,12 @@ impl Room {
     }
 
     /// docs/spec/sync/peers.yaml, Forked
-    fn settled(held: &Held) -> bool {
+    pub(super) fn settled(held: &Held) -> bool {
         usize::try_from(held.stage.settled()).is_ok_and(|settled| settled >= held.writes.len())
+            || held
+                .withdrawn
+                .as_ref()
+                .is_some_and(|units| held.writes.iter().all(|write| units.contains(write.unit())))
     }
 
     fn last(&self, key: (Author, u32)) -> bool {
@@ -1261,7 +1270,6 @@ impl Room {
                 self.frames.get(namer).is_some_and(|held| {
                     held.stage.bodied()
                         && !self.removed.contains(&namer.0.account)
-                        && !held.rejected
                         && !self.cut(namer.0, namer.1)
                         && !Self::settled(held)
                 })
@@ -1281,7 +1289,7 @@ impl Room {
                 continue;
             };
             let removed = self.removed.contains(&key.0.account);
-            let decided = removed || held.rejected || self.cut(key.0, key.1);
+            let decided = removed || self.cut(key.0, key.1);
             let bodied = held.stage.bodied();
             if held.principal == Principal::Owed || !decided && bodied && !Self::settled(held) {
                 continue;
@@ -1302,6 +1310,7 @@ impl Room {
                     held.values = Vec::new();
                     held.writes = Vec::new();
                     held.motions = Vec::new();
+                    held.withdrawn = held.withdrawn.take().map(|_| BTreeSet::new());
                 }
                 pruned.push((key.0, key.1, Pruned::Header));
             } else {
@@ -1469,16 +1478,42 @@ impl Room {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Verdict
-    pub fn reject(&mut self, author: Author, turn: u32) {
-        let Some(held) = self.frames.get_mut(&(author, turn)) else {
+    /// docs/spec/sync/peers.yaml, Listed
+    #[must_use]
+    pub fn units(&self, author: Author, turn: u32) -> Vec<u32> {
+        let Some(held) = self.frames.get(&(author, turn)) else {
+            return Vec::new();
+        };
+        let mut named = BTreeSet::new();
+        held.writes
+            .iter()
+            .enumerate()
+            .filter(|(_, write)| named.insert(write.unit()))
+            .filter_map(|(op, _)| u32::try_from(op).ok())
+            .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Withdrawn
+    pub fn withdraw(&mut self, key: (Author, u32), units: &[u32]) {
+        let Some(held) = self.frames.get_mut(&key) else {
             return;
         };
-        if !held.rejected {
-            held.rejected = true;
-            self.unplace((author, turn));
-            self.unsettled.insert((author, turn));
-        }
+        let withdrawn = held.withdrawn.get_or_insert_default();
+        withdrawn.extend(units.iter().filter_map(|op| {
+            let write = held.writes.get(usize::try_from(*op).ok()?)?;
+            Some(write.unit().clone())
+        }));
+        let decided = held
+            .writes
+            .iter()
+            .enumerate()
+            .filter(|(_, write)| withdrawn.contains(write.unit()))
+            .filter_map(|(op, write)| Some((write.unit(), u32::try_from(op).ok()?)))
+            .filter(|(unit, op)| self.index.contains(&((*unit).clone(), key.0, key.1, *op)))
+            .map(|(_, op)| (key.0, key.1, op))
+            .collect();
+        self.settle(decided);
+        self.unsettled.insert(key);
     }
 
     /// docs/spec/sync/peers.yaml, Room

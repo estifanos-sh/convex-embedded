@@ -307,6 +307,7 @@ impl Draft<'_> {
                 writes,
             }),
         });
+        self.verdict(order, link, frame.header.author, frame.header.turn);
     }
 }
 
@@ -342,7 +343,10 @@ impl Draft<'_> {
             self.held_by(link, header.author, header.turn);
         }
         self.verdicted(order, header.author, header.turn);
-        if taken == Taken::Placed && order.room.live(header.author, header.turn) {
+        if taken == Taken::Placed
+            && !self.told.contains_key(&(header.author, header.turn))
+            && order.room.live(header.author, header.turn)
+        {
             self.ask(order.room, link, header.author, header.turn);
         }
         match taken {

@@ -79,8 +79,8 @@ Placed:
     row at once, waiting or not, so it goes from both or from neither (fields/log.yaml, Unrendered;
     `lean/Embedded/Snapshot.lean`, `removal_whole`). A frame names frontiers only for the fields it
     writes, so a frame writing only plain fields waits on nothing but that preceding frame and,
-    where none waits, places on arrival, offline too (`plain_at_once`); a rejected frame's writes
-    still waiting never place, and its author's next frame on the row is tried. A frame is skipped
+    where none waits, places on arrival, offline too (`plain_at_once`); a frame's writes its
+    `rejected` lists never place while waiting, and its author's next frame on the row is tried. A frame is skipped
     only where the member holds it, so an author's frames reaching it in any order each place; a row
     several members deleted keeps every delete on its row's own cell, ordered by rank, and stays
     deleted until each is retracted. An insert's row is filed under the id its author minted, its
@@ -701,12 +701,12 @@ Verdict:
     another `identity`, so no member can take back what another wrote. On a room stream (Room) the
     author's device sends the record's frame's `rejected` in the turn its own deployment's answer
     rejects the record, its frame leaving that device's room order then, and keeps it beside the
-    frame in the store, so a reopen decides the frame again: the frame's author and turn, signed,
-    under that same domain, as the room verdict's tag and then the frame's digest, by a device key
-    the room's logs seat under the frame's author's account, its own or, for a restored device's
-    predecessor, its successor's (sync/keys.yaml, Slot); an end takes one only of a frame it holds,
-    its body, its header alone or waiting, faulting the link that brings a signature that does not
-    verify, and relays no frame a `rejected` decided.
+    frame in the store, so a reopen decides the frame again: the units it withdraws, signed, under
+    that same domain (Listed), by a device key the room's logs seat under the frame's author's
+    account, its own or, for a restored device's predecessor, its successor's (sync/keys.yaml,
+    Slot); an end takes one only of a frame it holds, its body, its header alone or waiting,
+    faulting the link that brings a signature that does not verify, and relays no frame a `rejected`
+    names once each of its units is withdrawn or landed.
   from: [Released, Decided, sync/pages.Rejected]
 
 Unproved:
@@ -722,9 +722,9 @@ Unproved:
 Kept:
   rule: >-
     A verdict goes round the tree once as it is heard and is then kept by no end in memory, only as
-    what the end decided of the frame it holds: the frame's record marked rejected with its author's
-    signature. A `rejected` stays past its frame's prune (Forked), as the frame's author, turn and
-    signature alone, until every device the room's logs seat, the frame's author and the end aside,
+    what the end decided of the frame it holds: the frame's record with its verdict beside
+    it. A `rejected` stays past its frame's prune (Forked), as the frame's author, turn and
+    verdict alone, until every device the room's logs seat, the frame's author and the end aside,
     holds it: one it heard the verdict from, or one that said it holds it. An end that takes a
     verdict a link brought, holds it already, or let its frame go and takes that turn no more,
     answers that link `Holds` with the frame's author and turn, and a verdict sent counts for
@@ -830,6 +830,28 @@ Left:
     for its fold over the head as it stood then, without the pending records it folded after, may do
     none of what it did to the view (a node under a parent a record below it inserted).
   from: [Released, principles.Deterministic]
+
+Withdrawn:
+  rule: >-
+    A room frame's `rejected` takes back the frame's cells at the units it lists and at no other,
+    each other unit's standing until that unit's own mark decides them, a unit being what one mark
+    judges (Marked): a row's plain cells, or one held or collaborative field of a row. A record its
+    deployment refused has every unit of its frame listed (`lean/Embedded/Rejected.lean`,
+    `unlisted_kept`, `partly_applied`, `settled_shows`; `lean/Embedded/Law.lean`, `reset_add`).
+  from: [Verdict, Marked, principles.Deterministic, principles.OnePath]
+  lean:
+    - Embedded.Rejected.unlisted_kept
+    - Embedded.Rejected.partly_applied
+    - Embedded.Rejected.settled_shows
+    - Embedded.Law.reset_add
+
+Listed:
+  rule: >-
+    A room frame's `rejected` names each unit by the op index of its first write in the frame's
+    body, ascending and never empty, and its signature is over the room verdict's tag, the frame's
+    digest and that list, so a relayer neither adds a unit nor leaves one out; a device that no
+    longer holds the frame's body signs none.
+  from: [Withdrawn, Signed, principles.Authorization]
 
 Moved:
   rule: >-
@@ -2035,8 +2057,8 @@ Forked:
     convicted device keeps and pushes what it wrote, which online the deployment's copy rules
     (Overlaid); its account's other devices are untouched, and the field `convicted` of the `peers`
     report names it (Observed). An end keeps an undecided frame until its answer or a signed fact
-    decides it; a frame every unit it writes decided by the marks of its landing, one its author's
-    `rejected` or a conviction decided, and a signed header held without its body, keep only that
+    decides it; a frame every unit it writes decided by its landing's marks or its author's
+    `rejected`, one a conviction decided, and a signed header held without its body, keep only that
     signed header, while it is its author's last frame the end holds, which its `hello` vector
     names, or an undecided frame the end holds with its body names it, and nothing after, its
     verdict kept until every seated device holds it (Kept); a frame that moves a row goes as

@@ -302,7 +302,7 @@ impl Room {
                 values,
                 stage,
                 depth: header.depth(),
-                rejected: false,
+                withdrawn: None,
                 under: 0,
                 placed: 0,
                 principal: Principal::of(header),
@@ -552,7 +552,12 @@ impl Room {
     pub fn relays(&self, header: &Header) -> bool {
         !self.removed.contains(&header.author.account)
             && !self.cut(header.author, header.turn)
-            && !self.rejected((header.author, header.turn))
+            && self
+                .frames
+                .get(&(header.author, header.turn))
+                .is_none_or(|held| {
+                    held.withdrawn.is_none() || held.stage.bodied() && !Self::settled(held)
+                })
             && self.entry(header).is_some_and(|(log, _)| log == header.log)
     }
 

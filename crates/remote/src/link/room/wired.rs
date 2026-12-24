@@ -1,6 +1,6 @@
 //! docs/spec/sync/link.yaml, Framed
 
-use super::types::{Deletion, Message, Named};
+use super::types::{Deletion, Message, Named, Verdict};
 use super::{
     Author, Digest, Domain, Hasher, Head, Header, Marks, Proof, Reader, Reference, Refusal,
     StorageError, Tip, Writer, wire,
@@ -197,12 +197,12 @@ impl Wired {
             Message::Rejected {
                 author,
                 turn,
-                signature,
+                verdict,
             } => {
                 out.u64(REJECTED);
                 author_encode(out, *author);
                 out.u32(*turn);
-                out.raw(signature);
+                verdict.encode(out);
             }
             Message::Holds { author, turn } => {
                 out.u64(HOLDS);
@@ -278,7 +278,7 @@ impl Wired {
             REJECTED => Self::Message(Message::Rejected {
                 author: author_decode(&mut input)?,
                 turn: input.u32()?,
-                signature: input.array::<64>()?,
+                verdict: Verdict::decode(&mut input)?,
             }),
             CHAIN => Self::Message(Message::Chain {
                 headers: input.list(&mut |input| signed_decode(input, room))?,

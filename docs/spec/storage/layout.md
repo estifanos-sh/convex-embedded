@@ -329,8 +329,8 @@ row's:
 - frames: `[RoomFrames][identity][room][author][turn]` → its flags (whether the record holds a
   frame, and whether it is this device's own frame whose record's answer has not come, which
   the settle of that record's push clears in its commit), then the frame's wire form (its signed header's bytes, its signature, and its writes by name where it
-  holds its body) and its author's verdict that names it (a `rejected`'s signature, or a
-  `paired`'s signature and pairs, sync/peers.yaml, Verdict), each where held. A frame decided is rewritten as its header or dropped in place, and a verdict
+  holds its body) and its author's verdict that names it (the op indexes of the units it
+  withdraws, then its signature, sync/peers.yaml, Listed), each where held. A frame decided is rewritten as its header or dropped in place, and a verdict
   outlives its frame until it retires, so the key goes once it holds neither. An author's last
   key is its turn in the room's vector, and the own author's names the turn, chain and fence
   this end resumes at (Forked keeps an author's last header), so no head is kept beside them; a

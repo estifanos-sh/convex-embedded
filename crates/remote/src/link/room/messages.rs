@@ -34,8 +34,8 @@ impl Draft<'_> {
             Message::Rejected {
                 author,
                 turn,
-                signature,
-            } => self.heard(order, link, (author, turn), signature),
+                verdict,
+            } => self.heard(order, link, (author, turn), verdict),
             Message::Holds { author, turn } => self.told_by(order, link, author, turn),
             Message::Lane { up } => self.out.edit(Effect::Lane(link, up)),
             Message::Carried { replica, push } => self.out.edit(Effect::Handed(replica, push)),
@@ -112,10 +112,10 @@ impl Draft<'_> {
             .collect();
         let lacked = order.room.lacks(&held);
         self.greeted_vector(link, held);
+        self.verdicts(order, link);
         for frame in lacked {
             self.cross(order, link, &frame);
         }
-        self.verdicts(order, link);
         for (author, turn, chain) in vector {
             if order
                 .room
@@ -249,30 +249,25 @@ impl Draft<'_> {
         if !self.told.contains_key(&(author, turn)) || !self.reaches(order.room, link) {
             return;
         }
-        let message = match order.facts.verdict(author, turn) {
-            Some(Verdict::Rejected(signature)) => Message::Rejected {
-                author,
-                turn,
-                signature,
-            },
-            None => return,
+        let Some(verdict) = order.facts.verdict(author, turn) else {
+            return;
         };
         self.out.push(Out::Send {
             link,
-            message: Box::new(message),
+            message: Box::new(Message::Rejected {
+                author,
+                turn,
+                verdict,
+            }),
         });
     }
 
     /// docs/spec/sync/peers.yaml, Kept
     pub(super) fn verdicted(&self, order: &mut Order<'_, '_>, author: Author, turn: u32) {
         if self.told.contains_key(&(author, turn))
-            && order.room.header(author, turn).is_some()
-            && matches!(
-                order.facts.verdict(author, turn),
-                Some(Verdict::Rejected(_))
-            )
+            && let Some(verdict) = order.facts.verdict(author, turn)
         {
-            order.room.reject(author, turn);
+            order.room.withdraw((author, turn), &verdict.units);
         }
     }
 
@@ -325,15 +320,16 @@ impl Draft<'_> {
         order: &mut Order<'_, '_>,
         link: u32,
         (author, turn): (Author, u32),
-        signature: [u8; 64],
+        verdict: Verdict,
     ) {
         let Some(digest) = self.received(order, link, (author, turn)) else {
             return;
         };
-        if !self.vouched(link, author, &statement(&digest), &signature) {
+        let said = statement(&digest, &verdict.units);
+        if !self.vouched(link, author, &said, &verdict.signature) {
             return;
         }
-        self.deciding(order, Some(link), (author, turn), signature);
+        self.deciding(order, Some(link), (author, turn), verdict);
         self.acknowledge(link, author, turn);
     }
 
@@ -383,21 +379,6 @@ impl Draft<'_> {
     }
 }
 
-impl Stream {
-    /// docs/spec/sync/peers.yaml, Verdict
-    pub fn decide(
-        &mut self,
-        from: Option<u32>,
-        author: Author,
-        turn: u32,
-        signature: [u8; 64],
-    ) -> Result<bool, storage::StorageError> {
-        Ok(self
-            .lend(|stream, order| stream.deciding(order, from, (author, turn), signature))?
-            .0)
-    }
-}
-
 impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Verdict
     fn decided(
@@ -418,19 +399,38 @@ impl Draft<'_> {
         new
     }
 
-    pub fn deciding(
+    /// docs/spec/sync/peers.yaml, Withdrawn; docs/spec/sync/keys.yaml, Slot
+    pub fn refused(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        principal: Principal,
+        sign: &mut dyn FnMut(&[u8]) -> [u8; 64],
+    ) {
+        let Some((header, _)) = order.room.principal(&principal.writer, principal.counter) else {
+            return;
+        };
+        let (author, turn, digest) = (header.author, header.turn, header.digest);
+        let units = order.room.units(author, turn);
+        if !units.is_empty() {
+            let signature = sign(&statement(&digest, &units));
+            self.deciding(order, None, (author, turn), Verdict { units, signature });
+        }
+        order.room.answered(&principal.writer, principal.counter);
+    }
+
+    fn deciding(
         &mut self,
         order: &mut Order<'_, '_>,
         from: Option<u32>,
         (author, turn): (Author, u32),
-        signature: [u8; 64],
+        verdict: Verdict,
     ) -> bool {
         if !self.decided(order, from, (author, turn)) {
             return false;
         }
-        order.room.reject(author, turn);
+        order.room.withdraw((author, turn), &verdict.units);
         order.facts.keep(&Keep {
-            frames: vec![order.kept((author, turn), Some(Verdict::Rejected(signature)))],
+            frames: vec![order.kept((author, turn), Some(verdict.clone()))],
             facts: Vec::new(),
         });
         self.broadcast(
@@ -439,7 +439,7 @@ impl Draft<'_> {
             &Message::Rejected {
                 author,
                 turn,
-                signature,
+                verdict,
             },
         );
         true
@@ -479,26 +479,6 @@ impl Stream {
     #[must_use]
     pub fn rejections(&self) -> usize {
         self.told.len()
-    }
-
-    /// docs/spec/sync/peers.yaml, Verdict; docs/spec/sync/keys.yaml, Slot
-    pub fn rejected(
-        &mut self,
-        principal: Principal,
-        sign: &mut dyn FnMut(&[u8]) -> [u8; 64],
-    ) -> Result<Moved, storage::StorageError> {
-        Ok(self
-            .lend(|stream, order| {
-                let Some((header, _)) = order.room.principal(&principal.writer, principal.counter)
-                else {
-                    return;
-                };
-                let (author, turn) = (header.author, header.turn);
-                let signature = sign(&statement(&header.digest));
-                stream.deciding(order, None, (author, turn), signature);
-                order.room.answered(&principal.writer, principal.counter);
-            })?
-            .1)
     }
 }
 

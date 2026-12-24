@@ -16,30 +16,34 @@ pub const PROVED: u8 = 1;
 /// docs/spec/sync/peers.yaml, Superseded
 pub type Place = (String, String, String);
 
-/// docs/spec/sync/peers.yaml, Verdict
+/// docs/spec/sync/peers.yaml, Withdrawn
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Verdict {
-    Rejected([u8; 64]),
+pub struct Verdict {
+    pub units: Vec<u32>,
+    pub signature: [u8; 64],
 }
 
 impl Verdict {
-    const REJECTED: u64 = 0;
-
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Writer::with_capacity(66);
-        let Self::Rejected(signature) = self;
-        out.u64(Self::REJECTED);
-        out.raw(signature);
-        out.finish()
+    pub fn encode(&self, out: &mut Writer) {
+        Self::units(out, &self.units);
+        out.raw(&self.signature);
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
-        let mut input = Reader::new(bytes);
-        input.tag(Self::REJECTED + 1)?;
-        let verdict = Self::Rejected(input.array::<64>()?);
-        input.finish()?;
-        Ok(verdict)
+    /// docs/spec/sync/peers.yaml, Listed
+    pub fn units(out: &mut Writer, units: &[u32]) {
+        out.list(units, &mut |out, op| out.u32(*op));
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let at = input.at();
+        let units = input.list(&mut Reader::u32)?;
+        if units.is_empty() || !units.is_sorted_by(|before, after| before < after) {
+            return Err(input.refusal_at(at, "a verdict's units in the frame's order"));
+        }
+        Ok(Self {
+            units,
+            signature: input.array::<64>()?,
+        })
     }
 }
 
@@ -104,7 +108,7 @@ impl Stored {
                     + kept
                         .verdict
                         .as_ref()
-                        .map_or_default(|verdict| verdict.encode().len())
+                        .map_or_default(|verdict| 64 + 4 * verdict.units.len())
             })
             .sum();
         let facts: usize = self.facts.iter().map(|(_, entry)| entry.len()).sum();
@@ -310,14 +314,9 @@ impl Order<'_, '_> {
             if kept.owed {
                 self.room.owe(key.0, key.1);
             }
-            match &kept.verdict {
-                Some(Verdict::Rejected(_)) => {
-                    verdicts.push(key);
-                    if self.room.header(key.0, key.1).is_some() {
-                        self.room.reject(key.0, key.1);
-                    }
-                }
-                None => {}
+            if let Some(verdict) = &kept.verdict {
+                verdicts.push(key);
+                self.room.withdraw(key, &verdict.units);
             }
         }
         self.room.proved();

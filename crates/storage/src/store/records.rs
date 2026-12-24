@@ -1771,7 +1771,14 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     Some(crate::room::framed(&room_header(5), &[9; 64], None)),
                     None,
                 ),
-                (4, None, Some(crate::room::Verdict::Rejected([4; 64]))),
+                (
+                    4,
+                    None,
+                    Some(crate::room::Verdict {
+                        units: vec![0, 2],
+                        signature: [4; 64],
+                    }),
+                ),
             ] {
                 keys.room_frame_write(
                     IDENTITY,

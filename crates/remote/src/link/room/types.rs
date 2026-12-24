@@ -7,7 +7,7 @@ use super::{
 
 pub use storage::room::Motion;
 
-pub use storage::room::Named;
+pub use storage::room::{Named, Verdict};
 
 /// docs/spec/sync/peers.yaml, Ranked, Superseded
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -158,7 +158,7 @@ pub enum Message {
     Rejected {
         author: Author,
         turn: u32,
-        signature: [u8; 64],
+        verdict: Verdict,
     },
     /// docs/spec/sync/peers.yaml, Kept
     Holds { author: Author, turn: u32 },
@@ -171,11 +171,12 @@ pub enum Message {
     },
 }
 
-/// docs/spec/sync/peers.yaml, Verdict
+/// docs/spec/sync/peers.yaml, Listed
 #[must_use]
-pub fn statement(digest: &[u8; 32]) -> Vec<u8> {
-    let mut out = Writer::with_capacity(33);
+pub fn statement(digest: &[u8; 32], units: &[u32]) -> Vec<u8> {
+    let mut out = Writer::new();
     out.byte(ROOM_REJECTED);
     out.raw(digest);
+    Verdict::units(&mut out, units);
     out.finish()
 }

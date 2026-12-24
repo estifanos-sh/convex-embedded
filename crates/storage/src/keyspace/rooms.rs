@@ -10,6 +10,7 @@ use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
 use crate::room::{Fact, Keep, Kept, Stored, Unswitched, Verdict};
+use value::Reader;
 
 const FRAMED: i64 = 1;
 /// docs/spec/storage/layout.md, `RoomKeys`
@@ -80,7 +81,11 @@ impl Keys<'_> {
         let frame = kept.frame.as_deref().unwrap_or_default();
         let flags =
             if kept.frame.is_some() { FRAMED } else { 0 } | if kept.owed { OWED } else { 0 };
-        let verdict = kept.verdict.as_ref().map(Verdict::encode);
+        let verdict = kept.verdict.as_ref().map(|verdict| {
+            let mut out = value::Writer::new();
+            verdict.encode(&mut out);
+            out.finish()
+        });
         let record = Record::with_capacity(frame.len() + 80)
             .int(flags)
             .bytes(frame)
@@ -136,7 +141,7 @@ impl Keys<'_> {
         values.bytes()?;
         values
             .opt_bytes()?
-            .map(|verdict| Verdict::decode(verdict).map_err(|_| corrupt()))
+            .map(|verdict| Reader::whole(verdict, Verdict::decode).map_err(|_| corrupt()))
             .transpose()
     }
 
@@ -415,7 +420,9 @@ impl Keys<'_> {
                 let holds = flags & FRAMED != 0;
                 let frame = values.bytes()?;
                 let verdict = match values.opt_bytes()? {
-                    Some(verdict) => Some(Verdict::decode(verdict).map_err(|_| corrupt())?),
+                    Some(verdict) => {
+                        Some(Reader::whole(verdict, Verdict::decode).map_err(|_| corrupt())?)
+                    }
                     None => None,
                 };
                 stored.frames.push(Kept {

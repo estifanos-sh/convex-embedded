@@ -532,8 +532,8 @@ Quoted:
     returned, not a value the device unsealed, since a handler there holds a keyed audience's value
     only as its envelope and a keyless one's as the plaintext it already stores. Of the device's
     records only those revisions hold it, in its encrypted files (storage/cipher.md), and no frame
-    carries it to a peer: a verdict names its frame and nothing of the answer (sync/peers.yaml,
-    Verdict), and a room's frame holds no revision (sync/peers.yaml, Projected).
+    carries it to a peer: a verdict names its frame and the units it withdraws, and nothing
+    of the answer (sync/peers.yaml, Listed), and a room's frame holds no revision (sync/peers.yaml, Projected).
   from:
     [
       Opened,
