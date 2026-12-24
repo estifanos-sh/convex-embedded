@@ -864,7 +864,7 @@ impl Keys {
                     result: Ok(value),
                 } => moved |= self.read_answered(&key, &value),
                 remote::KeyringAnswer::Appended { id, result } => {
-                    // docs/spec/sync/keys.yaml, Ordered
+                    // docs/spec/sync/keys.yaml, Declined
                     if result.is_ok() {
                         self.woken();
                     }
@@ -879,7 +879,7 @@ impl Keys {
             }
         }
         moved |= self.sendered(&senders, None);
-        // docs/spec/sync/keys.yaml, Ordered
+        // docs/spec/sync/keys.yaml, Ordered, Declined
         moved |= answering && (self.refile() | self.resent());
         if moved {
             let touched: Vec<Digest> = self.touched.iter().copied().collect();

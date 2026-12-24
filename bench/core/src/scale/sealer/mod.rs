@@ -518,7 +518,7 @@ impl Deployment {
             Op::Key { id, .. } => Some(Hex::encode(id)),
             _ => None,
         });
-        // docs/spec/sync/keys.yaml, Ordered
+        // docs/spec/sync/keys.yaml, Filed
         if entries.is_empty() && wraps.is_empty() && stage.is_none() {
             return Ok(filed());
         }
@@ -643,7 +643,7 @@ impl Deployment {
     }
 }
 
-/// The answer of an append of sender records alone (docs/spec/sync/keys.yaml, Ordered).
+/// The answer of an append of sender records alone (docs/spec/sync/keys.yaml, Filed).
 fn filed() -> Value {
     let mut answer = value::Object::with_capacity(1);
     answer.insert("filed", Value::Boolean(true));

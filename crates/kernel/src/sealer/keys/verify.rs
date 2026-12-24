@@ -180,7 +180,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Declined
     pub(super) fn woken(&mut self) {
         for (.., resend) in &mut self.resending {
             if *resend == Resend::Append {
@@ -189,7 +189,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Declined
     pub(super) fn resent(&mut self) -> bool {
         let (resending, dormant): (Vec<_>, Vec<_>) = std::mem::take(&mut self.resending)
             .into_iter()
@@ -202,7 +202,7 @@ impl Keys {
         self.resend(resending)
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Unfiled
     pub(super) fn resend(&mut self, unsent: Vec<(KeyringUnsent, Vec<u8>)>) -> bool {
         let mut moved = false;
         for (unsent, bytes) in unsent {

@@ -1,7 +1,7 @@
 /-!
 # A push waits for the sender records it seals under, and a refused record refuses it
 
-The executable model of `docs/spec/sync/keys.yaml, Ordered`: what a device's store and driver keep of
+The executable model of `docs/spec/sync/keys.yaml, Withheld, Declined, Stubbed, Filed`: what a device's store and driver keep of
 its sender records, its queued pushes and what the deployment decided of each.
 
 A run that seals under a key the deployment never filed draws that key's sender record, which a

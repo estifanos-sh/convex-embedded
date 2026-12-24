@@ -307,7 +307,7 @@ pub(crate) struct Sealer {
     forged: u64,
     shape: u64,
     unopened: u64,
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Withheld
     unsent: Option<Unsent>,
     /// docs/spec/sync/keys.yaml, Borne
     queue: queue::Queue,
@@ -2753,7 +2753,7 @@ impl Sealer {
         Ok(moved)
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Withheld
     fn unsent_turn(
         &mut self,
         store: &storage::Step<'_>,
@@ -2766,7 +2766,7 @@ impl Sealer {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Withheld
     fn unsent_open(&mut self, store: &storage::Step<'_>) -> Result<(), storage::StorageError> {
         let Some(partition) = self.stood.as_deref() else {
             return Ok(());
@@ -3298,7 +3298,7 @@ fn written<'a>(
     written
 }
 
-/// docs/spec/sync/keys.yaml, Ordered
+/// docs/spec/sync/keys.yaml, Withheld
 fn sealers(
     store: &storage::Step<'_>,
     push: &storage::push::Push,
@@ -3529,7 +3529,7 @@ fn rekeyable(keys: &Keys, audience: (&str, &str), user: &str) -> Result<(), Fail
     }
 }
 
-/// docs/spec/sync/keys.yaml, Ordered
+/// docs/spec/sync/keys.yaml, Withheld
 fn draw<T>(
     keys: &mut Keys,
     store: &storage::Step<'_>,

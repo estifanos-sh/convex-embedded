@@ -1,4 +1,4 @@
-//! docs/spec/sync/keys.yaml, Ordered, Borne
+//! docs/spec/sync/keys.yaml, Unfiled, Withheld, Borne
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -35,7 +35,7 @@ struct Held {
     outboxed: Option<BTreeSet<Carrier>>,
 }
 
-/// docs/spec/sync/keys.yaml, Ordered
+/// docs/spec/sync/keys.yaml, Unfiled, Declined
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sent {
     Taken,
@@ -44,7 +44,7 @@ enum Sent {
     Unanswered,
 }
 
-/// docs/spec/sync/keys.yaml, Ordered
+/// docs/spec/sync/keys.yaml, Unfiled, Withheld
 pub(crate) struct Unsent {
     partition: String,
     sending: BTreeMap<u64, (KeyringUnsent, Vec<u8>)>,
@@ -53,7 +53,7 @@ pub(crate) struct Unsent {
     parked: BTreeMap<Carrier, Vec<(KeyringUnsent, Vec<u8>)>>,
     /// docs/spec/sync/keys.yaml, Borne
     trailing: Vec<KeyringUnsent>,
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Declined
     undecided: Vec<(KeyringUnsent, Vec<u8>)>,
     appends: Vec<KeyringAppend>,
     next: u64,
@@ -63,14 +63,14 @@ pub(crate) struct Unsent {
     flying: BTreeMap<u64, Digest>,
     /// docs/spec/sync/keys.yaml, Borne
     owed: BTreeSet<Digest>,
-    /// docs/spec/sync/keys.yaml, Ordered; docs/spec/storage/end.md, Failed
+    /// docs/spec/sync/keys.yaml, Unfiled; docs/spec/storage/end.md, Failed
     unkept: Box<KeyringsHeld>,
     /// docs/spec/sync/sealer.yaml, Turn; docs/spec/storage/end.md, Failed
     untold: bool,
 }
 
 impl Unsent {
-    /// docs/spec/sync/keys.yaml, Ordered, Borne
+    /// docs/spec/sync/keys.yaml, Unfiled, Borne
     pub(crate) fn open(store: &storage::Step<'_>, partition: &str) -> Result<Self, StorageError> {
         let held = store.keyrings().held(partition)?;
         let again = held.unanswered();
@@ -147,7 +147,7 @@ impl Unsent {
         Ok(Some((root, Root { carrier, calls })))
     }
 
-    /// docs/spec/sync/keys.yaml, Borne, Ordered
+    /// docs/spec/sync/keys.yaml, Borne, Unfiled
     fn carried(
         &self,
         store: &storage::Step<'_>,
@@ -226,7 +226,7 @@ impl Unsent {
         &self.partition
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Withheld
     #[must_use]
     pub(crate) fn holds(&self) -> bool {
         !self.sending.is_empty()
@@ -236,7 +236,7 @@ impl Unsent {
             || !self.undecided.is_empty()
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered, Borne
+    /// docs/spec/sync/keys.yaml, Unfiled, Borne
     pub(crate) fn appends(
         &mut self,
         store: &storage::Step<'_>,
@@ -294,7 +294,7 @@ impl Unsent {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Unfiled, Declined
     pub(crate) fn answered(
         &mut self,
         store: &storage::Step<'_>,
@@ -315,7 +315,7 @@ impl Unsent {
                 KeyringAnswer::Unanswered { id } => (id, Sent::Unanswered),
                 KeyringAnswer::Read { .. } | KeyringAnswer::Restarted => continue,
             };
-            // docs/spec/sync/keys.yaml, Ordered
+            // docs/spec/sync/keys.yaml, Declined
             if sent == Sent::Taken {
                 self.again.extend(self.undecided.drain(..));
             }
@@ -341,7 +341,7 @@ impl Unsent {
         Ok(std::mem::take(&mut self.untold))
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Filed
     fn took(&self, id: u64, value: &Value) -> Sent {
         let filed = Appended::decode(value) == Some(Appended::Filed);
         let sender = self.sending.contains_key(&id);
@@ -365,13 +365,13 @@ impl Unsent {
     }
 }
 
-/// docs/spec/sync/keys.yaml, Ordered
+/// docs/spec/sync/keys.yaml, Unfiled
 #[cfg(feature = "counters")]
 pub struct Resent(Unsent, Queue);
 
 #[cfg(feature = "counters")]
 impl Resent {
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Unfiled
     pub fn open(store: &storage::EmbeddedStore, partition: &str) -> Result<Self, StorageError> {
         crate::broken::stepped(store, |step| Unsent::open(step, partition))
             .map(|unsent| Self(unsent, Queue::default()))
@@ -392,7 +392,7 @@ impl Resent {
         })
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Unfiled, Declined
     pub fn answered(
         &mut self,
         store: &storage::EmbeddedStore,

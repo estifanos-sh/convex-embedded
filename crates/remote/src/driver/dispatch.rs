@@ -545,7 +545,7 @@ struct Limit {
 /// docs/spec/fields/log.yaml, Refused, Unshown
 const UNKEYED: &str = "a collaborative field's write was refused before it was keyed";
 
-/// docs/spec/sync/keys.yaml, Ordered
+/// docs/spec/sync/keys.yaml, Stubbed
 const UNFILED: &str = "the deployment refused the sender record this write is sealed under";
 
 /// docs/spec/sync/remote.yaml, Batched
@@ -2455,7 +2455,7 @@ impl PushLane {
             {
                 break;
             }
-            // docs/spec/sync/keys.yaml, Ordered
+            // docs/spec/sync/keys.yaml, Withheld
             let order = Order::read(store, borne, &envelope, &files)?;
             if order == Order::Held {
                 break;
@@ -3040,7 +3040,7 @@ pub fn stored<'v>(
     files
 }
 
-/// docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/seal.yaml, Enveloped
+/// docs/spec/sync/keys.yaml, Withheld; docs/spec/sync/seal.yaml, Enveloped
 pub fn handles(
     args: &::value::Value,
     sealed: &[storage::SealedImage],
@@ -3064,7 +3064,7 @@ pub fn handles(
         .collect()
 }
 
-/// docs/spec/sync/keys.yaml, Ordered
+/// docs/spec/sync/keys.yaml, Withheld, Stubbed
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Order {
     Free,
@@ -3073,7 +3073,7 @@ enum Order {
 }
 
 impl Order {
-    /// docs/spec/sync/keys.yaml, Ordered, Borne
+    /// docs/spec/sync/keys.yaml, Withheld, Borne
     fn read(
         store: &storage::Step<'_>,
         borne: &super::keyrings::Borne,

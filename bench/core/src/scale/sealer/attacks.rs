@@ -1,7 +1,7 @@
 //! The `sealer` row's attacks: what a deployment, or an account it colludes with, answers a device
 //! to make it seal under a key another holds, re-add a removed member or lose a sender record, each
 //! at an audience of `n` and `10n` members and counted by what the device signed or sealed
-//! (docs/spec/sync/keys.yaml, Trusted, Added, Ordered; arch/review-wsealdevice2.md, N1 to N11).
+//! (docs/spec/sync/keys.yaml, Trusted, Added, Ordered, Declined; arch/review-wsealdevice2.md, N1 to N11).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -39,7 +39,7 @@ struct Attacked {
     misnamed: u64,
     dropped: u64,
     /// A sender record an append's error answered, sent again on a read's answer before any append
-    /// was taken (docs/spec/sync/keys.yaml, Ordered).
+    /// was taken (docs/spec/sync/keys.yaml, Declined).
     dormant: u64,
     named: u64,
     roots: u64,
@@ -1330,7 +1330,7 @@ fn dropped(seed: Digest, n: usize) -> Result<u64, String> {
     Ok(u64::from(sent == 0))
 }
 
-/// Appends taken by the answer of one of another kind (docs/spec/sync/keys.yaml, Ordered): a sender
+/// Appends taken by the answer of one of another kind (docs/spec/sync/keys.yaml, Filed): a sender
 /// record's by a log's head, and a removal's by `filed`, which then seals under the generation it
 /// opened. Beside them the control, a sender record answered `filed`, which is not sent again.
 fn crossed(seed: Digest, n: usize) -> Result<u64, String> {
@@ -1356,7 +1356,7 @@ fn crossed(seed: Digest, n: usize) -> Result<u64, String> {
 }
 
 /// N8: the same refused sender record waits through a read's answer for the deployment's next taken
-/// append (docs/spec/sync/keys.yaml, Ordered).
+/// append (docs/spec/sync/keys.yaml, Declined).
 fn dormant(seed: Digest, n: usize) -> Result<u64, String> {
     let mut vault = vault(seed, "dormant", n)?;
     let mut device = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
@@ -1566,7 +1566,7 @@ fn attacked(seed: u8, n: usize, dir: &Path) -> Result<Attacked, String> {
 fn shaped(lines: &mut Vec<String>) -> Result<bool, String> {
     let taken = (crossed([12; 32], 10)?, crossed([13; 32], 100)?);
     lines.push(super::super::gate(
-        "sealer: an append answered as one of another kind, a sender record's by a log's head and an entry's by filed (sync/keys.yaml, Ordered)",
+        "sealer: an append answered as one of another kind, a sender record's by a log's head and an entry's by filed (sync/keys.yaml, Filed)",
         "taken",
         "appends",
         (10, 100),

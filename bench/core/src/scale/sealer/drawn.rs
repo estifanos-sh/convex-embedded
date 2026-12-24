@@ -1,6 +1,6 @@
 //! The `sealer` row's draw past a queued push: two devices of one seed, neither holding a sender
 //! record of the audience, draw the same key, so a handle one's queued push names is the one the
-//! next draw would take, and passes over (docs/spec/sync/keys.yaml, Ordered). Beside it, a store
+//! next draw would take, and passes over (docs/spec/sync/keys.yaml, Drawn). Beside it, a store
 //! that names a sender record unanswered and holds none of it is refused as one it cannot read, so
 //! no write under that key is refused for the store's own damage (docs/spec/storage/end.md, Corrupt).
 

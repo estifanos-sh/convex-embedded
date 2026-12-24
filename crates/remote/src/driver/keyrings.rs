@@ -100,7 +100,7 @@ pub struct KeyringRefusal {
     pub refusal: Option<String>,
     pub message: String,
     pub removed: Option<Value>,
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Declined
     pub sender_refused: bool,
 }
 
@@ -175,7 +175,7 @@ impl Borne {
             .collect()
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Withheld
     pub(crate) fn roots(&self, inserts: &[crate::push::InsertRef]) -> Vec<[u8; 32]> {
         self.parked
             .values()

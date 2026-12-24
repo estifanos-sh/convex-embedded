@@ -1471,7 +1471,7 @@ export const divulged = replicated.mutation({
 });
 
 /** `count` secrets of `vault`, each paid the one sealed `pay`: the `moved` row's cost run, whose
- * sealed values all name one sender (docs/spec/sync/keys.yaml, Ordered). */
+ * sealed values all name one sender (docs/spec/sync/keys.yaml, Withheld). */
 export const stock = replicated.mutation({
   args: { vault: v.id("vaults"), count: v.number(), pay: sealedPay },
   handler: async (ctx, { vault, count, pay }) => {

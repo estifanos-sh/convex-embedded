@@ -295,7 +295,7 @@ impl Client {
         self.driver.key(watches.turn(now), key);
     }
 
-    /// docs/spec/sync/peers.yaml, Return; docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/peers.yaml, Return; docs/spec/sync/keys.yaml, Withheld
     pub(crate) fn share(
         &mut self,
         now: Time,

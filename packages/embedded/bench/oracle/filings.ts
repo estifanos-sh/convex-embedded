@@ -4,7 +4,7 @@
  * senders filed by the append a push makes (docs/spec/fields/sealed.yaml, Named). Each case is a
  * story of one uploader's file, told to a caller at its end; plain Convex seals no file, so no
  * control of it exists. Beside them, what an append of a sender record the keyring holds answers
- * its caller (docs/spec/sync/keys.yaml, Ordered).
+ * its caller (docs/spec/sync/keys.yaml, Filed).
  */
 import { Hex } from "../../src/lib/digest";
 import { writeSender } from "../../src/lib/sealed";
@@ -431,7 +431,7 @@ process.stdout.write(
 process.stdout.write(
   `gate ${JSON.stringify({
     item: "",
-    gate: "filings: a sender record the keyring holds, sent again, answered filed alone to the user whose append filed it, seated or removed since, and to no other out of the keyring, who is refused as one asking a keyring that does not exist (sync/keys.yaml, Ordered)",
+    gate: "filings: a sender record the keyring holds, sent again, answered filed alone to the user whose append filed it, seated or removed since, and to no other out of the keyring, who is refused as one asking a keyring that does not exist (sync/keys.yaml, Filed)",
     unit: `records sent again of ${AGAIN.length}`,
     n: AGAIN.length,
     m: AGAIN.length,

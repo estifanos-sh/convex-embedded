@@ -38,6 +38,8 @@ import type {
   Hosted,
   Invited,
   Keyring as Log,
+  Declined,
+  Filed,
   Ordered,
   Paged,
   Reappended,
@@ -123,7 +125,7 @@ export const appendValidator = () =>
   });
 export const headValidator = () =>
   v.object({ root: v.string(), head: v.string(), length: v.number() });
-/** {@link Appended}, {@link Ordered} */
+/** {@link Appended}, {@link Ordered}, {@link Filed} */
 export const orderedValidator = () =>
   v.union(headValidator(), v.object({ filed: v.literal(true) }));
 export const entryValidator = () => v.object({ at: v.number(), bytes: v.bytes() });
@@ -283,7 +285,7 @@ export class Keyrings {
     const joining = first?.entry.body.op.op === "invited";
     if (joining && (entries.length !== 1 || call.stage !== undefined))
       throw refused("an `Invited` beside other entries of its call");
-    // {@link Ordered}
+    // {@link Filed}
     const sending =
       entries.length === 0 &&
       call.wraps.length === 0 &&
@@ -300,7 +302,7 @@ export class Keyrings {
         ? { head: await this.#audience(call.root), seat: "member" as const, named: undefined }
         : await this.#stood(call.principal, call.root, refuse);
     const { head, seat } = admitted;
-    // {@link Ordered}
+    // {@link Filed}
     if (
       sending &&
       (seat === undefined || head.status.kind === "reaped") &&
@@ -1762,7 +1764,7 @@ export class Keyrings {
       await Filings.file(ctx.db, { user, handle, table, row, seated });
   }
 
-  /** {@link Ordered} */
+  /** {@link Filed} */
   async #refiled(
     { principal: user, senders }: Pick<Append, "principal" | "senders">,
     { _id: keyring, table, row }: Head,
@@ -1816,7 +1818,7 @@ export class Keyrings {
       await ctx.db.insert("senders", { keyring, ...sender });
       return;
     }
-    // docs/spec/sync/keys.yaml, Ordered
+    // docs/spec/sync/keys.yaml, Declined
     if (!Keyrings.#same(held, sender)) throw refuse(`a second sender record ${sender.sender}`);
   }
 
@@ -1963,7 +1965,7 @@ export class Keyrings {
   }
 }
 
-/** {@link Ordered} */
+/** {@link Declined} */
 type Refuse = typeof refused | typeof senderRefused;
 
 function refused(message: string) {

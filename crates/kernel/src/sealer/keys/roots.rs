@@ -25,7 +25,7 @@ pub(crate) enum Barred {
 }
 
 impl Keys {
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Unfiled
     pub(super) fn send(&mut self, unsent: &KeyringUnsent, bytes: Vec<u8>) {
         let mut entry = Object::with_capacity(3);
         entry.insert("key", text(&Hex::encode(&unsent.key)));

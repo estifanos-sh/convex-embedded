@@ -213,7 +213,7 @@ impl Keys {
             .min_by_key(Vec::len)
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Drawn
     pub(super) fn apart<Named>(
         handles: &std::collections::BTreeMap<[u8; HANDLE], Named>,
         entropy: &mut Entropy,

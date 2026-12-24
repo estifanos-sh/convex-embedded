@@ -10,7 +10,7 @@ use super::{
     sender_of, unordered, unrootable, unrun, walk,
 };
 
-/// docs/spec/sync/keys.yaml, Ordered
+/// docs/spec/sync/keys.yaml, Ordered, Filed
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Appended {
     Ordered { tip: Digest, length: u64 },
@@ -31,7 +31,7 @@ impl Appended {
 }
 
 impl Keys {
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Filed
     pub(super) fn shaped(&self, answer: KeyringAnswer) -> KeyringAnswer {
         match answer {
             KeyringAnswer::Appended {
@@ -173,7 +173,7 @@ impl Keys {
         self.reowe(rooting.owed);
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Declined
     pub(super) fn unfile(&mut self, unsent: KeyringUnsent) {
         if let Some(id) = fixed::<KEY_ID>(&unsent.sender) {
             if let Some(audience) = self.audience(&unsent.root)
@@ -189,7 +189,7 @@ impl Keys {
         self.unkept.refused.push(unsent);
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Ordered, Declined
     pub(super) fn append_answered(
         &mut self,
         id: u64,

@@ -34,5 +34,5 @@
   "entropy": 70,
   "seeds": [70],
   "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
-  "cause": "seed 70: device 0, unslotted after making a private space, holds its queue until its keys load: the space's first Key trails until they do, and the device's sender record under that generation trails the Key (docs/spec/sync/keys.yaml, Borne), so the page made in the space, which seals under that record, and the retype queued behind it wait (docs/spec/sync/keys.yaml, Ordered) and land after the relaunch; to end: an unslotted device sends its root's trailing calls from the bytes it signed and kept (coordinator, 2026-12-23, once E1 agrees)"
+  "cause": "seed 70: device 0, unslotted after making a private space, holds its queue until its keys load: the space's first Key trails until they do, and the device's sender record under that generation trails the Key (docs/spec/sync/keys.yaml, Borne), so the page made in the space, which seals under that record, and the retype queued behind it wait (docs/spec/sync/keys.yaml, Withheld) and land after the relaunch; to end: an unslotted device sends its root's trailing calls from the bytes it signed and kept (coordinator, 2026-12-23, once E1 agrees)"
 }

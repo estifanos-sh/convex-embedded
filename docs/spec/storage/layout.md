@@ -667,7 +667,7 @@ The keyrings a device holds, each as the deployment answered it and the device v
   sender record the deployment has not answered, sent again at each open, or `1`, one it refused,
   whose key seals nothing more; under the hex digits of its sender handle first, so a push finds
   the records its sealed values name by their envelopes' handles (docs/spec/sync/keys.yaml,
-  Ordered);
+  Unfiled, Declined, Withheld);
 - pins: `[Keyrings][5][principal][user]` → the account root this device first took for
   another user, never moved (docs/spec/sync/keys.yaml, Appended, Trusted).
 - deleted: `[Keyrings][6][principal][table][row][user]` → the membership row delivered deleted

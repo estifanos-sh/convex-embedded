@@ -381,7 +381,7 @@ impl Core {
         if self.store.ended() {
             drop(client.keyring_answers());
         }
-        // docs/spec/sync/keys.yaml, Ordered
+        // docs/spec/sync/keys.yaml, Withheld
         if let Some(withheld) = shared {
             let sealer = &mut self.outbox.sealer;
             let again = (self.broken).read(&self.store, &mut self.budgets.withheld, |step| {

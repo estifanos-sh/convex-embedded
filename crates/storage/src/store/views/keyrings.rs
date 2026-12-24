@@ -31,7 +31,7 @@ impl Keyrings<'_> {
         })
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Withheld
     pub fn unsent_roots(
         &self,
         principal: &str,
@@ -43,7 +43,7 @@ impl Keyrings<'_> {
         })
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Withheld
     pub fn unsent_any(&self, principal: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             txn.driver

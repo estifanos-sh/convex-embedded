@@ -92,7 +92,7 @@ pub struct KeyringUnsent {
     pub sender: String,
 }
 
-/// docs/spec/sync/keys.yaml, Ordered
+/// docs/spec/sync/keys.yaml, Unfiled, Declined
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SenderState {
     Unanswered,
@@ -224,7 +224,7 @@ pub struct KeyringsHeld {
     pub owed: Vec<KeyringOwed>,
     pub cleared: Vec<KeyringOwed>,
     pub unsent: Vec<KeyringUnsent>,
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Unfiled, Declined
     pub refused: Vec<KeyringUnsent>,
     pub sent: Vec<KeyringUnsent>,
     pub pins: Vec<KeyringPin>,
@@ -256,7 +256,7 @@ pub struct KeyringsHeld {
 }
 
 impl KeyringsHeld {
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Unfiled
     #[must_use]
     pub fn unanswered(&self) -> Vec<(KeyringUnsent, Vec<u8>)> {
         let unsent: std::collections::BTreeSet<_> = self
@@ -478,7 +478,7 @@ impl Keys<'_> {
         self.delete(key);
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Unfiled
     fn keyrings_unsent_key(
         &self,
         principal: &str,
@@ -506,7 +506,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Withheld
     pub(crate) fn keyrings_unsent_any(&self, principal: &str) -> Result<bool, StorageError> {
         let mut any = false;
         self.range(
@@ -811,7 +811,7 @@ impl Keys<'_> {
         )
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Withheld
     pub(crate) fn keyrings_unsent_roots(
         &self,
         principal: &str,
@@ -917,7 +917,7 @@ impl Keys<'_> {
                 key,
                 sender: fields.text()?,
             };
-            // docs/spec/sync/keys.yaml, Ordered; docs/spec/storage/end.md, Corrupt
+            // docs/spec/sync/keys.yaml, Unfiled; docs/spec/storage/end.md, Corrupt
             let named = (record.root, record.key, record.sender.as_str());
             held.senders
                 .binary_search_by(|held| (held.root, held.key, held.sender.as_str()).cmp(&named))

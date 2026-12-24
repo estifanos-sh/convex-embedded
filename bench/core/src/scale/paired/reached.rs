@@ -1,5 +1,5 @@
 //! `reached <bench pack> <socket> [dir]`: an invitee draws no sender record before his `Invited`
-//! is answered, so no append of his waits on it (docs/spec/sync/keys.yaml, Ordered, Invited), over
+//! is answered, so no append of his waits on it (docs/spec/sync/keys.yaml, Withheld, Invited), over
 //! the bench application's deployment in process as `paired.rs` plays it. Bob unlocks Alice's
 //! invite and seals a memo at once: his device holds no Key of the vault until his `Invited` is
 //! ordered and wrapped to him, so it refuses the write and draws no record.

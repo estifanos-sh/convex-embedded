@@ -384,7 +384,7 @@ export class Room {
     return rows.filter(({ state }) => state === "superseded").length;
   }
 
-  /** {@link Audience}; docs/spec/sync/keys.yaml, Ordered */
+  /** {@link Audience}; docs/spec/sync/keys.yaml, Withheld */
   async moved(sealed: readonly SealedHandle[]): Promise<void> {
     for (const { table, row, handle } of sealed) {
       const current = await this.ctx.db

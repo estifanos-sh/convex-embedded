@@ -40,7 +40,7 @@ import type {
   Store,
   Typed,
 } from "../../../../docs/spec/errors/codes.yaml";
-import type { Appended, Ordered } from "../../../../docs/spec/sync/keys.yaml";
+import type { Appended, Declined } from "../../../../docs/spec/sync/keys.yaml";
 import type { Held, Unsupported } from "../../../../docs/spec/storage/opfs.md";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 
@@ -598,7 +598,7 @@ export function removedRefused<Removed extends Value>(
   return built(new ConvexError({ code: "EMBEDDED_INVALID_ARGUMENT", message, removed }));
 }
 
-/** {@link Hosted} {@link Ordered} */
+/** {@link Hosted} {@link Declined} */
 export function senderRefused(
   message: string,
 ): ConvexError<{ code: "EMBEDDED_INVALID_ARGUMENT"; message: string; sender: "refused" }> {

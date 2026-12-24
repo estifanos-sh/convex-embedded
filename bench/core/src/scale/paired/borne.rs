@@ -8,7 +8,7 @@
 //! once a vault however many of its memberships the run inserts, and online as offline; a seat a
 //! nested call made that threw, caught, holds back nothing. Her first seal in a vault the
 //! deployment inserted, by moving her memo there, waits for her sender record, and the write after
-//! it settles (docs/spec/sync/keys.yaml, Ordered). A push the deployment fails untyped while her
+//! it settles (docs/spec/sync/keys.yaml, Withheld). A push the deployment fails untyped while her
 //! first seal's sender record is on its way leaves the session with that append unanswered; the
 //! session's replay sends it again on rejoin, it is answered as held, and a sealed or an ordinary
 //! write after it settles (docs/spec/sync/push.yaml, Resent). Only a sealed push sent ahead of its own

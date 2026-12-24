@@ -235,7 +235,7 @@ impl Keys {
         Ok((bound, at, key))
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Unfiled
     pub(super) fn file_sender(
         &mut self,
         name: &(String, String),
@@ -279,7 +279,7 @@ impl Keys {
         self.unkept.unsent.push(unsent);
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Withheld
     pub(crate) fn drawn(&mut self, store: &storage::Step<'_>) -> Result<(), storage::StorageError> {
         if self.unkept.unsent.is_empty() {
             return Ok(());

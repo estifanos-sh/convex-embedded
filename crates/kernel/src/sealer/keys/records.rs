@@ -51,7 +51,7 @@ impl Keys {
         named.extend(self.roots.get(root).cloned());
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Drawn
     pub(crate) fn sealed_under(&mut self, handles: BTreeSet<[u8; HANDLE]>) {
         for handle in handles {
             self.handles.entry(handle).or_default();

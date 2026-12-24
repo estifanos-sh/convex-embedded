@@ -1644,102 +1644,127 @@ Ordered:
     included, joins its log, its store and every check it verifies only once the deployment orders
     it, the append's answer naming it the head past the tip it was signed on or a read of the log
     holding it there, whatever that read holds past it: an append whose entries the log holds at
-    their places is ordered when its answer comes, another device's entries behind them and all,
-    and the device signs nothing more
-    on that log while its append is unanswered or the log it holds is shorter than the deployment
-    last answered. An append answered otherwise, an `Add` the log already holds from another device
-    or a `prev` the head has moved past, leaves its entries out: the device reads the deployment's
-    log in their place and owes again what that log does not hold (Owed), so two member devices
-    adding one user at once hold one log, the deployment's. A device signs only on its log's
-    verified tip, with every entry it holds verified; the memberships an ordered append carries are
-    paid, and the generation it opens is taken at the ordinal the verified log gives it, only once
-    the log verifies through it, and owed again if the log refuses it or splits. A stop is neither:
-    a keyring stopped past an ordered append, before its log verifies through the append, verifies
-    through it as an active one does, its memberships paid and its generation taken, in whichever
-    order the append's answer and the stop come, and owes them again only where its log, verified
-    again, ends short of the append (Split) with no account's log awaited: while its verification
-    waits on an account's log (Anchored) it holds the append as an active keyring does, and pays or
-    owes it once that log is answered. The length an
-    append's answer names bounds signing only until a read of the log answers a shorter one. A root
-    whose append a session ended unanswered (sync/remote.yaml, Ended) is neither torn down nor signed
+    their places is ordered when its answer comes, another device's entries behind them and all, and
+    the device signs nothing more on that log while its append is unanswered or the log it holds is
+    shorter than the deployment last answered. An append answered otherwise, an `Add` the log
+    already holds from another device or a `prev` the head has moved past, leaves its entries out:
+    the device reads the deployment's log in their place and owes again what that log does not hold
+    (Owed), so two member devices adding one user at once hold one log, the deployment's. A device
+    signs only on its log's verified tip, with every entry it holds verified; the memberships an
+    ordered append carries are paid, and the generation it opens is taken at the ordinal the
+    verified log gives it, only once the log verifies through it, and owed again if the log refuses
+    it or splits. A stop is neither: a keyring stopped past an ordered append, before its log
+    verifies through the append, verifies through it as an active one does, its memberships paid and
+    its generation taken, in whichever order the append's answer and the stop come, and owes them
+    again only where its log, verified again, ends short of the append (Split) with no account's log
+    awaited: while its verification waits on an account's log (Anchored) it holds the append as an
+    active keyring does, and pays or owes it once that log is answered. The length an append's
+    answer names bounds signing only until a read of the log answers a shorter one. A root whose
+    append a session ended unanswered (sync/remote.yaml, Ended) is neither torn down nor signed
     again: the device reads its log, a log holding the whole root orders it, and otherwise the calls
     carrying it are sent again as they were signed, past those the log already holds, the part a
     read answered left to the root until it is ordered, never filed as a log of its own. The calls
     carrying an audience's root stay in its store, with the memberships they pay, until the
     deployment orders or refuses the root, and an open finds the root as a session's end leaves it,
     so a value sealed under a root this device minted opens across a restart, and a keyless root,
-    which seals nothing, joins this device's log from its signing for any row, as a minted root
-    does (fields/sealed.yaml, Unkeyed); any other
-    append a session ended unanswered is answered as one the log may hold: an entry's log is read
-    before the device signs on it again, its entries ordered if the log holds them, sent again as
-    they were while the log's tip is the one they were signed on and the log active, an `Invite` among
-    them answered under its new send (Invited), and owed again once the tip moved past it without
-    them or the log split or stopped (Condition), and a sender record or a join filing is sent again with
-    the deployment's next answer, a staging page staged again. A root
-    the deployment refuses, minted or hosted, is not signed again until a `find` answer names a
-    root of its name or the store opens again, an unrooted answer keeping the refusal, and a seal
-    or open of its audience meanwhile is refused unheld; a
-    refused read of the device's own account roots nothing until an answer of it arrives. Each
-    membership a device owes stays in its store until the deployment answers its append
-    successfully, and each of its own sender records until the deployment files it or, refused, as long as
-    the device keeps its key or a push names its handle, each owed or sent again at each open while unanswered, so a
-    restart loses neither (principles.NoLoss), and each of its appends to an audience's log until
-    the deployment answers it, sent again as it was while the log's tip is the one it was signed
-    on (Succeeded), the pages staging its generation sent again ahead of it (Paged): a membership
-    from each queued push's images as the
-    queue holds them whole, one its device already settled owed no more by the membership row,
-    whether a removal, the user it names and the push that owed it, so every later move of one row, back to an earlier user included, is owed, and a sender record from the bytes the store holds of it, whether or
-    not its audience's log verifies at that open. An append's error that states `sender: refused` is the component's decision on the record, read
+    which seals nothing, joins this device's log from its signing for any row, as a minted root does
+    (fields/sealed.yaml, Unkeyed); any other append a session ended unanswered is answered as one
+    the log may hold: an entry's log is read before the device signs on it again, its entries
+    ordered if the log holds them, sent again as they were while the log's tip is the one they were
+    signed on and the log active, an `Invite` among them answered under its new send (Invited), and
+    owed again once the tip moved past it without them or the log split or stopped (Condition), and
+    a join filing is sent again with the deployment's next answer, a staging page staged again. A
+    root the deployment refuses, minted or hosted, is not signed again until a `find` answer names a
+    root of its name or the store opens again, an unrooted answer keeping the refusal, and a seal or
+    open of its audience meanwhile is refused unheld; a refused read of the device's own account
+    roots nothing until an answer of it arrives. Each membership a device owes stays in its store
+    until the deployment answers its append successfully, and each of its appends to an audience's
+    log until the deployment answers it, each owed or sent again at each open while unanswered, so a
+    restart loses neither (principles.NoLoss): an append as it was while the log's tip is the one it
+    was signed on (Succeeded), the pages staging its generation sent again ahead of it (Paged), and
+    a membership from each queued push's images as the queue holds them whole, one its device
+    already settled owed no more by the membership row, whether a removal, the user it names and the
+    push that owed it, so every later move of one row, back to an earlier user included, is owed.
+  from: [Appended, Added, Split, principles.Deterministic, principles.NoLoss]
+
+Unfiled:
+  rule: >-
+    A device keeps each of its own sender records in its store until the deployment files it or,
+    refused (Declined), as long as the device keeps its key or a push names its handle, and sends it
+    again at each open while unanswered, from the bytes the store holds of it, whether or not its
+    audience's log verifies at that open, so a restart loses none (principles.NoLoss). One a session
+    ended unanswered (sync/remote.yaml, Ended) is sent again with the deployment's next answer.
+  from: [Ordered, sync/remote.Ended, principles.NoLoss]
+
+Declined:
+  rule: >-
+    An append's error that states `sender: refused` is the component's decision on the record, read
     from the keyring as it answers: the caller holds no seat in it, none stands under its root, or
     the record is malformed, of no generation or a second one of its id. A record is sent only once
     its root is answered, so none of these is a root still on its way. Any other error, a reset or
     another wire contract standing (sync/reset.md, Refused), a caller signed out or an untyped
-    failure, decides nothing: the record is sent
-    again with the deployment's next answer that takes an append, never on that error itself
-    (principles.Events). A refused record is kept refused, in the commit that takes the answer, its
-    key opening what its author wrote and sealing nothing more, and is never sent again; a refused root refuses the records under it.
+    failure, decides nothing: the record is sent again with the deployment's next answer that takes
+    an append, never on that error itself (principles.Events). A refused record is kept refused, in
+    the commit that takes the answer, its key opening what its author wrote and sealing nothing
+    more, and is never sent again; a refused root refuses the records under it.
+  from: [Unfiled, Appended, principles.Events, principles.Typed]
+
+Stubbed:
+  rule: >-
     A push sealing under a refused record goes in its place as a stub, its identity and
     `EMBEDDED_REJECTED` and none of its values (sync/push.yaml, Refused), so its caller hears the
     refusal, its device keeps it as a `rejected` revision (mutations/revisions.yaml, Kept) and the
     pushes behind it go on. An account seated again has lost the writes refused while it was out,
-    and seals its next under a key of its own. A sealed value names its key by its handle alone
-    (sync/seal.yaml, Enveloped), so a draw takes no key whose handle a key the store holds a record
-    of has, nor one a value or file names of the pushes queued as its keys load or a reopen queues
-    them again, and a refused record takes none of the writes
-    this device sealed under another key. A push carrying another member's value under a refused
-    handle goes as a stub too: a member who learns a refused handle can have a push that copies his
-    value refused, told and kept as any other. An append of sender records alone is answered `filed`,
-    naming no head and no length, whoever sends it, and a device takes that answer for no other
-    append, nor any other for that one. One sent again with the bytes the keyring holds, by the user
-    whose append filed them (fields/sealed.yaml, Named), is answered `filed` though he holds no seat
-    since: its admission was decided as it was first filed, so an answer lost never changes what
-    becomes of the write behind it (`filed_stands`, `unheard_lands`). Anyone else with no seat is
-    refused as for a keyring that does not exist, whatever it holds. His filing leaves with the
-    vault's last root (Gone): a record sent again after is refused, as is the write behind it for
-    its row, so that end changes which refusal is told, never whether the write lands. A device's sender record is ordered before any push
-    that seals under it: from the device's drawing of one until the deployment answers its append,
-    no push sealing under it is pushed, unless every record still unanswered is under a root that
-    push carries (Borne), so the hold never withholds the push its own answer waits on: that record
-    follows its root by an append of its own, so a creator removed between the two leaves the value
-    that push landed open to no one. The driver
-    decides the hold at each push from its store, whether or not the keys are loaded: the sender
-    handle of each sealed value the push carries, and of each sealed file it names, read from the
-    file's own header since the push carries only its id (fields/sealed.yaml, File), names the
-    unanswered records it seals under, keyed by that handle first, and a record is
-    kept as it is drawn, ahead of the commit sealing under it, so no turn finds that push without
-    the record it waits on; a push sealing nothing and naming no file reads no record. A process
-    that ends between the record's commit and the run's leaves the record kept and no push sealing
-    under it: it is appended at the next open, holds only a push sealing under a key whose handle
-    is its own, under its own key but for two keys sharing a handle (`lean/Embedded/Ordered.lean`,
-    `landed_filed`, `kept`, `decided_ends`, `drains`, `other_goes`, `refusal_stands`,
-    `crashed`). A store a reopen finds
-    holding one unanswered pushes nothing until its append is answered: the record is signed and
-    kept already, so a device whose keys are not loaded appends it again from the bytes its store
-    holds, and the answer ends the hold whether or not the keys ever load. So the
-    deployment refuses an envelope whose sender handle names no filed record as `moved`
-    (sync/peers.yaml, Departed; fields/sealed.yaml, Audience) and no honest seal meets that
-    refusal.
-  from: [Appended, Added, Split, principles.Deterministic, principles.NoLoss]
+    and seals its next under a key of its own. A push carrying another member's value under a
+    refused handle goes as a stub too: a member who learns a refused handle can have a push that
+    copies his value refused, told and kept as any other.
+  from: [Declined, sync/push.Refused, mutations/revisions.Kept, principles.NoLoss]
+
+Drawn:
+  rule: >-
+    A sealed value names its key by its handle alone (sync/seal.yaml, Enveloped), so a draw takes no
+    key whose handle a key the store holds a record of has, nor one a value or file names of the
+    pushes queued as its keys load or a reopen queues them again, and a refused record takes none of
+    the writes this device sealed under another key.
+  from: [Declined, sync/seal.Enveloped]
+
+Filed:
+  rule: >-
+    An append of sender records alone is answered `filed`, naming no head and no length, whoever
+    sends it, and a device takes that answer for no other append, nor any other for that one. One
+    sent again with the bytes the keyring holds, by the user whose append filed them
+    (fields/sealed.yaml, Named), is answered `filed` though he holds no seat since: its admission
+    was decided as it was first filed, so an answer lost never changes what becomes of the write
+    behind it (`filed_stands`, `unheard_lands`). Anyone else with no seat is refused as for a
+    keyring that does not exist, whatever it holds. His filing leaves with the vault's last root
+    (Gone): a record sent again after is refused, as is the write behind it for its row, so that end
+    changes which refusal is told, never whether the write lands.
+  from: [Appended, Gone, fields/sealed.Named, principles.NoLoss]
+
+Withheld:
+  rule: >-
+    A device's sender record is ordered before any push that seals under it: from the device's
+    drawing of one until the deployment answers its append, no push sealing under it is pushed,
+    unless every record still unanswered is under a root that push carries (Borne), so the hold
+    never withholds the push its own answer waits on: that record follows its root by an append of
+    its own, so a creator removed between the two leaves the value that push landed open to no one.
+    The driver decides the hold at each push from its store, whether or not the keys are loaded: the
+    sender handle of each sealed value the push carries, and of each sealed file it names, read from
+    the file's own header since the push carries only its id (fields/sealed.yaml, File), names the
+    unanswered records it seals under, keyed by that handle first, and a record is kept as it is
+    drawn, ahead of the commit sealing under it, so no turn finds that push without the record it
+    waits on; a push sealing nothing and naming no file reads no record. A process that ends between
+    the record's commit and the run's leaves the record kept and no push sealing under it: it is
+    appended at the next open, holds only a push sealing under a key whose handle is its own, under
+    its own key but for two keys sharing a handle (`lean/Embedded/Ordered.lean`, `landed_filed`,
+    `kept`, `decided_ends`, `drains`, `other_goes`, `refusal_stands`, `crashed`). A store a reopen
+    finds holding one unanswered pushes nothing until its append is answered: the record is signed
+    and kept already, so a device whose keys are not loaded appends it again from the bytes its
+    store holds, and the answer ends the hold whether or not the keys ever load. So the deployment
+    refuses an envelope whose sender handle names no filed record as `moved` (sync/peers.yaml,
+    Departed; fields/sealed.yaml, Audience) and no honest seal meets that refusal.
+  from:
+    [Unfiled, Declined, Borne, fields/sealed.Audience, principles.Deterministic, principles.NoLoss]
 
 Held:
   rule: >-

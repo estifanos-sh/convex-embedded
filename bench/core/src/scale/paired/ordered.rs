@@ -1,5 +1,5 @@
 //! `ordered <bench pack> <socket> [dir]`: a device's sender record is ordered before any push
-//! sealing under it (docs/spec/sync/keys.yaml, Ordered), over the bench application's deployment in
+//! sealing under it (docs/spec/sync/keys.yaml, Withheld), over the bench application's deployment in
 //! process as `paired.rs` plays it. Alice creates a sealed vault; Bob unlocks it by her link and
 //! seats himself. Bob's first sealed write draws his record online; Alice's first write after she
 //! removes Carol draws hers under the new generation; and Bob's first write in a fresh vault,
