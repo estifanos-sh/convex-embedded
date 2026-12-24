@@ -508,6 +508,45 @@ fn shelved(at: (&str, &str, &Path), told: Heard) -> Result<usize, String> {
         .count())
 }
 
+/// Alice and Bob hold a memo whose `lines` no write has started. Cut off from the deployment, Bob adds
+/// a line, which she hears over their link: one unless she reads it, the row taking the key it held
+/// none of (docs/spec/fields/log.yaml, Removed; docs/spec/sync/peers.yaml, Placed), and one unless
+/// she reads it once both return.
+fn begun(at: (&str, &str, &Path)) -> Result<usize, String> {
+    let (mut world, [_, b], _) = pair(at, "begun")?;
+    let memo = another(&mut world, &b)?;
+    let list = object(&[("vault", Value::String(b.clone()))]);
+    for at in 0..2 {
+        watch(&mut world, at, SHELF, "vaults:memos", &list)?;
+    }
+    world.settle()?;
+    for at in 0..2 {
+        world.refuse(at, true)?;
+    }
+    let args = object(&[
+        ("memo", Value::String(memo.clone())),
+        ("line", Value::String("bob".to_owned())),
+        ("run", Value::String("begun".to_owned())),
+    ]);
+    world.call(1, CallKind::Mutation, "vaults:addLine", &args)?;
+    world.settle()?;
+    let own = read(&mut world, 1, "vaults:lines", (&b, &memo))?;
+    if own != "bob" {
+        return Err(format!("bob reads {own:?} of his own line"));
+    }
+    let offline = read(&mut world, 0, "vaults:lines", (&b, &memo))?;
+    for at in 0..2 {
+        world.refuse(at, false)?;
+    }
+    let returned = read(&mut world, 0, "vaults:lines", (&b, &memo))?;
+    world.socket.close();
+    println!("begun: offline \"{offline}\", returned \"{returned}\"");
+    Ok([offline, returned]
+        .iter()
+        .filter(|lines| *lines != "bob")
+        .count())
+}
+
 /// Prints the [`shelved`] row of each thing Alice hears, and whether all pass.
 fn shelves(at: (&str, &str, &Path)) -> bool {
     let mut pass = true;
@@ -2831,6 +2870,19 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         }
     };
     pass &= shelves(at);
+    pass &= match begun(at) {
+        Ok(found) => bench_trace::exact(
+            "P9",
+            "a co-member's first line of a memo whose list no write has started, heard over the link, shows offline and once the devices return (docs/spec/sync/peers.yaml, Placed)",
+            "reads that miss the line",
+            count(found),
+            0,
+        ),
+        Err(error) => {
+            eprintln!("RED begun: {error}");
+            false
+        }
+    };
     let ran = decided(at).and_then(|mut gates| {
         gates.extend(undecided(at)?);
         gates.extend(sealed_again(at)?);
