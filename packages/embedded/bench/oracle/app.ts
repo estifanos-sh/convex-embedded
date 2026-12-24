@@ -2587,10 +2587,11 @@ const notes = {
     },
   }),
   /** docs/spec/runtime/limits/transactions.yaml, Text: index ranges until the metrics it is shown
-   * leave none, then one more, answering `within` where those metrics never pass Convex's limit. */
+   * leave none, then nothing, a page, whose ranges count toward Convex's limits alone (Query), or
+   * one range more, answering `within` where those metrics never pass Convex's limit. */
   topped: replicated.query({
-    args: {},
-    handler: async (ctx) => {
+    args: { beyond: v.union(v.literal("nothing"), v.literal("page"), v.literal("range")) },
+    handler: async (ctx, { beyond }) => {
       const ranges = async () => (await ctx.meta.getTransactionMetrics()).databaseQueries;
       const skim = async (at: number) =>
         await ctx.db
@@ -2599,7 +2600,8 @@ const notes = {
           .first();
       let at = 0;
       while ((await ranges()).remaining > 0) await skim((at += 1));
-      await skim((at += 1));
+      if (beyond === "page") await ctx.db.query("notes").paginate({ numItems: 1, cursor: null });
+      if (beyond === "range") await skim((at += 1));
       const { used, remaining } = await ranges();
       return used <= LIMITS.indexRanges && used + remaining <= LIMITS.indexRanges
         ? "within"

@@ -7502,22 +7502,31 @@ export class Replay {
     });
   }
 
-  /** docs/spec/runtime/limits/transactions.yaml, Text: an open of `topped`, whose handler reads
-   * past the ranges its metrics show it, is shown no more than Convex's limit. */
+  /** docs/spec/runtime/limits/transactions.yaml, Text, Query: an open of `topped`, whose handler
+   * reads index ranges until its metrics show none left, answered where it then stops or reads a
+   * page, its metrics never past Convex's limit, and refused `limitExceeded` where it reads one
+   * range more, as plain Convex refuses that read. */
   async topped(): Promise<Failure[]> {
     return await this.#judged(async () => {
       await this.#registry.mutation(App.PUSH, {
         request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
       });
-      const answer = await this.#landed(`${Transport.READS}/notes:topped`, {
-        [Transport.READ]: { kind: "open" },
-        [Transport.ARGS]: {},
-      });
-      if (valueField(answer, "result") !== "within")
-        this.#red(
-          "refused",
-          `topped, reading past the index ranges its metrics show, answered ${JSON.stringify(answer, int64s).slice(0, 300)}, not metrics within Convex's limit`,
-        );
+      for (const beyond of ["nothing", "page", "range"] as const) {
+        const answer = await this.#landed(`${Transport.READS}/notes:topped`, {
+          [Transport.READ]: { kind: "open" },
+          [Transport.ARGS]: { beyond },
+        });
+        const refused = record(JSON.parse(valueText(valueField(answer, "data")) || "null"));
+        if (
+          beyond === "range"
+            ? refused?.refusal !== "limitExceeded"
+            : valueField(answer, "result") !== "within"
+        )
+          this.#red(
+            "refused",
+            `topped, reading ${beyond} once its metrics show no index range left, answered ${JSON.stringify(answer, int64s).slice(0, 300)}, not ${beyond === "range" ? "limitExceeded" : "metrics within Convex's limit"}`,
+          );
+      }
     });
   }
 
