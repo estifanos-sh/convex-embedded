@@ -26,6 +26,8 @@ const LINK: u32 = 1;
 const WRITER: u8 = 1;
 const SIBLING: u8 = 4;
 const PUSH: &str = "framed";
+/// The title the deployment answers for each of the frame's rows, folded over the frame's own.
+const ANSWERED: &str = "answered";
 
 /// The wire tag of a `rejected` and the tag its statement opens with.
 const REJECTED: u64 = 11;
@@ -49,12 +51,36 @@ fn seed(device: u8) -> seal::Seed {
     seal::Seed::fresh(&mut seal::Entropy::new([device; 32]))
 }
 
+/// The room's accounts and their devices, the writer's removed from its own if `dropped`.
+fn members(dropped: bool) -> Vec<Member> {
+    (1..=3)
+        .map(|account| {
+            let writes = account == WRITER;
+            let seated = std::iter::once(account)
+                .filter(|_| !(writes && dropped))
+                .chain(writes.then_some(SIBLING));
+            Member {
+                root: [account; 32],
+                admitted: [account; 32],
+                devices: seated
+                    .map(|device| Device {
+                        key: seed(device).key(),
+                        author: author(device),
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
 /// One member's device in the room, and what its links refused.
 struct Peer {
     device: u8,
     path: String,
     stream: Option<Stream>,
     refused: BTreeSet<&'static str>,
+    /// Whether the device has read the log that removed the writer's device from its account.
+    dropped: bool,
 }
 
 impl Peer {
@@ -64,6 +90,7 @@ impl Peer {
             path: crate::fixture::fresh(dir, &format!("withdrawn-{case}-{device}")),
             stream: None,
             refused: BTreeSet::new(),
+            dropped: false,
         };
         peer.reopen()?;
         Ok(peer)
@@ -96,19 +123,6 @@ impl Peer {
             inputs.now,
         )?);
         store.migration().prepare(&notes())?;
-        let members: Vec<Member> = (1..=3)
-            .map(|device| Member {
-                root: [device; 32],
-                admitted: [device; 32],
-                devices: std::iter::once(device)
-                    .chain((device == WRITER).then_some(SIBLING))
-                    .map(|device| Device {
-                        key: seed(device).key(),
-                        author: author(device),
-                    })
-                    .collect(),
-            })
-            .collect();
         let merged = BTreeMap::from([(NOTES.to_owned(), BTreeSet::from([MERGED.to_owned()]))]);
         let scope = Scope::Audience {
             audience: "room".to_owned(),
@@ -119,7 +133,7 @@ impl Peer {
             seed(self.device).key(),
             author(self.device),
             seed(self.device).bytes(),
-            &members,
+            &members(self.dropped),
             (merged, std::rc::Rc::new(|_, _, _, _| Ok(true))),
         );
         drop(stream.restore(None)?);
@@ -355,6 +369,8 @@ fn ahead(dir: &Path, rows: usize) -> Result<u64, StorageError> {
 enum Ended {
     Unanswered,
     Applied,
+    Closed,
+    Reseated,
     Refused,
     Emptied,
     Cleared,
@@ -367,6 +383,8 @@ fn died(dir: &Path, rows: usize, ended: Ended) -> Result<u64, StorageError> {
     let name = match ended {
         Ended::Unanswered => "unanswered",
         Ended::Applied => "applied",
+        Ended::Closed => "closed",
+        Ended::Reseated => "reseated",
         Ended::Refused => "refused",
         Ended::Emptied => "emptied",
         Ended::Cleared => "cleared",
@@ -389,9 +407,12 @@ fn died(dir: &Path, rows: usize, ended: Ended) -> Result<u64, StorageError> {
         targets: Vec::new(),
         projections: Vec::new(),
     };
+    if ended == Ended::Closed {
+        drop(writer.stream.take());
+    }
     match ended {
         Ended::Unanswered => {}
-        Ended::Applied => settle(
+        Ended::Applied | Ended::Closed | Ended::Reseated => settle(
             &store,
             PUSH,
             seq,
@@ -411,9 +432,16 @@ fn died(dir: &Path, rows: usize, ended: Ended) -> Result<u64, StorageError> {
         Ended::Refused | Ended::Emptied => settle(&store, PUSH, seq, refusal)?,
     }
     drop(store);
-    writer.reopened(ended == Ended::Emptied)?;
+    if ended == Ended::Reseated {
+        drop(writer.stream()?.restore(None)?);
+    } else {
+        writer.reopened(ended == Ended::Emptied)?;
+    }
     member.meets(&mut writer)?;
-    let refused = !matches!(ended, Ended::Unanswered | Ended::Applied);
+    let refused = !matches!(
+        ended,
+        Ended::Unanswered | Ended::Applied | Ended::Closed | Ended::Reseated
+    );
     member.strays(
         rows,
         &if refused {
@@ -424,23 +452,127 @@ fn died(dir: &Path, rows: usize, ended: Ended) -> Result<u64, StorageError> {
     )
 }
 
-/// Another device of the author's account holds the frame's header alone when the record it carried
-/// is refused.
-fn headed(dir: &Path, rows: usize) -> Result<u64, StorageError> {
-    let case = format!("headed-{rows}");
-    let (mut writer, frame) = written(dir, &case, rows)?;
+/// Reads, on `peer`, the log that removed the writer's device from its account, its sibling seated.
+fn drops(peer: &mut Peer) -> Result<(), StorageError> {
+    peer.dropped = true;
+    let me = author(peer.device);
+    drop(peer.stream()?.seat(me, &members(true), None)?);
+    Ok(())
+}
+
+/// The author's account removes its device while a member holds its undecided frame.
+fn dropped(dir: &Path, rows: usize) -> Result<u64, StorageError> {
+    let case = format!("dropped-{rows}");
+    let (mut writer, _) = written(dir, &case, rows)?;
     let mut member = Peer::open(dir, &case, 2)?;
     member.meets(&mut writer)?;
     member.parts(&mut writer)?;
     stands(&mut member, rows)?;
+    drops(&mut member)?;
+    let strays = member.strays(rows, &whole(rows))?;
+    member.reopen()?;
+    Ok(strays + member.strays(rows, &whole(rows))?)
+}
+
+/// The deployment applied the removed device's frame, and a member's own read brings its rows after
+/// the removal or before it: the rows whose title the member shows other than as the deployment
+/// answered, at once and once it reopens, and the refusals it keeps.
+fn returned(dir: &Path, rows: usize) -> Result<u64, StorageError> {
+    let mut faults = 0;
+    for (name, early) in [("after", false), ("before", true)] {
+        let case = format!("returned-{name}-{rows}");
+        let (mut writer, _) = written(dir, &case, rows)?;
+        let mut member = Peer::open(dir, &case, 2)?;
+        member.meets(&mut writer)?;
+        member.parts(&mut writer)?;
+        stands(&mut member, rows)?;
+        if early {
+            reads(&mut member, rows)?;
+            drops(&mut member)?;
+        } else {
+            drops(&mut member)?;
+            reads(&mut member, rows)?;
+        }
+        faults += unread(&mut member, rows)?;
+        member.reopen()?;
+        faults += unread(&mut member, rows)?;
+    }
+    Ok(faults)
+}
+
+/// Lands, at `peer`, the page of its own read that answers the frame's rows.
+fn reads(peer: &mut Peer, rows: usize) -> Result<(), StorageError> {
+    let projections = (0..rows)
+        .map(|at| {
+            let mut row = value::Object::new();
+            row.insert("_creationTime", Value::Float64(1.0));
+            row.insert(PLAIN, Value::String(ANSWERED.to_owned()));
+            storage::AuthoritativeRow {
+                pairs: storage::Packed::default(),
+                table: NOTES.to_owned(),
+                local_document_id: Some(note(at)),
+                server_document_id: bench_trace::fixture::numbered_id(10_001, at),
+                plain_hash: format!("h{at}"),
+                row: Some(value::Shared::from(&Value::Object(row))),
+                logical_clock: Some(1),
+                received_time: 1,
+            }
+        })
+        .collect();
+    super::late::page(&peer.stream()?.store(), projections)
+}
+
+/// The rows whose title `peer` shows other than as its own read answered it, and its refusals.
+fn unread(peer: &mut Peer, rows: usize) -> Result<u64, StorageError> {
+    let stream = peer.stream()?;
+    let store = stream.store();
+    let mut unread = u64::try_from(stream.rejections()).unwrap_or(u64::MAX);
+    for at in 0..rows {
+        let shown = store.doc().image(NOTES, &note(at))?;
+        let title = shown.as_ref().and_then(|row| row.get(PLAIN));
+        unread += u64::from(title.and_then(Value::as_str) != Some(ANSWERED));
+    }
+    Ok(unread)
+}
+
+/// One member hears the author's verdict and then its device's removal, another the removal first,
+/// and the two link: the links the verdict parts.
+fn crossed(dir: &Path, rows: usize) -> Result<u64, StorageError> {
+    let case = format!("crossed-{rows}");
+    let (mut writer, frame) = written(dir, &case, rows)?;
+    let mut near = Peer::open(dir, &case, 2)?;
+    let mut far = Peer::open(dir, &case, 3)?;
+    for member in [&mut near, &mut far] {
+        member.meets(&mut writer)?;
+        member.parts(&mut writer)?;
+        stands(member, rows)?;
+    }
+    drops(&mut far)?;
+    let listed: Vec<u32> = whole(rows).into_iter().collect();
+    near.meets(&mut writer)?;
+    near.hears(&rejected(
+        frame.header.turn,
+        &frame.header.digest,
+        &listed,
+        &listed,
+    ))?;
+    near.parts(&mut writer)?;
+    far.meets(&mut near)?;
+    Ok(u64::from(!far.refused.is_empty()) + u64::from(!near.refused.is_empty()))
+}
+
+/// Another device of the author's account carried the frame's record and heard it refused: the
+/// units that stand there, at once and once it reopens, and those it takes back at a member.
+fn carried(dir: &Path, rows: usize) -> Result<u64, StorageError> {
+    let case = format!("carried-{rows}");
+    let (mut writer, _) = written(dir, &case, rows)?;
+    let mut member = Peer::open(dir, &case, 2)?;
     let mut sibling = Peer::open(dir, &case, SIBLING)?;
-    drop(sibling.stream()?.linked(LINK, &seed(WRITER).key())?);
-    let bytes = writer.stream()?.encode(&Message::Frame {
-        header: frame.header.clone(),
-        signature: frame.signature,
-        writes: None,
-    });
-    sibling.hears(&bytes)?;
+    for peer in [&mut member, &mut sibling] {
+        peer.meets(&mut writer)?;
+        peer.parts(&mut writer)?;
+        stands(peer, rows)?;
+    }
     let stream = sibling.stream()?;
     let store = stream.store();
     let mut reading = stream.reading();
@@ -451,10 +583,12 @@ fn headed(dir: &Path, rows: usize) -> Result<u64, StorageError> {
     })?);
     let landing = reading.finish();
     stream.publish(landing);
-    stream.unlinked(LINK);
-    drop(sibling.sends()?);
+    drop(store);
+    let mut strays = sibling.strays(rows, &whole(rows))?;
+    sibling.reopen()?;
+    strays += sibling.strays(rows, &whole(rows))?;
     member.meets(&mut sibling)?;
-    member.strays(rows, &whole(rows))
+    Ok(strays + member.strays(rows, &BTreeSet::new())?)
 }
 
 /// The units that stand against what the author's verdict lists.
@@ -574,6 +708,62 @@ fn frame(dir: &Path, case: &str, rows: usize, places: &[u32]) -> Result<Strays, 
 /// A case's units that stand wrongly over its rows.
 type Case = fn(&Path, usize) -> Result<u64, StorageError>;
 
+/// What each case holds and the units, links or messages it counts against it.
+const CASES: [(&str, Case); 13] = [
+    (
+        "withdrawn acknowledged: a member that acknowledged one verdict of a frame receives the other at its next link",
+        acknowledged,
+    ),
+    (
+        "withdrawn ahead: a frame withdrawn whole while it waits on its log stays withdrawn once the log and the frame arrive",
+        ahead,
+    ),
+    (
+        "withdrawn died: a refused frame falls at a member once its author, killed between the refusal and the signing, opens again",
+        |dir, rows| died(dir, rows, Ended::Refused),
+    ),
+    (
+        "withdrawn died: a frame whose record no answer reached stands once its author opens again",
+        |dir, rows| died(dir, rows, Ended::Unanswered),
+    ),
+    (
+        "withdrawn died: a frame whose record applied stands once its author opens again",
+        |dir, rows| died(dir, rows, Ended::Applied),
+    ),
+    (
+        "withdrawn died: a frame whose record applied while its room was closed stands once the room opens",
+        |dir, rows| died(dir, rows, Ended::Closed),
+    ),
+    (
+        "withdrawn reseated: a frame whose record applied stands once its author's open room is seated again before it hears so",
+        |dir, rows| died(dir, rows, Ended::Reseated),
+    ),
+    (
+        "withdrawn dropped: an undecided frame falls at a member once its author's account removes the author's device",
+        dropped,
+    ),
+    (
+        "withdrawn returned: the rows of an applied frame show as the member's own read answers them once its author's device is removed",
+        returned,
+    ),
+    (
+        "withdrawn crossed: a member that read the removal of a frame's author keeps its link to one that sends it the author's verdict",
+        crossed,
+    ),
+    (
+        "withdrawn emptied: a refused frame falls at a member though its author's store emptied before it signed",
+        |dir, rows| died(dir, rows, Ended::Emptied),
+    ),
+    (
+        "withdrawn cleared: a refused frame falls at a member though its author's partition cleared with the room closed",
+        |dir, rows| died(dir, rows, Ended::Cleared),
+    ),
+    (
+        "withdrawn carried: a device that carried a refused record takes its frame back on itself, also reopened, and at no member",
+        carried,
+    ),
+];
+
 pub fn run(dir: &Path) -> Result<(), StorageError> {
     let mut pass = true;
     for (case, places) in [("fields", &[1][..]), ("whole", &[0, 1][..])] {
@@ -621,40 +811,7 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
             );
         }
     }
-    for (what, case) in [
-        (
-            "withdrawn acknowledged: a member that acknowledged one verdict of a frame receives the other at its next link",
-            acknowledged as Case,
-        ),
-        (
-            "withdrawn ahead: a frame withdrawn whole while it waits on its log stays withdrawn once the log and the frame arrive",
-            ahead,
-        ),
-        (
-            "withdrawn died: a refused frame falls at a member once its author, killed between the refusal and the signing, opens again",
-            |dir, rows| died(dir, rows, Ended::Refused),
-        ),
-        (
-            "withdrawn died: a frame whose record no answer reached stands once its author opens again",
-            |dir, rows| died(dir, rows, Ended::Unanswered),
-        ),
-        (
-            "withdrawn died: a frame whose record applied stands once its author opens again",
-            |dir, rows| died(dir, rows, Ended::Applied),
-        ),
-        (
-            "withdrawn emptied: a refused frame falls at a member though its author's store emptied before it signed",
-            |dir, rows| died(dir, rows, Ended::Emptied),
-        ),
-        (
-            "withdrawn cleared: a refused frame falls at a member though its author's partition cleared with the room closed",
-            |dir, rows| died(dir, rows, Ended::Cleared),
-        ),
-        (
-            "withdrawn headed: a refused frame falls at a member though the device that carried its record holds its header alone",
-            headed,
-        ),
-    ] {
+    for (what, case) in CASES {
         let (small, large) = (case(dir, ROWS)?, case(dir, 10 * ROWS)?);
         let rows = u64::try_from(ROWS).unwrap_or(u64::MAX);
         pass &= super::none("P5", what, "units", rows, small, large);

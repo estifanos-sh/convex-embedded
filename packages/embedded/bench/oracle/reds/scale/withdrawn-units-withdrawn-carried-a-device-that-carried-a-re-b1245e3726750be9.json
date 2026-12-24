@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "withdrawn units",
+  "gate": "withdrawn carried: a device that carried a refused record takes its frame back on itself, also reopened, and at no member",
+  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+  "cause": "a device that carried a refused record signs a verdict of another device's frame, which members take (crates/remote/src/link/room/messages.rs, refused; docs/spec/sync/peers.yaml, Unproved)"
+}

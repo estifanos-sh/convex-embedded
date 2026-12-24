@@ -94,7 +94,7 @@ fn authored(table: &str, at: usize, fields: &[(&str, String)]) -> AuthoritativeR
     }
 }
 
-fn page(store: &EmbeddedStore, rows: Vec<AuthoritativeRow>) -> Result<(), StorageError> {
+pub(super) fn page(store: &EmbeddedStore, rows: Vec<AuthoritativeRow>) -> Result<(), StorageError> {
     let members = (rows.iter())
         .map(|row| {
             let (table, id) = (row.table.clone(), row.server_document_id.clone());
