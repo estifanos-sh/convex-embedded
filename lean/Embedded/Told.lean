@@ -1179,10 +1179,11 @@ oldest version past which no kept fold carries a character or a mark's value tha
 itself, took away; a device below it is answered the documents, as a first follow is. The floor is what the
 kept folds say (`floor_handed`): an answer that checks the very folds it would hand hands the same.
 
-A fold applies its ops narrowed to what they meet and keeps those very ops, under the keys the characters
-stand under. One it cannot narrow so is kept as it applied, for a restore, under a bit that says no follow is
-handed it: an insert whose delete came ahead of it, a delete come ahead (docs/spec/sync/peers.yaml, Ahead),
-and any op that is no insert, delete or mark, which this model has none of. Keys are compared across kept
+A fold keeps the ops of its records as they were sent, as it did, and a bit that says whether each took
+effect whole, under the keys the characters stand under (`fits`). One that did not is kept for a restore and
+handed to no follow: an insert whose delete came ahead of it, a delete come ahead (docs/spec/sync/peers.yaml,
+Ahead) or of a character already gone, a mark over one, an op keyed before a re-key, and any op that is no
+insert, delete or mark, which this model has none of. Keys are compared across kept
 folds alone: a re-key takes a document number, so it ends every kept fold. -/
 
 /-- One op a fold applied to a text, over its characters' keys. -/
@@ -1237,26 +1238,6 @@ def whole : List Op → Bool
   | [] => true
   | op :: later => op.left later && whole later
 
-/-- `op` narrowed to what it meets, or nothing where it cannot be. -/
-def Op.took (cells : Cells) : Op → Option (List Op)
-  | .insert id char => match cells id with
-    | .absent => some [.insert id char]
-    | _ => none
-  | .delete id => match cells id with
-    | .live _ _ => some [.delete id]
-    | .gone => some []
-    | .absent => none
-  | .mark key value ids => match ids.filter fun id => (cells id).stands with
-    | [] => some []
-    | met => some [.mark key value met]
-
-def took (cells : Cells) : List Op → Option (List Op)
-  | [] => some []
-  | op :: later => do
-    let now ← op.took cells
-    let rest ← took (fun id => op.act id (cells id)) later
-    return now ++ rest
-
 /-- Each op took effect whole: an insert put a new character, a delete and a mark met only characters that
 stood. -/
 def Took (cells : Cells) : List Op → Prop
@@ -1274,90 +1255,35 @@ theorem took_append {cells : Cells} (a b : List Op) :
   | nil => simp [Took]
   | cons op a ih => simp [Took, ih, and_assoc]
 
-theorem met_same (cells : Cells) (key : Nat) (value : Option Nat) (ids : List Nat) :
-    (fun id => Op.act id (.mark key value (ids.filter fun id => (cells id).stands)) (cells id)) =
-      fun id => Op.act id (.mark key value ids) (cells id) := by
-  funext id
-  cases at_ : cells id <;> simp [Op.act, at_, Cell.stands]
+/-- `Took`, as a fold decides it over the characters it holds. -/
+def Op.fits (cells : Cells) : Op → Bool
+  | .insert id _ => match cells id with
+    | .absent => true
+    | _ => false
+  | .delete id => (cells id).stands
+  | .mark _ _ ids => !ids.isEmpty && ids.all fun id => (cells id).stands
 
-/-- **Narrowed, a fold does what it did**, and each op it is narrowed to takes effect whole. So the fold
-applies what it keeps. -/
-theorem took_whole {cells : Cells} {ops met : List Op} (narrowed : took cells ops = some met) :
-    after met cells = after ops cells ∧ Took cells met := by
-  induction ops generalizing cells met with
-  | nil => simp only [took, Option.some.injEq] at narrowed; subst narrowed; exact ⟨rfl, trivial⟩
+def fits (cells : Cells) : List Op → Bool
+  | [] => true
+  | op :: later => op.fits cells && fits (fun id => op.act id (cells id)) later
+
+theorem fits_took {cells : Cells} {ops : List Op} (all : fits cells ops = true) : Took cells ops := by
+  induction ops generalizing cells with
+  | nil => trivial
   | cons op later ih =>
-    simp only [took, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
-      Option.some.injEq] at narrowed
-    obtain ⟨now, eq, rest, past, rfl⟩ := narrowed
-    obtain ⟨same, fits⟩ := ih past
+    simp only [fits, Bool.and_eq_true] at all
+    refine ⟨?_, ih all.2⟩
+    have now := all.1
     cases op with
     | insert id char =>
-      simp only [Op.took] at eq
-      split at eq
-      · rename_i absent
-        cases eq
-        exact ⟨by simpa using same, absent, fits⟩
-      · cases eq
-    | delete id =>
-      simp only [Op.took] at eq
-      split at eq
-      · rename_i live
-        cases eq
-        exact ⟨by simpa using same, by simp [live, Cell.stands], fits⟩
-      · rename_i gone
-        cases eq
-        have still : (fun j => Op.act j (.delete id) (cells j)) = cells := by
-          funext j
-          by_cases here : id = j
-          · subst here; simp [Op.act, gone]
-          · simp [Op.act, here]
-        rw [still] at same fits
-        exact ⟨by simpa [still] using same, fits⟩
-      · cases eq
+      simp only [Op.fits] at now
+      split at now
+      · assumption
+      · cases now
+    | delete id => exact now
     | mark key value ids =>
-      simp only [Op.took] at eq
-      have narrow := met_same cells key value ids
-      split at eq
-      · rename_i none_
-        cases eq
-        rw [none_] at narrow
-        have still : (fun j => Op.act j (.mark key value []) (cells j)) = cells := by
-          funext j; cases cells j <;> simp [Op.act]
-        rw [still] at narrow
-        rw [← narrow] at same fits
-        exact ⟨by simpa [← narrow] using same, fits⟩
-      · rename_i some_
-        cases eq
-        refine ⟨by simpa [narrow] using same, ⟨some_, ?_⟩, by rw [narrow]; exact fits⟩
-        intro id mem
-        exact (List.mem_filter.mp mem).2
-
-/-- **A fold that met all it names keeps the ops as sent**, so a version keyed over a record's sent rows
-still names what its fold applied. -/
-theorem took_same {cells : Cells} {ops : List Op} (fits : Took cells ops) : took cells ops = some ops := by
-  induction ops generalizing cells with
-  | nil => rfl
-  | cons op later ih =>
-    obtain ⟨met, rest⟩ := fits
-    have now : op.took cells = some [op] := by
-      cases op with
-      | insert id char => simp only at met; simp [Op.took, met]
-      | delete id =>
-        simp only at met
-        cases at_ : cells id <;> simp [Cell.stands, at_] at met
-        simp [Op.took, at_]
-      | mark key value ids =>
-        obtain ⟨some_, all⟩ := met
-        have same : ids.filter (fun id => (cells id).stands) = ids := List.filter_eq_self.mpr all
-        cases ids with
-        | nil => exact absurd rfl some_
-        | cons id ids => simp only [Op.took, same]
-    simp [took, now, ih rest]
-
-/-- And one that met less keeps other ops, so what it applied shows that it narrowed. -/
-theorem took_shows {cells : Cells} {ops : List Op} (same : took cells ops = some ops) : Took cells ops :=
-  (took_whole same).2
+      simp only [Op.fits, Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff, List.all_eq_true] at now
+      exact now
 
 theorem whole_last {a b : List Op} (all : whole (a ++ b) = true) : whole b = true := by
   induction a with
@@ -1579,8 +1505,8 @@ theorem floor_handed (folds : List (Option (List Op))) (n : Nat) :
       | zero => simp only [List.drop_zero, up]; exact ⟨fun h => absurd h all, fun h => absurd h (by omega)⟩
       | succ n => rw [List.drop_succ_cons, ih, up]; omega
 
-/-- One fold a head keeps: the documents and the text it met, which the head does not hold, the ops it
-applied, and whether a follow may be handed them. -/
+/-- One fold a head keeps: the documents and the text it met, which the head does not hold, the ops of its
+records, and whether each took effect whole. -/
 structure Met (D : Type) where
   docs : D
   cells : Cells
@@ -1596,9 +1522,7 @@ structure Kept (D : Type) where
 
 /-- One fold of `ops` over the head, `apply` being the fold's own work on the documents. -/
 def Kept.fold {D : Type} (apply : D → List Op → D) (head : Kept D) (ops : List Op) : Kept D :=
-  let met := (took head.cells ops).getD ops
-  ⟨apply head.docs met, after met head.cells,
-    head.folds ++ [⟨head.docs, head.cells, met, (took head.cells ops).isSome⟩]⟩
+  ⟨apply head.docs ops, after ops head.cells, head.folds ++ [⟨head.docs, head.cells, ops, fits head.cells ops⟩]⟩
 
 /-- Each fold leads from what it met to what the next one met, the last to the head, and one a follow may be
 handed took effect whole. -/
@@ -1624,10 +1548,8 @@ theorem leads_on {D : Type} {apply : D → List Op → D} {folds : List (Met D)}
 
 theorem fold_sound {D : Type} (apply : D → List Op → D) {head : Kept D} (sound : head.Sound apply)
     (ops : List Op) : (head.fold apply ops).Sound apply := by
-  refine leads_on (last := ⟨head.docs, head.cells, (took head.cells ops).getD ops, (took head.cells ops).isSome⟩)
-    sound ⟨⟨fun some_ => ?_, rfl, rfl⟩, trivial⟩
-  obtain ⟨met, eq⟩ := Option.isSome_iff_exists.mp some_
-  simpa [eq] using (took_whole eq).2
+  exact leads_on (last := ⟨head.docs, head.cells, ops, fits head.cells ops⟩) sound
+    ⟨⟨fits_took, rfl, rfl⟩, trivial⟩
 
 theorem leads_from {D : Type} {apply : D → List Op → D} {before behind : List (Met D)} {docs : D}
     {cells : Cells} (sound : Leads apply (before ++ behind) docs cells) : Leads apply behind docs cells := by
@@ -1831,17 +1753,18 @@ theorem taken_unhanded :
 nobody: no row ever held the character. -/
 theorem corrected_unhanded : handed_folds [some [.insert 7 83, .delete 7]] = none := by decide
 
-/-- A delete that came ahead of its insert: neither fold is handed. -/
+/-- A delete that came ahead of its insert: neither fold is handed. Nor is the second of two deletes of one
+character, which costs a device behind it the documents once. -/
 theorem ahead_unhanded :
-    took (fun _ => .absent) [.delete 7] = none ∧ took (fun _ => .gone) [.insert 7 83] = none := by decide
+    fits (fun _ => .absent) [.delete 7] = false ∧ fits (fun _ => .gone) [.insert 7 83] = false ∧
+      fits (fun _ => .gone) [.delete 7] = false := by decide
 
-/-- Kept as sent, a mark on a character already gone hands over a value no page showed, and a delete of
-one says that it was there. -/
+/-- Handed though it met nothing, a mark on a character already gone hands over a value no page showed. -/
 theorem sent_tells :
     whole [.mark 1 (some 83) [3]] = true ∧ after [.mark 1 (some 83) [3]] (fun _ => .gone) 3 = .gone ∧
-      took (fun _ => .gone) [.mark 1 (some 83) [3], .delete 3] = some [] := ⟨by decide, rfl, by decide⟩
+      fits (fun _ => .gone) [.mark 1 (some 83) [3]] = false := ⟨by decide, rfl, by decide⟩
 
-/-- Keyed apart, a delete does not find the insert it takes. A fold so keeps the keys that stand. -/
+/-- Keyed apart, a delete does not find the insert it takes, so an op keyed before a re-key does not fit. -/
 theorem renamed_tells :
     handed_folds [some [.insert 7 83], some [.delete 8]] = some [[.insert 7 83], [.delete 8]] := by decide
 
