@@ -930,15 +930,7 @@ export class Cross {
     const folded =
       this.#heads === undefined
         ? { owed }
-        : await this.#heads
-            .log(
-              admissions,
-              pending === undefined || pending.ran.push.rendering
-                ? undefined
-                : (pending.ran.push.woken ?? []),
-              owed,
-            )
-            .catch(Cross.#limited);
+        : await this.#heads.log(admissions, owed).catch(Cross.#limited);
     await admissions.file();
     await admissions.close();
     this.#spent.add("log", logging);

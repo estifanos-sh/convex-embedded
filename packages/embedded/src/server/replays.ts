@@ -607,18 +607,6 @@ export class Replays {
       if (fresh.has(ref)) continue;
       fresh.set(ref, await wake(table, rowId));
     }
-    // docs/spec/fields/log.yaml, Hold, Settled
-    const first = pushed.held?.[0];
-    const pure =
-      rendering || first === undefined
-        ? undefined
-        : [
-            {
-              table: first.table,
-              rowId: names(first.table, first.rowId),
-              job: await wake(first.table, names(first.table, first.rowId)),
-            },
-          ];
     const woken = (ref: string): string | undefined => fresh.get(ref);
     const args: LogEntry = {
       writer,
@@ -680,7 +668,6 @@ export class Replays {
         }),
       ),
       rendering,
-      ...(pure === undefined ? {} : { woken: pure }),
       ...(beyond === undefined ? {} : { beyond }),
       tails: Replays.#handed(run.source?.tails(names) ?? [], verdicts, step.replicaId),
       adopted: (run.source?.adopted ?? []).map(({ table, rowId, field, ref, kind, step }) => ({

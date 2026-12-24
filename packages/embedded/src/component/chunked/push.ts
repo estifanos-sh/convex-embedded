@@ -39,7 +39,7 @@ import type {
   Wrote,
 } from "../../server/batch";
 import type { Landed } from "../../server/batch";
-import type { Wake, Woke } from "../../server/settles";
+import type { Wake } from "../../server/settles";
 import { HeldKind } from "../../server/held";
 import { Transport } from "../../server/transport";
 import { record as recordOf } from "../../lib/record";
@@ -819,7 +819,6 @@ export class Push {
     admitted: Booked,
     identity?: string,
     after: Partial<Usage> = {},
-    pure?: readonly Woke[],
   ): Promise<{ landed: Landed[]; woken: Wake[]; entered: readonly Entered[] }> {
     const logged: { holding: Held; last: number; row: Line }[] = [];
     let deployed: number | undefined;
@@ -859,7 +858,7 @@ export class Push {
       )
       .catch(refused);
     const folded =
-      handed.length === 0 || pure !== undefined
+      handed.length === 0
         ? { held: new Set<string>(), entered: [] }
         : await this.source.hold(
             handed.map(({ holding, row }) => this.#holds(holding, row)),
@@ -879,14 +878,14 @@ export class Push {
     }));
     const left = logged.filter(({ holding }) => !holds.has(holding.place.field));
     const woken = new Rows<Wake>();
-    for (const { holding } of pure === undefined ? left : []) {
+    for (const { holding } of left) {
       const { table, rowId } = holding.place;
       woken.set(table, rowId, { table, rowId });
     }
     await this.source
       .log(
         writer,
-        left.map(({ holding, row }) => Push.#woke(holding, row, pure)),
+        left.map(({ row }) => row),
       )
       .catch(refused);
     return {
@@ -894,20 +893,6 @@ export class Push {
       woken: [...woken.entries()].map(([, , wake]) => wake),
       entered: folded.entered,
     };
-  }
-
-  /** {@link Settled} */
-  static #woke(
-    this: void,
-    { place: { table, rowId } }: Held,
-    row: Line,
-    pure: readonly Woke[] | undefined,
-  ): Line {
-    if (pure === undefined) return row;
-    const wake = pure.find((each) => each.table === table && each.rowId === rowId)?.job;
-    if (wake === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "a pure record's held row names no wake");
-    return { ...row, wake };
   }
 
   #line(holding: Held, logged: Held["logged"], identity: string | undefined): Omit<Line, "wake"> {

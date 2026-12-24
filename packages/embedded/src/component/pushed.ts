@@ -96,7 +96,6 @@ export const pushedValidator = () =>
     fields: v.array(writeValidator()),
     rendering: v.boolean(),
     /** docs/spec/fields/log.yaml, Settled */
-    woken: v.optional(v.array(v.object({ table: v.string(), rowId: v.string(), job: v.string() }))),
     beyond: v.optional(beyondValidator()),
     adopted: v.array(
       v.object({
