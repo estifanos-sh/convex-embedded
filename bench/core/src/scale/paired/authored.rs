@@ -21,20 +21,22 @@
 //!
 //! Each case's control opens the app again with its store kept. Whatever a read opens, it settles: a
 //! value no key the deployment gives will open is answered as its envelope
-//! (docs/spec/sync/sealer.yaml, Asked).
+//! (docs/spec/sync/sealer.yaml, Asked). A keyring read still unanswered as its account signs out is
+//! none of the next account's, nor is an answer held for it (docs/spec/sync/sealer.yaml, Withheld).
 
 use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::gate;
-use binding::{CallKind, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use value::Value;
 
 use super::copied::backup;
+use super::forged::sealed;
 use super::ordered::{
     Vault, apart, booted, member, opened, pay, repay, seated, stock, text, watch,
 };
-use super::{Peer, World, object};
+use super::{Peer, World, object, request, token};
 use crate::scale::scratch;
 
 const ITEM: &str = "core own words";
@@ -51,6 +53,19 @@ const PAID: u32 = 9_201;
 const MEMBERS: u32 = 9_203;
 /// A device's watch of the vault, which discloses the audience its write names.
 const VAULT: u32 = 9_202;
+/// A member's watch of the vault's memos.
+const MEMOS: u32 = 9_204;
+/// The rows of an account that signed in while another's keyring reads were unanswered.
+const SWITCHED: [(&str, &str); 2] = [
+    (
+        "an account signed in while another's keyring reads were unanswered sends none of them",
+        "reads",
+    ),
+    (
+        "a query's answer held for another account's keys is never shown once that account signed out",
+        "rows shown",
+    ),
+];
 /// The kind of the record a commit carries kept items in (docs/spec/storage/outbox.md, Records).
 const ITEMS: u8 = 0x09;
 /// The writes that may pass before the outbox's compaction, and the bytes of each.
@@ -356,6 +371,170 @@ fn read(
     ran
 }
 
+/// The keyring reads of `vault` in `message`, a frame a device sends: each named by its keyring's
+/// root or by its row.
+fn asks(message: &str, vault: &[&str]) -> (usize, usize) {
+    let Ok(frame) = serde_json::from_str::<serde_json::Value>(message) else {
+        return (0, 0);
+    };
+    let reads: Vec<String> = frame["modifications"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|asked| asked["udfPath"] == "_embedded/keyrings:reads")
+        .map(|asked| asked["args"].to_string())
+        .collect();
+    let named = |read: &&String| vault.iter().any(|name| read.contains(name));
+    (reads.iter().filter(named).count(), reads.len())
+}
+
+/// What a device did for the account that signed in while another's keyring reads were unanswered.
+struct Switched {
+    /// The keyring reads it sent once she stood, of the other's vault and in all.
+    theirs: usize,
+    asked: usize,
+    /// The other's rows its watch was handed once he signed out.
+    shown: usize,
+}
+
+/// Bob's provider given `account`'s token, or signed out where empty.
+fn sourced(world: &mut World, account: String) -> Result<(), String> {
+    let peer = world.peer_mut(1)?;
+    let source = !account.is_empty();
+    peer.token = account;
+    let call = peer.driven.next_call();
+    peer.driven.drive(vec![CoreInput::Auth {
+        call,
+        provider: peer.provider,
+        source,
+        fresh: true,
+    }])
+}
+
+/// Bob's store emptied and his device relaunched, it asks the vault's keyring to open the memos he
+/// watches, which only its members may list; he signs out before any answer, and Carol, who is no
+/// member, signs in on his device, the watch still open (docs/spec/sync/sealer.yaml, Withheld).
+fn switched(pack: &str, program: &str, dir: &Path) -> Result<Switched, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let ran = (|| {
+        let vault = opened(&mut world, 1, RUN)?;
+        let id = |id: &Value| id.as_str().map(str::to_owned).ok_or("no vault id");
+        let (local, hosted) = (id(&vault.local)?, id(&vault.hosted)?);
+        sealed(&mut world, &local, (0.0, RUN))?;
+        let root = world
+            .socket
+            .rows("keyrings")?
+            .into_iter()
+            .find(|row| row["row"] == local || row["row"] == hosted)
+            .and_then(|row| row["root"].as_str().map(str::to_owned))
+            .ok_or("no keyring of the vault")?;
+        let names = [local.as_str(), hosted.as_str(), root.as_str()];
+        world.peer(1)?.driven.unlaid()?;
+        world.relaunched(1, true, &mut |mut driven| {
+            driven.relaunch_between(true, &|_| Ok(()))?;
+            Ok(driven)
+        })?;
+        let memos = object(&[("vault", vault.hosted)]);
+        let peer = world.peer_mut(1)?;
+        let provider = peer.provider;
+        peer.driven.drive(vec![CoreInput::Watch {
+            watch: MEMOS,
+            provider,
+            request: request(CallKind::Query, "vaults:memos", &memos),
+            hosted: true,
+        }])?;
+        let pending = |world: &World| -> Result<bool, String> {
+            Ok(world.peer(1)?.driven.wire.iter().any(|effect| {
+                matches!(effect, CoreEffect::Send { message, .. } if asks(message, &names).0 > 0)
+            }))
+        };
+        while !pending(&world)? {
+            if !world.serve(1)? {
+                return Err("Bob's device never asked the vault's keyring".to_owned());
+            }
+        }
+        world.socket.hearing = Some(world.peer(1)?.session);
+        world.socket.heard = Some(Vec::new());
+        world.peer_mut(1)?.driven.published = Some(Vec::new());
+        sourced(&mut world, String::new())?;
+        sourced(&mut world, token("carol"))?;
+        world.settle()?;
+        let frames = world.socket.heard.take().unwrap_or_default();
+        let carol = token("carol");
+        let stood = frames
+            .iter()
+            .position(|frame| frame.contains("\"Authenticate\"") && frame.contains(&carol))
+            .ok_or("Carol never stood")?;
+        let (theirs, asked) = frames[stood..]
+            .iter()
+            .map(|frame| asks(frame, &names))
+            .fold((0, 0), |(own, all), (named, asked)| {
+                (own + named, all + asked)
+            });
+        let published = world.peer_mut(1)?.driven.published.take();
+        let shown = published
+            .into_iter()
+            .flatten()
+            .filter(|each| each.subscribers.contains(&MEMOS))
+            .filter_map(|each| match each.answer {
+                Some(CoreAnswer::Returned { value }) => Value::decode(&value).ok(),
+                _ => None,
+            })
+            .filter_map(|value| value.as_array().map(<[Value]>::len))
+            .sum();
+        Ok(Switched {
+            theirs,
+            asked,
+            shown,
+        })
+    })();
+    world.socket.close();
+    ran
+}
+
+/// Bob's device, signed out and offline, watches the vault's secret from its store, whose pay no key
+/// opens there, and he signs in online with the watch still open: the salaries it shows him, the
+/// deployment's answer the same for both.
+fn returned(pack: &str, program: &str, dir: &Path) -> Result<usize, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let ran = (|| {
+        let vault = opened(&mut world, 1, RUN)?;
+        repay(&mut world, 0, &vault, RUN, SALARY)?;
+        world.settle()?;
+        let peer = world.peer_mut(1)?;
+        let bob = std::mem::take(&mut peer.token);
+        sourced(&mut world, String::new())?;
+        world.settle()?;
+        let secret = object(&[("secret", vault.secret)]);
+        watch(&mut world, 1, PAID, "vaults:secret", &secret)?;
+        world.restart_between(1, false, &|_| Ok(()))?;
+        world.peer_mut(1)?.driven.published = Some(Vec::new());
+        watch(&mut world, 1, PAID, "vaults:secret", &secret)?;
+        let peer = world.peer_mut(1)?;
+        peer.online = true;
+        peer.driven
+            .drive(vec![CoreInput::Network { online: true }])?;
+        sourced(&mut world, bob)?;
+        world.settle()?;
+        let published = world.peer_mut(1)?.driven.published.take();
+        Ok(published
+            .into_iter()
+            .flatten()
+            .filter(|each| each.subscribers.contains(&PAID))
+            .filter_map(|each| match each.answer {
+                Some(CoreAnswer::Returned { value }) => Value::decode(&value).ok(),
+                _ => None,
+            })
+            .filter(|row| {
+                let pay = row.get("pay").and_then(|pay| pay.get("salary"));
+                pay == Some(&Value::Float64(SALARY))
+            })
+            .count())
+    })();
+    world.socket.close();
+    ran
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale authored <bench pack> <socket> [dir]");
@@ -393,6 +572,38 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             }
         }
     }
+    let rows = match apart(&dir, "switched", |dir| switched(pack, program, dir)) {
+        Ok(Switched {
+            theirs,
+            asked,
+            shown,
+        }) => {
+            let bound = format!("= 0, beside {asked} of its own");
+            [
+                (theirs, bound, theirs == 0 && asked > 0),
+                (shown, "= 0".to_owned(), shown == 0),
+            ]
+        }
+        Err(error) => [
+            (usize::MAX, error.clone(), false),
+            (usize::MAX, error, false),
+        ],
+    };
+    for ((at, bound, held), (row, unit)) in rows.into_iter().zip(SWITCHED) {
+        pass &= held;
+        let at = at as u64;
+        println!("{}", gate(ITEM, row, unit, (1, 1), (at, at), &bound, held));
+    }
+    let row = "a watch whose sealed answer nobody signed in could open shows it opened once a member signs in";
+    let (at, bound, held) = match apart(&dir, "returned", |dir| returned(pack, program, dir)) {
+        Ok(shown) => (shown as u64, ">= 1".to_owned(), shown > 0),
+        Err(error) => (0, error, false),
+    };
+    pass &= held;
+    println!(
+        "{}",
+        gate(ITEM, row, "publications", (1, 1), (at, at), &bound, held)
+    );
     std::fs::remove_dir_all(&dir).ok();
     if pass {
         ExitCode::SUCCESS
