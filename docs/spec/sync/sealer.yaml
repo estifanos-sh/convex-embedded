@@ -84,8 +84,14 @@ Withheld:
     again at that key's answer. A publication refused for a value whose generation the log lacks
     (sync/keys.yaml, Sender) is kept beside that value, and it is handed back, or for a file the
     watches run again, only at the key that ends the keys' own hold of it as forged: the log that
-    holds the generation landing, the log splitting or succeeded, or the keys loading again.
-  from: [fields/sealed.Unkeyed, principles.Deterministic, principles.Events]
+    holds the generation landing, the log splitting or succeeded, or the keys loading again. A store
+    that moves to another partition ends every one of them, so none is opened under another account's
+    keys nor shown to it: a watch whose publication was held or kept runs again for the account that
+    stands and shows that run whatever it answers, and a held answer goes to its caller, which
+    outlives its partition (runtime/tabs.yaml, Receipt), with its envelopes, and into no record of
+    the store.
+  from:
+    [fields/sealed.Unkeyed, principles.Deterministic, principles.Events, principles.Authorization]
 
 Noted:
   rule: >-

@@ -205,6 +205,14 @@ impl Watches {
         }
     }
 
+    /// docs/spec/sync/sealer.yaml, Withheld
+    pub(crate) fn unshown(&mut self, watch: Watch) {
+        if let Some(entry) = self.watched.get_mut(&watch) {
+            entry.view.last = Last::None;
+        }
+        self.again(watch);
+    }
+
     /// docs/spec/sync/auth/partitions.yaml, Clear
     pub(crate) fn cleared(&mut self, outbox: &mut Outbox) -> u64 {
         self.answered = Answered::default();

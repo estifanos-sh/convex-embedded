@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::broken::{self, Refusal, Took};
 use crate::client::Arrived;
 use crate::handlers::Handlers;
-use crate::sealer::{Deployment, Stance};
+use crate::sealer::{Deployment, Stance, Withheld};
 use binding::{CoreEffect, CoreInput, Reply};
 use value::Time;
 
@@ -529,12 +529,20 @@ impl Core {
 
     pub(super) fn stand_keys(&mut self) {
         let seed = self.slot.seed(&self.store);
+        let mut left = Vec::new();
         let loaded = self.outbox.sealer.stand(
             &self.store,
             (&mut self.broken, &mut self.budgets.keys),
             seed,
             self.calls.changes(),
+            &mut |withheld| left.push(withheld),
         );
+        for withheld in left {
+            match withheld {
+                Withheld::Publish { watch, .. } => self.watches.unshown(watch),
+                Withheld::Settle { call, answer } => self.outbox.delivered(call, answer),
+            }
+        }
         let reached = self.reach_keys();
         if loaded || reached {
             self.unseal();

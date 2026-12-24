@@ -595,12 +595,22 @@ impl Sealer {
         (broken, budget): (&mut crate::broken::Broken, &mut storage::Owed<()>),
         seed: Option<&seal::Seed>,
         changes: u32,
+        left: &mut dyn FnMut(Withheld),
     ) -> bool {
         if !self.sealing() {
             return false;
         }
         let partition = store.standing().key();
         if self.stood.as_ref() != Some(&partition) {
+            // docs/spec/sync/sealer.yaml, Withheld
+            std::mem::take(&mut self.waiting)
+                .into_iter()
+                .chain(
+                    std::mem::take(&mut self.withheld)
+                        .into_values()
+                        .map(|(_, kept)| kept),
+                )
+                .for_each(left);
             self.held = Held::default();
             self.restated = true;
             self.queue = queue::Queue::default();

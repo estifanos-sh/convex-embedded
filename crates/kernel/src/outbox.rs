@@ -460,7 +460,7 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
-    fn delivered(&mut self, call: CallId, answer: CoreAnswer) {
+    pub(crate) fn delivered(&mut self, call: CallId, answer: CoreAnswer) {
         self.tracking.remove(&call);
         // docs/spec/fields/sealed.yaml, Quoted
         let (tracked, sealed) = self.calls.get_mut(&call).map_or((None, false), |record| {
