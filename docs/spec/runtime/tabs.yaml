@@ -71,7 +71,10 @@ Receipt:
     (a layout this build cannot read, an epoch reset) has it back as Reconcile queues the call
     again, and a staged key outlives no receipt of a call still unanswered. A
     device run that threw is Convex's too: it committed nothing and keeps no answer, so a replay
-    runs it again. A receipt goes only by an event, and never while its call is staged
+    runs it again, unless the call was laid (storage/outbox.md, Parked, Forwarded): its throw or
+    refusal settles it once, and the transaction that settles it keeps that failure as its receipt,
+    so a replay hears it and never runs beside the revision kept of it; where the client holds a
+    receipt of it already, a replay's refusal writes neither, for the call ended once. A receipt goes only by an event, and never while its call is staged
     (storage/stage.yaml, Staged): the page takes the answer from its current worker, removes its key
     and acknowledges it with its next frame to that worker, a call, a watch's open or close, a
     `keep` or its end, never a frame of its own, so a quiet page's few receipts wait for that frame

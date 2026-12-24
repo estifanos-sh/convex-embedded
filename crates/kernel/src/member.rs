@@ -155,14 +155,22 @@ impl Core {
                         .recorded()
                         .filter(|_| self.outbox.unheard(call, reopened))
                         .map(Recorded::kept);
+                    // docs/spec/runtime/tabs.yaml, Receipt
+                    let error = told
+                        .recorded()
+                        .map(|recorded| crate::handlers::record(&recorded.clone().failure()));
                     let open = self.phase == Phase::Open;
                     let signed_out = self.identity.signed_out().to_owned();
                     let kept = if open {
+                        let held = std::sync::Arc::clone(self.calls.held());
                         self.stored(&mut |step| {
                             step.outbox().forwarded(
                                 &durable,
-                                refused.as_ref().map(|(code, failure)| (*code, failure)),
-                                &signed_out,
+                                error.as_deref().map(|error| {
+                                    let kept = refused.as_ref();
+                                    (error, kept.map(|(code, failure)| (*code, failure)))
+                                }),
+                                (&held, &signed_out),
                             )
                         })
                     } else {

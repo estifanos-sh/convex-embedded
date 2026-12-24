@@ -1218,7 +1218,9 @@ fn unheld(answer: &binding::CoreAnswer) -> bool {
 fn answer_of(done: Done) -> binding::CoreAnswer {
     match done {
         Done::Returned(value) => binding::CoreAnswer::Returned { value },
-        Done::Threw(failure) => binding::CoreAnswer::Threw { failure: *failure },
+        Done::Threw(failure) | Done::Kept(failure) => {
+            binding::CoreAnswer::Threw { failure: *failure }
+        }
         Done::Failed(failure) => binding::CoreAnswer::Failed { failure: *failure },
         Done::Unread(error) => binding::CoreAnswer::Failed {
             failure: error.into(),

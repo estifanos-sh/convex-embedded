@@ -359,7 +359,8 @@ Called:
     in its maker's partition, whichever the store stands in then or stood in when the call was laid
     (storage/outbox.md, Parked): the bound account's once a read named it, so whoever made the call
     sees its refusal and no other account does (sync/auth/partitions.yaml, Partition). A call no
-    read named, or refused as an account the store never held was given up, has no account's partition: its revision is
+    read named, or whose account the store has not stood as since its core opened, has no partition
+    the device can name: its revision is
     filed in the signed-out partition and keeps its arguments, which no read returns, so the
     signed-out list shows its function path, code and failure with `data.args` null. Its maker
     cannot list those arguments either, a known limit until a refusal is kept under the sign-in it

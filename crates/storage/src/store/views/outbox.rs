@@ -23,6 +23,9 @@ scoped! {
     Outbox
 }
 
+/// docs/spec/mutations/revisions.yaml, Called
+pub type Held = std::collections::BTreeMap<(String, String), String>;
+
 /// docs/spec/storage/outbox.md, Reconcile
 /// docs/spec/storage/outbox.md, Crossed
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -313,18 +316,19 @@ impl Outbox<'_> {
         })
     }
 
-    /// docs/spec/mutations/online.yaml, Offline; docs/spec/mutations/revisions.yaml, Called
+    /// docs/spec/mutations/online.yaml, Offline; docs/spec/mutations/revisions.yaml, Called;
+    /// docs/spec/runtime/tabs.yaml, Receipt
     pub fn forwarded(
         &self,
         mutation_id: &str,
-        refused: Option<(&str, &value::Value)>,
-        signed_out: &str,
+        refused: Option<(&str, Option<(&str, &value::Value)>)>,
+        makers: (&Held, &str),
     ) -> Result<Vec<crate::types::RowKey>, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let kept = match refused {
                     Some(refused) => txn
-                        .forward_refused(mutation_id, refused, signed_out)?
+                        .forward_refused(mutation_id, refused, makers)?
                         .map_or_else(Vec::new, |kept| kept.rows),
                     None => Vec::new(),
                 };

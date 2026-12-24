@@ -272,7 +272,8 @@ Decided:
     write (mutations/online.yaml, Deployment), met a field the device holds only as a manifest
     (fields/disclosure.yaml, Forwarded), wrote a held field whose chunks trail the row it read
     (fields/base.yaml, Trailed), or named a hosted row the store does not hold
-    (mutations/online.yaml, Unheld); any other code is the device's own refusal, and a call with a
+    (mutations/online.yaml, Unheld); any other code is the device's own refusal, and a call its
+    client's receipt answers (runtime/tabs.yaml, Receipt), one with a
     sealed argument or one a membership write decides never goes (fields/sealed.yaml, Unkeyed). A
     refused mutation waits instead while the keys' state loads (sync/keys.yaml, Loaded). A forwarded
     call is a barrier in the push queue (Barred), and the mutations called after it run on the

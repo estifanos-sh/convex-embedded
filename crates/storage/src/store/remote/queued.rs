@@ -1,9 +1,10 @@
 use super::super::{
-    AuthoritativeRow, CommitResult, OriginKind, RowHead, StorageError, Txn, push_decode,
-    push_record,
+    AuthoritativeRow, CommitResult, MutationStatus, OriginKind, RowHead, StorageError, Txn,
+    push_decode, push_record,
 };
+use crate::keyspace::ledger::MutationRow;
 use crate::push::{Image, Push};
-use crate::store::views::outbox::{Waited, Witness};
+use crate::store::views::outbox::{Held, Waited, Witness};
 
 impl Txn<'_> {
     pub(in super::super) fn write_projection_head(
@@ -411,12 +412,12 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/mutations/revisions.yaml, Called
+    /// docs/spec/mutations/revisions.yaml, Called; docs/spec/runtime/tabs.yaml, Receipt
     pub(in super::super) fn forward_refused(
         &self,
         mutation_id: &str,
-        refused: (&str, &value::Value),
-        signed_out: &str,
+        (error, refused): (&str, Option<(&str, &value::Value)>),
+        (held, signed_out): (&Held, &str),
     ) -> Result<Option<CommitResult>, StorageError> {
         let Some(call) = self
             .driver
@@ -424,17 +425,32 @@ impl Txn<'_> {
         else {
             return Ok(None);
         };
+        if let Some((mutation, owner)) = call.outcome.waiting() {
+            // docs/spec/runtime/tabs.yaml, Receipt
+            if self.mutation_record(owner, mutation)?.is_some() {
+                return Ok(None);
+            }
+            let selector = &self.store().selector_key;
+            let failed = MutationRow {
+                status: MutationStatus::Failed,
+                result: None,
+                error: Some(error),
+            };
+            self.driver
+                .keys(&mut |keys| keys.mutation_write(selector, owner, mutation, &failed))?;
+        }
+        let Some(refused) = refused else {
+            return Ok(None);
+        };
         // docs/spec/mutations/revisions.yaml, Called
-        if matches!(
-            call.outcome,
-            crate::outbox::Outcome::Gated { account: None, .. }
-        ) {
+        if let crate::outbox::Outcome::Gated { account, .. } = &call.outcome {
+            let held = account.as_ref().and_then(|account| held.get(account));
             return self
                 .called_under(
-                    signed_out,
+                    held.map_or(signed_out, String::as_str),
                     (mutation_id, (&call.path, call.args)),
                     refused,
-                    (None, true),
+                    (None, held.is_none()),
                 )
                 .map(Some);
         }

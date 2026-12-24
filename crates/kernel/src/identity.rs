@@ -616,7 +616,6 @@ impl Identity {
             return;
         };
         let held = stage.calls.identity();
-        let partition = stage.calls.partition().to_owned();
         let Some(entry) = self.providers.get_mut(&provider) else {
             return;
         };
@@ -624,17 +623,16 @@ impl Identity {
         entry.source.accepted = None;
         let admitted = entry.state == State::Admitted;
         let given = entry.source.named.subject().cloned();
+        let partition = given
+            .as_ref()
+            .and_then(|subject| stage.calls.held().get(&subject.record()).cloned());
         let own = given
             .as_ref()
             .is_some_and(|subject| held.as_ref().is_some_and(|held| subject.names(held)));
         if given.is_some()
             && let Some(read) = entry.source.named.read()
         {
-            *read = Read::Given(if own {
-                Maker::Held(partition)
-            } else {
-                Maker::Unread
-            });
+            *read = Read::Given(partition.map_or(Maker::Unread, Maker::Held));
         }
         stage.calls.given_up(
             provider,

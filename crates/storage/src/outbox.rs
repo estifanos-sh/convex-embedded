@@ -6747,6 +6747,16 @@ impl Carried {
 
 impl Outcome {
     /// docs/spec/storage/outbox.md, Coded, Parked
+    /// docs/spec/runtime/tabs.yaml, Receipt
+    pub(crate) const fn waiting(&self) -> Option<&(String, String)> {
+        match self {
+            Outcome::Parked(receipt)
+            | Outcome::Gated { receipt, .. }
+            | Outcome::Forwarded(Forward { receipt, .. }) => receipt.as_ref(),
+            Outcome::Run(_) | Outcome::Answered(..) => None,
+        }
+    }
+
     fn write(&self, out: &mut value::Writer) {
         match self {
             Outcome::Run(claim) => {

@@ -68,7 +68,7 @@ fn options_of(
 pub(crate) fn answer_of(done: Done) -> CoreAnswer {
     match done {
         Done::Returned(value) => CoreAnswer::Returned { value },
-        Done::Threw(failure) => CoreAnswer::Threw { failure: *failure },
+        Done::Threw(failure) | Done::Kept(failure) => CoreAnswer::Threw { failure: *failure },
         Done::Failed(failure) => CoreAnswer::Failed { failure: *failure },
         Done::Unread(error) => CoreAnswer::Failed {
             failure: error.into(),
@@ -210,7 +210,7 @@ impl Core {
             } else if let Some(ran) = ran.filter(|ran| self.decides(&request, ran)) {
                 let refusal = match &ran.done {
                     _ if ran.unheld() => "unheld",
-                    Done::Threw(failure) | Done::Failed(failure) => {
+                    Done::Threw(failure) | Done::Failed(failure) | Done::Kept(failure) => {
                         failure.code.as_deref().unwrap_or("threw")
                     }
                     Done::Unread(_) => "unread",
@@ -392,9 +392,11 @@ impl Core {
                     None | Some("EMBEDDED_INVALID_ARGUMENT") | UNHELD
                 ),
                 Done::Failed(failure) => failure.code.as_deref() == UNHELD,
-                Done::Unread(_) | Done::Refused(_) | Done::Returned(_) | Done::Unsettled(..) => {
-                    false
-                }
+                Done::Kept(_)
+                | Done::Unread(_)
+                | Done::Refused(_)
+                | Done::Returned(_)
+                | Done::Unsettled(..) => false,
             };
         deployment
             && self.answerable()

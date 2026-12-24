@@ -313,6 +313,8 @@ pub(crate) enum Done {
     Threw(Fault),
     /// docs/spec/runtime/kernel.yaml, Recorded
     Failed(Fault),
+    /// docs/spec/runtime/tabs.yaml, Receipt; docs/spec/runtime/kernel.yaml, Decided
+    Kept(Fault),
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/end.md, Failed
     Unread(StorageError),
     /// docs/spec/storage/end.md, Sync
@@ -819,19 +821,22 @@ fn replays(
     state.meter.replays(args, held, contexts)
 }
 
-fn record(failure: &Failure) -> String {
+pub(crate) fn record(failure: &Failure) -> String {
     let mut out = String::new();
-    if let Some(data) = &failure.data {
-        out.push_str("{\"data\":");
-        storage::json::write(data, &mut out);
-        out.push_str(",\"kind\":\"convex\"}");
-        return out;
-    }
     out.push('{');
     if let Some(code) = &failure.code {
         out.push_str("\"code\":");
         storage::json::write_text(code, &mut out);
         out.push(',');
+    }
+    if let Some(data) = &failure.data {
+        out.push_str("\"data\":");
+        storage::json::write(data, &mut out);
+        out.push(',');
+        if failure.code.is_none() {
+            out.push_str("\"kind\":\"convex\"}");
+            return out;
+        }
     }
     out.push_str("\"kind\":\"error\",\"message\":");
     storage::json::write_text(&failure.message, &mut out);
@@ -2226,7 +2231,7 @@ fn text<'v>(value: &'v Value, name: &str) -> Option<&'v str> {
 pub(crate) fn answered(receipt: storage::MutationRecord) -> Done {
     match receipt.status {
         MutationStatus::Committed => Done::Returned(receipt.result.unwrap_or(Value::Null).encode()),
-        MutationStatus::Failed => Done::Threw(Box::new(receipt.error.map_or_else(
+        MutationStatus::Failed => Done::Kept(Box::new(receipt.error.map_or_else(
             || Failure::plain(format!("mutation failed: {}", receipt.mutation_id)),
             |recorded| unrecorded(&recorded),
         ))),
@@ -2260,19 +2265,21 @@ fn unrecorded(recorded: &str) -> Failure {
         return Failure::plain(recorded);
     };
     let text = |name: &str| parsed.get(name)?.as_str().map(str::to_owned);
-    if let Some(data) = parsed
+    let data = parsed
         .get("data")
-        .and_then(|data| storage::json::value(&data.to_string()).ok())
-    {
+        .and_then(|data| storage::json::value(&data.to_string()).ok());
+    let code = text("code");
+    if code.is_none() && data.is_some() {
         return Failure {
-            data: Some(data),
+            data,
             ..Failure::plain("")
         };
     }
     Failure {
-        code: text("code"),
+        data,
         refusal: text("refusal"),
-        name: text("name").filter(|_| parsed.get("code").is_none()),
+        name: text("name").filter(|_| code.is_none()),
+        code,
         ..Failure::plain(text("message").unwrap_or_else(|| recorded.to_owned()))
     }
 }
@@ -2691,7 +2698,8 @@ impl Handlers {
                 None => Value::decode(&bytes)
                     .map_err(|_| fault("EMBEDDED_INVARIANT", "a call answered no value").into()),
             },
-            Done::Threw(failure) | Done::Failed(failure) => match ran.unready {
+            Done::Threw(failure) | Done::Failed(failure) | Done::Kept(failure) => match ran.unready
+            {
                 // docs/spec/runtime/kernel.yaml, Loaded
                 Some(loading @ (Unready::Unlanded | Unready::Unmapped(_)))
                     if let Some(mutation) = mutation =>

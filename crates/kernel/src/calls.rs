@@ -18,6 +18,14 @@ pub(crate) struct Tenure {
     pub(crate) identity: Option<Value>,
 }
 
+impl Tenure {
+    /// docs/spec/mutations/revisions.yaml, Called
+    fn holder(&self) -> Option<((String, String), String)> {
+        let subject = Subject::decode(self.identity.as_ref()?)?;
+        Some((subject.record(), self.key.clone()))
+    }
+}
+
 /// docs/spec/runtime/kernel.yaml, Gated
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Gate {
@@ -467,6 +475,8 @@ pub(crate) struct Carried {
 
 pub(crate) struct Calls {
     stands: Tenure,
+    /// docs/spec/mutations/revisions.yaml, Called
+    held: Arc<storage::Held>,
     /// docs/spec/runtime/kernel.yaml, Gated
     moves: u32,
     /// docs/spec/runtime/kernel.yaml, Gated
@@ -517,6 +527,7 @@ pub(crate) struct Calls {
 impl Calls {
     pub(crate) fn new(stands: Tenure) -> Self {
         Self {
+            held: Arc::new(stands.holder().into_iter().collect()),
             stands,
             moves: 0,
             changes: 0,
@@ -1327,6 +1338,11 @@ impl Calls {
         &self.stands
     }
 
+    /// docs/spec/mutations/revisions.yaml, Called
+    pub(crate) const fn held(&self) -> &Arc<storage::Held> {
+        &self.held
+    }
+
     /// docs/spec/runtime/kernel.yaml, Gated
     pub(crate) fn identity(&self) -> Option<Value> {
         self.stands.identity.clone()
@@ -1345,6 +1361,7 @@ impl Calls {
         }
         let named = self.stands.identity != stands.identity;
         self.changes = self.changes.wrapping_add(1);
+        Arc::make_mut(&mut self.held).extend(stands.holder());
         self.stands = stands;
         if moved || named {
             for waiting in self.unready(None) {
