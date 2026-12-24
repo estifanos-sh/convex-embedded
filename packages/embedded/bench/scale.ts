@@ -3829,6 +3829,12 @@ const SHAPES: readonly Shape[] = [
   },
   { key: "edit", name: "one collaborative text edit", write: { edit: "f0" } },
   {
+    key: "editChecked",
+    name: "one collaborative text edit, its handler checking its user",
+    write: { edit: "f0" },
+    checked: true,
+  },
+  {
     key: "editIdle",
     name: "one collaborative text edit with no job pending",
     write: { edit: "f0", idle: true },
