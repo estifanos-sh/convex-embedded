@@ -119,6 +119,11 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_disclosed(subscription))
     }
 
+    /// docs/spec/fields/base.yaml, Handed
+    pub fn unmoved(&self, name: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| txn.held_unmoved(name))
+    }
+
     pub fn disclosers(&self, table: &str, row: &str) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.fields_disclosers(table, row))
     }

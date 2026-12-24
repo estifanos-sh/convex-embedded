@@ -561,10 +561,11 @@ Late:
     landed whose transition answer waits on its watch replacement, re-run, push fence or id resolve
     (sync/pages.yaml, Watch, Echo) lands once that follow-up answers while the transition's other
     pages land in their turn. While that read is asked, or answered `renew` or refused with its wait
-    standing (sync/driver.yaml, Follow), and the device online, a run that read a field of the row,
+    standing (sync/driver.yaml, Follow), the device online and unable to prove the row is not ahead
+    of each field it holds of it (fields/base.yaml, Handed), a run that read a field of the row,
     or a watch of that held page, answers nothing and its watch still owes its run, so the core
     releases none of its client's answers (Landed), the other pages' answers included, until the
-    read answers, leaves or its wait is spent, which runs every such watch again over what the
+    read answers, leaves, its wait is spent or the proof holds, which runs every such watch again over what the
     device holds: every answer of one transition reaches the client at one version, as Convex's
     client lands a transition whole, never a list of rows beside an outline or another page still
     naming the version before. The session that asked the read alone says when such a wait begins
@@ -576,6 +577,7 @@ Late:
       Landed,
       Transition,
       fields/merge.Behind,
+      fields/base.Handed,
       sync/pages.Watch,
       sync/pages.Echo,
       principles.Convex,

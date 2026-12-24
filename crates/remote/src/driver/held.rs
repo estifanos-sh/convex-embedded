@@ -936,13 +936,14 @@ impl Watch {
         #[cfg(feature = "counters")]
         let _resolutions = crate::Resolutions::open();
         let mut placements = self.hold(session, held, paged, seats)?;
-        self.tell(session, tick, &mut placements)
+        self.tell(session, held, tick, &mut placements)
     }
 
     /// docs/spec/queries/watches.yaml, Late
     fn tell(
         &mut self,
         session: &Session,
+        held: &Held,
         tick: &mut RemoteTick,
         placements: &mut Placements,
     ) -> RemoteResult<()> {
@@ -951,15 +952,18 @@ impl Watch {
         }
         session.store.step(Partition, |store| {
             while let Some(row) = self.stirred.first().cloned() {
-                // docs/spec/fields/feeds.yaml, Renewed; docs/spec/queries/watches.yaml, Late
-                let asked = match self.follows.get(&row).map(|followed| &followed.follow) {
-                    Some(Follow::Asked { .. } | Follow::Queued { .. }) => true,
-                    Some(Follow::Renewed { waits, .. } | Follow::Refused { waits, .. }) => {
-                        !matches!(waits, Waits::Spent)
+                let asked = self.asking(&row);
+                // docs/spec/fields/base.yaml, Handed
+                let mut behind = false;
+                if asked {
+                    for name in self.names(&row) {
+                        if !Self::whole(store, held, &name.text())? {
+                            behind = true;
+                            break;
+                        }
                     }
-                    _ => false,
-                };
-                if asked && !self.told.contains_key(&row) {
+                }
+                if behind && !self.told.contains_key(&row) {
                     let mut stored = None;
                     let mut fields = Vec::new();
                     for name in self.names(&row) {
@@ -976,13 +980,29 @@ impl Watch {
                             .push(crate::TickEvent::Behind(stored.clone(), fields.clone()));
                         self.told.insert(row, (stored, fields));
                     }
-                } else if !asked && let Some((stored, fields)) = self.told.remove(&row) {
+                } else if !behind && let Some((stored, fields)) = self.told.remove(&row) {
                     tick.events.push(crate::TickEvent::Caught(stored, fields));
                 }
                 self.stirred.pop_first();
             }
             Ok(())
         })
+    }
+
+    /// docs/spec/fields/feeds.yaml, Renewed; docs/spec/queries/watches.yaml, Late
+    fn asking(&self, row: &Row) -> bool {
+        match self.follows.get(row).map(|followed| &followed.follow) {
+            Some(Follow::Asked { .. } | Follow::Queued { .. }) => true,
+            Some(Follow::Renewed { waits, .. } | Follow::Refused { waits, .. }) => {
+                !matches!(waits, Waits::Spent)
+            }
+            _ => false,
+        }
+    }
+
+    /// docs/spec/fields/base.yaml, Handed
+    fn whole(store: &storage::Step<'_>, held: &Held, name: &str) -> RemoteResult<bool> {
+        Ok(held.abreast(name) || held.unanswered(name) && store.fields().unmoved(name)?)
     }
 
     /// docs/spec/sync/driver.yaml, Follow
@@ -1417,6 +1437,14 @@ impl Watch {
         self.drained(session, &names)?;
         for name in &paged.moved {
             names.insert(Name::decode(name)?);
+        }
+        // docs/spec/fields/base.yaml, Handed
+        for name in &names {
+            if let Some(row) = self.rows.get(name)
+                && (self.told.contains_key(row) || self.asking(row))
+            {
+                self.stirred.insert(std::sync::Arc::clone(row));
+            }
         }
         // docs/spec/fields/feeds.yaml, Renewed; docs/spec/sync/driver.yaml, Follow
         for name in &names {

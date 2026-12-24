@@ -159,6 +159,8 @@ pub struct Holds {
     pub(super) granted: Vec<(String, String)>,
     /// docs/spec/storage/durability.md, Cached
     unread: BTreeSet<String>,
+    /// docs/spec/fields/base.yaml, Handed
+    sown: BTreeSet<String>,
     /// docs/spec/storage/durability.md, Cached
     journal: Option<(Mark, Vec<Undo>)>,
 }
@@ -191,6 +193,7 @@ enum Undo {
         landings: Vec<(u64, Landed)>,
     },
     Fell(String),
+    Sown(String),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -228,6 +231,24 @@ impl Holds {
 
     pub(super) fn committed(&mut self) {
         self.journal = None;
+    }
+
+    /// docs/spec/fields/base.yaml, Handed
+    fn sow(&mut self, name: &str) {
+        let stored = (self.fields.get(name)).is_some_and(|field| field.stands() == Shows::Head);
+        if stored && self.sown.insert(name.to_owned()) {
+            self.note(Undo::Sown(name.to_owned()));
+        }
+    }
+
+    /// docs/spec/fields/base.yaml, Handed
+    #[must_use]
+    pub fn unmoved(&self, name: &str) -> bool {
+        self.sown.contains(name)
+            && self
+                .fields
+                .get(name)
+                .is_some_and(|field| field.origin().is_some())
     }
 
     pub(super) fn mark(&self) -> Option<Mark> {
@@ -317,6 +338,9 @@ impl Holds {
                 Undo::Fell(name) => {
                     self.fallen.remove(&name);
                 }
+                Undo::Sown(name) => {
+                    self.sown.remove(&name);
+                }
             }
         }
         self.granted.truncate(mark.granted);
@@ -347,6 +371,7 @@ impl Holds {
             }
             self.fields.remove(name);
             self.renderings.remove(name);
+            self.sown.remove(name);
             let landings = self.landings.remove(name).unwrap_or_default();
             self.note(Undo::Out {
                 name: name.clone(),
@@ -881,6 +906,7 @@ impl Txn<'_> {
             let handed = handed.at().filter(|_| argument.is_some());
             if !holds.fields.contains_key(&name) {
                 self.held_seeded(&mut holds, &name, (&table, &document_id, &field), handed)?;
+                holds.sow(&name);
             }
             if !before.contains_key(&name) {
                 holds.touch(&name);
@@ -1935,6 +1961,11 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// docs/spec/fields/base.yaml, Handed
+    pub(super) fn held_unmoved(&self, name: &str) -> Result<bool, StorageError> {
+        Ok(self.holds()?.unmoved(name))
+    }
+
     fn held_keyed(&self, table: &str, row: &str, name: &str) -> Result<bool, StorageError> {
         Ok(self
             .doc_before(table, row)?
@@ -1957,6 +1988,8 @@ impl Txn<'_> {
         let runtime = self.store().runtime(table)?;
         let mut holds = self.holds()?;
         let opened = self.held_open(&mut holds, [&name])?;
+        // docs/spec/fields/base.yaml, Handed
+        holds.sown.remove(&name);
         let mut rendering = holds.renderings.remove(&name);
         let (shows, stands) = if let Some(held) = holds.fields.get_mut(&name) {
             let at = held.stands().at();

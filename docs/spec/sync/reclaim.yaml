@@ -182,7 +182,9 @@ Wait:
     device's own once it rotated, for no record of that writer is unanswered then; with none
     unanswered it lands as any writer's, taking no index for the replica (sync/peers.yaml,
     Indexed). Each wait ends on its own records' answers, or on a page answer landing the field
-    at or past the waiting answer's control (fields/log.yaml, Issued), which drops it. A record at
+    at or past the waiting answer's control (fields/log.yaml, Issued), which drops it; the
+    controls are compared by counter alone, so where the field's control was born again at a lower
+    counter the waiting answer of the control before is kept and lands when its own wait ends. A record at
     or below that folded record goes as it stands, keyed on no answer (fields/log.yaml, Lapsed):
     the copy's pushes took the
     counters past the copy, so the deployment answers its push from a receipt, refuses it

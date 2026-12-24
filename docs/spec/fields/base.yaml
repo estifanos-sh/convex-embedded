@@ -90,6 +90,22 @@ Trailed:
     (`lean/Embedded/Ahead.lean`, `typed_base`, `fold_runs`, `page_asks`, `old_deletes`).
   from: [Device, principles.Convex, principles.NoLoss, principles.Deterministic]
 
+Handed:
+  rule: >-
+    What a client is shown of a held field is the base its next declared write is compared with
+    (Device), so a watch's run over the field's row waits on a chunk read of it only while the
+    device cannot prove the row is not ahead of the field. It can for a field whose last chunk
+    answer of this open read the pair its row's page names, or was read with no page carrying
+    the row since the device began to follow it (fields/merge.yaml, Behind), until the row
+    leaves every held query, whose pages the device then reads no more; and for a field that is
+    the seed its own write took of the stored row (fields/log.yaml, Sown), never of a value kept
+    of it (Unwritten), while the device holds no chunk answer of it and no page or push's answer
+    carried the row since. Both proofs are of this open of the store: opened again it holds
+    neither until a chunk answer lands, and a device that only reads the row never holds the
+    second (`lean/Embedded/Handed.lean`, `known_sound`, `shown_base`, `typed_kept`,
+    `old_deletes`, `returned_ahead`, `lifted_withheld`).
+  from: [Device, fields/merge.Behind, fields/log.Sown, principles.NoLoss, principles.Deterministic]
+
 Landed:
   rule: >-
     Each row the device files in a landed field, its own included, carries the store's landing: an

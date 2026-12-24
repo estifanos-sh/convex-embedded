@@ -813,14 +813,16 @@ pub(crate) type Rows = BTreeMap<String, (u128, Arc<Value>)>;
 enum Listed {
     Never,
     Now(Page),
-    Once(Page),
+    /// docs/spec/fields/base.yaml, Handed
+    Once(Option<Page>),
 }
 
 impl Listed {
     const fn page(self) -> Option<Page> {
         match self {
             Self::Never => None,
-            Self::Now(page) | Self::Once(page) => Some(page),
+            Self::Now(page) => Some(page),
+            Self::Once(page) => page,
         }
     }
 }
@@ -1306,6 +1308,26 @@ impl Held {
     #[must_use]
     pub fn current(&self, name: &str) -> bool {
         self.fields.get(name).is_some_and(Self::agrees)
+    }
+
+    /// docs/spec/fields/base.yaml, Handed
+    #[must_use]
+    pub fn abreast(&self, name: &str) -> bool {
+        self.fields
+            .get(name)
+            .is_some_and(|holding| match (holding.answered, holding.page) {
+                (Some((_, answered)), Listed::Now(page)) => answered == page,
+                (Some(_), Listed::Never) => true,
+                (Some(_), Listed::Once(_)) | (None, _) => false,
+            })
+    }
+
+    /// docs/spec/fields/base.yaml, Handed
+    #[must_use]
+    pub fn unanswered(&self, name: &str) -> bool {
+        self.fields
+            .get(name)
+            .is_none_or(|holding| holding.answered.is_none())
     }
 
     fn agrees(holding: &Hold) -> bool {
@@ -2813,10 +2835,8 @@ impl Held {
 
     /// docs/spec/sync/link.yaml, Folded
     pub(crate) fn unseated(&mut self, name: &str) {
-        if let Some(holding) = self.fields.get_mut(name)
-            && let Listed::Now(page) = holding.page
-        {
-            holding.page = Listed::Once(page);
+        if let Some(holding) = self.fields.get_mut(name) {
+            holding.page = Listed::Once(holding.page.page());
         }
     }
 
