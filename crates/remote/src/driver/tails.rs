@@ -350,9 +350,9 @@ impl Tails {
         &mut self,
         page_id: &Arc<str>,
         tails: Vec<PullTail>,
-    ) -> (Vec<PageTail>, bool) {
+    ) -> (Vec<PageTail>, BTreeSet<String>) {
         let mut taken = Vec::with_capacity(tails.len());
-        let mut again = false;
+        let mut again = BTreeSet::new();
         let walked = tails
             .first()
             .is_some_and(|first| first.tail.more && first.tail.rows.is_empty());
@@ -379,7 +379,9 @@ impl Tails {
                 .and_then(|follows| follows.grant.clone());
             let asked = self.read.get(&field) != Some(&grant) || self.behind.contains(&field);
             self.read.insert(field.clone(), grant);
-            again |= !tail.rows.is_empty() || (tail.more && !asked);
+            if !tail.rows.is_empty() || (tail.more && !asked) {
+                again.insert(field.clone());
+            }
             if tail.more {
                 self.behind.insert(field.clone());
             } else {
@@ -413,6 +415,11 @@ impl Tails {
             self.behind.insert(reference.clone());
             self.parked.insert(reference.clone());
         }
+    }
+
+    /// docs/spec/fields/feeds.yaml, Tail
+    pub(crate) fn waits(&self, field: &str) -> bool {
+        self.parked.contains(field)
     }
 
     pub(crate) fn unpark(&mut self) -> BTreeSet<Arc<str>> {

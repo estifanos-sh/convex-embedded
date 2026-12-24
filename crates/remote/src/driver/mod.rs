@@ -3055,7 +3055,7 @@ impl RemoteDriver {
             None => self.rows_fence_release(),
             Some((page_id, again)) => {
                 self.rows
-                    .tail_landed(&mut self.session, names, page_id, again)?;
+                    .tail_landed(&mut self.session, names, page_id, &again)?;
             }
         }
         Ok(moved)

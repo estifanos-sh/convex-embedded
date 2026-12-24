@@ -1,7 +1,7 @@
 //! docs/spec/sync/remote.yaml, Scoped, Staged
 
 use crate::store::Access::Partition;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use storage::AuthoritativeRow;
@@ -26,7 +26,8 @@ pub(crate) enum RemoteWrite {
     Tail {
         page_id: Arc<str>,
         write: Box<storage::RemotePageWrite>,
-        again: bool,
+        /// docs/spec/fields/feeds.yaml, Tail
+        again: BTreeSet<String>,
     },
     SubscriptionDelete,
     /// docs/spec/sync/remote.yaml, Staged
@@ -52,7 +53,8 @@ pub(crate) enum Written {
     /// docs/spec/fields/feeds.yaml, Walked
     Tail {
         page_id: Arc<str>,
-        again: bool,
+        /// docs/spec/fields/feeds.yaml, Tail
+        again: BTreeSet<String>,
         written: Result<Box<storage::RemotePageWriteResult>, storage::StorageError>,
     },
 }
@@ -271,7 +273,9 @@ impl PullLane {
             }
             written => {
                 let tail = match &pending.write {
-                    RemoteWrite::Tail { page_id, again, .. } => Some((Arc::clone(page_id), *again)),
+                    RemoteWrite::Tail { page_id, again, .. } => {
+                        Some((Arc::clone(page_id), again.clone()))
+                    }
                     _ => None,
                 };
                 self.writes.next();

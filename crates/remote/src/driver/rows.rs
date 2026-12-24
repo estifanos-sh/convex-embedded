@@ -4023,9 +4023,9 @@ impl RowsLane {
         session: &mut Session,
         names: &mut dyn Namer,
         page_id: Arc<str>,
-        again: bool,
+        again: &BTreeSet<String>,
     ) -> RemoteResult<()> {
-        if again {
+        if again.iter().any(|field| !self.tails.waits(field)) {
             self.tails.close(session, &page_id);
             self.retails.insert(page_id);
         }
@@ -4363,6 +4363,7 @@ impl RowsLane {
         Ok(())
     }
 
+    /// docs/spec/fields/feeds.yaml, Tail
     pub(crate) fn unpark(
         &mut self,
         session: &mut Session,
@@ -4371,6 +4372,9 @@ impl RowsLane {
         let pages = self.tails.unpark();
         if pages.is_empty() {
             return Ok(());
+        }
+        for page_id in &pages {
+            self.tails.close(session, page_id);
         }
         self.retails.extend(pages);
         self.watched(session, names)?;
