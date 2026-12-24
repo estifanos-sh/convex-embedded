@@ -2165,6 +2165,36 @@ fn resumes(held: usize) -> Result<bool, String> {
     Ok(pass && small.1 > 1)
 }
 
+/// docs/spec/storage/migration.md, Units: what `n` and `10 n` calls lose that the store took on its
+/// own schema between an upgrade that ended and the one that finishes.
+fn downgraded(n: usize) -> Result<bool, String> {
+    use super::store::{Upgrade, downgraded};
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let mut pass = true;
+    for (at, end) in [
+        ("its copy", Upgrade::Copied),
+        ("its binding", Upgrade::Bound),
+        ("a materialization unit", Upgrade::Materialized),
+    ] {
+        let small = downgraded(&dir, n, end).map_err(fail)?;
+        let large = downgraded(&dir, 10 * n, end).map_err(fail)?;
+        for (what, small, large) in [("rows", small.0, large.0), ("calls", small.1, large.1)] {
+            pass &= super::none(
+                "P5",
+                &format!(
+                    "upgrade ended after {at}, the old schema written again, then upgraded: {what} lost"
+                ),
+                what,
+                n as u64,
+                small,
+                large,
+            );
+        }
+    }
+    Ok(pass)
+}
+
 fn sealed(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
@@ -2532,6 +2562,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("scheduled") => Some(scheduled(10)),
         Some("placed") => Some(placed(10)),
         Some("doubled") => Some(doubled(1)),
+        Some("downgraded") => Some(downgraded(10)),
         Some("relocated") => Some(relocated(10)),
         Some("faulted") => Some(faulted(3)),
         Some("cleaned") => Some(cleaned(2)),

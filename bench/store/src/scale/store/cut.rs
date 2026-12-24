@@ -10,7 +10,7 @@ use storage::{MergeFieldDef, MergeFieldKind};
 use value::Object;
 
 use super::{
-    NOTES, ROOM, applied, image, io, local, newer, note, notes, reopen, requeued, unanswered,
+    NOTES, ROOM, applied, image, io, local, newer, note, notes, put, reopen, requeued, unanswered,
 };
 
 /// `notes` with a text field `body`, which the held store holds.
@@ -166,6 +166,71 @@ pub struct Checked {
     pub writes: u64,
 }
 
+/// The generation a preparation of `store` for `schema` answers, each stale candidate it names
+/// deleted first, as the setup deletes it.
+fn prepared(store: &EmbeddedStore, schema: &StoreSchema) -> Result<i64, StorageError> {
+    let migration = store.migration();
+    loop {
+        let candidate = migration.prepare(schema)?;
+        let Some(stale) = candidate.cleanup_generation else {
+            return Ok(candidate.candidate_generation);
+        };
+        while !migration.delete().step(stale)?.done {}
+    }
+}
+
+/// Where an upgrade ends before its cutover.
+#[derive(Clone, Copy)]
+pub enum Upgrade {
+    Copied,
+    Bound,
+    Materialized,
+}
+
+/// docs/spec/storage/migration.md, Units: a store of `held` queued inserts whose upgrade ends at
+/// `end`, reopened on its own schema, where `held` more calls each insert a row, and upgraded
+/// again: the rows it lacks of both, and how far its queued calls are from one each.
+pub fn downgraded(dir: &Path, held: usize, end: Upgrade) -> Result<(u64, u64), StorageError> {
+    let label = match end {
+        Upgrade::Copied => "copied",
+        Upgrade::Bound => "bound",
+        Upgrade::Materialized => "materialized",
+    };
+    let (path, store, _) = unanswered(dir, &format!("scale-downgraded-{held}-{label}"), held)?;
+    let mut target = notes();
+    target.hash = "2".repeat(64);
+    match end {
+        Upgrade::Copied => {
+            let generation = prepared(&store, &target)?;
+            while !store.migration().copy().step(generation)?.done {}
+        }
+        Upgrade::Bound => {
+            migrated(&store, &target, Some(0))?;
+        }
+        Upgrade::Materialized => {
+            migrated(&store, &target, Some(1))?;
+        }
+    }
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, false)?;
+    prepared(&store, &notes())?;
+    for at in held..2 * held {
+        put(&store, &format!("late{at}"), at)?;
+    }
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, false)?;
+    migrated(&store, &target, None)?;
+    let mut lost = 0;
+    for at in 0..2 * held {
+        lost += u64::from(store.doc().image(NOTES, &note(at))?.is_none());
+    }
+    let queued = u64::try_from(store.remote().pending().queued()?.count).unwrap_or_default();
+    store.close()?;
+    Ok((lost, (2 * held as u64).abs_diff(queued)))
+}
+
 /// A migration of `store` to `schema` in the setup's stage order, ended once `stop` of its
 /// materialization's units ran (never, with `None`): the units it ran, and what its check wrote.
 pub(super) fn migrated(
@@ -175,7 +240,7 @@ pub(super) fn migrated(
 ) -> Result<(u64, Checked), StorageError> {
     let target = storage::Target::new(schema.clone())?;
     let migration = store.migration();
-    let generation = migration.prepare(schema)?.candidate_generation;
+    let generation = prepared(store, schema)?;
     while !migration.copy().step(generation)?.done {}
     while !migration.policy().step(&target, generation)?.done {}
     migration.finalize(schema, generation)?;
