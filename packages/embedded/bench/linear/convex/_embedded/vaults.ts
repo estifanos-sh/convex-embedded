@@ -696,6 +696,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       pluck: "internal mutation",
       quoted: "mutation",
       racked: "query",
+      raise: "mutation",
       raze: "mutation",
       referenced: "mutation",
       refused: "query",

@@ -46,16 +46,18 @@
 //! **cleared** and filled again or a new one, as in **unknown** (docs/spec/runtime/kernel.yaml,
 //! Decided; docs/spec/fields/sealed.yaml, Unkeyed). The read by which his device asks that failing,
 //! **unread**, refuses a call just made; it keeps one already waiting, **reread**, and failing
-//! twice, **ended**, ends the store (docs/spec/storage/end.md, Failed).
+//! twice, **ended**, ends the store (docs/spec/storage/end.md, Failed). The next core over it runs
+//! the call once, as it does where his app was **relaunched** while the call waited
+//! (docs/spec/storage/outbox.md, Parked).
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreAnswer, CoreInput};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
 use super::parked::{booted, drive, text};
-use super::{World, object, token};
+use super::{World, object, request, token};
 use crate::scale::scratch;
 
 const SHELVE: &str = "vaults:shelve";
@@ -570,10 +572,12 @@ enum Unmet {
     Reread,
     /// As `Unlanded`, that read failing twice.
     Ended,
+    /// As `Unlanded`, his app started again before that answer.
+    Relaunched,
 }
 
 impl Unmet {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Online,
         Self::Offline,
         Self::Keyed,
@@ -584,6 +588,7 @@ impl Unmet {
         Self::Unread,
         Self::Reread,
         Self::Ended,
+        Self::Relaunched,
     ];
 
     const fn name(self) -> &'static str {
@@ -598,11 +603,15 @@ impl Unmet {
             Self::Unread => "unmet unread",
             Self::Reread => "unmet reread",
             Self::Ended => "unmet ended",
+            Self::Relaunched => "unmet relaunched",
         }
     }
 
     const fn late(self) -> bool {
-        matches!(self, Self::Unlanded | Self::Reread | Self::Ended)
+        matches!(
+            self,
+            Self::Unlanded | Self::Reread | Self::Ended | Self::Relaunched
+        )
     }
 
     const fn fault(self) -> Fault {
@@ -636,7 +645,7 @@ struct Met {
     landed: u64,
     /// The codes of the `rejected` revisions his device keeps.
     kept: Vec<String>,
-    /// Whether the read that failed ended the store.
+    /// Whether the core that took the call ended before it was answered.
     ended: bool,
 }
 
@@ -702,6 +711,7 @@ fn unmet(pack: &str, program: &str, dir: &Path, case: Unmet) -> Result<Met, Stri
             world.network(1, false)?;
         }
         if case.late() {
+            world.peer_mut(1)?.online = true;
             world.peer_mut(1)?.driven.drive(vec![
                 CoreInput::Network { online: false },
                 CoreInput::Network { online: true },
@@ -713,8 +723,18 @@ fn unmet(pack: &str, program: &str, dir: &Path, case: Unmet) -> Result<Met, Stri
         let mut call = 0;
         let fresh = if case.late() { None } else { case.fault() };
         faulted(&mut world, fresh, |world| {
-            call = drive(world, CallKind::Mutation, RAISE, &args)?;
-            Ok(())
+            let peer = world.peer_mut(1)?;
+            let stand = Stand::Provider {
+                provider: peer.provider,
+            };
+            call = peer.driven.next_call();
+            peer.driven.drive(vec![CoreInput::Call {
+                call,
+                request: CallRequest {
+                    stand,
+                    ..request(CallKind::Mutation, RAISE, &args)
+                },
+            }])
         })?;
         let mut early = 0;
         if case.late() {
@@ -726,6 +746,10 @@ fn unmet(pack: &str, program: &str, dir: &Path, case: Unmet) -> Result<Met, Stri
             }
             if world.peer_mut(1)?.driven.settled(call).is_some() {
                 return Err("the call did not wait for its keys".to_owned());
+            }
+            if case == Unmet::Relaunched {
+                world.restart_between(1, true, &|_| Ok(()))?;
+                return left(&mut world, (call, early as u64), true);
             }
             let ended = faulted(&mut world, case.fault(), |world| {
                 world.peer_mut(1)?.driven.drive(kept)?;
@@ -774,8 +798,7 @@ fn left(world: &mut World, (call, early): (u32, u64), ended: bool) -> Result<Met
     })
 }
 
-/// The gates of [`unmet`]: whether each passed. What becomes of a call the next core reads back is
-/// `docs/spec/fields/sealed.yaml, Laid`'s, not gated here.
+/// The gates of [`unmet`]: whether each passed.
 fn sent(pack: &str, program: &str, dir: &Path, case: Unmet) -> bool {
     let name = case.name();
     let measured = unmet(pack, program, dir, case);
@@ -799,7 +822,7 @@ fn sent(pack: &str, program: &str, dir: &Path, case: Unmet) -> bool {
             "calls",
             u64::from(
                 left.answered == left.ended
-                    || left.ended != (case == Unmet::Ended)
+                    || left.ended != matches!(case, Unmet::Ended | Unmet::Relaunched)
                     || left.code.as_deref() != case.code(),
             ),
             0,
@@ -822,10 +845,7 @@ fn sent(pack: &str, program: &str, dir: &Path, case: Unmet) -> bool {
             left.landed,
             runs,
         ),
-    ]
-    .into_iter()
-    .take(if left.ended { 2 } else { 4 })
-    {
+    ] {
         passed &= bench_trace::exact(name, gate, unit, count, bound);
     }
     passed
