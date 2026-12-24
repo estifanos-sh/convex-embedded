@@ -13,7 +13,7 @@ use value::{Digest, Hex, Value};
 
 use super::{
     Account, Deployment, FIELD, MEMBERS, TABLE, audience, audience_with, copied, decoded, deleted,
-    encoded, entry_answer, fail, keyed, members_store, number, restart, writer,
+    encoded, entry_answer, fail, filed, keyed, members_store, number, restart, writer,
 };
 use crate::scale::scratch;
 use kernel::Sealing;
@@ -1282,9 +1282,13 @@ fn senders(appends: &[remote::KeyringAppend]) -> u64 {
         .sum()
 }
 
-/// N8: a fresh generation's first seal sends its sender record; the deployment answers that append
-/// with an error, and the record must go again with its next answer.
-fn dropped(seed: Digest, n: usize) -> Result<u64, String> {
+/// The sender records a device sends again with the deployment's next taken append, once `reply`
+/// answered the append of the one its fresh generation's first seal drew.
+fn resent(
+    seed: Digest,
+    n: usize,
+    reply: impl Fn(&Deployment) -> Result<Value, remote::KeyringRefusal>,
+) -> Result<u64, String> {
     let mut vault = vault(seed, "dropped", n)?;
     let late = Account::new(&mut vault.entropy, "late").map_err(fail)?;
     late.held(&mut vault.entropy, false, &mut vault.held)
@@ -1293,18 +1297,18 @@ fn dropped(seed: Digest, n: usize) -> Result<u64, String> {
     device.remove((TABLE, "dropped"), "member0")?;
     vault.deployment.appended(&mut device);
     if sealed(&mut device, "dropped") != Some(1) {
-        return Ok(1);
+        return Err("a removal's generation sealed nothing".to_owned());
     }
     let appends = device.appends();
     if senders(&appends) == 0 {
-        return Ok(1);
+        return Err("a fresh generation's first seal sent no sender record".to_owned());
     }
     device.answer(
         appends
             .iter()
             .map(|append| remote::KeyringAnswer::Appended {
                 id: append.id,
-                result: Err(remote::KeyringRefusal::plain("expired".to_owned())),
+                result: reply(&vault.deployment),
             })
             .collect(),
     );
@@ -1315,7 +1319,40 @@ fn dropped(seed: Digest, n: usize) -> Result<u64, String> {
         false,
     )?;
     vault.deployment.appended(&mut device);
-    Ok(u64::from(senders(&device.appends()) == 0))
+    Ok(senders(&device.appends()))
+}
+
+/// N8: the deployment answers the append with an error, and the record must go again.
+fn dropped(seed: Digest, n: usize) -> Result<u64, String> {
+    let sent = resent(seed, n, |_| {
+        Err(remote::KeyringRefusal::plain("expired".to_owned()))
+    })?;
+    Ok(u64::from(sent == 0))
+}
+
+/// Appends taken by the answer of one of another kind (docs/spec/sync/keys.yaml, Ordered): a sender
+/// record's by a log's head, and a removal's by `filed`, which then seals under the generation it
+/// opened. Beside them the control, a sender record answered `filed`, which is not sent again.
+fn crossed(seed: Digest, n: usize) -> Result<u64, String> {
+    if resent(seed, n, |_| Ok(filed()))? != 0 {
+        return Err("a sender record answered filed was sent again".to_owned());
+    }
+    let sender = resent(seed, n, |deployment| {
+        deployment.answer().map_err(remote::KeyringRefusal::plain)
+    })? == 0;
+    let vault = vault(seed, "crossed", n)?;
+    let mut device = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
+    device.remove((TABLE, "crossed"), "member0")?;
+    let answers = device
+        .appends()
+        .iter()
+        .map(|append| remote::KeyringAnswer::Appended {
+            id: append.id,
+            result: Ok(filed()),
+        })
+        .collect();
+    device.answer(answers);
+    Ok(u64::from(sender) + u64::from(sealed(&mut device, "crossed") != Some(0)))
 }
 
 /// N8: the same refused sender record waits through a read's answer for the deployment's next taken
@@ -1526,6 +1563,20 @@ fn attacked(seed: u8, n: usize, dir: &Path) -> Result<Attacked, String> {
 }
 
 /// The attacks' gate and counted lines, and whether they hold.
+fn shaped(lines: &mut Vec<String>) -> Result<bool, String> {
+    let taken = (crossed([12; 32], 10)?, crossed([13; 32], 100)?);
+    lines.push(super::super::gate(
+        "sealer: an append answered as one of another kind, a sender record's by a log's head and an entry's by filed (sync/keys.yaml, Ordered)",
+        "taken",
+        "appends",
+        (10, 100),
+        taken,
+        "= 0",
+        taken == (0, 0),
+    ));
+    Ok(taken == (0, 0))
+}
+
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = scratch(None, "attacks");
     let sizes = (attacked(40, 10, &dir)?, attacked(60, 100, &dir)?);
@@ -1580,6 +1631,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             at.rivaled,
         ));
     }
+    let shaped = shaped(lines)?;
     lines.push(format!(
         "sealer: an account's recovery members: first admitted {first}; second admitted {second}"
     ));
@@ -1620,5 +1672,5 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: rooms one inviter linked: trusted {} of 10, {} of 100",
         spreads.0.1, spreads.1.1,
     ));
-    Ok(held && unwaited == (0, 0) && waited && spread)
+    Ok(held && shaped && unwaited == (0, 0) && waited && spread)
 }

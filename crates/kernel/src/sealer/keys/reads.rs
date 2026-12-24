@@ -713,7 +713,7 @@ impl Keys {
         let mut senders = Vec::new();
         for answer in answers {
             let remote::KeyringAnswer::Read { key, result } = answer else {
-                taken.push(answer);
+                taken.push(self.shaped(answer));
                 continue;
             };
             let Some(name) = key.strip_prefix("ring:") else {

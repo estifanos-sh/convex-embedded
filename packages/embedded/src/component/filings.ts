@@ -16,6 +16,21 @@ export class Filings {
   }
 
   /** {@link Named} */
+  async held({
+    user,
+    handle,
+    table,
+    row,
+  }: Vault & Pick<Doc<"filings">, "user" | "handle">): Promise<Doc<"filings"> | null> {
+    return await this.db
+      .query("filings")
+      .withIndex("by_table_and_row_and_user_and_handle", (q) =>
+        q.eq("table", table).eq("row", row).eq("user", user).eq("handle", handle),
+      )
+      .first();
+  }
+
+  /** {@link Named} */
   static async file(
     this: void,
     db: MutationCtx["db"],
@@ -27,13 +42,7 @@ export class Filings {
       seated,
     }: Vault & Pick<Doc<"filings">, "user" | "handle" | "seated">,
   ): Promise<void> {
-    const held = await db
-      .query("filings")
-      .withIndex("by_table_and_row_and_user_and_handle", (q) =>
-        q.eq("table", table).eq("row", row).eq("user", user).eq("handle", handle),
-      )
-      .first();
-    if (held !== null) return;
+    if ((await new Filings(db).held({ user, handle, table, row })) !== null) return;
     const last = await db
       .query("filings")
       .withIndex("by_user_and_handle_and_at", (q) => q.eq("user", user).eq("handle", handle))

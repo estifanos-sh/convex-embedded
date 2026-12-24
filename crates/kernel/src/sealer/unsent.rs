@@ -7,7 +7,7 @@ use seal::layout::{Entry, Name, Op};
 use storage::{KeyringProposed, KeyringUnsent, KeyringsHeld, StorageError};
 use value::{Digest, Hex, Object, Value};
 
-use super::keys::{kept_calls, unfiled_row};
+use super::keys::{Appended, kept_calls, unfiled_row};
 use super::queue::Queue;
 
 /// docs/spec/sync/sealer.yaml, Turn
@@ -303,7 +303,10 @@ impl Unsent {
         let held = self.holds();
         for answer in answers {
             let (id, sent) = match answer {
-                KeyringAnswer::Appended { id, result: Ok(_) } => (id, Sent::Taken),
+                KeyringAnswer::Appended {
+                    id,
+                    result: Ok(value),
+                } => (id, self.took(*id, value)),
                 KeyringAnswer::Appended {
                     id,
                     result: Err(refusal),
@@ -336,6 +339,17 @@ impl Unsent {
         self.untold |= held && !self.holds();
         self.keep(store)?;
         Ok(std::mem::take(&mut self.untold))
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    fn took(&self, id: u64, value: &Value) -> Sent {
+        let filed = Appended::decode(value) == Some(Appended::Filed);
+        let sender = self.sending.contains_key(&id);
+        if (sender || self.flying.contains_key(&id)) && sender != filed {
+            Sent::Undecided
+        } else {
+            Sent::Taken
+        }
     }
 
     fn keep(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {

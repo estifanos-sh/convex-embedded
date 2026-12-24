@@ -123,6 +123,9 @@ export const appendValidator = () =>
   });
 export const headValidator = () =>
   v.object({ root: v.string(), head: v.string(), length: v.number() });
+/** {@link Appended}, {@link Ordered} */
+export const orderedValidator = () =>
+  v.union(headValidator(), v.object({ filed: v.literal(true) }));
 export const entryValidator = () => v.object({ at: v.number(), bytes: v.bytes() });
 export const entriesValidator = () =>
   v.object({
@@ -266,7 +269,7 @@ export class Keyrings {
     ctx: MutationCtx,
     call: Append,
     decided?: Decision,
-  ): Promise<Infer<ReturnType<typeof headValidator>>> {
+  ): Promise<Infer<ReturnType<typeof orderedValidator>>> {
     const borne = decided?.kind === "rooted" && decided.calls.includes(call);
     if (call.stage !== undefined && call.stage.entries.length > 0 && call.entries.length > 0)
       throw refused("a staged run beside entries its call appends");
@@ -301,9 +304,9 @@ export class Keyrings {
     if (
       sending &&
       (seat === undefined || head.status.kind === "reaped") &&
-      (await this.#refiled(head._id, call.senders))
+      (await this.#refiled(call, head))
     )
-      return { root: head.root, head: head.root, length: 0 };
+      return { filed: true };
     if (seat === undefined) throw refuse(DENIED);
     if (
       call.invite !== undefined &&
@@ -593,7 +596,7 @@ export class Keyrings {
     const reaper = new Reaper(ctx);
     if (staged.reaping) await reaper.start(head._id);
     for (const each of outrun) await reaper.start(each);
-    return { root: head.root, head: tip, length };
+    return sending ? { filed: true } : { root: head.root, head: tip, length };
   }
 
   /** {@link Invited} */
@@ -1755,17 +1758,28 @@ export class Keyrings {
   ): Promise<void> {
     if (table === undefined || row === undefined || senders.length === 0) return;
     const seated = (await this.seated(user, table, row)) !== undefined;
-    const handles = new Set(senders.map(({ sender }) => sender.slice(0, HANDLE_DIGITS)));
-    for (const handle of handles) await Filings.file(ctx.db, { user, handle, table, row, seated });
+    for (const handle of Keyrings.#handles(senders))
+      await Filings.file(ctx.db, { user, handle, table, row, seated });
   }
 
   /** {@link Ordered} */
-  async #refiled(keyring: Id<"keyrings">, senders: Append["senders"]): Promise<boolean> {
+  async #refiled(
+    { principal: user, senders }: Pick<Append, "principal" | "senders">,
+    { _id: keyring, table, row }: Head,
+  ): Promise<boolean> {
+    if (table === undefined || row === undefined) return false;
+    const filings = new Filings(this.ctx.db);
+    for (const handle of Keyrings.#handles(senders))
+      if ((await filings.held({ user, handle, table, row })) === null) return false;
     for (const sender of senders) {
       const held = await this.#record(keyring, sender);
       if (held === null || !Keyrings.#same(held, sender)) return false;
     }
     return true;
+  }
+
+  static #handles(senders: Append["senders"]): Set<string> {
+    return new Set(senders.map(({ sender }) => sender.slice(0, HANDLE_DIGITS)));
   }
 
   static #same(held: Doc<"senders">, sender: Append["senders"][number]): boolean {

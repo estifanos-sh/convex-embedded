@@ -1,5 +1,7 @@
 //! docs/spec/sync/keys.yaml, Ordered
 
+use remote::{KeyringAnswer, KeyringRefusal};
+
 use super::{
     Audience, BTreeSet, Digest, Entropy, Found, Generation, HANDLE, KEY_ID, KeyringEntry,
     KeyringRecipient, KeyringUnsent, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Resend,
@@ -8,7 +10,47 @@ use super::{
     sender_of, unordered, unrootable, unrun, walk,
 };
 
+/// docs/spec/sync/keys.yaml, Ordered
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Appended {
+    Ordered { tip: Digest, length: u64 },
+    Filed,
+}
+
+impl Appended {
+    pub(crate) fn decode(value: &Value) -> Option<Self> {
+        match (value.get("filed"), value.get("head"), value.get("length")) {
+            (Some(Value::Boolean(true)), None, None) => Some(Self::Filed),
+            (None, Some(tip), length) => Some(Self::Ordered {
+                tip: fixed::<32>(tip.as_str()?)?,
+                length: number(length)?,
+            }),
+            _ => None,
+        }
+    }
+}
+
 impl Keys {
+    /// docs/spec/sync/keys.yaml, Ordered
+    pub(super) fn shaped(&self, answer: KeyringAnswer) -> KeyringAnswer {
+        match answer {
+            KeyringAnswer::Appended {
+                id,
+                result: Ok(value),
+            } if self.unsent.contains_key(&id)
+                != (Appended::decode(&value) == Some(Appended::Filed)) =>
+            {
+                KeyringAnswer::Appended {
+                    id,
+                    result: Err(KeyringRefusal::plain(
+                        "an append answered as one of another kind".to_owned(),
+                    )),
+                }
+            }
+            answer => answer,
+        }
+    }
+
     /// docs/spec/sync/remote.yaml, Ended; docs/spec/sync/keys.yaml, Ordered
     pub(super) fn unanswered(&mut self, id: u64) -> bool {
         if let Some(rooting) = self.answered_root(id) {
@@ -153,12 +195,13 @@ impl Keys {
         id: u64,
         result: Result<&Value, &remote::KeyringRefusal>,
     ) -> bool {
-        let answered = result.ok().and_then(|value| {
-            Some((
-                fixed::<32>(value.get("head")?.as_str()?)?,
-                number(value.get("length"))?,
-            ))
-        });
+        let answered = result
+            .ok()
+            .and_then(Appended::decode)
+            .and_then(|appended| match appended {
+                Appended::Ordered { tip, length } => Some((tip, length)),
+                Appended::Filed => None,
+            });
         if let Some(moved) = self.filed(id, result) {
             return moved;
         }

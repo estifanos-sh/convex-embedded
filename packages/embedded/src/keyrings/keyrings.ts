@@ -9,11 +9,11 @@ import { v } from "convex/values";
 import type { ComponentApi } from "../component/_generated/component";
 import {
   appendedValidator,
-  headValidator,
   joinValidator,
   joinedValidator,
   keyringAnswerValidator,
   keyringReadValidator,
+  orderedValidator,
 } from "../component/keyring";
 import { hostedError } from "../lib/error";
 import { Principal } from "../server/principal";
@@ -32,7 +32,7 @@ export class Keyrings {
       return appendedValidator().fields;
     },
     get returns() {
-      return headValidator();
+      return orderedValidator();
     },
     handler: async (ctx, call) =>
       ctx.runMutation(

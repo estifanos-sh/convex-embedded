@@ -39,6 +39,7 @@ use value::{Digest, Hex, Object, RowId, Value, Writer};
 
 use crate::stamped::{Stamped, Stamps};
 pub(crate) use acts::{Listed, Moved, Read, Status, Unverified, Wanted};
+pub(crate) use answers::Appended;
 #[cfg(feature = "counters")]
 pub use bench::Bench;
 pub use invites::Share;

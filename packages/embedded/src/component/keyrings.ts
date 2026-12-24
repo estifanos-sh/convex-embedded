@@ -3,11 +3,11 @@ import { ConvexError, type Infer, v } from "convex/values";
 import {
   Keyrings,
   appendValidator,
-  headValidator,
   joinValidator,
   joinedValidator,
   keyringAnswerValidator,
   keyringReadValidator,
+  orderedValidator,
 } from "./keyring";
 import { Meter } from "./meter";
 import { Reserved } from "./reserved";
@@ -24,7 +24,7 @@ export const append = mutation({
     return appendValidator().fields;
   },
   get returns() {
-    return headValidator();
+    return orderedValidator();
   },
   handler: async (ctx, call) => {
     await Stamp.admit(ctx);

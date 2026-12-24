@@ -1708,11 +1708,15 @@ Ordered:
     them again, and a refused record takes none of the writes
     this device sealed under another key. A push carrying another member's value under a refused
     handle goes as a stub too: a member who learns a refused handle can have a push that copies his
-    value refused, told and kept as any other. The component answers a sender record sent again with
-    the bytes it holds as filed, whoever holds a seat then: its admission was decided as it was
-    first filed, so an answer lost never changes what becomes of the write behind it
-    (`filed_stands`, `unheard_lands`). To a caller with no seat, or of a keyring its row's
-    end reaped, that answer names the log's root alone, never its head. A device's sender record is ordered before any push
+    value refused, told and kept as any other. An append of sender records alone is answered `filed`,
+    naming no head and no length, whoever sends it, and a device takes that answer for no other
+    append, nor any other for that one. One sent again with the bytes the keyring holds, by the user
+    whose append filed them (fields/sealed.yaml, Named), is answered `filed` though he holds no seat
+    since: its admission was decided as it was first filed, so an answer lost never changes what
+    becomes of the write behind it (`filed_stands`, `unheard_lands`). Anyone else with no seat is
+    refused as for a keyring that does not exist, whatever it holds. His filing leaves with the
+    vault's last root (Gone): a record sent again after is refused, as is the write behind it for
+    its row, so that end changes which refusal is told, never whether the write lands. A device's sender record is ordered before any push
     that seals under it: from the device's drawing of one until the deployment answers its append,
     no push sealing under it is pushed, unless every record still unanswered is under a root that
     push carries (Borne), so the hold never withholds the push its own answer waits on: that record

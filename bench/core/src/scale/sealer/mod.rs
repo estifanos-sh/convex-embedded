@@ -518,6 +518,10 @@ impl Deployment {
             Op::Key { id, .. } => Some(Hex::encode(id)),
             _ => None,
         });
+        // docs/spec/sync/keys.yaml, Ordered
+        if entries.is_empty() && wraps.is_empty() && stage.is_none() {
+            return Ok(filed());
+        }
         if let Some((key, _)) = &stage
             && keyed.as_ref().is_none_or(|keyed| keyed != key)
         {
@@ -637,6 +641,13 @@ impl Deployment {
             result: Ok(answer),
         }]);
     }
+}
+
+/// The answer of an append of sender records alone (docs/spec/sync/keys.yaml, Ordered).
+fn filed() -> Value {
+    let mut answer = value::Object::with_capacity(1);
+    answer.insert("filed", Value::Boolean(true));
+    Value::Object(answer)
 }
 
 /// A `Key`'s recipients from the wraps of its generation `id`, in member order.

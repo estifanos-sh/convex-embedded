@@ -3,7 +3,8 @@
  * (`component/uploads.ts`, `component/filings.ts`), over keyrings seated as a push leaves them and
  * senders filed by the append a push makes (docs/spec/fields/sealed.yaml, Named). Each case is a
  * story of one uploader's file, told to a caller at its end; plain Convex seals no file, so no
- * control of it exists.
+ * control of it exists. Beside them, what an append of a sender record the keyring holds answers
+ * its caller (docs/spec/sync/keys.yaml, Ordered).
  */
 import { Hex } from "../../src/lib/digest";
 import { writeSender } from "../../src/lib/sealed";
@@ -62,20 +63,20 @@ class Story {
     });
   }
 
-  /** `user`'s device files the sender under `root`, by the append its push makes. */
-  async file(user: string, root: string): Promise<void> {
-    await this.#store.write(async (ctx) => {
+  /** `user`'s device files the sender under `root`, by the append its push makes: its answer. */
+  async file(user: string, root: string, bytes = RECORD): Promise<unknown> {
+    return await this.#store.write(async (ctx) => {
       const keyrings: unknown = Reflect.construct(Keyrings, [ctx]);
       const append: unknown = Reflect.get(Object(keyrings), "append");
       if (typeof append !== "function") throw new Error("no append");
-      await Reflect.apply(append, keyrings, [
+      return await Reflect.apply(append, keyrings, [
         ctx,
         {
           principal: user,
           root,
           entries: [],
           wraps: [],
-          senders: [{ key: KEY, sender: SENDER, bytes: RECORD }],
+          senders: [{ key: KEY, sender: SENDER, bytes }],
         },
       ]);
     });
@@ -336,6 +337,74 @@ add(
   "vault",
 );
 
+/** What `user`'s append of the record `bytes` under `root` answers, or its refusal. */
+const answered = async (story: Story, user: string, root = "one", bytes = RECORD) =>
+  await story.file(user, root, bytes).then(
+    (answer) => JSON.stringify(answer),
+    (error: unknown) => `refused: ${error instanceof Error ? error.message : String(error)}`,
+  );
+const filed = async (story: Story) => {
+  await story.root("one", "vault", both);
+  await story.file("ana", "one");
+};
+const leaves = async (story: Story, user: string) => {
+  await filed(story);
+  await story.remove("one", user);
+};
+const OTHER = RECORD.slice(0);
+new Uint8Array(OTHER).fill(7, -1);
+const denied = await answered(new Story(), "eve");
+const FILED = JSON.stringify({ filed: true });
+/** Each case: a record the keyring holds sent again, and what its sender is answered. */
+const AGAIN: [of: string, again: (story: Story) => Promise<string>, answer: string][] = [
+  [
+    "its author, seated",
+    async (story) => {
+      await filed(story);
+      return await answered(story, "ana");
+    },
+    FILED,
+  ],
+  [
+    "its author, removed since",
+    async (story) => {
+      await leaves(story, "ana");
+      return await answered(story, "ana");
+    },
+    FILED,
+  ],
+  [
+    "its author, removed since, other bytes of its id",
+    async (story) => {
+      await leaves(story, "ana");
+      return await answered(story, "ana", "one", OTHER);
+    },
+    denied,
+  ],
+  [
+    "a stranger",
+    async (story) => {
+      await filed(story);
+      return await answered(story, "eve");
+    },
+    denied,
+  ],
+  [
+    "another member, removed since, who never filed it",
+    async (story) => {
+      await leaves(story, "bob");
+      return await answered(story, "bob");
+    },
+    denied,
+  ],
+];
+
+const misanswered: string[] = [];
+for (const [of, again, expected] of AGAIN) {
+  const answer = await again(new Story()).catch((error: unknown) => `failed: ${String(error)}`);
+  if (answer !== expected) misanswered.push(`${of}: answered ${answer}, not ${expected}`);
+}
+
 const wrong: string[] = [];
 for (const [of, tell, caller, expected] of CASES) {
   const story = new Story();
@@ -359,4 +428,18 @@ process.stdout.write(
     wrong,
   })}\n`,
 );
-process.exitCode = pass ? 0 : 1;
+process.stdout.write(
+  `gate ${JSON.stringify({
+    item: "",
+    gate: "filings: a sender record the keyring holds, sent again, answered filed alone to the user whose append filed it, seated or removed since, and to no other out of the keyring, who is refused as one asking a keyring that does not exist (sync/keys.yaml, Ordered)",
+    unit: `records sent again of ${AGAIN.length}`,
+    n: AGAIN.length,
+    m: AGAIN.length,
+    at: misanswered.length,
+    atM: misanswered.length,
+    bound: "= 0",
+    pass: misanswered.length === 0,
+    wrong: misanswered,
+  })}\n`,
+);
+process.exitCode = pass && misanswered.length === 0 ? 0 : 1;
