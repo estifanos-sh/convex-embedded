@@ -16,11 +16,14 @@ use value::Value;
 use super::belated::forwards;
 use super::parked::{booted, drive};
 use super::{Cut, Dies, Driven, Peer, Severs, World, request, token};
+use crate::scale::driver::SIGNED_OUT;
 
 const ITEM: &str = "core carried calls";
 const RUN: &str = "carried";
 const PUT: &str = "kinds:put";
 const MARK: &str = "kinds:mark";
+/// A plain mutation, which only the deployment runs and no outbox keeps.
+const PLAIN: &str = "controls:seed";
 const REFUSED: &str = "EMBEDDED_REJECTED";
 const SHOWN: u32 = 1;
 
@@ -358,6 +361,153 @@ fn switched(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
     ran
 }
 
+/// How Bob's store ends once a reset emptied it and before his account is read again, his calls held
+/// for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    /// A sync fails, and the store opens again.
+    Failed,
+    /// The same, his device signed in to Carol's account before his is read, and back to his.
+    Switched,
+    /// His app closes the store, and opens again.
+    Closed,
+    /// A sync fails and his app closes the store before it opens again.
+    FailedClosed,
+}
+
+/// Bob's calls of [`MARK`] with `args`, the first sent and unanswered and the rest waiting behind a
+/// write of his, and then one of [`PLAIN`], held by a store a reset emptied whose account no token
+/// read has named yet.
+fn held(world: &mut World, args: &[Value]) -> Result<(Vec<u32>, u32), String> {
+    let (first, rest) = args.split_first().ok_or("no call")?;
+    let mut calls = vec![flying(world, (MARK, first))?];
+    let write = Value::parse(&json!({ "run": RUN, "n": 1 }).to_string())?;
+    drive(world, CallKind::Mutation, "spreads:seed", &write)?;
+    for args in rest {
+        calls.push(drive(world, CallKind::Mutation, MARK, args)?);
+    }
+    let plain = Value::parse(&json!({ "run": RUN, "count": 1 }).to_string())?;
+    let plain = drive(world, CallKind::Mutation, PLAIN, &plain)?;
+    world.settle()?;
+    world.socket.rotate()?;
+    let mut resting = vec![false; world.peers.len()];
+    while world.peer(1)?.driven.core.empties() == 0 {
+        if !world.round(&mut resting)? {
+            return Err("the reset never emptied bob's store".to_owned());
+        }
+    }
+    if world.peer(1)?.driven.core.store_partition() != SIGNED_OUT {
+        return Err("bob's account was read before his store could end".to_owned());
+    }
+    for call in calls.iter().chain([&plain]) {
+        if let Some(answer) = world.peer_mut(1)?.driven.settled(*call) {
+            return Err(format!(
+                "bob's call was decided before his store could end: {answer:?}"
+            ));
+        }
+    }
+    Ok((calls, plain))
+}
+
+/// Every answer Bob's caller of `call` heard.
+fn answers(world: &mut World, call: u32) -> Result<Vec<CoreAnswer>, String> {
+    let driven = &mut world.peer_mut(1)?.driven;
+    Ok(std::iter::from_fn(|| driven.settled(call)).collect())
+}
+
+/// The faults of Bob's sent call and his waiting one, held as `end` ends his store: a close that
+/// answers other than done, or the failure that ended its store; a caller who hears other than one
+/// answer, or another than the end leaves him (its return, that his account left, or that its
+/// outcome is not known); a frame of either while
+/// Carol's account stood; the two run other than once each, in order, once his is back; and a plain
+/// mutation held with them, which nothing keeps, run or told other than once that it ended unsent
+/// (docs/spec/storage/end.md, Reopen; docs/spec/sync/auth/partitions.yaml, Unpushed).
+fn ended(pack: &str, program: &str, dir: &Path, end: End) -> Result<u64, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<u64, String> {
+        let (named, _) = shown(&mut world)?;
+        world.settle()?;
+        let args = ["a", "b"]
+            .map(|mark| json!({ "id": named["row"], "by": named["by"], "mark": mark }).to_string())
+            .iter()
+            .map(|args| Value::parse(args))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (calls, plain) = held(&mut world, &args)?;
+        world.socket.heard = Some(Vec::new());
+        let driven = &mut world.peer_mut(1)?.driven;
+        if end != End::Closed {
+            driven.unsynced();
+        }
+        let mut faults = 0;
+        let mut hers = 0;
+        match end {
+            End::Failed => world.settle()?,
+            End::Switched => {
+                signed(&mut world, "carol")?;
+                hers = forwards(&mut world, MARK).len() as u64;
+                let row = stored(&mut world, &named["row"])?;
+                faults += u64::from(!row["derived"].is_null());
+            }
+            End::Closed | End::FailedClosed => {
+                let close = driven.next_call();
+                driven.drive(vec![CoreInput::Close { call: close }])?;
+                // docs/spec/storage/close.md, Settled
+                faults += u64::from(!match driven.settled(close) {
+                    Some(CoreAnswer::Done) => end == End::Closed,
+                    Some(CoreAnswer::Failed { failure }) => {
+                        end == End::FailedClosed
+                            && failure.code.as_deref() == Some("EMBEDDED_STORE_ENDED")
+                    }
+                    _ => false,
+                });
+            }
+        }
+        let mut told = Vec::with_capacity(calls.len());
+        for call in &calls {
+            told.push(answers(&mut world, *call)?);
+        }
+        let plain = answers(&mut world, plain)?;
+        match end {
+            End::Failed => {}
+            End::Switched => signed(&mut world, "bob")?,
+            End::Closed | End::FailedClosed => world.restart_between(1, true, &|_| Ok(()))?,
+        }
+        for (call, told) in calls.iter().zip(&mut told) {
+            if matches!(end, End::Failed | End::Switched) {
+                told.extend(answers(&mut world, *call)?);
+            }
+            faults += u64::from(!match (end, told.as_slice()) {
+                (End::Failed, [CoreAnswer::Returned { .. }])
+                | (End::Switched, [CoreAnswer::Left]) => true,
+                (End::Closed | End::FailedClosed, [CoreAnswer::Failed { failure }]) => {
+                    failure.code.as_deref() == Some("EMBEDDED_HOSTED_INDETERMINATE")
+                }
+                _ => false,
+            });
+        }
+        let rows = world.socket.rows("controlRows")?;
+        let ran = rows.iter().filter(|row| row["run"] == RUN).count();
+        // docs/spec/sync/reset.md, Carried; docs/spec/storage/close.md, Drained
+        let refused = match plain.as_slice() {
+            [CoreAnswer::Failed { failure }] => failure.code.as_deref(),
+            _ => None,
+        };
+        let ends = match end {
+            End::Failed | End::Switched => "EMBEDDED_STORE_ENDED",
+            End::Closed | End::FailedClosed => "EMBEDDED_CLOSED",
+        };
+        faults += u64::from(refused != Some(ends)) + ran as u64;
+        let row = stored(&mut world, &named["row"])?;
+        eprintln!(
+            "{}",
+            json!({ "ended": format!("{end:?}"), "row": row["derived"], "heard": format!("{told:?}"), "plain": refused, "hers": hers, "faults": faults })
+        );
+        Ok(faults + hers + u64::from(row["derived"] != "ab"))
+    })();
+    world.socket.close();
+    ran
+}
+
 /// The faults of `marks` appended by Bob's calls in order, carried as `way` says, his app signed in
 /// once at its start or never given a provider: the row as anything but each mark once in order,
 /// and each caller that did not hear his call return.
@@ -641,6 +791,32 @@ fn plain(pack: &str, program: &str, dir: &Path) -> bool {
     });
     std::fs::remove_dir_all(&at).ok();
     pass &= bench_trace::exact(ITEM, name, "faults", count, 0);
+    for (end, name) in [
+        (
+            End::Failed,
+            "ended: a sent call and a waiting one, held since a reset emptied their store, run once each and answer once though a sync fails before their account is read",
+        ),
+        (
+            End::Switched,
+            "ended, switched: the same two are sent under no other account that signs in first, and run once each when his is back",
+        ),
+        (
+            End::Closed,
+            "closed: the store holding the same two closes, each caller told once, and they run once each when his app opens again",
+        ),
+        (
+            End::FailedClosed,
+            "ended, closed: the same of a store whose sync failed first",
+        ),
+    ] {
+        let at = dir.join(format!("{end:?}"));
+        let count = ended(pack, program, &at, end).unwrap_or_else(|error| {
+            eprintln!("carried: {name}: {error}");
+            u64::MAX
+        });
+        std::fs::remove_dir_all(&at).ok();
+        pass &= bench_trace::exact(ITEM, name, "faults", count, 0);
+    }
     pass
 }
 
