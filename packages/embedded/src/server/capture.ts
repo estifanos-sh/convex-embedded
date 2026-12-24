@@ -917,6 +917,7 @@ export class Capture implements HostedReader {
     if (entry !== undefined && entry.kind !== "stood" && this.#points.has(table, id))
       return this.#rows.value(table, id) ?? null;
     const current = await this.point(table, id);
+    this.source?.learn(table, id, current);
     this.#hold(table, id).transacted = true;
     this.#rows.read(table, id, current);
     if (current !== null) this.lineages.learn(table, id);
@@ -1042,9 +1043,10 @@ export class Capture implements HostedReader {
     held.read = true;
     if (queried) held.transacted = true;
     const entry = this.#rows.get(table, rowId);
-    if (queried && (entry === undefined || entry.kind === "stood"))
+    if (queried && (entry === undefined || entry.kind === "stood")) {
+      this.source?.learn(table, rowId, stored);
       this.#rows.read(table, rowId, stored);
-    else if (queried) this.#rows.stamped(table, rowId, stored);
+    } else if (queried) this.#rows.stamped(table, rowId, stored);
     const handed = new Lent(this.views, table, stored, viewing, row).row;
     return this.installation.roomed(table) ? this.#watch(table, rowId, handed, met) : handed;
   }

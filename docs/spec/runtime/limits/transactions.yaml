@@ -186,9 +186,10 @@ Replay:
     inserted, and each run of inserts reads one index range at most (mutations/admission.yaml, Marked) and, counted on the device, one `mints` block (32 hosted ids): its claim's read finds none for a writer minting upward, but may find
     another writer's block under a shared prefix that it does not overlap (fields/lineage.yaml,
     Filed). A record
-    reads the rows it names and the rows its run writes, and the settled state of fields held as chunks (fields/merge.yaml, Holds), in its transaction, so they
-    count against its limits (fields/log.yaml, Snapshot). A row is read again only by the handler that
-    reads it, as plain Convex's run reads it, and by the push's one write of it, the run's and, for a mixed record, its inline settle's
+    reads the settled state of fields held as chunks (fields/merge.yaml, Holds) in its transaction, so it
+    counts against its limits, and what it reads of a row beside its handler counts against none
+    (fields/log.yaml, Snapshot). A row is charged only for the handler's read of
+    it, as plain Convex's run reads it, and for the push's one write of it, the run's and, for a mixed record, its inline settle's
     (fields/log.yaml, Hold): a write of only collaborative fields is the run's own, never the
     row's, and reads nothing until that write. A pure record's push
     writes no field's state and renders nothing: it appends, and what it reads and writes is what it

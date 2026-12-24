@@ -66,6 +66,7 @@ import type { Mutation } from "./mutation";
 import { Settles } from "./settles";
 import { Transport } from "./transport";
 import { record as recordOf } from "../lib/record";
+import type { Snapped } from "./snapped";
 import { Runs } from "./runs";
 import { Unfiled } from "../component/unfiled";
 import type { RoomPush } from "../component/room";
@@ -479,7 +480,13 @@ export class Replays {
 
   /** {@link Admitted}, {@link Hold}, {@link Rendered}, {@link Born},
    * {@link Unnamed} */
-  async replay(ctx: Ctx, sent: unknown, step: Step, opened: Opened): Promise<Ran> {
+  async replay(
+    ctx: Ctx,
+    sent: unknown,
+    step: Step,
+    snapped: Snapped,
+    opened: Opened,
+  ): Promise<Ran> {
     const { installation } = this.mutation;
     const authored = this.mutation.declaration.argued(sent);
     const { pushed, identity } = step;
@@ -508,7 +515,7 @@ export class Replays {
             (pairs) => capture().lineages.hand(pairs, []),
             async (table: string, rowId: string) => await capture().base(table, rowId),
             new Inserts(pushed.inserts).minted,
-            step.rows,
+            snapped,
           ),
       },
       undefined,

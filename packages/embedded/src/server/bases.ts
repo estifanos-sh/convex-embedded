@@ -23,6 +23,7 @@ import { fieldValue } from "../schema/field";
 import { Row } from "../sequence/fold/row";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
+import type { Snapped } from "./snapped";
 import type { Viewed } from "../component/viewed";
 import { Unminted } from "./unminted";
 import type {
@@ -37,7 +38,6 @@ import type {
   Digested,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Calls, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 
@@ -103,8 +103,6 @@ export class Bases {
   readonly #unseeded = new Set<string>();
   #asked: Promise<void> | undefined;
   /** {@link Snapshot} */
-  readonly #snapped = new Rows<GenericDocument | null>();
-  /** {@link Snapshot} */
   readonly #written = new Rows<true>();
   #seated = false;
   #unmetered = Meter.UNREAD;
@@ -122,9 +120,8 @@ export class Bases {
     private readonly named: (pairs: readonly Named[]) => void,
     private readonly row: (table: string, rowId: string) => Promise<GenericDocument | null>,
     private readonly inserting: string[],
-    handed: readonly { table: string; rowId: string; row: GenericDocument | null }[],
+    private readonly snapped: Snapped,
   ) {
-    for (const { table, rowId, row } of handed) this.#snapped.set(table, rowId, row);
     for (const one of fields) this.#fields.group(one.table, one.rowId, one);
     for (const one of Bases.beside(installation, fields))
       this.#beside.group(one.table, one.rowId, one);
@@ -256,26 +253,26 @@ export class Bases {
 
   /** {@link Snapshot} */
   forget(rows: readonly { table: string; rowId: string }[]): void {
-    for (const { table, rowId } of rows) {
-      this.#snapped.delete(table, rowId);
-      this.#written.set(table, rowId, true);
-    }
+    for (const { table, rowId } of rows) this.#written.set(table, rowId, true);
   }
 
   names(table: string, rowId: string): boolean {
     return this.#fields.has(table, rowId);
   }
 
-  /** {@link Snapshot}, {@link Stale} */
+  /** {@link Snapshot} */
   async read(table: string, rowId: string): Promise<GenericDocument | null | undefined> {
-    const held = this.#snapped.get(table, rowId);
-    if (held !== undefined) return held;
-    if (this.#written.has(table, rowId)) return undefined;
-    const id = this.ctx.db.normalizeId(table, rowId);
-    if (id === null) return null;
-    const row = await this.ctx.db.get(table, id);
-    this.#snapped.set(table, rowId, row);
-    return row;
+    return this.#written.has(table, rowId) ? undefined : await this.snapped.row(table, rowId);
+  }
+
+  /** {@link Snapshot} */
+  async stand(): Promise<void> {
+    await this.snapped.stand();
+  }
+
+  /** {@link Snapshot} */
+  learn(table: string, rowId: string, row: GenericDocument | null): void {
+    if (!this.#written.has(table, rowId)) this.snapped.learn(table, rowId, row);
   }
 
   /** {@link Snapshot} */

@@ -674,7 +674,6 @@ export const stepValidator = () =>
     ...replayValidator().fields,
     functionName: v.string(),
     args: v.any(),
-    rows: v.array(handedRowValidator()),
     /** docs/spec/sync/push.yaml, Resent */
     prepared: v.optional(preparedValidator()),
   });

@@ -385,6 +385,7 @@ export class Run {
   /** {@link Seated} */
   async #seat(): Promise<void> {
     try {
+      await this.source?.stand();
       const views =
         (await this.source?.seat(async (table, rowId) => await this.capture.base(table, rowId))) ??
         [];

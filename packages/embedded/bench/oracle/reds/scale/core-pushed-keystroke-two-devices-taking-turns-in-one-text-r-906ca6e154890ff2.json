@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core pushed keystroke",
-  "gate": "two devices taking turns in one text read two dictionary names a push and write one, and every other table within its floor",
-  "owner": "push rebuild (T-01a2a392-de73-7196-bd0e-c997387fb416)",
-  "cause": "each of 6 pushes reads its note 3 times, where the floor is 2: the push reads it (packages/embedded/src/server/call.ts, #read), the handler's own `get` reads it again rather than take the row it was handed (packages/embedded/src/server/capture.ts, joined), and Convex's patch reads it. The names are within the gate's bound, 11 read and 6 written over the 6 pushes"
-}

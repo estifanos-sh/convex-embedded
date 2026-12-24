@@ -8,9 +8,8 @@ import { WIRE_REASON_CHARS, WIRE_SURFACE } from "../contract/generated";
 import { builtData, hostedError, redacted } from "../lib/error";
 import { record as recordOf } from "../lib/record";
 import type { CrossingArgs, Step, Stepped } from "./batch";
-import { Paged } from "./paged";
-import { Rows } from "../lib/rows";
 import { Replays } from "./replays";
+import type { Snapped } from "./snapped";
 import { Transport } from "./transport";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
@@ -38,8 +37,6 @@ export class Runs {
       throw hostedError("EMBEDDED_INVARIANT", "a transport was handed a crossing of no record");
     const { args, ...rest } = pushed;
     const { from, succeeds } = crossing;
-    const named = new Rows<true>();
-    for (const { table, rowId } of pushed.fields) named.set(table, rowId, true);
     return {
       replicaId: crossing.replicaId,
       replicaRoot: crossing.replicaRoot,
@@ -52,7 +49,6 @@ export class Runs {
       pushed: rest,
       functionName: pushed.functionName,
       args,
-      rows: Paged.decode(crossing.rows).filter(({ table, rowId }) => named.has(table, rowId)),
       ...(crossing.held === undefined
         ? {}
         : { held: { writer: crossing.held.writer, forget: [], whole: crossing.held.whole } }),
@@ -61,7 +57,7 @@ export class Runs {
   }
 
   /** {@link Hold} */
-  async run(step: Step): Promise<Ran> {
+  async run(step: Step, snapped: Snapped): Promise<Ran> {
     const { ctx } = this;
     const target = this.replaying.get(step.functionName);
     if (target === undefined)
@@ -83,7 +79,7 @@ export class Runs {
     const reserve = Runs.#reserve(step, target.installation);
     // docs/spec/mutations/replay.yaml, Budget
     try {
-      const ran = await target.replay(guarded, step.args, step, opened);
+      const ran = await target.replay(guarded, step.args, step, snapped, opened);
       await Runs.#held(ctx, standing, reserve);
       return { kind: "ran", ran };
     } catch (error) {
