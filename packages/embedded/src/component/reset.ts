@@ -354,16 +354,6 @@ export class Reset {
   }
 
   /** {@link Folded} */
-  static async settles(
-    this: void,
-    db: QueryCtx["db"],
-    field: string,
-  ): Promise<{ folds: boolean; waits?: Parked }> {
-    const reset = await Reset.waiting(db);
-    return reset.waits?.field === field ? reset : { folds: reset.folds };
-  }
-
-  /** {@link Folded} */
   static async waiting(
     this: void,
     db: QueryCtx["db"],

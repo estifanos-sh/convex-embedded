@@ -3,7 +3,7 @@ import { ConvexError, type Infer, type ObjectType, v, type Value } from "convex/
 import { rootedValidator } from "./roots";
 
 import { Domain } from "../lib/domain";
-import { EmbeddedInvariantError, hostedError } from "../lib/error";
+import { hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { Row } from "../sequence/fold/row";
 import { Writer } from "../sequence/writer";
@@ -11,7 +11,6 @@ import { ReplicaName } from "./replicaname";
 import type { Kind } from "../sequence/schema";
 import {
   type Doc,
-  type Id,
   internalQuery,
   mutation,
   type MutationCtx,
@@ -35,11 +34,6 @@ import { followFields, tailsValidator } from "./sequenced/answers";
 import { Capabilities } from "./sequenced/capabilities";
 import { Collect } from "./sequenced/collect";
 import { type Begun, Controls, type Key } from "./sequenced/controls";
-import { Lines, type Logs } from "./sequenced/lines";
-import { Folder, ROWS } from "./chunked/fold";
-import { ensureKind, kindValidator } from "./chunked/kind";
-import { ConvexStore } from "./chunked/store";
-import { versionValidator } from "./chunked/version";
 import { Rows } from "./sequenced/dropped";
 import { type Cut, cutValidator, applyCuts } from "./sequenced/cut";
 import { Field, STATE_SCALARS, type Owner } from "./sequenced/field";
@@ -61,6 +55,7 @@ import {
   closedRow,
   decodeLogged,
   logAbove,
+  logAfter,
   logAffords,
   logFeed,
   logFirst,
@@ -72,6 +67,7 @@ import {
   logSeed,
   logWithin,
   pastOrder,
+  rowLog,
   spelledRow,
 } from "./sequenced/log";
 import { Render } from "./sequenced/render";
@@ -1118,40 +1114,11 @@ export const control = query({
   },
 });
 
-/** {@link Slice}: the logs a row's table declares a field of. */
-const logsValidator = () => v.object({ logged: v.boolean(), held: v.boolean() });
-
-/** A held field of the row as the settle read it, which its fold takes as the row's ({@link
- * Slice}): its value, the row's bytes beside it and its version entry. */
-const holdValidator = () =>
-  v.object({
-    name: v.string(),
-    kind: kindValidator(),
-    value: v.optional(v.any()),
-    rest: v.number(),
-    entry: v.optional(versionValidator()),
-  });
-type Handed = Infer<ReturnType<typeof holdValidator>>;
-
-/** A held field's fold as the row's fold answers it: the value and version the row takes where it
- * shows them. */
-const heldValidator = () =>
-  v.object({
-    field: v.string(),
-    name: v.string(),
-    shown: v.boolean(),
-    version: v.optional(versionValidator()),
-    value: v.optional(v.any()),
-  });
-type Kept = Infer<ReturnType<typeof heldValidator>>;
-
-/** {@link Control}: the row's control and its oldest line past the control's cut, one
- * seek of each log whatever the row's fields, and whether a held field holds a line past it
- * ({@link Control}); a row whose held fields logged lines before its first fold, which writes its
- * control, answers its oldest line at term 0. */
+/** {@link Control}: the row's control and its oldest line past the control's cut, one seek of the
+ * log whatever the row's fields. */
 export const driving = query({
   get args() {
-    return { table: v.string(), rowId: v.string(), logs: v.optional(logsValidator()) };
+    return { table: v.string(), rowId: v.string() };
   },
   get returns() {
     return v.union(
@@ -1168,15 +1135,15 @@ export const driving = query({
           v.object({
             ts: v.int64(),
             wake: v.optional(v.string()),
-            held: v.optional(v.literal(true)),
           }),
         ),
       }),
     );
   },
-  handler: async (ctx, { table, rowId, logs }) => {
+  handler: async (ctx, { table, rowId }) => {
     const held = await new Controls(ctx.db).row(table, rowId);
-    const first = await new Lines(ctx.db, logs).first(
+    const first = await logAfter(
+      ctx.db,
       table,
       rowId,
       held === null ? ORIGIN : Controls.through(held),
@@ -1185,9 +1152,8 @@ export const driving = query({
       first === null
         ? undefined
         : {
-            ts: first.key.ts,
+            ts: logPast(first).ts,
             ...(first.wake === undefined ? {} : { wake: first.wake }),
-            ...(first.held === undefined ? {} : { held: first.held }),
           };
     if (held === null) return next === undefined ? null : { term: 0, stepping: false, next };
     return {
@@ -1234,7 +1200,6 @@ const foldedValidator = () =>
         shows: v.optional(v.literal(true)),
       }),
     ),
-    held: v.array(heldValidator()),
     rows: v.number(),
     more: v.boolean(),
     term: v.number(),
@@ -1261,8 +1226,6 @@ const foldArgs = () => ({
   room: v.optional(v.string()),
   ...heldFields(),
   fields: v.array(declaredValidator()),
-  /** The row's held fields, whose lines a push logs with no control. */
-  holds: v.optional(v.array(holdValidator())),
   job: v.optional(v.string()),
   limit: v.optional(v.number()),
 });
@@ -1279,26 +1242,13 @@ export const fold = mutation({
   },
   handler: async (ctx, args): Promise<Folded> => {
     const controls = new Controls(ctx.db);
-    const [reset, found] = await Promise.all([
+    const [reset, control] = await Promise.all([
       Reset.waiting(ctx.db),
       controls.row(args.table, args.rowId),
     ]);
-    const control =
-      found !== null || (args.holds?.length ?? 0) === 0
-        ? found
-        : await ctx.db.get(
-            "rowControls",
-            await ctx.db.insert("rowControls", {
-              table: args.table,
-              rowId: args.rowId,
-              term: 0,
-              link: { kind: "idle" },
-            }),
-          );
     if (!reset.folds || control === null)
       return {
         fields: [],
-        held: [],
         rows: 0,
         more: false,
         term: 0,
@@ -1310,10 +1260,7 @@ export const fold = mutation({
     const answer = { ...(await settled(ctx, args, control, rooms)), units: rooms.written };
     const waits = reset.waits?.field;
     const waiting = waits === undefined ? null : await controls.field(waits);
-    if (
-      (waiting?.table === args.table && waiting.rowId === args.rowId) ||
-      answer.held.some(({ field }) => field === waits)
-    )
+    if (waiting?.table === args.table && waiting.rowId === args.rowId)
       await Reset.wake(ctx, reset.waits);
     return answer;
   },
@@ -1385,65 +1332,10 @@ class Opener {
 const same = (a: Key, b: Key): boolean =>
   a.ts === b.ts && (a.seq === b.seq || (a.seq < 0 && b.seq < 0));
 
-/** {@link Settled}: a held field's flip, or an engine invariant its fold broke, as a flip carrying
- * the lines the row's fold walked, which the narrowed slice halves; any other failure as it was. */
-const tried = (error: unknown, rows: number): unknown => {
-  const code =
-    error instanceof EmbeddedInvariantError ? "EMBEDDED_INVARIANT" : Folder.flipped(error);
-  return code === undefined ? error : new ConvexError({ code, embeddedFlip: true, rows });
-};
-
-/** {@link Slice}: a held field of the row folded through `cut` over `slice`, or, without one, over
- * the rows its own fold reads; under `refused` its record at the cut flipped with that code. The
- * `store` is the row's, shared by its held fields, so what it reads once a row (`narrowed`, which
- * `Meter.NARROWED` charges once a row) it reads once. */
-const holding = async (
-  store: ConvexStore,
-  { table, rowId, room }: { table: string; rowId: string; room?: string | undefined },
-  field: string,
-  { name, kind, value, rest, entry }: Handed,
-  cut: Key,
-  slice?: { rows: readonly Doc<"chunkRows">[]; more: boolean },
-  refused?: string,
-  rooms?: Rooms,
-): Promise<Kept> => {
-  const folding = new Folder(
-    store,
-    rooms === undefined || room === undefined ? undefined : { order: rooms, room },
-  );
-  const folded = await folding.run(
-    {
-      field,
-      table,
-      rowId,
-      name,
-      kind: ensureKind(kind),
-      ...(value === undefined ? {} : { value }),
-      rest,
-      ...(entry === undefined ? {} : { entry }),
-      cut,
-      ...(slice === undefined ? {} : { slice }),
-    },
-    undefined,
-    Folder.flip(refused),
-  );
-  if (rooms !== undefined && room !== undefined)
-    await rooms.folded({ table, rowId, name }, folding.taken, room);
-  return folded.kind === "folded"
-    ? {
-        field,
-        name,
-        shown: folded.shown,
-        ...(folded.entered ? { version: folded.version } : {}),
-        ...(folded.shown ? { value: folded.value } : {}),
-      }
-    : { field, name, shown: false };
-};
-
 /** {@link Control}, {@link Slice}, {@link Cursor}: the fold of every moved field of the row through
  * one cut, read in one walk of the row's log past the last, so a record is folded in every field it
- * wrote or in none, and a field no row or step moved is never read; a held field folds over the
- * chunk rows the walk read, and the cut closes where the walk read every line of its transaction. */
+ * wrote or in none, and a field no row or step moved is never read; the cut closes where the walk read every
+ * line of its transaction. */
 const settled = async (
   ctx: MutationCtx,
   args: ObjectType<ReturnType<typeof foldArgs>>,
@@ -1460,25 +1352,18 @@ const settled = async (
     typeof control.link.bound === "bigint"
       ? control.link.bound
       : snapshot;
-  const holds = new Map((args.holds ?? []).map((each) => [each.name, each]));
-  const logs: Logs = { logged: args.fields.length > 0, held: holds.size > 0 };
   const fields = new Opener(ctx, new Controls(ctx.db), args, snapshot);
   for (const { field, name } of control.moved ?? []) await fields.open(field, name);
   const lineage = new Lineage(ctx.db);
-  const held = new Map<string, string>();
-  const chunks = new Map<string, Map<Id<"chunkRows">, Doc<"chunkRows">>>();
-  const counted = new Map<string, Set<Id<"chunkRows">>>();
   let through: Key | undefined;
   let rows = 0;
   const answer = async (
     folds: readonly { ref: string; cuts: Cut[]; shows?: boolean }[],
     more: boolean,
     term: number,
-    kept: readonly Kept[] = [],
   ): Promise<Omit<Folded, "units">> => {
     const opened = fields.opened;
     return {
-      held: [...kept],
       rows,
       fields: await Promise.all(
         opened.map(async ({ ref, name, adopted: took }) => {
@@ -1532,7 +1417,6 @@ const settled = async (
     ref: string;
     logged?: Logged;
     rendered?: Rendered;
-    chunk?: { name: string; row: Doc<"chunkRows"> };
   }[] = [];
   const counts = new Map<string, { rows: number; moves: boolean }>();
   let bytes = 0;
@@ -1541,16 +1425,8 @@ const settled = async (
     end: { kind: "drained" },
   };
   const commit = (): void => {
-    for (const { key, ref, logged, rendered, chunk } of group) {
+    for (const { key, ref, logged, rendered } of group) {
       through = key;
-      if (chunk !== undefined) {
-        held.set(ref, chunk.name);
-        const read = chunks.get(ref) ?? new Map<Id<"chunkRows">, Doc<"chunkRows">>();
-        read.set(chunk.row._id, chunk.row);
-        chunks.set(ref, read);
-        rows += 1;
-        continue;
-      }
       if (logged === undefined) continue;
       taken.set(ref, [...(taken.get(ref) ?? []), logged]);
       if (rendered !== undefined) references.set(ref, [...(references.get(ref) ?? []), rendered]);
@@ -1563,8 +1439,8 @@ const settled = async (
     walk.end = { kind: "stopped", next: group[0]?.key ?? key };
     group = [];
   };
-  for await (const line of new Lines(ctx.db, logs).walk(table, rowId, past, upTo)) {
-    const { key } = line;
+  for await (const doc of rowLog(ctx.db, table, rowId, past, upTo)) {
+    const key = logPast(doc);
     const first = group[0];
     if (first !== undefined && !same(first.key, key)) {
       commit();
@@ -1573,18 +1449,6 @@ const settled = async (
         break;
       }
     }
-    if (line.kind === "chunk") {
-      const read = counted.get(line.field) ?? new Set<Id<"chunkRows">>();
-      if (through !== undefined && !read.has(line.row._id) && read.size >= ROWS) {
-        stop(key);
-        break;
-      }
-      read.add(line.row._id);
-      counted.set(line.field, read);
-      group.push({ key, ref: line.field, chunk: { name: line.name, row: line.row } });
-      continue;
-    }
-    const { doc } = line;
     const opened = await fields.open(doc.field);
     if (opened === undefined || pastOrder(key, opened.field.past) <= 0) {
       group.push({ key, ref: doc.field });
@@ -1651,27 +1515,9 @@ const settled = async (
   }
   for (const { ref, name } of fields.opened)
     await rooms.render({ table, rowId, unit: name }, references.get(ref) ?? [], [name]);
-  const more = end.kind === "stopped" || upTo < snapshot;
-  const folded: Kept[] = [];
-  const store = new ConvexStore(ctx);
-  for (const [ref, name] of held) {
-    const hold = holds.get(name);
-    if (hold === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", `a chunk row of ${table} names no held field`);
-    const read = [...(chunks.get(ref)?.values() ?? [])].sort((a, b) =>
-      pastOrder(logPast(a), logPast(b)),
-    );
-    folded.push(
-      await holding(store, args, ref, hold, cut, { rows: read, more }, undefined, rooms).catch(
-        (error: unknown) => {
-          throw tried(error, rows);
-        },
-      ),
-    );
-  }
   const closed = end.kind === "drained" || end.next.ts !== cut.ts;
   const term = await hand(closed ? { ts: cut.ts, seq: CLOSED } : cut);
-  return await answer(folds, true, term, folded);
+  return await answer(folds, true, term);
 };
 
 /** {@link Control}, {@link Shown}, {@link Hold}: the link a fold handed, the slice it narrows to
@@ -1715,56 +1561,37 @@ export const hand = mutation({
 });
 
 /** {@link Feed}, {@link Prepared}, {@link Split}: the row's oldest unfolded record flipped in
- * every field it wrote, the held fields handed folded at its key under `refused` in the same call
- * (fields/merge.yaml, Cut), each answered for the settle's patch of the row. */
+ * every logged field it wrote: whether one was. */
 export const flip = mutation({
   get args() {
     return {
       table: v.string(),
       rowId: v.string(),
       fields: v.array(v.object({ name: v.string(), kind: v.any() })),
-      holds: v.optional(v.array(holdValidator())),
-      logs: v.optional(logsValidator()),
-      refused: v.optional(v.string()),
       term: v.number(),
     };
   },
   get returns() {
-    return v.object({ flipped: v.boolean(), held: v.array(heldValidator()) });
+    return v.boolean();
   },
-  handler: async (ctx, { table, rowId, fields, holds, logs, refused, term }) => {
-    const none = { flipped: false, held: [] };
-    if (!(await Reset.waiting(ctx.db)).folds) return none;
+  handler: async (ctx, { table, rowId, fields, term }) => {
+    if (!(await Reset.waiting(ctx.db)).folds) return false;
     const controls = new Controls(ctx.db);
     const control = await controls.row(table, rowId);
-    if (control?.term !== term) return none;
+    if (control?.term !== term) return false;
     const kinds = new Map(fields.map(({ name, kind }) => [name, kind]));
     const snapshot = ctx.meta.getSnapshotTs();
     const next = [];
-    const held = new Map<string, string>();
     let oldest: Key | undefined;
-    let end: Key | undefined;
-    for await (const line of new Lines(ctx.db, logs).walk(
-      table,
-      rowId,
-      Controls.through(control),
-      snapshot,
-    )) {
-      const { key } = line;
+    for await (const doc of rowLog(ctx.db, table, rowId, Controls.through(control), snapshot)) {
+      const key = logPast(doc);
       if (oldest !== undefined && !same(oldest, key)) break;
-      end = key;
-      if (line.kind === "chunk") {
-        oldest ??= key;
-        held.set(line.field, line.name);
-        continue;
-      }
-      const { doc } = line;
       const name = (await controls.field(doc.field))?.name;
       const kind = name === undefined ? undefined : kinds.get(name);
       if (kind === undefined)
         throw hostedError("EMBEDDED_INVARIANT", `a log row of ${table} names no field`);
       const opened = await Field.open(ctx.db, doc.field, kind, snapshot);
-      if (opened.moving) return none;
+      if (opened.moving) return false;
       if (pastOrder(key, opened.past) <= 0) continue;
       oldest ??= key;
       next.push({ field: doc.field, opened, doc });
@@ -1787,22 +1614,7 @@ export const flip = mutation({
       });
       flipped = true;
     }
-    const handed = new Map((holds ?? []).map((each) => [each.name, each]));
-    const folded: Kept[] = [];
-    const store = new ConvexStore(ctx);
-    for (const [field, name] of end === undefined ? [] : held) {
-      const hold = handed.get(name);
-      if (hold === undefined || end === undefined) continue;
-      folded.push(
-        await holding(store, { table, rowId }, field, hold, end, undefined, refused).catch(
-          (error: unknown) => {
-            throw tried(error, 1);
-          },
-        ),
-      );
-      flipped = true;
-    }
-    return { flipped, held: folded };
+    return flipped;
   },
 });
 

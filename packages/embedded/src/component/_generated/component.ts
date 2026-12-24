@@ -93,47 +93,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
-      fold: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          cut?: { seq: number; ts: bigint };
-          entry?: { counter: number; nonce: string };
-          field: string;
-          kind: any;
-          name: string;
-          own?: Array<{
-            pair?: {
-              control?: { counter: number; nonce: string };
-              row?: { counter: number; nonce: string };
-              seed?: string;
-            };
-            principal?: string;
-            records: ArrayBuffer;
-            seed?: string;
-            writer: string;
-          }>;
-          refused?: string;
-          rest: number;
-          room?: string;
-          rowId: string;
-          table: string;
-          value?: any;
-        },
-        | { kind: "idle" }
-        | {
-            entered: boolean;
-            flipped: number;
-            kind: "folded";
-            more: boolean;
-            records: number;
-            shown: boolean;
-            value: any;
-            version: { counter: number; nonce: string };
-          }
-        | { flipped: number; kind: "collected"; more: boolean },
-        Name
-      >;
       follow: FunctionReference<
         "query",
         "internal",
@@ -471,17 +430,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       driving: FunctionReference<
         "query",
         "internal",
-        {
-          logs?: { held: boolean; logged: boolean };
-          rowId: string;
-          table: string;
-        },
+        { rowId: string; table: string },
         null | {
           bound?: bigint;
           control?: string;
           failure?: string;
           job?: string;
-          next?: { held?: true; ts: bigint; wake?: string };
+          next?: { ts: bigint; wake?: string };
           stepping: boolean;
           term: number;
           wedge?: string;
@@ -493,29 +448,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           fields: Array<{ kind: any; name: string }>;
-          holds?: Array<{
-            entry?: { counter: number; nonce: string };
-            kind: any;
-            name: string;
-            rest: number;
-            value?: any;
-          }>;
-          logs?: { held: boolean; logged: boolean };
-          refused?: string;
           rowId: string;
           table: string;
           term: number;
         },
-        {
-          flipped: boolean;
-          held: Array<{
-            field: string;
-            name: string;
-            shown: boolean;
-            value?: any;
-            version?: { counter: number; nonce: string };
-          }>;
-        },
+        boolean,
         Name
       >;
       fold: FunctionReference<
@@ -535,13 +472,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             kind: any;
             name: string;
             seen: string;
-          }>;
-          holds?: Array<{
-            entry?: { counter: number; nonce: string };
-            kind: any;
-            name: string;
-            rest: number;
-            value?: any;
           }>;
           job?: string;
           limit?: number;
@@ -608,13 +538,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             name: string;
             named: Array<{ id: string; lineage: string; table: string }>;
             shows?: true;
-          }>;
-          held: Array<{
-            field: string;
-            name: string;
-            shown: boolean;
-            value?: any;
-            version?: { counter: number; nonce: string };
           }>;
           more: boolean;
           rows: number;

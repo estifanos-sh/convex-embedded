@@ -1,13 +1,13 @@
-import { ConvexError, type Infer, v } from "convex/values";
+import { type Infer, v } from "convex/values";
 
-import { EmbeddedInvariantError, hostedError } from "../lib/error";
+import { hostedError } from "../lib/error";
 import { Reserved } from "./reserved";
 import type { Usage } from "../lib/limit";
 import { internalQuery, mutation, type MutationCtx, query, type QueryCtx } from "./server";
 import { Answers, type Chunks } from "./chunked/answer";
 import { Check } from "./chunked/check";
 import { FurtherReads } from "./chunked/further";
-import { type Answer, Folder } from "./chunked/fold";
+import { Folder } from "./chunked/fold";
 import { Host } from "./chunked/hosted";
 import { type Snap, snapValidator } from "./chunked/snapshot";
 import { ConvexReads } from "./chunked/reads";
@@ -26,7 +26,6 @@ import {
   startedValidator,
 } from "../server/batch";
 import {
-  askedValidator,
   type Folded as HeldFolds,
   type Held,
   heldFieldValidator,
@@ -37,7 +36,6 @@ import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
 import { Meter, readValidator } from "./meter";
 import { handlesValidator } from "./handles";
-import { Reset } from "./reset";
 import { Stamp, stoodValidator } from "./stamp";
 import { Contract } from "./contract";
 import { Controls } from "./sequenced/controls";
@@ -49,14 +47,13 @@ import type {
   Hold,
   Hosted as HostedLaw,
   Owed,
-  Settled,
   Slice,
   Snapshot,
   Wedged,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Indexed, Moved, Markers, Status } from "../../../../docs/spec/sync/peers.yaml";
-import type { Folded, Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
+import type { Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Stale, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Renewed } from "../../../../docs/spec/fields/feeds.yaml";
@@ -235,37 +232,6 @@ export const bodies = query({
       args.address,
     );
     return docs === undefined ? null : [...docs];
-  },
-});
-
-/** {@link Slice}, {@link Settled}, {@link Folded} */
-export const fold = mutation({
-  get args() {
-    return {
-      ...askedValidator(),
-      cut: v.optional(v.object({ ts: v.int64(), seq: v.number() })),
-      refused: v.optional(v.string()),
-    };
-  },
-  get returns() {
-    return heldValidator(v.any());
-  },
-  handler: async (ctx, { refused, room, ...args }): Promise<Answer> => {
-    const reset = await Reset.settles(ctx.db, args.field);
-    if (!reset.folds) return { kind: "idle" };
-    // docs/spec/sync/peers.yaml, Folded
-    if (room !== undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "an orphaned log's fold names no room");
-    const folding = new Folder(new ConvexStore(ctx), undefined);
-    const answer = await folding
-      .run({ ...args, kind: ensureKind(args.kind) }, undefined, Folder.flip(refused))
-      .catch((error: unknown) => {
-        if (error instanceof EmbeddedInvariantError)
-          throw new ConvexError({ code: "EMBEDDED_INVARIANT", embeddedFlip: true });
-        throw error;
-      });
-    await Reset.wake(ctx, reset.waits);
-    return answer;
   },
 });
 
