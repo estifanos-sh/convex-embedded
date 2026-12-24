@@ -700,8 +700,10 @@ export class Replays {
     for (const { table, id } of inserts.taken) bornNow.set(table, id, true);
     const argued = Replays.#argued(pushed, handed);
     const expected = new Map<string, Expected>(
-      (pushed.held ?? []).flatMap(({ field, argument }) => {
-        const handedDigest = argument === undefined ? undefined : argued.get(argument);
+      (pushed.held ?? []).flatMap(({ field, argument, pair }) => {
+        // docs/spec/fields/log.yaml, Unlanded
+        const seeded = pair !== undefined && pair.control === undefined;
+        const handedDigest = argument === undefined || seeded ? undefined : argued.get(argument);
         return handedDigest === undefined ? [] : [[field, { digest: handedDigest }] as const];
       }),
     );
