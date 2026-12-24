@@ -3792,6 +3792,12 @@ interface Shape {
    * device's ms each way from the deployment, where it is some way from it.
    */
   typing?: { every: number; lag?: number };
+  /**
+   * One writer beside the deployment typing into one text every `every` ms without a pause, and a
+   * reader of it `lag` ms each way from the deployment, who `wrote` into it before the typing or
+   * never did.
+   */
+  reading?: { every: number; lag: number; wrote: boolean };
 }
 const SHAPES: readonly Shape[] = [
   { key: "insert", name: "one insert", write: { inserts: 1 } },
@@ -3834,6 +3840,18 @@ const SHAPES: readonly Shape[] = [
     name: "one writer typing into one text every 200 ms, 40 ms each way from the deployment",
     typing: { every: 200, lag: 40 },
   },
+  ...[40, 60, 100].flatMap((lag) => [
+    {
+      key: `readTyped${lag}`,
+      name: `a reader ${lag} ms each way from the deployment of one text typed in every 100 ms`,
+      reading: { every: 100, lag, wrote: false },
+    },
+    {
+      key: `rereadTyped${lag}`,
+      name: `a reader ${lag} ms each way from the deployment of one text he wrote in, typed in every 100 ms`,
+      reading: { every: 100, lag, wrote: true },
+    },
+  ]),
   { key: "pageOpen", name: "100-row page opened", read: "page" },
   { key: "pageRerun", name: "100-row page rerun after a one-row change", read: "rerun" },
   { key: "get", name: "point read by id", read: "get" },
@@ -4507,9 +4525,128 @@ const shapesAxis = async (size: number): Promise<void> => {
       });
     };
 
+    /**
+     * A reading shape's row: a device far from the deployment holding a note while its writer,
+     * beside the deployment, types a keystroke every `every` ms, so the text folds about as often as
+     * one of the reader's round trips takes. It is red unless the reader's watch showed, before the
+     * writer's last keystroke, every mark the deployment kept in the first half of the typing: a
+     * writer who never pauses holds back no reader for good (docs/spec/fields/feeds.yaml, Renewed).
+     */
+    const reading = async (
+      shape: Shape,
+      { every, lag, wrote }: NonNullable<Shape["reading"]>,
+    ): Promise<void> => {
+      const group = `shapes ${size} ${shape.name}`.replaceAll(" ", "-");
+      await owner.ask("idle");
+      await settled();
+      const relay = await Lag.open(backend.url, lag);
+      relays.push(relay);
+      const reader = device(relay.url);
+      await reader.start();
+      await linked(reader);
+      let typed = paragraphed(4);
+      const [id = ""] = ids(
+        (
+          await owner.mutate("shapes:write", {
+            ...write,
+            group,
+            inserts: 1,
+            fields: 1,
+            body: typed,
+          })
+        ).value,
+      );
+      await owner.ask("idle");
+      await settled();
+      await owner.hold("written", "shapes:get", { id });
+      await reader.hold("read", "shapes:get", { id });
+      await reader.until("read", `"f0":${JSON.stringify(typed)}`);
+      if (wrote) {
+        typed = marked(typed, 1, 0);
+        await reader.mutate("shapes:type", { id, f0: typed });
+        await reader.ask("idle");
+        await settled();
+      }
+      await owner.until("written", `"f0":${JSON.stringify(typed)}`);
+      await reader.ask("record", { tag: "read" });
+      /** The deployment's text at each of its changes, as a plain client beside it sees them. */
+      const kept: { at: number; text: string }[] = [];
+      const plainly = new ConvexClient(backend.url, { logger: false });
+      const opened = Promise.withResolvers<void>();
+      plainly.onUpdate(
+        makeFunctionReference<"query">("ranges:typed"),
+        { table: "shaped", group },
+        (answer: unknown) => {
+          kept.push({ at: performance.timeOrigin + performance.now(), text: text(answer) ?? "" });
+          opened.resolve();
+        },
+      );
+      await opened.promise;
+      const calls: Promise<{ at: number; refused?: string }>[] = [];
+      const began = performance.now();
+      for (let at = 0; at < SAMPLES; at++) {
+        const wait = began + at * every - performance.now();
+        if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+        typed = marked(typed, 0, at);
+        calls.push(
+          owner.ask<{ at: number; refused?: string }>("burst", {
+            name: "shapes:type",
+            list: [{ id, f0: typed }],
+            parallel: true,
+            beside: true,
+          }),
+        );
+      }
+      const made = await Promise.all(calls);
+      await owner.ask("idle");
+      await settled();
+      await reader.until("read", `[w0r${SAMPLES}] `);
+      await plainly.close();
+      const seen = await reader.ask<{ at: number; text: string }[]>("recorded", { tag: "read" });
+      await reader.ask("drop", { tag: "read" });
+      await owner.ask("drop", { tag: "written" });
+      const refused = made.flatMap((call) => (call.refused === undefined ? [] : [call.refused]));
+      if (refused[0] !== undefined) throw new Error(`the writer's keystroke failed: ${refused[0]}`);
+      const first = made[0]?.at ?? 0;
+      const last = made.at(-1)?.at ?? 0;
+      const shownAt = (answers: readonly { at: number; text: string }[], mark: string) =>
+        answers.find(({ text: answer }) => answer.includes(mark))?.at;
+      /** Each keystroke: when the deployment kept it, and when the reader's watch showed it. */
+      const marks = made.flatMap((_, at) => {
+        const mark = `[w0r${at + 1}] `;
+        const landed = shownAt(kept, mark);
+        const shown = shownAt(seen, mark);
+        return landed === undefined || shown === undefined ? [] : [{ landed, shown }];
+      });
+      const due = marks.filter(({ landed }) => landed <= (first + last) / 2);
+      const amid = due.filter(({ shown }) => shown < last).length;
+      report({
+        axis: "shapes",
+        size,
+        operation: `device: ${shape.name}, keystrokes its watch shows while the writer types`,
+        ms: spread(marks.map(({ landed, shown }) => shown - landed)),
+        counted: {
+          keystrokes: SAMPLES,
+          due: due.length,
+          shownWhileTyping: amid,
+          foldsWhileTyping: kept.filter(({ at }) => at > first && at < last).length,
+          answersWhileTyping: seen.filter(({ at }) => at > first && at < last).length,
+        },
+        ...(due.length > 0 && amid === due.length
+          ? {}
+          : {
+              red: `of ${due.length} keystrokes the deployment kept in the first half of the typing, the reader's watch showed ${amid} before the writer's last`,
+            }),
+      });
+    };
+
     for (const shape of shapes) {
       if (shape.typing !== undefined) {
         await typing(shape, shape.typing.every, shape.typing.lag);
+        continue;
+      }
+      if (shape.reading !== undefined) {
+        await reading(shape, shape.reading);
         continue;
       }
       for (const arm of ["device", "plain", "unreused"] as const) {

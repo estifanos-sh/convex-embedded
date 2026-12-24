@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "enterprise scale",
+  "gate": "shapes device: a reader 60 ms each way from the deployment of one text he wrote in, typed in every 100 ms, keystrokes its watch shows while the writer types",
+  "owner": "two writers, one field (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+  "cause": "a device that wrote in the text holds its chunks, so its watch waits on the row's chunk read (docs/spec/queries/watches.yaml, Late), and that read is answered `renew` whenever a fold moved the text past the page whose capability it names (docs/spec/fields/feeds.yaml, Renewed): a fold every 100 ms lands inside each page answer and ask, so the read never lands and the reader's screen stands still until the typing stops. In two runs on main d522a30f it showed none of the 25 keystrokes the deployment kept in the first half of the typing, each shown 2,619 and 2,598 ms at a median and 5,100 and 5,085 ms at most after the deployment kept it. A reader who never wrote in the text shows each one trip after it is kept, in the green row beside this one, and at 40 ms each way this reader keeps up, at a median of 152 and 156 ms. Counted in the component at 60 ms: 150 follows answered `renew` and 53 read, both devices together, the writer's own keystrokes 50"
+}
