@@ -8,7 +8,14 @@
 //! belongs to one store, so the copy's `b`, at a counter the deployment admitted past with no
 //! receipt of it, is refused `EMBEDDED_REPLAY_RECLAIMED` and kept there as one `rejected`
 //! revision holding `b`, never applied and never lost (docs/spec/mutations/admission.yaml, Clone).
+//!
+//! Then one backup restored twice ([`copies`]): the store and both restores write under the one
+//! writer they share, each creating a row in the same table; each restore meets the counter the
+//! store took, takes a fresh writer, and every write of the three lands once, one the backup held
+//! queued among them
+//! (docs/spec/sync/reclaim.yaml, Copies, Taken).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -130,6 +137,144 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Copied, String> {
     })
 }
 
+/// What a world of one store and two restores of its backup showed once each had written.
+struct Copies {
+    /// Each store's replication failures.
+    ended: Vec<String>,
+    /// Each row a caller was handed whose write the deployment holds other than once.
+    unlanded: Vec<String>,
+    /// Those of `unlanded` the deployment still lacks once each store whose replication ended is
+    /// reopened.
+    stuck: Vec<String>,
+    /// Those of `unlanded` a store still replicating keeps no `rejected` revision of, one row a store.
+    unkept: Vec<String>,
+}
+
+/// A row a store's caller was handed: the store, the row's `run` and its id.
+type Made = (usize, String, Value);
+
+/// Store `at` creates the row `run`.
+fn create(world: &mut World, at: usize, run: String) -> Result<Made, String> {
+    let args = object(&[
+        ("run", Value::String(run.clone())),
+        ("how", Value::String("alone".to_owned())),
+        ("field", Value::String("text".to_owned())),
+        ("last", Value::String(run.clone())),
+    ]);
+    let id = world.loaded(at, CallKind::Mutation, "borns:insert", &args)?;
+    Ok((at, run, id.ok_or("a create never answered")?))
+}
+
+/// `made` without the rows the deployment holds once.
+fn unlanded(world: &mut World, made: &mut Vec<Made>) -> Result<(), String> {
+    let rows = world.socket.rows("borns")?;
+    made.retain(|(_, run, _)| rows.iter().filter(|row| row["run"] == run.as_str()).count() != 1);
+    Ok(())
+}
+
+/// Alice's store, backed up clean with its host's slots and markers beside it, as Node, Bun and
+/// the browser carry them, and the backup restored twice. Her store creates one row more; each
+/// restore then creates one at the counter that row took, so each rotates from the one writer the
+/// three share (docs/spec/sync/reclaim.yaml, Copies), and another under its own. With `queued`,
+/// the backup holds a row she created offline, which all three push, and each restore creates its
+/// first row before it connects, so its queue holds both.
+fn copies(pack: &str, program: &str, dir: &Path, queued: bool) -> Result<Copies, String> {
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
+    let mut made: Vec<Made> = Vec::new();
+    create(&mut world, 0, "before".to_owned())?;
+    world.settle()?;
+    if queued {
+        world.network(0, false)?;
+        made.push(create(&mut world, 0, "queued".to_owned())?);
+    }
+    let first = world.peers.first().ok_or("no device")?;
+    let (slots, markers) = (first.slots.clone(), first.markers.clone());
+    let backups = [dir.join("first"), dir.join("second")];
+    world.restart_between(0, true, &|db| {
+        backups.iter().try_for_each(|to| backup(db, to))
+    })?;
+    if queued {
+        world.network(0, true)?;
+    }
+    world.settle()?;
+    for at in 0..=backups.len() {
+        if let Some(from) = at.checked_sub(1).and_then(|at| backups.get(at)) {
+            let first = world.peers.first().ok_or("no device")?;
+            let driven = first.driven.copy(&from.join("device.db"))?;
+            let place = u32::try_from(at).map_err(|error| error.to_string())?;
+            let mut copy = Peer::new("alice", place + 1, driven);
+            (copy.slots, copy.markers) = (slots.clone(), markers.clone());
+            copy.boot()?;
+            world.peers.push(copy);
+            if queued {
+                world.network(at, false)?;
+            }
+            world.settle()?;
+        }
+        // A second write would acknowledge the first, and the restores would be answered `acked`.
+        for turn in 0..if at == 0 { 1 } else { 2 } {
+            made.push(create(&mut world, at, format!("store {at} write {turn}"))?);
+            if queued && at > 0 && turn == 0 {
+                world.network(at, true)?;
+            }
+            world.settle()?;
+        }
+    }
+    let ended = (world.peers.iter().enumerate())
+        .flat_map(|(at, peer)| {
+            peer.ended
+                .iter()
+                .map(move |why| format!("store {at}: {why}"))
+        })
+        .collect();
+    unlanded(&mut world, &mut made)?;
+    let mut unkept = Vec::new();
+    for (at, run, id) in &made {
+        if world
+            .peers
+            .get(*at)
+            .is_none_or(|peer| !peer.ended.is_empty())
+        {
+            continue;
+        }
+        world.network(*at, false)?;
+        let history = world.loaded(
+            *at,
+            CallKind::Query,
+            "borns:history",
+            &object(&[("id", id.clone())]),
+        )?;
+        let page = history
+            .as_ref()
+            .and_then(|history| history.get("page"))
+            .and_then(Value::as_array);
+        if !(page.into_iter().flatten()).any(|revision| super::oracle::rejected(revision).is_some())
+        {
+            unkept.push(run.clone());
+        }
+    }
+    let missed = made.iter().map(|(_, run, _)| run.clone()).collect();
+    made.retain(|(at, ..)| {
+        world
+            .peers
+            .get(*at)
+            .is_some_and(|peer| !peer.ended.is_empty())
+    });
+    let reopened: BTreeSet<usize> = made.iter().map(|(at, ..)| *at).collect();
+    for at in reopened {
+        world.restart_between(at, true, &|_| Ok(()))?;
+    }
+    unlanded(&mut world, &mut made)?;
+    world.socket.close();
+    Ok(Copies {
+        ended,
+        unlanded: missed,
+        stuck: made.into_iter().map(|(_, run, _)| run).collect(),
+        unkept,
+    })
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale copied <pack> <socket> [dir]");
@@ -156,6 +301,46 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         copied.rejected.as_slice(),
         [(code, Some(run))] if code == "EMBEDDED_REPLAY_RECLAIMED" && run == "b"
     );
+    let mut twice = Vec::new();
+    for (queued, held) in [(false, "nothing queued"), (true, "a write queued")] {
+        let world = copies(pack, program, &dir, queued);
+        std::fs::remove_dir_all(&dir).ok();
+        let world = match world {
+            Ok(world) => world,
+            Err(error) => {
+                eprintln!("copied: {held}: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        println!(
+            "copied twice, {held} {}",
+            serde_json::json!({ "ended": world.ended, "unlanded": world.unlanded, "stuck": world.stuck, "unkept": world.unkept })
+        );
+        twice.extend(
+            [
+                ("stores whose replication ended", "stores", &world.ended),
+                (
+                    "writes the deployment holds other than once",
+                    "writes",
+                    &world.unlanded,
+                ),
+                (
+                    "writes no reopening of a store whose replication ended sends",
+                    "writes",
+                    &world.stuck,
+                ),
+                (
+                    "unlanded writes their running store keeps no rejected revision of",
+                    "writes",
+                    &world.unkept,
+                ),
+            ]
+            .map(|(what, unit, found)| {
+                let name = format!("{what}, one backup with {held} restored twice");
+                bench_trace::exact("", &name, unit, found.len() as u64, 0)
+            }),
+        );
+    }
     let passes = [
         (
             "worlds that never quieted once the copy replayed",
@@ -179,7 +364,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     .map(|(name, unit, count, bound)| {
         bench_trace::exact("", name, unit, count, bound)
     });
-    if passes.into_iter().all(|pass| pass) {
+    if passes.into_iter().chain(twice).all(|pass| pass) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

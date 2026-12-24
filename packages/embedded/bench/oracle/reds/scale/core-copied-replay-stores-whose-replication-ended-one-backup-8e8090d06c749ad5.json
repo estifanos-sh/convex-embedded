@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core copied replay",
+  "gate": "stores whose replication ended, one backup with nothing queued restored twice",
+  "owner": "recorded writes (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
+  "cause": "both restores rotate from the one writer the backup holds (docs/spec/sync/reclaim.yaml, Copies), and each states that move; a writer has at most one successor (docs/spec/sync/peers.yaml, Moved), so the second restore's push is refused EMBEDDED_INVALID_ARGUMENT whole and its replication ends EMBEDDED_INVARIANT, its writes still queued"
+}

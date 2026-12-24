@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core copied replay",
+  "gate": "writes no reopening of a store whose replication ended sends, one backup with a write queued restored twice",
+  "owner": "recorded writes (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
+  "cause": "the second restore's two writes are lost: its first push states the move the deployment refuses (docs/spec/sync/peers.yaml, Moved), a reopened store states it again and ends EMBEDDED_INVARIANT again, so no write of that store, these or later ones, reaches the deployment (docs/spec/principles.yaml, NoLoss)"
+}
