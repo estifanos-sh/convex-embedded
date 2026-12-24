@@ -196,10 +196,9 @@ its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x19` and i
 of calls is of another format when a copy of its header is valid and its byte 8 is not `0x19`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 25's whole layout. The kept file a header names,
-a kept index's counts of the items a copy and the moves since it laid and of the partitions cleared
-since, a `cleared` item, and a chunk sealed apart from an item (Kept, Compact) are not laid out yet:
-no version writes them, and each is laid out here, as a new format, once the code writing it lands.
+This section, Frame, Records and Items are format 25's whole layout: it holds no kept file's name in
+a header, no kept index's counts of the items a copy and the moves since it laid and of the
+partitions cleared since, no `cleared` item and no chunk sealed apart from an item (Kept, Compact).
 
 ## Frame
 

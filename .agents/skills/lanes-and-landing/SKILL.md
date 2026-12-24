@@ -34,7 +34,8 @@ size claim depends on (`spike-method`) is the one exception to the lane's build 
 A branch lands when its reviews and its own rows pass; only a lost write or a disclosure holds one.
 The oracle's seeds and the scale gates (`--race gates`), by one runner, the planted guards, the
 sweeps, repeat runs and the Swift and Kotlin builds run behind `main`, and what they find is fixed
-after.
+after. A lost write or a disclosure found there is fixed or reverted before the next deploy; it does
+not stop landings.
 
 The coordinator lands reviewed commits from the integration workspace:
 
@@ -42,8 +43,8 @@ The coordinator lands reviewed commits from the integration workspace:
 node tools/land.ts <commits, oldest first>
 ```
 
-It stacks the commits on `main`, regenerates and runs 13 checks once: fmt, gen, cargo, shipped,
-pack, check, shape, spec, clippy, android, dead, dupes, lean. When all are green, and they wrote no
+It stacks the commits on `main`, regenerates and runs 16 checks once: fmt, gen, cargo, shipped,
+pack, check, shape, spec, clippy, android, engines, bans, deps, dead, dupes, lean. When all are green, and they wrote no
 tracked file, it moves `main`, pushes it to `origin` and mirrors it to GitHub
 (`estifanos-sh/convex-embedded`); a red batch leaves `main` where it was, its logs in
 `target/land/`. It needs `git-filter-repo` and `flock`, and sets

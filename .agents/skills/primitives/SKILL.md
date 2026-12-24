@@ -1,6 +1,6 @@
 ---
 name: primitives
-description: The map of Convex Embedded's core primitives -- the Txn guard and store views, process state as one enum with its waits and lifecycle inside it, keyspaces and their key layouts, Origin records, the frozen outbox, the one document commit, the field log, the held engine (Containers, Chars, the fold, Rank), the driver's held state, the session peer engine (frames, cells, waits, vector), the sequence engine in both ports, events and moved flags in Rust, Signal<T> in TypeScript, and the component's indexed tables -- each with what it is for, what one operation costs, its file, and a "use this for X, never build Y" line. Load before designing or writing any feature that keeps state, renders rows, syncs peers, or adds a keyspace, Origin kind, in-memory index, report, component table, flag or lifecycle, in crates/, packages/embedded/src, packages/swift or packages/kotlin, and before reviewing such a change.
+description: The map of Convex Embedded's core primitives -- the Txn guard and store views, process state as one enum with its waits and lifecycle inside it, keyspaces and their key layouts, Origin records, the frozen outbox, the one document commit, the field log, the held engine (Containers, Chars, the fold, Rank), the driver's held state, the sequence engine in both ports, events and moved flags in Rust, Signal<T> in TypeScript, and the component's indexed tables -- each with what it is for, what one operation costs, its file, and a "use this for X, never build Y" line. Load before designing or writing any feature that keeps state, renders rows, syncs peers, or adds a keyspace, Origin kind, in-memory index, report, component table, flag or lifecycle, in crates/, packages/embedded/src, packages/swift or packages/kotlin, and before reviewing such a change.
 ---
 
 # Primitives map
@@ -153,21 +153,6 @@ name what you reused in the report. The per-edit hook reports a copy as you writ
 - **Never build:** a per-call walk over every record a field holds. `placing` and `forget_left`
   once walked `rooms.values()`; they now ask `rooms.telling()` and `rooms.leaving(...)`. Keep a
   count and a `ts`-ordered index.
-
-### The session peer engine
-
-- **Files:** `store/session.rs` (`session_place`, `session_value_place`,
-  `session_vector`); `keyspace/session.rs` (layouts in its header, `session_frame_write`,
-  `session_chained`); `crates/remote/src/link/mod.rs` (`Links`, `Link`, the coalescing
-  `Queue`).
-- **For:** peer frames and what they place. Frames are keyed
-  `[SessionFrames][scope][author][draw][counter]` with flags, chain, signature and verdict
-  signature. Cells are keyed by `(table, row, field)`; waits are keyed by the event that wakes
-  them. The vector is the last key per author.
-- **Cost:** one commit per batch; one seek per wait; a reopen replays nothing.
-- **Use this for:** any frame-carrying sync (principal session, rooms, anything next), with the
-  scope and the rank function as the only differences.
-- **Never build:** a second frame store, in-memory frame maps rebuilt at open, or place numbers.
 
 ### Room order (rooms only, one implementation)
 

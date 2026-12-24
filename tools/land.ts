@@ -1,5 +1,5 @@
 // Lands reviewed commits on main (`lanes-and-landing`): refuses a batch that breaks a landing rule,
-// stacks it on main, regenerates, runs the checks once and, when all 13 are green, moves main,
+// stacks it on main, regenerates, runs the checks once and, when all 16 are green, moves main,
 // pushes it to origin and mirrors it to GitHub.
 //
 //   node tools/land.ts <commits, oldest first>
@@ -66,6 +66,9 @@ const RUST: Step[] = [
     name: "android",
     command: ["cargo", "check", "-p", "lsm", "-p", "value", "--target", "aarch64-linux-android"],
   },
+  { name: "engines", command: ["vp", "run", "engines"] },
+  { name: "bans", command: ["vp", "run", "bans"] },
+  { name: "deps", command: ["vp", "run", "deps"] },
 ];
 const LEAN: Step = { name: "lean", command: ["vp", "run", "lean"] };
 

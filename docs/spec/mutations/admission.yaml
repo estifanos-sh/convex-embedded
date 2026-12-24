@@ -170,18 +170,24 @@ Resend:
     root's writers its store retired (a recovered store's newest writer may have pushed nothing
     yet). A record sends its inserts as one string of the ids its device minted joined by `,`
     (sync/push.yaml, Sent), so no count of rows a record inserts fails its call untyped past
-    Convex's 8,192 items an array where plain Convex applies the record. A held field's minted rows are no part
-    of the claim; one resent with rows minted again is answered as Reminted says. A writer keeps its receipts on its admission row (Slot) and, past what the row holds, in pages by counter range, each within Convex's 1,024 fields and 1 MiB a document. A resend of a filed counter is answered from the row's receipt or its page with every amend of it applied (Amended), so a writer's documents grow only with the receipts `acked` has not covered, which leave as it covers them (Retired), never with the records it pushed (principles.Cost). A receipt keeps its
+    Convex's 8,192 items an array where plain Convex applies the record. A held field's minted rows
+    are no part of the claim; one resent with rows minted again is answered as Reminted says. A
+    writer keeps its receipts on its admission row (Slot) and, past what the row holds, in pages by
+    counter range, each within Convex's 1,024 fields and 1 MiB a document. A resend of a filed
+    counter is answered from the row's receipt or its page with every amend of it applied (Amended),
+    so a writer's documents grow only with the receipts `acked` has not covered, which leave as it
+    covers them (Retired), never with the records it pushed (principles.Cost). A receipt keeps its
     inserted rows as one string, each insert's hosted id at its ordinal's place joined by `,`, and
     no verdict of a collaborative field, which the settle decides and the push never answers
-    (fields/merge.yaml, Verdicts); a receipt past Convex's document bounds alone goes as the documents its counter's lists
-    fill in order, the first naming how many, so no push fails on them untyped and a receipt costs
-    a document a document's bytes it holds. A field the answer names with the row the log holds
-    under the record's dot (fields/log.yaml, Prepared) the receipt names logged, never copying the
-    row, and a resend reads the row there by `["field", "writer", "counter"]`, one document a
-    field, so a Head of a whole value costs the log its row once and the receipt none of it; a row
-    since collected with its document (fields/log.yaml, Collected) is answered refused. No settle writes a receipt: a settle's refusal of a field is read beside the log
-    (fields/log.yaml, Flipped).
+    (fields/merge.yaml, Verdicts); a receipt past Convex's document bounds alone goes as the
+    documents its counter's lists fill in order, the first naming how many, so no push fails on them
+    untyped and a receipt costs a document a document's bytes it holds. A field the answer names
+    with the row the log holds under the record's dot (fields/log.yaml, Prepared) the receipt names
+    logged, never copying the row, and a resend reads the row there by
+    `["field", "writer", "counter"]`, one document a field, so a Head of a whole value costs the log its row once and the
+    receipt none of it; a row since collected with its document (fields/log.yaml, Collected) is
+    answered refused. No settle writes a receipt: a settle's refusal of a field is read beside the
+    log (fields/log.yaml, Flipped).
   from: [Claim, sync/push.Behind, principles.NoLoss, principles.Cost]
 
 Reminted:

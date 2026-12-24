@@ -1,21 +1,18 @@
 ---
 name: spike-method
-description: How Convex Embedded measures and decides -- spikes and probes over debate, in-process interleaved A/B runs, counted work (allocations, documents read, store work units, bytes) over wall time on a loaded machine, no predictions and no warnings imported from other projects, a proven pattern that measures slow needs a named mechanism or the verdict is inconclusive, another model family reviews the result, and spike code on the measured path must be production-shaped, a rule's semantics modelled in Lean first (never a Python prototype) -- plus the design decisions already closed (no wasm engine inside Convex, no example suites (one seeded whole-system oracle), no SQLite, no compatibility shims, no per-host or threshold-switched second path, no design input from other local-first databases). Use before benchmarking, profiling, comparing two implementations, claiming a speed, size or memory win, answering "should we use X", or reopening an architecture question.
+description: How Convex Embedded measures and decides -- spikes and probes over debate, in-process interleaved A/B runs, counted work (allocations, documents read, store work units, bytes) over wall time on a loaded machine, a prediction never a verdict, no warnings imported from other projects, a proven pattern that measures slow needs a named mechanism or the verdict is inconclusive, another model family reviews the result, and spike code on the measured path must be production-shaped, Lean models first where AGENTS.md asks one (never a Python prototype) -- plus the design decisions already closed (no wasm engine inside Convex, no example suites (one seeded whole-system oracle), no SQLite, no compatibility shims, no per-host or threshold-switched second path, no design input from other local-first databases). Use before benchmarking, profiling, comparing two implementations, claiming a speed, size or memory win, answering "should we use X", or reopening an architecture question.
 ---
 
 # Spike method
 
 A design question is settled by a spike, a probe or a throwaway measurement, not by a review
-thread: at most two rounds of review before building the thing that answers it. The question is
-always "what does this cost, counted", never "what do we expect".
+thread. The question is always "what does this cost, counted", never "what do we expect".
 
 ## Model in Lean first
 
-A question about what a rule does — merge and conflict order, registers and floors, ranks,
-pagination cuts, tree folds, anything the spec states as a rule over inputs — is modelled in Lean
-before any port changes, never prototyped in Python or another throwaway language (owner,
-2026-11-25: "there's no reason to prototype in python, we should really be doing things in lean
-first").
+A change that AGENTS.md, "How a task runs", step 2 names is modelled in Lean before any port
+changes, and no model is prototyped in Python or another throwaway language (owner, 2026-11-25:
+"there's no reason to prototype in python, we should really be doing things in lean first").
 
 - The model is a tracked Lake project under `lean/` (`lean/Embedded/Register.lean` is the
   pattern): an executable definition of the rule, `decide`d counterexamples and laws on small
@@ -73,8 +70,9 @@ first").
 
 ## Decide
 
-- **No predictions.** "This should be faster", "this will allocate less", "LLVM will inline it"
-  are hypotheses until measured. State the measurement, or say it was not measured.
+- **A prediction chooses what to measure, never the verdict.** "This should be faster", "this will
+  allocate less", "LLVM will inline it" are hypotheses until measured. State the measurement, or say
+  it was not measured.
 - **No imported warnings.** A caution from another project, a blog or a library's README ("X is
   slow in the browser", "Y leaks") is not evidence here until it is reproduced on our code and our
   hosts.
@@ -88,8 +86,7 @@ first").
   rough; the measured code may not.
 - **Another model family reviews the result.** Hand the spike's code, raw numbers and conclusion to
   a model from a family other than the author's, and have it check the method against this page and
-  the claims against the numbers before the verdict is acted on. One pass; it never blocks other
-  work.
+  the claims against the numbers before the verdict is acted on. It never blocks other work.
 - **Bars.** The simplest design that performs; no more work per operation than what it replaces;
   speed never bought with size without a measurement; a quadratic is a bug, never a trade-off.
 

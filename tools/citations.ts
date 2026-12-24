@@ -3,7 +3,8 @@
 // which GitHub resolves from the repository root, and a code block
 // after `<!-- sample: path -->` appears verbatim in that file. The agent harness (AGENTS.md and
 // the skills this repository writes, not those `skills-lock.json` installs) is held to its
-// backticked repository paths too, since an agent follows them. Every skill, installed or not, has
+// backticked repository paths too, and its file names to a tracked file that ends so, since an
+// agent follows them. Every skill, installed or not, has
 // front matter that parses and names it, or no agent loads it. Every tracked text file is held
 // to its citations of the spec and the engineering rules (`docs/spec/sync/pages.yaml, Held`), and a
 // page of either to its own (`sync/pages.yaml, Held`): the file must exist and hold each rule named.
@@ -51,6 +52,8 @@ const TEXT = new Set([
 const SKILLS = ".agents/skills/";
 const LINK = /\]\((?!https?:|mailto:|#)([^)#\s]+)(?:#([^)\s]*))?\)/g;
 const SAMPLE = /<!-- sample: (\S+) -->\s*```[a-z]*\n(.*?)```/gs;
+const NAMED =
+  /`((?:[\w.@-]+\/)*[\w.-]+\.(?:rs|ts|tsx|swift|kt|cpp|hpp|mm|lean|yaml|md|toml|json))`/g;
 const ROOTED =
   /`((?:packages|crates|scripts|demos|docs|\.agents|\.claude|\.codex|\.ast-grep)\/[^`\s*<>{}|]*)`/g;
 
@@ -117,6 +120,7 @@ const anchors = (page: string): Set<string> => {
 // Every listed red reads as a row under its own name.
 Reds.load();
 const found: string[] = [];
+const all = execFileSync("jj", ["file", "list"], { encoding: "utf8" }).split("\n");
 for (const name of readdirSync(SKILLS)) {
   const file = `${SKILLS}${name}/SKILL.md`;
   for (const problem of Front.decode(readFileSync(file, "utf8"))) {
@@ -149,9 +153,13 @@ for (const page of pages) {
       found.push(`${page}: \`${cited}\` names no file or directory`);
     }
   }
+  for (const [, named = ""] of text.matchAll(NAMED)) {
+    if (!existsSync(named) && !all.some((path) => path === named || path.endsWith(`/${named}`))) {
+      found.push(`${page}: \`${named}\` names no tracked file`);
+    }
+  }
 }
 const library = new Library(".");
-const all = execFileSync("jj", ["file", "list"], { encoding: "utf8" }).split("\n");
 const tracked = all.filter((path) => TEXT.has(extname(path)) && existsSync(path));
 const IMPORT = /import type \{([^}]*)\} from "([^"]*docs\/spec\/[^"]*\.(?:yaml|md))"/g;
 const CODE = /\.(?:rs|ts|tsx|swift|kt)$/;

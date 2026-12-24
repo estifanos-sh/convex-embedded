@@ -152,9 +152,7 @@ Restart:
     (mutations/revisions.yaml, Called), and its client writes again from the landing it is handed
     with the state it then shows; diffed at the sequence the field reopened
     at, or forwarded to the deployment, which diffs it at its head, a set's, map's or list's write
-    would take out what the landings past that token added, a lost update. This refusal stands
-    until a forwarded call carries the base it was written from (sync/push.yaml, Forward), which
-    replaces it. A call an emptying crossed (storage/outbox.md, Crossed) names
+    would take out what the landings past that token added, a lost update. A call an emptying crossed (storage/outbox.md, Crossed) names
     no landing the store kept, so its declared write of a held field is refused the same way,
     `EMBEDDED_REJECTED` with its `rejected` revision, by its device where the store holds the row
     and by the deployment where its forward names the call crossed, save one it already ran, whose

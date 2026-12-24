@@ -51,10 +51,11 @@ Claude Code under `.claude/skills`); load the ones your task touches:
 4. Red first, green after: the lane's own row, once before the change and once after. Beyond it, only
    the rows your task names, likewise, and at most your domain's `--race gates --rows <group>`. A red
    row is reported, not chased. The oracle's seeds and the scale gates run behind `main`.
-5. Never run the oracle or another race, a sweep, `vp run checks`, `node tools/generate.ts`, a
-   platform build, a simulator, a live run on cloud previews (the release audit's alone) or a deploy,
-   and leave generated files out, `node tools/spec/emit.ts`'s Lean among them: the landing
-   regenerates and checks (`lanes-and-landing`, Land).
+5. Never run the oracle beyond the one case your task names, another race, a sweep,
+   `vp run checks`, `node tools/generate.ts`, a platform build, a simulator, a live run on cloud
+   previews (the release audit's alone) or a deploy, and leave generated files out,
+   `node tools/spec/emit.ts`'s Lean among them: the landing regenerates and checks
+   (`lanes-and-landing`, Land).
 6. Report what changed, what ran and its numbers, and what was not measured.
 
 A bare `cargo` build needs the C sources once: `node tools/build.ts sources`.
@@ -139,12 +140,11 @@ rest is **review**: only a reader checks it. The skills show each rule in real c
 - **Reuse, never copy** (principle 2; enforced): the per-edit hook reports a copy, and `vp run dupes`
   refuses a clone its baselines in `tools/dupes` do not hold.
 - **Fewer, more general**: a change to the spec or `docs/engineering` leaves them fewer and more general,
-  never longer for the same behaviour. Rules that are cases of one cause become the one rule that
-  says why; examples, histories and numbers the code or another rule states are deleted; a rule
-  the code no longer follows is deleted, not kept for history.
+  never longer for the same behaviour. Merge rules with one cause; split a rule with two. Examples,
+  histories and numbers the code or another rule states are deleted; a rule the code no longer
+  follows is deleted, not kept for history.
 - **A spec rule states one behaviour a reader can falsify in one reading.** Reasons, residuals and
-  proofs go to `lean/` or `docs/content`, and a rule naming several events or refusals is split at
-  them.
+  proofs go to `lean/` or `docs/content`.
 - **Falsities die on sight**: a rule, comment, doc line or test expectation that is false is
   deleted or corrected in the change that finds it, never noted for later or left with a TODO.
 - **Typed errors** (enforced): `lib/error.ts` alone constructs an `Error`.

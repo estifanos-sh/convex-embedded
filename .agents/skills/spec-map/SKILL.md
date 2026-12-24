@@ -56,9 +56,7 @@ Rules:
 
 ### Deployment: `packages/embedded/src/component/` and `packages/embedded/src/server/`
 
-- `component/pages.ts`, `model.ts`: `docs/spec/sync/pages.yaml` (Stateless, Watch),
-  `docs/spec/fields/feeds.yaml` (manifests).
-- `server/page.ts`, `pull.ts`, `query.ts`, `queried.ts`, `seek.ts`, `range.ts`, `position.ts`, `hosted.ts`:
+- `server/page.ts`, `pull.ts`, `query.ts`, `queried.ts`, `range.ts`, `position.ts`, `hosted.ts`:
   `docs/spec/queries/pagination.yaml`, `docs/spec/sync/pages.yaml`, `docs/spec/fields/disclosure.yaml`.
 - `server/settle.ts`, `component/fields.ts`: `docs/spec/fields/log.yaml`, `docs/spec/fields/sequencer.yaml`.
 - `server/push.ts`, `batch.ts`, `mutation.ts`, `replays.ts`, `run.ts`, `bases.ts`, `capture.ts`, `inserts.ts`,
@@ -67,7 +65,7 @@ Rules:
 - `server/writes.ts`, `reads.ts`, `kinds.ts`: `docs/spec/fields/log.yaml`, `docs/spec/fields/hosted.yaml`, `docs/spec/fields/disclosure.yaml`.
 - `server/revision.ts`, `revisions.ts`, `restored.ts`, `component/rev.ts`, `revision.ts`:
   `docs/spec/mutations/revisions.yaml`.
-- `server/lineage.ts`, `allocation.ts`, `numbers.ts`, `component/replicas.ts`:
+- `server/lineage.ts`, `allocation.ts`, `component/replicas.ts`:
   `docs/spec/fields/lineage.yaml`, `docs/spec/storage/ids.md`, `docs/spec/fields/ids.yaml` (owners),
   `docs/spec/runtime/limits/documents.yaml` (table numbers).
 - `server/expression.ts`: `docs/engineering/shape.yaml` (Filter).
