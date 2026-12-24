@@ -34,6 +34,7 @@ import Embedded.Paired
 import Embedded.Behind
 import Embedded.Binding
 import Embedded.Made
+import Embedded.Carried
 import Embedded.Snapshot
 import Embedded.Room
 import Embedded.RoomOrder
