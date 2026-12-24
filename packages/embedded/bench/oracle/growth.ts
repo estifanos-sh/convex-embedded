@@ -5034,7 +5034,8 @@ export class Growth {
   /** What a nested call hands the function it calls: every input a run again reads
    * ({@link Replay.drawn}), as the call took it ({@link Replay.copied}), the limits it is handed
    * ({@link Replay.capped}), the call it may still start past one ({@link Replay.overspent}), one
-   * sent too much ({@link Replay.oversent}), another component's function it calls or schedules at
+   * sent too much ({@link Replay.oversent}), a record sent again once a row it names was inserted
+   * ({@link Replay.respelled}), another component's function it calls or schedules at
    * its limit ({@link Replay.parted}), a write giving the system's field a value
    * ({@link Replay.strayed}), the rows it has read ({@link Replay.reread}), the
    * meter a stale one runs on
@@ -5055,6 +5056,7 @@ export class Growth {
       ...(await new Replay(SEED).capped()),
       ...(await new Replay(SEED).overspent()),
       ...(await new Replay(SEED).oversent()),
+      ...(await new Replay(SEED).respelled()),
       ...(await new Replay(SEED).parted()),
       ...(await new Replay(SEED).strayed()),
       ...(await new Replay(SEED).reread()),

@@ -323,6 +323,8 @@ const SHARED: ReadonlySet<string> = new Set([
 ]);
 /** {@link Replay.strewn}'s rows one record starts, few enough that every limit holds it. */
 const STARTING = 100;
+/** {@link Replay.respelled}'s row in `reds/`: a resend whose claim an insert respelled. */
+const RESPELLED = "nested record respelled";
 /** {@link Replay.argued}'s row in `reds/`: a mutation handed arguments that are no object. */
 const ARGUED = "argued mutation no object";
 /** Arguments a query declaring none never named. */
@@ -5458,6 +5460,84 @@ export class Replay {
             `a nested ${called} sent too much, made past a deferred patch the deployment refuses, had its record answered ${deferred.answered}, where the call is refused for its arguments with the patch still owed`,
           );
       }
+    });
+  }
+
+  /** docs/spec/sync/push.yaml, Lost; docs/spec/mutations/admission.yaml, Claim: a record naming a
+   * row by the id another device minted, first sent before the deployment held that row, refused
+   * (`label`) or applied (`parent`), is answered from its receipt when it goes again once the row
+   * is there, as first spelled and with the hosted id its device has since learned; one whose
+   * arguments differ, and so its fingerprint, is another record. */
+  async respelled(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      const [ours, theirs] = ["c4".repeat(16), "c5".repeat(16)];
+      const send = async (
+        replicaId: string,
+        c: number,
+        n: string,
+        a: Record<string, Value>,
+        print: number,
+        i?: string,
+      ): Promise<Record<string, unknown>> => {
+        const answer = await this.#registry.mutation(App.PUSH, {
+          request: {
+            kind: "push",
+            contract: CURRENT_WIRE_CONTRACT_ID,
+            replicaId,
+            partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+            record: {
+              n: `notes:${n}`,
+              a,
+              c,
+              k: c,
+              s: "0".repeat(32),
+              t: EPOCH + c,
+              p: new Uint8Array(8).fill(print).buffer,
+              ...(i === undefined ? {} : { i, m: 1 }),
+            },
+          },
+        });
+        const [told] = valueItems(valueField(Registry.value(answer), "answers"));
+        return record(told) ?? {};
+      };
+      const spelled = (told: Record<string, unknown>): string => {
+        const { outcome, error, effects } = told;
+        return JSON.stringify({ outcome, error, effects }, int64s);
+      };
+      let lost = 0;
+      for (const [at, name] of ["label", "parent"].entries()) {
+        const minted = Replay.#minted(App.TABLE, theirs, at);
+        const args = (id: string): Record<string, Value> =>
+          name === "label" ? { id, label: "ours" } : { key: id };
+        const first = await send(ours, at, name, args(minted), at);
+        const key = this.#key();
+        await send(theirs, at, "insert", { key }, at, minted);
+        const hosted = this.#row(key)._id;
+        for (const [how, id] of [
+          ["as it first went", minted],
+          ["under the row's hosted id", hosted],
+        ] as const) {
+          const again = await send(ours, at, name, args(id), at);
+          if (Replay.listed(RESPELLED) !== undefined && spelled(again).includes("reclaimed"))
+            lost += 1;
+          else if (spelled(again) !== spelled(first))
+            this.#red(
+              "refused",
+              `a ${name} naming a row the deployment did not hold was answered ${spelled(first)}, and sent again ${how} once the row was inserted ${spelled(again)}`,
+            );
+        }
+        const other = await send(ours, at, name, args(`${minted.slice(0, -1)}f`), at + 100);
+        if (!spelled(other).includes("reclaimed"))
+          this.#red(
+            "refused",
+            `another ${name} at a filed counter was answered ${spelled(other)}, where its arguments are not the receipt's`,
+          );
+      }
+      if (Replay.listed(RESPELLED) !== undefined && lost === 0)
+        this.#red(
+          "refused",
+          `every record sent again was answered from its receipt: delete its row ${RESPELLED} in bench/oracle/reds/`,
+        );
     });
   }
 
