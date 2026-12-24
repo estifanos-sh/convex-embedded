@@ -3,53 +3,32 @@ import { type Infer, v } from "convex/values";
 import { hostedError } from "../lib/error";
 import { Reserved } from "./reserved";
 import type { Usage } from "../lib/limit";
-import { internalQuery, mutation, type MutationCtx, query, type QueryCtx } from "./server";
+import { mutation, type MutationCtx, query, type QueryCtx } from "./server";
 import { Answers, type Chunks } from "./chunked/answer";
-import { Check } from "./chunked/check";
-import { FurtherReads } from "./chunked/further";
 import { Folder } from "./chunked/fold";
 import { Host } from "./chunked/hosted";
-import { type Snap, snapValidator } from "./chunked/snapshot";
 import { ConvexReads } from "./chunked/reads";
 import { ConvexStore, stored } from "./chunked/store";
-import { Draft } from "./chunked/draft";
-import { Frames } from "./frames";
 import { ensureKind, kindValidator } from "./chunked/kind";
-import { Folds } from "./chunked/folds";
 import { framedValidator, Patched } from "./chunked/patched";
-import { sameVersion, versionValidator } from "./chunked/version";
-import { Paged, pagedValidator } from "../server/paged";
+import { versionValidator } from "./chunked/version";
 import {
   followedValidator,
   refusedFollowValidator,
   renewedFollowValidator,
   startedValidator,
 } from "../server/batch";
-import {
-  type Folded as HeldFolds,
-  type Held,
-  heldFieldValidator,
-  heldValidator,
-  Holder,
-} from "./chunked/holder";
+import { type Held, heldValidator } from "./chunked/holder";
 import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
 import { Meter, readValidator } from "./meter";
 import { handlesValidator } from "./handles";
-import { Stamp, stoodValidator } from "./stamp";
-import { Contract } from "./contract";
+import { Stamp } from "./stamp";
 import { markersValidator, nextValidator, statusAnswerValidator } from "./status";
-import type {
-  Follow,
-  Hold,
-  Hosted as HostedLaw,
-  Snapshot,
-} from "../../../../docs/spec/fields/log.yaml";
-import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
+import type { Follow, Hold, Hosted as HostedLaw } from "../../../../docs/spec/fields/log.yaml";
 import type { Indexed, Moved, Markers, Status } from "../../../../docs/spec/sync/peers.yaml";
 import type { Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
-import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Renewed } from "../../../../docs/spec/fields/feeds.yaml";
 
 export const experimental_reuseContext = true;
@@ -116,216 +95,6 @@ const shipped = (
   ...(answer.members === undefined ? {} : { members: [...answer.members] }),
   status: answer.status ?? null,
   ...(answer.raw === undefined ? {} : { raw: answer.raw }),
-});
-
-/** {@link Snapshot} */
-export const check = query({
-  get args() {
-    return {
-      field: v.string(),
-      kind: kindValidator(),
-      writer: v.string(),
-      digest: v.string(),
-      ops: v.array(v.bytes()),
-      whole: v.optional(v.boolean()),
-    };
-  },
-  get returns() {
-    return snapValidator();
-  },
-  handler: (ctx, args) =>
-    new Check(new ConvexReads(ctx)).read({ ...args, kind: ensureKind(args.kind) }),
-});
-
-/** {@link Hold}, {@link Uncharged} */
-export const view = internalQuery({
-  get args() {
-    return {
-      writer: v.string(),
-      whole: v.boolean(),
-      fields: pagedValidator(
-        v.object({
-          field: v.string(),
-          rowId: v.string(),
-          kind: kindValidator(),
-          digest: v.string(),
-          ops: v.array(v.bytes()),
-          unstarted: v.optional(v.boolean()),
-        }),
-      ),
-    };
-  },
-  get returns() {
-    return v.object({
-      snaps: pagedValidator(snapValidator()),
-      writer: snapValidator(),
-      /** docs/spec/sync/reset.md, Pushed */
-      stood: stoodValidator(),
-      at: v.int64(),
-    });
-  },
-  handler: async (ctx, { writer, whole, fields: pages }) => {
-    const fields = Paged.decode(pages);
-    const db = new Reserved(ctx.db, new Meter(ctx));
-    const check = new Check(
-      new ConvexReads({ ...ctx, db }, new Map(fields.map(({ field, rowId }) => [field, rowId]))),
-    );
-    const written = await check.writer(writer);
-    const { row } = await Contract.open(ctx.db);
-    const stood =
-      row === null
-        ? null
-        : {
-            wire: row.wire,
-            status: row.status,
-            ...(row.secret === undefined ? {} : { secret: row.secret }),
-          };
-    const snaps: Snap[] = [];
-    for (const asked of fields) {
-      const snap = await check
-        .field({ ...asked, kind: ensureKind(asked.kind), writer, whole })
-        .catch(Reserved.spent);
-      if (snap === undefined) break;
-      snaps.push(snap);
-      db.passed();
-    }
-    return { snaps: Paged.encode(snaps), writer: written, stood, at: ctx.meta.getSnapshotTs() };
-  },
-});
-
-/** {@link Snapshot} */
-export const admitted = query({
-  get args() {
-    return { writer: v.string() };
-  },
-  get returns() {
-    return v.union(v.null(), v.number());
-  },
-  handler: async (ctx, args) => (await new ConvexReads(ctx).admission(args.writer))?.logged ?? null,
-});
-
-/** {@link Snapshot} */
-export const bodies = query({
-  get args() {
-    return {
-      field: v.string(),
-      incs: v.array(v.number()),
-      version: versionValidator(),
-      /** docs/spec/fields/kinds.yaml, Composed */
-      address: v.optional(v.array(v.string())),
-    };
-  },
-  get returns() {
-    return v.union(v.null(), v.array(v.any()));
-  },
-  handler: async (ctx, args) => {
-    const docs = await new FurtherReads(new ConvexReads(ctx)).bodies(
-      args.field,
-      args.incs,
-      args.version,
-      args.address,
-    );
-    return docs === undefined ? null : [...docs];
-  },
-});
-
-const draftedValidator = () =>
-  v.union(
-    v.object({ kind: v.literal("insert"), table: v.string(), id: v.string(), doc: v.any() }),
-    v.object({
-      kind: v.literal("patch"),
-      table: v.string(),
-      id: v.string(),
-      set: v.any(),
-      unset: v.array(v.string()),
-    }),
-    v.object({ kind: v.literal("delete"), table: v.string(), id: v.string() }),
-  );
-
-/** {@link Hold}, {@link Draft}, {@link Uncharged} */
-export const drafted = internalQuery({
-  get args() {
-    return {
-      fields: pagedValidator(heldFieldValidator()),
-      room: v.object({ bytesWritten: v.number(), documentsWritten: v.number() }),
-    };
-  },
-  get returns() {
-    return v.object({
-      full: v.boolean(),
-      answers: pagedValidator(v.object({ folded: heldValidator(v.optional(v.any())) })),
-      taken: pagedValidator(
-        v.array(
-          v.object({
-            writer: v.string(),
-            counter: v.number(),
-            reference: v.optional(v.bytes()),
-          }),
-        ),
-      ),
-      writes: pagedValidator(draftedValidator()),
-      flips: pagedValidator(
-        v.object({ writer: v.string(), counter: v.number(), code: v.string() }),
-      ),
-      reserve: v.object({ bytesWritten: v.number(), documentsWritten: v.number() }),
-      written: v.object({ bytes: v.number(), documents: v.number() }),
-    });
-  },
-  handler: async (ctx, { fields: pages, room }) => {
-    const fields = Paged.decode(pages);
-    const meter = new Meter(ctx);
-    const db = new Reserved(ctx.db, meter);
-    const frames = new Frames(db);
-    const own = await meter.residual();
-    const answers: HeldFolds["answers"][number][] = [];
-    const taken: HeldFolds["taken"][number][] = [];
-    const writes: Draft["writes"] = [];
-    const flips: Draft["flips"][number][] = [];
-    const reserve = { bytesWritten: 0, documentsWritten: 0 };
-    const written = { documents: 0, bytes: 0 };
-    let full = false;
-    for (let at = 0; at < fields.length;) {
-      const rowId = fields[at]?.rowId;
-      let end = at;
-      while (end < fields.length && fields[end]?.rowId === rowId) end += 1;
-      const draft = new Draft(
-        { ...ctx, db },
-        new Map(fields.slice(at, end).map(({ field, rowId }) => [field, rowId])),
-        // docs/spec/runtime/limits/transactions.yaml, Ranged
-        Meter.plus(reserve, {
-          bytesWritten: own.bytesWritten - room.bytesWritten + written.bytes,
-          documentsWritten: own.documentsWritten - room.documentsWritten + written.documents,
-        }),
-      );
-      const row = await new Holder(draft, frames)
-        .run(Paged.encode(fields.slice(at, end)))
-        .catch(Reserved.spent);
-      if (row === undefined) break;
-      if ((await meter.shortfall(Meter.plus(draft.held, row.reserve))) !== undefined) {
-        full = true;
-        break;
-      }
-      written.documents += draft.written.documents;
-      written.bytes += draft.written.bytes;
-      answers.push(...row.answers);
-      taken.push(...row.taken);
-      writes.push(...draft.writes);
-      flips.push(...draft.flips);
-      reserve.bytesWritten += row.reserve.bytesWritten;
-      reserve.documentsWritten += row.reserve.documentsWritten;
-      db.passed();
-      at = end;
-    }
-    return {
-      answers: Paged.encode(answers),
-      taken: Paged.encode(taken),
-      writes: Paged.encode(writes),
-      flips: Paged.encode(flips),
-      reserve,
-      written,
-      full,
-    };
-  },
 });
 
 export type HostedField =
@@ -454,28 +223,6 @@ export const hosted = mutation({
       return reminting === undefined ? "reset" : { reminting: reminting.index ?? 0 };
     }
     return await hostedFields(ctx, fields);
-  },
-});
-
-/** {@link Patch} */
-export const kept = query({
-  get args() {
-    return { field: v.string(), version: versionValidator(), seed: v.optional(v.string()) };
-  },
-  get returns() {
-    return v.union(v.null(), v.array(v.bytes()));
-  },
-  handler: async (ctx, { field, version, seed }) => {
-    const reads = new ConvexReads(ctx);
-    const head = await reads.head(field);
-    if (head === null || (seed === undefined && sameVersion(head.version, version))) return [];
-    const docs = await reads.folds(field, seed === undefined ? version.counter : -1);
-    const at = seed === undefined ? version : Folds.rendered(docs, head, seed);
-    if (at === undefined) return null;
-    if (sameVersion(head.version, at)) return [];
-    const past = seed === undefined ? docs : docs.filter((doc) => doc.counter > at.counter);
-    const folds = Folds.reached(past, at, head.version);
-    return folds?.map(({ records }) => stored(records)) ?? null;
   },
 });
 

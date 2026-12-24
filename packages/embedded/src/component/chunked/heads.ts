@@ -138,7 +138,7 @@ export class Heads {
         this.#placed.group(table, rowId, { name, kind: ensureKind(kind), row });
     }
     this.#push = new Push(
-      new Stale(ctx, this.#rows, this.#kinds, room),
+      new Stale(ctx, this.#rows, this.#kinds, room, places),
       { writer: call.writer, forget: call.forget, members: [], whole: call.whole },
       places.map(({ field, table, rowId, name }) => ({ field, table, rowId, name })),
       held,

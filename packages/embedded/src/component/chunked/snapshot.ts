@@ -1,5 +1,5 @@
 /** {@link Hold} */
-import { ConvexError, type Infer, v } from "convex/values";
+import { ConvexError } from "convex/values";
 
 import type { Born, Hold } from "../../../../../docs/spec/fields/log.yaml";
 import { compare } from "../../lib/compare";
@@ -10,24 +10,21 @@ import type { Further } from "./further";
 import type { Reads } from "./store";
 import type { Cursor } from "./version";
 
-export const snapValidator = () =>
-  v.object({
-    snapshot: v.int64(),
-    heads: v.array(v.any()),
-    bodies: v.array(v.any()),
-    maps: v.array(v.any()),
-    names: v.array(v.any()),
-    rows: v.array(v.any()),
-    markers: v.array(v.any()),
-    admissions: v.array(v.any()),
-    counters: v.optional(v.array(v.any())),
-    asked: v.array(v.string()),
-    kept: v.optional(v.literal(true)),
-    behind: v.optional(v.literal(true)),
-    /** docs/spec/sync/reset.md, Ids */
-    floor: v.optional(v.number()),
-  });
-export type Snap = Infer<ReturnType<typeof snapValidator>>;
+export interface Snap {
+  readonly snapshot: bigint;
+  readonly heads: Doc<"chunkHeads">[];
+  readonly bodies: Doc<"chunkBodies">[];
+  readonly maps: Doc<"chunkMaps">[];
+  readonly names: Doc<"chunkNames">[];
+  readonly rows: Doc<"chunkRows">[];
+  readonly markers: Doc<"chunkMarkers">[];
+  readonly admissions: Doc<"admissions">[];
+  readonly counters?: Doc<"chunkHosted">[];
+  readonly asked: readonly string[];
+  readonly kept?: true;
+  /** docs/spec/sync/reset.md, Ids */
+  readonly floor?: number;
+}
 
 export interface Held {
   heads: Doc<"chunkHeads">[];
@@ -62,7 +59,6 @@ export class Snapshot implements Reads {
   readonly #maps = new Map<string, Doc<"chunkMaps">>();
   readonly #asked: ReadonlySet<string>;
   readonly snapshot: bigint;
-  readonly #behind: boolean;
   /** {@link Hold} */
   readonly kept: boolean;
   readonly #floor: number | undefined;
@@ -72,7 +68,6 @@ export class Snapshot implements Reads {
     private readonly further?: Further,
   ) {
     this.snapshot = snap.snapshot;
-    this.#behind = snap.behind === true;
     this.kept = snap.kept === true;
     this.#floor = snap.floor;
     this.#asked = new Set(snap.asked);
@@ -106,16 +101,6 @@ export class Snapshot implements Reads {
       markers: [],
       admissions: [],
       asked: [asked("head", field), asked("newest", field, writer), asked("own", field, writer)],
-    };
-  }
-
-  /** {@link Hold} */
-  static again(this: void, stale: Snap, again: Snap): Snap {
-    return {
-      ...stale,
-      snapshot: again.snapshot,
-      asked: [...new Set([...stale.asked, ...again.asked])],
-      ...(again.floor === undefined ? {} : { floor: again.floor }),
     };
   }
 
@@ -314,11 +299,5 @@ export class Snapshot implements Reads {
       this.#held.admissions.find((doc) => doc.writer === writer),
       asked("admission", writer),
     );
-  }
-
-  /** {@link Hold} */
-  async behind(writer: string, logged?: number): Promise<boolean> {
-    if (this.#behind) return true;
-    return (await this.admission(writer))?.logged !== logged;
   }
 }

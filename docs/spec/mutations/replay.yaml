@@ -73,9 +73,7 @@ Calls:
     refusal costs (sync/push.yaml, Refused). A pure record's push then appends a log row to each
     field the record wrote and files its receipt, writing no field's state and rendering nothing,
     and the row's settle folds it later (fields/log.yaml, Hold, Settled): it reads the rows it
-    names, each field's settled state and its writer's own unfolded rows on its stale snapshot,
-    outside its read set, reading in its transaction only what the record names that the snapshot
-    lacks, a point read of rows never rewritten (fields/log.yaml, Snapshot), and leaves the record's
+    names, each field's settled state and its writer's own unfolded rows in its transaction (fields/log.yaml, Snapshot), and leaves the record's
     premises to its settle, the only record a settle refuses. A mixed record's push settles each row
     it writes inline, inside the handler's nested call after the handler, with the settle's own fold
     and render: it adopts a write outside the log first, judged against the row as it stood before

@@ -23,7 +23,7 @@ Reads:
     of the row the record does not name its writer's rows before the record, one set closed per writer
     (Cut; `lean/Embedded/Snapshot.lean`, `rendered_one`, `own_closed`), never a field at the
     frontier its device read it and another at the row. A field held as chunks reads its row, the
-    render of its control (Versioned), as the run read it on the stale snapshot, a declared argument held to `render(S + ops)` (fields/log.yaml,
+    render of its control (Versioned), as its push read it in its transaction, a declared argument held to `render(S + ops)` (fields/log.yaml,
     Prepared, Hold); plain reads answer the deployment's state. A
     record still carries its frontier for each field it writes: its row is logged against it, and
     its write is judged by that row applied at the head (fields/log.yaml, Faithful).

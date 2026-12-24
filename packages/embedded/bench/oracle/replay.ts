@@ -294,6 +294,9 @@ const REWRITTEN = "ended rewritten merged";
 const DOUBLED = "argued one argument two fields";
 /** {@link Replay.crossed}'s row in `reds/`: a refusal's crossing past its transaction's reads. */
 const CROSSED = "nested refusal past a receipt";
+/** {@link Replay.crossed}'s row in `reds/`: a call main merges, refused past its push's own read
+ * of its writer's admission row. */
+const NARROWED = "nested merge past a receipt";
 /** {@link Replay.argued}'s row in `reds/`: a mutation handed arguments that are no object. */
 const ARGUED = "argued mutation no object";
 /** Arguments a query declaring none never named. */
@@ -1566,8 +1569,8 @@ export class Replay {
    * (`later`), or another row's naming {@link PAIRED} rows devices minted (`paired`).
    * In `kept` both texts are short and outweighed and hold no kept fold, and the second, its maps
    * written at the version this fold takes, retires none and keeps its first. `spare` is what the
-   * id of the fold the other text keeps, unminted while the maps are read, falls short of
-   * Convex's longest, which a fold reserves. */
+   * id of the fold the second text keeps in `kept`, unminted while the first's maps are read, falls
+   * short of Convex's longest, which a fold reserves. */
   async trailing(
     room: number,
     run: Trailed,
@@ -1654,11 +1657,11 @@ export class Replay {
           out.retired = before - maps();
           out.read = this.#store.tabled.read["chunkMaps"] ?? 0;
           out.written = this.#store.spent?.bytesWritten ?? 0;
-          if (run === "kept" || holds) {
-            const folded = run === "kept" ? Lineage.ref(App.TABLE, id, NOTE) : body;
+          if (run === "kept") {
+            const note = Lineage.ref(App.TABLE, id, NOTE);
             const fold = this.#store
               .docs("chunkFolds")
-              .filter((doc) => doc.field === folded)
+              .filter((doc) => doc.field === note)
               .at(-1);
             if (fold === undefined) this.#fail("threw", "the text folded beside kept no fold");
             out.spare = LIMITS.longestId - fold._id.length;
@@ -5742,12 +5745,13 @@ export class Replay {
   }
 
   /** docs/spec/runtime/limits/transactions.yaml, Replay: a push whose handler leaves its transaction
-   * half a document to a document and a half of reads is answered, its writer's admission row holding
-   * a receipt of 600 KB: some of them merge and some are refused. */
+   * half a document to two documents of reads is answered, its writer's admission row holding a
+   * receipt of 600 KB: some of them are refused, and each left a document or more merges, but where
+   * `reds/` lists one refused. */
   async crossed(): Promise<Failure[]> {
     const failures: Failure[] = [];
     const ended = new Set<string>();
-    for (const room of [0.5, 0.75, 1, 1.25, 1.5]) {
+    for (const room of [0.5, 0.75, 1, 1.25, 1.5, 2]) {
       const run = await new Replay(this.seed).deferred(
         3,
         0,
@@ -5755,9 +5759,18 @@ export class Replay {
         room * LIMITS.documentBytes,
       );
       failures.push(...run.failures);
-      if (run.failures.length === 0)
-        ended.add(run.thrown ? "thrown" : run.limited ? "refused" : "merged");
+      if (run.failures.length > 0) continue;
+      const end = run.thrown ? "thrown" : run.limited ? "refused" : "merged";
+      ended.add(room >= 1 && end === "refused" ? "narrowed" : end);
     }
+    if (ended.has("narrowed") !== (Replay.listed(NARROWED) !== undefined))
+      failures.push({
+        step: 0,
+        check: "refused",
+        message: ended.has("narrowed")
+          ? "a push of deferring left a document of reads or more was refused"
+          : `every push of deferring left a document of reads merged: delete its row ${NARROWED} in bench/oracle/reds/`,
+      });
     for (const each of ["merged", "refused"])
       if (!ended.has(each))
         failures.push({

@@ -3,15 +3,14 @@ import { ConvexError, type Value } from "convex/values";
 import type { HeldAnswer, Refused } from "../sequenced/answers";
 import { record } from "../../lib/record";
 import { decodeValue } from "../../runtime/context/values";
-import type { Prepared as Carried, Snapshot } from "../../../../../docs/spec/fields/log.yaml";
-import type { Stale } from "../../../../../docs/spec/runtime/meta.yaml";
+import type { Prepared as Carried } from "../../../../../docs/spec/fields/log.yaml";
 
 export interface Argued {
   readonly argument: string;
   readonly value: Value;
 }
 
-/** {@link Carried}, {@link Stale}, {@link Snapshot} */
+/** {@link Carried} */
 export type Unpush =
   | { readonly kind: "argued"; readonly counter: number; readonly values: readonly Argued[] }
   | {
@@ -20,7 +19,6 @@ export type Unpush =
       readonly error: Refused;
       readonly held: readonly HeldAnswer[];
     }
-  | { readonly kind: "unsnapshot" }
   /** docs/spec/storage/outbox.md, Twice */
   | { readonly kind: "forwarded"; readonly value: Value }
   | { readonly kind: "reclaimed" };
@@ -53,7 +51,6 @@ export class Unpushed {
     if (!(error instanceof ConvexError)) return undefined;
     const data = record(record(error.data)?.embeddedUnpushed);
     switch (data?.kind) {
-      case "unsnapshot":
       case "reclaimed":
         return { kind: data.kind };
       case "forwarded": {

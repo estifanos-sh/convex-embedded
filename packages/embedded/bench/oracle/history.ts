@@ -18,12 +18,11 @@ export type Step =
       readonly at: number;
       readonly run?: number;
     }
-  /** A device's unsent records go in one push, its check reading `stale` versions back; `raced`, a
-   * plain write that commits after the device found its records keyed and before its push does. */
+  /** A device's unsent records go in one push; `raced`, a plain
+   * write that commits after the device found its records keyed and before its push does. */
   | {
       readonly t: "push";
       readonly d: number;
-      readonly stale: number;
       readonly raced?: { readonly pick: number; readonly at: number };
       /** Each record's run ends after it, the call preparing every later record again before the
        * next run, as a shared run does whose records each render a field the next names
@@ -115,7 +114,7 @@ export class Histories {
       case "refuse":
         return `refuse d${step.d + 1} pick=${f(step.pick)} at=${f(step.at)}`;
       case "push":
-        return `push d${step.d + 1} stale=${step.stale}${step.raced === undefined ? "" : ` raced by plain pick=${f(step.raced.pick)} at=${f(step.raced.at)}`}${step.ahead === true ? " runs of one" : ""}${step.with === undefined ? "" : ` with d${step.with + 1} beside`}`;
+        return `push d${step.d + 1}${step.raced === undefined ? "" : ` raced by plain pick=${f(step.raced.pick)} at=${f(step.raced.at)}`}${step.ahead === true ? " runs of one" : ""}${step.with === undefined ? "" : ` with d${step.with + 1} beside`}`;
       case "hosted":
         return `hosted pick=${f(step.pick)} at=${f(step.at)} stale=${step.stale}${step.also === undefined ? "" : ` also=${f(step.also)}`}`;
       case "plain":

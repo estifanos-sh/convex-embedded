@@ -10,7 +10,7 @@ import type { Hold, Prepared } from "../../../../docs/spec/fields/log.yaml";
 export type Unfile =
   | { readonly kind: "prepared"; readonly step: Value }
   | { readonly kind: "thrown"; readonly thrown: Thrown }
-  | { readonly kind: "judged"; readonly judgment: Judgment };
+  | { readonly kind: "judged"; readonly judgment: Judgment; readonly viewed?: Value };
 
 /** {@link Unfile} */
 export class Unfiled {
@@ -42,7 +42,11 @@ export class Unfiled {
       }
       case "judged":
         return new ConvexError({
-          embeddedUnfiled: { kind: unfile.kind, judgment: Unfiled.#judgment(unfile.judgment) },
+          embeddedUnfiled: {
+            kind: unfile.kind,
+            judgment: Unfiled.#judgment(unfile.judgment),
+            ...(unfile.viewed === undefined ? {} : { viewed: unfile.viewed }),
+          },
         });
     }
   }
@@ -68,7 +72,10 @@ export class Unfiled {
       }
       case "judged": {
         const judgment = Unfiled.#judged(data.judgment);
-        return judgment === undefined ? undefined : { kind: data.kind, judgment };
+        const viewed = decodeValue(data.viewed);
+        return judgment === undefined
+          ? undefined
+          : { kind: data.kind, judgment, ...(viewed === undefined ? {} : { viewed }) };
       }
       default:
         return undefined;

@@ -17,7 +17,6 @@ import {
   type Place,
   placeValidator,
 } from "../../src/component/chunked/heads";
-import { Unpushed } from "../../src/component/chunked/unpushed";
 import { digest } from "../../src/component/chunked/version";
 import { heldAnswerValidator } from "../../src/component/sequenced/answers";
 import { EmbeddedInvariantError } from "../../src/lib/error";
@@ -101,25 +100,13 @@ export class Carried {
   }
 
   /** docs/spec/fields/log.yaml, Snapshot, Born */
-  async read(
-    rows: readonly Row[],
-    bases: {
-      stale: (table: string, rowId: string) => boolean;
-      stood: (table: string, rowId: string) => Promise<GenericDocument | null | undefined>;
-    },
-  ): Promise<void> {
+  async read(rows: readonly Row[]): Promise<void> {
     for (const row of rows) {
       const key = Carried.#key(row);
       const read = this.#rows.get(key);
       if (read !== undefined && (read !== null || !this.#born.has(key))) continue;
       const id = this.ctx.db.normalizeId(row.table, row.rowId);
-      const stood = bases.stale(row.table, row.rowId)
-        ? await bases.stood(row.table, row.rowId)
-        : id === null
-          ? null
-          : await this.ctx.db.get(row.table, id);
-      if (stood === undefined) throw Unpushed.encode({ kind: "unsnapshot" });
-      this.#rows.set(key, stood);
+      this.#rows.set(key, id === null ? null : await this.ctx.db.get(row.table, id));
     }
   }
 

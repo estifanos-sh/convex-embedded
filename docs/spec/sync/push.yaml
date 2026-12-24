@@ -10,8 +10,7 @@ Clean:
     where its own claims are false or, for a pure record alone, writes committed beside it leave its
     row no room or its fold no transaction (fields/log.yaml, Settled). A protocol transaction
     conflicts only where plain Convex's writes of the same documents would: a pure push writes its
-    writer's own documents and the log rows it inserts and reads every other component document on
-    its stale snapshot (fields/log.yaml, Snapshot, Hold); a mixed push settles its row inline,
+    writer's own documents and the log rows it inserts and reads what it judges of the fields it names in its transaction (fields/log.yaml, Snapshot, Hold); a mixed push settles its row inline,
     reading and writing the row's control as a settle does, so it conflicts with a settle or another
     mixed push of that row as two plain writes of the row conflict (fields/log.yaml, Hold); the
     settles of one row are serial (fields/log.yaml, Control); and a writer's admission is written

@@ -57,8 +57,7 @@ Uncharged:
     caller scheduled and the files it read, which it carries (convex-backend
     `clone_for_snapshot_query`): its caller holds no room for it, its metrics count so though its
     reads are watched, and each run of it again is a transaction of its own (sync/pages.yaml,
-    Nested). So a deployment's stale read of what a call names, its rows or its held fields' `S`,
-    reads in each query only what that query's meter holds: a row one index range and one document,
+    Nested). So a deployment's stale read of what a call names reads in each query only what that query's meter holds: a row one index range and one document,
     a field's `S` the first always and each next as far as its reads fit
     (runtime/limits/transactions.yaml, Reserved); it answers what it read, and the call reads on
     from the first it left unread, so no stale read crosses a limit however many rows or fields a

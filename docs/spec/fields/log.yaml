@@ -136,33 +136,19 @@ Render:
 
 Snapshot:
   rule: >-
-    A pure record's push reads nothing another transaction writes concurrently, so it conflicts with no push and no settle on any document of the component; a mixed record's push settles its row inline (Hold). It reads and writes its writer's own admission, receipt and render of each field it writes in its transaction, which only that writer's calls write, one at a time
-    (sync/push.yaml, Serial), reads there too each minted id it looks up by one index read of its
-    `mints` block, which is never rewritten, so the read conflicts only with a block filed with its
-    last counter in the span the read covered (sync/push.yaml, Chained),
-    and reads everything else of the component on its stale
-    snapshot, a query outside its read set (mutations/commit/timestamps.yaml, Snapshot): the
-    state's stamp and epoch, the writer's dictionary entry, an id's lineage, the field's control and seed, and the settled state and own
-    unfolded rows a read renders (Reads); a record that holds no field reads its writer's admission and
-    the contracts document, the state's stamp, epoch and secret, in its transaction instead of on
-    that snapshot, so its push conflicts too with a write of the contracts document; a mixed record's push reads in its transaction what
-    Hold names besides. Each row the record names (its fields', its held fields' and the audiences
-    its call names, fields/sealed.yaml, Rooted) the push reads once on that snapshot, uncharged
-    (runtime/meta.yaml, Stale), where the snapshot is its transaction's own, and keeps it through
-    its run as the row stood at the transaction's begin; so does its run of any row it writes. In
-    its transaction it reads a row only by its write of it, which reads the row once as plain
-    Convex's write does, and by its handler's reads, which join its read set as Convex's run of
-    them does (Hold); a row the transaction wrote since (a nested call's write, a revision's, a
-    delete), or one an older snapshot answered, it reads in its transaction. So a push reads each
-    row it writes once per version and obligation, once on its snapshot and once by the write in its
-    transaction, as plain Convex's run of its handler does (principles.Convex). Convex runs that query on the mutation's begin snapshot
-    (`crates/database/src/transaction.rs`, `clone_for_snapshot_query`) but may pick an older one
-    (runtime/meta.yaml, Stale), so whatever the record names that the snapshot lacks (a row of its
-    writer, a logged row its frontier names, a seed or epoch the device already holds), the push
-    reads in its transaction: log rows, receipts and mints blocks are never rewritten, so a point
-    read of a log row or receipt conflicts with nothing, and a mints block's read only with a block
-    filed with its last counter in the span the read covered (sync/push.yaml, Chained). A stamp or epoch that moved past what the record names rolls the
-    call back whole before its handler, for its device to send again after the reset
+    A push reads what it judges in its own transaction, once: its writer's admission and markers, the
+    contracts document, each row the record names as it stood at the transaction's begin, and of
+    each field held as chunks the control, its writer's dictionary entry and unfolded rows, the folds
+    kept past the version the record names and the bodies its ops reach. These reads join its read
+    set, so two pushes that fold one field conflict and Convex runs the later again on what the first
+    left, as it runs two plain writes of one row (principles.Convex). A row the transaction wrote
+    since (a nested call's write, a revision's, a delete) is read again. A minted id costs one index
+    read of its `mints` block, never rewritten, so the read conflicts only with a block filed with
+    its last counter in the span the read covered (sync/push.yaml, Chained).
+    A field held as a log is read by a query on the stale snapshot, outside the read set, whose
+    answer stands only where that snapshot is the transaction's own (runtime/meta.yaml, Stale), and
+    is read in the transaction otherwise. A stamp or epoch that moved past what the record names
+    rolls the call back whole before its handler, for its device to send again after the reset
     (sync/reset.md), but for the state's first stamp, whose epoch continues the state before it
     (sync/reset.md, Adopted).
   from:
@@ -242,7 +228,7 @@ Named:
     handed the row's value takes the chunk from the row's slice at its router's place, a router
     entry at version 0 naming a chunk no fold wrote since the seed. A fold writes only the chunks it
     changes, so no fold writes more than the row and what changed. A reader the row was not handed,
-    the push's check on its stale snapshot, stops at the first such chunk its ops reach, and the
+    the push's check, stops at the first such chunk its ops reach, and the
     push's replay of its reads, handed the row, takes it there. The slices hold only while the row
     holds the value the field's state renders. Every other document a first state holds, any
     kind's, is a pure function of its kind: its containers holding nothing (fields/merge.yaml,
@@ -553,14 +539,10 @@ Hold:
     crossing and its writes of what the crossing rendered run inside it, as plain Convex's mutation
     reads and writes its own rows once. One crossing a run, and a rolled run files its judgment in
     one more: the nested call commits a run only with its record filed as ran, so the crossing
-    after the run judges every other record and throws that judgment, one of `stale` (an argument it
-    prepares is not the one the run was
-    handed, carrying no value it prepared), refused (its audit's error and its held fields'
-    verdicts) or again
+    after the run judges every other record and throws that judgment, one of `stale` (an argument it prepares is not the one the run was handed, carrying no value it prepared), refused (its audit's error and its held fields' verdicts, or a limit the crossing met) or again
     (the record already filed or reclaimed, or its view unread, which the filing crossing answers as
     it finds it), a run that threw crossing once to be judged; the nested call rolls back, and the push runs the same
-    body outside it on the session and facts it resolved, reading no row and no field state, and
-    crosses once to file that judgment, refused `limitExceeded` where the nested call crossed its
+    body outside it on the session and facts it resolved, reading no row and no field state, and crosses once to file that judgment, on the admission and contracts document the judgment carries from the crossing that read them, refused `limitExceeded` where the nested call crossed its
     limits, its run having spent what the crossing after it needs (runtime/limits/transactions.yaml,
     Replay). A record answered
     `stale` is sent again in a fresh call, the same counter and seed, prepared first: its push
@@ -722,7 +704,7 @@ Raw:
     at most its seed: the answer of its kind that ends it carries every chunk and re-key map the
     folds past the head wrote, a re-key before the field went raw among them (Repointed), and the
     view never keeps a chunk against a router that retired it. While it stands raw, a device record's
-    edit on the field is refused `EMBEDDED_REJECTED`, by its push, which reads the control's raw mark on its stale snapshot, and kept on its device as a `rejected` revision (errors/codes.yaml, Settled). A later write of a
+    edit on the field is refused `EMBEDDED_REJECTED`, by its push, which reads the control's raw mark, and kept on its device as a `rejected` revision (errors/codes.yaml, Settled). A later write of a
     value its kind takes ends it: the next read adopts that value from the containers as they stand,
     and the field folds again from it. No value Convex accepts in the row wedges the field or is
     overwritten.

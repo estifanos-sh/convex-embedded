@@ -24,7 +24,6 @@ import { Row } from "../sequence/fold/row";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
 import type { Viewed } from "../component/viewed";
-import { Settles } from "./settles";
 import { Unminted } from "./unminted";
 import type {
   Adopted,
@@ -274,9 +273,7 @@ export class Bases {
     if (this.#written.has(table, rowId)) return undefined;
     const id = this.ctx.db.normalizeId(table, rowId);
     if (id === null) return null;
-    const read = await Settles.read(this.ctx, [{ table, id }]);
-    if (read.at !== this.ctx.meta.getSnapshotTs()) return undefined;
-    const row = read.rows[0] ?? null;
+    const row = await this.ctx.db.get(table, id);
     this.#snapped.set(table, rowId, row);
     return row;
   }

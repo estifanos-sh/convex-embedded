@@ -1,4 +1,4 @@
-import type { GenericId, Value } from "convex/values";
+import type { Value } from "convex/values";
 import {
   type GenericDataModel,
   type GenericDocument,
@@ -70,7 +70,7 @@ import { Runs } from "./runs";
 import { Same } from "./same";
 import { Session } from "./session";
 import { Settle } from "./settle";
-import { disclosedOf, entryOf, Settles, valueOf } from "./settles";
+import { disclosedOf, entryOf, valueOf } from "./settles";
 import { Transport } from "./transport";
 import type {
   Born,
@@ -92,7 +92,6 @@ import type {
 import type { Hosted } from "../../../../docs/spec/sync/status.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Borne } from "../../../../docs/spec/sync/keys.yaml";
-import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 
 const PUSH = "embedded:push";
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -102,7 +101,7 @@ type Filed = { readonly crossed: CrossAnswer; readonly stepped?: Stepped };
 /** {@link Hold} */
 export type Ran =
   | { readonly kind: "run"; readonly runs: Runs }
-  | { readonly kind: "judged"; readonly judgment: Judgment };
+  | { readonly kind: "judged"; readonly judgment: Judgment; readonly viewed?: Value };
 
 /** {@link Run}, {@link Hold}, {@link BatchLaw}, {@link Prepared} */
 export class Call {
@@ -182,14 +181,14 @@ export class Call {
     } catch (error) {
       const unfiled = Unfiled.decode(error);
       const limit = unfiled === undefined ? await Runs.limit(new Meter(ctx), error) : undefined;
-      const judgment: Judgment | undefined =
+      const judged: Ran | undefined =
         unfiled?.kind === "judged"
-          ? unfiled.judgment
+          ? unfiled
           : limit === undefined
             ? undefined
-            : { kind: "refused", error: Runs.limited(limit) };
-      if (judgment === undefined) throw error;
-      return { answer: await call.run(record, { kind: "judged", judgment }), root: call.root };
+            : { kind: "judged", judgment: { kind: "refused", error: Runs.limited(limit) } };
+      if (judged === undefined) throw error;
+      return { answer: await call.run(record, judged), root: call.root };
     }
   }
 
@@ -285,13 +284,16 @@ export class Call {
             }),
           };
         }
-      case "judged":
+      case "judged": {
+        const { viewed, ...run } = ran;
+        const size = sized + DocumentSize.value({ run: ran }) - DocumentSize.value({});
         return {
           crossed: await this.#cross({
             ...crossing,
-            run: { kind: "judged", judgment: ran.judgment },
+            run: size > LIMITS.functionArgumentBytes ? run : ran,
           }),
         };
+      }
       case undefined:
         throw hostedError(
           "EMBEDDED_INVARIANT",
@@ -478,25 +480,14 @@ export class Call {
     return size;
   }
 
-  /** {@link Snapshot}, {@link Stale} */
-  async #read(rows: readonly { table: string; rowId: string }[], written = false): Promise<void> {
-    const { db, meta } = this.ctx;
-    const named: { table: string; rowId: string; id: GenericId<string> }[] = [];
+  /** {@link Snapshot} */
+  async #read(rows: readonly { table: string; rowId: string }[]): Promise<void> {
+    const { db } = this.ctx;
     for (const { table, rowId } of Rows.distinct(rows)) {
       if (this.#rows.has(table, rowId) || this.#inserted.has(table, rowId)) continue;
       const id = db.normalizeId(table, rowId);
-      if (id === null) this.#rows.set(table, rowId, null);
-      else if (written) this.#rows.set(table, rowId, await db.get(table, id));
-      else named.push({ table, rowId, id });
+      this.#rows.set(table, rowId, id === null ? null : await db.get(table, id));
     }
-    if (named.length === 0) return;
-    const { rows: read, at } = await Settles.read(
-      this.ctx,
-      named.map(({ table, id }) => ({ table, id })),
-    );
-    const own = at === meta.getSnapshotTs();
-    for (const [n, { table, rowId, id }] of named.entries())
-      this.#rows.set(table, rowId, own ? (read[n] ?? null) : await db.get(table, id));
   }
 
   #row(
@@ -611,16 +602,9 @@ export class Call {
       units.group(table, rowId, placed);
     }
     const patched = [...patches.entries()].filter(([table, rowId]) => !gone.has(table, rowId));
-    const owed = new Rows<true>();
-    for (const { table, id } of stepped?.owed ?? []) owed.set(table, id, true);
-    const read = patched.flatMap(([table, rowId]) =>
-      born.has(table, rowId) ? [] : [{ table, rowId }],
-    );
     // docs/spec/fields/log.yaml, Inserted; docs/spec/mutations/nested.yaml, Seated
-    await this.#read(read.filter(({ table, rowId }) => owed.has(table, rowId)));
     await this.#read(
-      read.filter(({ table, rowId }) => !owed.has(table, rowId)),
-      true,
+      patched.flatMap(([table, rowId]) => (born.has(table, rowId) ? [] : [{ table, rowId }])),
     );
     for (const [table, rowId, { patch, versions }] of patched) {
       const id = db.normalizeId(table, rowId);

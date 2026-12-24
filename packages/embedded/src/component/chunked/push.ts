@@ -209,7 +209,7 @@ export class Push {
       const unread = incs.filter((inc) => !this.#furthered.has(key(inc)));
       if (unread.length > 0) {
         const docs = await this.source.bodies(field, unread, version, address);
-        if (docs === null) return undefined;
+        if (docs === undefined) return undefined;
         const parts = new Map<number, Doc<"chunkBodies">[]>(unread.map((inc) => [inc, []]));
         for (const doc of docs) parts.get(doc.inc)?.push(doc);
         for (const [inc, held] of parts) this.#furthered.set(key(inc), held);

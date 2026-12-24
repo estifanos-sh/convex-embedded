@@ -1,4 +1,4 @@
-import { ConvexError, type GenericId, v } from "convex/values";
+import { ConvexError, type GenericId } from "convex/values";
 import type { DefaultFunctionArgs, FunctionHandle } from "convex/server";
 
 import {
@@ -9,12 +9,7 @@ import {
 import { Hex } from "../lib/digest";
 import { internal } from "./_generated/api";
 import type { Handles } from "./handles";
-import {
-  type ContractStatus,
-  contractStatusValidator,
-  type Resume,
-  type SliceStatus,
-} from "./stamped";
+import { type ContractStatus, type Resume, type SliceStatus } from "./stamped";
 import { Secret } from "./sequenced/secret";
 import { Contract, type Stance } from "./contract";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
@@ -48,17 +43,6 @@ export const SCRUBBED = ["admissions", "receipts"] as const;
 
 /** {@link Pushed} */
 export type Stood = Pick<Doc<"contracts">, "wire" | "status" | "secret"> | null;
-
-/** {@link Pushed} */
-export const stoodValidator = () =>
-  v.union(
-    v.null(),
-    v.object({
-      wire: v.string(),
-      status: contractStatusValidator(),
-      secret: v.optional(v.bytes()),
-    }),
-  );
 
 /** {@link StampLaw} */
 export class Stamp {

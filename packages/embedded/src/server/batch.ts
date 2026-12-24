@@ -857,7 +857,11 @@ export const crossingValidator = () =>
         v.object({ kind: v.literal("ran"), ran: v.any() }),
         v.object({ kind: v.literal("prepare") }),
         v.object({ kind: v.literal("thrown"), thrown: thrownValidator() }),
-        v.object({ kind: v.literal("judged"), judgment: judgmentValidator() }),
+        v.object({
+          kind: v.literal("judged"),
+          judgment: judgmentValidator(),
+          viewed: v.optional(v.any()),
+        }),
       ),
     ),
     places: pagedValidator(placeValidator()),

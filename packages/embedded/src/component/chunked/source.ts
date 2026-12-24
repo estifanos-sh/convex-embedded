@@ -118,7 +118,7 @@ export interface Source {
     incs: number[],
     version: Version,
     address?: Address,
-  ): Promise<Doc<"chunkBodies">[] | null>;
+  ): Promise<readonly Doc<"chunkBodies">[] | undefined>;
   /** {@link Patch} */
   kept(
     field: string,

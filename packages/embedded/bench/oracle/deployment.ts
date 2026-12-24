@@ -1,7 +1,7 @@
 /**
  * The deployment's server call path around the component, in process: a push's held fields in
- * its one `fields.push` (`component/chunked/heads.ts`), and the component's `chunks` view, bodies,
- * kept parts, drafted hold, hosted write and its stale state, each run by its registered handler
+ * its one `fields.push` (`component/chunked/heads.ts`), and the component's hosted write and its
+ * stale state, each run by its registered handler
  * over a {@link Versions} transaction, as Convex runs them. A call's `ctx` answers `runQuery` with the handler its reference names, on the stale
  * snapshot the step chose under `useStaleSnapshot` and in the caller's transaction otherwise,
  * capped where its `transactionLimits` hand it fewer index ranges, documents or bytes read than the
@@ -9,9 +9,9 @@
  * `runMutation` in the caller's transaction behind a savepoint its throw drops; and a scheduled settle as a job id, which the
  * history's settle step stands for.
  */
-import { type GenericDocument, getFunctionName, makeFunctionReference } from "convex/server";
+import { getFunctionName, makeFunctionReference } from "convex/server";
 
-import { bodies, drafted, hosted, kept, status, view } from "../../src/component/chunks";
+import { hosted, status } from "../../src/component/chunks";
 import { Heads } from "../../src/component/chunked/heads";
 import { Unpushed } from "../../src/component/chunked/unpushed";
 import { Room } from "../../src/component/room";
@@ -33,10 +33,8 @@ import type { Kind } from "../../src/sequence/schema";
 import { Folds } from "../../src/server/folds";
 import { Settles } from "../../src/server/settles";
 import { Pull } from "../../src/server/pull";
-import { Registry } from "./registry";
 import { Validator } from "./validator";
 import type { Ctx, Handed, Versions } from "./store";
-import type { Snapshot } from "../../../../docs/spec/fields/log.yaml";
 
 type Handler = (ctx: object, args: unknown) => Promise<unknown>;
 
@@ -184,8 +182,6 @@ export class Deployment {
   };
   readonly #handlers = new Map<string, Registered>();
   #jobs = 0;
-  /** Whether the last push's view read the stale snapshot: the view its push stood on. */
-  stale = false;
   /** Every function call a context made, the push check's own component reads among them. */
   calls = 0;
   /** The component functions the application called, by name, in order: a call from inside a
@@ -215,10 +211,6 @@ export class Deployment {
     for (const [name, registration] of [
       [named(Settles.ROWS), new Folds().rows],
       [Deployment.PUSH, Deployment.#push],
-      ["chunks:view", view],
-      ["chunks:bodies", bodies],
-      ["chunks:kept", kept],
-      ["chunks:drafted", drafted],
       ["chunks:hosted", hosted],
       ["chunks:status", status],
     ] as const)
@@ -267,15 +259,6 @@ export class Deployment {
   }
 
   /** `ctx` as a function's context: its stale reads at `stale`. */
-  /** {@link Snapshot}: a row as the stale snapshot at `version` holds it, as the run's stale read
-   * of its rows reads it. */
-  async stood(version: number, table: string, rowId: string): Promise<GenericDocument | null> {
-    return await this.store.read(version, async (read) => {
-      const id = read.db.normalizeId(table, rowId);
-      return id === null ? null : Registry.document(await read.db.get(table, id));
-    });
-  }
-
   ctx(ctx: Ctx, stale: number): object {
     return {
       db: ctx.db,
@@ -297,19 +280,12 @@ export class Deployment {
       ) => {
         const run = this.#handler(reference);
         this.calls += 1;
-        if (named(reference) === "chunks:bodies") this.store.meter("further", 1);
-        if (named(reference) === "chunks:view") this.stale = options?.useStaleSnapshot === true;
         const limits = options?.transactionLimits;
         if (options?.useStaleSnapshot !== true)
           return limits === undefined
             ? await run(this.ctx(ctx, stale), args)
             : await ctx.bound(limits, async () => await run(this.ctx(ctx, stale), args));
-        const answer = await this.store.read(
-          stale,
-          async (read) => await run(this.ctx(read, stale), args),
-        );
-        if (named(reference) === "chunks:bodies") Deployment.#further(args, answer);
-        return answer;
+        return await this.store.read(stale, async (read) => await run(this.ctx(read, stale), args));
       },
       runMutation: async (reference: unknown, args: unknown) => {
         this.calls += 1;
@@ -336,23 +312,6 @@ export class Deployment {
   /** A value `fields.push`'s returns validator admitted, as it types it. */
   static #heads(this: void, value: unknown): value is HeadsAnswer {
     return typeof value === "object" && value !== null;
-  }
-
-  /** {@link Snapshot}: a further read at the control's version answers every chunk asked, which
-   * the router at that version names, so a correction moved past the check's reads is read and the
-   * call never rolls back unread while the field stood still; `null` only where the control moved. */
-  static #further(this: void, args: unknown, answer: unknown): void {
-    if (answer === null) return;
-    const incs: unknown = Reflect.get(Object(args), "incs");
-    const asked = Array.isArray(incs) ? incs : [];
-    const answered = new Set(
-      (Array.isArray(answer) ? answer : []).map((doc: unknown) => Reflect.get(Object(doc), "inc")),
-    );
-    const missed = asked.filter((inc) => !answered.has(inc));
-    if (missed.length > 0)
-      throw new EmbeddedInvariantError(
-        `oracle: a further read at the control's version answered ${asked.length - missed.length} of ${asked.length} chunks asked`,
-      );
   }
 
   /** A run's one `fields:push` of the held fields it carries (`./carried.ts`), in the caller's

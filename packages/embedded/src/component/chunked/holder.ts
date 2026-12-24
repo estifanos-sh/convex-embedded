@@ -82,7 +82,10 @@ export class Holder {
     private readonly rendered?: Room,
   ) {}
 
-  async run(pages: readonly (readonly HeldField[])[]): Promise<Folded> {
+  async run(
+    pages: readonly (readonly HeldField[])[],
+    owed: Folded["reserve"] = { bytesWritten: 0, documentsWritten: 0 },
+  ): Promise<Folded> {
     const answers: { folded: Held }[] = [];
     const patched = new Patched();
     let reserve: Folded["reserve"] = { bytesWritten: 0, documentsWritten: 0 };
@@ -121,7 +124,7 @@ export class Holder {
     }
     const crossed = DocumentSize.refusal(patched.largest);
     if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
-    await Folder.close(folders, reserve);
+    await Folder.close(folders, Holder.#plus(reserve, owed));
     return { answers, taken, reserve };
   }
 

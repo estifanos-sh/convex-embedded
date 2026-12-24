@@ -24,7 +24,6 @@ import { ConvexStore } from "./chunked/store";
 import type { Usage } from "../lib/limit";
 import { Meter } from "./meter";
 import type { Prepared } from "./chunked/push";
-import { Unpushed } from "./chunked/unpushed";
 import { Controls } from "./sequenced/controls";
 import { ensureKind } from "./chunked/kind";
 import { Paged, pagedValidator } from "../server/paged";
@@ -465,6 +464,8 @@ export class Cross {
   readonly #spelled = new Map<string, string>();
   /** docs/spec/sync/pages.yaml, Unreturned */
   #named: Doc<"admissions"> | null | undefined;
+  /** {@link Hold} */
+  #viewed: Viewed | undefined;
   /** docs/spec/sync/pages.yaml, Unreturned */
   #bond: Bond | undefined;
 
@@ -482,7 +483,28 @@ export class Cross {
     this.#insertions = new Insertions(ctx.db);
   }
 
+  /** {@link Hold} */
   async run(): Promise<CrossAnswer> {
+    const { run } = this.args;
+    if (run === undefined || run.kind === "judged") {
+      this.#viewed = run?.viewed;
+      return await this.#run();
+    }
+    try {
+      return await this.#run();
+    } catch (error) {
+      const judgment = await this.#thrown(error);
+      if (judgment === undefined) throw error;
+      const viewed = decodeValue(this.#viewed);
+      throw Unfiled.encode({
+        kind: "judged",
+        judgment,
+        ...(viewed === undefined ? {} : { viewed }),
+      });
+    }
+  }
+
+  async #run(): Promise<CrossAnswer> {
     const { args } = this;
     const { record } = args;
     const partition = args.identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
@@ -522,29 +544,23 @@ export class Cross {
       );
     }
     if (this.#admitted.kind === "unread") {
-      let viewed: Viewed | undefined;
       let named;
-      try {
-        if (record === undefined) named = await Replicas.named(this.ctx.db, args.replicaId);
-        else {
-          viewed =
-            this.#heads === undefined
-              ? await Admissions.view(this.ctx, new Writer(new Uint8Array(this.#writer)).hex)
-              : await this.#heads.view();
-          named = viewed.admission;
-        }
-      } catch (error) {
-        if (Unpushed.decode(error)?.kind !== "unsnapshot") throw error;
-        return await this.#finish(undefined);
+      if (record === undefined) named = await Replicas.named(this.ctx.db, args.replicaId);
+      else {
+        this.#viewed ??=
+          this.#heads === undefined
+            ? await Admissions.view(this.ctx, new Writer(new Uint8Array(this.#writer)).hex)
+            : await this.#heads.view();
+        named = this.#viewed.admission;
       }
       const bond = await Replicas.bond(this.ctx.db, named, args.replicaRoot, args.identity);
       if (args.partition === undefined && bond.kind === "unbound") return await this.#unbind();
       this.#named = named;
       this.#bond = bond;
-      if (viewed !== undefined)
+      if (this.#viewed !== undefined)
         this.#admitted = {
           kind: "viewed",
-          admissions: new Admissions(this.ctx, undefined, viewed),
+          admissions: new Admissions(this.ctx, undefined, this.#viewed),
         };
     }
     // docs/spec/fields/ids.yaml, Prefix; docs/spec/mutations/admission.yaml, Bound
@@ -653,14 +669,7 @@ export class Cross {
     const heads = this.#heads;
     if (heads !== undefined && (pushed.held ?? []).length > 0) {
       const preparing = this.#spent.now();
-      let preparation;
-      try {
-        preparation = await heads.prepare(pushed, this.#hosted);
-      } catch (error) {
-        const unpush = Unpushed.decode(error);
-        if (unpush?.kind === "unsnapshot") return undefined;
-        throw error;
-      }
+      const preparation = await heads.prepare(pushed, this.#hosted);
       this.#spent.add("prepare", preparing);
       if (preparation.kind === "refused") {
         const { error, held } = heads.reject(pushed);
@@ -919,12 +928,10 @@ export class Cross {
     if (pending !== undefined && answered !== undefined) await this.#settled(pending, answered);
     if (this.#born.size > 0) await this.#birth();
     const owed = pending === undefined ? {} : this.#owed(pending.ran);
-    const folded =
-      this.#heads === undefined
-        ? { owed }
-        : await this.#heads.log(admissions, owed).catch(Cross.#limited);
+    const folded = this.#heads === undefined ? { owed } : await this.#heads.log(admissions, owed);
     await admissions.file();
     await admissions.close();
+    await new Meter(ctx).hold(folded.owed);
     this.#spent.add("log", logging);
     if ("landed" in folded)
       for (const landed of Paged.decode(folded.landed)) this.#landed.push(landed);
@@ -932,18 +939,17 @@ export class Cross {
   }
 
   /** {@link Hold} */
-  static #limited(this: void, error: unknown): never {
-    const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
+  async #thrown(error: unknown): Promise<Judgment | undefined> {
+    const unfiled = Unfiled.decode(error);
+    if (unfiled !== undefined) return unfiled.kind === "judged" ? unfiled.judgment : undefined;
+    const data = recordOf(((await new Meter(this.ctx).refuse(error)) ?? Object(error)).data);
     if (
       data?.code !== "EMBEDDED_INADMISSIBLE" ||
       (data.refusal !== undefined && data.refusal !== "limitExceeded")
     )
-      throw error;
+      return undefined;
     const reason = typeof data.message === "string" ? data.message : "its fold refused it";
-    throw Unfiled.encode({
-      kind: "judged",
-      judgment: { kind: "refused", error: Runs.limited(reason) },
-    });
+    return { kind: "refused", error: Runs.limited(reason) };
   }
 
   /** {@link Ranged} */
@@ -951,8 +957,16 @@ export class Cross {
     const rows = this.#owing(ran);
     this.#heads?.owe(rows);
     let owed: Partial<Usage> = {};
-    for (const [, , { bytes = 0, added }] of rows.entries())
-      owed = Meter.plus(owed, { bytesWritten: bytes + added, documentsWritten: 1 });
+    for (const [table, rowId, { bytes = 0, added }] of rows.entries()) {
+      const read = this.#snapped.get(table, rowId)?.row;
+      owed = Meter.plus(owed, {
+        ...(read === undefined || read === null
+          ? {}
+          : { bytesRead: DocumentSize.value(read), documentsRead: 1 }),
+        bytesWritten: bytes + added,
+        documentsWritten: 1,
+      });
+    }
     return owed;
   }
 

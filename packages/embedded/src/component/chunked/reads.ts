@@ -33,7 +33,6 @@ export class ConvexReads implements Reads {
   constructor(
     protected readonly ctx: QueryCtx,
     private readonly rowIds: ReadonlyMap<string, string> = new Map(),
-    private readonly spent: Partial<Usage> = {},
   ) {
     this.snapshot = ctx.meta.getSnapshotTs();
     for (const [field, rowId] of rowIds) {
@@ -133,13 +132,8 @@ export class ConvexReads implements Reads {
   }
 
   /** {@link Ranged} */
-  get held(): Partial<Usage> {
-    return this.spent;
-  }
-
-  /** {@link Ranged} */
   async room(owed: Partial<Usage>): Promise<number> {
-    return await new Meter(this.ctx, Meter.plus(this.held, owed)).room(Number.MAX_SAFE_INTEGER);
+    return await new Meter(this.ctx, owed).room(Number.MAX_SAFE_INTEGER);
   }
 
   parts(

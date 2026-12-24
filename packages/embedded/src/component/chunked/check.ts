@@ -7,7 +7,7 @@ import { Field, PENDING } from "./field";
 import { Own } from "./own";
 import { Records, writerTie } from "./records";
 import { Recorded } from "./recorded";
-import { type Snap, Snapshot } from "./snapshot";
+import type { Snap } from "./snapshot";
 import type { Reads } from "./store";
 import { FIRST } from "./version";
 import type { Head as HeadLaw } from "../../../../../docs/spec/fields/merge.yaml";
@@ -36,11 +36,6 @@ export class Check {
     return recorded.snap;
   }
 
-  async read(asked: Asked): Promise<Snap> {
-    const writer = await this.writer(asked.writer);
-    return Snapshot.join(await this.field(asked), writer);
-  }
-
   /** {@link Hold}  {@link Reseeded} */
   async field(asked: Asked): Promise<Snap> {
     const recorded = new Recorded(this.reads);
@@ -60,12 +55,12 @@ export class Check {
       digest: asked.digest,
     });
     if (field === undefined) {
-      if (asked.unstarted === true) return { ...recorded.snap, behind: true };
+      if (asked.unstarted === true) return recorded.snap;
       const first = { version: FIRST, seed: asked.digest };
       recorded.kept =
         (await new Own(recorded).kept(asked.field, asked.writer, first)) !== undefined;
       if (!recorded.kept) await recorded.own(asked.field, asked.writer);
-      return { ...recorded.snap, behind: true };
+      return recorded.snap;
     }
     const named = await recorded.name(asked.field, asked.writer);
     if (asked.digest !== field.control.digest) {
@@ -81,9 +76,8 @@ export class Check {
           await field.need(Records.folded(record), own);
       for (const bytes of asked.ops) {
         const ops = Addressed.decode(new Uint8Array(bytes), tie);
-        if (!(await field.knows(ops, own))) return { ...recorded.snap, behind: true };
-        if ((await field.tied(ops, own, tie)).kind === "unnamed")
-          return { ...recorded.snap, behind: true };
+        if (!(await field.knows(ops, own))) return recorded.snap;
+        if ((await field.tied(ops, own, tie)).kind === "unnamed") return recorded.snap;
       }
       return recorded.snap;
     }
@@ -93,10 +87,9 @@ export class Check {
     await owned.apply(field, asked.writer, own, kept);
     for (const bytes of asked.ops) {
       const ops = Addressed.decode(new Uint8Array(bytes), tie);
-      if (!(await field.knows(ops, own))) return { ...recorded.snap, behind: true };
+      if (!(await field.knows(ops, own))) return recorded.snap;
       await field.need(ops, own);
-      if ((await field.tied(ops, own, tie)).kind === "unnamed")
-        return { ...recorded.snap, behind: true };
+      if ((await field.tied(ops, own, tie)).kind === "unnamed") return recorded.snap;
       const judged = await field.judge(ops, own);
       if (!judged.held) await field.apply(ops, own, judged);
     }

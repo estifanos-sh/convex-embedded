@@ -1,15 +1,14 @@
 /**
  * One history run against the deployment's real chunked field over a versioned in-memory store: a
  * push is the application's runs over the row as `server/carry.ts` carries them to their one
- * `fields.push` (`component/chunked/heads.ts`: each record prepared on its stale `S`, its declared
+ * `fields.push` (`component/chunked/heads.ts`: each record prepared on `S`, its declared
  * argument held to `render(S + ops)`, its replayed handler's write judged and corrected where it is
  * not what the ops render, the receipts, the hold and the component's log), each fold it answers
  * written into the row; a server mutation's write is the component's `hostedFields` over its stale
  * `hostedState`, and a settle the fold, each through the {@link Deployment}'s handlers as Convex
  * runs them. A device is the engine's TypeScript port authoring its records over its own view (the
- * head at the version it last synced, adopted, with its own unfolded records applied pending), a
- * further read past its check's answering every chunk asked at the control's version
- * ({@link Deployment}); the device's Rust held state is not in this process.
+ * head at the version it last synced, adopted, with its own unfolded records applied pending);
+ * the device's Rust held state is not in this process.
  *
  * After every step the reads are held to the {@link Model}: a device's own view after each of its
  * writes, offline included (its last synced state and its unsent writes); the row after every
@@ -507,13 +506,12 @@ export class System {
         const device = this.#devices[step.d];
         if (device === undefined || !device.online) return;
         await this.#write(step.d, step.pick, step.at, true);
-        return await this.#push(step.d, 0);
+        return await this.#push(step.d);
       }
       case "push": {
         const began = this.#store.now;
-        await this.#push(step.d, step.stale, step.raced);
-        if (step.with !== undefined)
-          await this.#push(step.with, step.stale, undefined, began, true);
+        await this.#push(step.d, step.raced);
+        if (step.with !== undefined) await this.#push(step.with, undefined, began, true);
         return;
       }
       case "hosted":
@@ -538,7 +536,7 @@ export class System {
     for (const [at, device] of this.#devices.entries()) {
       device.online = true;
       for (let unsent = Number.POSITIVE_INFINITY; ;) {
-        await this.#push(at, 0);
+        await this.#push(at);
         const left = device.records.filter(
           (record) => record.logged === undefined && record.code === undefined,
         ).length;
@@ -761,8 +759,7 @@ export class System {
     }
   }
 
-  /** The device's unsent records, one a push call ({@link System.#call}) in order, the first's view
-   * read `stale` versions back, `contended` where it began beside another's; the next goes once a
+  /** The device's unsent records, one a push call ({@link System.#call}) in order, `contended` where it began beside another's; the next goes once a
    * call answered its record, as the device pipelines them (docs/spec/sync/push.yaml, Batch, Serial). A call its view or log reads unread is rolled back
    * whole and sent again whole, as the device sends it ({@link Push.unread}). Records keyed on
    * an unstarted field's value the row no longer holds wait for the chunk answer: the device lands
@@ -774,7 +771,6 @@ export class System {
    * which the device read before it sent them. */
   async #push(
     d: number,
-    stale: number,
     raced?: { readonly pick: number; readonly at: number },
     began = this.#store.now,
     contended = false,
@@ -806,10 +802,9 @@ export class System {
           ?.control.seed ?? digest(before.value),
     );
     const now = Math.min(Math.max(began, device.at), this.#store.now);
-    const checked = Math.max(this.#born, now - stale);
     let whole = false;
     let outcomes: readonly Outcome[] = [];
-    let view = checked;
+    let view = now;
     /** The crossings of the attempt that commits: an attempt OCC retries is Convex's to run again. */
     let crossed = this.#deployment.crossed.length;
     this.#store.op = "push";
@@ -819,7 +814,7 @@ export class System {
           // An attempt OCC retries stored nothing: its row is the next attempt's to store.
           this.#taken();
           crossed = this.#deployment.crossed.length;
-          return await this.#call(ctx, device, sending, stale, whole, seed);
+          return await this.#call(ctx, device, sending, whole, seed);
         }, now));
         break;
       } catch (error) {
@@ -827,7 +822,7 @@ export class System {
           this.#say(`d${d + 1}'s call keyed on a replaced state: keyed again and sent again`);
           device.at = this.#store.now;
           await this.#rekey(d, device.at);
-          return await this.#push(d, stale);
+          return await this.#push(d);
         }
         if (whole || !Push.unread(error)) throw error;
         this.#say(`d${d + 1}'s call read unread: sent again whole`);
@@ -887,7 +882,7 @@ export class System {
       });
     }
     this.#say(
-      `d${d + 1} pushed #${sending.counter}${whole ? " whole" : ""} (checked at v${checked} of v${this.#store.now - 1}): ${outcomes
+      `d${d + 1} pushed #${sending.counter}${whole ? " whole" : ""} (at v${now} of v${this.#store.now - 1}): ${outcomes
         .map((outcome) =>
           "code" in outcome
             ? outcome.code
@@ -899,7 +894,7 @@ export class System {
         )
         .join(", ")}`,
     );
-    if (outcomes.length > 0) await this.#push(d, stale);
+    if (outcomes.length > 0) await this.#push(d);
   }
 
   /** A record as its device sends its held field: its rows by container, its declared whole
@@ -939,34 +934,23 @@ export class System {
 
   /** The device's one record in one call (docs/spec/sync/push.yaml, Batch): its run's one
    * `fields.push`, as `server/runs.ts` makes it, over the row its run read, handed back once when
-   * its declared argument is not `render(S + ops)`, and ended where it is refused or
-   * the stale view is not the transaction's own (`component/chunked/unpushed.ts`). */
+   * its declared argument is not `render(S + ops)`, and ended where it is refused
+   * (`component/chunked/unpushed.ts`). */
   async #call(
     ctx: Ctx,
     device: Device,
     record: Kept,
-    stale: number,
     whole: boolean,
     seed: string,
   ): Promise<{ outcomes: Outcome[]; view: number }> {
     const view = ctx.version;
     if (record.refused) return { outcomes: [{ record, code: "EMBEDDED_REJECTED" }], view };
-    const checked = Math.max(this.#born, ctx.version - stale);
     const model = this.#model.copy();
     model.adopt(ctx.version);
     const argued = new Map<number, Value>();
     for (;;)
       try {
-        const passed = await this.#pass(
-          ctx,
-          device,
-          record,
-          model.copy(),
-          checked,
-          whole,
-          seed,
-          argued,
-        );
+        const passed = await this.#pass(ctx, device, record, model.copy(), whole, seed, argued);
         return { outcomes: [passed], view };
       } catch (error) {
         const unpush = Unpushed.decode(error);
@@ -991,9 +975,6 @@ export class System {
               ],
               view,
             };
-          case "unsnapshot":
-            this.#say(`${device.name}'s call ended: its view not its transaction's snapshot`);
-            return { outcomes: [], view };
         }
       }
   }
@@ -1005,7 +986,6 @@ export class System {
     device: Device,
     record: Kept,
     model: Model,
-    checked: number,
     whole: boolean,
     seed: string,
     argued: ReadonlyMap<number, Value>,
@@ -1013,7 +993,7 @@ export class System {
     const tie = writerTie(device.writer);
     const { db } = ctx;
     const app = {
-      ...this.#deployment.ctx(ctx, checked),
+      ...this.#deployment.ctx(ctx, ctx.version),
       db: {
         ...db,
         patch: async (table: string, id: string, patch: Record<string, Value>) => {
@@ -1043,12 +1023,7 @@ export class System {
         undefined,
         [ctx.db, device.writer],
       );
-      const bases = {
-        stale: (): boolean => true,
-        stood: async (table: string, rowId: string) =>
-          checked !== ctx.version ? undefined : await this.#deployment.stood(checked, table, rowId),
-      };
-      await carry.read([PLACE], bases);
+      await carry.read([PLACE]);
       const held = System.#held(record, tie);
       const value = argued.get(record.counter) ?? record.declared;
       const declared = digest(value);
@@ -1088,7 +1063,7 @@ export class System {
         outcome: "merge",
       });
       await receipts.kept(row);
-      const answer = await this.#deployment.push(ctx, checked, carry.take());
+      const answer = await this.#deployment.push(ctx, ctx.version, carry.take());
       await carry.enter(answer);
       const verdict = Paged.decode(answer.record?.held ?? [])[0];
       if (verdict?.verdict === "refused")

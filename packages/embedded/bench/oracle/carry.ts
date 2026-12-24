@@ -91,19 +91,16 @@ export interface Wide {
   readonly fields: number;
   readonly rows: number;
   readonly stand: Stand;
-  /** The call's check: the row reads and its view, on the push's snapshot, each field's `S`
-   * opened. */
+  /** The call's read of its rows. */
   readonly check: Spent;
-  /** The check's `chunks/view`, of {@link check}. */
-  readonly view: Spent;
   /** The record's admission and judge. */
   readonly admit: Spent;
   /** The call's `chunks/log`. */
   readonly log: Spent;
   /** The fold of every field in the call's write: its rows' reads and `chunks/hold`. */
   readonly hold: Spent;
-  /** The index ranges and point reads the call's transaction spent, as Convex charges them: the
-   * check's reads on its stale snapshot charge none (docs/spec/runtime/meta.yaml, Stale). */
+  /** The index ranges and point reads the call's transaction spent, as Convex charges
+   * them. */
   readonly charged: number;
   /** The documents the call wrote, by table, each write counted once as Convex counts them. */
   readonly written: Readonly<Record<string, number>>;
@@ -215,12 +212,7 @@ export class Carry {
       undefined,
       [...this.#unborn].map((rowId) => ({ table: TABLE, rowId })),
     ]);
-    const bases = {
-      stale: (): boolean => true,
-      stood: async (table: string, rowId: string) =>
-        await deployment.stood(ctx.version, table, rowId),
-    };
-    await run.read(entries, bases);
+    await run.read(entries);
     await handle(run);
     run.add({
       counter: entries[0]?.counter ?? 0,
@@ -320,7 +312,7 @@ export class Carry {
         );
         if (crossed !== undefined) {
           short = Limit.text(crossed);
-          return { check: none, view: none, admit: none, log: none, hold: none };
+          return { check: none, admit: none, log: none, hold: none };
         }
         const began = spent();
         const charging = ctx.used.databaseQueries;
@@ -406,7 +398,6 @@ export class Carry {
         if (carried === undefined)
           return {
             check: less(checked, began),
-            view: deployment.spent.get("chunks:view") ?? none,
             admit: none,
             log: none,
             hold: none,
@@ -437,7 +428,6 @@ export class Carry {
         charged = ctx.used.databaseQueries - charging;
         return {
           check: less(checked, began),
-          view: deployment.spent.get("chunks:view") ?? none,
           admit: less(handled, checked),
           log,
           hold: less(less(spent(), handled), log),
@@ -478,7 +468,7 @@ export class Carry {
           throw error;
         short = message;
         const none = { ranges: 0, gets: 0 };
-        return { check: none, view: none, admit: none, log: none, hold: none };
+        return { check: none, admit: none, log: none, hold: none };
       },
     );
     if (short !== undefined)

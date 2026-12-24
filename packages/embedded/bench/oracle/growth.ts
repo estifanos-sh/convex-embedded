@@ -465,12 +465,12 @@ export class Growth {
     const devices = Math.max(2, at.writers);
     for (let d = 2; d < devices; d += 1) {
       write(d);
-      take({ t: "push", d, stale: 0 });
+      take({ t: "push", d });
     }
     if (devices > 2) take({ t: "settle" });
     for (let cycle = 0; cycle < at.history; cycle += 1) {
       write(0);
-      take({ t: "push", d: 0, stale: 0 });
+      take({ t: "push", d: 0 });
       take({ t: "settle" });
     }
     if (at.history > 0) take({ t: "sync", d: 0 });
@@ -479,7 +479,7 @@ export class Growth {
     }
     for (let round = 0; round < ROUNDS; round += 1) {
       write(0, "write");
-      take({ t: "push", d: 0, stale: 0 }, "push");
+      take({ t: "push", d: 0 }, "push");
       take({ t: "hosted", pick: neutral(kind, writes++), at: random.next(), stale: 0 }, "hosted");
       // docs/spec/fields/log.yaml, Intervals; docs/spec/fields/kinds.yaml, Diff
       const near = random.next() / 4;

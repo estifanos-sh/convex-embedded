@@ -83,17 +83,8 @@ export class ConvexStore extends ConvexReads implements Store, Admitted<Doc<"adm
   constructor(
     private readonly writer: MutationCtx,
     rowIds?: ReadonlyMap<string, string>,
-    spent?: Partial<Usage>,
   ) {
-    super(writer, rowIds, spent);
-  }
-
-  /** docs/spec/fields/log.yaml, Hold */
-  override head(field: string): Promise<Doc<"chunkHeads"> | null> {
-    return this.writer.db
-      .query("chunkHeads")
-      .withIndex("by_field", (q) => q.eq("field", field))
-      .first();
+    super(writer, rowIds);
   }
 
   admitted(writer: string): Promise<Doc<"admissions"> | null> {
