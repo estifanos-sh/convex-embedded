@@ -20,6 +20,17 @@
 //! crosses a Convex limit, which leaves its transaction no room to file that, so the device files
 //! the refusal before its caller hears it, and the same frame arriving again as the run would fit
 //! runs nothing (docs/spec/storage/outbox.md, Twice).
+//!
+//! The last cases are the calls the check must let go: Bob's `vaults:padded`, whose `pay` is sealed
+//! to a vault that is keyless, so plain, and which names a secret his device does not hold, then
+//! his `vaults:shelve`. The deployment runs both, in the order he made them, wherever the first
+//! waited (docs/spec/mutations/online.yaml, Unheld, Barrier): **online**; **returned**, made
+//! offline; **relaunched**, whose keys no read has answered as the call comes back to its barrier;
+//! **cleared**, whose emptied store maps the vault's id to no row until a lookup answers; and
+//! **updated**, whose update seals the second call's `pay` to that vault too; and **left**, whose
+//! relaunched app opens signed out, the call waiting for its account's next session. And
+//! **unopened**: the relaunched device's key slot fails, so no answer can come and the first call
+//! is refused, never sent, and the second goes on.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -31,6 +42,7 @@ use super::parked::{booted, drive, text};
 use super::{World, object, token};
 
 const SHELVE: &str = "vaults:shelve";
+const PADDED: &str = "vaults:padded";
 const RUN: &str = "resealed";
 const FIRST: &str = "first";
 const LAST: &str = "last";
@@ -173,6 +185,228 @@ fn forwarded(refusal: &serde_json::Value, args: &Value) -> Result<String, String
     Ok(frame.to_string())
 }
 
+/// Where a call whose sealed argument a keyless vault leaves plain waited.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    Online,
+    Returned,
+    Relaunched,
+    Cleared,
+    Updated,
+    Left,
+    Unopened,
+}
+
+impl Kept {
+    const ALL: [Self; 7] = [
+        Self::Online,
+        Self::Returned,
+        Self::Relaunched,
+        Self::Cleared,
+        Self::Updated,
+        Self::Left,
+        Self::Unopened,
+    ];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Online => "online",
+            Self::Returned => "returned",
+            Self::Relaunched => "relaunched",
+            Self::Cleared => "cleared",
+            Self::Updated => "updated",
+            Self::Left => "left",
+            Self::Unopened => "unopened",
+        }
+    }
+}
+
+/// What the two calls over a keyless vault left.
+struct Plain {
+    /// The first call's writes the deployment holds.
+    landed: u64,
+    /// The runs of the second.
+    runs: u64,
+    /// The codes of Bob's `rejected` revisions.
+    refused: Vec<String>,
+    /// The functions of the forwards the deployment heard, in order.
+    order: Vec<String>,
+}
+
+fn plain(pack: &str, program: &str, dir: &Path, case: Kept) -> Result<Plain, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| {
+        world.call(
+            1,
+            CallKind::Mutation,
+            "vaults:keyless",
+            &object(&[("run", text(RUN))]),
+        )?;
+        world.settle()?;
+        let vault = world
+            .socket
+            .rows("vaults")?
+            .iter()
+            .find(|row| row["run"] == RUN)
+            .and_then(|row| row["_id"].as_str())
+            .map(text)
+            .ok_or("the deployment holds no keyless vault")?;
+        let written = object(&[
+            ("vault", vault.clone()),
+            ("n", Value::Float64(0.0)),
+            ("text", text("memo")),
+        ]);
+        let memo = world.call(1, CallKind::Mutation, "vaults:memo", &written)?;
+        world.settle()?;
+        let secret = super::quoted::unheld(&mut world)?;
+        let padded = object(&[
+            ("secret", secret.clone()),
+            ("vault", vault.clone()),
+            ("pay", super::parked::pay()),
+            ("pad", text("")),
+        ]);
+        let shelved = object(&[
+            ("memo", memo),
+            ("vault", vault),
+            ("beside", secret.clone()),
+            ("run", text(RUN)),
+            ("label", text(FIRST)),
+            ("unless", text("")),
+            ("over", text("")),
+            ("pay", super::parked::pay()),
+        ]);
+        world.socket.heard = Some(Vec::new());
+        if case != Kept::Online {
+            world.network(1, false)?;
+        }
+        let call = drive(&mut world, CallKind::Mutation, PADDED, &padded)?;
+        drive(&mut world, CallKind::Mutation, SHELVE, &shelved)?;
+        world.settle()?;
+        if world.peer_mut(1)?.driven.settled(call).is_some() != (case == Kept::Online) {
+            return Err("the first call was answered offline, or never online".to_owned());
+        }
+        let emptied = world.peer_mut(1)?.emptied.len();
+        match case {
+            Kept::Online | Kept::Returned => {}
+            Kept::Relaunched => world.restart_between(1, true, &|_| Ok(()))?,
+            Kept::Cleared => {
+                world.socket.rotate()?;
+                world.restart_between(1, true, &|_| Ok(()))?;
+            }
+            Kept::Updated => world.restart_between(1, true, &|path| {
+                super::laid::updated(path, SHELVE, Some(sealing())).map(drop)
+            })?,
+            Kept::Left => {
+                world.peer_mut(1)?.token = String::new();
+                world.restart_between(1, true, &|_| Ok(()))?;
+            }
+            Kept::Unopened => {
+                world.peer_mut(1)?.keychain = super::Keychain::Refused;
+                world.restart_between(1, true, &|_| Ok(()))?;
+            }
+        }
+        world.network(1, true)?;
+        world.settle()?;
+        if case == Kept::Left {
+            signs_in(&mut world)?;
+        }
+        if (world.peer_mut(1)?.emptied.len() > emptied) != (case == Kept::Cleared) {
+            return Err("the store was emptied where it was not to be, or never was".to_owned());
+        }
+        let heard = world.socket.heard.take().unwrap_or_default();
+        let order = asked(&heard, "forward")
+            .iter()
+            .filter_map(|frame| frame["args"][0]["request"]["functionName"].as_str())
+            .map(str::to_owned)
+            .collect();
+        let landed = world.socket.rows("secrets")?;
+        let landed = landed
+            .iter()
+            .filter(|row| row["_id"].as_str() == secret.as_str() && row["n"] == 1.0)
+            .count() as u64;
+        Ok(Plain {
+            landed,
+            runs: runs(&mut world)?,
+            refused: kept_refused(&mut world)?,
+            order,
+        })
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The gates of [`plain`]: whether each passed.
+fn kept(pack: &str, program: &str, dir: &Path, case: Kept) -> bool {
+    let name = case.name();
+    let measured = plain(pack, program, dir, case);
+    std::fs::remove_dir_all(dir).ok();
+    let left = match measured {
+        Ok(left) => left,
+        Err(error) => {
+            eprintln!("resealed {name}: {error}");
+            return false;
+        }
+    };
+    println!(
+        "resealed {name} {}",
+        serde_json::json!({ "landed": left.landed, "runs": left.runs, "refused": left.refused, "order": left.order })
+    );
+    let sent = case != Kept::Unopened;
+    let order: &[&str] = if sent { &[PADDED, SHELVE] } else { &[SHELVE] };
+    let misplaced = u64::from(left.order != order);
+    let mut passed = true;
+    for (gate, unit, count, bound) in [
+        (
+            "writes landed of a call whose sealed argument a keyless vault leaves plain",
+            "writes",
+            left.landed,
+            u64::from(sent),
+        ),
+        ("runs of the call made after it", "runs", left.runs, 1),
+        (
+            "calls over a keyless vault their own device refused",
+            "revisions",
+            left.refused.len() as u64,
+            u64::from(!sent),
+        ),
+        (
+            "orders of the two forwards other than the one their writer made them in",
+            "orders",
+            misplaced,
+            0,
+        ),
+    ] {
+        passed &= bench_trace::exact(name, gate, unit, count, bound);
+    }
+    passed
+}
+
+/// Bob signs in on his device, whose app opened signed out.
+fn signs_in(world: &mut World) -> Result<(), String> {
+    let peer = world.peer_mut(1)?;
+    peer.token = token("bob");
+    let auth = CoreInput::Auth {
+        call: peer.driven.next_call(),
+        provider: peer.provider,
+        source: true,
+        fresh: true,
+    };
+    peer.driven.drive(vec![auth])?;
+    world.settle()
+}
+
+/// The codes of Bob's `rejected` revisions.
+fn kept_refused(world: &mut World) -> Result<Vec<String>, String> {
+    let called = world.call(1, CallKind::Query, "vaults:called", &object(&[]))?;
+    Ok(called
+        .get("page")
+        .and_then(Value::as_array)
+        .ok_or("vaults:called answered no page")?
+        .iter()
+        .filter_map(super::oracle::rejected)
+        .collect())
+}
+
 /// What the call past a Convex limit left.
 struct Limited {
     /// The code its caller heard.
@@ -264,16 +498,7 @@ fn measured(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Left, S
         world.network(1, true)?;
         world.settle()?;
         if case == Case::Signed {
-            let peer = world.peer_mut(1)?;
-            peer.token = token("bob");
-            let auth = CoreInput::Auth {
-                call: peer.driven.next_call(),
-                provider: peer.provider,
-                source: true,
-                fresh: true,
-            };
-            peer.driven.drive(vec![auth])?;
-            world.settle()?;
+            signs_in(&mut world)?;
         }
         if (world.peer_mut(1)?.emptied.len() > emptied) != (case == Case::Emptied) {
             return Err("the store was emptied where it was not to be, or never was".to_owned());
@@ -292,15 +517,7 @@ fn measured(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Left, S
             let frame = forwarded(refusal, &args)?;
             arrives(&mut world, &frame, &relabelled)?;
         }
-        let none = object(&[]);
-        let called = world.call(1, CallKind::Query, "vaults:called", &none)?;
-        let refused = called
-            .get("page")
-            .and_then(Value::as_array)
-            .ok_or("vaults:called answered no page")?
-            .iter()
-            .filter_map(super::oracle::rejected)
-            .collect();
+        let refused = kept_refused(&mut world)?;
         let hosted = world
             .socket
             .rows("memos")?
@@ -425,6 +642,9 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         }
     }
     passed &= bounded(pack, program, &dir.join("limited"));
+    for case in Kept::ALL {
+        passed &= kept(pack, program, &dir.join(case.name()), case);
+    }
     if passed {
         ExitCode::SUCCESS
     } else {

@@ -581,6 +581,11 @@ impl Sealer {
         self.held.unload();
     }
 
+    /// docs/spec/mutations/online.yaml, Barrier
+    pub(crate) const fn loaded(&self) -> bool {
+        matches!(self.held, Held::Loaded(_))
+    }
+
     /// docs/spec/mutations/revisions.yaml, Called
     pub(crate) fn keys_of(&self, partition: &str) -> bool {
         self.held
@@ -1790,23 +1795,35 @@ impl Sealer {
             let Some(row) = object.get(&arg.audience).and_then(Value::as_str) else {
                 return Ok(false);
             };
-            let known = match RowId::decode(row) {
-                Some(id @ RowId::Hosted { .. }) => {
-                    !matches!(
-                        store.id().resolve(&table, id).map_err(Failure::from)?,
-                        storage::Locus::Unbound { .. }
-                    ) || store.id().lineage(&table, id).map_err(Failure::from)? != row
-                }
-                Some(_) => true,
-                None => false,
+            let Some(id) = RowId::decode(row) else {
+                return Ok(false);
             };
+            // docs/spec/fields/sealed.yaml, Looked
+            if matches!(id, RowId::Hosted { .. })
+                && matches!(
+                    store.id().resolve(&table, id).map_err(Failure::from)?,
+                    storage::Locus::Unbound { .. }
+                )
+                && store.id().lineage(&table, id).map_err(Failure::from)? == row
+            {
+                return Err(Unsealed {
+                    failure: Box::new(unheld(&format!(
+                        "sealed argument {} names an audience row of {table} the deployment has not filed",
+                        arg.name
+                    ))),
+                    unready: Some(crate::handlers::Unready::Unmapped(BTreeSet::from([(
+                        table,
+                        row.to_owned(),
+                    )]))),
+                });
+            }
             let argument = kept::Argument {
                 name: arg.name.clone(),
                 audience: Some(row.to_owned()),
                 table,
                 placed,
             };
-            if !known || !self.keyless_argument(store, &argument)? {
+            if !self.keyless_argument(store, &argument)? {
                 return Ok(false);
             }
         }

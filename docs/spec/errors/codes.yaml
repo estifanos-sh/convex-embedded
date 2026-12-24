@@ -127,7 +127,7 @@ Rejected:
     (fields/sealed.yaml, Audience); and, with `data.reason` `signedOut`, the device's
     answer to a laid mutation whose account signed out on the device before it ran
     (runtime/kernel.yaml, Gated); and, with `data.reason` `sealed`, the device's refusal of a waiting
-    call an update of the application seals an argument of (mutations/online.yaml, Barrier); and the
+    call holding in plain an argument the application seals (mutations/online.yaml, Barrier); and the
     device's answer to a declared write of a held field from
     a landing before the one its store held when the field was read in (fields/base.yaml, Restart).
   from: [Argument, Typed, Settled, principles.NoLoss]

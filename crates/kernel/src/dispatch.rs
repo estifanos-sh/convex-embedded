@@ -127,7 +127,10 @@ impl Core {
                 }
             }
         }
-        self.calls.judged();
+        // docs/spec/mutations/online.yaml, Barrier
+        if !self.hosted.forwards() {
+            self.calls.judged();
+        }
         self.renamed();
     }
 

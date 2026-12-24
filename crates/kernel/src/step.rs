@@ -413,6 +413,7 @@ impl Core {
         if keyed {
             self.outbox.unsealed((&self.store, &mut self.broken));
             self.calls.landed();
+            self.hosted.keyed();
             // docs/spec/fields/sealed.yaml, Served
             if self.outbox.sealer.file_waited() {
                 let rereads = self.watches.reread(None, &mut self.outbox);
@@ -526,6 +527,7 @@ impl Core {
     fn unseal(&mut self) {
         self.outbox.unsealed((&self.store, &mut self.broken));
         self.calls.landed();
+        self.hosted.keyed();
         if self.outbox.sealer.file_waited() {
             let rereads = self.watches.reread(None, &mut self.outbox);
             self.tally.reread(rereads);
@@ -606,6 +608,7 @@ impl Core {
         };
         self.watches.commit(&change, &mut self.outbox);
         self.calls.landed();
+        self.hosted.keyed();
         rooting || self.watches.owing() || self.calls.owed()
     }
 
@@ -624,6 +627,7 @@ impl Core {
         if self.reach_keys() {
             self.outbox.unsealed((&self.store, &mut self.broken));
             self.calls.landed();
+            self.hosted.keyed();
         }
         if self.recovery() {
             busy = true;

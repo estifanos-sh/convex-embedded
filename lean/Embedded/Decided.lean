@@ -1,9 +1,12 @@
 /-!
-# A waiting forward an update seals is refused at its barrier
+# A waiting forward goes in plain only where its audience is known keyless
 
 The model of the design for `docs/spec/storage/outbox.md, Forwarded, Twice, Late` where a call was
-laid to be forwarded with an argument no declaration sealed, and the pack installed at the relaunch
-seals it. One call, one mutation id, one original writer, held by two copies of the store
+laid to be forwarded with an argument in plain, for no declaration sealed it or its audience is
+keyless, and the pack that sends it seals the argument (`updated`). A device knows whether the
+audience is keyless only once its keys answered, which a relaunch forgets: until then the call
+waits, and keys that cannot answer refuse it (`docs/spec/mutations/online.yaml, Barrier`). One call,
+one mutation id, one original writer, held by two copies of the store
 (`docs/spec/sync/reclaim.yaml, Copies`).
 
 The deployment files one receipt of the original writer and id. The old process's forward files it by
@@ -24,9 +27,10 @@ namespace Embedded.Decided
 refusal before the deployment filed it; `eager` acknowledges the counter after the call while the
 call waits; `bare` names no counter, so a frame is never late; `passes` sends the writes made after
 the call before its answer; `converts` runs the call on the device again and sends that run as a new
-push, which the queue puts after those writes. -/
+push, which the queue puts after those writes; `blind` refuses wherever the pack seals the argument;
+`hasty` refuses while the keys have not answered; `loose` sends while they have not. -/
 inductive Rule where
-  | design | mute | early | eager | bare | passes | converts
+  | design | mute | early | eager | bare | passes | converts | blind | hasty | loose
 deriving DecidableEq, Repr
 
 inductive Filed where
@@ -43,8 +47,17 @@ def Call.over : Call → Bool
   | .ran | .refused | .unknown => true
   | _ => false
 
+/-- `none`: no keys can answer, for their slot or load failed or the deployment shows this device no
+keyring of the audience. -/
+inductive Keys where
+  | unanswered | answered | none
+deriving DecidableEq, Repr
+
 structure Copy where
   updated : Bool := false
+  keys : Keys := .unanswered
+  /-- Its keys were `none` once. -/
+  unkeyed : Bool := false
   call : Call := .forwarded
   synced : Call := .forwarded
   /-- A refusal was sent. -/
@@ -55,6 +68,10 @@ structure Copy where
 deriving DecidableEq, Repr
 
 structure World where
+  /-- The audience is keyless, for good: its members' values are plain. -/
+  keyless : Bool := false
+  /-- A forward went in plain that the sending pack seals to a keyed audience. -/
+  leaked : Bool := false
   a : Copy := {}
   b : Copy := {}
   /-- A forward was sent. -/
@@ -84,7 +101,8 @@ inductive Op where
   | run | deny
   /-- A device's refusal arrives. -/
   | refusal (d : Bool)
-  | forward (d : Bool) | relaunch (d : Bool) | fail (d : Bool) | refuse (d : Bool)
+  | forward (d : Bool) | relaunch (d : Bool) | learn (d : Bool) | lose (d : Bool)
+  | fail (d : Bool) | refuse (d : Bool)
   | hear (d : Bool) (as : Call) | tell (d : Bool)
   /-- A write the copy made after the call arrives. -/
   | write (d : Bool)
@@ -118,10 +136,16 @@ def step (r : Rule) (w : World) : Op → Option World
   | .deny => if w.sent then some (w.file r .refused) else none
   | .refusal d => if (w.get d).denies then
       some (w.file r (if r = .converts then .ran else .refused)) else none
-  | .forward d => if (w.get d).updated = false ∧ (w.get d).call = .forwarded then
-      some { w with sent := true } else none
-  | .relaunch d => some (w.set d { w.get d with updated := true })
-  | .fail d => if (w.get d).updated ∧ (w.get d).call = .forwarded then
+  | .forward d => if (w.get d).call = .forwarded ∧ ((w.get d).updated = false ∨
+        ((w.get d).keys = .answered ∧ w.keyless) ∨ (r = .loose ∧ (w.get d).keys = .unanswered)) then
+      some { w with sent := true, leaked := w.leaked || ((w.get d).updated && !w.keyless) }
+      else none
+  | .relaunch d => some (w.set d { w.get d with updated := true, keys := .unanswered })
+  | .learn d => some (w.set d { w.get d with keys := .answered })
+  | .lose d => some (w.set d { w.get d with keys := .none, unkeyed := true })
+  | .fail d => if (w.get d).updated ∧ (w.get d).call = .forwarded ∧ (r = .blind ∨
+        (r = .hasty ∧ (w.get d).keys = .unanswered) ∨ (w.get d).keys = .none ∨
+        ((w.get d).keys = .answered ∧ w.keyless = false)) then
       some (w.set d { w.get d with call := .failed }) else none
   | .refuse d => if (w.get d).call = .failed then
       some (w.set d { w.get d with denies := true }) else none
@@ -148,7 +172,7 @@ def trace (r : Rule) : World → List Op → Option World
   | w, [] => some w
   | w, o :: os => (step r w o).bind (trace r · os)
 
-def refuses (d : Bool) : List Op := [.relaunch d, .fail d, .refuse d]
+def refuses (d : Bool) : List Op := [.relaunch d, .learn d, .fail d, .refuse d]
 
 /-! ## What each other rule loses -/
 
@@ -157,8 +181,9 @@ example : ((trace .mute {} [.forward false, .deny, .hear false .refused, .run]).
     fun w => (w.a.toldRefused, w.applied)) = some (true, 1) := by decide
 
 /-- A caller hears the device's refusal of a call whose forward had run. -/
-example : ((trace .early {} [.forward false, .run, .relaunch false, .fail false,
-    .tell false]).map fun w => (w.a.toldRefused, w.applied)) = some (true, 1) := by decide
+example : ((trace .early {} [.forward false, .run, .relaunch false,
+    .learn false, .fail false, .tell false]).map
+    fun w => (w.a.toldRefused, w.applied)) = some (true, 1) := by decide
 
 /-- A write queued behind the call is acknowledged first, and the call that never ran is answered
 reclaimed. -/
@@ -178,6 +203,20 @@ example : ((trace .passes {} ([.forward false] ++ refuses false ++ [.write false
 example : ((trace .converts {} (refuses false ++ [.write false, .refusal false])).map
     (·.swapped)) = some true := by decide
 
+/-- A keyless audience's call is refused by its own device, its keys answered or not. -/
+example : ((trace .blind { keyless := true } [.relaunch false, .learn false, .fail false,
+    .refuse false, .refusal false, .hear false .refused]).map
+    fun w => (w.a.toldRefused, w.applied)) = some (true, 0) := by decide
+
+/-- So is one whose device relaunched and refuses before its keys answer. -/
+example : ((trace .hasty { keyless := true } [.relaunch false, .fail false, .refuse false,
+    .refusal false, .hear false .refused]).map
+    fun w => (w.a.toldRefused, w.applied)) = some (true, 0) := by decide
+
+/-- A device that sends before its keys answer sends in plain what the pack seals. -/
+example : ((trace .loose {} [.relaunch false, .forward false]).map (·.leaked)) = some true := by
+  decide
+
 /-! ## The design -/
 
 /-- The forward ran, its answer was lost and the app updated: the refusal is answered from the
@@ -192,8 +231,23 @@ example : ((trace .design {} ([.forward false] ++ refuses false ++ [.refusal fal
     .hear false .refused, .write false, .run, .fence false, .ack false, .run])).map
     fun w => (w.a.call, w.applied, w.swapped)) = some (.refused, 0, false) := by decide
 
+/-- Keys that cannot load refuse the call, which the deployment files. -/
+example : ((trace .design { keyless := true } [.forward false, .relaunch false, .lose false,
+    .fail false, .refuse false, .refusal false, .hear false .refused, .run]).map
+    fun w => (w.a.call, w.applied)) = some (.refused, 0) := by decide
+
+/-- A keyless audience's call relaunches, waits for its keys and runs. -/
+example : ((trace .design { keyless := true } [.relaunch false, .learn false, .forward false, .run,
+    .hear false .ran]).map fun w => (w.a.call, w.applied, w.leaked)) = some (.ran, 1, false) := by
+  decide
+
+/-- A copy whose pack seals the argument from the first, its keys answered. -/
+def Copy.checked : Copy := { updated := true, keys := .answered }
+
+/-- The call is laid by a pack that seals its argument only where the audience is known keyless. -/
 inductive Reach : World → Prop where
-  | made : Reach {}
+  | made (k : Bool) : Reach { keyless := k }
+  | plain : Reach { keyless := true, a := Copy.checked, b := Copy.checked }
   | step {w v : World} (o : Op) : Reach w → step .design w o = some v → Reach v
 
 structure Own (w : World) (c other : Copy) : Prop where
@@ -204,6 +258,9 @@ structure Own (w : World) (c other : Copy) : Prop where
   held : c.synced = .refused → c.toldRefused = true
   kept : c.synced = .ran → c.toldRan = true
   order : c.synced.over = true → c.call.over = true
+  denied : c.denies = true ∨ c.call = .failed ∨ c.synced = .failed →
+    w.keyless = false ∨ c.unkeyed = true
+  none : c.keys = .none → c.unkeyed = true
   lost : c.call = .unknown ∨ c.synced = .unknown →
     w.gone = true ∧ (w.removed = true ∨ other.synced.over = true)
 
@@ -219,26 +276,28 @@ structure Inv (w : World) : Prop where
   goes : w.gone = true → w.removed = true ∨ w.a.synced.over = true ∨ w.b.synced.over = true
   past : w.later = true → w.filed ≠ .none ∨ w.gone = true
   kept : w.swapped = false
+  plain : w.leaked = false
   a : Own w w.a w.b
   b : Own w w.b w.a
 
 set_option maxHeartbeats 0 in
 theorem step_inv {w v : World} (i : Inv w) (o : Op) (h : step .design w o = some v) : Inv v := by
-  obtain ⟨i1, i2, i3, i4, i5, i6, i7, i8, i9, i10, ⟨a1, a2, a3, a4, a5, a6, a7, a8⟩,
-    ⟨b1, b2, b3, b4, b5, b6, b7, b8⟩⟩ := i
+  obtain ⟨i1, i2, i3, i4, i5, i6, i7, i8, i9, i10, i11, ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10⟩,
+    ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9, b10⟩⟩ := i
   cases o <;> (try rename_i d; cases d) <;> (try rename_i as; cases as) <;>
     simp only [step, World.get, World.set, World.file, Bool.false_eq_true, ite_true, ite_false,
       reduceCtorEq, ne_eq, not_false_eq_true, false_and, and_true, or_false] at h <;>
     (repeat' split at h) <;>
     (try simp only [Option.some.injEq, reduceCtorEq] at h) <;> (try subst h) <;>
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩,
-      ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩⟩ <;>
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩,
+      ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩⟩ <;>
     (try simp only [Copy.lays] at *) <;> grind [Call.over]
 
 theorem reach_inv {w : World} (h : Reach w) : Inv w := by
   induction h with
-  | made => refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩,
-      ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩⟩ <;> simp [Call.over]
+  | made | plain =>
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩,
+      ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩⟩ <;> simp [Call.over, Copy.checked]
   | step o _ e i => exact step_inv i o e
 
 /-- In any order of forward runs, refusals, relaunches, cuts, resets, seals and a removal, over both
@@ -247,6 +306,18 @@ theorem once {w : World} (h : Reach w) : w.applied ≤ 1 := (reach_inv h).most
 
 /-- The call never applies after a write either copy made after it. -/
 theorem ordered {w : World} (h : Reach w) : w.swapped = false := (reach_inv h).kept
+
+/-- No forward carries in plain an argument its pack seals to a keyed audience. -/
+theorem covered {w : World} (h : Reach w) : w.leaked = false := (reach_inv h).plain
+
+/-- A device refuses a call whose argument a keyless audience leaves plain only where no keys could
+answer it. -/
+theorem honest {w : World} (h : Reach w) (k : w.keyless = true) (d : Bool)
+    (l : (w.get d).unkeyed = false) : (w.get d).denies = false := by
+  have i := reach_inv h
+  cases d
+  · have := i.a.denied; simp_all [World.get]
+  · have := i.b.denied; simp_all [World.get]
 
 /-- A caller told the call ran is told the truth, for good. -/
 theorem told_ran {w : World} (h : Reach w) (d : Bool) (t : (w.get d).toldRan = true) :
@@ -280,21 +351,25 @@ def next (w : World) (d : Bool) : List Op :=
     | .ran => .ran
     | .refused => .refused
     | .none => if w.gone then .unknown else .refused)]
+  let goes : List Op := [.forward d, .run, .hear d (match w.filed with
+    | .ran => .ran
+    | .refused => .refused
+    | .none => if w.gone then .unknown else .ran)]
   match (w.get d).call with
-  | .forwarded => .relaunch d :: .fail d :: ends
+  | .forwarded => .relaunch d :: .learn d :: if w.keyless then goes else .fail d :: ends
   | .failed => ends
   | _ => []
 
-/-- From every state, whatever the other copy did, those events end the call. No key, unlock or
-deploy is among them. -/
+/-- From every state, whatever the other copy did, those events end the call: of them only `learn`,
+the keys' answer, is no answer of the deployment to the call or step of the device's own. -/
 theorem ends {w : World} (d : Bool) :
     ∃ v, trace .design w (next w d) = some v ∧ (v.get d).call.over = true := by
-  obtain ⟨⟨u1, c1, s1, n1, r1, f1⟩, ⟨u2, c2, s2, n2, r2, f2⟩, sent, filed, gone,
+  obtain ⟨k, lk, ⟨u1, k1, q1, c1, s1, n1, r1, f1⟩, ⟨u2, k2, q2, c2, s2, n2, r2, f2⟩, sent, filed, gone,
     rem, x, y, z, ap, l, sw⟩ := w
   cases d
-  · cases filed <;> cases gone <;> cases c1 <;>
+  · cases k <;> cases filed <;> cases gone <;> cases c1 <;>
       simp [next, trace, step, World.get, World.set, World.file, Call.over]
-  · cases filed <;> cases gone <;> cases c2 <;>
+  · cases k <;> cases filed <;> cases gone <;> cases c2 <;>
       simp [next, trace, step, World.get, World.set, World.file, Call.over]
 
 end Embedded.Decided

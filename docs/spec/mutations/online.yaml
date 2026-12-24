@@ -32,21 +32,31 @@ Barrier:
     held unshown, which no `owed` watch answers until then, waits for the attach
     (sync/replication.yaml, Unaccepted). A wedged field answers `wedged`, and a call ready but for it
     is refused `EMBEDDED_INVARIANT`, as is one whose watch the deployment fails, with the failure's
-    code (fields/log.yaml, Wedged). An update of the application may seal an argument of a call that
-    waits. The step that sends a forward, one for every way a call comes back to its barrier, asks
-    the installed pack first, waiting while none is installed, and where that pack seals an argument
-    the call holds in plain it sends a refusal in the forward's place, under the call's id and
-    naming neither its function nor an argument; so no push, peer frame or failure record carries
-    the argument in plain (fields/sealed.yaml, Quoted), and the call's `rejected` revision alone
-    keeps it, in the store's encrypted files. The deployment files the refusal as the call's answer
-    unless one stands (storage/outbox.md, Twice), so a call the deployment had run is answered as it
-    ran and any other ends `EMBEDDED_REJECTED` with `data.reason` `sealed`. A forward answered
-    `EMBEDDED_INADMISSIBLE` `limitExceeded` with nothing filed is refused so too, under that code.
-    The device never runs it again, though that run might return: it would read, and follow, the
-    writes made after the call (`lean/Embedded/Decided.lean`, `ordered`).
+    code (fields/log.yaml, Wedged). A forward carries an argument the installed pack seals only in
+    plain, so only to an audience the device verified keyless (Unheld; fields/sealed.yaml,
+    Audience); an update of the application may seal one the call already holds. The step that sends
+    a forward, one for every way a call comes back to its barrier, asks both: it waits, the device's
+    later pushes and mutations behind it, while no pack is installed, the deployment is out of
+    reach, or the keys or the lookup of the audience's row are still to answer (fields/sealed.yaml,
+    Unkeyed, Looked), and the answer ends that wait: a keyless audience sends the call; a keyed one,
+    a deployment's answer that shows this device no keyring of it, or keys that cannot load, for the
+    device key's slot or their load failed (sync/keys.yaml, Slot, Unlocked), refuse it. An account
+    that leaves takes its call out of the queue, to wait for its next session (Offline), and a
+    `reset()` erases it with its store; a `clear()` keeps it, as any unsent write
+    (sync/auth/partitions.yaml, Clear). Where the call is refused the step sends a refusal in the
+    forward's place, under the call's id and naming neither its function nor an argument; so no
+    push, peer frame or failure record carries the argument in plain (fields/sealed.yaml, Quoted),
+    and the call's `rejected` revision alone keeps it, in the store's encrypted files. The
+    deployment files the refusal as the call's answer unless one stands (storage/outbox.md, Twice),
+    so a call the deployment had run is answered as it ran and any other ends `EMBEDDED_REJECTED`
+    with `data.reason` `sealed`. A forward answered `EMBEDDED_INADMISSIBLE` `limitExceeded` with
+    nothing filed is refused so too, under that code. The device never runs it again, though that
+    run might return: it would read, and follow, the writes made after the call
+    (`lean/Embedded/Decided.lean`, `ordered`, `honest`, `covered`).
   from:
     [
       Deployment,
+      fields/sealed.Unkeyed,
       principles.NoLoss,
       principles.Convex,
       sync/push.Settles,

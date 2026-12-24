@@ -452,8 +452,9 @@ Laid:
     argument (Call), waiting where the key it needs loads (Unkeyed), and it refuses
     `EMBEDDED_UNHELD`, committing nothing, at a stand-in or a mark on an argument that declaration
     does not seal; an unmarked value runs as given. A laid call is never forwarded while it holds
-    a mark, nor while the installed pack seals an argument it holds in plain: its device refuses it
-    at its barrier instead (mutations/online.yaml, Barrier).
+    a mark, nor while the installed pack seals an argument it holds in plain to an audience the
+    device has not verified keyless: it waits for that, or its device refuses it at its barrier
+    instead (mutations/online.yaml, Barrier).
   from:
     [Call, Unkeyed, Audience, errors/codes.Unheld, runtime/value.Names, principles.Authorization]
 

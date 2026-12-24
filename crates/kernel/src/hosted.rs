@@ -472,6 +472,15 @@ impl Anchored {
     }
 }
 
+/// docs/spec/mutations/online.yaml, Barrier
+enum Plain {
+    Sent,
+    Refused,
+    /// docs/spec/fields/sealed.yaml, Unkeyed, Looked
+    Waits,
+    Failed(Failure),
+}
+
 /// docs/spec/runtime/kernel.yaml, Mapped
 enum Mapped {
     Ready(Value),
@@ -651,6 +660,16 @@ impl Hosted {
     /// docs/spec/runtime/kernel.yaml, Barred
     pub(crate) fn settled(&mut self) {
         self.stirred |= !self.deferred.is_empty();
+    }
+
+    /// docs/spec/mutations/online.yaml, Barrier; docs/spec/fields/sealed.yaml, Unkeyed
+    pub(crate) fn keyed(&mut self) {
+        self.stirred |= self.forwards();
+    }
+
+    /// docs/spec/mutations/online.yaml, Barrier
+    pub(crate) fn forwards(&self) -> bool {
+        self.mutations.iter().any(Asked::forwards)
     }
 
     /// docs/spec/storage/durability.md, Sent
@@ -961,6 +980,7 @@ impl Core {
                 }
                 Err(error) if crate::handlers::crossed(&error) => {
                     self.calls.exceeded(rows);
+                    self.hosted.keyed();
                     continue;
                 }
                 _ => vec![remote::Named::Unnamed; rows.len()],
@@ -999,6 +1019,7 @@ impl Core {
                 });
             }
             self.calls.looked(mapped);
+            self.hosted.keyed();
         }
     }
 
@@ -1347,7 +1368,8 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
     fn send_mutations(&mut self, open: bool, deployed: Deployed) {
-        for asked in std::mem::take(&mut self.hosted.mutations) {
+        let mut unsent = std::mem::take(&mut self.hosted.mutations).into_iter();
+        while let Some(asked) = unsent.next() {
             #[cfg(feature = "counters")]
             self.hosted.visit();
             if self.unsent(open, deployed, &asked) {
@@ -1359,20 +1381,22 @@ impl Core {
                 continue;
             }
             // docs/spec/mutations/online.yaml, Barrier
-            let asked = if asked.forwards() {
-                let Some(handlers) = &self.handlers else {
+            let asked = match self.plain(&asked) {
+                Plain::Sent => asked,
+                Plain::Refused => asked.refusing(remote::Refusal::Sealed),
+                Plain::Waits => {
                     self.hosted.mutations.push(asked);
-                    continue;
-                };
-                if handlers.declares(&asked.path)
-                    && handlers.seals(&asked.path, &asked.args().encode())
-                {
-                    asked.refusing(remote::Refusal::Sealed)
-                } else {
-                    asked
+                    self.hosted.mutations.extend(unsent);
+                    return;
                 }
-            } else {
-                asked
+                Plain::Failed(failure) => {
+                    self.outbox.settle(
+                        (&self.store, &mut self.broken),
+                        asked.call,
+                        CoreAnswer::Failed { failure },
+                    );
+                    continue;
+                }
             };
             let asked = if matches!(asked.args, Args::Mapped(_)) {
                 asked
@@ -1386,6 +1410,52 @@ impl Core {
                 let witness = self.outbox.witness(asked.call);
                 client.mutation(asked, witness);
             }
+        }
+    }
+
+    /// docs/spec/mutations/online.yaml, Barrier; docs/spec/fields/sealed.yaml, Unkeyed
+    fn plain(&mut self, asked: &Asked) -> Plain {
+        if !asked.forwards() {
+            return Plain::Sent;
+        }
+        let seals = self.handlers.as_ref().map(|handlers| {
+            handlers.declares(&asked.path) && handlers.seals(&asked.path, &asked.args().encode())
+        });
+        if seals == Some(false) {
+            return Plain::Sent;
+        }
+        // docs/spec/sync/sealer.yaml, Stood
+        self.stand_keys();
+        let Some(handlers) = &self.handlers else {
+            return Plain::Waits;
+        };
+        let sealer = &mut self.outbox.sealer;
+        let took = crate::broken::Broken::held(self.broken.own(
+            &self.store,
+            crate::broken::Asked::Somebody,
+            &mut self.budgets.hosted,
+            |step| Ok(handlers.keyless((step, sealer), &asked.path, asked.args())),
+        ));
+        match took {
+            Err(error) => Plain::Failed(Failure::from(error.unwrap_or(StorageError::Ended))),
+            Ok(Ok(true)) => Plain::Sent,
+            Ok(Ok(false)) => Plain::Refused,
+            Ok(Err(_)) if !self.reaches() => Plain::Waits,
+            Ok(Err(unsealed)) => match unsealed.unready {
+                Some(loading) if self.calls.parks(&loading) == crate::calls::Parks::Parked => {
+                    self.send_lookups();
+                    Plain::Waits
+                }
+                None if self.outbox.sealer.loaded()
+                    && !matches!(
+                        unsealed.failure.code.as_deref(),
+                        Some("EMBEDDED_UNHELD" | "EMBEDDED_SEALED")
+                    ) =>
+                {
+                    Plain::Failed(*unsealed.failure)
+                }
+                _ => Plain::Refused,
+            },
         }
     }
 

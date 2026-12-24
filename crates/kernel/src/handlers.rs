@@ -1049,6 +1049,20 @@ impl Handlers {
             .is_none_or(|declared| !declared.sealed.is_empty())
     }
 
+    /// docs/spec/mutations/online.yaml, Barrier; docs/spec/fields/sealed.yaml, Unkeyed
+    pub(crate) fn keyless(
+        &self,
+        (step, sealer): (&storage::Step<'_>, &mut crate::sealer::Sealer),
+        name: &str,
+        args: &Value,
+    ) -> Result<bool, crate::sealer::Unsealed> {
+        let Some(function) = self.registry.get(canonical(name)) else {
+            return Ok(false);
+        };
+        let declared = self.registry.declared(function).map_err(Failure::from)?;
+        sealer.keyless_arguments(step, &declared.sealed, args)
+    }
+
     /// docs/spec/fields/sealed.yaml, Laid; docs/spec/storage/outbox.md, Parked
     pub(crate) fn seal_laid(
         &self,
@@ -1216,10 +1230,13 @@ impl Handlers {
                     .sealed
                     .iter()
                     .any(|arg| args.get(&arg.name).is_some())
-                    && !cx
-                        .sealer
-                        .keyless_arguments(store, &declared.sealed, &args)
-                        .map_err(Refused::from)?;
+                    && !match cx.sealer.keyless_arguments(store, &declared.sealed, &args) {
+                        Err(crate::sealer::Unsealed {
+                            unready: Some(Unready::Unmapped(_)),
+                            ..
+                        }) => false,
+                        keyless => keyless.map_err(Refused::from)?,
+                    };
                 let fault = authored(StorageError::Unheld(format!(
                     "mutation argument references a hosted {tables} id that is not disclosed locally"
                 )));

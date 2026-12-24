@@ -949,6 +949,7 @@ impl Core {
         if reached != self.reaches() {
             self.calls.landed();
             self.hosted.settled();
+            self.hosted.keyed();
         }
     }
 
