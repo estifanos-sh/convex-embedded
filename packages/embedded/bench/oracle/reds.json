@@ -11326,5 +11326,32 @@
     "gate": "runs of a forwarded call a restored copy of its store sends once the first wrote on",
     "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
     "cause": "a restored copy opens under a fresh writer, so a waiting call with nothing queued past it names no counter (docs/spec/storage/outbox.md, Late), and once the first device's later writes retired its receipt the deployment runs the copy's forward as a first one: 2 runs where the bound is 1. Main 5db4f9d5, whose forwards name no counter at all, counts the same 2. The fix keeps the counter in the call's outbox entry, a saved format"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # pages:editTitle:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "save",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "revert",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "title",
+        "at": 0,
+        "page": 0
+      }
+    ],
+    "entropy": 181,
+    "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+    "cause": "seed 181: a savepoint the deployment answered holds the page's space by its hosted id, and the restore's run patches it over the row as written, so the row names its space by an id no membership row is filed by, its member lookup by index misses, and the next title edit is refused NOT_FOUND to the page's owner (docs/spec/storage/ids.md, Reached)"
   }
 ]
