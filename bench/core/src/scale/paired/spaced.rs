@@ -54,6 +54,8 @@ type Part = fn(&str, &str, &Path) -> Result<Vec<String>, String>;
 const BEHIND_RED: &str = "a member types into the text they are shown while an earlier write waits for their device's keys, and another member's mark lands before the keystroke runs, their app closed and opened between or not: the deployment keeps that mark, and keeps the keystroke or their device its refusal (storage/outbox.md, Parked; fields/base.yaml, Landed, Restart; principles.yaml, NoLoss)";
 /// The emptied part's verdict text.
 const EMPTIED_RED: &str = "a member types into the text they are shown while an earlier write waits for their device's keys, another member's mark lands on their device, and their app empties its store, as it opens or in place before it closes and opens again: the deployment keeps that mark, and keeps the keystroke or their device its refusal (fields/base.yaml, Landed, Restart; storage/outbox.md, Crossed; principles.yaml, NoLoss)";
+/// The pinned part's verdict text.
+const PINNED_RED: &str = "a member writes a row's text and its nested list offline while another member's mark lands in the text, and returns, their link dropping again after any frame that brings the row or none: once everything settles their page shows both marks (fields/log.yaml, Unrendered; fields/merge.yaml, Holds; principles.yaml, Events)";
 /// The respanned part's verdict text.
 const RESPANNED_RED: &str = "a member types twice while another member's mark stands in the row and not in the chunks their device holds, their core opened again between: the second, typed into the fold as the first was, lands (fields/base.yaml, Trailed, Restart; principles.yaml, NoLoss)";
 /// The raced part's verdict text.
@@ -1018,6 +1020,143 @@ fn raced(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     }
     Ok(faults)
 }
+
+/// A row holding a text beside a nested list, each device following the list by its log and the text
+/// by its chunks, so the row renders both together (docs/spec/fields/log.yaml, Unrendered). Bob is
+/// the member whose device the rows below watch.
+struct Beside {
+    world: World,
+    row: Value,
+    note: Value,
+    items: u8,
+}
+
+/// The watch of the note a call of the row reads.
+const NAMED: u32 = 43;
+
+impl Beside {
+    fn open(pack: &str, program: &str, dir: &Path) -> Result<Self, String> {
+        let mut world = World::open(program)?;
+        for (user, session) in [("alice", 1), ("bob", 2)] {
+            let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+            peer.token = token(user);
+            peer.boot()?;
+            world.peers.push(peer);
+        }
+        world.settle_within(ROUNDS)?;
+        let ids = (world.socket).write("kinds:own", &serde_json::json!({ "run": "beside" }))?;
+        let id = |name: &str| ids[name].as_str().map(|id| Value::String(id.to_owned()));
+        let (row, note) = (id("row").zip(id("first"))).ok_or("kinds:own returned no ids")?;
+        for at in 0..2 {
+            let peer = world.peer_mut(at)?;
+            let provider = peer.provider;
+            peer.driven.published = Some(Vec::new());
+            let watch = |watch, name, args: &Value| CoreInput::Watch {
+                watch,
+                provider,
+                request: request(CallKind::Query, name, args),
+                hosted: true,
+            };
+            let run = object(&[("run", Value::String("beside".to_owned()))]);
+            peer.driven.drive(vec![
+                watch(TYPED, "kinds:get", &run),
+                watch(NAMED, "notes:whole", &object(&[("id", note.clone())])),
+            ])?;
+        }
+        world.settle_within(ROUNDS)?;
+        let mut beside = Self {
+            world,
+            row,
+            note,
+            items: 0,
+        };
+        let seed = (0..4)
+            .map(|k| format!("p{k} {}", "lorem ipsum ".repeat(16).trim_end()))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        beside.put(0, Some(seed), true)?;
+        beside.world.settle_within(ROUNDS)?;
+        for by in 0..2 {
+            let text = beside.marked(by, 1)?;
+            beside.put(by, Some(text), true)?;
+            beside.world.settle_within(ROUNDS)?;
+        }
+        Ok(beside)
+    }
+
+    fn marked(&self, by: usize, round: u32) -> Result<String, String> {
+        marked(&shown_text(&self.world, by)?, by, round)
+            .ok_or_else(|| "no paragraph to mark".to_owned())
+    }
+
+    /// Device `by` writes the row's text, its nested list grown by one item, or both, as one call.
+    fn put(&mut self, by: usize, text: Option<String>, grows: bool) -> Result<String, String> {
+        let mut fields = vec![("id", self.row.clone()), ("by", self.note.clone())];
+        fields.extend(text.map(|text| ("text", Value::String(text))));
+        if grows {
+            self.items += 1;
+            let items = (0..self.items).map(|n| object(&[("n", Value::Float64(f64::from(n)))]));
+            fields.push(("deep", object(&[("items", Value::Array(items.collect()))])));
+        }
+        let landed = self.world.peer(by)?.driven.landed;
+        let (_, answered) = called(&mut self.world, by, "kinds:put", &object(&fields), landed)?;
+        Ok(answered)
+    }
+
+    /// The faults, none when the deployment's text holds each of `marks` once and both devices show it.
+    fn faults(&mut self, world: &str, marks: &[&str]) -> Result<Vec<String>, String> {
+        let kept = json(&self.row).ok_or("the row's id is no JSON")?;
+        let deployment = (self.world.socket.rows("kinds")?.into_iter())
+            .find(|held| held["_id"] == kept)
+            .and_then(|held| held["text"].as_str().map(str::to_owned))
+            .ok_or("the deployment holds no text of the row")?;
+        let mut faults = parted(&self.world, &deployment, &["alice", "bob"]);
+        for mark in marks {
+            let times = deployment.matches(mark).count();
+            if times != 1 {
+                faults.push(format!(
+                    "the deployment holds {mark} {times} times: {deployment:?}"
+                ));
+            }
+        }
+        Ok(faults
+            .into_iter()
+            .map(|fault| format!("{world}: {fault}"))
+            .collect())
+    }
+}
+
+/// Bob writes a [`Beside`] row's text and list offline while Alice's mark lands in the text, and his
+/// device takes up to [`BROUGHT`] frames of his return before his link drops once more: once all
+/// settles his page shows both marks.
+fn pinned(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for frames in 0..=BROUGHT {
+        let mut beside = Beside::open(pack, program, &dir.join(format!("pinned-{frames}")))?;
+        beside.world.network(1, false)?;
+        let hers = beside.marked(0, 2)?;
+        beside.put(0, Some(hers), true)?;
+        while stepped(&mut beside.world, 0)? {}
+        let bob = beside.world.peer_mut(1)?;
+        bob.online = true;
+        (bob.driven).drive(vec![CoreInput::Network { online: true }])?;
+        for _ in 0..frames {
+            stepped(&mut beside.world, 1)?;
+        }
+        beside.world.network(1, false)?;
+        let his = beside.marked(1, 2)?;
+        beside.put(1, Some(his), true)?;
+        beside.world.network(1, true)?;
+        beside.world.settle_within(ROUNDS)?;
+        let world = format!("{frames} frames");
+        faults.extend(beside.faults(&world, &["[w0r1]", "[w1r1]", "[w0r2]", "[w1r2]"])?);
+        beside.world.socket.close();
+    }
+    Ok(faults)
+}
+
+/// The most frames of a return the pinned part takes: the last brings the row's page.
+const BROUGHT: usize = 6;
 
 /// Both members type at the end of one block at once, for [`TWO`] rounds. The faults, none when no
 /// device lists a refused write, since the deployment refused none ([`NOTICED`]).
@@ -4301,10 +4440,12 @@ fn parted(world: &World, deployment: &str, users: &[&str]) -> Vec<String> {
             let shown = match latest {
                 Some(Some(CoreAnswer::Returned { value })) => match Value::decode(value).ok() {
                     Some(Value::String(text)) => Some(text),
-                    Some(Value::Object(note)) => match note.get("plain") {
-                        Some(Value::String(text)) => Some(text.clone()),
-                        _ => None,
-                    },
+                    Some(Value::Object(note)) => {
+                        match note.get("plain").or_else(|| note.get("text")) {
+                            Some(Value::String(text)) => Some(text.clone()),
+                            _ => None,
+                        }
+                    }
                     _ => None,
                 },
                 _ => None,
@@ -4334,7 +4475,7 @@ fn shown_text(world: &World, at: usize) -> Result<String, String> {
         .find_map(|publication| match &publication.answer {
             Some(CoreAnswer::Returned { value }) => match Value::decode(value).ok()? {
                 Value::String(text) => Some(text),
-                Value::Object(note) => match note.get("plain") {
+                Value::Object(note) => match note.get("plain").or_else(|| note.get("text")) {
                     Some(Value::String(text)) => Some(text.clone()),
                     _ => None,
                 },
@@ -6917,6 +7058,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("holder") => Some((holder as Part, HOLDER_RED)),
         Some("raced") => Some((raced as Part, RACED_RED)),
         Some("respanned") => Some((respanned as Part, RESPANNED_RED)),
+        Some("pinned") => Some((pinned as Part, PINNED_RED)),
         Some("projection") => Some((projection as Part, PROJECTION_RED)),
         Some("reopened") => Some((reopened as Part, REOPENED_RED)),
         Some("reoffline") => Some((reoffline as Part, REOFFLINE_RED)),
@@ -6955,7 +7097,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|raced|respanned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };

@@ -58,7 +58,7 @@ export const write = replicated.internalMutation({
 });
 
 /**
- * Fields of the row written whole, each its argument declares, from a handler that also reads the
+ * Fields of the row written whole, each its argument declares save `deep`, from a handler that also reads the
  * note `by`: a device that was not handed the note cannot run it, so the deployment decides the call.
  */
 export const put = replicated.mutation({
@@ -68,6 +68,7 @@ export const put = replicated.mutation({
     text: v.optional(e.text()),
     set: v.optional(e.set(v.number())),
     order: v.optional(e.list(v.id("notes"))),
+    deep: v.optional(v.any()),
     map: v.optional(
       e.object(
         v.object({
