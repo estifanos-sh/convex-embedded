@@ -753,9 +753,9 @@ impl Rooms {
                     stream
                         .lend_in(event, |stream, order| {
                             if let Some((mutation, rejected)) = settlement {
-                                order.room.answered(&principal.writer, principal.counter);
                                 order.room.claims_mut().settle(mutation, rejected);
                                 if !rejected {
+                                    order.room.answered(&principal.writer, principal.counter);
                                     return;
                                 }
                             }

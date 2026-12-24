@@ -722,12 +722,13 @@ Unproved:
 Kept:
   rule: >-
     A verdict goes round the tree once as it is heard and is then kept by no end in memory, only as
-    what the end decided of the frame it holds: the frame's record with its verdict beside
+    what the end decided of the frame it holds: the frame's record with its verdicts beside
     it. A `rejected` stays past its frame's prune (Forked), as the frame's author, turn and
-    verdict alone, until every device the room's logs seat, the frame's author and the end aside,
-    holds it: one it heard the verdict from, or one that said it holds it. An end that takes a
+    verdicts alone, until every device the room's logs seat, the frame's author and the end aside,
+    holds every unit they list: one it heard them from, or one that said it holds them. An end that takes a
     verdict a link brought, holds it already, or let its frame go and takes that turn no more,
-    answers that link `Holds` with the frame's author and turn, and a verdict sent counts for
+    answers that link `Holds` with the frame's author, turn and the verdict's units, which stands for
+    no other verdict of the frame, and a verdict sent counts for
     nothing until that answer comes, for its bytes may never arrive (a link closing after the send,
     a turn's handle unlinked as it drains), so a lost verdict is sent again at the next link to that
     device and no end retires it before every seated device holds it. A member away while it went
@@ -739,7 +740,7 @@ Kept:
 
 Early:
   rule: >-
-    A verdict heard before its frame is kept only beside that frame waiting at the end, one a frame,
+    A verdict heard before its frame is kept only beside that frame waiting at the end
     and goes round as the frame places; one whose frame the end neither holds nor has waiting is
     dropped, for whoever streams the frame sends its verdict after it, so what verdicts make an end
     hold is bounded by the frames it holds.
@@ -848,10 +849,33 @@ Withdrawn:
 Listed:
   rule: >-
     A room frame's `rejected` names each unit by the op index of its first write in the frame's
-    body, ascending and never empty, and its signature is over the room verdict's tag, the frame's
-    digest and that list, so a relayer neither adds a unit nor leaves one out; a device that no
-    longer holds the frame's body signs none.
+    body, ascending and never empty, and its signature is over the room verdict's tag, the
+    frame's digest and that list, so a relayer neither adds a unit nor leaves one out. An index
+    names the unit of the write it points at, and one past the body names none. A device that
+    holds no body of the frame signs none.
   from: [Withdrawn, Signed, principles.Authorization]
+
+Joined:
+  rule: >-
+    An end withdraws the units every `rejected` it heard of a room frame lists, whichever device
+    of the author's account signed each and in whatever order they came, so ends that heard the
+    same ones show the same rows. It keeps and sends on one that lists a unit no kept one does,
+    drops any other, and where it holds no body to name units by compares the indexes alone
+    (`lean/Embedded/Rejected.lean`, `union_shows`, `kept_shows`, `two_lists`, `sibling_signs`).
+  from: [Listed, Kept, principles.Deterministic]
+  lean:
+    - Embedded.Rejected.union_shows
+    - Embedded.Rejected.kept_shows
+    - Embedded.Rejected.two_lists
+    - Embedded.Rejected.sibling_signs
+
+Unsigned:
+  rule: >-
+    An own room frame whose record its deployment refused stays owed (Forked), its body kept,
+    until the commit that signs its `rejected`: a room seated over an own owed frame that no
+    queued push names signs it then, so a device that stops between the refusal and the signing
+    still takes the frame back.
+  from: [Listed, Forked, principles.NoLoss]
 
 Moved:
   rule: >-
@@ -2064,7 +2088,7 @@ Forked:
     verdict kept until every seated device holds it (Kept); a frame that moves a row goes as
     any other once decided, and a frame of the end's own record stays until the record's answer
     comes, a verdict owed on it (Kept), its record flagged owed from the commit that frames it until
-    the commit that settles the record's push, which clears the flag; of a
+    the commit that settles the record's push applied or signs its `rejected` (Unsigned); of a
     convicted device the proof, its frames below the cut and the headers an undecided held frame
     names, dropping every body at or past the cut at the conviction and the proof once the account
     log removes the device; and of a removed device nothing, its entry leaving its `hello` vector

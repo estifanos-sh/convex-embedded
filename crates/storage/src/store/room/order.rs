@@ -1371,6 +1371,18 @@ impl Room {
             .is_some_and(|held| held.principal == Principal::Owed)
     }
 
+    /// docs/spec/sync/peers.yaml, Unsigned
+    #[must_use]
+    pub fn unsigned(&self, queued: &BTreeSet<[u8; 32]>) -> Vec<([u8; 17], u64)> {
+        self.frames
+            .range((self.me, 0)..=(self.me, u32::MAX))
+            .filter(|(_, held)| {
+                held.principal == Principal::Owed && !queued.contains(&held.header.digest)
+            })
+            .map(|(_, held)| (held.header.writer, held.header.counter))
+            .collect()
+    }
+
     /// docs/spec/sync/peers.yaml, Kept
     pub fn owe(&mut self, author: Author, turn: u32) {
         self.restate((author, turn), Principal::Named, Principal::Owed);
@@ -1493,8 +1505,25 @@ impl Room {
             .collect()
     }
 
+    /// docs/spec/sync/peers.yaml, Joined
+    #[must_use]
+    pub fn adds(&self, key: (Author, u32), units: &[u32], told: Option<&BTreeSet<u32>>) -> bool {
+        let Some(held) = self.frames.get(&key) else {
+            return false;
+        };
+        if held.writes.is_empty() {
+            return told.is_none_or(|told| units.iter().any(|op| !told.contains(op)));
+        }
+        units.iter().any(|op| {
+            usize::try_from(*op)
+                .ok()
+                .and_then(|op| held.writes.get(op))
+                .is_some_and(|write| !self.withdrawn(write.unit(), key))
+        })
+    }
+
     /// docs/spec/sync/peers.yaml, Withdrawn
-    pub fn withdraw(&mut self, key: (Author, u32), units: &[u32]) {
+    pub fn withdraw(&mut self, key: (Author, u32), units: &BTreeSet<u32>) {
         let Some(held) = self.frames.get_mut(&key) else {
             return;
         };

@@ -53,7 +53,7 @@ pub struct Kept {
     pub author: u64,
     pub turn: u32,
     pub frame: Option<Vec<u8>>,
-    pub verdict: Option<Verdict>,
+    pub verdicts: Vec<Verdict>,
     pub owed: bool,
 }
 
@@ -106,9 +106,10 @@ impl Stored {
             .map(|kept| {
                 kept.frame.as_ref().map_or_default(Vec::len)
                     + kept
-                        .verdict
-                        .as_ref()
-                        .map_or_default(|verdict| 64 + 4 * verdict.units.len())
+                        .verdicts
+                        .iter()
+                        .map(|verdict| 64 + 4 * verdict.units.len())
+                        .sum::<usize>()
             })
             .sum();
         let facts: usize = self.facts.iter().map(|(_, entry)| entry.len()).sum();
@@ -166,7 +167,7 @@ fn signed_decode(input: &mut Reader<'_>, room: &str) -> Result<(Header, [u8; 64]
 }
 
 /// docs/spec/storage/durability.md, Savepoint
-pub type Restored = (BTreeSet<Author>, Vec<(Author, u32)>);
+pub type Restored = (BTreeSet<Author>, Vec<((Author, u32), BTreeSet<u32>)>);
 
 /// docs/spec/storage/durability.md, Marker
 type Body = (Header, [u8; 64], Option<Vec<Named>>);
@@ -220,7 +221,7 @@ impl Order<'_, '_> {
 
     /// docs/spec/storage/durability.md, Marker
     #[must_use]
-    pub fn kept(&self, key: (Author, u32), verdict: Option<Verdict>) -> Kept {
+    pub fn kept(&self, key: (Author, u32), verdicts: Vec<Verdict>) -> Kept {
         let frame = self
             .room
             .held(key.0, key.1)
@@ -235,7 +236,7 @@ impl Order<'_, '_> {
             author: key.0.packed(),
             turn: key.1,
             frame,
-            verdict,
+            verdicts,
             owed: self.room.owed(key.0, key.1),
         }
     }
@@ -314,9 +315,11 @@ impl Order<'_, '_> {
             if kept.owed {
                 self.room.owe(key.0, key.1);
             }
-            if let Some(verdict) = &kept.verdict {
-                verdicts.push(key);
-                self.room.withdraw(key, &verdict.units);
+            if !kept.verdicts.is_empty() {
+                let units = kept.verdicts.iter().flat_map(|verdict| &verdict.units);
+                let units: BTreeSet<u32> = units.copied().collect();
+                self.room.withdraw(key, &units);
+                verdicts.push((key, units));
             }
         }
         self.room.proved();

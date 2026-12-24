@@ -4,7 +4,7 @@ use storage::room::{Keep, Order, Room, Taken, Verdict};
 
 use super::reading::{Draft, Effect};
 use super::types::{Message, Principal, statement};
-use super::{Author, BTreeMap, BTreeSet, Frame, Greeted, Header, Moved, Out, Stream};
+use super::{Author, BTreeMap, Frame, Greeted, Header, Moved, Out, Stream, digest};
 
 impl Stream {
     /// docs/spec/sync/peers.yaml, Forked
@@ -36,7 +36,11 @@ impl Draft<'_> {
                 turn,
                 verdict,
             } => self.heard(order, link, (author, turn), verdict),
-            Message::Holds { author, turn } => self.told_by(order, link, author, turn),
+            Message::Holds {
+                author,
+                turn,
+                units,
+            } => self.told_by(order, link, (author, turn), &units),
             Message::Lane { up } => self.out.edit(Effect::Lane(link, up)),
             Message::Carried { replica, push } => self.out.edit(Effect::Handed(replica, push)),
             Message::Delete { deletion } => {
@@ -235,7 +239,7 @@ impl Draft<'_> {
             .iter()
             .filter(|((author, turn), told)| {
                 self.vector(link, *author).is_some_and(|held| *turn < held)
-                    && !told.contains(&far.author)
+                    && !told.held(far.author)
             })
             .map(|(key, _)| *key)
             .collect();
@@ -249,25 +253,22 @@ impl Draft<'_> {
         if !self.told.contains_key(&(author, turn)) || !self.reaches(order.room, link) {
             return;
         }
-        let Some(verdict) = order.facts.verdict(author, turn) else {
-            return;
-        };
-        self.out.push(Out::Send {
-            link,
-            message: Box::new(Message::Rejected {
-                author,
-                turn,
-                verdict,
-            }),
-        });
+        for verdict in order.facts.verdicts(author, turn) {
+            self.out.push(Out::Send {
+                link,
+                message: Box::new(Message::Rejected {
+                    author,
+                    turn,
+                    verdict,
+                }),
+            });
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Kept
     pub(super) fn verdicted(&self, order: &mut Order<'_, '_>, author: Author, turn: u32) {
-        if self.told.contains_key(&(author, turn))
-            && let Some(verdict) = order.facts.verdict(author, turn)
-        {
-            order.room.withdraw((author, turn), &verdict.units);
+        if let Some(told) = self.told.get(&(author, turn)) {
+            order.room.withdraw((author, turn), &told.units);
         }
     }
 
@@ -306,7 +307,7 @@ impl Draft<'_> {
         let owed = self
             .members
             .authors()
-            .any(|device| *device != me && *device != key.0 && !told.contains(device));
+            .any(|device| *device != me && *device != key.0 && !told.held(*device));
         if owed || order.room.header(key.0, key.1).is_some() {
             return;
         }
@@ -322,15 +323,16 @@ impl Draft<'_> {
         (author, turn): (Author, u32),
         verdict: Verdict,
     ) {
-        let Some(digest) = self.received(order, link, (author, turn)) else {
+        let Some(digest) = self.received(order, link, (author, turn), &verdict.units) else {
             return;
         };
         let said = statement(&digest, &verdict.units);
         if !self.vouched(link, author, &said, &verdict.signature) {
             return;
         }
+        let units = verdict.units.clone();
         self.deciding(order, Some(link), (author, turn), verdict);
-        self.acknowledge(link, author, turn);
+        self.acknowledge(link, (author, turn), &units);
     }
 
     /// docs/spec/sync/peers.yaml, Kept
@@ -339,16 +341,17 @@ impl Draft<'_> {
         order: &Order<'_, '_>,
         link: u32,
         (author, turn): (Author, u32),
+        units: &[u32],
     ) -> Option<[u8; 32]> {
         if author == order.room.me() {
             return None;
         }
         let Some((header, _)) = order.room.header(author, turn) else {
             if self.told.contains_key(&(author, turn)) {
-                self.told_by(order, link, author, turn);
-                self.acknowledge(link, author, turn);
+                self.told_by(order, link, (author, turn), units);
+                self.acknowledge(link, (author, turn), units);
             } else if order.room.past(author, turn) {
-                self.acknowledge(link, author, turn);
+                self.acknowledge(link, (author, turn), units);
             } else {
                 self.counts.dropped += 1;
             }
@@ -371,32 +374,45 @@ impl Draft<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Kept
-    pub(super) fn acknowledge(&mut self, link: u32, author: Author, turn: u32) {
+    fn acknowledge(&mut self, link: u32, (author, turn): (Author, u32), units: &[u32]) {
         self.out.push(Out::Send {
             link,
-            message: Box::new(Message::Holds { author, turn }),
+            message: Box::new(Message::Holds {
+                author,
+                turn,
+                units: units.to_vec(),
+            }),
         });
     }
 }
 
 impl Draft<'_> {
-    /// docs/spec/sync/peers.yaml, Verdict
-    fn decided(
+    /// docs/spec/sync/peers.yaml, Unsigned
+    pub(super) fn unsigned(
         &mut self,
-        order: &Order<'_, '_>,
-        from: Option<u32>,
-        (author, turn): (Author, u32),
-    ) -> bool {
-        let new =
-            !self.told.contains_key(&(author, turn)) && order.room.header(author, turn).is_some();
-        if new {
-            self.counts.verdicts += 1;
-            self.told.insert((author, turn), BTreeSet::new());
+        order: &mut Order<'_, '_>,
+        queued: &[(String, Vec<storage::room::Pushed>)],
+    ) {
+        let queued = queued
+            .iter()
+            .flat_map(|(_, frames)| frames)
+            .map(|frame| digest(&self.name, &frame.header))
+            .collect();
+        let refused = order.room.unsigned(&queued);
+        let Some(seed) = (!refused.is_empty())
+            .then(|| seal::Seed::take(self.secret.to_vec()))
+            .flatten()
+        else {
+            return;
+        };
+        for (writer, counter) in refused {
+            let principal = Principal {
+                writer,
+                counter,
+                ..Principal::default()
+            };
+            self.refused(order, principal, &mut |said| seed.said(said));
         }
-        if let Some(from) = from {
-            self.told_by(order, from, author, turn);
-        }
-        new
     }
 
     /// docs/spec/sync/peers.yaml, Withdrawn; docs/spec/sync/keys.yaml, Slot
@@ -416,6 +432,7 @@ impl Draft<'_> {
             self.deciding(order, None, (author, turn), Verdict { units, signature });
         }
         order.room.answered(&principal.writer, principal.counter);
+        self.kept.insert((author, turn));
     }
 
     fn deciding(
@@ -424,25 +441,38 @@ impl Draft<'_> {
         from: Option<u32>,
         (author, turn): (Author, u32),
         verdict: Verdict,
-    ) -> bool {
-        if !self.decided(order, from, (author, turn)) {
-            return false;
+    ) {
+        let key = (author, turn);
+        let units = verdict.units.clone();
+        let mut told = self.told.get(&key).cloned();
+        if order
+            .room
+            .adds(key, &units, told.as_ref().map(|told| &told.units))
+        {
+            let mut verdicts = self.rejection(order, key);
+            verdicts.push(verdict.clone());
+            let told = told.get_or_insert_default();
+            told.units.extend(&units);
+            self.counts.verdicts += 1;
+            order.room.withdraw(key, &told.units);
+            self.told.insert(key, told.clone());
+            order.facts.keep(&Keep {
+                frames: vec![order.kept(key, verdicts)],
+                facts: Vec::new(),
+            });
+            self.broadcast(
+                order.room,
+                from,
+                &Message::Rejected {
+                    author,
+                    turn,
+                    verdict,
+                },
+            );
         }
-        order.room.withdraw((author, turn), &verdict.units);
-        order.facts.keep(&Keep {
-            frames: vec![order.kept((author, turn), Some(verdict.clone()))],
-            facts: Vec::new(),
-        });
-        self.broadcast(
-            order.room,
-            from,
-            &Message::Rejected {
-                author,
-                turn,
-                verdict,
-            },
-        );
-        true
+        if let Some(from) = from {
+            self.told_by(order, from, key, &units);
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Sent
@@ -462,15 +492,15 @@ impl Draft<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Kept
-    pub(super) fn told_by(&mut self, order: &Order<'_, '_>, link: u32, author: Author, turn: u32) {
+    fn told_by(&mut self, order: &Order<'_, '_>, link: u32, key: (Author, u32), units: &[u32]) {
         let far = self.links.get(&link).map(|far| far.author);
-        let Some(told) = self.told.get_mut(&(author, turn)) else {
+        let Some(told) = self.told.get_mut(&key) else {
             return;
         };
         if let Some(far) = far {
-            told.insert(far);
+            told.hold(far, units);
         }
-        self.retire(order, (author, turn));
+        self.retire(order, key);
     }
 }
 

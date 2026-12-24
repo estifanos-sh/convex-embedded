@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "withdrawn units",
-  "gate": "withdrawn died: a refused frame falls at a member once its author, killed between the refusal and the signing, opens again",
-  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-  "cause": "the commit that takes the refusal clears the frame's owed flag and a later one signs its verdict, so an app killed between the two never signs (crates/storage/src/store/remote/settle.rs, push_frames_settle; docs/spec/sync/peers.yaml, Verdict)"
-}

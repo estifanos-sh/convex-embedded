@@ -253,6 +253,7 @@ impl Txn<'_> {
             settlement.mutation_id,
             settlement.expected_commit_seq,
             settling,
+            true,
         )?;
         Ok(projection)
     }
@@ -640,6 +641,7 @@ impl Txn<'_> {
             settlement.mutation_id,
             settlement.expected_commit_seq,
             settling,
+            false,
         )?;
         Ok(AuthoritativeApplyResult {
             committed,
@@ -657,6 +659,7 @@ impl Txn<'_> {
         op_id: &str,
         commit_seq: i64,
         settling: &super::super::revision::Subject<'_>,
+        applied: bool,
     ) -> Result<(), StorageError> {
         if let Some(envelope) = settling.envelope {
             self.origin_removed_release(
@@ -674,7 +677,7 @@ impl Txn<'_> {
         self.origin_delete_held(OriginKind::PushReads, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushShown, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushReplayed, op_id.as_bytes())?;
-        self.push_frames_settle(op_id)?;
+        self.push_frames_settle(op_id, applied)?;
         self.origin_delete_held(OriginKind::PushWritten, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushSealed, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushAllocated, op_id.as_bytes())?;
@@ -682,15 +685,15 @@ impl Txn<'_> {
         self.queued_drain()
     }
 
-    /// docs/spec/sync/peers.yaml, Own
-    fn push_frames_settle(&self, op_id: &str) -> Result<(), StorageError> {
+    /// docs/spec/sync/peers.yaml, Own, Unsigned
+    fn push_frames_settle(&self, op_id: &str, applied: bool) -> Result<(), StorageError> {
         let frames = self.queued_frames(op_id)?;
         if frames.is_empty() {
             return Ok(());
         }
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            for pushed in &frames {
+            for pushed in frames.iter().filter(|_| applied) {
                 let header = sequence::room::Header::decode(&pushed.header, [0; 32])
                     .map_err(|refusal| StorageError::unread("a pushed frame's header", &refusal))?;
                 let author =

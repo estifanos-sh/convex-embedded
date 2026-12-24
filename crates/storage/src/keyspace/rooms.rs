@@ -30,6 +30,14 @@ fn corrupt() -> StorageError {
     )
 }
 
+/// docs/spec/sync/peers.yaml, Kept
+fn verdicts(kept: Option<&[u8]>) -> Result<Vec<Verdict>, StorageError> {
+    kept.map_or_else(
+        || Ok(Vec::new()),
+        |kept| Reader::whole(kept, |input| input.list(&mut Verdict::decode)).map_err(|_| corrupt()),
+    )
+}
+
 impl Keys<'_> {
     fn room_prefix(&self, table: Table, identity: &str, room: &str) -> Result<Key, StorageError> {
         Ok(self
@@ -74,22 +82,22 @@ impl Keys<'_> {
             .room_prefix(Table::RoomFrames, identity, room)?
             .ordinal(kept.author)
             .ordinal(u64::from(kept.turn));
-        if kept.frame.is_none() && kept.verdict.is_none() {
+        if kept.frame.is_none() && kept.verdicts.is_empty() {
             self.delete(key);
             return Ok(());
         }
         let frame = kept.frame.as_deref().unwrap_or_default();
         let flags =
             if kept.frame.is_some() { FRAMED } else { 0 } | if kept.owed { OWED } else { 0 };
-        let verdict = kept.verdict.as_ref().map(|verdict| {
+        let verdicts = (!kept.verdicts.is_empty()).then(|| {
             let mut out = value::Writer::new();
-            verdict.encode(&mut out);
+            out.list(&kept.verdicts, &mut |out, verdict| verdict.encode(out));
             out.finish()
         });
         let record = Record::with_capacity(frame.len() + 80)
             .int(flags)
             .bytes(frame)
-            .opt_bytes(verdict.as_deref());
+            .opt_bytes(verdicts.as_deref());
         self.write(key, record.into_bytes());
         Ok(())
     }
@@ -114,35 +122,32 @@ impl Keys<'_> {
             return Ok(());
         }
         let frame = values.bytes()?;
-        let verdict = values.opt_bytes()?;
+        let verdicts = values.opt_bytes()?;
         let record = Record::with_capacity(frame.len() + 80)
             .int(flags & !OWED)
             .bytes(frame)
-            .opt_bytes(verdict);
+            .opt_bytes(verdicts);
         self.write(key, record.into_bytes());
         Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Kept
-    pub(crate) fn room_verdict(
+    pub(crate) fn room_verdicts(
         &self,
         identity: &str,
         room: &str,
         (author, turn): (u64, u32),
-    ) -> Result<Option<Verdict>, StorageError> {
+    ) -> Result<Vec<Verdict>, StorageError> {
         let Some(prefix) = self.room_held(Table::RoomFrames, identity, room)? else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let Some(bytes) = self.read(prefix.ordinal(author).ordinal(u64::from(turn)))? else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let mut values = Values::new(&bytes);
         values.int()?;
         values.bytes()?;
-        values
-            .opt_bytes()?
-            .map(|verdict| Reader::whole(verdict, Verdict::decode).map_err(|_| corrupt()))
-            .transpose()
+        verdicts(values.opt_bytes()?)
     }
 
     pub(crate) fn room_fact_write(
@@ -419,17 +424,11 @@ impl Keys<'_> {
                 let flags = values.int()?;
                 let holds = flags & FRAMED != 0;
                 let frame = values.bytes()?;
-                let verdict = match values.opt_bytes()? {
-                    Some(verdict) => {
-                        Some(Reader::whole(verdict, Verdict::decode).map_err(|_| corrupt())?)
-                    }
-                    None => None,
-                };
                 stored.frames.push(Kept {
                     author,
                     turn,
                     frame: holds.then(|| frame.to_vec()),
-                    verdict,
+                    verdicts: verdicts(values.opt_bytes()?)?,
                     owed: flags & OWED != 0,
                 });
                 Ok(true)

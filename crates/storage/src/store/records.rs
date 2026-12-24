@@ -1756,7 +1756,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             keys.field_ask_write(place, &sequence::Writer([1; sequence::WRITER]), 9)?;
         }
         Table::RoomFrames => {
-            for (turn, frame, verdict) in [
+            for (turn, frame, verdicts) in [
                 (
                     3,
                     Some(crate::room::framed(
@@ -1764,20 +1764,26 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         &[9; 64],
                         Some(&spoken()),
                     )),
-                    None,
+                    Vec::new(),
                 ),
                 (
                     5,
                     Some(crate::room::framed(&room_header(5), &[9; 64], None)),
-                    None,
+                    Vec::new(),
                 ),
                 (
                     4,
                     None,
-                    Some(crate::room::Verdict {
-                        units: vec![0, 2],
-                        signature: [4; 64],
-                    }),
+                    vec![
+                        crate::room::Verdict {
+                            units: vec![0, 2],
+                            signature: [4; 64],
+                        },
+                        crate::room::Verdict {
+                            units: vec![1],
+                            signature: [5; 64],
+                        },
+                    ],
                 ),
             ] {
                 keys.room_frame_write(
@@ -1788,7 +1794,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         turn,
                         owed: frame.is_some(),
                         frame,
-                        verdict,
+                        verdicts,
                     },
                 )?;
             }

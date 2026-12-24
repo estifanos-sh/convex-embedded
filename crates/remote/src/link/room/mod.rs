@@ -197,7 +197,7 @@ pub struct Stream {
     out: Vec<Out>,
     pub counts: Counts,
     /// docs/spec/sync/peers.yaml, Kept
-    told: BTreeMap<(Author, u32), BTreeSet<Author>>,
+    told: BTreeMap<(Author, u32), reading::Rejection>,
     /// docs/spec/sync/peers.yaml, Carried
     lane: bool,
     carrying: Vec<(wire::Replica, Push)>,
@@ -765,11 +765,12 @@ impl Draft<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Verdict
-    fn rejection(&self, order: &Order<'_, '_>, key: (Author, u32)) -> Option<Verdict> {
-        self.told
-            .contains_key(&key)
-            .then(|| order.facts.verdict(key.0, key.1))
-            .flatten()
+    fn rejection(&self, order: &Order<'_, '_>, key: (Author, u32)) -> Vec<Verdict> {
+        if self.told.contains_key(&key) {
+            order.facts.verdicts(key.0, key.1)
+        } else {
+            Vec::new()
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Forked
@@ -915,14 +916,16 @@ impl Draft<'_> {
                     facts: vec![order.proof_kept(author)],
                 });
             }
-            for key in &verdicts {
-                self.told.insert(*key, BTreeSet::new());
+            let keys: Vec<(Author, u32)> = verdicts.iter().map(|(key, _)| *key).collect();
+            for (key, units) in verdicts {
+                self.told.insert(key, reading::Rejection::new(units));
             }
             // docs/spec/sync/peers.yaml, Committed
-            for key in verdicts {
+            for key in keys {
                 self.retire(order, key);
             }
             order.reclaimed(&queued);
+            self.unsigned(order, &queued);
             self.prune(order);
             let shown = self.show_in(event, order, false, &BTreeSet::new());
             let keep = self.kept_in(order);

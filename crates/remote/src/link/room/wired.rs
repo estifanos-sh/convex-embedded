@@ -204,10 +204,15 @@ impl Wired {
                 out.u32(*turn);
                 verdict.encode(out);
             }
-            Message::Holds { author, turn } => {
+            Message::Holds {
+                author,
+                turn,
+                units,
+            } => {
                 out.u64(HOLDS);
                 author_encode(out, *author);
                 out.u32(*turn);
+                Verdict::units(out, units);
             }
             Message::Lane { up } => {
                 out.u64(LANE);
@@ -286,6 +291,7 @@ impl Wired {
             HOLDS => Self::Message(Message::Holds {
                 author: author_decode(&mut input)?,
                 turn: input.u32()?,
+                units: input.list(&mut Reader::u32)?,
             }),
             LANE => Self::Message(Message::Lane { up: input.bool()? }),
             CARRIED => Self::Message(Message::Carried {

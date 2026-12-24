@@ -424,19 +424,15 @@ impl Facts<'_, '_> {
 
     /// docs/spec/sync/peers.yaml, Verdict
     #[must_use]
-    pub fn verdict(
-        &self,
-        author: sequence::room::Author,
-        turn: u32,
-    ) -> Option<crate::room::Verdict> {
+    pub fn verdicts(&self, author: sequence::room::Author, turn: u32) -> Vec<crate::room::Verdict> {
         let author = (u64::from(author.account) << 32) | u64::from(author.device);
         let identity = self.txn.identity_key.read();
         let done = self
             .txn
             .driver
-            .keys(&mut |keys| keys.room_verdict(&identity, self.room, (author, turn)));
+            .keys(&mut |keys| keys.room_verdicts(&identity, self.room, (author, turn)));
         drop(identity);
-        self.held(done).flatten()
+        self.held(done).unwrap_or_default()
     }
 
     #[must_use]

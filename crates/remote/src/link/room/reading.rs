@@ -12,7 +12,7 @@ type Ahead = (u32, u32, Author, u32);
 #[must_use]
 pub struct Delta {
     effects: Vec<Effect>,
-    told: BTreeMap<(Author, u32), Option<BTreeSet<Author>>>,
+    told: BTreeMap<(Author, u32), Option<Rejection>>,
     counts: Counts,
 }
 
@@ -61,10 +61,35 @@ impl Outputs {
     }
 }
 
+/// docs/spec/sync/peers.yaml, Joined, Kept
+#[derive(Clone, Default)]
+pub(super) struct Rejection {
+    pub(super) units: BTreeSet<u32>,
+    holders: BTreeMap<Author, BTreeSet<u32>>,
+}
+
+impl Rejection {
+    pub(super) const fn new(units: BTreeSet<u32>) -> Self {
+        Self {
+            units,
+            holders: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn hold(&mut self, device: Author, units: &[u32]) {
+        let held = self.holders.entry(device).or_default();
+        held.extend(units.iter().filter(|unit| self.units.contains(unit)));
+    }
+
+    pub(super) fn held(&self, device: Author) -> bool {
+        self.holders.get(&device) == Some(&self.units)
+    }
+}
+
 /// docs/spec/principles.yaml, Cost
 pub(super) struct Told<'a> {
-    held: &'a BTreeMap<(Author, u32), BTreeSet<Author>>,
-    changed: BTreeMap<(Author, u32), Option<BTreeSet<Author>>>,
+    held: &'a BTreeMap<(Author, u32), Rejection>,
+    changed: BTreeMap<(Author, u32), Option<Rejection>>,
     cleared: bool,
 }
 
@@ -73,7 +98,7 @@ impl Told<'_> {
         self.get(key).is_some()
     }
 
-    pub(super) fn get(&self, key: &(Author, u32)) -> Option<&BTreeSet<Author>> {
+    pub(super) fn get(&self, key: &(Author, u32)) -> Option<&Rejection> {
         match self.changed.get(key) {
             Some(value) => value.as_ref(),
             None if self.cleared => None,
@@ -81,7 +106,7 @@ impl Told<'_> {
         }
     }
 
-    pub(super) fn get_mut(&mut self, key: &(Author, u32)) -> Option<&mut BTreeSet<Author>> {
+    pub(super) fn get_mut(&mut self, key: &(Author, u32)) -> Option<&mut Rejection> {
         let held = self.get(key)?;
         if !self.changed.contains_key(key) {
             let held = held.clone();
@@ -90,7 +115,7 @@ impl Told<'_> {
         self.changed.get_mut(key).and_then(Option::as_mut)
     }
 
-    pub(super) fn insert(&mut self, key: (Author, u32), value: BTreeSet<Author>) {
+    pub(super) fn insert(&mut self, key: (Author, u32), value: Rejection) {
         self.changed.insert(key, Some(value));
     }
 
@@ -103,7 +128,7 @@ impl Told<'_> {
         self.changed.clear();
     }
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = (&(Author, u32), &BTreeSet<Author>)> {
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&(Author, u32), &Rejection)> {
         self.held
             .iter()
             .filter(|(key, _)| !self.cleared && !self.changed.contains_key(key))

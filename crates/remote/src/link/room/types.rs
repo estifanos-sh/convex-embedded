@@ -161,7 +161,11 @@ pub enum Message {
         verdict: Verdict,
     },
     /// docs/spec/sync/peers.yaml, Kept
-    Holds { author: Author, turn: u32 },
+    Holds {
+        author: Author,
+        turn: u32,
+        units: Vec<u32>,
+    },
     /// docs/spec/sync/peers.yaml, Carried
     Lane { up: bool },
     /// docs/spec/sync/peers.yaml, Carried

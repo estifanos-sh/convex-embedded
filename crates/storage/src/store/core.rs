@@ -630,7 +630,7 @@ impl EmbeddedStore {
             author: 1,
             turn: 0,
             frame: Some(vec![0xff; 3]),
-            verdict: None,
+            verdicts: Vec::new(),
             owed: false,
         };
         txn.driver
