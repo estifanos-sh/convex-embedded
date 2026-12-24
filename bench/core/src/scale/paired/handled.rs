@@ -25,7 +25,7 @@ use binding::CallKind;
 use value::Value;
 
 use super::ordered::{
-    apart, booted, filed, member, opened, opens, pay, repay, seated, stock, text, watch,
+    apart, booted, filed, heard, member, opened, opens, pay, repay, seated, stock, text, watch,
 };
 use super::{App, Driven, Peer, World, object};
 use crate::scale::scratch;
@@ -39,6 +39,8 @@ const SECRET: u32 = 9_104;
 const FILES: u32 = 9_105;
 /// Bob's watch of the forged secret he copies.
 const FORGED: u32 = 9_106;
+/// Bob's watch of the second vault he writes to, and Alice's of its memberships.
+const BESIDE: u32 = 9_107;
 const COPY: &str = "vaults:copy";
 
 /// What the deployment and Bob's device show of his refused write.
@@ -354,6 +356,74 @@ fn prior(pack: &str, program: &str, dir: &Path) -> Result<Landed, String> {
     let refusals = refusals(&mut world)?;
     let applied = paid(&mut world, &vault.secret)? != filed;
     Ok(Landed { refusals, applied })
+}
+
+/// The records each push of `frames` carries.
+fn carries(frames: &[String]) -> Vec<usize> {
+    frames
+        .iter()
+        .filter_map(|frame| serde_json::from_str::<serde_json::Value>(frame).ok())
+        .filter(|frame| frame["udfPath"].as_str() == Some("embedded:push"))
+        .filter_map(|frame| {
+            let records = frame["args"][0]["request"]["records"].as_array()?;
+            Some(records.len())
+        })
+        .collect()
+}
+
+/// Bob, offline, seals a new pay in one vault, in a second and in the first again, and one push
+/// carries all three. Alice re-keyed the second meanwhile, removing Bob from it, or Carol where
+/// `stays`: the record behind the first is decided by its own handle, and the one behind it lands
+/// (docs/spec/sync/keys.yaml, Resealed; docs/spec/sync/push.yaml, Batch).
+fn batched(pack: &str, program: &str, dir: &Path, stays: bool) -> Result<Fact, String> {
+    let mut world = booted(pack, program, dir, &["bob", "carol"])?;
+    let vault = opened(&mut world, 1, RUN)?;
+    let second = opened(&mut world, 2, "elsewhere")?;
+    let secret = object(&[("secret", second.secret.clone())]);
+    watch(&mut world, 1, SECRET, "vaults:secret", &secret)?;
+    let named = object(&[("vault", second.hosted.clone())]);
+    watch(&mut world, 1, BESIDE, "vaults:named", &named)?;
+    let members = object(&[("vault", second.local.clone())]);
+    watch(&mut world, 0, BESIDE, "vaults:members", &members)?;
+    let out = member(
+        &mut world,
+        &second.local,
+        if stays { "carol" } else { "bob" },
+    )?;
+    repay(&mut world, 1, &vault, RUN, 2.0)?;
+    repay(&mut world, 1, &second, RUN, 2.0)?;
+    world.settle()?;
+    let was = [
+        paid(&mut world, &vault.secret)?,
+        paid(&mut world, &second.secret)?,
+    ];
+    let before = keys(&mut world)?;
+    world.network(1, false)?;
+    repay(&mut world, 1, &vault, RUN, 3.0)?;
+    repay(&mut world, 1, &second, RUN, 3.0)?;
+    repay(&mut world, 1, &vault, RUN, 4.0)?;
+    removed(&mut world, &second.local, out)?;
+    stock(&mut world, &second.local, 1.0, 5.0)?;
+    world.settle()?;
+    let keyed = keys(&mut world)? > before;
+    let frames = heard(&mut world, 1, |world| world.network(1, true))?;
+    let carried = carries(&frames);
+    let landed = [
+        paid(&mut world, &vault.secret)? != was[0],
+        paid(&mut world, &second.secret)? != was[1],
+    ];
+    let last = opens(&mut world, 0, &vault.secret, 4.0);
+    let reasons: Vec<String> = (world.socket.rejected()?.iter())
+        .map(|record| record["reason"].as_str().unwrap_or("no reason").to_owned())
+        .collect();
+    let refused: &[&str] = if stays { &[] } else { &["moved"] };
+    let pushes: &[usize] = if stays { &[3, 2] } else { &[3] };
+    Ok((
+        keyed && carried == pushes && landed == [true, stays] && last && reasons == refused,
+        format!(
+            "keyed {keyed}, records a push {carried:?}, landed {landed:?}, the last opens {last}, refused {reasons:?}"
+        ),
+    ))
 }
 
 /// What the deployment did with a write whose value its author's device cannot seal again.
@@ -1151,7 +1221,7 @@ fn memo(world: &mut World, vault: &Value) -> Result<String, String> {
 /// Prints each gate a play of its own decides; whether all held.
 fn decided(pack: &str, program: &str, dir: &Path) -> bool {
     type Play = fn(&str, &str, &Path) -> Result<Fact, String>;
-    let plays: [(&str, &str, Play); 10] = [
+    let plays: [(&str, &str, Play); 12] = [
         (
             "hosted",
             "a call the deployment runs lands no value sealed under a record its caller never filed",
@@ -1201,6 +1271,16 @@ fn decided(pack: &str, program: &str, dir: &Path) -> bool {
             "seedless",
             "a write whose device waits to seal again, its slot holding no seed, is refused and kept, and the write behind it lands",
             |pack, program, dir| ended_by(pack, program, dir, Ends::Seedless),
+        ),
+        (
+            "batched",
+            "a removed member's write behind another in one push is refused moved, and the writes before and behind it land",
+            |pack, program, dir| batched(pack, program, dir, false),
+        ),
+        (
+            "batched-rotated",
+            "a write under the previous Key behind another in one push is sealed again and applied, and so are the writes before and behind it",
+            |pack, program, dir| batched(pack, program, dir, true),
         ),
     ];
     let mut pass = true;
