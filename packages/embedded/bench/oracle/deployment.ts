@@ -111,7 +111,7 @@ export class Deployment {
           writer: heads.writer,
           members: [],
           whole: heads.whole,
-          seed: record?.seed,
+          seeds: new Map(record === undefined ? [] : [[record.counter, record.seed]]),
           ...(heads.identity === undefined ? {} : { identity: heads.identity }),
         },
         Paged.decode(heads.places),
@@ -158,7 +158,7 @@ export class Deployment {
         answered = {
           counter: record.counter,
           held: Paged.encode(
-            await holds.judge(record, prepared.held, record.held, record.wrote, hosted),
+            (await holds.judge(record, prepared.held, record.held, record.wrote, hosted)).verdicts,
           ),
         };
       }

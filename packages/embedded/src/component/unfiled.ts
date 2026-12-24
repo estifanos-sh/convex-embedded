@@ -9,8 +9,20 @@ import type { Hold, Prepared } from "../../../../docs/spec/fields/log.yaml";
 /** {@link Hold}, {@link Prepared} */
 export type Unfile =
   | { readonly kind: "prepared"; readonly step: Value }
-  | { readonly kind: "thrown"; readonly thrown: Thrown }
-  | { readonly kind: "judged"; readonly judgment: Judgment; readonly admission?: Value };
+  | { readonly kind: "thrown"; readonly thrown: Thrown; readonly wrote: boolean }
+  | { readonly kind: "judged"; readonly judgment: Judgment; readonly admission?: Value }
+  /** docs/spec/sync/push.yaml, Refused */
+  | {
+      readonly kind: "short";
+      readonly stood: number;
+      readonly ended?: Ended | undefined;
+    }
+  /** docs/spec/sync/push.yaml, Refused */
+  | { readonly kind: "alone"; readonly wrote: boolean };
+
+export type Ended =
+  | { readonly kind: "judged"; readonly judgment: Judgment }
+  | { readonly kind: "thrown"; readonly thrown: Thrown };
 
 /** {@link Unfile} */
 export class Unfiled {
@@ -28,26 +40,20 @@ export class Unfiled {
     switch (unfile.kind) {
       case "prepared":
         return { kind: unfile.kind, step: unfile.step };
-      case "thrown": {
-        const { error, audiences, argued, files } = unfile.thrown;
+      case "thrown":
         return {
           kind: unfile.kind,
-          error: Unfiled.#error(error),
-          audiences: audiences.map(({ table, row, refuse, message }) => ({
-            table,
-            row,
-            refuse: [...refuse],
-            message,
-          })),
-          argued: argued.map(({ argument, digest }) => ({ argument, digest })),
-          files: files.map(({ ordinal, storageId, sha256, size }) => ({
-            ordinal,
-            storageId,
-            sha256,
-            size,
-          })),
+          thrown: Unfiled.#thrown(unfile.thrown),
+          wrote: unfile.wrote,
         };
-      }
+      case "short":
+        return {
+          kind: unfile.kind,
+          stood: unfile.stood,
+          ...(unfile.ended === undefined ? {} : { ended: Unfiled.#ended(unfile.ended) }),
+        };
+      case "alone":
+        return { kind: unfile.kind, wrote: unfile.wrote };
       case "judged":
         return {
           kind: unfile.kind,
@@ -65,16 +71,20 @@ export class Unfiled {
         return step === undefined ? undefined : { kind: data.kind, step };
       }
       case "thrown": {
-        const error = Unfiled.#refused(data.error);
-        if (error === undefined) return undefined;
-        const audiences = Unfiled.#audiences(data.audiences);
-        if (audiences === undefined) return undefined;
-        const argued = Unfiled.#argued(data.argued);
-        if (argued === undefined) return undefined;
-        const files = Unfiled.#files(data.files);
-        if (files === undefined) return undefined;
-        return { kind: data.kind, thrown: { error, audiences, argued, files } };
+        const thrown = Unfiled.#threw(data.thrown);
+        return thrown === undefined
+          ? undefined
+          : { kind: data.kind, thrown, wrote: data.wrote === true };
       }
+      case "short": {
+        const { kind, stood } = data;
+        if (typeof stood !== "number") return undefined;
+        if (data.ended === undefined) return { kind, stood };
+        const ended = Unfiled.#cut(data.ended);
+        return ended === undefined ? undefined : { kind, stood, ended };
+      }
+      case "alone":
+        return typeof data.wrote === "boolean" ? { kind: data.kind, wrote: data.wrote } : undefined;
       case "judged": {
         const judgment = Unfiled.#judged(data.judgment);
         const admission = decodeValue(data.admission);
@@ -85,6 +95,55 @@ export class Unfiled {
       default:
         return undefined;
     }
+  }
+
+  static #thrown(this: void, { error, audiences, argued, files }: Thrown): Value {
+    return {
+      error: Unfiled.#error(error),
+      audiences: audiences.map(({ table, row, refuse, message }) => ({
+        table,
+        row,
+        refuse: [...refuse],
+        message,
+      })),
+      argued: argued.map(({ argument, digest }) => ({ argument, digest })),
+      files: files.map(({ ordinal, storageId, sha256, size }) => ({
+        ordinal,
+        storageId,
+        sha256,
+        size,
+      })),
+    };
+  }
+
+  static #threw(this: void, input: unknown): Thrown | undefined {
+    const thrown = record(input);
+    const error = Unfiled.#refused(thrown?.error);
+    const audiences = Unfiled.#audiences(thrown?.audiences);
+    const argued = Unfiled.#argued(thrown?.argued);
+    const files = Unfiled.#files(thrown?.files);
+    return error === undefined ||
+      audiences === undefined ||
+      argued === undefined ||
+      files === undefined
+      ? undefined
+      : { error, audiences, argued, files };
+  }
+
+  static #ended(this: void, ended: Ended): Value {
+    return ended.kind === "judged"
+      ? { kind: ended.kind, judgment: Unfiled.#judgment(ended.judgment) }
+      : { kind: ended.kind, thrown: Unfiled.#thrown(ended.thrown) };
+  }
+
+  static #cut(this: void, input: unknown): Ended | undefined {
+    const ended = record(input);
+    if (ended?.kind === "thrown") {
+      const thrown = Unfiled.#threw(ended.thrown);
+      return thrown === undefined ? undefined : { kind: ended.kind, thrown };
+    }
+    const judgment = ended?.kind === "judged" ? Unfiled.#judged(ended.judgment) : undefined;
+    return judgment === undefined ? undefined : { kind: "judged", judgment };
   }
 
   static #judgment(this: void, judgment: Judgment): Value {

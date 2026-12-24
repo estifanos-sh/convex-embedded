@@ -57,6 +57,8 @@ import { Nest } from "./nest";
 import { type Looked, Tally } from "./tally";
 import { GET_SESSION } from "./session";
 import type { Collected, Hold, Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Snapped } from "./snapped";
+import type { Standing } from "./standing";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Deployment, Owned, Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Framed, Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
@@ -70,10 +72,24 @@ import type { Forged } from "../../../../docs/spec/errors/codes.yaml";
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type MutationHandler = (ctx: MutationCtx, args: unknown) => unknown;
 
+/** docs/spec/sync/push.yaml, Refused */
+export interface Passing {
+  readonly snapped: Snapped;
+  readonly standing: Standing;
+  readonly behind?: Behind | undefined;
+}
+
+/** docs/spec/sync/push.yaml, Refused; docs/spec/runtime/limits/transactions.yaml, Started */
+export interface Behind {
+  readonly kept: Partial<Usage>;
+  readonly earlier: ReadonlyMap<string, Named>;
+}
+
 export interface Replayed {
   readonly replay: Step;
   readonly files: readonly Filed[];
   readonly source: (capture: () => Recorder) => Bases;
+  readonly passing: Passing;
 }
 
 /** {@link RunLaw} */
@@ -95,6 +111,8 @@ export class Run {
   /** {@link Serial} */
   #state: { kind: "open" } | { kind: "settled" } = { kind: "open" };
   #joined = false;
+  #called = false;
+  #alone = false;
   /** {@link Made} */
   readonly #checkpoints: Checkpoints;
   /** {@link Framed} */
@@ -145,6 +163,7 @@ export class Run {
       replayed === undefined && joining === undefined ? new Views(installation) : undefined,
       placing,
       placing?.accounted === true || joining?.accounted === true,
+      replayed?.passing.standing,
     );
     if (this.source !== undefined)
       this.capture.lineages.expect(
@@ -152,6 +171,8 @@ export class Run {
       );
     this.#handed = joining?.named ?? [];
     this.capture.lineages.hand(this.#handed, joining?.numbers ?? [], joining?.deleted);
+    const behind = replayed?.passing.behind;
+    if (behind !== undefined) this.capture.lineages.after(behind.earlier);
     const pushed = replay?.pushed;
     const inserts = pushed?.inserts ?? joined?.inserts;
     if (inserts !== undefined) this.capture.lineages.mint(inserts);
@@ -311,6 +332,28 @@ export class Run {
   /** {@link Hold} */
   get joined(): boolean {
     return this.#joined;
+  }
+
+  /** docs/spec/sync/push.yaml, Batch */
+  get called(): boolean {
+    return this.#called;
+  }
+
+  /** docs/spec/sync/push.yaml, Refused */
+  get wrote(): boolean {
+    return this.#called || this.#removed > 0 || this.files.count > 0 || this.uploads.count > 0;
+  }
+
+  /** docs/spec/sync/push.yaml, Refused */
+  get alone(): boolean {
+    return this.#alone;
+  }
+
+  /** docs/spec/sync/push.yaml, Refused */
+  first(): void {
+    if (this.replayed?.passing.behind === undefined) return;
+    this.#alone = true;
+    throw this.#fail(hostedError("EMBEDDED_INVARIANT", "a record goes first in its pass"));
   }
 
   get #standing(): Read {
@@ -502,7 +545,9 @@ export class Run {
               Meter.spent(await ctx.meta.getTransactionMetrics(), this.#standing),
               this.#owing(),
             );
-            return Meter.shown(tally?.shown(metrics) ?? metrics);
+            const kept = this.replayed?.passing.behind?.kept;
+            const held = kept === undefined ? metrics : Meter.less(metrics, kept);
+            return Meter.shown(tally?.shown(held) ?? held);
           }),
       },
       runQuery: queryCall("mutation", this.#evaluation, (reference, args, options, drawn) => {
@@ -529,13 +574,15 @@ export class Run {
           return await queries(reference, args, options, drawn);
         }, false);
       }),
-      runMutation: mutationCall((reference, args, options) => {
+      runMutation: mutationCall(async (reference, args, options) => {
         const path = componentPath(reference);
+        if (path !== undefined) this.first();
+        this.#called = true;
         if (path !== undefined)
-          return this.#embedded(reference, () => this.revisions.call(path, reference, args));
+          return await this.#embedded(reference, () => this.revisions.call(path, reference, args));
         const loads = installedPath(reference);
         if (loads !== undefined)
-          return this.#installed(
+          return await this.#installed(
             reference,
             options,
             (given) => ctx.runMutation(reference, args, given),
@@ -547,7 +594,11 @@ export class Run {
                 await Reflect.apply(ctx.runQuery, ctx, [reference, {}]).catch(() => null),
             },
           );
-        return this.#nested(reference, args, limited(options?.transactionLimits).transactionLimits);
+        return await this.#nested(
+          reference,
+          args,
+          limited(options?.transactionLimits).transactionLimits,
+        );
       }),
       /** {@link Serial} */
       scheduler: {
@@ -670,6 +721,7 @@ export class Run {
     const token = Nest.token();
     const loaded = Loaded.decode(this.ctx);
     const modules = (await loaded?.mask()) ?? "";
+    const naming = this.capture.lineages.given(args);
     const carried = {
       [Transport.ARGS]: args,
       [Transport.FIELD]: mutationTransportCrossing.encode({
@@ -682,7 +734,8 @@ export class Run {
           ...(replay === undefined ? {} : { replay }),
           ...(entropy === undefined ? {} : { entropy }),
           unmetered: handed === undefined ? standing : Meter.budgeted(standing, metrics, limits),
-          ...this.capture.lineages.given(args),
+          ...naming,
+          named: [...this.#earlier(), ...naming.named],
           numbers: this.capture.lineages.numbers,
           ...(this.#carried ? { carried: true as const } : {}),
           loaded: modules,
@@ -757,6 +810,14 @@ export class Run {
     this.#hold(embeddedJoined);
     if (refused !== undefined) throw mistaken(refused);
     return value;
+  }
+
+  /** docs/spec/sync/push.yaml, Refused */
+  #earlier(): Named[] {
+    const earlier = this.replayed?.passing.behind?.earlier;
+    return earlier === undefined
+      ? []
+      : [...earlier].flatMap(([id, named]) => (named.id === id ? [named] : []));
   }
 
   /** {@link Seated}, {@link Framed} */

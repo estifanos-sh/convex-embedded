@@ -567,6 +567,11 @@ const STEPS = [
   "insert",
   "call",
   "refused",
+  "owe",
+  "skip",
+  "cancel",
+  "keep",
+  "caught",
 ] as const;
 const STRODE = 6;
 /** The rows one `fill` call of {@link Replay.absorbed} inserts. */
@@ -5200,7 +5205,15 @@ export class Replay {
    * the two rows, what each record answered and the rows each inserted held equal. */
   async passed(): Promise<{
     failed: string[];
-    costs: { what: string; records: number; crossings: number; runs: number; read: number }[];
+    costs: {
+      what: string;
+      records: number;
+      crossings: number;
+      runs: number;
+      read: number;
+      written: number;
+      paged: number;
+    }[];
   }> {
     return await this.#quiet(async () => {
       const failed: string[] = [];
@@ -5210,6 +5223,8 @@ export class Replay {
         crossings: number;
         runs: number;
         read: number;
+        written: number;
+        paged: number;
       }[] = [];
       await this.#registry.mutation(App.PUSH, {
         request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
@@ -5259,7 +5274,7 @@ export class Replay {
               },
             })
             .then(
-              (value) => valueItems(valueField(Registry.value(value), "answers")),
+              (value) => [...valueItems(valueField(Registry.value(value), "answers"))],
               async (error: unknown) => {
                 if (!whole && Push.unread(error)) return await send(true);
                 throw error;
@@ -5327,6 +5342,8 @@ export class Replay {
             crossings: crossed() - before,
             runs: this.#registry.stepped.calls - ran,
             read: this.#registry.used?.documentsRead ?? 0,
+            written: this.#registry.used?.documentsWritten ?? 0,
+            paged: this.#store.tabled.written["receipts"] ?? 0,
           });
           const outcomes = answers.map((answer) => valueText(valueField(answer, "outcome")));
           if (
@@ -5363,22 +5380,45 @@ export class Replay {
           }
           const bodies = drawn.map((each) => (each.typed ? (body += "y") : undefined));
           const held = await typed(at, replicaId, bodies, from);
+          const job = await this.#store.write(
+            async (ctx) =>
+              await ctx.db.insert("_scheduled_functions", {
+                name: "notes:insert",
+                args: { key: this.#key() },
+                scheduledTime: EPOCH,
+                // ast-grep-ignore: no-ing-name-ts
+                state: { kind: "pending" },
+              }),
+          );
           const records = drawn.map(({ steps }, each) => ({
             args: {
               id: at.id,
               steps,
+              job,
               ...(bodies[each] === undefined ? {} : { body: bodies[each] }),
             },
             held: held[each] ?? [],
+            owes: steps.includes("owe"),
+            kept: steps
+              .filter((step) => step === "keep" || step === "caught")
+              .map((_, ordinal) => ({
+                ordinal,
+                frame: [],
+                operation: "create",
+                table: "notes",
+                rowId: at.id,
+              })),
           }));
           const answered: Value[] = [];
           let [next, again] = [0, false];
           while (next < records.length) {
             const calls = records
               .slice(next, whole ? records.length : next + 1)
-              .map(({ args, held: holds }, each) =>
-                wired("stride", args, from + next + each, holds, again && each === 0),
-              );
+              .map(({ args, held: holds, owes, kept }, each) => ({
+                ...wired("stride", args, from + next + each, holds, again && each === 0),
+                ...(owes ? { e: 1 } : {}),
+                ...(kept.length === 0 ? {} : { r: kept }),
+              }));
             const said = await push(replicaId, calls);
             if (said.length === 0) throw new TypeError("a push answered no record");
             const last = said.at(-1);
@@ -5388,6 +5428,11 @@ export class Replay {
             next += filed.length;
             again = stale;
           }
+          const canceled = this.#store
+            .docs("_scheduled_functions")
+            .some(
+              ({ _id, state }) => _id === job && Reflect.get(Object(state), "kind") === "canceled",
+            );
           await this.#registry.drain(JOBS);
           const { _creationTime: _, embedded: __, ...doc } = this.#row(at.key);
           const parents = this.#store
@@ -5398,6 +5443,7 @@ export class Replay {
               Registry.value({
                 doc,
                 parents,
+                canceled,
                 answers: answered.map((answer) => ({
                   outcome: valueField(answer, "outcome") ?? null,
                   code: valueField(valueField(answer, "error") ?? null, "code") ?? null,

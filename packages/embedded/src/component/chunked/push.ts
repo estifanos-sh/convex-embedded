@@ -159,7 +159,7 @@ export class Push {
   readonly #fields = new Map<string, Held>();
   readonly #edits = new Rows<Edited[]>();
   readonly #ops = new Map<string, ArrayBuffer[]>();
-  #verdicts: { readonly counter: number; readonly held: HeldAnswer[] } | undefined;
+  readonly #verdicts: { readonly counter: number; readonly held: HeldAnswer[] }[] = [];
   #viewed:
     | { readonly fields: Map<string, Viewed>; readonly writer: Snap; readonly stood: Stood }
     | undefined;
@@ -170,20 +170,23 @@ export class Push {
   /** {@link CutLaw} */
   readonly #hosted = new Map<string, (HostedRow & { readonly record: number })[]>();
   /** {@link Issued} */
-  readonly #sent = new Rows<ArrayBuffer>();
+  readonly #sent = new Rows<{ readonly seed: string; readonly rows: ArrayBuffer }>();
 
   constructor(
     private readonly source: Source,
-    private readonly call: HeldCall & { readonly seed: string | undefined },
+    private readonly call: HeldCall & { readonly seeds: ReadonlyMap<number, string> },
     private readonly places: readonly Place[],
     held: readonly HeldField[],
     private readonly born: Rows<true> = new Rows(),
   ) {
     const own = writerTie(call.writer);
-    const sent = call.seed === undefined ? undefined : new Imprint(call.seed);
     for (const entry of held) {
-      if (sent !== undefined)
-        this.#sent.set(entry.field, String(entry.counter), sent.rows(entry.rows));
+      const seed = call.seeds.get(entry.counter);
+      if (seed !== undefined)
+        this.#sent.set(entry.field, String(entry.counter), {
+          seed,
+          rows: new Imprint(seed).rows(entry.rows),
+        });
       const edits = entry.rows.map(({ address, row }) => ({
         address,
         ops: Row.decode(new Uint8Array(row), Row.OWN, own).ops,
@@ -460,6 +463,8 @@ export class Push {
     const prep: Prep =
       Push.#commands(record, this.#edits) > LIMITS.recordCommands ? "over" : "fresh";
     const touched: Held[] = [];
+    this.#admit = new Admit();
+    this.#caused = undefined;
     const stepped = this.#step({ kind: "prepare", prep });
     const prepared = await this.#prepared(record, stepped, touched);
     if (prepared !== undefined) return prepared;
@@ -783,7 +788,7 @@ export class Push {
     let verdicts: HeldAnswer[] = [];
     for (const effect of this.#step({ kind: "answer" }).effects)
       if (effect.kind === "answer") verdicts = answers.slice(0, effect.verdicts.length);
-    if (verdicts.length > 0) this.#verdicts = { counter: record.counter, held: verdicts };
+    if (verdicts.length > 0) this.#verdicts.push({ counter: record.counter, held: verdicts });
     return verdicts;
   }
 
@@ -855,7 +860,7 @@ export class Push {
         ? this.source.stored(place.field)
         : { value: holding.checked.value, digest: Push.#digest(holding, holding.checked.value) };
     const [only, ...more] = holding.logged;
-    const rows =
+    const sent =
       only === undefined || more.length > 0
         ? undefined
         : this.#sent.get(place.field, String(only.counter));
@@ -865,9 +870,7 @@ export class Push {
       own: {
         writer: this.call.writer,
         records: stored(new Records(holding.logged).encode(this.call.writer)),
-        ...(rows === undefined || this.call.seed === undefined
-          ? {}
-          : { sent: { seed: this.call.seed, rows } }),
+        ...(sent === undefined ? {} : { sent }),
         ...(holding.start.kind === "unstarted"
           ? { seed: Push.#digest(holding, holding.checked.value) }
           : {}),
@@ -891,10 +894,8 @@ export class Push {
   #kept(bare: readonly Held[]): { counter: number; held?: HeldVerdicts; bare?: Bare[][] }[] {
     const kept = new Map<number, { counter: number; held?: HeldVerdicts }>();
     const answered = new Map<number, Bare[]>();
-    if (this.#verdicts !== undefined) {
-      const { counter, held } = this.#verdicts;
+    for (const { counter, held } of this.#verdicts)
       kept.set(counter, { counter, held: Judged.encode(held) });
-    }
     for (const holding of bare) {
       const field: Bare = {
         field: holding.place.field,

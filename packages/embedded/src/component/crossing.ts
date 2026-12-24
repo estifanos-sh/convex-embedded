@@ -419,7 +419,7 @@ const hosting = async (
 
 type Ran = Submission;
 type Answer = CrossAnswer["answers"][number];
-type Entry = NonNullable<CrossingArgs["record"]>;
+type Entry = CrossingArgs["records"][number];
 /** {@link Admitted} {@link Resend} {@link Born} */
 type Admitted =
   | { readonly kind: "unread" }
@@ -432,7 +432,12 @@ interface Unflushed {
   readonly pushed: Sent;
   readonly ran: Ran;
   readonly verdicts: readonly HeldAnswer[];
+  /** docs/spec/sync/push.yaml, Refused */
+  readonly agreed: boolean;
 }
+
+/** docs/spec/sync/push.yaml, Refused */
+type Handled = "next" | "stop";
 
 /** {@link Hold}, {@link Admitted}, {@link Held}, {@link RunsLaw}, {@link Line}, {@link Sealed}, {@link Resend}, {@link Reasked} */
 export class Cross {
@@ -457,8 +462,11 @@ export class Cross {
   readonly #landed: Landed[] = [];
   readonly #bare = new Map<string, Landed>();
   /** {@link Hold} */
-  readonly #rendered: Render[] = [];
+  readonly #rendered = new Cells<Render>();
   #heads: Heads | undefined;
+  #at = 0;
+  /** {@link Hold} */
+  readonly #flushed: Ran[] = [];
   /** {@link Collected} */
   readonly #dropped = new Rows<Dropped>();
   readonly #bornRows = new Rows<Ran["born"][number]>();
@@ -482,8 +490,7 @@ export class Cross {
 
   /** {@link Hold} */
   async run(): Promise<CrossAnswer | { embeddedUnfiled: Value }> {
-    const { run } = this.args;
-    if (run === undefined || run.kind === "judged") return await this.#run();
+    if (!this.#inside) return await this.#run();
     const meter = new Meter(this.ctx);
     const standing = await meter.used();
     try {
@@ -496,13 +503,7 @@ export class Cross {
           : own.kind === "judged"
             ? own.judgment
             : undefined;
-      // docs/spec/sync/retention.yaml, Retired
-      const read = this.#viewed?.admission;
-      const admission = read?.ended === undefined ? decodeValue(read) : undefined;
-      const unfiled: Unfile | undefined =
-        judgment === undefined
-          ? own
-          : { kind: "judged", judgment, ...(admission === undefined ? {} : { admission }) };
+      const unfiled = judgment === undefined ? own : this.#cut(judgment);
       if (unfiled === undefined) throw error;
       const answer = Unfiled.encode(unfiled);
       if (own === undefined || Meter.wrote(standing, await meter.used())) throw answer;
@@ -510,14 +511,27 @@ export class Cross {
     }
   }
 
+  /** docs/spec/sync/push.yaml, Refused */
+  #cut(judgment: Judgment): Unfile {
+    const limit = judgment.kind === "refused" && judgment.error.code === "EMBEDDED_INADMISSIBLE";
+    if (limit && this.args.records.length > 1)
+      return { kind: "short", stood: Math.max(1, this.#at) };
+    if (this.#at > 0)
+      return { kind: "short", stood: this.#at, ended: { kind: "judged", judgment } };
+    // docs/spec/sync/retention.yaml, Retired
+    const read = this.#viewed?.admission;
+    const admission = read?.ended === undefined ? decodeValue(read) : undefined;
+    return { kind: "judged", judgment, ...(admission === undefined ? {} : { admission }) };
+  }
+
   async #run(): Promise<CrossAnswer> {
     const { args } = this;
-    const { record } = args;
+    const [first] = args.records;
     const partition = args.identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
     // docs/spec/sync/peers.yaml, Moved
     if (
       (args.from !== undefined || args.succeeds !== undefined) &&
-      (record?.pushed.counter !== 0 || args.carried === true)
+      (first?.pushed.counter !== 0 || args.carried === true)
     )
       throw unmoved();
     if (
@@ -525,14 +539,12 @@ export class Cross {
       !(await this.#admit())
     )
       return await this.#unbind();
-    if (
-      record !== undefined &&
-      (this.#through === undefined || record.pushed.counter > this.#through)
-    )
-      for (const { table, localId } of Inserts.decode(record.pushed.inserts))
-        this.#inserted.set(table, localId, true);
+    for (const { pushed } of args.records)
+      if (this.#through === undefined || pushed.counter > this.#through)
+        for (const { table, localId } of Inserts.decode(pushed.inserts))
+          this.#inserted.set(table, localId, true);
     const { held } = args;
-    if (held !== undefined && record !== undefined) {
+    if (held !== undefined && first !== undefined) {
       const places = Paged.decode(args.places);
       for (const { table, rowId, row } of places)
         if (row.gone !== undefined)
@@ -541,23 +553,20 @@ export class Cross {
         this.ctx,
         {
           ...held,
-          seed: record.pushed.randomSeed,
+          seeds: new Map(args.records.map(({ pushed }) => [pushed.counter, pushed.randomSeed])),
           ...(args.identity === undefined ? {} : { identity: args.identity }),
         },
         places,
-        record.pushed.held ?? [],
+        args.records.flatMap(({ pushed }) => pushed.held ?? []),
         this.#inserted,
         this.#room,
       );
     }
-    if (
-      this.#admitted.kind === "unread" &&
-      (record !== undefined || args.partition === undefined)
-    ) {
+    if (this.#admitted.kind === "unread" && (first !== undefined || args.partition === undefined)) {
       let named;
-      if (record === undefined) named = await Replicas.named(this.ctx.db, args.replicaId);
+      if (first === undefined) named = await Replicas.named(this.ctx.db, args.replicaId);
       else {
-        const carried = args.run?.kind === "judged" ? args.run.admission : undefined;
+        const carried = first.run?.kind === "judged" ? first.run.admission : undefined;
         this.#viewed =
           this.#heads === undefined || carried !== undefined
             ? await Admissions.view(this.ctx, new Writer(new Uint8Array(this.#writer)).hex, carried)
@@ -591,7 +600,20 @@ export class Cross {
         root: args.replicaRoot,
         retired: args.retired ?? [],
       });
-    return await this.#finish(record === undefined ? undefined : await this.#record(record));
+    for (const [at, entry] of args.records.entries()) {
+      this.#at = at;
+      if ((await this.#record(entry)) === "next") continue;
+      this.#drop();
+      break;
+    }
+    return await this.#finish();
+  }
+
+  /** docs/spec/sync/push.yaml, Refused */
+  #drop(): void {
+    const stood = this.#at + 1;
+    if (this.args.records.slice(stood).some(({ run }) => run?.kind === "ran" && run.wrote))
+      throw Unfiled.encode({ kind: "short", stood });
   }
 
   /** {@link Admitted}, {@link Bound} */
@@ -619,10 +641,9 @@ export class Cross {
 
   /** {@link Bound} */
   async #unbind(): Promise<CrossAnswer> {
-    const { asked = [], record } = this.args;
-    for (const _ of [...asked, ...(record === undefined ? [] : [record])])
-      this.#answer(Cross.#unbound());
-    return { ...(await this.#finish(undefined)), unbound: true };
+    const { asked = [], records } = this.args;
+    for (const _ of [...asked, ...records.slice(0, 1)]) this.#answer(Cross.#unbound());
+    return { ...(await this.#finish()), unbound: true };
   }
 
   /** {@link Admitted} */
@@ -640,7 +661,7 @@ export class Cross {
   }
 
   /** {@link RunsLaw} */
-  async #record({ pushed, unrun, resent, stood }: Entry): Promise<Unflushed | undefined> {
+  async #record({ pushed, unrun, resent, stood, run }: Entry): Promise<Handled> {
     const filed = this.#through !== undefined && pushed.counter <= this.#through;
     if ((this.#reclaimed !== undefined || filed) && this.#inside)
       throw Unfiled.encode({ kind: "judged", judgment: { kind: "again" } });
@@ -650,21 +671,17 @@ export class Cross {
         readyThrough: this.#reclaimed,
         rows: [],
       });
-      return undefined;
+      return "stop";
     }
     if (filed) {
       await this.#resent(pushed, resent ?? [], stood ?? []);
-      return undefined;
+      return "next";
     }
     if (unrun !== undefined) {
       await this.#refuse(pushed, unrun.error, unrun.gone);
-      return undefined;
+      return "next";
     }
-    const { run } = this.args;
-    if (run?.kind === "judged") {
-      await this.#judge(pushed, run.judgment);
-      return undefined;
-    }
+    if (run?.kind === "judged") return await this.#judge(pushed, run.judgment);
     let prepared: readonly Prepared[] = [];
     const heads = this.#heads;
     if (heads !== undefined && (pushed.held ?? []).length > 0) {
@@ -673,52 +690,53 @@ export class Cross {
       this.#spent.add("prepare", preparing);
       if (preparation.kind === "refused") {
         const { error, held } = heads.reject(pushed);
-        await this.#judge(pushed, { kind: "refused", error, held: [...held] });
-        return undefined;
+        return await this.#judge(
+          pushed,
+          { kind: "refused", error, held: [...held] },
+          run?.kind === "ran",
+        );
       }
       prepared = preparation.held;
     }
     if (run?.kind === "thrown") {
       const { error, audiences, argued, files } = run.thrown;
-      await this.#judge(
+      if (heads !== undefined && prepared.length > 0 && this.args.records.length > 1)
+        await heads.unrun(pushed);
+      return await this.#judge(
         pushed,
         (await this.#judged(pushed, prepared, argued, files, audiences)) ?? {
           kind: "refused",
           error,
         },
       );
-      return undefined;
     }
-    const ran = await this.#step(pushed, prepared);
-    if (ran === undefined) {
-      if (heads !== undefined && (pushed.held ?? []).length > 0) await heads.unrun(pushed);
-      return undefined;
-    }
+    const ran = await this.#step(pushed, prepared, run);
     this.#learn(ran, pushed);
     if (heads !== undefined && ran.held !== undefined)
       heads.left(ran.held.left, (id) => this.#minted.get(id));
-    const verdicts =
+    const { verdicts, agreed } =
       heads === undefined || ran.held === undefined || (pushed.held ?? []).length === 0
-        ? []
+        ? { verdicts: [], agreed: true }
         : await heads.judge(pushed, prepared, ran.held.held, ran.held.wrote, this.#hosted);
     if (heads !== undefined && ran.held?.hosted !== undefined)
       await heads.hosted(ran.held.hosted, pushed.counter, (id) => this.#minted.get(id));
     if (heads !== undefined && ran.held !== undefined && ran.push.rendering)
       for (const { field, table, rowId, name, left } of ran.held.held) {
+        if (left.kind === "removed") this.#rendered.delete(table, rowId, name);
         if (left.kind === "removed" || this.#bornRows.has(table, rowId)) continue;
         const value = await heads.shown(field, this.#hosted);
-        this.#rendered.push({ table, rowId, field: name, value });
+        this.#rendered.set(table, rowId, name, { table, rowId, field: name, value });
       }
-    return { pushed, ran, verdicts };
+    await this.#log({ pushed, ran, verdicts, agreed });
+    return agreed ? "next" : "stop";
   }
 
   /** {@link Respelled} */
   readonly #hosted = (id: string): string | undefined => this.#spelled.get(id);
 
   /** {@link Hold}, docs/spec/sync/push.yaml, Resent */
-  async #step(pushed: Sent, prepared: readonly Prepared[]): Promise<Ran | undefined> {
-    const { run } = this.args;
-    await this.#moved(pushed);
+  async #step(pushed: Sent, prepared: readonly Prepared[], run: Entry["run"]): Promise<Ran> {
+    if (this.#at === 0) await this.#moved(pushed);
     switch (run?.kind) {
       case "ran": {
         const ran = steppedCrossing.decode(run.ran);
@@ -781,7 +799,7 @@ export class Cross {
   /** {@link Hold}, {@link Rooted}, docs/spec/fields/log.yaml, Prepared; docs/spec/files/storage.yaml, Replayed */
   async #check(pushed: Sent, prepared: readonly Prepared[], ran: Ran): Promise<void> {
     const judged = await this.#judged(pushed, prepared, ran.argued, ran.files, ran.audiences);
-    if (judged !== undefined) await this.#judge(pushed, judged);
+    if (judged !== undefined) await this.#judge(pushed, judged, true);
   }
 
   /** {@link Hold}, {@link Rooted}; docs/spec/fields/log.yaml, Prepared */
@@ -808,24 +826,28 @@ export class Cross {
   }
 
   /** {@link Hold} */
-  async #judge(pushed: Sent, judgment: Judgment): Promise<void> {
-    if (this.#inside) throw Unfiled.encode({ kind: "judged", judgment });
+  async #judge(pushed: Sent, judgment: Judgment, returned = false): Promise<Handled> {
+    if (returned) throw Unfiled.encode(this.#cut(judgment));
     switch (judgment.kind) {
       case "stale":
-        this.#answer({ outcome: "stale", readyThrough: this.#through ?? -1, rows: [] });
-        return;
+        if (this.#at < this.args.records.length - 1) throw Unfiled.encode(this.#cut(judgment));
+        this.#answer({
+          outcome: "stale",
+          readyThrough: this.#through ?? -1,
+          rows: [],
+        });
+        return "stop";
       case "refused":
         await this.#refuse(pushed, judgment.error, [], judgment.held);
-        return;
+        return "next";
       case "again":
-        return;
+        return "stop";
     }
   }
 
   /** {@link Hold} */
   get #inside(): boolean {
-    const kind = this.args.run?.kind;
-    return kind === "ran" || kind === "thrown";
+    return this.args.records.some(({ run }) => run?.kind === "ran" || run?.kind === "prepare");
   }
 
   /** {@link Rooted} */
@@ -875,62 +897,65 @@ export class Cross {
   }
 
   /** {@link SettledLaw}, {@link Hold} */
-  async #flush(
-    pending: Unflushed | undefined,
-  ): Promise<Partial<Awaited<ReturnType<Heads["log"]>>> | undefined> {
+  async #log(pending: Unflushed): Promise<void> {
     const { ctx } = this;
+    const logging = this.#spent.now();
+    const admissions = this.#admissions;
+    const { tails: sent, ...unclaimed } = pending.ran.push;
+    const record = { ...unclaimed, envelope: enveloped(this.args.replicaId, pending.pushed) };
+    const handed = new Map<string, Handed>();
+    for (const { field, tail } of sent)
+      handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));
+    const tails = await Author.handed(
+      ctx.db,
+      ctx.meta.getSnapshotTs(),
+      [...handed].map(([field, tail]) => ({ field, tail: tail.wire })),
+    );
+    const replicas = await admissions.next({ ...record, ...this.#gap });
+    const framed = await framing(
+      this.#room,
+      record,
+      admissions.signer,
+      (await admissions.marks(new Writer(new Uint8Array(record.writer)).hex))?.claimed,
+    );
+    const answered = await logged(
+      ctx,
+      record,
+      tails,
+      { replicas, admissions, insertions: this.#insertions },
+      this.#spent,
+      framed.at,
+    );
+    const { signer } = this.#room;
+    if (signer !== undefined) admissions.settle({ signer });
+    await roomed(this.#room, record, framed);
+    // docs/spec/sync/keys.yaml, Borne
+    if (record.roots !== undefined) {
+      const decided = await new Carrier(record.roots, record.stood ?? []).decide(
+        new Keyrings(ctx),
+        record.effects?.inserts ?? "",
+      );
+      if (decided.kind === "denied") throw hostedError("EMBEDDED_INVALID_ARGUMENT", DENIED);
+      await Cross.#root(ctx, decided);
+    }
+    for (const { principal, table, row } of record.admits ?? [])
+      await new Keyrings(ctx).admit(ctx, principal, table, row);
+    await this.#settled(pending, answered);
+    this.#flushed.push(pending.ran);
+    this.#spent.add("log", logging);
+  }
+
+  /** {@link SettledLaw}, {@link Hold} */
+  async #flush(): Promise<Partial<Awaited<ReturnType<Heads["log"]>>> | undefined> {
     if (this.#admitted.kind === "unread") return undefined;
     const logging = this.#spent.now();
     const admissions = this.#admissions;
-    let answered: Awaited<ReturnType<typeof logged>> | undefined;
-    if (pending !== undefined) {
-      const { tails: sent, ...unclaimed } = pending.ran.push;
-      const record = { ...unclaimed, envelope: enveloped(this.args.replicaId, pending.pushed) };
-      const handed = new Map<string, Handed>();
-      for (const { field, tail } of sent)
-        handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));
-      const tails = await Author.handed(
-        ctx.db,
-        ctx.meta.getSnapshotTs(),
-        [...handed].map(([field, tail]) => ({ field, tail: tail.wire })),
-      );
-      const replicas = await admissions.next({ ...record, ...this.#gap });
-      const framed = await framing(
-        this.#room,
-        record,
-        admissions.signer,
-        (await admissions.marks(new Writer(new Uint8Array(record.writer)).hex))?.claimed,
-      );
-      answered = await logged(
-        ctx,
-        record,
-        tails,
-        { replicas, admissions, insertions: this.#insertions },
-        this.#spent,
-        framed.at,
-      );
-      const { signer } = this.#room;
-      if (signer !== undefined) admissions.settle({ signer });
-      await roomed(this.#room, record, framed);
-      // docs/spec/sync/keys.yaml, Borne
-      if (record.roots !== undefined) {
-        const decided = await new Carrier(record.roots, record.stood ?? []).decide(
-          new Keyrings(ctx),
-          record.effects?.inserts ?? "",
-        );
-        if (decided.kind === "denied") throw hostedError("EMBEDDED_INVALID_ARGUMENT", DENIED);
-        await Cross.#root(ctx, decided);
-      }
-      for (const { principal, table, row } of record.admits ?? [])
-        await new Keyrings(ctx).admit(ctx, principal, table, row);
-    }
-    if (pending !== undefined && answered !== undefined) await this.#settled(pending, answered);
     if (this.#born.size > 0) await this.#birth();
-    const owed = pending === undefined ? {} : this.#owed(pending.ran);
+    const owed = this.#flushed.length === 0 ? {} : this.#owed();
     const folded = this.#heads === undefined ? { owed } : await this.#heads.log(admissions, owed);
     await admissions.file();
     await admissions.close();
-    await new Meter(ctx).hold(folded.owed);
+    await new Meter(this.ctx).hold(folded.owed);
     this.#spent.add("log", logging);
     if ("landed" in folded)
       for (const landed of Paged.decode(folded.landed)) this.#landed.push(landed);
@@ -950,8 +975,8 @@ export class Cross {
   }
 
   /** {@link Ranged} */
-  #owed(ran: Ran): Partial<Usage> {
-    const rows = this.#owing(ran);
+  #owed(): Partial<Usage> {
+    const rows = this.#owing();
     this.#heads?.owe(rows);
     let owed: Partial<Usage> = {};
     for (const [table, rowId, { bytes = 0, added }] of rows.entries()) {
@@ -968,12 +993,15 @@ export class Cross {
   }
 
   /** {@link Ranged} */
-  #owing(ran: Ran): Rows<Owes> {
+  #owing(): Rows<Owes> {
     const gone = new Rows<true>();
-    for (const { table, rowId } of ran.held?.gone ?? []) gone.set(table, rowId, true);
     const rows = new Rows<Owes>();
-    for (const { table, rowId, ...owed } of Paged.decode(ran.owing ?? []))
-      if (!gone.has(table, rowId)) rows.set(table, rowId, { ...owed, added: 0, values: new Map() });
+    for (const { held, owing } of this.#flushed) {
+      for (const { table, rowId } of held?.gone ?? []) gone.set(table, rowId, true);
+      for (const { table, rowId, ...owed } of Paged.decode(owing ?? []))
+        rows.set(table, rowId, { ...owed, added: 0, values: new Map() });
+    }
+    for (const [table, rowId] of gone.entries()) rows.delete(table, rowId);
     const at = (table: string, rowId: string): Owes => {
       const born = this.#bornRows.get(table, rowId);
       const row = this.#snapped.get(table, rowId)?.row;
@@ -987,7 +1015,7 @@ export class Cross {
       rows.set(table, rowId, owes);
       return owes;
     };
-    for (const { table, rowId, field, value } of this.#rendered) {
+    for (const [, , , { table, rowId, field, value }] of this.#rendered.entries()) {
       if (gone.has(table, rowId)) continue;
       const owes = at(table, rowId);
       if (value === undefined) continue;
@@ -1048,7 +1076,7 @@ export class Cross {
         if (held === undefined || "digest" in held) continue;
       const base: Value | undefined =
         held !== undefined && "value" in held ? decodeValue(held.value) : undefined;
-      this.#rendered.push({
+      this.#rendered.set(owner.table, owner.rowId, owner.name, {
         table: owner.table,
         rowId: owner.rowId,
         field: owner.name,
@@ -1118,7 +1146,7 @@ export class Cross {
 
   async #claimed(pushed: Sent) {
     const { args } = this;
-    const moved = await this.#moved(pushed);
+    const moved = this.#at === 0 ? await this.#moved(pushed) : undefined;
     return {
       writer: this.#writer,
       ...(args.identity === undefined ? {} : { identity: args.identity }),
@@ -1201,10 +1229,10 @@ export class Cross {
   }
 
   /** {@link Hold}, {@link Born} */
-  async #finish(pending: Unflushed | undefined): Promise<CrossAnswer> {
-    if (this.#inside && pending === undefined)
-      throw Unfiled.encode({ kind: "judged", judgment: { kind: "again" } });
-    const folded = await this.#flush(pending);
+  async #finish(): Promise<CrossAnswer> {
+    // docs/spec/sync/push.yaml, Refused
+    this.#at = 0;
+    const folded = await this.#flush();
     await new Collect(this.ctx).start(
       new Pass(this.ctx),
       [...this.#dropped.entries()].map(([, , row]) => row),
@@ -1220,18 +1248,21 @@ export class Cross {
         : undefined;
     await Folder.retire(
       new ConvexStore(this.ctx),
-      pending?.ran.outweighed ?? [],
+      this.#flushed.flatMap(({ outweighed }) => outweighed ?? []),
       folded?.owed ?? {},
     );
     return {
       answers: this.#answers,
       ...(landed.length === 0 ? {} : { chunks: Paged.encode(landed) }),
       ...(caps === undefined ? {} : { caps }),
-      contexts: pending === undefined ? 0 : 1 + pending.ran.contexts,
+      contexts: this.#flushed.reduce(
+        (sum, { contexts }) => sum + contexts,
+        this.#flushed.length > 0 ? 1 : 0,
+      ),
       segments: Object.entries(this.#spent.wire.spent).map(([name, ms]) => ({ name, ms })),
       final: {
-        owes: pending !== undefined,
-        rendered: this.#rendered,
+        filed: this.#answers.length - (this.args.asked ?? []).length,
+        rendered: [...this.#rendered.entries()].map(([, , , render]) => render),
         entered: folded?.entered ?? [],
         units: this.#room.written,
       },

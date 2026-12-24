@@ -1688,12 +1688,16 @@ export class Growth {
   static async passed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const { failed, costs } = await new Replay(SEED).passed();
     let red = 0;
-    for (const { what, records, crossings, runs, read } of costs) {
-      const lone = costs.find((each) => each.what === what)?.read ?? read;
-      const over = crossings > 1 || runs > 1 || read > lone;
+    for (const { what, records, crossings, runs, read, written, paged } of costs) {
+      const first = costs.find((each) => each.what === what);
+      const lone = first?.read ?? read;
+      const wrote = first?.written ?? written;
+      const inserted = what === "insert" ? records - 1 : 0;
+      const over =
+        crossings > 1 || runs > 1 || read > lone || paged > 1 || written > wrote + inserted + paged;
       if (over) red += 1;
       print(
-        `growth: ${over ? "RED deployment" : "deployment"} one push of ${records} ${what}${records === 1 ? "" : "s"}: ${runs} nested calls, ${crossings} crossings, ${read} documents read, ${lone} where its records share one`,
+        `growth: ${over ? "RED deployment" : "deployment"} one push of ${records} ${what}${records === 1 ? "" : "s"}: ${runs} nested calls, ${crossings} crossings, ${read} documents read and ${written} written, ${lone} and ${wrote + inserted + paged} where its records share one`,
       );
     }
     for (const line of failed) print(`growth: RED deployment ${line}`);

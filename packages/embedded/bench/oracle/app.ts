@@ -117,12 +117,17 @@ export const FORGED: readonly Record<string, Value>[] = [
   {
     embeddedUnfiled: {
       kind: "thrown",
-      error: { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" },
-      audiences: [],
-      argued: [],
-      files: [],
+      thrown: {
+        error: { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" },
+        audiences: [],
+        argued: [],
+        files: [],
+      },
+      wrote: false,
     },
   },
+  { embeddedUnfiled: { kind: "short", stood: 0 } },
+  { embeddedUnfiled: { kind: "alone" } },
   { embeddedUnfiled: { kind: "judged", judgment: { kind: "again" } } },
   { embeddedUnfiled: { kind: "judged", judgment: { kind: "stale" } } },
 ];
@@ -3353,9 +3358,14 @@ const notes = {
   /** docs/spec/sync/push.yaml, Refused: a row written by a script of steps, each reading the row
    * as the steps and the records before it left it, so what one record leaves shows in the next. */
   stride: replicated.mutation({
-    args: { id: v.id("notes"), steps: v.array(v.string()), body: v.optional(v.string()) },
-    handler: async (ctx, { id, steps, body }) => {
-      if (body !== undefined) await ctx.db.patch("notes", id, { body });
+    args: {
+      id: v.id("notes"),
+      steps: v.array(v.string()),
+      body: v.optional(v.string()),
+      job: v.id("_scheduled_functions"),
+    },
+    handler: async (ctx, { id, steps, body, job }) => {
+      if (body !== undefined && !steps.includes("skip")) await ctx.db.patch("notes", id, { body });
       for (const step of steps) {
         const row = await ctx.db.get("notes", id);
         if (row === null) throw new ConvexError("oracle: no note");
@@ -3396,6 +3406,23 @@ const notes = {
             break;
           case "call":
             await ctx.runMutation(labelled, { id, label: `${label}c` });
+            break;
+          case "cancel": {
+            const held = await ctx.db.system.get("_scheduled_functions", job);
+            if (held?.state.kind !== "pending") throw new ConvexError("oracle: canceled");
+            await ctx.scheduler.cancel(job);
+            break;
+          }
+          case "keep":
+            await history.create(ctx, id);
+            break;
+          case "caught":
+            await history.create(ctx, id).catch(() => null);
+            break;
+          // Its record names a function scheduled and its run schedules none.
+          case "owe":
+          // Its record edits the held text and its run writes none of it.
+          case "skip":
             break;
           default:
             throw new ConvexError(`oracle: ${step}`);

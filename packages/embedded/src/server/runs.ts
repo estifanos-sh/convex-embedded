@@ -7,10 +7,10 @@ import { Unfiled } from "../component/unfiled";
 import { WIRE_REASON_CHARS, WIRE_SURFACE } from "../contract/generated";
 import { builtData, hostedError, redacted, vouched } from "../lib/error";
 import { record as recordOf } from "../lib/record";
-import type { CrossingArgs, Push, Step, Stepped } from "./batch";
+import type { CrossingArgs, Push, Pushed, Step, Stepped, Thrown } from "./batch";
 import { Replays } from "./replays";
+import type { Passing } from "./run";
 import { GET_SESSION } from "./session";
-import type { Snapped } from "./snapped";
 import { Transport } from "./transport";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
@@ -26,7 +26,12 @@ import type { Installation } from "./installation";
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
 /** {@link Hold}, docs/spec/fields/sealed.yaml, Rooted */
-export type Ran = { readonly kind: "prepare" } | { readonly kind: "ran"; readonly ran: Stepped };
+export type Ran =
+  | { readonly kind: "prepare" }
+  /** docs/spec/sync/push.yaml, Refused */
+  | { readonly kind: "before"; readonly wrote: boolean }
+  | { readonly kind: "ran"; readonly ran: Stepped; readonly wrote: boolean }
+  | { readonly kind: "thrown"; readonly thrown: Thrown; readonly wrote: boolean };
 
 /** {@link RunsLaw}, {@link Hold} */
 export class Runs {
@@ -36,10 +41,12 @@ export class Runs {
   ) {}
 
   /** {@link Hold} */
-  static step(this: void, crossing: CrossingArgs, prepared: Step["prepared"]): Step {
-    const pushed = crossing.record?.pushed;
-    if (pushed === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "a transport was handed a crossing of no record");
+  static step(
+    this: void,
+    crossing: CrossingArgs,
+    pushed: Pushed,
+    { prepared, first }: Pick<Step, "prepared"> & { readonly first: boolean },
+  ): Step {
     const { args, ...rest } = pushed;
     const { from, succeeds } = crossing;
     return {
@@ -48,7 +55,9 @@ export class Runs {
       ...(crossing.identity === undefined ? {} : { identity: crossing.identity }),
       epoch: crossing.epoch,
       acked: crossing.acked,
-      ...(from === undefined || succeeds === undefined ? {} : { moved: { from, succeeds } }),
+      ...(from === undefined || succeeds === undefined || !first
+        ? {}
+        : { moved: { from, succeeds } }),
       ...(crossing.carried === true ? { carried: true as const } : {}),
       seq: pushed.counter + 1,
       pushed: rest,
@@ -62,7 +71,7 @@ export class Runs {
   }
 
   /** {@link Hold} */
-  async run(step: Step, snapped: Snapped): Promise<Ran> {
+  async run(step: Step, passing: Passing): Promise<Ran> {
     const { ctx } = this;
     const target = this.replaying.get(step.functionName);
     if (target === undefined)
@@ -81,33 +90,71 @@ export class Runs {
       new Transport(step.functionName).spelled,
     );
     const standing = await ctx.meta.getTransactionMetrics();
+    const { standing: laid, behind } = passing;
+    const { written } = laid;
+    const wrote = async (): Promise<boolean> =>
+      laid.torn || (await Runs.#wrote(ctx, standing, laid.written - written));
     const { pushed, functionName, args } = step;
     const roots = pushed.roots?.length ?? 0;
     const reserve = Runs.#reserve(step, functionName, args, roots, target.installation);
-    const crossing = Runs.#crossing(target.installation);
+    const crossing = behind?.kept ?? Runs.crossing(target.installation);
     // docs/spec/mutations/replay.yaml, Budget
     try {
-      const ran = await target.replay(guarded, step.args, step, snapped, opened);
+      const ran = await target.replay(guarded, step.args, step, opened, passing);
+      const { beyond } = ran.push;
       await Runs.#held(ctx, standing, reserve, crossing);
-      return { kind: "ran", ran };
+      return {
+        kind: "ran",
+        ran,
+        wrote: (beyond?.files ?? 0) + (beyond?.removed ?? 0) > 0 || (await wrote()),
+      };
     } catch (error) {
       const unfiled = Unfiled.decode(error);
-      if (unfiled?.kind === "thrown") await Runs.#held(ctx, standing, reserve, crossing);
-      if (unfiled !== undefined) throw error;
-      // docs/spec/runtime/limits/transactions.yaml, Started
-      const limit = await Runs.limit(new Meter(ctx), vouched(error));
-      throw Unfiled.encode({
-        kind: "judged",
-        judgment: { kind: "refused", error: await Runs.refusal(ctx, error, limit) },
-      });
+      if (unfiled?.kind === "alone")
+        return { kind: "before", wrote: unfiled.wrote || (await wrote()) };
+      try {
+        if (unfiled?.kind !== "thrown") throw error;
+        await Runs.#held(ctx, standing, reserve, crossing);
+        return { ...unfiled, wrote: unfiled.wrote || (await wrote()) };
+      } catch (error) {
+        if (Unfiled.decode(error) !== undefined) throw error;
+        // docs/spec/runtime/limits/transactions.yaml, Started
+        const limit = await Runs.limit(new Meter(ctx), vouched(error));
+        throw Unfiled.encode({
+          kind: "judged",
+          judgment: { kind: "refused", error: await Runs.refusal(ctx, error, limit) },
+        });
+      }
     }
+  }
+
+  /** docs/spec/sync/push.yaml, Refused */
+  static async #wrote(
+    this: void,
+    ctx: Ctx,
+    standing: TransactionMetrics,
+    laid: number,
+  ): Promise<boolean> {
+    const { documentsWritten, functionsScheduled } = await ctx.meta.getTransactionMetrics();
+    return (
+      documentsWritten.used > standing.documentsWritten.used + laid ||
+      functionsScheduled.used > standing.functionsScheduled.used
+    );
+  }
+
+  /** docs/spec/sync/push.yaml, Batch */
+  static names(this: void, value: unknown, ids: ReadonlySet<string>): boolean {
+    if (ids.size === 0) return false;
+    const minted = new Map<string, string>();
+    Runs.#minted(value, minted);
+    return [...minted.keys()].some((id) => ids.has(id));
   }
 
   /** {@link Started} */
   static starting(
     this: void,
     push: Pick<Push, "epoch" | "acked">,
-    { functionName, args, fields, held, roots }: NonNullable<Push["record"]>,
+    { functionName, args, fields, held, roots }: Pushed,
     installation: Installation,
   ): Partial<Usage> {
     const { loads } = installation;
@@ -118,7 +165,7 @@ export class Runs {
   }
 
   /** {@link Guarded}, {@link Started} */
-  static #crossing(this: void, { loads, component }: Installation): Partial<Usage> {
+  static crossing(this: void, { loads, component }: Installation): Partial<Usage> {
     return Meter.plus(loads.of(component.fields.push), { databaseQueries: 1 });
   }
 

@@ -144,7 +144,8 @@ Snapshot:
     works from is the row as the transaction began: what the handler's own read of it found, or,
     where the handler reads none, one read on the stale snapshot, uncharged, for the push's patch of
     the row reads it in the transaction as plain Convex's does. Behind a record its push already ran
-    the row is read in the transaction, as that record left it. A row the transaction wrote since (a
+    the row is as that record left it: its patch over the row already read, or, once the push wrote,
+    the row read again in the transaction (sync/push.yaml, Refused). A row the transaction wrote since (a
     nested call's write, a revision's, a delete) is read again. A minted id costs one index read of
     its `mints` block, never rewritten, so the read conflicts only with a block filed with its last
     counter in the span the read covered (sync/push.yaml, Chained). A field held as a log is read on

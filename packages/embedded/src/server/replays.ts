@@ -62,13 +62,12 @@ import { Respelled as Names } from "./respelled";
 import { HeldKind } from "./held";
 import { Inserts } from "./inserts";
 import { Taken } from "../component/sequenced/taken";
-import { Run } from "./run";
+import { type Passing, Run } from "./run";
 import { Swaps } from "./swaps";
 import type { Mutation } from "./mutation";
 import { Settles } from "./settles";
 import { Transport } from "./transport";
 import { record as recordOf } from "../lib/record";
-import type { Snapped } from "./snapped";
 import { Runs } from "./runs";
 import { Unfiled } from "../component/unfiled";
 import type { RoomPush } from "../component/room";
@@ -444,6 +443,7 @@ export class Replays {
         await run.settle(false);
       });
     } catch (error) {
+      if (run.alone) throw Unfiled.encode({ kind: "alone", wrote: run.wrote });
       const audiences = run.capture.cross();
       const limit = await Runs.limit(new Meter(ctx), error);
       throw Unfiled.encode({
@@ -457,6 +457,7 @@ export class Replays {
           })),
           files: run.files.claims,
         },
+        wrote: run.wrote,
       });
     }
     const inserts = Inserts.match(
@@ -475,8 +476,8 @@ export class Replays {
     ctx: Ctx,
     sent: unknown,
     step: Step,
-    snapped: Snapped,
     opened: Opened,
+    passing: Passing,
   ): Promise<Ran> {
     const { installation } = this.mutation;
     const authored = this.mutation.declaration.argued(sent);
@@ -494,6 +495,7 @@ export class Replays {
       {
         replay: step,
         files,
+        passing,
         source: (capture) =>
           new Bases(
             ctx,
@@ -506,7 +508,7 @@ export class Replays {
             (pairs) => capture().lineages.hand(pairs, []),
             async (table: string, rowId: string) => await capture().base(table, rowId),
             new Inserts(pushed.inserts).minted,
-            snapped,
+            passing.snapped,
           ),
       },
       undefined,
@@ -750,14 +752,23 @@ export class Replays {
     let outweighed: string[] = [];
     if (rendering) {
       await this.#rendered(capture, verdicts, merged);
+      // docs/spec/sync/push.yaml, Refused
+      if (passing.behind !== undefined && unheld.some(({ inserted }) => !inserted))
+        throw Unfiled.encode({ kind: "alone", wrote: run.wrote });
       const folds = await this.#folds(ctx, capture, unheld, carried);
       outweighed = folds.outweighed;
       if (held !== undefined && folds.hosted.length > 0) held = { ...held, hosted: folds.hosted };
     }
+    const seats: Stepped["seated"][number][] = [];
     const owing = capture.release().flatMap((each) => {
       // docs/spec/mutations/nested.yaml, Seated; docs/spec/fields/log.yaml, Inserted
+      const left = Object.entries(each.plain).filter(
+        ([name]) => !bornNow.has(each.table, each.id) && seated.has(each.table, each.id, name),
+      );
+      if (left.length > 0)
+        seats.push({ table: each.table, id: each.id, set: Object.fromEntries(left) });
       const own = Object.entries(each.plain).filter(
-        ([name]) => bornNow.has(each.table, each.id) || !seated.has(each.table, each.id, name),
+        (entry) => !left.some(([name]) => name === entry[0]),
       );
       return own.length === 0 ? [] : [{ each, own }];
     });
@@ -796,6 +807,13 @@ export class Replays {
       ...(refiled.length === 0 ? {} : { refiled }),
       ...(outweighed.length === 0 ? {} : { outweighed }),
       owed,
+      seated: seats,
+      ends:
+        run.called ||
+        args.fields.length > 0 ||
+        args.adopted.length > 0 ||
+        starts.length > 0 ||
+        (held?.hosted ?? []).length > 0,
       argued: [...argued].map(([argument, digest]) => ({ argument, digest })),
       files: run.files.claims,
       audiences: capture.cross().map(({ table, row, refuse, message }) => ({

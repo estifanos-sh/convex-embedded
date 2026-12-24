@@ -124,7 +124,7 @@ export class Heads {
 
   constructor(
     ctx: MutationCtx,
-    private readonly call: HeldCall & { seed: string | undefined; identity?: string },
+    private readonly call: HeldCall & { seeds: ReadonlyMap<number, string>; identity?: string },
     places: readonly Place[],
     held: readonly HeldField[],
     private readonly born: Rows<true>,
@@ -143,7 +143,7 @@ export class Heads {
         writer: call.writer,
         members: [],
         whole: call.whole,
-        seed: call.seed,
+        seeds: call.seeds,
       },
       places.map(({ field, table, rowId, name }) => ({ field, table, rowId, name })),
       held,
@@ -196,7 +196,7 @@ export class Heads {
     held: readonly HeldLeft[],
     wrote: readonly { table: string; rowId: string }[],
     hosted: (id: string) => string | undefined,
-  ): Promise<HeldAnswer[]> {
+  ): Promise<{ verdicts: HeldAnswer[]; agreed: boolean }> {
     for (const entry of held) {
       const row = this.#rows.get(entry.field);
       if (row === undefined) continue;
@@ -213,7 +213,7 @@ export class Heads {
     const entries = new Cells<{ entry: HeldLeft; at: number }>();
     for (const [at, entry] of held.entries())
       entries.set(entry.table, entry.rowId, entry.name, { entry, at });
-    return await this.#push.judge(
+    const verdicts = await this.#push.judge(
       record,
       (place) => {
         const rowId = hosted(place.rowId) ?? place.rowId;
@@ -225,6 +225,29 @@ export class Heads {
       },
       hosted,
     );
+    let agreed = true;
+    for (const [at, { field, left, emptied }] of held.entries())
+      agreed &&= emptied !== true && (await this.#agrees(field, left, prepared[at], hosted));
+    return { verdicts, agreed };
+  }
+
+  /** docs/spec/sync/push.yaml, Refused */
+  async #agrees(
+    field: string,
+    left: Left,
+    head: Prepared | undefined,
+    hosted: (id: string) => string | undefined,
+  ): Promise<boolean> {
+    switch (left.kind) {
+      case "removed":
+        return false;
+      case "unwritten":
+        return true;
+      case "wrote":
+        return (
+          left.digest === head?.digest || left.digest === digest(await this.shown(field, hosted))
+        );
+    }
   }
 
   /** {@link Hold}, {@link Respelled} */

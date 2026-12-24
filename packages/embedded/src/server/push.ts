@@ -215,20 +215,25 @@ export class Push {
   /** {@link CarriedLaw}, {@link Batch} */
   private async push(ctx: Ctx, sent: SentPush): Promise<PushAnswer> {
     wireContractId(sent.contract);
-    const [request, ...behind] = decodeSentPush(sent);
+    const request = decodeSentPush(sent);
     if (
       ReplicaName.decode(request.replicaId) === undefined ||
       ReplicaId.decode(request.replicaRoot) === undefined ||
       (request.retired ?? []).some((retired) => ReplicaName.decode(retired) === undefined)
     )
       throw replicaRefused();
-    if (request.carried === true) for (const each of [request, ...behind]) Push.#carried(each);
-    const told = new Told(await Call.push(ctx, request, this.installation));
-    for (const each of behind) {
-      if (!told.filed(each.record?.counter)) break;
-      const answer = await Call.behind(ctx, each, this.installation);
-      if (answer === undefined) break;
-      told.join(answer);
+    if (request.carried === true) Push.#carried(request);
+    const first = await Call.push(ctx, request, this.installation);
+    const told = new Told(first.answer);
+    const { from: _from, succeeds: _succeeds, retired: _retired, asked: _asked, ...rest } = request;
+    let { filed } = first;
+    let records = request.records.slice(filed);
+    while (filed > 0 && told.filed(records[0]?.counter)) {
+      const pass = await Call.behind(ctx, { ...rest, records }, this.installation, 2 * filed);
+      if (pass === undefined) break;
+      told.join(pass.answer);
+      ({ filed } = pass);
+      records = records.slice(filed);
     }
     return told.answer;
   }
@@ -278,11 +283,12 @@ export class Push {
         "EMBEDDED_INVALID_ARGUMENT",
         "A carried push names no `acked` or retired writer and asks no answers.",
       );
-    const { record } = request;
     if (
       request.held !== undefined ||
-      (record !== undefined &&
-        (record.files.length > 0 || record.uploads.length > 0 || (record.held?.length ?? 0) > 0))
+      request.records.some(
+        ({ files, uploads, held }) =>
+          files.length > 0 || uploads.length > 0 || (held?.length ?? 0) > 0,
+      )
     )
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",

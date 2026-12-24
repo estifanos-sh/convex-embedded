@@ -57,6 +57,7 @@ import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Nested } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Standing } from "./standing";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 
 /** {@link Removed} */
@@ -142,6 +143,7 @@ export class Recorder extends Capture implements HostedWriter {
     views?: Views,
     private readonly placing?: UnitPlacement,
     readonly accounted: boolean = placing?.accounted === true,
+    private readonly standing?: Standing,
   ) {
     super(ctx, installation, source, false, undefined, views);
   }
@@ -845,8 +847,23 @@ export class Recorder extends Capture implements HostedWriter {
     });
   }
 
+  /** docs/spec/sync/push.yaml, Refused */
+  override get stands(): boolean {
+    return this.standing?.stands === true;
+  }
+
+  /** docs/spec/sync/push.yaml, Refused */
+  protected override async point(
+    table: string,
+    id: GenericId<string>,
+  ): Promise<GenericDocument | null> {
+    const row = await super.point(table, id);
+    return row === null ? null : (this.standing?.over(table, id, row) ?? row);
+  }
+
   /** {@link Seated} */
   async flush(): Promise<void> {
+    await this.standing?.flush(this.writes);
     const owed = this.#owed;
     if (owed === undefined) return;
     for (const [table, , { id, plain }] of owed.entries()) {

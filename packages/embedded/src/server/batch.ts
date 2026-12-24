@@ -366,7 +366,7 @@ const pushValidator = () =>
      * by the current writer's calls until one is answered. */
     retired: v.optional(v.array(v.string())),
     held: v.optional(heldCallValidator()),
-    record: v.optional(pushedValidator()),
+    records: v.array(pushedValidator()),
     carried: v.optional(v.literal(true)),
     asked: v.optional(v.array(v.object({ counter: v.number(), seed: v.string() }))),
   });
@@ -379,7 +379,7 @@ export type Push = Infer<ReturnType<typeof pushValidator>>;
  */
 export const sentPushValidator = () =>
   v.object({
-    ...pushValidator().omit("replicaRoot", "acked", "epoch", "record").fields,
+    ...pushValidator().omit("replicaRoot", "acked", "epoch", "records").fields,
     contract: contractValidator(),
     replicaRoot: v.optional(v.string()),
     acked: v.optional(v.number()),
@@ -389,24 +389,15 @@ export const sentPushValidator = () =>
 export type SentPush = Infer<ReturnType<typeof sentPushValidator>>;
 
 /** {@link EnvelopeLaw}, {@link Batch} */
-export function decodeSentPush(sent: SentPush): readonly [Push, ...Push[]] {
-  const { contract: _, records: [record, ...behind] = [], ...push } = sent;
-  const first: Push = {
+export function decodeSentPush(sent: SentPush): Push {
+  const { contract: _, records = [], ...push } = sent;
+  return {
     ...push,
     replicaRoot: sent.replicaRoot ?? sent.replicaId,
     acked: sent.acked ?? -1,
     epoch: sent.epoch ?? null,
-    ...(record === undefined ? {} : { record: decodeSent(record) }),
+    records: records.map((record) => decodeSent(record)),
   };
-  const { from: _from, succeeds: _succeeds, retired: _retired, asked: _asked, ...each } = first;
-  return [
-    first,
-    ...behind.map((record) => ({
-      ...each,
-      ...(first.held === undefined ? {} : { held: { ...first.held, forget: [] } }),
-      record: decodeSent(record),
-    })),
-  ];
 }
 
 /**
@@ -582,20 +573,27 @@ export const pushAnswerValidator = () =>
     }),
   });
 export type PushAnswer = Infer<ReturnType<typeof pushAnswerValidator>>;
+/** {@link Batch} */
+export const passedValidator = () => v.object({ answer: pushAnswerValidator(), filed: v.number() });
+export type Passed = Infer<ReturnType<typeof passedValidator>>;
 /** {@link Hold} */
-export const routedAnswerCrossing = new Crossed(pushAnswerValidator);
+export const routedAnswerCrossing = new Crossed(passedValidator);
 /** {@link Hold} */
-export const routedCrossing = new Crossed(() =>
+export const routedValidator = () =>
   v.object({
-    push: pushValidator().omit("record"),
-    record: crossedValidator(),
+    push: pushValidator().omit("records"),
+    records: v.array(crossedValidator()),
+    /** docs/spec/sync/push.yaml, Refused */
+    ended: v.optional(crossedRunValidator()),
     /** docs/spec/fields/log.yaml, Snapshot */
     behind: v.optional(v.literal(true)),
     session: v.optional(sessionValidator()),
     /** docs/spec/errors/codes.yaml, Forged */
     token: v.string(),
-  }),
-);
+  });
+export type Routed = Infer<ReturnType<typeof routedValidator>>;
+/** {@link Hold} */
+export const routedCrossing = new Crossed(routedValidator);
 
 /**
  * What a device's record of a replicated mutation carries to the mutation's transport, the key of
@@ -771,7 +769,12 @@ export type Owed = {
 };
 /** {@link Hold} */
 export type Submission = Infer<ReturnType<typeof steppedValidator>>;
-export type Stepped = Submission & { readonly owed: readonly Owed[] };
+export type Stepped = Submission & {
+  readonly owed: readonly Owed[];
+  readonly seated: readonly Pick<Owed, "table" | "id" | "set">[];
+  /** docs/spec/sync/push.yaml, Batch */
+  readonly ends: boolean;
+};
 /** {@link Hold} */
 export const steppedCrossing = new Crossed(steppedValidator);
 /** docs/spec/fields/merge.yaml, Cut */
@@ -815,26 +818,32 @@ export const judgmentValidator = () =>
   );
 export type Judgment = Infer<ReturnType<typeof judgmentValidator>>;
 
+/** {@link Hold}, docs/spec/sync/push.yaml, Refused, Resent */
+export const runValidator = () =>
+  v.union(
+    v.object({ kind: v.literal("ran"), ran: v.any(), wrote: v.boolean() }),
+    v.object({ kind: v.literal("prepare") }),
+    v.object({ kind: v.literal("thrown"), thrown: thrownValidator() }),
+    v.object({
+      kind: v.literal("judged"),
+      judgment: judgmentValidator(),
+      admission: v.optional(v.any()),
+    }),
+  );
+export type CrossedRun = Infer<ReturnType<typeof runValidator>>;
+
+/** {@link Hold} */
+export const crossedRunValidator = () =>
+  v.object({ ...crossedValidator().fields, run: v.optional(runValidator()) });
+export type Crossing = Infer<ReturnType<typeof crossedRunValidator>>;
+
 /** {@link Hold} */
 export const crossingValidator = () =>
   v.object({
-    ...pushValidator().omit("kind", "record", "held").fields,
+    ...pushValidator().omit("kind", "records", "held").fields,
     identity: v.optional(v.string()),
     held: v.optional(heldCallValidator()),
-    record: v.optional(crossedValidator()),
-    /** {@link Hold}, docs/spec/sync/push.yaml, Resent */
-    run: v.optional(
-      v.union(
-        v.object({ kind: v.literal("ran"), ran: v.any() }),
-        v.object({ kind: v.literal("prepare") }),
-        v.object({ kind: v.literal("thrown"), thrown: thrownValidator() }),
-        v.object({
-          kind: v.literal("judged"),
-          judgment: judgmentValidator(),
-          admission: v.optional(v.any()),
-        }),
-      ),
-    ),
+    records: v.array(crossedRunValidator()),
     places: pagedValidator(placeValidator()),
     rows: pagedValidator(handedRowValidator()),
     /** {@link Reasked} */
@@ -846,8 +855,7 @@ export type CrossingArgs = Infer<ReturnType<typeof crossingValidator>>;
 export const finalValidator = () =>
   v.object({
     ...patchValidator().fields,
-    /** {@link Hold} */
-    owes: v.boolean(),
+    filed: v.number(),
     entered: pagedValidator(enteredValidator()),
     /** docs/spec/sync/peers.yaml, Housed */
     units: v.array(writtenValidator()),

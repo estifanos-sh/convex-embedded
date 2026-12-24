@@ -24,16 +24,23 @@ export class Turn {
   #queued = 0;
 
   constructor(
-    private readonly owed: { readonly owes: boolean; flush(): Promise<void> },
+    private readonly owed: {
+      readonly owes: boolean;
+      /** docs/spec/sync/push.yaml, Refused */
+      readonly stands: boolean;
+      flush(): Promise<void>;
+    },
     /** {@link Nested} */
     private readonly tally?: Tally,
   ) {}
 
-  queue<T>(begin: () => Promise<T>, flushes = true): Promise<T> {
+  queue<T>(begin: () => Promise<T>, flushes: boolean | "owed" = true): Promise<T> {
     this.#queued += 1;
     return new Promise<T>((resolve, reject) => {
       this.#last = this.#last.then(() => {
-        const begun = (flushes ? this.owed.flush() : Promise.resolve()).then(begin);
+        const begun = (
+          (flushes === "owed" ? this.owed.owes : flushes) ? this.owed.flush() : Promise.resolve()
+        ).then(begin);
         begun.then(resolve, (error: unknown) => reject(caught(error)));
         return begun.then(this.#settled, this.#settled);
       });
@@ -73,17 +80,23 @@ export class Turn {
   }
 
   /** {@link Serial}, {@link Convex} */
-  after<T>(work: () => Promise<T>): Promise<T> {
-    if (this.#queued > 0 || this.owed.owes || this.tally !== undefined) return this.queue(work);
+  after<T>(work: () => Promise<T>, flushes: true | "owed" = true): Promise<T> {
+    if (
+      this.#queued > 0 ||
+      this.owed.owes ||
+      (flushes === true && this.owed.stands) ||
+      this.tally !== undefined
+    )
+      return this.queue(work, flushes);
     return work().catch((error: unknown) => {
       throw caught(error);
     });
   }
 
   /** {@link Serial}, {@link Nested} */
-  act<T>(work: () => Promise<T>): Promise<T> {
+  act<T>(work: () => Promise<T>, flushes: true | "owed" = true): Promise<T> {
     const { tally } = this;
-    return this.after(tally === undefined ? work : () => tally.act(work));
+    return this.after(tally === undefined ? work : () => tally.act(work), flushes);
   }
 
   /** {@link Serial}, {@link Nested} */

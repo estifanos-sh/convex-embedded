@@ -273,6 +273,11 @@ export class Capture implements HostedReader {
     return false;
   }
 
+  /** docs/spec/sync/push.yaml, Refused */
+  get stands(): boolean {
+    return false;
+  }
+
   /** {@link Seated} */
   async flush(): Promise<void> {}
 
@@ -334,7 +339,7 @@ export class Capture implements HostedReader {
         this.normalized(table, id) === null
         ? [await this.real.get(table, id)]
         : await this.#held(table, joined);
-    });
+    }, "owed");
     return this.hand(table, held);
   }
 
