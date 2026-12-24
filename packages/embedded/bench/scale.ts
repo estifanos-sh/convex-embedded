@@ -350,7 +350,7 @@ writeFileSync(
 import { v } from "convex/values";
 import { components } from "./_generated/api";
 import type { TableNames } from "./_generated/dataModel";
-import { query } from "./_generated/server";
+import { mutation, query } from "./_generated/server";
 
 export const rooted = query({
   args: { table: v.string(), row: v.string() },
@@ -381,6 +381,17 @@ export const entered = query({
     if (entry === "named")
       await ctx.runQuery(components.embedded.rows.named, { rows: [{ table: "spaces", lineage: row }] });
     return (await ctx.meta.getTransactionMetrics()).databaseQueries.used;
+  },
+});
+
+// \`shapes:write\`'s inserts of one text a row, made by a mutation Embedded does not build.
+export const outside = mutation({
+  args: { group: v.string(), inserts: v.number(), body: v.string() },
+  handler: async (ctx, { group, inserts, body }) => {
+    const ids = [];
+    for (let at = 0; at < inserts; at++)
+      ids.push(await ctx.db.insert("shaped", { group, body, f0: body }));
+    return ids;
   },
 });
 
@@ -602,6 +613,18 @@ export const type = ${mutation}({
   handler: ${open}async (ctx, { id, f0 }) => {
     if ((await ctx.db.get(id)) === null) throw new Error("NOT_FOUND");
     await ctx.db.patch(id, { f0 });
+  }${close},
+});
+
+// Edits \`f0\` of each of the 100 rows of \`group\` but the first \`unedited\`, a call after their insert.
+export const touch = ${mutation}({
+  args: { group: v.string(), unedited: v.number() },
+  handler: ${open}async (ctx, { group, unedited }) => {
+    const rows = await ctx.db
+      .query("${table}")
+      .withIndex("by_group", (q) => q.eq("group", group))
+      .take(100);
+    for (const row of rows.slice(unedited)) await ctx.db.patch(row._id, { f0: \`\${row.f0} edited\` });
   }${close},
 });
 
@@ -3778,6 +3801,11 @@ interface Shape {
   /** The rows it reads hold no collaborative text, so its read needs nothing of the component
    * (docs/spec/sync/pages.yaml, Sealed). */
   bare?: true;
+  /** How many rows of its page hold a text nobody edited since its insert, which carries no version
+   * entry (docs/spec/fields/merge.yaml, Versioned); every row where absent. */
+  unedited?: number;
+  /** A plain Convex mutation inserted its rows, on every arm. */
+  outside?: true;
   /** Its handler reads its caller's user first, on every arm: the shapes a report of an app's cost quotes. */
   checked?: true;
   /** `writers` writers each typing its own mark into its own paragraph of one text, at once or
@@ -3887,6 +3915,36 @@ const SHAPES: readonly Shape[] = [
   { key: "pageOpen", name: "100-row page opened", read: "page" },
   { key: "pageRerun", name: "100-row page rerun after a one-row change", read: "rerun" },
   { key: "get", name: "point read by id", read: "get" },
+  {
+    key: "pageOpenMixed",
+    name: "100-row page opened, half its texts edited since their insert",
+    read: "page",
+    unedited: 50,
+  },
+  {
+    key: "pageOpenEdited",
+    name: "100-row page opened, its texts all edited since their insert",
+    read: "page",
+    unedited: 0,
+  },
+  {
+    key: "getEdited",
+    name: "point read by id of a row whose text was edited since its insert",
+    read: "get",
+    unedited: 0,
+  },
+  {
+    key: "pageOpenOutside",
+    name: "100-row page opened, its rows inserted by a plain Convex mutation",
+    read: "page",
+    outside: true,
+  },
+  {
+    key: "getOutside",
+    name: "point read by id of a row inserted by a plain Convex mutation",
+    read: "get",
+    outside: true,
+  },
   {
     key: "pageOpenBare",
     name: "100-row page of rows without a collaborative field opened",
@@ -4009,6 +4067,21 @@ const shapesAxis = async (size: number): Promise<void> => {
       fields: bare === true ? 0 : 1,
       body: shapedBody("0", 100),
     });
+    /** The rows of a read shape's `group`, inserted, then edited where the shape says. */
+    const planted = async (arm: Arm, group: string, shape: Shape): Promise<unknown> => {
+      const { unedited, outside } = shape;
+      const seed = seeded(group, SHAPED_PAGE, shape);
+      const made =
+        outside === true && arm === "device"
+          ? await hosted.mutation("ranges:outside", {
+              group,
+              inserts: seed.inserts,
+              body: seed.body,
+            })
+          : await hosted.mutation(`${twin[arm]}:write`, seed);
+      if (unedited !== undefined) await hosted.mutation(`${twin[arm]}:touch`, { group, unedited });
+      return made;
+    };
     const ids = (value: unknown): string[] =>
       Array.isArray(value) ? value.map((id) => text(id) ?? "") : [];
     const pageIds = (answer: unknown): string[] => {
@@ -4387,11 +4460,7 @@ const shapesAxis = async (size: number): Promise<void> => {
       }
       if (shape.read === "page") {
         await timed(`${window} seed`, async () => {
-          for (let at = 0; at < samples; at++)
-            await hosted.mutation(
-              `${twin[arm]}:write`,
-              seeded(`${group}-${at}`, SHAPED_PAGE, shape),
-            );
+          for (let at = 0; at < samples; at++) await planted(arm, `${group}-${at}`, shape);
         });
         await timed(window, async () => {
           for (let at = 0; at < samples; at++) {
@@ -4437,9 +4506,7 @@ const shapesAxis = async (size: number): Promise<void> => {
         let last = "";
         const waiting: (() => void)[] = [];
         const { rows, held, stop } = await timed(`${window} seed`, async () => {
-          const rows = ids(
-            await hosted.mutation(`${twin[arm]}:write`, seeded(group, SHAPED_PAGE, shape)),
-          );
+          const rows = ids(await planted(arm, group, shape));
           if (arm === "device") {
             await owner.hold("shaped", `${twin[arm]}:page`, page(group));
             return {
