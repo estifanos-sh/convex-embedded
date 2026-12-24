@@ -559,9 +559,6 @@ export class Call {
     }
     const gone = new Rows<true>();
     for (const { table, rowId } of stepped?.held?.gone ?? []) gone.set(table, rowId, true);
-    const removed = Call.#fielded(
-      (stepped?.held?.held ?? []).filter(({ left }) => left.kind === "removed"),
-    );
     const left = Call.#fielded(stepped?.held?.left ?? []);
     const patches = new Rows<{
       patch: Record<string, Value | undefined>;
@@ -579,21 +576,25 @@ export class Call {
     }
     for (const { table, rowId, field, value } of final.rendered)
       held(table, rowId).patch[field] = value;
+    const folded = new Cells<Value>();
     for (const { table, rowId, name, value, version, present, kind } of Paged.decode(
       final.entered,
     )) {
       const patch = held(table, rowId);
       patch.versions[name] = version;
+      if (value === undefined) continue;
+      folded.set(table, rowId, name, value);
       const shown = present || left.has(table, rowId, name);
-      if (value !== undefined && (shown || !equalValues(value, emptyValue(kind) ?? null)))
-        patch.patch[name] = value;
-      else if (value === undefined && removed.has(table, rowId, name)) {
-        const before = this.#rows.get(table, rowId);
-        if (!born.has(table, rowId) && before !== undefined && before !== null)
-          patch.patch[name] = before[name];
-      } else if (removed.has(table, rowId, name) && !born.has(table, rowId))
-        // docs/spec/fields/log.yaml, Removed
-        patch.patch[name] = undefined;
+      if (shown || !equalValues(value, emptyValue(kind) ?? null)) patch.patch[name] = value;
+    }
+    for (const { table, rowId, name, left } of stepped?.held?.held ?? []) {
+      if (left.kind !== "removed" || born.has(table, rowId)) continue;
+      const kind = HeldKind.decode(this.installation.kinds.get(table)?.get(name));
+      if (kind === undefined) throw hostedError("EMBEDDED_INVARIANT", `${table}.${name} is held`);
+      // docs/spec/fields/log.yaml, Removed
+      const rendered = folded.get(table, rowId, name) ?? this.#rows.get(table, rowId)?.[name];
+      if (rendered !== undefined && equalValues(rendered, emptyValue(kind) ?? null))
+        held(table, rowId).patch[name] = undefined;
     }
     const units = new Rows<Placement[]>();
     for (const placed of final.units) {

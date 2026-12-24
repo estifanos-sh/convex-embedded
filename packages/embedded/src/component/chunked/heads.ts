@@ -269,7 +269,9 @@ export class Heads {
               kind,
               value: row.value,
               entry: each?.version ?? row.entry,
-              restored: each !== undefined && !shown,
+              // docs/spec/fields/log.yaml, Removed
+              restored:
+                !shown && (each !== undefined || (!row.present && row.framed.absent !== true)),
               framed: row.framed,
             },
             each === undefined ? { kind: "idle" } : { ...each, kind: "folded", shown },
