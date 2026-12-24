@@ -15,22 +15,26 @@ use std::sync::atomic::Ordering;
 
 pub(crate) const NOTES: &str = "notes";
 
-/// A replicated table of rows, whose pushes the store queues.
+/// A replicated table of rows, whose pushes the store queues, and the revisions their refusals
+/// are kept in.
 pub fn notes() -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),
-        tables: vec![std::sync::Arc::new(TableDef {
-            name: NOTES.to_owned(),
-            placement: TablePlacement::Replicated,
-            columns: Vec::new(),
-            merge_fields: Vec::new(),
-            document: None,
-            indexes: Vec::new(),
-            search_indexes: Vec::new(),
-            vector_indexes: Vec::new(),
-            staged_vectors: Vec::new(),
-            scope: None,
-        })],
+        tables: vec![
+            std::sync::Arc::new(TableDef {
+                name: NOTES.to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: Vec::new(),
+                merge_fields: Vec::new(),
+                document: None,
+                indexes: Vec::new(),
+                search_indexes: Vec::new(),
+                vector_indexes: Vec::new(),
+                staged_vectors: Vec::new(),
+                scope: None,
+            }),
+            crate::fixture::device::revisions(),
+        ],
     }
 }
 

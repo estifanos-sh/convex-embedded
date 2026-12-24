@@ -73,7 +73,8 @@
 //!   rewrite on a disk whose write in flight fails every sector it touches: none leaves the
 //!   current file without a header copy that holds (`Rewritten`). Runs with F27.
 //! - F14: `n` and `10n` local rows, `rejected` revisions and files awaiting upload, each held
-//!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat;
+//!   again after an emptying (`Kept`, `Restored`), each refused place shown by one notice
+//!   (`docs/spec/mutations/revisions.yaml`, Refused); the carry's cost held linear, its peak flat;
 //!   a name before its write is durable, a failed keep's or a refused row's restore, none.
 //! - F15: the bytes of the kept files an open and a restore read with `n` and `10n` items kept
 //!   in another partition: none (`Shelved`). Alone as `elsewhere`; F18 alone as `doubled`.
@@ -1053,6 +1054,9 @@ fn cost(step: &str, held: u64, at: &Carry, at_m: &Carry) -> bool {
     pass
 }
 
+/// A gate of an emptied store, by its name and the count it reads.
+type Read = (&'static str, fn(&super::store::Emptied) -> u64);
+
 fn carry(n: usize) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let fail = |error: storage::StorageError| error.to_string();
@@ -1062,50 +1066,37 @@ fn carry(n: usize) -> Result<bool, String> {
     );
     let held = n as u64;
     let mut pass = true;
-    for (name, counts) in [
-        ("local rows held again", (small.rows, large.rows)),
-        (
-            "rejected revisions held again",
-            (small.revisions, large.revisions),
-        ),
-        (
-            "files awaiting upload held again",
-            (small.files, large.files),
-        ),
-        (
-            "files held again with their bytes whole",
-            (small.bytes, large.bytes),
-        ),
-        ("files kept", (small.kept, large.kept)),
-        (
-            "rows and files restored",
-            (small.restored / 3, large.restored / 3),
-        ),
-    ] {
-        pass &= whole(
-            "F14",
-            &format!("outbox emptied: {name}"),
-            "items",
-            held,
-            counts,
-        );
+    let gates: [Read; 6] = [
+        ("local rows held again", |at| at.rows),
+        ("rejected revisions held again", |at| at.refusals.held),
+        ("files awaiting upload held again", |at| at.files),
+        ("files held again with their bytes whole", |at| at.bytes),
+        ("files kept", |at| at.kept),
+        ("rows and files restored", |at| at.restored / 3),
+    ];
+    for (name, count) in gates {
+        let counts = (count(&small), count(&large));
+        let name = format!("outbox emptied: {name}");
+        pass &= whole("F14", &name, "items", held, counts);
     }
-    pass &= super::none(
-        "F14",
-        "outbox restored twice: rows and files the second restores",
-        "items",
-        held,
-        small.again,
-        large.again,
-    );
-    pass &= super::none(
-        "F14",
-        "outbox restored: items named before a sync made their writes durable",
-        "items",
-        held,
-        small.ahead,
-        large.ahead,
-    );
+    let gates: [Read; 3] = [
+        (
+            "emptied: places of a rejected revision not shown by one notice of the newest",
+            |at| at.refusals.misshown,
+        ),
+        ("restored twice: rows and files the second restores", |at| {
+            at.again
+        }),
+        (
+            "restored: items named before a sync made their writes durable",
+            |at| at.ahead,
+        ),
+    ];
+    for (name, count) in gates {
+        let (at, at_m) = (count(&small), count(&large));
+        let name = format!("outbox {name}");
+        pass &= super::none("F14", &name, "items", held, at, at_m);
+    }
     let file = super::store::KEPT_FILE;
     let read = small.opened < file && large.opened < file;
     println!(
@@ -1331,10 +1322,10 @@ fn faulted(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let ((reads, writes), clean) = probe_faulted(&dir, n, Fault::None).map_err(fail)?;
     let expected = 3 * n as u64;
-    if !clean.stood || clean.restored != expected || clean.reported != expected {
+    if !clean.stood || (clean.restored, clean.reported, clean.misshown) != (expected, expected, 0) {
         return Err(format!(
-            "the restore no failure touched restored {} and reported {} of {expected}",
-            clean.restored, clean.reported
+            "the restore no failure touched restored {}, reported {} of {expected}, misshowed {}",
+            clean.restored, clean.reported, clean.misshown
         ));
     }
     let mut pass = true;
@@ -1343,6 +1334,7 @@ fn faulted(n: usize) -> Result<bool, String> {
         ("file write", writes, Fault::Write),
     ] {
         let (mut ended, mut lost, mut unreported, mut untaken) = (0, 0, 0, 0);
+        let mut misshown = 0;
         for skip in 0..count {
             let (_, one) = probe_faulted(&dir, n, fault(skip)).map_err(fail)?;
             println!(
@@ -1356,6 +1348,7 @@ fn faulted(n: usize) -> Result<bool, String> {
             ended += u64::from(!one.stood);
             lost += u64::from(one.stood && one.restored != expected);
             unreported += u64::from(one.stood && one.reported != one.restored);
+            misshown += u64::from(one.stood && one.misshown > 0);
             untaken += u64::from(!one.taken);
         }
         println!("F56: of {count} {kind}s failed once, a store each, {ended} ended the store");
@@ -1364,6 +1357,10 @@ fn faulted(n: usize) -> Result<bool, String> {
             (
                 "restores that stood and reported other than they restored",
                 unreported,
+            ),
+            (
+                "restores that stood and left a refused place not shown by one notice of the newest",
+                misshown,
             ),
         ];
         // A failed read is no damage and ends nothing (docs/spec/storage/end.md, Failed); a

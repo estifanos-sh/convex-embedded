@@ -33,7 +33,6 @@ pub(super) fn plain(name: &str, placement: TablePlacement) -> std::sync::Arc<Tab
 pub(super) fn keeping() -> StoreSchema {
     let mut schema = notes();
     schema.tables.push(plain(DRAFTS, TablePlacement::Device));
-    schema.tables.push(crate::fixture::device::revisions());
     schema
 }
 
@@ -59,7 +58,9 @@ pub(super) fn retyped() -> StoreSchema {
     ]));
     let mut drafts = (*plain(DRAFTS, TablePlacement::Device)).clone();
     drafts.document = Some(storage::json::text(&document));
-    schema.tables[1] = std::sync::Arc::new(drafts);
+    if let Some(held) = schema.tables.iter_mut().find(|held| held.name == DRAFTS) {
+        *held = std::sync::Arc::new(drafts);
+    }
     schema
 }
 
@@ -76,7 +77,7 @@ pub(super) fn kept_bytes(at: usize) -> Vec<u8> {
 
 pub struct Emptied {
     pub rows: u64,
-    pub revisions: u64,
+    pub refusals: Refusals,
     pub files: u64,
     pub bytes: u64,
     pub kept: u64,
@@ -86,6 +87,71 @@ pub struct Emptied {
     pub again: u64,
     pub ahead: u64,
     pub opened: u64,
+}
+
+/// The refusals a store keeps and the notices that show them (docs/spec/mutations/revisions.yaml,
+/// Refused).
+pub struct Refusals {
+    /// The `rejected` revisions held.
+    pub held: u64,
+    /// The places of a `rejected` revision without exactly one notice, which names a newest one
+    /// there, and the notices of a place holding none.
+    pub misshown: u64,
+}
+
+impl Refusals {
+    fn read(store: &EmbeddedStore) -> Result<Self, StorageError> {
+        /// What each place holds: its revisions, and the revision each notice names, by the time
+        /// written on each.
+        #[derive(Default)]
+        struct Place {
+            refused: Vec<(f64, String)>,
+            noticed: Vec<(f64, String)>,
+        }
+        let (rows, _) = store.doc().page().read(&storage::ReadSpec {
+            table: REVISIONS.to_owned(),
+            index: None,
+            bounds: None,
+            order: storage::Order::Asc,
+            page_size: None,
+            resume_after_key: None,
+        })?;
+        let mut places = std::collections::BTreeMap::<String, Place>::new();
+        for row in rows.iter() {
+            let row = Value::decode(row.bytes)
+                .map_err(|refusal| StorageError::Invariant(refusal.to_string()))?;
+            let text = |name: &str| {
+                let field = row.get(name).and_then(Value::as_str);
+                field.unwrap_or_default().to_owned()
+            };
+            let Some(Value::Float64(at)) = row.get("createdAt") else {
+                return Err(StorageError::Invariant("a revision has no time".to_owned()));
+            };
+            let place = places.entry(text("place")).or_default();
+            match text("origin").as_str() {
+                "rejected" => place.refused.push((*at, text("revId"))),
+                "unseen" => place.noticed.push((*at, text("refused"))),
+                _ => {}
+            }
+        }
+        let shown = |place: &Place| {
+            let newest = place.refused.iter().map(|(at, _)| *at).reduce(f64::max);
+            match (newest, place.noticed.as_slice()) {
+                (None, []) => true,
+                (Some(newest), [notice]) => {
+                    notice.0.total_cmp(&newest).is_eq() && place.refused.contains(notice)
+                }
+                _ => false,
+            }
+        };
+        Ok(Self {
+            held: places
+                .values()
+                .map(|place| place.refused.len() as u64)
+                .sum(),
+            misshown: places.values().filter(|place| !shown(place)).count() as u64,
+        })
+    }
 }
 
 pub struct Carry {
@@ -212,7 +278,7 @@ pub fn emptied(dir: &Path, held: usize) -> Result<Emptied, StorageError> {
     let ahead = storage::AHEAD.load(std::sync::atomic::Ordering::Relaxed) - ahead;
     let again = restoring(&store)? as u64;
     let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or_default();
-    let revisions = u64::try_from(store.doc().count().read(REVISIONS)?).unwrap_or_default();
+    let refusals = Refusals::read(&store)?;
     let mut files = 0;
     let mut bytes = 0;
     for (at, digest) in digests.iter().enumerate() {
@@ -233,7 +299,7 @@ pub fn emptied(dir: &Path, held: usize) -> Result<Emptied, StorageError> {
     store.close()?;
     Ok(Emptied {
         rows,
-        revisions,
+        refusals,
         files,
         bytes,
         kept,
@@ -881,6 +947,8 @@ pub struct Faulted {
     pub stood: bool,
     /// The rows and files the store holds after it.
     pub restored: u64,
+    /// [`Refusals::misshown`] after it.
+    pub misshown: u64,
     /// The rows and files the restore reported written, which the carry owes replication for.
     pub reported: u64,
     /// The error the restore answered, if it did not stand.
@@ -969,13 +1037,15 @@ pub fn faulted(
                 taken,
                 stood: false,
                 restored: 0,
+                misshown: 0,
                 reported: 0,
                 error,
             },
         ));
     }
-    let mut restored = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or_default()
-        + u64::try_from(store.doc().count().read(REVISIONS)?).unwrap_or_default();
+    let refusals = Refusals::read(&store)?;
+    let mut restored =
+        u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or_default() + refusals.held;
     for at in 0..held {
         restored += u64::from(
             store
@@ -991,6 +1061,7 @@ pub fn faulted(
             taken,
             stood: reported.is_ok(),
             restored,
+            misshown: refusals.misshown,
             reported: reported.unwrap_or_default(),
             error,
         },
