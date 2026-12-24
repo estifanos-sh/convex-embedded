@@ -52,14 +52,16 @@ PartitionedLane:
   rule: >-
     A push or an upload names the partition its store stands in, and a forwarded call
     (sync/push.yaml, Forward) the partition it was made in, and the deployment files or runs it only
-    when that partition is the caller's identity key (the unauthenticated one for none); any other is answered `unbound`, writing
-    nothing and running no handler, so nothing is filed or run under an identity its device's store
-    does not hold (sync/auth/partitions.yaml, Unpushed), a forwarded call keeping its place at its
-    barrier, and the lane sends nothing more until the session authenticates again, an
-    identity is accepted in the partition (an answer to a call a token before it ran lands after the
-    sign-in began), or the session opens a socket anew, or its store leaves the partition. A store
-    that leaves a partition holds none of its forwarded calls in memory: each answers its caller
-    `left` (runtime/calls.yaml, Stand) and keeps its call in the outbox, which that partition's next
+    when that partition is the caller's identity key (the unauthenticated one for none); any other
+    is answered `unbound`, writing nothing, so nothing is filed under an identity its device's store
+    does not hold (sync/auth/partitions.yaml, Unpushed): an upload or a forwarded call is judged
+    before anything runs, and a push by the crossing after its handlers, which rolls back all they
+    wrote and scheduled (fields/log.yaml, Hold), a forwarded call keeping its place at its barrier,
+    and the lane sends nothing more until the session authenticates again, an identity is accepted
+    in the partition (an answer to a call a token before it ran lands after the sign-in began), or
+    the session opens a socket anew, or its store leaves the partition. A store that leaves a
+    partition holds none of its forwarded calls in memory: each answers its caller `left`
+    (runtime/calls.yaml, Stand) and keeps its call in the outbox, which that partition's next
     session places at its barrier and sends (mutations/online.yaml, Offline). A reopen is no leave:
     the reopened instance keeps every call it carried, whatever partition its emptied store reads
     before its account is admitted again, until the reopened store first stands, admitted or signed

@@ -645,6 +645,7 @@ export class Cross {
 
   /** {@link Bound} */
   async #unbind(): Promise<CrossAnswer> {
+    if (this.#inside) throw Unfiled.encode({ kind: "judged", judgment: { kind: "again" } });
     const { asked = [], records } = this.args;
     for (const _ of [...asked, ...records.slice(0, 1)]) this.#answer(Cross.#unbound());
     return { ...(await this.#finish()), unbound: true };
