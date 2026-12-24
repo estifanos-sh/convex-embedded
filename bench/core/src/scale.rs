@@ -292,6 +292,7 @@ const MEASURES: &[(&str, Measure)] = &[
     ("late", paired::late::run),
     ("linked", paired::linked::run),
     ("swung", paired::swung::run),
+    ("taken", paired::taken::run),
     ("aliased", paired::aliased::run),
     ("saved", paired::saved::run),
     ("overlaid", paired::overlaid::run),

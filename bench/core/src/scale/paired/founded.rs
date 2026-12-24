@@ -271,7 +271,7 @@ fn invited(world: &mut World, space: &Value) -> Result<Value, String> {
 
 /// [`invited`], then `trust` has alice unlock bob's fingerprint with those arguments: the space's
 /// name bob then opens.
-fn joined(
+pub(super) fn joined(
     world: &mut World,
     space: &Value,
     trust: &mut dyn FnMut(&mut World, Value) -> Result<(), String>,
@@ -1375,7 +1375,7 @@ fn returned((notes, program): (&str, &str), dir: &Path, kind: &str) -> Result<Ve
 }
 
 /// Alice, bob and her space of `kind`: its id and its hosted id.
-fn shared(
+pub(super) fn shared(
     world: &mut World,
     notes: &str,
     dir: &Path,

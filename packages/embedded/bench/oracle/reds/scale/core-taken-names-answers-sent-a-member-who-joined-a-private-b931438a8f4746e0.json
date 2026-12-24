@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core taken names",
+  "gate": "answers sent a member who joined a private space after a tag was taken off its page that hold the tag's name",
+  "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+  "cause": "1 answer, the first follow of the page's tags, which the demo keeps plain in a private space. A set member's name is its value, and a write a room frame carried leaves its rank in the member's slot, so taking the member off empties the slot and keeps its name (take in crates/sequence/src/chunk/keyed.rs and packages/embedded/src/sequence/chunk/slots.ts), which the deployment stores in the field's body (chunkBodies) and sends whole to every device that follows the field (packages/embedded/src/component/chunked/answer.ts). Plain Convex sends the array the query returns. The fix keeps no name past its removal"
+}
