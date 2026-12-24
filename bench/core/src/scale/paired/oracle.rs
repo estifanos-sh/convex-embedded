@@ -9367,15 +9367,24 @@ impl Rooms {
             {
                 continue;
             }
-            let shown = self
+            let (page, row, key) = (made.page, made.row.clone(), made.key.clone());
+            let open = self
                 .pages
-                .get(made.page)
+                .get(page)
                 .and_then(|page| page.views[at].as_ref())
-                .map(|view| view.blocks + 2)
-                .and_then(|newest| match self.answer(at, newest) {
+                .map(|view| view.blocks + 2);
+            let shown = match open {
+                Some(newest) => match self.answer(at, newest) {
                     Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
                     _ => None,
-                });
+                },
+                // docs/spec/mutations/revisions.yaml, Listed: a closed page shows its refusals
+                // once opened.
+                None => match self.named(at, page) {
+                    Some(id) => self.revisions(at, id)?.map(|(_, newest)| newest),
+                    None => None,
+                },
+            };
             // A keystroke its device refused with no caller left is kept as a revision of its
             // call, its Not saved list (docs/spec/mutations/revisions.yaml, Called).
             let called = match self.answer(at, self.unsaved[at]) {
@@ -9389,23 +9398,22 @@ impl Rooms {
                             && args
                                 .and_then(|args| args.get("block"))
                                 .and_then(Value::as_str)
-                                == Some(&made.key)
+                                == Some(&key)
                     })
                 }),
                 _ => false,
             });
-            let savepoint = self.saves.get(&made.page).copied().unwrap_or(0) > saved
+            let savepoint = self.saves.get(&page).copied().unwrap_or(0) > saved
                 && shown.as_ref().is_some_and(|shown| {
                     shown.get("origin") == Some(&Value::String("savepoint".to_owned()))
                 });
             // A keystroke its device's outbox holds unanswered in a partition the device has left
             // waits for that partition's next session, judged again at the next quiet
             // (docs/spec/sync/auth/partitions.yaml, Unpushed).
-            if credits.typed((at, block, waits, typed, saved), &made.key) {
+            if credits.typed((at, block, waits, typed, saved), &key) {
                 continue;
             }
             if !called && !savepoint && shown.as_ref().and_then(rejected).is_none() {
-                let (page, row, key) = (made.page, made.row.clone(), made.key.clone());
                 // A refusal the device keeps and its page does not show is no lost keystroke
                 // (docs/spec/mutations/revisions.yaml, Archive, Listed). An outbox replay's
                 // revision holds what was typed in its call alone, its images carrying no
