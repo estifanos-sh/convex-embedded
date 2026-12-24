@@ -253,6 +253,12 @@ export const recorded = replicated.mutation({
   handler: async (ctx, { id }) => (await pairings.create(ctx, id)).revId,
 });
 
+/** That savepoint removed. */
+export const discarded = replicated.mutation({
+  args: { id: v.id("pairs"), revId: v.string() },
+  handler: (ctx, { id, revId }) => pairings.remove(ctx, id, revId),
+});
+
 /** The row beside its savepoint as each read of a revision answers it. */
 export const records = replicated.query({
   args: { id: v.id("pairs"), revId: v.string() },

@@ -12,7 +12,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreAnswer};
+use binding::{CallKind, CoreAnswer, CoreInput};
 use value::Value;
 
 use super::ordered::{booted, watch};
@@ -24,6 +24,8 @@ const RUN: &str = "saved";
 const RECORDS: u32 = 9_401;
 /// Bob's watch of every pair.
 const PAIRS: u32 = 9_402;
+/// Bob's watch of the same row and its revisions, asked by another revision's id.
+const ANOTHER: u32 = 9_403;
 /// The kind of pair the deployment refuses.
 const FLAGGED: &str = "flagged";
 const READS: [&str; 4] = ["get", "list", "newest", "scoped"];
@@ -83,6 +85,7 @@ struct Apart {
     offline: Vec<String>,
     restored: Vec<String>,
     missed: Vec<String>,
+    kept: Vec<String>,
 }
 
 /// The devices of Alice and Bob, and the two rows Alice makes, which only her device holds.
@@ -160,6 +163,7 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Apart, String> {
     world.socket.close();
     found.refused = refused(pack, program, &dir.join("refused"))?;
     found.missed = missed(pack, program, &dir.join("missed"))?;
+    found.kept = kept(pack, program, &dir.join("kept"))?;
     Ok(found)
 }
 
@@ -227,6 +231,59 @@ fn missed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
     Ok(missed)
 }
 
+/// The reads that show Bob a revision Alice removed while his watches were closed, once the
+/// deployment answered the one he opens again (docs/spec/queries/watches.yaml, Upgraded): his store
+/// holds the revision by another watch's page he leaves closed.
+fn kept(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut world, ids) = seeded(pack, program, dir)?;
+    let id = named(&mut world, &ids)?;
+    let asked = recorded(&mut world, id.clone())?;
+    let other = object(&[("id", id), ("revId", text("another"))]);
+    let run = object(&[("run", text(RUN))]);
+    world.call(1, CallKind::Query, "nests:list", &run)?;
+    world.settle()?;
+    watch(&mut world, 1, RECORDS, "joined:records", &asked)?;
+    watch(&mut world, 1, ANOTHER, "joined:records", &other)?;
+    world.settle()?;
+    let rev = asked.get("revId");
+    let lists = |answer: &Value| {
+        (READS.into_iter())
+            .filter(|read| answer.get(read).and_then(|revision| revision.get("revId")) == rev)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let before = lists(&shown(&world)?);
+    if before.len() != READS.len() {
+        return Err(format!(
+            "bob's watch shows the revision by {before:?} alone"
+        ));
+    }
+    let bob = world.peers.get_mut(1).ok_or("no bob")?;
+    bob.driven.drive(vec![
+        CoreInput::Unwatch { watch: RECORDS },
+        CoreInput::Unwatch { watch: ANOTHER },
+    ])?;
+    world.settle()?;
+    world.call(0, CallKind::Mutation, "joined:discarded", &asked)?;
+    world.settle()?;
+    let alice = lists(&world.call(0, CallKind::Query, "joined:records", &asked)?);
+    if !alice.is_empty() {
+        return Err(format!(
+            "alice still reads the revision she removed by {alice:?}"
+        ));
+    }
+    watch(&mut world, 1, RECORDS, "joined:records", &asked)?;
+    world.settle()?;
+    let left = lists(&shown(&world)?);
+    world.network(1, false)?;
+    let held = lists(&world.call(1, CallKind::Query, "joined:records", &other)?);
+    world.socket.close();
+    if held.is_empty() {
+        return Err("bob's store no longer holds the removed revision".to_owned());
+    }
+    Ok(left)
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale saved <pack> <socket> [dir]");
@@ -251,7 +308,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         "{RUN} {}",
         serde_json::json!({
             "unlanded": found.unlanded, "refused": found.refused, "watched": found.watched, "online": found.online,
-            "offline": found.offline, "restored": found.restored, "missed": found.missed,
+            "offline": found.offline, "restored": found.restored, "missed": found.missed, "kept": found.kept,
         })
     );
     let passes = [
@@ -288,7 +345,14 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         found.missed.len() as u64,
         0,
     );
-    if missed && passes.into_iter().all(|pass| pass) {
+    let kept = bench_trace::exact(
+        "",
+        "reads that show a revision another device removed, in a watch opened again, once the deployment answered",
+        "reads",
+        found.kept.len() as u64,
+        0,
+    );
+    if missed && kept && passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
