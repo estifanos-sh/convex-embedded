@@ -42,6 +42,13 @@ Each unit is one bounded transaction behind the maintenance its commits owe, whe
 committed with it; a crash or an instance's end resumes from the candidate where the last unit left
 it, each stage before that one run once more to find it done.
 
+## Abandoned
+
+A candidate holds what its source held as it was copied, so a store that opens on its active schema
+gives up any candidate in a commit before its first write, and deletes it as a replaced generation
+(Replaced): the next upgrade copies anew. A build from before this rule leaves the candidate, and
+an upgrade after one resumes the stale copy.
+
 ## Failure
 
 Any failure keeps the active generation and releases the candidate; a cutover whose compaction

@@ -352,15 +352,25 @@ impl Txn<'_> {
         self.driver.generation_write(generation);
         self.leader_fence_read()?;
         let deleted_generations = self.deleted_generations_read()?;
+        self.migration_stands(schema, generation, deleted_generations)
+            .map(Some)
+    }
+
+    /// docs/spec/storage/migration.md, Abandoned
+    fn migration_stands(
+        &self,
+        schema: &StoreSchema,
+        active_generation: i64,
+        mut deleted_generations: Vec<i64>,
+    ) -> Result<MigrationCandidate, StorageError> {
         self.activate_schema(schema)?;
         self.replica_id()?;
-        Ok(Some(
-            MigrationSource {
-                active_generation: generation,
-                deleted_generations,
-            }
-            .candidate(generation),
-        ))
+        deleted_generations.extend(self.candidate_stale(active_generation)?);
+        Ok(MigrationSource {
+            active_generation,
+            deleted_generations,
+        }
+        .candidate(active_generation))
     }
 
     fn migration_prepare(&self, schema: &StoreSchema) -> Result<MigrationCandidate, StorageError> {
@@ -399,9 +409,7 @@ impl Txn<'_> {
             ));
         }
         if active.has_same_candidate_identity(&target) {
-            self.activate_schema(schema)?;
-            self.replica_id()?;
-            return Ok(source.candidate(active_generation));
+            return self.migration_stands(schema, active_generation, source.deleted_generations);
         }
         if target.generation_layout_hash != active.generation_layout_hash
             || target.origin_writer_hash != active.origin_writer_hash

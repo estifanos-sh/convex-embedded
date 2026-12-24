@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "outbox downgraded",
-  "gate": "upgrade ended after a materialization unit, the old schema written again, then upgraded: rows lost",
-  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-  "cause": "a store opened on its active schema leaves the candidate an ended upgrade copied, and the next upgrade resumes it though the store was written since (crates/storage/src/store/views/migration.rs, migration_current; docs/spec/storage/migration.md, Units)"
-}
