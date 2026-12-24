@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core linked files",
+  "gate": "undecided writes of a file's hosted id, in a plain field and in a list's entry, that spell it to a member who may not read the file (docs/spec/sync/peers.yaml, Projected)",
+  "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+  "cause": "a person offline pastes the id of a file from one space into a note of another space, and a member of that space alone receives the id by their link before the deployment has decided the write. 2 writes, one in a plain field and one in a list's entry. Once the deployment decides the call this is what Convex shows, but a refused or waiting call shows nothing there. The id opens the file to whoever passes it. A room frame carries every string a record wrote as it was written (crates/storage/src/store/room/own.rs, project; docs/spec/sync/peers.yaml, Projected)"
+}

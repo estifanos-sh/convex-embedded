@@ -383,6 +383,102 @@ fn told(pack: &str, program: &str, dir: &Path) -> Result<Strays, String> {
     })
 }
 
+/// The writes that carry a file's hosted id to a member who may not read the file, in a call the
+/// deployment has not decided.
+struct Carried {
+    /// The writes of the id whole, in a plain field or in a list's entry, that a frame spells.
+    plain: u64,
+    /// The sealed text that is the id, which the member's own device opens.
+    sealed: u64,
+}
+
+impl Carried {
+    fn gates(&self) -> [(&'static str, &'static str, u64); 2] {
+        [
+            (
+                "undecided writes of a file's hosted id, in a plain field and in a list's entry, that spell it to a member who may not read the file (docs/spec/sync/peers.yaml, Projected)",
+                "writes",
+                self.plain,
+            ),
+            (
+                "undecided sealed texts that are such an id which that member's device opens",
+                "texts",
+                self.sealed,
+            ),
+        ]
+    }
+}
+
+/// Alice's file stands in vault A, where Carol has no seat. Out of the deployment's reach, Alice
+/// writes its hosted id in rows of vault B, which Carol holds.
+fn carried(pack: &str, program: &str, dir: &Path) -> Result<Carried, String> {
+    const ALICE: usize = 0;
+    const CAROL: usize = 2;
+    let (mut world, [a, b], [_, memo]) = super::moved::apart((pack, program), dir)?;
+    let held = super::ordered::Vault {
+        local: text(&a),
+        hosted: text(&a),
+        secret: Value::Null,
+    };
+    filed(&mut world, ALICE, &held, 0.0)?;
+    world.settle()?;
+    let file = (world.socket.rows("sealedFiles")?.iter())
+        .find_map(|row| row["file"].as_str().map(str::to_owned))
+        .ok_or("the deployment holds no file")?;
+    world.refuse(ALICE, true)?;
+    let label = object(&[("memo", text(&memo)), ("label", text(&file))]);
+    let line = object(&[
+        ("memo", text(&memo)),
+        ("line", text(&file)),
+        ("run", text("carried")),
+    ]);
+    let mut plain = 0;
+    for (path, args) in [("vaults:relabel", label), ("vaults:addLine", line)] {
+        world.streamed = Some(Vec::new());
+        world.call(ALICE, CallKind::Mutation, path, &args)?;
+        world.settle()?;
+        let told = world.streamed.take().unwrap_or_default();
+        let to_carol = || told.iter().filter(|(_, to, _)| *to == CAROL);
+        let holds = |part: &str| {
+            to_carol().any(|(_, _, bytes)| {
+                bytes
+                    .windows(part.len())
+                    .any(|held| held == part.as_bytes())
+            })
+        };
+        if !holds(&memo) {
+            return Err(format!("carol heard nothing of {path}"));
+        }
+        println!("linked carried: {path} spells the file {}", holds(&file));
+        plain += u64::from(holds(&file));
+    }
+    // Out of its reach she reads what the link told her, not the deployment's answer.
+    world.refuse(CAROL, true)?;
+    let inserted = object(&[
+        ("vault", text(&b)),
+        ("n", Value::Float64(2.0)),
+        ("text", text(&file)),
+    ]);
+    let made = world.call(ALICE, CallKind::Mutation, "vaults:memo", &inserted)?;
+    world.settle()?;
+    let row = world
+        .loaded(
+            CAROL,
+            CallKind::Query,
+            "vaults:memoGet",
+            &object(&[("memo", made)]),
+        )?
+        .filter(|row| row.get("n") == Some(&Value::Float64(2.0)))
+        .ok_or("carol does not hold the memo alice told her")?;
+    let opened = row.get("memo") == Some(&text(&file));
+    println!("linked carried: carol reads the sealed text as the file's id {opened}");
+    world.socket.close();
+    Ok(Carried {
+        plain,
+        sealed: u64::from(opened),
+    })
+}
+
 /// The page an answer of one chunk spells.
 fn page(answer: &str) -> Result<serde_json::Value, String> {
     let read = |text: &str| {
@@ -467,9 +563,10 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         let peeked = peeked(pack, program, &at("peeked")?)?;
         let callers = seated(pack, program, &at("seated")?)?;
         let told = told(pack, program, &at("told")?)?;
-        Ok::<_, String>((plain, sealed, [bytes, left], peeked, callers, told))
+        let carried = carried(pack, program, &at("carried")?)?;
+        Ok::<_, String>((plain, sealed, [bytes, left], peeked, callers, told, carried))
     })();
-    let (plain, sealed, [bytes, left], peeked, callers, told) = match measured {
+    let (plain, sealed, [bytes, left], peeked, callers, told, carried) = match measured {
         Ok(measured) => measured,
         Err(error) => {
             eprintln!("linked: {error}");
@@ -532,6 +629,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     ]
     .into_iter()
     .chain(told.gates())
+    .chain(carried.gates())
     .fold(true, |passed, (gate, unit, count)| {
         bench_trace::exact("", gate, unit, count, 0) && passed
     });
