@@ -1,7 +1,8 @@
 /-!
 docs/spec/fields/log.yaml, Prepared; docs/spec/sync/push.yaml, Resent; principles.Authorization: what a
 push's answer tells of the texts its record holds. The application's run on the arguments as they were
-sent decides: a text is prepared, handed or spoken of only once a run has written it.
+sent decides: a text is prepared, handed or spoken of only once a run has written it, and a run handed the
+head's text of a field is believed only where it wrote every field it was so handed.
 
 A text its caller may not read enters a push in one way, what the head makes of the ops sent (`Prep`).
 What the application itself reads of the deployment is inside `App`, and is its own to disclose.
@@ -26,9 +27,15 @@ inductive Run where
 /-- The handler over its other arguments and its texts, at one state of the deployment. -/
 abbrev App (T : Type) := Nat → (Field → T) → Run
 
+/-- What a record asks of its push, on its device's word alone: a run handed the head's text of the
+fields of `on`, none on its first push, or the check of a run that was not believed. -/
+inductive Turn where
+  | hand (on : List Field)
+  | check
+deriving DecidableEq
+
 structure Push (T : Type) where
-  /-- Sent again, its device says, after `stale`. -/
-  again : Bool
+  turn : Turn
   args : Nat
   held : List Field
   sent : Field → T
@@ -43,6 +50,8 @@ inductive Answer where
   /-- Filed: the handler's value, and each held field applied or retracted. -/
   | filed (value : Nat) (verdicts : List Bool)
   | stale
+  /-- `stale`, naming the turn the record is sent again in. -/
+  | again (turn : Turn)
   | rekey
   | refused (why : Nat)
 deriving DecidableEq
@@ -78,16 +87,8 @@ def file (p : Push T) (h : Field → Prep T) (on : List Field) (v : Nat) (w : Fi
     (runs : Nat) : Out T :=
   ⟨.filed v (p.held.map w), some (w, hand p h on), runs⟩
 
-/-- A push of a record on its arguments as sent. -/
-def first (app : App T) (p : Push T) (h : Field → Prep T) : Out T :=
-  match app p.args (hand p h []) with
-  | .threw e => ⟨.error e, none, 1⟩
-  | .returned v w =>
-    match owed p h [] w with
-    | [] => file p h [] v w 1
-    | o => ⟨(unfit h o).getD .stale, none, 1⟩
-
-/-- Runs from the arguments as sent, each handed the head's text of the fields a run before it wrote.
+/-- The check: runs in one push from the arguments as sent, each handed the head's text of the fields a
+run before it wrote, so the first proves at the push's own snapshot what its caller may write.
 `fuel` is the fields left to hand. -/
 def settle (app : App T) (p : Push T) (h : Field → Prep T) : Nat → List Field → Nat → Out T
   | fuel, on, runs =>
@@ -101,22 +102,25 @@ def settle (app : App T) (p : Push T) (h : Field → Prep T) : Nat → List Fiel
         | none, 0 => ⟨.stale, none, runs + 1⟩
         | none, fuel + 1 => settle app p h fuel (o ++ on) (runs + 1)
 
-def fits (h : Field → Prep T) (f : Field) : Bool := match h f with
-  | .fits _ => true
-  | _ => false
+/-- The fields a record is handed next: those it was, and every held one this run wrote. -/
+def more (p : Push T) (on : List Field) (w : Field → Bool) : List Field := on ++ p.held.filter w
 
-/-- A push of a record sent again: one run on the head's texts, which files where it wrote every text
-it was handed, and otherwise the runs from the arguments as sent. -/
-def second (app : App T) (p : Push T) (h : Field → Prep T) : Out T :=
-  let from_ := fun runs => settle app p h p.held.length [] runs
-  if p.held.all (fits h) then
-    match app p.args (hand p h p.held) with
-    | .returned v w => if p.held.all w then file p h p.held v w 1 else from_ 1
-    | .threw _ => from_ 1
-  else from_ 0
+/-- One run, handed the head's text of `on`. Where it was handed any, it is believed only if it wrote
+them all; whatever else it did, an error and a limit passed included, is answered alike. -/
+def handed (app : App T) (p : Push T) (h : Field → Prep T) (on : List Field) : Out T :=
+  match app p.args (hand p h on) with
+  | .threw e => ⟨if on = [] then .error e else .again .check, none, 1⟩
+  | .returned v w =>
+    if on.all w && on.all (p.held.contains ·) then
+      match owed p h on w with
+      | [] => file p h on v w 1
+      | o => ⟨(unfit h o).getD (.again (.hand (more p on w))), none, 1⟩
+    else ⟨.again .check, none, 1⟩
 
 def push (app : App T) (head : Head T) (p : Push T) : Out T :=
-  if p.again then second app p (head p) else first app p (head p)
+  match p.turn with
+  | .hand on => handed app p (head p) on
+  | .check => settle app p (head p) p.held.length [] 0
 
 /-! ## What is told -/
 
@@ -160,34 +164,6 @@ theorem unfit_eq {H : Field → Prop} {a b : Field → Prep T} (same : ∀ f, ¬
     simp only [unfit, eq]
     split <;> simp_all [unfit_eq same rest fun g m => off g (by simp [m])]
 
-/-- A first push says the same whatever the fields its run on the arguments as sent did not write
-hold: nothing of them is read. -/
-theorem first_untold (app : App T) (p : Push T) (a b : Field → Prep T)
-    (same : ∀ v w, app p.args p.sent = .returned v w → ∀ f, w f = true → a f = b f) :
-    first app p a = first app p b := by
-  have none_ : ∀ h : Field → Prep T, hand p h [] = p.sent := fun h => by funext f; simp [hand]
-  unfold first
-  rw [none_ a, none_ b]
-  cases run : app p.args p.sent with
-  | threw e => rfl
-  | returned v w =>
-    have s := same v w run
-    have eq : owed p a [] w = owed p b [] w := by
-      unfold owed
-      rw [none_ a, none_ b]
-      apply List.filter_congr
-      intro f _
-      by_cases wf : w f = true
-      · rw [s f wf]
-      · simp [wf]
-    have un : unfit a (owed p b [] w) = unfit b (owed p b [] w) :=
-      unfit_eq (H := fun f => w f = false) (fun f nf => s f (by simpa using nf)) _ (by
-        intro f m; simp [owed] at m; simp [m.2.1])
-    simp only [eq, file, none_ a, none_ b]
-    cases o : owed p b [] w with
-    | nil => rfl
-    | cons f rest => rw [o] at un; simp only [un]
-
 theorem settle_untold {H : Field → Prop} {app : App T} (barred : Barred app H) {p : Push T}
     {a b : Field → Prep T} (same : ∀ f, ¬ H f → a f = b f) :
     ∀ fuel on runs, (∀ f ∈ on, ¬ H f) → settle app p a fuel on runs = settle app p b fuel on runs := by
@@ -227,71 +203,45 @@ theorem settle_untold {H : Field → Prop} {app : App T} (barred : Barred app H)
         | none =>
           exact ih _ _ fun g m => (List.mem_append.mp m).elim (o g) (off g)
 
-/-- What a push's answer says, which is all its caller hears: a refused run's count is not told. -/
-theorem runs_untold {app : App T} {p : Push T} {h : Field → Prep T} :
-    ∀ fuel on r s, (settle app p h fuel on r).answer = (settle app p h fuel on s).answer := by
-  intro fuel
-  induction fuel with
-  | zero =>
-    intro on r s
-    unfold settle
-    cases app p.args (hand p h on) with
+theorem handed_untold {H : Field → Prop} {app : App T} (barred : Barred app H) {p : Push T}
+    {a b : Field → Prep T} (same : ∀ f, ¬ H f → a f = b f) (on : List Field) :
+    (handed app p a on).answer = (handed app p b on).answer := by
+  by_cases any : ∃ f ∈ on, H f
+  · obtain ⟨f, m, hf⟩ := any
+    have down : ∀ h : Field → Prep T, (handed app p h on).answer = .again .check := by
+      intro h
+      unfold handed
+      cases run : app p.args (hand p h on) with
+      | threw e => simp [List.ne_nil_of_mem m]
+      | returned v w =>
+        have : on.all w = false := by
+          rw [List.all_eq_false]; exact ⟨f, m, by simp [barred _ _ _ _ run f hf]⟩
+        simp [this]
+    rw [down, down]
+  · have off : ∀ f ∈ on, ¬ H f := fun f m hf => any ⟨f, m, hf⟩
+    unfold handed
+    rw [hand_eq same off]
+    cases run : app p.args (hand p b on) with
     | threw e => rfl
     | returned v w =>
-      dsimp only
-      cases owed p h on w with
-      | nil => rfl
-      | cons f rest => dsimp only; cases unfit h (f :: rest) <;> rfl
-  | succ n ih =>
-    intro on r s
-    unfold settle
-    cases app p.args (hand p h on) with
-    | threw e => rfl
-    | returned v w =>
-      dsimp only
-      cases owed p h on w with
-      | nil => rfl
-      | cons f rest =>
-        dsimp only
-        cases unfit h (f :: rest) with
-        | some told => rfl
-        | none => exact ih _ _ _
+      have un := barred _ _ _ _ run
+      have u := unfit_eq same _ (owed_off (a := b) (on := on) (p := p) un)
+      simp only [owed_eq same off un, file, hand_eq same off]
+      split
+      · cases o : owed p b on w with
+        | nil => rfl
+        | cons f rest => rw [o] at u; simp only [u]
+      · rfl
 
 /-- **No leak.** To a caller the application lets write none of `H`, no push says anything of what
-`H` holds: whatever ops he spells, and whether or not he claims to be sent again. -/
+`H` holds: whatever ops he spells, and whatever turn he claims, so the turn needs no keeping by the
+deployment. -/
 theorem untold {H : Field → Prop} {app : App T} (barred : Barred app H) {a b : Head T}
     (twins : Twins H a b) (p : Push T) : (push app a p).answer = (push app b p).answer := by
-  have same := twins p
   unfold push
-  cases p.again with
-  | false =>
-    rw [ite_eq_right (by simp), ite_eq_right (by simp), first_untold app p (a p) (b p)]
-    intro v w run f wf
-    exact same f fun hf => by simp [barred _ _ _ _ run f hf] at wf
-  | true =>
-    rw [ite_eq_left rfl, ite_eq_left rfl]
-    by_cases any : ∃ f ∈ p.held, H f
-    · obtain ⟨f, m, hf⟩ := any
-      have down : ∀ h : Field → Prep T, (second app p h).answer = (settle app p h p.held.length [] 0).answer := by
-        intro h
-        unfold second
-        dsimp only
-        split
-        · split
-          · rename_i v w run
-            have : p.held.all w = false := by
-              rw [List.all_eq_false]; exact ⟨f, m, by simp [barred _ _ _ _ run f hf]⟩
-            rw [this]
-            exact runs_untold _ _ _ _
-          · exact runs_untold _ _ _ _
-        · rfl
-      rw [down, down, settle_untold barred same _ _ _ (by simp)]
-    · have off : ∀ f ∈ p.held, ¬ H f := fun f m hf => any ⟨f, m, hf⟩
-      have all : p.held.all (fits (a p)) = p.held.all (fits (b p)) := by
-        rw [Bool.eq_iff_iff, List.all_eq_true, List.all_eq_true]
-        constructor <;> intro x f m <;> simpa [fits, same f (off f m)] using x f m
-      unfold second
-      simp only [all, file, hand_eq same off, settle_untold barred same _ _ _ (by simp : ∀ f ∈ [], ¬ H f)]
+  cases p.turn with
+  | hand on => exact handed_untold barred (twins p) on
+  | check => simp only [settle_untold barred (twins p) _ _ _ (by simp : ∀ f ∈ [], ¬ H f)]
 
 /-- **However long he tries.** He chooses each push from every answer before it. -/
 def talk (app : App T) (head : Head T) (next : List Answer → Push T) : Nat → List Answer
@@ -351,6 +301,23 @@ theorem settle_merged {app : App T} {p : Push T} {h : Field → Prep T} :
         | some told => simp [u] at lands
         | none => simp only [u] at lands; exact ih _ _ _ _ lands
 
+theorem handed_files {app : App T} {p : Push T} {h : Field → Prep T} {on : List Field}
+    {w : Field → Bool} {texts : Field → T} (lands : (handed app p h on).lands = some (w, texts)) :
+    ∀ f ∈ p.held, w f = true → h f = .fits (texts f) := by
+  unfold handed at lands
+  cases run : app p.args (hand p h on) with
+  | threw e => simp [run] at lands
+  | returned v w' =>
+    simp only [run] at lands
+    split at lands
+    · cases o : owed p h on w' with
+      | nil =>
+        simp only [o, file, Option.some.injEq, Prod.mk.injEq] at lands
+        obtain ⟨rfl, rfl⟩ := lands
+        exact file_merged o
+      | cons f rest => simp [o] at lands
+    · simp at lands
+
 /-- **Nothing is filed from an old text.** The run that lands was handed the head's text of every held
 field it wrote, so what it computed of one, a count of its words, is the landed text's. -/
 theorem lands_merged {app : App T} {head : Head T} {p : Push T} {w : Field → Bool}
@@ -358,56 +325,30 @@ theorem lands_merged {app : App T} {head : Head T} {p : Push T} {w : Field → B
     ∀ f ∈ p.held, w f = true → head p f = .fits (texts f) := by
   unfold push at lands
   split at lands
-  · unfold second at lands
-    dsimp only at lands
-    split at lands
-    · rename_i all
-      split at lands
-      · split at lands
-        · simp only [file, Option.some.injEq, Prod.mk.injEq] at lands
-          obtain ⟨rfl, rfl⟩ := lands
-          intro f m _
-          have := List.all_eq_true.mp all f m
-          unfold fits at this
-          simp only [hand, m, ite_true]
-          split at this <;> simp_all
-        · exact settle_merged _ _ _ _ _ lands
-      · exact settle_merged _ _ _ _ _ lands
-    · exact settle_merged _ _ _ _ _ lands
-  · unfold first at lands
-    repeat' split at lands
-    all_goals first
-      | (simp at lands; done)
-      | (rename_i none_; simp only [file, Option.some.injEq, Prod.mk.injEq] at lands
-         obtain ⟨rfl, rfl⟩ := lands; exact file_merged none_)
+  · exact handed_files lands
+  · exact settle_merged _ _ _ _ _ lands
 
 omit [DecidableEq T] in
 theorem as_sent (p : Push T) (h : Field → Prep T) : hand p h [] = p.sent := by funext f; simp [hand]
 
 /-- **As Convex.** A handler that refuses the arguments as sent refuses the write, in its words. -/
-theorem refuses {app : App T} {head : Head T} {p : Push T} {e : Nat} (plain : p.again = false)
+theorem refuses {app : App T} {head : Head T} {p : Push T} {e : Nat} (first : p.turn = .hand [])
     (threw : app p.args p.sent = .threw e) : (push app head p).answer = .error e := by
-  simp [push, plain, first, as_sent, threw]
+  simp [push, first, handed, as_sent, threw]
 
 /-- A write nobody raced lands in its one run, as it was sent. -/
 theorem unraced {app : App T} {head : Head T} {p : Push T} {v : Nat} {w : Field → Bool}
-    (plain : p.again = false) (ran : app p.args p.sent = .returned v w)
-    (still : ∀ f ∈ p.held, head p f = .fits (p.sent f)) :
+    (first : p.turn = .hand []) (ran : app p.args p.sent = .returned v w)
+    (still : ∀ f ∈ p.held, w f = true → head p f = .fits (p.sent f)) :
     push app head p = ⟨.filed v (p.held.map w), some (w, p.sent), 1⟩ := by
   have : owed p (head p) [] w = [] := by
     unfold owed
     rw [List.filter_eq_nil_iff]
     intro f m
-    simp [as_sent, still f m]
-  simp [push, plain, first, as_sent, ran, this, file]
-
-/-- **A raced write lands in one run of the push it is sent again in**, the first of its transaction,
-so what it may read is what it could read unraced. -/
-theorem raced {app : App T} {head : Head T} {p : Push T} {v : Nat} {w : Field → Bool}
-    (again : p.again = true) (fit : p.held.all (fits (head p)) = true)
-    (ran : app p.args (hand p (head p) p.held) = .returned v w) (all : p.held.all w = true) :
-    (push app head p).lands = some (w, hand p (head p) p.held) ∧ (push app head p).runs = 1 := by
-  simp [push, again, second, fit, ran, all, file]
+    cases wf : w f with
+    | false => simp
+    | true => simp [as_sent, still f m wf]
+  simp [push, first, handed, as_sent, ran, this, file]
 
 /-! ## Every record ends, and what it costs -/
 
@@ -497,23 +438,164 @@ theorem settle_ends {app : App T} {p : Push T} {h : Field → Prep T} :
           simp only [o, u]
           exact ⟨next.1, by omega⟩
 
-/-- **It ends.** A record sent again is never told `stale`, so no record is sent a third time for it,
-and its runs are at most two and one for each text it holds: three where it holds one. -/
-theorem ends {app : App T} {head : Head T} {p : Push T} (again : p.again = true) :
-    (push app head p).answer ≠ .stale ∧ (push app head p).runs ≤ p.held.length + 2 := by
-  have at_ : left p [] = p.held.length := by simp [left]
-  have s := fun runs => settle_ends (app := app) (p := p) (h := head p) p.held.length [] runs (by omega)
-  simp only [push, again, ite_true, second]
-  repeat' split
-  all_goals first
-    | exact ⟨(s _).1, by have := (s 1).2; have := (s 0).2; omega⟩
-    | simp [file]
+theorem check_ends {app : App T} {p : Push T} {h : Field → Prep T} :
+    ∀ fuel on runs t, (settle app p h fuel on runs).answer ≠ .again t := by
+  have un : ∀ o t, unfit h o ≠ some (.again t) := by
+    intro o
+    induction o with
+    | nil => simp [unfit]
+    | cons f rest ih => intro t; unfold unfit; split <;> simp [ih]
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro on runs t
+    unfold settle
+    cases app p.args (hand p h on) with
+    | threw e => simp
+    | returned v w =>
+      cases o : owed p h on w with
+      | nil => simp only [o]; simp [file]
+      | cons f rest =>
+        cases u : unfit h (f :: rest) with
+        | some told => simp only [o, u]; exact fun st => un (f :: rest) t (by rw [u, st])
+        | none => simp only [o, u]; simp
+  | succ n ih =>
+    intro on runs t
+    unfold settle
+    cases app p.args (hand p h on) with
+    | threw e => simp
+    | returned v w =>
+      cases o : owed p h on w with
+      | nil => simp only [o]; simp [file]
+      | cons f rest =>
+        cases u : unfit h (f :: rest) with
+        | some told => simp only [o, u]; exact fun st => un (f :: rest) t (by rw [u, st])
+        | none => simp only [o, u]; exact ih _ _ t
 
-theorem once {app : App T} {head : Head T} {p : Push T} (plain : p.again = false) :
+/-- Pushes a turn has left: one a text not yet handed, its own, and the check. -/
+def Turn.owes (p : Push T) : Turn → Nat
+  | .hand on => left p on + 2
+  | .check => 1
+
+/-- **It ends.** Each answer that sends a record again leaves it fewer pushes, whatever anyone writes and
+whatever the application decides meanwhile: at most two and one for each text it holds. -/
+theorem ends {app : App T} {head : Head T} {p : Push T} {t : Turn}
+    (again : (push app head p).answer = .again t) : t.owes p < p.turn.owes p := by
+  unfold push at again
+  cases turn : p.turn with
+  | check => simp only [turn] at again; exact absurd again (check_ends _ _ _ _)
+  | hand on =>
+    simp only [turn] at again
+    unfold handed at again
+    cases run : app p.args (hand p (head p) on) with
+    | threw e =>
+      simp only [run] at again
+      split at again
+      · simp at again
+      · simp only [Answer.again.injEq] at again; subst again; simp [Turn.owes]
+    | returned v w =>
+      simp only [run] at again
+      split at again
+      · cases o : owed p (head p) on w with
+        | nil => simp [o, file] at again
+        | cons f rest =>
+          simp only [o] at again
+          cases u : unfit (head p) (f :: rest) with
+          | some told =>
+            simp only [u, Option.getD_some] at again
+            subst again
+            exact absurd u (by
+              have un : ∀ o t, unfit (head p) o ≠ some (.again t) := by
+                intro o
+                induction o with
+                | nil => simp [unfit]
+                | cons f rest ih => intro t; unfold unfit; split <;> simp [ih]
+              exact un _ _)
+          | none =>
+            simp only [u, Option.getD_none, Answer.again.injEq] at again
+            subst again
+            simp only [Turn.owes]
+            have less := left_less (p := p) (h := head p) (on := on) (w := w) (by simp [o]) (by rw [o]; exact u)
+            have le : left p (more p on w) ≤ left p (owed p (head p) on w ++ on) := by
+              unfold left
+              simp only [← List.countP_eq_length_filter]
+              apply List.countP_mono_left
+              intro g m out
+              simp only [more, Bool.not_eq_true', List.contains_eq_mem, List.mem_append, List.mem_filter,
+                decide_eq_false_iff_not, not_or, not_and] at out ⊢
+              exact ⟨fun x => by simp [owed, m] at x; exact out.2 m (by simp [x.1]), out.1⟩
+            omega
+      · simp only [Answer.again.injEq] at again; subst again; simp [Turn.owes]
+
+/-- Every push but the check makes one run, so no rerun is counted against it. -/
+theorem once {app : App T} {head : Head T} {p : Push T} {on : List Field} (turn : p.turn = .hand on) :
     (push app head p).runs = 1 := by
-  simp only [push, plain, first]
-  repeat' split
-  all_goals first | rfl | simp_all
+  simp only [push, turn, handed]
+  cases app p.args (hand p (head p) on) with
+  | threw e => rfl
+  | returned v w =>
+    simp only
+    split
+    · cases owed p (head p) on w <;> rfl
+    · rfl
+
+/-- The check makes at most one run and one for each text. -/
+theorem check_runs {app : App T} {head : Head T} {p : Push T} (turn : p.turn = .check) :
+    (push app head p).runs ≤ p.held.length + 1 := by
+  have at_ : left p [] = p.held.length := by simp [left]
+  have := (settle_ends (app := app) (p := p) (h := head p) p.held.length [] 0 (by omega)).2
+  simp only [push, turn]
+  omega
+
+/-- Main's pushes, one run each, for a record that lands: two where any text it holds moved. -/
+def pushesToday (head : Head T) (p : Push T) : Nat :=
+  if p.held.any fun f => !(head p f == .fits (p.sent f)) then 2 else 1
+
+/-- **A raced write that lands takes two pushes of one run, as on main**, however others type between
+them: `now` is the head the second meets. The handler writes the same fields of any text and refuses
+none, as an edit's does. -/
+theorem raced {app : App T} {head now : Head T} {p : Push T} {w : Field → Bool} {v : (Field → T) → Nat}
+    (first : p.turn = .hand []) (steady : ∀ texts, app p.args texts = .returned (v texts) w)
+    (fit : ∀ q f, ∃ t, now q f = .fits t)
+    (again : ∀ f ∈ owed p (head p) [] w, ∃ t, head p f = .fits t)
+    (moved : owed p (head p) [] w ≠ []) :
+    (push app head p).answer = .again (.hand (p.held.filter w)) ∧ (push app head p).runs = 1 ∧
+    (push app now { p with turn := .hand (p.held.filter w) }).lands.isSome ∧
+    (push app now { p with turn := .hand (p.held.filter w) }).runs = 1 ∧ pushesToday head p = 2 := by
+  have un : ∀ o : List Field, (∀ f ∈ o, ∃ t, head p f = .fits t) → unfit (head p) o = none := by
+    intro o
+    induction o with
+    | nil => intro; rfl
+    | cons f rest ih =>
+      intro all
+      obtain ⟨t, eq⟩ := all f (by simp)
+      simp only [unfit, eq]
+      exact ih fun g m => all g (by simp [m])
+  refine ⟨?_, once first, ?_, once rfl, ?_⟩
+  · cases o : owed p (head p) [] w with
+    | nil => exact absurd o moved
+    | cons f rest =>
+      have u := un _ again
+      rw [o] at u
+      simp [push, first, handed, steady, o, u, more]
+  · have none_ : owed { p with turn := .hand (p.held.filter w) } (now { p with turn := .hand (p.held.filter w) })
+        (p.held.filter w) w = [] := by
+      unfold owed
+      rw [List.filter_eq_nil_iff]
+      intro f m
+      obtain ⟨t, eq⟩ := fit { p with turn := .hand (p.held.filter w) } f
+      cases wf : w f with
+      | false => simp
+      | true => simp only [] at m; simp [hand, m, wf, eq]
+    have all : ∀ x ∈ p.held, w x = false ∨ x ∈ p.held := fun _ m => .inr m
+    simp [push, handed, steady, none_, file]
+    rw [ite_eq_left all]
+    rfl
+  · obtain ⟨f, m⟩ := List.exists_mem_of_ne_nil _ moved
+    simp only [owed, List.mem_filter, as_sent, Bool.and_eq_true] at m
+    have : (p.held.any fun f => !(head p f == .fits (p.sent f))) = true :=
+      List.any_eq_true.mpr ⟨f, m.1, m.2.2⟩
+    simp [pushesToday, this]
 
 /-! ## Today's push, and the designs turned down
 
@@ -532,7 +614,9 @@ theorem member_barred : Barred member fun _ => True := by
   split at run <;> simp at run
 
 /-- He sent the 5 characters he saw and 3 of his own. -/
-def his (again : Bool) : Push Nat := ⟨again, 8, [0], fun _ => 8, 0⟩
+def his (turn : Turn) : Push Nat := ⟨turn, 8, [0], fun _ => 8, 0⟩
+def sentFirst : Turn := .hand []
+def sentAgain : Turn := .hand [0]
 def quiet : Head Nat := fun _ _ => .fits 8
 def typed : Head Nat := fun _ _ => .fits 14
 def seededAgain : Head Nat := fun _ _ => .rekey
@@ -543,7 +627,7 @@ def today (app : App Nat) (head : Head Nat) (p : Push Nat) : Answer :=
   match unfit (head p) p.held with
   | some told => told
   | none =>
-    if p.again then
+    if p.turn ≠ .hand [] then
       match app p.args (hand p (head p) p.held) with
       | .threw e => .error e
       | .returned v w => .filed v (p.held.map w)
@@ -554,10 +638,10 @@ def today (app : App Nat) (head : Head Nat) (p : Push Nat) : Answer :=
 
 /-- `barred stale`, `barred outside`, `barred claimed`. -/
 theorem today_tells :
-    today member typed (his false) = .stale ∧ today member quiet (his false) = .error notMember ∧
-    today member seededAgain (his false) = .rekey ∧
-    today member typed (his true) = .error tooLong ∧
-    today member quiet (his true) = .error notMember := by decide
+    today member typed (his sentFirst) = .stale ∧ today member quiet (his sentFirst) = .error notMember ∧
+    today member seededAgain (his sentFirst) = .rekey ∧
+    today member typed (his sentAgain) = .error tooLong ∧
+    today member quiet (his sentAgain) = .error notMember := by decide
 
 /-- Running every record on the head's text, with no `stale`, tells its length. -/
 def prepared (app : App Nat) (head : Head Nat) (p : Push Nat) : Answer :=
@@ -566,22 +650,23 @@ def prepared (app : App Nat) (head : Head Nat) (p : Push Nat) : Answer :=
   | .returned v w => .filed v (p.held.map w)
 
 theorem prepared_tells :
-    prepared member typed (his false) = .error tooLong ∧
-    prepared member quiet (his false) = .error notMember := by decide
+    prepared member typed (his sentFirst) = .error tooLong ∧
+    prepared member quiet (his sentFirst) = .error notMember := by decide
 
 /-- A writer the application lets in, whose handler files the length of the text it was handed. -/
 def counted (_ : Nat) (texts : Field → Nat) : Run := .returned (texts 0) fun _ => true
 
 /-- Dropping the comparison files the length of a text that never stood. -/
 theorem uncompared_wrong :
-    counted 0 (his false).sent = .returned 8 (fun _ => true) ∧ typed (his false) 0 = .fits 14 :=
+    counted 0 (his sentFirst).sent = .returned 8 (fun _ => true) ∧ typed (his sentFirst) 0 = .fits 14 :=
   ⟨rfl, rfl⟩
 
 /-- Two texts, the second barred, and a first that is refused unless another's typing has reached it. -/
 def both (_ : Nat) (texts : Field → Nat) : Run :=
   if texts 0 ≤ 8 then .threw tooLong else .returned 0 fun f => f == 0
 
-/-- Filing the run on the head's texts where it wrote every *moved* one tells whether the second moved. -/
+/-- Handing every text at once and believing the run where it wrote each *moved* one tells whether the
+second moved. -/
 def movedOnly (app : App Nat) (head : Head Nat) (p : Push Nat) : Answer :=
   match app p.args (hand p (head p) p.held) with
   | .returned v w =>
@@ -589,43 +674,79 @@ def movedOnly (app : App Nat) (head : Head Nat) (p : Push Nat) : Answer :=
     else (settle app p (head p) p.held.length [] 1).answer
   | .threw _ => (settle app p (head p) p.held.length [] 1).answer
 
-def two : Push Nat := ⟨true, 8, [0, 1], fun _ => 8, 0⟩
+def two (turn : Turn) : Push Nat := ⟨turn, 8, [0, 1], fun _ => 8, 0⟩
 def firstMoved : Head Nat := fun _ f => if f = 0 then .fits 14 else .fits 8
 
 theorem moved_only_tells :
-    movedOnly both firstMoved two = .filed 0 [true, false] ∧ movedOnly both typed two = .error tooLong ∧
-    (push both firstMoved two).answer = (push both typed two).answer := by decide
+    movedOnly both firstMoved (two (.hand [0, 1])) = .filed 0 [true, false] ∧
+    movedOnly both typed (two (.hand [0, 1])) = .error tooLong ∧
+    (push both firstMoved (two (.hand [0, 1]))).answer =
+      (push both typed (two (.hand [0, 1]))).answer := by decide
+
+/-! ## The check is the price of the rule
+
+An edit that is a no-op once merged, two people deleting one word: its handler writes the text only where
+it differs from the row's, 14. -/
+
+def unlessSame (_ : Nat) (texts : Field → Nat) : Run :=
+  .returned (texts 0) fun _ => texts 0 != 14
+
+/-- A caller barred without a word, whose value his own argument decides. -/
+def dropped (_ : Nat) (texts : Field → Nat) : Run := .returned (texts 0) fun _ => false
+
+/-- Handed the head's text the two runs are one, so no push that makes that run alone can file the first
+and tell the second nothing: a run on the arguments as sent must stand beside it. -/
+theorem left_alike : ∀ again : Nat → Bool → Nat,
+    (match unlessSame 0 (fun _ => 14) with | .returned v w => again v (w 0) | .threw e => e) =
+    (match dropped 0 (fun _ => 14) with | .returned v w => again v (w 0) | .threw e => e) :=
+  fun _ => rfl
+
+/-- So such an edit, and one refused once merged, takes three pushes and four runs, main's two and two. -/
+theorem left_costs :
+    (push unlessSame typed (his sentFirst)).answer = .again (.hand [0]) ∧
+    (push unlessSame typed (his sentAgain)).answer = .again .check ∧
+    (push unlessSame typed (his .check)).answer = .filed 14 [false] ∧
+    (push unlessSame typed (his .check)).runs = 2 := by decide
 
 /-- **What the rule does not close.** A writer the application lets write a text no query shows him is
 told that it moved, and handed what his handler makes of it. -/
 theorem writer_told :
-    (push counted typed (his false)).answer = .stale ∧
-    (push counted quiet (his false)).answer = .filed 8 [true] ∧
-    (push counted typed (his true)).answer = .filed 14 [true] := by decide
+    (push counted typed (his sentFirst)).answer = .again (.hand [0]) ∧
+    (push counted quiet (his sentFirst)).answer = .filed 8 [true] ∧
+    (push counted typed (his sentAgain)).answer = .filed 14 [true] := by decide
 
-/-- A follow under a capability kept past its reader's last page (docs/spec/fields/disclosure.yaml,
-Capability): `true` is `renew`, answered where the value is not the page's or the field's head, which
-only a field with a log has, moved past the page. -/
+/-! ## Follows -/
+
+/-- Main's follow under a capability its page handed (docs/spec/fields/disclosure.yaml, Capability):
+`true` is `renew`, answered where the value is not the page's or the field's head, which only a field
+with a log has, moved past the page. -/
 def follow (page : Nat × Nat) (value : Nat) (head : Option Nat) : Bool :=
   value != page.2 || head.any (· > page.1)
 
-/-- No run of the application stands in it: a former reader learns that the text moved. -/
-theorem follow_tells : follow (5, 8) 8 (some 5) = false ∧ follow (5, 8) 14 (some 6) = true := by decide
+/-- A former reader learns that the text moved: once where it has a log, which answers `renew` for good,
+and each time it leaves the page's value and comes back where it has none. -/
+theorem follow_tells : [some 5, some 6, some 7].map (follow (5, 8) 8) = [false, true, true] ∧
+    [8, 14, 8].map (follow (5, 8) · none) = [false, true, false] := by decide
 
-/-- A field with a log tells him once: moved past his page, it answers `renew` for good. -/
-theorem follow_once {page : Nat × Nat} {value at_ later value' : Nat} (moved : at_ > page.1)
-    (after : at_ ≤ later) :
-    follow page value (some at_) = true ∧ follow page value' (some later) = true := by
-  simp only [follow, Option.any_some, Bool.or_eq_true, decide_eq_true_eq]
-  omega
+/-- **The conflict.** A rule over the capability and the text alone cannot both answer a reader's page's
+own state otherwise than a moved one, which is all a follow is for, and answer a former reader alike of
+both: the two hold one capability, and only the application says which is which. -/
+theorem follow_blind {Cap State A : Type} (rule : Cap → State → A) (cap : Cap) (page now : State) :
+    ¬ (rule cap page ≠ rule cap now ∧ rule cap page = rule cap now) := fun both => both.1 both.2
 
-/-- One without a log, written only outside Embedded, tells him each time it leaves the page's value
-and comes back to it. -/
-theorem follow_again : [8, 14, 8].map (follow (5, 8) · none) = [false, true, false] := by decide
+/-- The follow whose read runs its page's query first, and answers of a row that run returns. -/
+def followed {Cap State A : Type} (rule : Cap → State → A) (returns : Bool) (cap : Cap) (now : State) :
+    Option A := if returns then some (rule cap now) else none
+
+theorem followed_untold {Cap State A : Type} (rule : Cap → State → A) (cap : Cap) (a b : State) :
+    followed rule false cap a = followed rule false cap b := rfl
+
+theorem followed_serves {Cap State A : Type} (rule : Cap → State → A) (cap : Cap) (now : State) :
+    followed rule true cap now = some (rule cap now) := rfl
 
 /-- The rule, on the pushes `today_tells` tells apart. -/
-theorem rule_tells_none : ∀ again,
-    (push member typed (his again)).answer = (push member quiet (his again)).answer ∧
-    (push member seededAgain (his again)).answer = (push member quiet (his again)).answer := by decide
+theorem rule_tells_none : ∀ turn ∈ [sentFirst, sentAgain, .check],
+    (push member typed (his turn)).answer = (push member quiet (his turn)).answer ∧
+    (push member seededAgain (his turn)).answer = (push member quiet (his turn)).answer := by decide
 
 end Embedded.Told
