@@ -62,6 +62,10 @@
 //! - `tree read back` (Undone): `n` branches of three nodes, one write dropping the top of every
 //!   other branch and the middle of the rest, their other nodes kept: the nodes a version from
 //!   before the write reads under another parent or in another place than they stood, none.
+//! - `list read back` (Undone): the same of `n` items, one write dropping every other one and
+//!   reversing the rest.
+//! - `chain hung` (Cycle): one record hanging each node of a chain of `n` where it stands, as a
+//!   landing over the chain is taken back: the nodes its fold climbs, a hang.
 //! - `leaves` (Q10): a value of `n` and `10n` bytes written by a set add, a map assign, a list
 //!   insert and a tree node's placement: the bytes allocated and the peak grow by at most the
 //!   original copies of the encoding's growth, and the allocations stay equal.
@@ -1051,17 +1055,113 @@ fn read_back(n: usize) -> Out<u64> {
     Ok(wide(stood.len().max(read.len()) - same))
 }
 
+/// `n` items, then one write, folded, that drops every other item and reverses the rest: the items
+/// a version from before it reads other than they stood (docs/spec/fields/held.yaml, Undone).
+fn list_back(n: usize) -> Out<u64> {
+    const READER: u32 = 1;
+    let kind = Kind::List(Box::new(Kind::Map(Vec::new())));
+    let item = |at| Value::Object(Object::from([("v", int(at))]));
+    let mut field = seeded(kind, &Value::Array((0..n).map(item).collect()))?;
+    let version = field.sequence;
+    field.ack(READER, version);
+    let Value::Array(stood) = field.read().map_err(held)? else {
+        return Err("a list that reads as no array".to_owned());
+    };
+    let written = Value::Array(stood.iter().step_by(2).rev().cloned().collect());
+    let counter = field
+        .write(&written, version, 0, Mutation::default())
+        .map_err(held)?
+        .ok_or("the write authors nothing")?;
+    field.fold(counter).map_err(held)?;
+    let Value::Array(read) = field.based(version, READER).map_err(held)? else {
+        return Err("a list that reads as no array".to_owned());
+    };
+    let same = stood.iter().zip(&read).filter(|(a, b)| a == b).count();
+    Ok(wide(stood.len().max(read.len()) - same))
+}
+
+/// A chain of `n` nodes and one record that hangs each where it stands, from the top: the nodes
+/// the record's fold climbs, a hang.
+fn hung(n: usize) -> Out<u64> {
+    let nodes = (0..n)
+        .map(|at| {
+            let mut node = Object::from([("v", int(at))]);
+            if let Some(above) = at.checked_sub(1) {
+                let above = u32::try_from(above).map_err(|_| "a chain past u32".to_owned())?;
+                node.insert("parent", Value::Float64(f64::from(above)));
+            }
+            Ok(Value::Object(node))
+        })
+        .collect::<Out<Vec<_>>>()?;
+    let field = seeded(tree(), &Value::Array(nodes))?;
+    let root = field.containers.values().next().ok_or("no container")?;
+    let mut head = root.head.clone();
+    let mut entries: Vec<_> = head
+        .ids
+        .values()
+        .flat_map(|ids| ids.entries.iter())
+        .collect();
+    entries.sort_by_key(|placed| placed.id.counter);
+    let ops: Vec<Op> = entries
+        .iter()
+        .map(|placed| Op::Hang {
+            id: placed.id,
+            parent: placed.node.as_ref().and_then(|node| node.parent),
+            span: Span {
+                run: Run::clone(&placed.run),
+                off: placed.off,
+                len: 1,
+            },
+        })
+        .collect();
+    if ops.len() != n {
+        return Err(format!("a chain of {n} holds {} nodes", ops.len()));
+    }
+    let (router, maps, index) = (head.router.clone(), head.maps.clone(), head.index.clone());
+    let mut fold = Fold::new(Content::Tree, router, &maps, &mut head).indexed(index);
+    if fold.record(&ops, &[0]).map_err(fault)?.is_some() {
+        return Err("a refused record".to_owned());
+    }
+    let folded = fold
+        .finish(&storage::held::BOUND, &mut 1, 0)
+        .map_err(fault)?;
+    Ok(wide(folded.climbed).div_ceil(wide(n)))
+}
+
 fn read_back_lines() -> Out<Vec<String>> {
-    let (small, large) = (read_back(10)?, read_back(1_000)?);
-    Ok(vec![gate(
-        "Undone",
-        "tree read back",
-        "nodes read other than they stood",
-        (10, 1_000),
-        (small, large),
-        "= 0",
-        small == 0 && large == 0,
-    )])
+    let back = |name, unit, small, large| {
+        let pass = small == 0 && large == 0;
+        gate(
+            "Undone",
+            name,
+            unit,
+            (10, 1_000),
+            (small, large),
+            "= 0",
+            pass,
+        )
+    };
+    let mut out = vec![
+        back(
+            "tree read back",
+            "nodes read other than they stood",
+            read_back(10)?,
+            read_back(1_000)?,
+        ),
+        back(
+            "list read back",
+            "items read other than they stood",
+            list_back(10)?,
+            list_back(1_000)?,
+        ),
+    ];
+    out.extend(flat(
+        "Cycle",
+        "chain hung",
+        (100, 1_000),
+        &[("nodes climbed a hang", hung(100)?, hung(1_000)?)],
+    ));
+    Ok(out)
 }
 
 /// What a write of a value of `n` bytes allocates into an empty field of each kind, and the

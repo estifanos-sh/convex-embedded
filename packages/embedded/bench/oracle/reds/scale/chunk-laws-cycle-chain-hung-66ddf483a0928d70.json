@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "chunk laws",
+  "gate": "Cycle chain hung",
+  "owner": "nested kinds (T-01a2a73a-ace8-709e-b912-e7bc5832328c)",
+  "cause": "a hang checks for a cycle by walking from the new parent up to a root, and the walk stops early at a node this record already climbed only when the hung node is not one of them, which a hung node always is (crates/sequence/src/chunk/fold/nodes.rs, climb; packages/embedded/src/sequence/chunk/fold.ts is its port). So each hang costs its depth, and a record that hangs a chain of n nodes costs n squared: 51 nodes climbed a hang at 100 and 501 at 1,000. A device pays it when it takes back a landing over a deep tree, 35 to 39 ms at 600 nodes; a pushed record holds at most 256 commands. Rule: docs/spec/principles.yaml, Cost"
+}
