@@ -1450,6 +1450,15 @@ fn landed(world: &mut World, call: u32) -> Result<Vec<String>, String> {
     )
 }
 
+/// When a [`lent`] save's own token read names Carol.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Read {
+    /// Before she makes it.
+    Named,
+    /// While it waits, Bob's keys loaded, so the core lays it again naming her.
+    Late,
+}
+
 /// Carol's sealed save on Bob's device while his second tab holds the store, his keys loaded, so it
 /// waits for hers, its audience a vault of `owner`'s, `keyed` or keyless. The outbox holds it
 /// neither sealed under a sender of Bob's nor plain, and his device signs no sender for it. Shown
@@ -1460,7 +1469,7 @@ fn lent(
     pack: &str,
     program: &str,
     dir: &Path,
-    ((owner, keyed), wait): ((&str, bool), Wait),
+    ((owner, keyed), read, wait): ((&str, bool), Read, Wait),
 ) -> Result<Withheld, String> {
     let mut world = booted(pack, program, dir)?;
     let ran = (|| -> Result<Withheld, String> {
@@ -1468,7 +1477,25 @@ fn lent(
         let before = world.socket.rows("senders")?.len();
         let peer = world.peers.get_mut(1).ok_or("no bob")?;
         let standing = peer.driven.core.standing();
+        let held = if read == Read::Late {
+            let auth = peer.driven.next_call();
+            let provider = peer.provider;
+            peer.driven.drive(vec![CoreInput::Auth {
+                call: auth,
+                provider,
+                source: true,
+                fresh: true,
+            }])?;
+            asks(peer)?
+        } else {
+            Vec::new()
+        };
         let call = stocked(peer, vault)?;
+        let named = held
+            .into_iter()
+            .map(|op| peer.answer(op, peer.provider, None))
+            .collect();
+        peer.driven.drive(named)?;
         world.settle()?;
         let peer = world.peers.get_mut(1).ok_or("no bob")?;
         if let Some(heard) = peer.driven.settled(call) {
@@ -2017,7 +2044,7 @@ fn refusals(pack: &str, program: &str, dir: &Path) -> bool {
         .all(|pass| pass)
 }
 
-/// [`lent`] for each audience and each end of its wait, each a row, beside the saves whose text a
+/// [`lent`] for each audience, each read and each end of its wait, each a row, beside the saves whose text a
 /// relaunch lost.
 fn lends(pack: &str, program: &str, dir: &Path) -> bool {
     let lost = std::cell::Cell::new(0);
@@ -2025,32 +2052,47 @@ fn lends(pack: &str, program: &str, dir: &Path) -> bool {
         (
             "lent",
             "a sealed save waiting on its account is never laid under the keys of the store's account",
-            (("bob", true), Wait::Relaunched),
+            (("bob", true), Read::Named, Wait::Relaunched),
         ),
         (
             "lent-keyless",
             "a sealed save waiting on its account is never laid plain by the store account's view",
-            (("bob", false), Wait::Relaunched),
+            (("bob", false), Read::Named, Wait::Relaunched),
         ),
         (
             "lent-own",
             "a sealed save relaunched without its text is never sent and is kept refused",
-            (("carol", true), Wait::Relaunched),
+            (("carol", true), Read::Named, Wait::Relaunched),
         ),
         (
             "lent-own-keyless",
             "a keyless save relaunched without its text is never sent and is kept refused",
-            (("carol", false), Wait::Relaunched),
+            (("carol", false), Read::Named, Wait::Relaunched),
         ),
         (
             "lent-shown",
             "a sealed save waiting on its account lands whole once its tab shows again",
-            (("carol", true), Wait::Shown),
+            (("carol", true), Read::Named, Wait::Shown),
         ),
         (
             "lent-shown-keyless",
             "a keyless save waiting on its account lands whole once its tab shows again",
-            (("carol", false), Wait::Shown),
+            (("carol", false), Read::Named, Wait::Shown),
+        ),
+        (
+            "lent-late",
+            "a waiting sealed save its read names late is never laid again under the store's keys",
+            (("bob", true), Read::Late, Wait::Relaunched),
+        ),
+        (
+            "lent-late-keyless",
+            "a waiting sealed save its read names late is never laid again plain by the store's view",
+            (("bob", false), Read::Late, Wait::Relaunched),
+        ),
+        (
+            "lent-late-shown",
+            "a waiting sealed save its read names late lands whole once its tab shows again",
+            (("carol", true), Read::Late, Wait::Shown),
         ),
     ]
     .map(|(name, gate, made)| {
