@@ -395,7 +395,9 @@ it was numbered with. A replicated mutation the deployment answers, and a mutati
 deployment's waiting at its barrier (mutations/online.yaml, Barrier), keeps its place among the
 device's writes: the pushes its device made before it settle before it is sent, and those after it
 wait for its answer, as the reopened store's outbox replays them, and it stands before every such
-mutation called on the reopened instance. A carry interrupted by a failed read runs again, each
+mutation called on the reopened instance. A forwarded call, sent already or not, is placed again only by
+the carry of its own partition (storage/outbox.md, Forwarded, Reconcile), for an emptied store opens
+signed out until its identity read names the account. A carry interrupted by a failed read runs again, each
 carried call queued exactly once by its mutation id (storage/outbox.md, Reconcile). Naming the
 barriers holds the ending instance open until every name is read; placing them waits for the whole
 carry and restore. Either read's failure keeps every call and barrier for the next turn, and only a

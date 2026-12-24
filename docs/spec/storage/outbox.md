@@ -138,24 +138,23 @@ settles it.
 
 ## Crossed
 
-The store witnesses each waiting call, parked or gated, from its first lay: the transaction that
-first lays it writes the witness, its record riding that commit's frame with its batch (Order),
-crossed for a call an emptying's reopen carried (sync/reset.md, Carried), which the device made
-before the emptying, and uncrossed for every other; a lay of a call already waiting writes none.
-A call that reopen carries and runs before any lay is crossed too, for its run. A lay again in
-another partition (Parked) moves the witness with the call, in its transaction, so the call keeps
-its place and its witness. An open's carry reads the witness of each waiting call it puts back: it
-keeps the witness it finds, and writes one it finds none of crossed, in the carry's transaction.
-Only an emptying (storage/layout.md, Emptied; sync/reset.md, Epoch) loses witnesses, since they are
-the store's, never the outbox's, whose format does not change (Frozen), and with each the landing
-its call named (Parked): a waiting call the outbox carries across an emptying, a contract change's
-among them, names none, and its declared write of a held field is refused (fields/base.yaml,
-Restart). So a relaunch never crosses a call, and the first open after an emptying crosses each
-call the outbox carried across it,
-whatever power cuts, relaunches and emptyings come between (`lean/Embedded/Crossed.lean`,
-`emptied_crosses`, `unemptied_uncrossed`, `relaid_crosses`, `carried_crosses`). The transaction
-that settles the call deletes its witness, and one the deployment decides keeps it beside its
-forward, which names it (sync/push.yaml, Forward). A crossed call runs as Crossed
+An emptying (storage/layout.md, Emptied; sync/reset.md, Epoch) crosses every call the outbox
+carries, whatever it waits for, and only settling the call ends that; nothing else crosses one
+(`lean/Embedded/Crossed.lean`, `emptied_crosses`, `unemptied_uncrossed`). A call the emptying's
+reopen carries in memory (sync/reset.md, Carried) is crossed the same, for its run, its lay and
+each send of its forward, one sent before the emptying among them (`carried_crosses`).
+
+The store witnesses it, in records of its own that only an emptying loses, never the outbox's,
+whose format does not change (Frozen). The first lay of a parked or gated call writes its witness,
+riding that commit's frame with its batch (Order), and a lay again keeps it, moving it with the
+call to another partition (Parked). A forwarded call keeps a witness only once crossed, for its
+barrier record (Forwarded) is lost with the witness. So an open's carry writes a call it finds
+neither record of a crossed witness, in the transaction that places a forwarded one at its barrier
+again, and otherwise reads the call as they tell it (`placed_uncrossed`). An emptying loses with
+the witness the landing its call named (Parked): a crossed call names none, and its declared write
+of a held field is refused (fields/base.yaml, Restart). The transaction that settles the call
+deletes its witness, a call the deployment decides keeps it beside its forward, which names it
+(sync/push.yaml, Forward), and a crossed call its device runs runs as Crossed
 (mutations/online.yaml) states.
 
 ## Files
