@@ -151,11 +151,13 @@ impl Paged {
             .copied()
     }
 
-    /// docs/spec/sync/driver.yaml, Follow
-    fn unplace(&mut self, row: &Row) {
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/link.yaml, Folded
+    fn unplace(&mut self, held: &mut Held, row: &Row) {
         let (table, row) = &**row;
         if let Some(rows) = self.rows.get_mut(table) {
-            rows.remove(row);
+            for name in rows.remove(row).iter().flat_map(BTreeMap::keys) {
+                held.unseated(&name.text());
+            }
             if rows.is_empty() {
                 self.rows.remove(table);
             }
@@ -1668,7 +1670,7 @@ impl Watch {
             if let Some(asking) = self.refollow(
                 session,
                 paged,
-                held.writer,
+                held,
                 std::sync::Arc::clone(&row),
                 &mut placements,
                 seats,
@@ -1942,11 +1944,12 @@ impl Watch {
         &mut self,
         session: &mut Session,
         paged: &mut Paged,
-        writer: Writer,
+        held: &mut Held,
         row: Row,
         placements: &mut Placements,
         seats: &super::rows::Seats,
     ) -> RemoteResult<Option<Ask>> {
+        let writer = held.writer;
         let chunked: Vec<(Name, Option<Version>)> = self
             .names(&row)
             .inspect(|_| crate::visit(1))
@@ -1977,7 +1980,7 @@ impl Watch {
         // docs/spec/sync/driver.yaml, Follow; docs/spec/fields/feeds.yaml, Renewed
         if self.renewed(&row) && !seats.holds(&row) && !self.waited(session, &row)? {
             self.unread(session, &row);
-            self.unfollow(paged, &row);
+            self.unfollow(held, paged, &row);
             return Ok(None);
         }
         // docs/spec/sync/driver.yaml, Follow
@@ -2013,7 +2016,7 @@ impl Watch {
         if versions.is_empty() {
             // docs/spec/sync/driver.yaml, Follow
             if !seats.holds(&row) {
-                self.unfollow(paged, &row);
+                self.unfollow(held, paged, &row);
             } else if let Some(followed) = self.follows.get_mut(&row) {
                 followed.follow = Follow::Unasked;
             }
@@ -2228,8 +2231,8 @@ impl Watch {
     }
 
     /// docs/spec/sync/driver.yaml, Follow; docs/spec/fields/feeds.yaml, Renewed
-    fn unfollow(&mut self, paged: &mut Paged, row: &Row) {
-        paged.unplace(row);
+    fn unfollow(&mut self, held: &mut Held, paged: &mut Paged, row: &Row) {
+        paged.unplace(held, row);
         if let Some(followed) = self.follows.get_mut(row) {
             followed.follow = Follow::Unasked;
             if followed.names.is_empty() {
