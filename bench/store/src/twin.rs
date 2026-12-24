@@ -1319,7 +1319,7 @@ impl<'a> System<'a> {
             chunks: vec![(NAME.to_owned(), chunks)],
             status: status
                 .into_iter()
-                .map(|(writer, admission)| (writer, NAME.to_owned(), None, admission))
+                .map(|(writer, admission)| (writer, NAME.to_owned(), admission))
                 .collect(),
             markers: self.markers.clone(),
             ..Transition::default()
@@ -1884,7 +1884,6 @@ impl<'a> System<'a> {
                     .into_iter()
                     .map(|(writer, admission)| remote::held::Named {
                         writer: value::Hex::encode(&writer.0),
-                        status: None,
                         admission,
                         folded: None,
                     }),
@@ -3514,7 +3513,7 @@ fn unasked() -> Out<usize> {
             &mut fields,
             Transition {
                 ts: 1,
-                status: vec![(a, NAME.to_owned(), None, unlisted)],
+                status: vec![(a, NAME.to_owned(), unlisted)],
                 ..Transition::default()
             },
         )
@@ -3845,7 +3844,6 @@ fn over(reached: Reached) -> Out<usize> {
             writer: current,
             own: None,
             members: Vec::new(),
-            status: None,
             folded: Some(own),
             landing,
         };
@@ -4007,7 +4005,7 @@ fn admitting(admitted: &[(Writer, &str, u64)], chunks: Vec<(String, Chunks)>) ->
                     next: None,
                     sealed: false,
                 };
-                (*writer, (*name).to_owned(), None, admission)
+                (*writer, (*name).to_owned(), admission)
             })
             .collect(),
         ..Transition::default()
@@ -4424,7 +4422,6 @@ fn started(page: Page, members: Vec<remote::held::Named>) -> Chunks {
         writer: Writer::replica("twin other 1"),
         own: None,
         members,
-        status: None,
         folded: None,
         landing: Delivery::Folds(Vec::new()),
     }
@@ -4503,7 +4500,6 @@ fn delivered_retired(n: u64) -> Out<u64> {
                     .iter()
                     .map(|writer| remote::held::Named {
                         writer: value::Hex::encode(&writer.0),
-                        status: None,
                         admission,
                         folded: None,
                     })
@@ -4512,7 +4508,7 @@ fn delivered_retired(n: u64) -> Out<u64> {
         )],
         status: named
             .iter()
-            .map(|writer| (*writer, NAME.to_owned(), None, admission))
+            .map(|writer| (*writer, NAME.to_owned(), admission))
             .collect(),
         ..Transition::default()
     };

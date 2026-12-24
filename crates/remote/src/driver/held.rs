@@ -17,7 +17,7 @@ use crate::{
     fields::{Items, Spans},
     held::{
         Admission, Admitted, Chunks, Code, Delivery, Held, Kept, Marker, Named, Next, Page,
-        Settled, Shape, Status, Transition, Version, Wants,
+        Settled, Shape, Transition, Version, Wants,
     },
     pull,
     sync::{FunctionResult, QueryId, SubscriberId, Value},
@@ -1286,7 +1286,7 @@ impl Watch {
                 }
                 Want::Status(writer, name, record) => {
                     moved = true;
-                    let (status, mut answer) = status(value)?;
+                    let mut answer = status(value)?;
                     if record.is_some() {
                         answer.ready = admission.map(|admitted| admitted.ready);
                         answer.sealed = changes
@@ -1296,7 +1296,7 @@ impl Watch {
                     }
                     transition
                         .status
-                        .push((Writer(*writer), name.owned(), status, answer));
+                        .push((Writer(*writer), name.owned(), answer));
                 }
                 Want::Markers(..) => {}
             }
@@ -2328,7 +2328,6 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
             "members",
             "own",
             "folded",
-            "status",
             "raw",
             "folds",
             "value",
@@ -2385,7 +2384,6 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
         writer,
         own,
         members: members(&wire)?,
-        status: counted(wire.required("status")?)?,
         folded: wire
             .present("folded")
             .map(|_| wire.integer("folded"))
@@ -2514,19 +2512,16 @@ fn members(wire: &Spans<'_>) -> RemoteResult<Vec<Named>> {
             let member = Spans::exact(
                 member,
                 "member",
-                &[
-                    "writer", "status", "ready", "index", "next", "sealed", "folded",
-                ],
+                &["writer", "ready", "index", "next", "sealed", "folded"],
             )?;
             let writer = member.string("writer")?;
-            let (status, admission) = member_status(&member)?;
+            let admission = member_status(&member)?;
             let folded = member
                 .present("folded")
                 .map(|_| member.integer("folded"))
                 .transpose()?;
             named.push(Named {
                 writer,
-                status,
                 admission,
                 folded,
             });
@@ -2543,43 +2538,35 @@ fn shelves(value: &[u8]) -> RemoteResult<Vec<u8>> {
 }
 
 /// docs/spec/sync/remote.yaml, Transited
-fn status(value: &[u8]) -> RemoteResult<(Option<Status>, Admission)> {
-    let wire = Spans::exact(value, "status answer", &["status", "index", "next"])?;
+fn status(value: &[u8]) -> RemoteResult<Admission> {
+    let wire = Spans::exact(value, "status answer", &["index", "next"])?;
     member_status(&wire)
 }
 
 /// docs/spec/sync/peers.yaml, Moved
-fn member_status(wire: &Spans<'_>) -> RemoteResult<(Option<Status>, Admission)> {
+fn member_status(wire: &Spans<'_>) -> RemoteResult<Admission> {
     let (ready, index) = admitted(wire)?;
     let next = match wire.present("next") {
         Some(next) => {
-            let next = Spans::exact(
-                next,
-                "successor",
-                &["writer", "from", "status", "ready", "index"],
-            )?;
+            let next = Spans::exact(next, "successor", &["writer", "from", "ready", "index"])?;
             let writer = Hex::array(&next.string("writer")?).ok_or_else(unsucceeded)?;
             let from = u64::try_from(next.integer("from")?).map_err(|_| unsucceeded())?;
             let (ready, index) = admitted(&next)?;
             Some(Next {
                 writer: Writer(writer),
                 from,
-                status: next.present("status").map(counted).transpose()?.flatten(),
                 ready,
                 index,
             })
         }
         None => None,
     };
-    Ok((
-        wire.present("status").map(counted).transpose()?.flatten(),
-        Admission {
-            ready,
-            index,
-            next,
-            sealed: wire.optional_boolean("sealed")? == Some(true),
-        },
-    ))
+    Ok(Admission {
+        ready,
+        index,
+        next,
+        sealed: wire.optional_boolean("sealed")? == Some(true),
+    })
 }
 
 /// docs/spec/sync/remote.yaml, Transited
@@ -2595,23 +2582,6 @@ fn admitted(wire: &Spans<'_>) -> RemoteResult<(Option<u64>, Option<u32>)> {
         None
     };
     Ok((ready, index))
-}
-
-/// docs/spec/sync/remote.yaml, Transited
-fn counted(status: &[u8]) -> RemoteResult<Option<Status>> {
-    if status == [value::Tag::NULL] {
-        return Ok(None);
-    }
-    let status = Spans::exact(status, "status", &["counter", "through"])?;
-    let through = if status.present("through").is_some() {
-        Some(status.integer("through")?)
-    } else {
-        None
-    };
-    Ok(Some(Status {
-        counter: status.integer("counter")?,
-        through,
-    }))
 }
 
 /// docs/spec/sync/reclaim.yaml, Sealed

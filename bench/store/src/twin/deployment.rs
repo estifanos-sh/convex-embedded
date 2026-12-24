@@ -533,7 +533,6 @@ impl Deployment {
             writer,
             own: self.named.contains(&index).then_some(index),
             members: Vec::new(),
-            status: None,
             folded: self.newest.get(&index).copied(),
             landing,
         }

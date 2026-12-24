@@ -1191,7 +1191,6 @@ fn released(dir: &Path, unread: Unread) -> Result<Told, String> {
         "control": { "counter": 1, "nonce": "1" },
         "seed": format!("{digest:x}"),
         "row": { "digest": format!("{digest:x}") },
-        "status": null,
         "folded": folded,
         "folds": [],
     });

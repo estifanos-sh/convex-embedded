@@ -39,19 +39,16 @@ const succeeded = async (
   db: QueryCtx["db"],
   answers: Answers,
   writer: string,
-  field: string,
   dictionary: Dictionary,
 ): Promise<Infer<ReturnType<typeof nextValidator>> | undefined> => {
   const next = await Ancestry.next(db, writer);
   if (next === undefined) return undefined;
   const hex = next.writer.hex;
-  const status = (await answers.status(hex, field)) ?? null;
   const ready = await answers.ready(hex);
   const index = (await dictionary.read(hex))?.index;
   return {
     writer: hex,
     from: next.from,
-    status,
     ...(ready === undefined ? {} : { ready }),
     ...(index === undefined ? {} : { index }),
   };
@@ -95,7 +92,6 @@ const shipped = (
   ...(answer.retired === undefined ? {} : { retired: answer.retired }),
   ...(answer.own === undefined ? {} : { own: answer.own }),
   ...(answer.members === undefined ? {} : { members: [...answer.members] }),
-  status: answer.status ?? null,
   ...(answer.raw === undefined ? {} : { raw: answer.raw }),
 });
 
@@ -243,7 +239,6 @@ const wired = (answer: Chunks): Infer<ReturnType<typeof answered>> => {
     return {
       ...answer,
       members: answer.members === undefined ? undefined : [...answer.members],
-      status: answer.status ?? null,
       folds: answer.folds.map((fold) => ({
         counter: fold.counter,
         nonce: fold.nonce,
@@ -356,13 +351,11 @@ export const status = query({
   },
   handler: async (ctx, args) => {
     const answers = new Answers(new ConvexReads(ctx));
-    const status = (await answers.status(args.writer, args.field)) ?? null;
-    if (args.record === undefined) return { status };
+    if (args.record === undefined) return {};
     const dictionary = await answers.dictionary(args.field);
     const index = (await dictionary.read(args.writer))?.index;
-    const next = await succeeded(ctx.db, answers, args.writer, args.field, dictionary);
+    const next = await succeeded(ctx.db, answers, args.writer, dictionary);
     return {
-      status,
       ...(index === undefined ? {} : { index }),
       ...(next === undefined ? {} : { next }),
     };

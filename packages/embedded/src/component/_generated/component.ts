@@ -84,12 +84,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       from: number;
                       index?: number;
                       ready?: number;
-                      status: null | { counter: number; through?: number };
                       writer: string;
                     };
                     ready?: number;
                     sealed?: true;
-                    status: null | { counter: number; through?: number };
                     writer: string;
                   }>;
                   nested: Array<{
@@ -109,7 +107,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   };
                   seed: string;
                   seeded?: { counter: number; nonce: string };
-                  status: null | { counter: number; through?: number };
                 }
               | {
                   control: { counter: number; nonce: string };
@@ -129,12 +126,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       from: number;
                       index?: number;
                       ready?: number;
-                      status: null | { counter: number; through?: number };
                       writer: string;
                     };
                     ready?: number;
                     sealed?: true;
-                    status: null | { counter: number; through?: number };
                     writer: string;
                   }>;
                   own?: number;
@@ -144,7 +139,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   };
                   seed: string;
                   seeded?: { counter: number; nonce: string };
-                  status: null | { counter: number; through?: number };
                 }
               | {
                   kind: "refused";
@@ -228,10 +222,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             from: number;
             index?: number;
             ready?: number;
-            status: null | { counter: number; through?: number };
             writer: string;
           };
-          status: null | { counter: number; through?: number };
         },
         Name
       >;
@@ -1117,12 +1109,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                           from: number;
                           index?: number;
                           ready?: number;
-                          status: null | { counter: number; through?: number };
                           writer: string;
                         };
                         ready?: number;
                         sealed?: true;
-                        status: null | { counter: number; through?: number };
                         writer: string;
                       }>;
                       nested: Array<{
@@ -1140,7 +1130,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       };
                       seed: string;
                       seeded?: { counter: number; nonce: string };
-                      status: null | { counter: number; through?: number };
                     };
                 field: string;
               }>

@@ -1,16 +1,14 @@
 //! `bench-store twin pending`: what the driver's held state reads per status, landing and naming
 //! as a field's tracked records and retired writers grow (docs/spec/principles.yaml, Cost).
 
-use remote::held::{Admission, Chunks, Delivery, Fields, Held, Status, Transition, Version};
+use remote::held::{Admission, Chunks, Delivery, Fields, Held, Transition, Version};
 use sequence::Writer;
 use storage::held::Field;
 
 use super::{NAME, Out, PAGE, answer_each, pushed};
 
-const NONE: Option<Status> = Some(Status {
-    counter: i64::MIN,
-    through: None,
-});
+/// A snapshot before the push of any record [`tracking`] tracks, so an answer at it folds none.
+const BEFORE: u64 = 1;
 
 /// The rows, each at `n` 100 and 1000: one operation's visits stay within 2x.
 pub(super) fn rows() -> bool {
@@ -47,12 +45,12 @@ pub(super) fn rows() -> bool {
         ),
         grows(
             "pending drained",
-            "status of the own writer folding one more of its tracked records, landed beside the answer",
+            "status of the own writer, folding its tracked records once, landed beside the answer",
             drained,
         ),
         grows(
             "pending folded",
-            "status of the own writer folding one more of its tracked records, in one transition",
+            "status of the own writer, folding its tracked records once, in one transition",
             folded,
         ),
     ]
@@ -115,13 +113,13 @@ const NAMELESS: Admission = Admission {
 fn statuses(n: u64) -> Out<u64> {
     let (mut driver, mut fields, current) = tracking(n)?;
     let before = visits();
-    for at in 0..n {
+    for _ in 0..n {
         driver
             .land(
                 &mut fields,
                 Transition {
-                    ts: 3 + at,
-                    status: vec![(current, NAME.to_owned(), NONE, NAMELESS)],
+                    ts: BEFORE,
+                    status: vec![(current, NAME.to_owned(), NAMELESS)],
                     ..Transition::default()
                 },
             )
@@ -138,13 +136,13 @@ fn landings(n: u64) -> Out<u64> {
     let (mut driver, mut fields, current) = tracking(n)?;
     driver.heard = Some((current, 0));
     let before = visits();
-    for at in 0..n {
-        let chunks = chunks(current, NONE, Some(i64::MIN));
+    for _ in 0..n {
+        let chunks = chunks(current, Some(i64::MIN));
         driver
             .land(
                 &mut fields,
                 Transition {
-                    ts: 3 + at,
+                    ts: BEFORE,
                     chunks: vec![(NAME.to_owned(), chunks)],
                     ..Transition::default()
                 },
@@ -195,7 +193,7 @@ fn naming(n: u64) -> Out<u64> {
                 &mut fields,
                 Transition {
                     ts,
-                    status: vec![(*writer, NAME.to_owned(), None, admission)],
+                    status: vec![(*writer, NAME.to_owned(), admission)],
                     ..Transition::default()
                 },
             )
@@ -227,7 +225,7 @@ fn waits(n: u64) -> Out<u64> {
         driver.hold(&name);
         started.push((
             name.clone(),
-            chunks(Writer::replica("twin pending other"), None, None),
+            chunks(Writer::replica("twin pending other"), None),
         ));
         admitted.push((shared, name, 1));
     }
@@ -277,16 +275,14 @@ fn members(n: u64) -> Out<u64> {
 }
 
 /// Visits as one transition lands the field's started answer beside `n` statuses of its own
-/// writer, each folding one more of its `n` tracked records: the landing folds each writer once,
-/// through its highest cutoff (docs/spec/sync/peers.yaml, Status; docs/spec/sync/link.yaml,
-/// Folded).
+/// writer over its `n` tracked records: the landing folds each writer once
+/// (docs/spec/sync/peers.yaml, Status; docs/spec/sync/link.yaml, Folded).
 fn drained(n: u64) -> Out<u64> {
     rising(n, true)
 }
 
 /// As [`drained`], the `n` statuses landing in one transition with no answer beside them: the
-/// transition folds each writer once, through its highest cutoff (docs/spec/sync/link.yaml,
-/// Folded).
+/// transition folds each writer once (docs/spec/sync/link.yaml, Folded).
 fn folded(n: u64) -> Out<u64> {
     rising(n, false)
 }
@@ -297,13 +293,7 @@ fn rising(n: u64, answered: bool) -> Out<u64> {
         .get(NAME)
         .ok_or_else(|| "no field".to_owned())?
         .recorded()
-        .map(|record| {
-            let cutoff = Status {
-                counter: record.counter.saturating_add(1),
-                through: None,
-            };
-            (current, NAME.to_owned(), Some(cutoff), NAMELESS)
-        })
+        .map(|_| (current, NAME.to_owned(), NAMELESS))
         .collect();
     let before = visits();
     driver
@@ -314,7 +304,7 @@ fn rising(n: u64, answered: bool) -> Out<u64> {
                 chunks: if answered {
                     vec![(
                         NAME.to_owned(),
-                        chunks(Writer::replica("twin pending other"), None, None),
+                        chunks(Writer::replica("twin pending other"), None),
                     )]
                 } else {
                     Vec::new()
@@ -346,11 +336,10 @@ fn waiting(n: u64, named: u64) -> Out<u64> {
         .collect();
     fields.insert(NAME.to_owned(), field);
     driver.hold(NAME);
-    let mut answer = chunks(other, None, None);
+    let mut answer = chunks(other, None);
     if let Chunks::Started { members, .. } = &mut answer {
         members.extend((0..named).map(|at| remote::held::Named {
             writer: value::Hex::encode(&Writer::replica(&format!("twin pending member {at}")).0),
-            status: None,
             admission: NAMELESS,
             folded: None,
         }));
@@ -371,7 +360,7 @@ fn waiting(n: u64, named: u64) -> Out<u64> {
                 &mut fields,
                 Transition {
                     ts,
-                    status: vec![(other, NAME.to_owned(), NONE, NAMELESS)],
+                    status: vec![(other, NAME.to_owned(), NAMELESS)],
                     ..Transition::default()
                 },
             )
@@ -388,7 +377,7 @@ fn waiting(n: u64, named: u64) -> Out<u64> {
     Ok(read)
 }
 
-fn chunks(writer: Writer, status: Option<Status>, folded: Option<i64>) -> Chunks {
+fn chunks(writer: Writer, folded: Option<i64>) -> Chunks {
     Chunks::Started {
         control: Version {
             counter: 1,
@@ -400,7 +389,6 @@ fn chunks(writer: Writer, status: Option<Status>, folded: Option<i64>) -> Chunks
         writer,
         own: None,
         members: Vec::new(),
-        status,
         folded,
         landing: Delivery::Folds(Vec::new()),
     }

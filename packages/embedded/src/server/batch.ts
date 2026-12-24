@@ -35,7 +35,7 @@ import { roomClaimValidator, roomFrameValidator, roomUnitValidator } from "../co
 import { pairValidator, versionValidator } from "../component/chunked/version";
 import { rowValidator, writtenValidator } from "../schema/embedded";
 import { enteredValidator, heldLeftValidator, placeValidator } from "../component/chunked/heads";
-import { nextValidator, statusValidator } from "../component/status";
+import { nextValidator } from "../component/status";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
 import type {
   Carried as CarriedLaw,
@@ -483,7 +483,7 @@ const leftValidator = () => ({
 });
 
 /** A held field's chunks as `embedded:pull` answers them once its control started, and as a push
- * answers them with each held member's status ({@link Indexed}). */
+ * answers them with each held member's index ({@link Indexed}). */
 export const startedValidator = () =>
   v.object({
     kind: v.literal("started"),
@@ -511,7 +511,6 @@ export const startedValidator = () =>
       v.array(
         v.object({
           writer: v.string(),
-          status: v.union(v.null(), statusValidator()),
           ready: v.optional(v.number()),
           index: v.optional(v.number()),
           next: v.optional(nextValidator()),
@@ -521,7 +520,6 @@ export const startedValidator = () =>
         }),
       ),
     ),
-    status: v.union(v.null(), statusValidator()),
     raw: v.optional(v.any()),
   });
 

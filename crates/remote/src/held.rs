@@ -1,7 +1,7 @@
 //! docs/spec/sync/link.yaml, Called, Folded; docs/spec/sync/push.yaml, Serial
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ops::{Bound, ControlFlow};
+use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -42,13 +42,6 @@ pub struct Page {
 
 /// docs/spec/sync/link.yaml, Folded
 #[derive(Clone, Debug)]
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::large_enum_variant,
-        reason = "docs/spec/sync/link.yaml, Folded"
-    )
-)]
 pub enum Chunks {
     Unstarted {
         page: Page,
@@ -69,8 +62,6 @@ pub enum Chunks {
         own: Option<u32>,
         /// docs/spec/sync/link.yaml, Folded
         members: Vec<Named>,
-        /// docs/spec/sync/link.yaml, Folded
-        status: Option<Status>,
         /// docs/spec/sync/reclaim.yaml, Ahead
         folded: Option<i64>,
         landing: Delivery,
@@ -134,7 +125,6 @@ impl Chunks {
 #[derive(Clone, Debug)]
 pub struct Named {
     pub writer: String,
-    pub status: Option<Status>,
     pub admission: Admission,
     /// docs/spec/sync/peers.yaml, Placed
     pub folded: Option<i64>,
@@ -157,13 +147,6 @@ pub struct Shape {
     pub docs: Vec<(u32, Vec<u8>)>,
     /// docs/spec/fields/kinds.yaml, Composed; docs/spec/fields/log.yaml, Repointed
     pub maps: Vec<Map>,
-}
-
-/// docs/spec/sync/link.yaml, Folded
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Status {
-    pub counter: i64,
-    pub through: Option<i64>,
 }
 
 /// docs/spec/fields/log.yaml, Flipped
@@ -254,7 +237,6 @@ pub struct Admission {
 pub struct Next {
     pub writer: Writer,
     pub from: u64,
-    pub status: Option<Status>,
     pub ready: Option<u64>,
     pub index: Option<u32>,
 }
@@ -268,7 +250,7 @@ pub struct Transition {
     pub rows: Vec<(String, u128, Value)>,
     pub chunks: Vec<(String, Chunks)>,
     /// docs/spec/sync/link.yaml, Folded
-    pub status: Vec<(Writer, String, Option<Status>, Admission)>,
+    pub status: Vec<(Writer, String, Admission)>,
     pub markers: Vec<Marker>,
     /// docs/spec/sync/link.yaml, Folded
     pub current: Vec<String>,
@@ -387,7 +369,7 @@ impl Tracked {
 struct Tracks {
     tracked: BTreeMap<Dot, Tracked>,
     /// docs/spec/principles.yaml, Cost
-    unfolded: BTreeSet<(Writer, Dot)>,
+    unfolded: BTreeSet<(Writer, u64, Dot)>,
     /// docs/spec/principles.yaml, Cost
     folded: BTreeSet<(u64, Dot)>,
     /// docs/spec/principles.yaml, Cost
@@ -399,6 +381,11 @@ struct Tracks {
 const LOWEST: Dot = Dot {
     place: Place::Own,
     counter: i64::MIN,
+};
+
+const HIGHEST: Dot = Dot {
+    place: Place::Member(u32::MAX),
+    counter: i64::MAX,
 };
 
 impl Tracks {
@@ -421,7 +408,7 @@ impl Tracks {
         self.count(dot, &tracked, 1);
         match tracked.folded {
             None => {
-                self.unfolded.insert((tracked.writer, dot));
+                self.unfolded.insert((tracked.writer, tracked.ts, dot));
             }
             Some(at) if !tracked.retracted => {
                 self.folded.insert((at, dot));
@@ -436,7 +423,7 @@ impl Tracks {
         self.count(*dot, &tracked, -1);
         match tracked.folded {
             None => {
-                self.unfolded.remove(&(tracked.writer, *dot));
+                self.unfolded.remove(&(tracked.writer, tracked.ts, *dot));
             }
             Some(at) => {
                 self.folded.remove(&(at, *dot));
@@ -445,24 +432,15 @@ impl Tracks {
         Some(tracked)
     }
 
-    fn unfolded(&self, writer: Writer) -> impl Iterator<Item = Dot> + '_ {
+    fn unfolded(&self, writer: Writer, through: u64) -> impl Iterator<Item = Dot> + '_ {
         self.unfolded
-            .range((writer, LOWEST)..)
-            .take_while(move |(of, _)| *of == writer)
-            .map(|(_, dot)| *dot)
+            .range((writer, 0, LOWEST)..=(writer, through, HIGHEST))
+            .map(|(_, _, dot)| *dot)
     }
 
     fn done(&self, through: u64) -> impl Iterator<Item = Dot> + '_ {
         self.folded
-            .range(
-                ..=(
-                    through,
-                    Dot {
-                        place: Place::Member(u32::MAX),
-                        counter: i64::MAX,
-                    },
-                ),
-            )
+            .range(..=(through, HIGHEST))
             .map(|(_, dot)| *dot)
     }
 }
@@ -622,60 +600,10 @@ impl Awaited {
     }
 
     /// docs/spec/sync/link.yaml, Folded
-    fn foldable(&self, writer: Writer, cutoff: i64, ts: u64) -> Vec<Dot> {
+    fn unfolded(&self, writer: Writer, through: u64) -> Vec<(Dot, Tracked)> {
         let mut out = Vec::new();
         for (index, hidden) in self.sources() {
-            let mut from = Bound::Included((writer, LOWEST));
-            while let Some((of, first)) = index.unfolded.range((from, Bound::Unbounded)).next() {
-                crate::visit(1);
-                if *of != writer {
-                    break;
-                }
-                let place = first.place;
-                for (_, dot) in index.unfolded.range(
-                    (
-                        writer,
-                        Dot {
-                            place,
-                            counter: i64::MIN,
-                        },
-                    )
-                        ..=(
-                            writer,
-                            Dot {
-                                place,
-                                counter: cutoff,
-                            },
-                        ),
-                ) {
-                    crate::visit(1);
-                    if hidden.is_some_and(|hidden| hidden.contains(dot)) {
-                        continue;
-                    }
-                    if index
-                        .tracked
-                        .get(dot)
-                        .is_some_and(|tracked| tracked.judged(ts))
-                    {
-                        out.push(*dot);
-                    }
-                }
-                from = Bound::Excluded((
-                    writer,
-                    Dot {
-                        place,
-                        counter: i64::MAX,
-                    },
-                ));
-            }
-        }
-        out
-    }
-
-    fn unfolded(&self, writer: Writer) -> Vec<(Dot, Tracked)> {
-        let mut out = Vec::new();
-        for (index, hidden) in self.sources() {
-            for dot in index.unfolded(writer) {
+            for dot in index.unfolded(writer, through) {
                 crate::visit(1);
                 if hidden.is_some_and(|hidden| hidden.contains(&dot)) {
                     continue;
@@ -908,7 +836,7 @@ struct Hold {
     /// docs/spec/sync/link.yaml, Folded
     chunked: u64,
     /// docs/spec/sync/link.yaml, Folded
-    landed: Option<(Writer, u64, Option<Status>)>,
+    landed: Option<(Writer, u64)>,
     pending: Awaited,
     /// docs/spec/sync/link.yaml, Folded
     ask: bool,
@@ -917,7 +845,7 @@ struct Hold {
     /// docs/spec/fields/log.yaml, Reseeded, Flipped
     seeded: Seeded,
     /// docs/spec/sync/peers.yaml, Status
-    statused: Vec<(Writer, Option<Status>, Admission)>,
+    statused: Vec<(Writer, Admission)>,
     /// docs/spec/fields/log.yaml, Flipped
     flips: Layer<i64, (Code, u64)>,
     /// docs/spec/sync/reclaim.yaml, Owners
@@ -1566,7 +1494,7 @@ impl Held {
         let mut names: BTreeSet<&String> = BTreeSet::new();
         names.extend(transition.chunks.iter().map(|(name, _)| name));
         names.extend(transition.markers.iter().map(|marker| &marker.field));
-        names.extend(transition.status.iter().map(|(_, name, _, _)| name));
+        names.extend(transition.status.iter().map(|(_, name, _)| name));
         names.extend(transition.pages.iter().map(|(name, _)| name));
         names.extend(transition.current.iter());
         names.extend(transition.refused.iter());
@@ -2070,9 +1998,9 @@ impl Held {
                         verdicted.settled.extend(replaced(fields, name, *counter)?);
                     }
                     field(fields, name)?.answered(*counter);
-                    let landed = holding.landed.is_some_and(|(asked, landed, status)| {
-                        asked == writer && ts <= landed && folds(status.as_ref(), *counter)
-                    });
+                    let landed = holding
+                        .landed
+                        .is_some_and(|(asked, landed)| asked == writer && ts <= landed);
                     let folded = landed.then_some(holding.chunked);
                     Becomes::Kept(Tracked::own(writer, ts, folded))
                 }
@@ -2375,11 +2303,7 @@ impl Held {
     }
 
     /// docs/spec/sync/peers.yaml, Status
-    fn prior<'s>(
-        &mut self,
-        name: &str,
-        source: &'s Self,
-    ) -> &'s [(Writer, Option<Status>, Admission)] {
+    fn prior<'s>(&mut self, name: &str, source: &'s Self) -> &'s [(Writer, Admission)] {
         if !self.drained.insert(name.to_owned()) {
             return &[];
         }
@@ -2740,8 +2664,8 @@ impl Held {
         (at, ts): (u64, u64),
     ) -> Out<()> {
         let chunked: BTreeSet<_> = transition.chunks.iter().map(|(name, _)| name).collect();
-        let mut placing: BTreeMap<&String, BTreeMap<Writer, i64>> = BTreeMap::new();
-        for (writer, name, status, admission) in &transition.status {
+        let mut placing: BTreeMap<&String, BTreeSet<Writer>> = BTreeMap::new();
+        for (writer, name, admission) in &transition.status {
             mark(&mut self.dirty, name);
             self.admit(fields, (name, *writer, *admission), source);
             let Some(holding) = self.fields.get_mut(name) else {
@@ -2764,18 +2688,18 @@ impl Held {
                 }
             }
             if chunked.contains(name) || self.deferred.contains_key(name) {
-                holding.statused.push((*writer, *status, *admission));
+                holding.statused.push((*writer, *admission));
                 continue;
             }
             admit_status(
                 field(fields, name)?,
-                (*writer, status.as_ref(), *admission),
+                (*writer, *admission),
                 placing.entry(name).or_default(),
             )?;
         }
-        for (name, cutoffs) in placing {
+        for (name, answered) in placing {
             if let Some(holding) = self.fields.get_mut(name) {
-                fold_through(holding, cutoffs, (at, ts));
+                fold_answered(holding, answered, (at, ts));
             }
         }
         Ok(())
@@ -3219,9 +3143,9 @@ fn bare(
 ) -> Out<(Vec<Settled>, Vec<Unkeyed>)> {
     let done: Vec<Dot> = holding
         .pending
-        .unfolded(writer)
+        .unfolded(writer, ts)
         .into_iter()
-        .filter(|(_, pending)| !pending.retracted && pending.judged(ts))
+        .filter(|(_, pending)| !pending.retracted)
         .map(|(dot, _)| dot)
         .collect();
     let last = done.iter().filter_map(|dot| dot.owned()).max();
@@ -3371,28 +3295,24 @@ fn landing(
     current: Option<Writer>,
     (ts, at): (u64, u64),
 ) -> Out<Vec<Unkeyed>> {
-    if holding.landed.is_some_and(|(_, landed, _)| ts < landed) {
+    if holding.landed.is_some_and(|(_, landed)| ts < landed) {
         return Ok(Vec::new());
     }
     let read = match &chunks {
-        Chunks::Started { writer, status, .. } => Some((*writer, *status)),
+        Chunks::Started { writer, .. } => Some(*writer),
         Chunks::Unstarted { .. } => None,
     };
     if let Chunks::Started { members, .. } = &chunks {
-        let mut cutoffs = BTreeMap::new();
+        let mut answered = BTreeSet::new();
         for named in members {
             let Some(writer) = Hex::array(&named.writer).map(Writer) else {
                 continue;
             };
             if holding.pending.holds(writer) {
-                admit_status(
-                    field,
-                    (writer, named.status.as_ref(), named.admission),
-                    &mut cutoffs,
-                )?;
+                admit_status(field, (writer, named.admission), &mut answered)?;
             }
         }
-        fold_through(holding, cutoffs, (at, ts));
+        fold_answered(holding, answered, (at, ts));
     }
     let fed: Vec<(Writer, i64)> = match &chunks {
         Chunks::Started { members, .. } => members
@@ -3409,13 +3329,9 @@ fn landing(
     holding.refused = false;
     holding.chunked = at;
     holding.fresh = holding.fresh.max(ts);
-    if let Some((writer, status)) = read {
-        holding.landed = Some((writer, ts, status));
-        fold_through(
-            holding,
-            BTreeMap::from([(writer, cutoff(status.as_ref()))]),
-            (at, ts),
-        );
+    if let Some(writer) = read {
+        holding.landed = Some((writer, ts));
+        fold_answered(holding, BTreeSet::from([writer]), (at, ts));
     }
     Ok(unkeyed)
 }
@@ -3424,31 +3340,30 @@ fn landing(
 fn statused(
     holding: &mut Hold,
     held: &mut Field,
-    prior: &[(Writer, Option<Status>, Admission)],
+    prior: &[(Writer, Admission)],
     (at, ts): (u64, u64),
 ) -> Out<()> {
     crate::visit(prior.len() + holding.statused.len());
     let staged = std::mem::take(&mut holding.statused);
-    let mut cutoffs = BTreeMap::new();
-    for (writer, status, admission) in prior.iter().copied().chain(staged) {
-        admit_status(held, (writer, status.as_ref(), admission), &mut cutoffs)?;
+    let mut answered = BTreeSet::new();
+    for each in prior.iter().copied().chain(staged) {
+        admit_status(held, each, &mut answered)?;
     }
-    fold_through(holding, cutoffs, (at, ts));
+    fold_answered(holding, answered, (at, ts));
     Ok(())
 }
 
 /// docs/spec/sync/reclaim.yaml, Owners
 fn admit_status(
     held: &mut Field,
-    (writer, status, admission): (Writer, Option<&Status>, Admission),
-    cutoffs: &mut BTreeMap<Writer, i64>,
+    (writer, admission): (Writer, Admission),
+    answered: &mut BTreeSet<Writer>,
 ) -> Out<()> {
     if let Some(next) = admission.next {
         admit_status(
             held,
             (
                 next.writer,
-                next.status.as_ref(),
                 Admission {
                     ready: next.ready,
                     index: next.index,
@@ -3456,7 +3371,7 @@ fn admit_status(
                     sealed: false,
                 },
             ),
-            cutoffs,
+            answered,
         )?;
     }
     if let Some(index) = admission.index
@@ -3464,38 +3379,17 @@ fn admit_status(
     {
         held.named_as(writer, index)?;
     }
-    let through = cutoff(status);
-    cutoffs
-        .entry(writer)
-        .and_modify(|cutoff| *cutoff = (*cutoff).max(through))
-        .or_insert(through);
+    answered.insert(writer);
     Ok(())
 }
 
 /// docs/spec/sync/link.yaml, Folded
-fn fold_through(holding: &mut Hold, cutoffs: BTreeMap<Writer, i64>, (at, ts): (u64, u64)) {
-    for (writer, through) in cutoffs {
-        for dot in holding.pending.foldable(writer, through, ts) {
+fn fold_answered(holding: &mut Hold, answered: BTreeSet<Writer>, (at, ts): (u64, u64)) {
+    for writer in answered {
+        for (dot, _) in holding.pending.unfolded(writer, ts) {
             holding.pending.fold(dot, at);
         }
     }
-}
-
-/// docs/spec/sync/link.yaml, Folded
-fn cutoff(status: Option<&Status>) -> i64 {
-    status.map_or(i64::MAX, |status| {
-        status
-            .counter
-            .saturating_sub(1)
-            .max(status.through.unwrap_or(i64::MIN))
-    })
-}
-
-/// docs/spec/sync/link.yaml, Folded
-fn folds(status: Option<&Status>, counter: i64) -> bool {
-    status.is_none_or(|status| {
-        counter < status.counter || status.through.is_some_and(|through| counter <= through)
-    })
 }
 
 /// docs/spec/sync/link.yaml, Folded; docs/spec/fields/log.yaml, Unstarted

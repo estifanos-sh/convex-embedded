@@ -787,8 +787,8 @@ Status:
   rule: >-
     On the principal's session, among its own account's devices, a held field's placed record is
     pending on its author's status of the field, read with the push the frame counted (Stamp): it is
-    released once that status shows it folded, or, where the writer holds no unfolded row, its push
-    decided; released at a transition whose chunks are current, the chunks that carry it land in the
+    released once that status, answered at or past that push, shows it folded or its push decided;
+    released at a transition whose chunks are current, the chunks that carry it land in the
     transition that takes it out, and a refused one leaves at the status's transition. The frame
     names the writer and the push its author's record goes in, as its author's store holds them at
     the commit that frames it, so a writer rotated before that commit is the one asked, and its

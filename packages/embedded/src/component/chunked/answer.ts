@@ -22,7 +22,6 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc } from "../server";
 import { type Folded, Folds } from "./folds";
 import type { ConvexReads } from "./reads";
-import { Records } from "./records";
 import { sameAddress } from "./store";
 import { FIRST, type Version, sameVersion, unseeded } from "./version";
 
@@ -38,7 +37,6 @@ interface Named {
   readonly folded?: number;
   /** {@link Indexed} */
   readonly members?: readonly Member[];
-  readonly status?: Status | null;
 }
 
 export type Chunks =
@@ -61,7 +59,6 @@ export type Chunks =
 
 export interface Member {
   readonly writer: string;
-  readonly status: Status | null;
   readonly ready?: number;
   readonly index?: number;
   /** {@link Placed} */
@@ -81,11 +78,6 @@ export interface Nested {
   readonly docs?: readonly { readonly inc: number; readonly chunk: Uint8Array }[];
   /** {@link Composed} */
   readonly maps?: readonly Uint8Array[];
-}
-
-export interface Status {
-  readonly counter: number;
-  readonly through?: number;
 }
 
 export class Answers {
@@ -239,13 +231,11 @@ export class Answers {
       const fed = folded.get(member);
       named.push({
         writer: member,
-        status: (await this.status(member, field)) ?? null,
         ...(ready === undefined ? {} : { ready }),
         ...(index === undefined ? {} : { index }),
         ...(fed === undefined ? {} : { folded: fed }),
       });
     }
-    const status = writer === undefined ? undefined : ((await this.status(writer, field)) ?? null);
     return {
       control: control.version,
       seed: control.seed,
@@ -253,16 +243,8 @@ export class Answers {
       ...(own === undefined ? {} : { own }),
       ...(newest === undefined ? {} : { folded: newest }),
       ...(named.length === 0 ? {} : { members: named }),
-      ...(status === undefined ? {} : { status }),
       row: { ...(entry === undefined ? {} : { version: entry }), digest },
     };
-  }
-
-  async status(writer: string, field: string): Promise<Status | undefined> {
-    const row = await this.reads.status(field, writer);
-    if (row === null) return undefined;
-    const counter = Records.decode(row.records, row.writer).first;
-    return row.through === undefined ? { counter } : { counter, through: row.through };
   }
 
   async ready(writer: string): Promise<number | undefined> {

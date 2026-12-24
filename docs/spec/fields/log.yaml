@@ -31,15 +31,13 @@ Slice:
     stop between two places of a transaction, a call carrying one record and so each record's rows
     one place (sync/push.yaml, Batch): `through` then names the last place folded, a cursor inside
     the transaction (Cursor), so the next slice resumes at that transaction's next place and a
-    status query sees the record folded. A row is its
-    writer's status entry, no other document beside it: the status of a (writer, field) is the
-    writer's first unfolded row of the field by `["field", "writer", "ts", "seq"]`, its first
-    counter and its `through`, read by a `first()` that records its range only up to that row, so a
-    later row of the field re-runs no status query and the fold's delete of the row, or its
-    `through`, re-runs it once. A chunk answer carries the asking writer's status read on its own
-    snapshot, so a device holding its own pending records asks the field's chunks, one query, and
-    no status query but a retired writer's; it forgets each record that status shows folded as it
-    lands those chunks, and judges by it a record whose push answer arrives after them, committed
+    status query sees the record folded. A held field's push folds its record in its own
+    transaction, so no row of one stands between the two, and an answer of the field at or past a
+    push's commit shows the push's record folded: a chunk answer so shows the asking writer's own
+    records, and the status of another writer that writer's, naming its index and the writer that
+    succeeded it (sync/peers.yaml, Released). So a device holding its own pending records asks the
+    field's chunks, one query, and no status query but a retired writer's; it forgets each record
+    those chunks show folded as it lands them, and judges by it a record whose push answer arrives after them, committed
     at or below their snapshot: a record is never both in the chunks it shows and pending over
     them, which a count's difference would show twice. The fold deletes a folded row by the id its slice's range
     read holds, so the delete reads nothing more. A read of a field's chunk rows, a push's check, a
