@@ -903,6 +903,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core unseated record", core, ["scale", "reached", pack, socket, dir("reached")], "costs"],
     ["core rewound calls", core, ["scale", "rewound"], "costs"],
     ["core looked rows", core, ["scale", "looked", pack, socket, dir("looked")], "costs"],
+    ["core misplaced rows", core, ["scale", "misplaced", pack, socket, dir("misplaced")], "costs"],
     ["core built keys", core, ["scale", "built", pack, socket, dir("built")], "costs"],
     ["core crowded rows", core, ["scale", "crowded", pack, socket, dir("crowded")], "costs"],
     ["core repointed rows", core, ["scale", "repointed", pack, socket, dir("repointed")], "costs"],

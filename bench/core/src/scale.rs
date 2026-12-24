@@ -284,6 +284,7 @@ const MEASURES: &[(&str, Measure)] = &[
     ("reached", paired::reached::run),
     ("rewound", |_| rewound::run()),
     ("looked", paired::looked::run),
+    ("misplaced", paired::misplaced::run),
     ("built", paired::built::run),
     ("crowded", paired::crowded::run),
     ("guessed", paired::guessed::run),

@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core misplaced rows",
+  "gate": "frames holding a pay written to a sealed duplicate of a keyless vault on a phone that never showed the keyless one",
+  "owner": "oracle reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+  "cause": "plain code that copies a vault's row whole keeps its lineage, so a device that lands the copy first files it under the keyless vault's lineage, takes that vault's verified keyless root for the copy's and sends the value plain, though the copy's own row states it sealed (docs/spec/fields/sealed.yaml, Call, Audience)"
+}

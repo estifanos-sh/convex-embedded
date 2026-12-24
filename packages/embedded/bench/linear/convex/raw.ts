@@ -179,10 +179,30 @@ export const reparent = internalMutationGeneric({
   },
 });
 
-/** `row`, a client's object, patched over `memo` by a plain Convex mutation that checks nothing:
- * the `forged` check's call. */
+/** Vault `id` duplicated as a sealed one with its members, as an app's "duplicate as private" copies
+ * rows by plain `ctx.db`: each copy keeps the `embedded` field of the row it was made of where
+ * `whole`: the `misplaced` gate's (docs/spec/runtime/schema.yaml, Reserved). */
+export const duplicated = mutationGeneric({
+  args: { id: v.id("vaults"), whole: v.boolean() },
+  handler: async (ctx, { id, whole }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) return null;
+    const copied = ({ _id, _creationTime, embedded, ...fields }: Record<string, unknown>) =>
+      whole && embedded !== undefined ? { ...fields, embedded } : fields;
+    const vault = await ctx.db.insert("vaults", { ...copied(row), kind: "sealed" });
+    const members = await ctx.db
+      .query("vaultMembers")
+      .filter((q) => q.eq(q.field("vault"), id))
+      .collect();
+    for (const member of members) await ctx.db.insert("vaultMembers", { ...copied(member), vault });
+    return vault;
+  },
+});
+
+/** `row`, a client's object, patched over `memo`, a vault or a secret, by a plain Convex mutation that
+ * checks nothing: the `forged` and `misplaced` checks' call. */
 export const spread = mutationGeneric({
-  args: { memo: v.id("memos"), row: v.any() },
+  args: { memo: v.union(v.id("memos"), v.id("vaults"), v.id("secrets")), row: v.any() },
   handler: async (ctx, { memo, row }) => {
     await ctx.db.patch(memo, row);
     return null;
