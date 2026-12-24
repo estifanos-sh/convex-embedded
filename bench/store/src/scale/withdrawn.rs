@@ -68,6 +68,10 @@ fn members(dropped: bool) -> Vec<Member> {
                         author: author(device),
                     })
                     .collect(),
+                removed: (writes && dropped)
+                    .then(|| author(WRITER))
+                    .into_iter()
+                    .collect(),
             }
         })
         .collect()

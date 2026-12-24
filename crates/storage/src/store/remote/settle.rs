@@ -692,13 +692,18 @@ impl Txn<'_> {
             return Ok(());
         }
         let identity = self.identity_key.read();
+        let said = if applied {
+            crate::room::Answer::Heard
+        } else {
+            crate::room::Answer::Refused
+        };
         self.driver.keys(&mut |keys| {
-            for pushed in frames.iter().filter(|_| applied) {
+            for pushed in &frames {
                 let header = sequence::room::Header::decode(&pushed.header, [0; 32])
                     .map_err(|refusal| StorageError::unread("a pushed frame's header", &refusal))?;
                 let author =
                     (u64::from(header.author.account) << 32) | u64::from(header.author.device);
-                keys.room_answered(&identity, &pushed.room, (author, header.turn))?;
+                keys.room_answered(&identity, &pushed.room, (author, header.turn), said)?;
             }
             Ok(())
         })?;

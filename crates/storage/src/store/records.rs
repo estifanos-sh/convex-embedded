@@ -1792,13 +1792,22 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     &crate::room::Kept {
                         author: (1 << 32) | 2,
                         turn,
-                        owed: frame.is_some(),
+                        answer: if frame.is_some() {
+                            crate::room::Answer::Owed
+                        } else {
+                            crate::room::Answer::Heard
+                        },
                         frame,
                         verdicts,
                     },
                 )?;
             }
-            keys.room_answered(IDENTITY, ROW, ((1 << 32) | 2, 5))?;
+            keys.room_answered(
+                IDENTITY,
+                ROW,
+                ((1 << 32) | 2, 5),
+                crate::room::Answer::Refused,
+            )?;
         }
         Table::RoomFacts => keys.room_fact_write(
             IDENTITY,

@@ -342,6 +342,7 @@ impl Stream {
                     if order.room.me() != me {
                         order.room.restore(me);
                     }
+                    stream.depart(order);
                     let verdicts: Vec<_> = stream.told.iter().map(|(key, _)| *key).collect();
                     for key in verdicts {
                         stream.retire(order, key);
@@ -925,7 +926,8 @@ impl Draft<'_> {
                 self.retire(order, key);
             }
             order.reclaimed(&queued);
-            self.unsigned(order, &queued);
+            self.depart(order);
+            self.unsigned(order);
             self.prune(order);
             let shown = self.show_in(event, order, false, &BTreeSet::new());
             let keep = self.kept_in(order);

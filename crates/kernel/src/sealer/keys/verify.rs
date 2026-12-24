@@ -269,6 +269,10 @@ impl Keys {
             if let Some(Name::Account { user }) = self.rings.get(&member.key).and_then(Ring::name) {
                 users.insert(member.key, user.clone());
             }
+            let seat = |at: u64| room::Author {
+                account: place,
+                device: u32::try_from(at.saturating_add(1)).unwrap_or(u32::MAX),
+            };
             let mut devices = Vec::new();
             for device_member in account.members() {
                 if device_member.kind != Kind::Device {
@@ -277,10 +281,7 @@ impl Keys {
                 let Some(seated) = account.seated(&device_member.key) else {
                     continue;
                 };
-                let author = room::Author {
-                    account: place,
-                    device: u32::try_from(seated.saturating_add(1)).unwrap_or(u32::MAX),
-                };
+                let author = seat(seated);
                 if device_member.key == *device {
                     me = Some(author);
                 }
@@ -293,6 +294,7 @@ impl Keys {
                 root: member.key,
                 admitted: *admitted,
                 devices,
+                removed: account.vacated().map(seat).collect(),
             });
         }
         let me = me?;

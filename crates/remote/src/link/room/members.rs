@@ -1,6 +1,6 @@
 //! docs/spec/sync/peers.yaml, Room
 
-use super::{Author, BTreeMap, Key, Member};
+use super::{Author, BTreeMap, BTreeSet, Key, Member};
 
 /// docs/spec/sync/peers.yaml, Room
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -16,6 +16,7 @@ pub(super) struct Members {
     by_author: BTreeMap<Author, Key>,
     accounts: BTreeMap<Key, u32>,
     memberships: BTreeMap<u32, Membership>,
+    removed: BTreeSet<Author>,
 }
 
 impl Members {
@@ -23,6 +24,10 @@ impl Members {
     pub(super) fn seat(&mut self, members: &[Member]) {
         self.by_key.clear();
         self.by_author.clear();
+        self.removed = members
+            .iter()
+            .flat_map(|member| member.removed.iter().copied())
+            .collect();
         let mut memberships = BTreeMap::new();
         for member in members {
             for device in &member.devices {
@@ -67,6 +72,11 @@ impl Members {
 
     pub(super) fn key(&self, author: Author) -> Option<&Key> {
         self.by_author.get(&author)
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    pub(super) fn removed(&self) -> impl Iterator<Item = &Author> + '_ {
+        self.removed.iter()
     }
 
     pub(super) fn authors(&self) -> impl Iterator<Item = &Author> + '_ {

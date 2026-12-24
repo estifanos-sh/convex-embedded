@@ -82,23 +82,6 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.queued_frames(mutation_id))
     }
 
-    /// docs/spec/sync/peers.yaml, Own
-    pub fn answered(
-        &self,
-        room: &str,
-        author: sequence::room::Author,
-        turn: u32,
-    ) -> Result<(), StorageError> {
-        let author = (u64::from(author.account) << 32) | u64::from(author.device);
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                let identity = txn.identity_key.read();
-                txn.driver
-                    .keys(&mut |keys| keys.room_answered(&identity, room, (author, turn)))
-            })
-        })
-    }
-
     /// docs/spec/sync/peers.yaml, Scope
     pub fn projected(
         &self,

@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "withdrawn units",
-  "gate": "withdrawn returned: the rows of an applied frame show as the member's own read answers them once its author's device is removed",
-  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-  "cause": "a removed device's frames stay in the room's order, for only an account's removal is told it (crates/remote/src/link/room/mod.rs, seat; docs/spec/sync/peers.yaml, Room)"
-}

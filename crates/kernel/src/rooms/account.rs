@@ -53,6 +53,7 @@ impl Approval {
                     key: *key,
                     author: author(*place),
                 }],
+                removed: Vec::new(),
             })
             .collect();
         Self::Approved(Box::new(Seated {

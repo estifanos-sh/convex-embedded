@@ -830,6 +830,7 @@ pub fn undecodable(dir: &Path) -> Result<Option<&'static str>, StorageError> {
                     device: 1,
                 },
             }],
+            removed: Vec::new(),
         }],
         (BTreeMap::new(), rule),
     );

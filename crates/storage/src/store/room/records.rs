@@ -47,6 +47,15 @@ impl Verdict {
     }
 }
 
+/// docs/spec/sync/peers.yaml, Own, Unsigned
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Answer {
+    #[default]
+    Heard,
+    Owed,
+    Refused,
+}
+
 /// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Committed
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
@@ -54,7 +63,7 @@ pub struct Kept {
     pub turn: u32,
     pub frame: Option<Vec<u8>>,
     pub verdicts: Vec<Verdict>,
-    pub owed: bool,
+    pub answer: Answer,
 }
 
 /// docs/spec/storage/durability.md, Marker
@@ -237,7 +246,7 @@ impl Order<'_, '_> {
             turn: key.1,
             frame,
             verdicts,
-            owed: self.room.owed(key.0, key.1),
+            answer: self.room.awaits(key.0, key.1),
         }
     }
 
@@ -312,8 +321,10 @@ impl Order<'_, '_> {
                     }
                 }
             }
-            if kept.owed {
-                self.room.owe(key.0, key.1);
+            match kept.answer {
+                Answer::Heard => {}
+                Answer::Owed => self.room.owe(key.0, key.1),
+                Answer::Refused => self.room.reject(key),
             }
             if !kept.verdicts.is_empty() {
                 let units = kept.verdicts.iter().flat_map(|verdict| &verdict.units);

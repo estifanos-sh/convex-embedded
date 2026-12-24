@@ -1,10 +1,10 @@
 //! docs/spec/sync/peers.yaml, Link, Forked, Verdict, Kept, Sent
 
-use storage::room::{Keep, Order, Room, Taken, Verdict};
+use storage::room::{Departed, Keep, Order, Room, Taken, Verdict};
 
 use super::reading::{Draft, Effect};
 use super::types::{Message, Principal, statement};
-use super::{Author, BTreeMap, Frame, Greeted, Header, Moved, Out, Stream, digest};
+use super::{Author, BTreeMap, Frame, Greeted, Header, Moved, Out, Stream};
 
 impl Stream {
     /// docs/spec/sync/peers.yaml, Forked
@@ -60,7 +60,9 @@ impl Draft<'_> {
             Message::Keys { records } => self.out.edit(Effect::Brought(link, records)),
             Message::Proof { proof } => {
                 let (first, second) = (&proof.first, &proof.second);
-                if proof.cut().is_some()
+                if order.room.gone(first.0.author) {
+                    self.counts.dropped += 1;
+                } else if proof.cut().is_some()
                     && self.signed(&first.0, &first.1)
                     && self.signed(&second.0, &second.1)
                 {
@@ -148,6 +150,10 @@ impl Draft<'_> {
         headers: Vec<(Header, [u8; 64])>,
     ) {
         for (header, signature) in headers {
+            if order.room.gone(header.author) {
+                self.counts.dropped += 1;
+                continue;
+            }
             if !self.signed(&header, &signature) {
                 self.counts.forged += 1;
                 self.part(link);
@@ -346,6 +352,10 @@ impl Draft<'_> {
         if author == order.room.me() {
             return None;
         }
+        if order.room.gone(author) {
+            self.acknowledge(link, (author, turn), units);
+            return None;
+        }
         let Some((header, _)) = order.room.header(author, turn) else {
             if self.told.contains_key(&(author, turn)) {
                 self.told_by(order, link, (author, turn), units);
@@ -364,8 +374,8 @@ impl Draft<'_> {
     fn vouched(&mut self, link: u32, author: Author, said: &[u8], signature: &[u8; 64]) -> bool {
         let vouched = self
             .members
-            .devices(author.account)
-            .any(|key| seal::said_by(key, said, signature));
+            .key(author)
+            .is_some_and(|key| seal::said_by(key, said, signature));
         if !vouched {
             self.counts.forged += 1;
             self.part(link);
@@ -387,18 +397,16 @@ impl Draft<'_> {
 }
 
 impl Draft<'_> {
+    /// docs/spec/sync/peers.yaml, Room, Forked
+    pub(super) fn depart(&self, order: &mut Order<'_, '_>) {
+        for author in self.members.removed() {
+            order.room.remove(Departed::Device(*author));
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Unsigned
-    pub(super) fn unsigned(
-        &mut self,
-        order: &mut Order<'_, '_>,
-        queued: &[(String, Vec<storage::room::Pushed>)],
-    ) {
-        let queued = queued
-            .iter()
-            .flat_map(|(_, frames)| frames)
-            .map(|frame| digest(&self.name, &frame.header))
-            .collect();
-        let refused = order.room.unsigned(&queued);
+    pub(super) fn unsigned(&mut self, order: &mut Order<'_, '_>) {
+        let refused = order.room.unsigned();
         let Some(seed) = (!refused.is_empty())
             .then(|| seal::Seed::take(self.secret.to_vec()))
             .flatten()
@@ -415,7 +423,7 @@ impl Draft<'_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Withdrawn; docs/spec/sync/keys.yaml, Slot
+    /// docs/spec/sync/peers.yaml, Withdrawn, Unproved
     pub fn refused(
         &mut self,
         order: &mut Order<'_, '_>,
@@ -426,12 +434,15 @@ impl Draft<'_> {
             return;
         };
         let (author, turn, digest) = (header.author, header.turn, header.digest);
-        let units = order.room.units(author, turn);
-        if !units.is_empty() {
-            let signature = sign(&statement(&digest, &units));
-            self.deciding(order, None, (author, turn), Verdict { units, signature });
+        order.room.reject((author, turn));
+        if author == order.room.me() {
+            let units = order.room.units(author, turn);
+            if !units.is_empty() {
+                let signature = sign(&statement(&digest, &units));
+                self.deciding(order, None, (author, turn), Verdict { units, signature });
+            }
+            order.room.answered(&principal.writer, principal.counter);
         }
-        order.room.answered(&principal.writer, principal.counter);
         self.kept.insert((author, turn));
     }
 

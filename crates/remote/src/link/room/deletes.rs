@@ -1,6 +1,6 @@
 //! docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Learned
 
-use storage::room::{DELETED, Fact, Keep, Order, Room};
+use storage::room::{DELETED, Departed, Fact, Keep, Order, Room};
 
 use super::reading::{Draft, Effect as Change};
 use super::types::{Deletion, Message};
@@ -156,7 +156,7 @@ impl Stream {
     pub fn removed(&mut self, account: u32) -> Result<Moved, storage::StorageError> {
         let moved = self
             .lend(|_, order| {
-                order.room.remove(account);
+                order.room.remove(Departed::Account(account));
                 for statement in order.room.undelete(account) {
                     Draft::delete_kept(order, statement);
                 }

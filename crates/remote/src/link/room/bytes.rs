@@ -217,6 +217,10 @@ impl Draft<'_> {
                     signature,
                     writes,
                 } => {
+                    if order.room.gone(header.author) {
+                        self.counts.dropped += 1;
+                        continue;
+                    }
                     let bodied = writes
                         .as_ref()
                         .is_none_or(|writes| body(&self.name, writes) == header.body);

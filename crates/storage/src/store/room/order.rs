@@ -331,6 +331,30 @@ pub(super) enum Principal {
     Unnamed,
     Named,
     Owed,
+    Refused,
+}
+
+/// docs/spec/sync/peers.yaml, Room
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Departed {
+    Account(u32),
+    Device(Author),
+}
+
+impl Departed {
+    fn first(self) -> Author {
+        match self {
+            Self::Account(account) => Author { account, device: 0 },
+            Self::Device(author) => author,
+        }
+    }
+
+    fn holds(self, author: Author) -> bool {
+        match self {
+            Self::Account(account) => author.account == account,
+            Self::Device(device) => author == device,
+        }
+    }
 }
 
 impl Principal {
@@ -601,7 +625,7 @@ pub struct Room {
     pub(super) index: BTreeSet<(UnitKey, Author, u32, u32)>,
     /// docs/spec/sync/peers.yaml, Marked
     pub(super) units: BTreeMap<UnitKey, Marks>,
-    pub(super) removed: BTreeSet<u32>,
+    pub(super) removed: BTreeSet<Departed>,
     /// docs/spec/sync/peers.yaml, Room
     pub(super) deletes: BTreeMap<[u8; 32], (u32, Vec<u8>)>,
     /// docs/spec/sync/peers.yaml, Forked
@@ -1108,7 +1132,7 @@ impl Room {
         self.frames
             .get(&(author, turn))
             .is_some_and(|held| held.stage.bodied())
-            && !self.removed.contains(&author.account)
+            && !self.gone(author)
             && !self.cut(author, turn)
     }
 
@@ -1128,7 +1152,7 @@ impl Room {
         landings: &mut dyn Snapshots,
     ) -> bool {
         self.withdrawn(unit, (author, turn))
-            || self.removed.contains(&author.account)
+            || self.gone(author)
             || self.marked(unit, author, turn, landings)
     }
 
@@ -1269,7 +1293,7 @@ impl Room {
             namers.iter().any(|namer| {
                 self.frames.get(namer).is_some_and(|held| {
                     held.stage.bodied()
-                        && !self.removed.contains(&namer.0.account)
+                        && !self.gone(namer.0)
                         && !self.cut(namer.0, namer.1)
                         && !Self::settled(held)
                 })
@@ -1288,10 +1312,15 @@ impl Room {
             let Some(held) = self.frames.get(&key) else {
                 continue;
             };
-            let removed = self.removed.contains(&key.0.account);
+            let removed = self.gone(key.0);
             let decided = removed || self.cut(key.0, key.1);
             let bodied = held.stage.bodied();
-            if held.principal == Principal::Owed || !decided && bodied && !Self::settled(held) {
+            let owes = match held.principal {
+                Principal::Owed => true,
+                Principal::Refused => key.0 == self.me,
+                Principal::Unnamed | Principal::Named => false,
+            };
+            if owes || !decided && bodied && !Self::settled(held) {
                 continue;
             }
             judge(&held.header, bodied && !decided);
@@ -1356,29 +1385,41 @@ impl Room {
     /// docs/spec/sync/peers.yaml, Own
     pub fn answered(&mut self, writer: &[u8; 17], counter: u64) {
         if let Some(key) = self.principals.get(&(*writer, counter)).copied()
-            && self.frames.contains_key(&key)
+            && let Some(held) = self.frames.get_mut(&key)
         {
-            self.restate(key, Principal::Owed, Principal::Named);
+            if held.principal != Principal::Unnamed {
+                held.principal = Principal::Named;
+            }
             self.unsettled.insert(key);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Unproved, Unsigned
+    pub fn reject(&mut self, key: (Author, u32)) {
+        if let Some(held) = self.frames.get_mut(&key) {
+            held.principal = Principal::Refused;
+            let units = self.units(key.0, key.1).into_iter().collect();
+            self.withdraw(key, &units);
         }
     }
 
     /// docs/spec/sync/peers.yaml, Kept
     #[must_use]
-    pub fn owed(&self, author: Author, turn: u32) -> bool {
-        self.frames
-            .get(&(author, turn))
-            .is_some_and(|held| held.principal == Principal::Owed)
+    pub fn awaits(&self, author: Author, turn: u32) -> crate::room::Answer {
+        use crate::room::Answer;
+        match self.frames.get(&(author, turn)).map(|held| held.principal) {
+            Some(Principal::Owed) => Answer::Owed,
+            Some(Principal::Refused) => Answer::Refused,
+            Some(Principal::Unnamed | Principal::Named) | None => Answer::Heard,
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Unsigned
     #[must_use]
-    pub fn unsigned(&self, queued: &BTreeSet<[u8; 32]>) -> Vec<([u8; 17], u64)> {
+    pub fn unsigned(&self) -> Vec<([u8; 17], u64)> {
         self.frames
             .range((self.me, 0)..=(self.me, u32::MAX))
-            .filter(|(_, held)| {
-                held.principal == Principal::Owed && !queued.contains(&held.header.digest)
-            })
+            .filter(|(_, held)| held.principal == Principal::Refused)
             .map(|(_, held)| (held.header.writer, held.header.counter))
             .collect()
     }
@@ -1514,12 +1555,15 @@ impl Room {
         if held.writes.is_empty() {
             return told.is_none_or(|told| units.iter().any(|op| !told.contains(op)));
         }
-        units.iter().any(|op| {
-            usize::try_from(*op)
-                .ok()
-                .and_then(|op| held.writes.get(op))
-                .is_some_and(|write| !self.withdrawn(write.unit(), key))
-        })
+        let unit = |op: &u32| {
+            let write = held.writes.get(usize::try_from(*op).ok()?)?;
+            Some(write.unit())
+        };
+        let told: BTreeSet<&UnitKey> = told.into_iter().flatten().filter_map(unit).collect();
+        units
+            .iter()
+            .filter_map(unit)
+            .any(|unit| !told.contains(unit))
     }
 
     /// docs/spec/sync/peers.yaml, Withdrawn
@@ -1546,16 +1590,22 @@ impl Room {
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    pub fn remove(&mut self, account: u32) {
-        if !self.removed.insert(account) {
+    #[must_use]
+    pub fn gone(&self, author: Author) -> bool {
+        self.removed.contains(&Departed::Account(author.account))
+            || self.removed.contains(&Departed::Device(author))
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    pub fn remove(&mut self, departed: Departed) {
+        if !self.removed.insert(departed) {
             return;
         }
-        let first = Author { account, device: 0 };
         let keys: Vec<(Author, u32)> = self
             .frames
-            .range((first, 0)..)
+            .range((departed.first(), 0)..)
             .map(|(key, _)| *key)
-            .take_while(|(author, _)| author.account == account)
+            .take_while(|(author, _)| departed.holds(*author))
             .collect();
         for key in keys {
             self.unplace(key);
@@ -1592,7 +1642,8 @@ impl Room {
     /// docs/spec/sync/peers.yaml, Room
     #[must_use]
     pub fn withholds(&self, account: u32) -> bool {
-        self.removed.contains(&account) || self.deletes.values().any(|(held, _)| *held == account)
+        self.removed.contains(&Departed::Account(account))
+            || self.deletes.values().any(|(held, _)| *held == account)
     }
 
     /// docs/spec/sync/keys.yaml, Slot
@@ -1631,7 +1682,7 @@ impl Room {
                 .frames
                 .range((author, 0)..=(author, u32::MAX))
                 .next_back()
-                .filter(|_| !self.removed.contains(&author.account))
+                .filter(|_| !self.gone(author))
             {
                 vector.push((author, turn.saturating_add(1)));
             }

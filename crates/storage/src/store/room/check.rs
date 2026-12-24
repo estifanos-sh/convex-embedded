@@ -550,7 +550,7 @@ impl Room {
 
     #[must_use]
     pub fn relays(&self, header: &Header) -> bool {
-        !self.removed.contains(&header.author.account)
+        !self.gone(header.author)
             && !self.cut(header.author, header.turn)
             && self
                 .frames

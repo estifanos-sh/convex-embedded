@@ -327,9 +327,9 @@ ordinal, as every partition's table is, so a clear lets go of exactly the partit
 row's:
 
 - frames: `[RoomFrames][identity][room][author][turn]` → its flags (whether the record holds a
-  frame, and whether it is this device's own frame whose record's answer has not come, or refused it with its
-  verdict not yet signed: an applied push's settle and the verdict's commit clear it, sync/peers.yaml,
-  Unsigned), then the frame's wire form (its signed header's bytes, its signature, and its writes by name where it
+  frame, and of this device's own frame whether its record's answer has not come or refused it with
+  its verdict not yet signed, one or neither: the push's settle and then the verdict's commit
+  move it on, sync/peers.yaml, Unsigned), then the frame's wire form (its signed header's bytes, its signature, and its writes by name where it
   holds its body) and the list of verdicts that name it (each the op indexes of the units it withdraws, then its
   signature, sync/peers.yaml, Listed, Joined), each where held. A frame decided is rewritten as its header or dropped in place, and its verdicts
   outlive their frame until they retire, so the key goes once it holds neither. An author's last

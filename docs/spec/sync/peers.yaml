@@ -702,21 +702,19 @@ Verdict:
     author's device sends the record's frame's `rejected` in the turn its own deployment's answer
     rejects the record, its frame leaving that device's room order then, and keeps it beside the
     frame in the store, so a reopen decides the frame again: the units it withdraws, signed, under
-    that same domain (Listed), by a device key the room's logs seat under the frame's author's
-    account, its own or, for a restored device's predecessor, its successor's (sync/keys.yaml,
-    Slot); an end takes one only of a frame it holds, its body, its header alone or waiting,
-    faulting the link that brings a signature that does not verify, and relays no frame a `rejected`
-    names once each of its units is withdrawn or landed.
+    that same domain (Listed), by its author's own key, as the room's logs seat it; an end takes
+    one only of a frame it holds, its body, its header alone or waiting, faulting the link that
+    brings a signature that does not verify, and relays no frame a `rejected` names once each of
+    its units is withdrawn or landed.
   from: [Released, Decided, sync/pages.Rejected]
 
 Unproved:
   rule: >-
     A rejection no member can prove to another, a carried record its own deployment answered
-    rejected (Carried), is decided at that end alone and sent on by none of the session's links: the
-    author's own verdict goes round once its deployment answers it (mutations/admission.yaml,
-    Asked); on a room stream the carrying device, a device of the author's account, decides the
-    record's frame in the turn the answer lands and signs and sends its `rejected` as the author's
-    own device would.
+    rejected (Carried), is decided at that end alone and sent on by none of its links, a room
+    stream's among them: the author's own verdict goes round once its deployment answers it
+    (mutations/admission.yaml, Asked). Until then, or until the logs remove the author (Room),
+    every other end shows the frame's cells.
   from: [Verdict]
 
 Kept:
@@ -857,24 +855,23 @@ Listed:
 
 Joined:
   rule: >-
-    An end withdraws the units every `rejected` it heard of a room frame lists, whichever device
-    of the author's account signed each and in whatever order they came, so ends that heard the
-    same ones show the same rows. It keeps and sends on one that lists a unit no kept one does,
-    drops any other, and where it holds no body to name units by compares the indexes alone
-    (`lean/Embedded/Rejected.lean`, `union_shows`, `kept_shows`, `two_lists`, `sibling_signs`).
+    An end withdraws the units every `rejected` it heard of a room frame lists, in whatever order
+    they came, so ends that heard the same ones show the same rows. It keeps and sends on one that
+    lists a unit no kept one does, drops any other, and where it holds no body to name units by
+    compares the indexes alone (`lean/Embedded/Rejected.lean`, `union_shows`, `kept_shows`,
+    `two_lists`).
   from: [Listed, Kept, principles.Deterministic]
   lean:
     - Embedded.Rejected.union_shows
     - Embedded.Rejected.kept_shows
     - Embedded.Rejected.two_lists
-    - Embedded.Rejected.sibling_signs
 
 Unsigned:
   rule: >-
-    An own room frame whose record its deployment refused stays owed (Forked), its body kept,
-    until the commit that signs its `rejected`: a room seated over an own owed frame that no
-    queued push names signs it then, so a device that stops between the refusal and the signing
-    still takes the frame back.
+    An own room frame whose record its deployment refused is kept as refused by the commit that
+    takes the refusal, its body with it, until the commit that signs its `rejected`: a room seated
+    over one signs it then, so a device that stops between the refusal and the signing still takes
+    the frame back. No other frame is signed so.
   from: [Listed, Forked, principles.NoLoss]
 
 Moved:
@@ -1132,31 +1129,29 @@ Waited:
     ]
 Carried:
   rule: >-
-    Records cross a stream only in the account scope, whose members are the devices its account
-    log names (Scope), so a record never crosses principals (`lean/Embedded/RoomStore.lean`,
+    Records cross a stream only in the account scope, whose members are the devices its account log
+    names (Scope), so a record never crosses principals (`lean/Embedded/RoomStore.lean`,
     `carry_principal`, `audience_carries_none`), and only by custody: while an end's lane to the
     deployment is down, each record it queued, in counter order up to the first with files,
     uploads, held fields or sealed after-images (fields/sealed.yaml, Image) or naming a file still
-    uploading, which only its author can send (files/upload.yaml, Order), whose call and fence
-    are its author's device's
-    (mutations/admission.yaml, Carried), goes once to one linked device of its account that takes
-    records, the one it already hands them to or else the least author. An end takes them while
-    its own lane is up, its session open and attached and not held by the envelope
-    (sync/upgrade.yaml, Held), telling each link so (`lane`) as it opens and on each change; a later link
-    to the same device takes over from an earlier one, which may be half open, and a record handed
-    over a link that ends, or to an end whose lane fell, is handed again. Its host pushes the
-    records it takes as carried pushes, one record a call (sync/push.yaml, Batch), under the
-    replica and root their author pushes them as, one call on the wire at a time, each author's in
-    counter order, each carrying as
-    `y` the room frames its author signed in its commit as this end's scopes hold them, its frame
-    having reached the end by the stream before the record, and each only once the deployment
-    admitted every record this end itself queued before taking it, since its author may have
-    written it over what this end's frames showed; a refusal is applied as the author's own
-    verdict would be. Once its lane rises the author hands no more and pushes its queue
-    itself, and a record a device of its account already pushed is answered from its receipt,
-    writing nothing (mutations/admission.yaml, Resend): nothing is lost, the duplicate push is
-    custody's one cost, and with every lane up no record crosses, so the account scope costs the
-    deployment what the plain path does.
+    uploading, which only its author can send (files/upload.yaml, Order), whose call and fence are
+    its author's device's (mutations/admission.yaml, Carried), goes once to one linked device of
+    its account that takes records, the one it already hands them to or else the least author. An
+    end takes them while its own lane is up, its session open and attached and not held by the
+    envelope (sync/upgrade.yaml, Held), telling each link so (`lane`) as it opens and on each
+    change; a later link to the same device takes over from an earlier one, which may be half open,
+    and a record handed over a link that ends, or to an end whose lane fell, is handed again. Its
+    host pushes the records it takes as carried pushes, one record a call (sync/push.yaml, Batch),
+    under the replica and root their author pushes them as, one call on the wire at a time, each
+    author's in counter order, each carrying as `y` the room frames its author signed in its commit
+    as this end's scopes hold them, its frame having reached the end by the stream before the
+    record, and each only once the deployment admitted every record this end itself queued before
+    taking it, since its author may have written it over what this end's frames showed; a refusal
+    decides the record's frame at this end alone (Unproved). Once its lane rises the author hands
+    no more and pushes its queue itself, and a record a device of its account already pushed is
+    answered from its receipt, writing nothing (mutations/admission.yaml, Resend): nothing is lost,
+    the duplicate push is custody's one cost, and with every lane up no record crosses, so the
+    account scope costs the deployment what the plain path does.
   from:
     [
       Scope,
@@ -1390,7 +1385,8 @@ Room:
     audience; online the deployment's answers still rule what a query returns. A device
     its account's `Remove` or an account its audience's `Remove` drops leaves the room
     (`removed_dropped`): the ordered `Remove` decides its undecided frames, which leave every end's
-    offline view in the commit that takes it, its committed writes standing in the answer
+    offline view in the commit that takes it, whatever verdict of them came before or comes after
+    (`lean/Embedded/Rejected.lean`, `remove_either`), its committed writes standing in the answer
     (Overlaid), where a principal session's member keeps its placed cells (Members). A removed
     member's own device learns it from its next read of the audience's log, which the deployment
     refuses carrying the log through the `Remove` (sync/keys.yaml, Appended): its keys verify the
@@ -2087,8 +2083,8 @@ Forked:
     names, or an undecided frame the end holds with its body names it, and nothing after, its
     verdict kept until every seated device holds it (Kept); a frame that moves a row goes as
     any other once decided, and a frame of the end's own record stays until the record's answer
-    comes, a verdict owed on it (Kept), its record flagged owed from the commit that frames it until
-    the commit that settles the record's push applied or signs its `rejected` (Unsigned); of a
+    comes, its record flagged owed from the commit that frames it until the one that settles the
+    record's push, applied or refused (Unsigned); of a
     convicted device the proof, its frames below the cut and the headers an undecided held frame
     names, dropping every body at or past the cut at the conviction and the proof once the account
     log removes the device; and of a removed device nothing, its entry leaving its `hello` vector

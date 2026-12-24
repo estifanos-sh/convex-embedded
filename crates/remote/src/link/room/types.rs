@@ -71,6 +71,7 @@ pub struct Member {
     pub root: Key,
     pub admitted: Key,
     pub devices: Vec<Device>,
+    pub removed: Vec<Author>,
 }
 
 /// docs/spec/sync/keys.yaml, Learned; docs/spec/sync/peers.yaml, Room

@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "withdrawn units",
-  "gate": "withdrawn crossed: a member that read the removal of a frame's author keeps its link to one that sends it the author's verdict",
-  "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-  "cause": "an end whose logs removed a frame's author holds no key to check the author's verdict by, so it closes the link that brings it (crates/remote/src/link/room/messages.rs, vouched; docs/spec/sync/peers.yaml, Room)"
-}

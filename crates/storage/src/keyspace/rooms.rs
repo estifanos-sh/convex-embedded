@@ -9,7 +9,7 @@ use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
-use crate::room::{Fact, Keep, Kept, Stored, Unswitched, Verdict};
+use crate::room::{Answer, Fact, Keep, Kept, Stored, Unswitched, Verdict};
 use value::Reader;
 
 const FRAMED: i64 = 1;
@@ -19,6 +19,8 @@ const BY_ROW: u8 = 0;
 const BY_ROOM: u8 = 1;
 /// docs/spec/sync/peers.yaml, Kept
 const OWED: i64 = 2;
+/// docs/spec/sync/peers.yaml, Unsigned
+const REFUSED: i64 = 4;
 
 #[cold]
 #[optimize(size)]
@@ -36,6 +38,24 @@ fn verdicts(kept: Option<&[u8]>) -> Result<Vec<Verdict>, StorageError> {
         || Ok(Vec::new()),
         |kept| Reader::whole(kept, |input| input.list(&mut Verdict::decode)).map_err(|_| corrupt()),
     )
+}
+
+const fn flagged(answer: Answer) -> i64 {
+    match answer {
+        Answer::Heard => 0,
+        Answer::Owed => OWED,
+        Answer::Refused => REFUSED,
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Own, Unsigned
+fn answer(flags: i64) -> Result<Answer, StorageError> {
+    match flags & !FRAMED {
+        0 => Ok(Answer::Heard),
+        OWED => Ok(Answer::Owed),
+        REFUSED => Ok(Answer::Refused),
+        _ => Err(corrupt()),
+    }
 }
 
 impl Keys<'_> {
@@ -87,8 +107,7 @@ impl Keys<'_> {
             return Ok(());
         }
         let frame = kept.frame.as_deref().unwrap_or_default();
-        let flags =
-            if kept.frame.is_some() { FRAMED } else { 0 } | if kept.owed { OWED } else { 0 };
+        let flags = if kept.frame.is_some() { FRAMED } else { 0 } | flagged(kept.answer);
         let verdicts = (!kept.verdicts.is_empty()).then(|| {
             let mut out = value::Writer::new();
             out.list(&kept.verdicts, &mut |out, verdict| verdict.encode(out));
@@ -102,12 +121,13 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Own
+    /// docs/spec/sync/peers.yaml, Own, Unsigned
     pub(crate) fn room_answered(
         &mut self,
         identity: &str,
         room: &str,
         (author, turn): (u64, u32),
+        said: Answer,
     ) -> Result<(), StorageError> {
         let Some(prefix) = self.room_held(Table::RoomFrames, identity, room)? else {
             return Ok(());
@@ -124,7 +144,7 @@ impl Keys<'_> {
         let frame = values.bytes()?;
         let verdicts = values.opt_bytes()?;
         let record = Record::with_capacity(frame.len() + 80)
-            .int(flags & !OWED)
+            .int(flags & !OWED | flagged(said))
             .bytes(frame)
             .opt_bytes(verdicts);
         self.write(key, record.into_bytes());
@@ -429,7 +449,7 @@ impl Keys<'_> {
                     turn,
                     frame: holds.then(|| frame.to_vec()),
                     verdicts: verdicts(values.opt_bytes()?)?,
-                    owed: flags & OWED != 0,
+                    answer: answer(flags)?,
                 });
                 Ok(true)
             },

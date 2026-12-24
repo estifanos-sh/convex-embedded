@@ -1781,6 +1781,14 @@ impl Log {
             .map(|span| span.0)
     }
 
+    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/peers.yaml, Room
+    pub fn vacated(&self) -> impl Iterator<Item = u64> + '_ {
+        let spans = self.tenure.values().flatten();
+        spans
+            .filter(|(_, until)| *until != u64::MAX)
+            .map(|(from, _)| *from)
+    }
+
     /// docs/spec/sync/seal.yaml, Verifier
     #[must_use]
     pub fn removed(&self, member: &Digest) -> Option<u64> {

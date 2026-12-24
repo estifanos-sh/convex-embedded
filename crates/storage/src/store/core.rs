@@ -631,7 +631,7 @@ impl EmbeddedStore {
             turn: 0,
             frame: Some(vec![0xff; 3]),
             verdicts: Vec::new(),
-            owed: false,
+            answer: crate::room::Answer::Heard,
         };
         txn.driver
             .keys(&mut |keys| keys.room_frame_write(&identity, room, &kept))
