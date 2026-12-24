@@ -14,7 +14,8 @@
 //! A forward goes only once every record before it is answered. Sent again after its app relaunched
 //! or its store emptied, it names the counter it first named, or none where the app relaunched with
 //! no write behind it, and runs once either way. A call the application refused runs none of its
-//! later frames, and a restored copy's call none again.
+//! later frames, and a restored copy's call none again. And while the deployment refuses a device,
+//! its linked device is handed no write queued behind a call that waits.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -24,6 +25,7 @@ use value::Value;
 
 use super::carried::unprovided;
 use super::parked::{booted, drive, text};
+use super::reseated::approved;
 use super::{Peer, World, object, token};
 
 const RUN: &str = "belated";
@@ -51,6 +53,12 @@ const WAITED: &str = "runs of a forwarded call whose writer was sealed while it 
 const EARLY: &str = "forwards sent while the answer of a record before them is still out";
 const BEHIND: &str =
     "runs of a forwarded call the answer of the record before it was lost ahead of";
+const HANDED: &str =
+    "writes behind a waiting forwarded call a linked device pushes before the call is answered";
+const LEFT: &str =
+    "writes behind a forwarded call never sent once a linked device was handed those before it";
+const HANDING: &str =
+    "runs of a forwarded call that waited while a linked device pushed the write before it";
 const REFUSED: &str = "runs of a forwarded call the application refused whose frame arrives again";
 /// What a call its device first sends after a reset gates: its case, whether its app sets an auth
 /// provider, what its store went through, the writes about it the deployment never took, and its
@@ -543,6 +551,42 @@ fn behind(pack: &str, program: &str, dir: &Path) -> Result<(u64, u64), String> {
     ran
 }
 
+/// The deployment refuses Bob's laptop, whose write his phone takes and pushes. The laptop calls
+/// [`STRAYED`] and writes again: that write's rows while the call waits, and, once the laptop is
+/// taken again, the writes never sent and the rows the call stands as
+/// (docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/peers.yaml, Carried).
+fn handed(pack: &str, program: &str, dir: &Path) -> Result<(u64, u64, u64), String> {
+    const NEXT: &str = "belated-next";
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<(u64, u64, u64), String> {
+        approved(&mut world, pack, dir, "bob", 3, 1)?;
+        let (later, call) = strayed(&mut world)?;
+        world.refuse(1, true)?;
+        drive(&mut world, CallKind::Mutation, "reads:insert", &later)?;
+        world.settle()?;
+        if holding(&mut world, "reads", "run", LATER)? != 1 {
+            return Err("bob's phone pushed nothing his laptop handed it".to_owned());
+        }
+        drive(&mut world, CallKind::Mutation, STRAYED, &call)?;
+        let next = object(&[
+            ("run", text(NEXT)),
+            ("n", Value::Float64(0.0)),
+            ("body", text("next")),
+        ]);
+        drive(&mut world, CallKind::Mutation, "reads:insert", &next)?;
+        world.settle()?;
+        if holding(&mut world, "reads", "run", RUN)? != 0 {
+            return Err("the call ran while the deployment refused its device".to_owned());
+        }
+        let early = holding(&mut world, "reads", "run", NEXT)?;
+        world.refuse(1, false)?;
+        let left = 1_u64.saturating_sub(holding(&mut world, "reads", "run", NEXT)?);
+        Ok((early, left, holding(&mut world, "reads", "run", RUN)?))
+    })();
+    world.socket.close();
+    ran
+}
+
 /// Bob's [`STRAYED`] runs and its answer never comes, a write waiting behind it where `queued`. His
 /// store goes through `between` and sends the call again: the counter each frame names, and the rows
 /// the call stands as (docs/spec/storage/outbox.md, Late).
@@ -736,7 +780,7 @@ fn copied(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
     ran
 }
 
-/// The gates of [`behind`], [`named`], [`refused`] and [`copied`]: whether each passed.
+/// The gates of [`behind`], [`handed`], [`named`], [`refused`] and [`copied`]: whether each passed.
 fn ordered(pack: &str, program: &str, dir: &Path) -> bool {
     let mut passed = true;
     let failed = |name: &str, error: String| {
@@ -756,6 +800,21 @@ fn ordered(pack: &str, program: &str, dir: &Path) -> bool {
             bench_trace::exact("", BEHIND, "runs", runs, 1) && first
         }
         Err(error) => failed("behind", error),
+    };
+    let at = dir.join("handed");
+    let measured = handed(pack, program, &at);
+    std::fs::remove_dir_all(&at).ok();
+    passed &= match measured {
+        Ok((early, left, runs)) => {
+            println!(
+                "belated handed {}",
+                serde_json::json!({ "early": early, "unsent": left, "runs": runs })
+            );
+            let first = bench_trace::exact("", HANDED, "writes", early, 0);
+            let second = bench_trace::exact("", LEFT, "writes", left, 0);
+            bench_trace::exact("", HANDING, "runs", runs, 1) && first && second
+        }
+        Err(error) => failed("handed", error),
     };
     for (name, queued, between, other, twice) in NAMED {
         let at = dir.join(name);
