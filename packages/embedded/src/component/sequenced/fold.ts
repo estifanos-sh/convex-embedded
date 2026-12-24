@@ -2,6 +2,7 @@
 import encoded from "../../../dist/wasm/sequence.wasm";
 import type { Value } from "convex/values";
 
+import { unbase64 } from "../../lib/base64";
 import { EmbeddedInadmissibleError, EmbeddedInvariantError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
@@ -74,9 +75,7 @@ export class Fold {
   readonly #answer: () => unknown;
 
   constructor(kind: Kind, level: number, base?: Uint8Array) {
-    Fold.#module ??= new WebAssembly.Module(
-      Uint8Array.from(atob(encoded), (unit) => unit.charCodeAt(0)),
-    );
+    Fold.#module ??= new WebAssembly.Module(unbase64(encoded));
     const module = Fold.#module;
     const { memory, room, call } = Fold.#untrapped(() => new WebAssembly.Instance(module)).exports;
     if (
