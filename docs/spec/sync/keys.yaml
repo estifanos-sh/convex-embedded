@@ -1680,17 +1680,28 @@ Ordered:
     root of its name or the store opens again, an unrooted answer keeping the refusal, and a seal
     or open of its audience meanwhile is refused unheld; a
     refused read of the device's own account roots nothing until an answer of it arrives. Each
-    membership a device owes and each of its own sender records stays in its store until the
-    deployment answers its append successfully, and is owed or sent again at each open, so a
+    membership a device owes stays in its store until the deployment answers its append
+    successfully, and each of its own sender records until the deployment files it, or refuses it and
+    no push or run seals under it, each owed or sent again at each open while unanswered, so a
     restart loses neither (principles.NoLoss), and each of its appends to an audience's log until
     the deployment answers it, sent again as it was while the log's tip is the one it was signed
     on (Succeeded), the pages staging its generation sent again ahead of it (Paged): a membership
     from each queued push's images as the
     queue holds them whole, one its device already settled owed no more by the membership row,
     whether a removal, the user it names and the push that owed it, so every later move of one row, back to an earlier user included, is owed, and a sender record from the bytes the store holds of it, whether or
-    not its audience's log verifies at that open; a sender record an append's error answered is sent
-    again with the deployment's next answer that takes an append, never on that error itself, so a refusal nothing changes waits for an answer that can change it or the next open
-    (principles.Events); the component files a sender record sent again with
+    not its audience's log verifies at that open. An append's error that states `sender: refused` is the component's decision on the record, read
+    from the keyring as it answers: the caller holds no seat in it, none stands under its root, or
+    the record is malformed, of no generation or a second one of its id. Any other error, a reset or
+    another wire contract standing (sync/reset.md, Refused), a caller signed out or an untyped
+    failure, decides nothing: the record is sent
+    again with the deployment's next answer that takes an append, never on that error itself
+    (principles.Events). A refused record is kept refused, in the commit that takes the answer, its
+    key sealing nothing more, and is never sent again; a refused root refuses the records under it.
+    A push sealing under a refused record goes in its place as a stub, its identity and
+    `EMBEDDED_REJECTED` and none of its values (sync/push.yaml, Refused), so its caller hears the
+    refusal, its device keeps it as a `rejected` revision (mutations/revisions.yaml, Kept) and the
+    pushes behind it go on. An account seated again has lost the writes refused while it was out,
+    and seals its next under a key of its own. The component files a sender record sent again with
     the bytes it holds as the one it holds. A device's sender record is ordered before any push
     that seals under it: from the device's drawing of one until the deployment answers its append,
     no push sealing under it is pushed, unless every record still unanswered is under a root that
@@ -1703,14 +1714,12 @@ Ordered:
     the record it waits on; a push sealing nothing and naming no file reads no record. A process
     that ends between the record's commit and the run's leaves the record kept and no push sealing
     under it: it is appended at the next open, holds only a push sealing under a key whose handle
-    is its own, under its own key but for two keys sharing a handle, a wait its answer ends, and
-    holds nothing once answered (`lean/Embedded/Ordered.lean`, `blocks_own`, `leftover_idle`,
-    `answered_releases`, `answered_stays`, `crashed`, `collided_holds`). A store a reopen finds
+    is its own, under its own key but for two keys sharing a handle (`lean/Embedded/Ordered.lean`,
+    `landed_filed`, `kept`, `decided_ends`, `drains`, `other_goes`, `refusal_stands`,
+    `crashed`). A store a reopen finds
     holding one unanswered pushes nothing until its append is answered: the record is signed and
     kept already, so a device whose keys are not loaded appends it again from the bytes its store
-    holds, and the answer ends the hold whether or not the keys ever load; a record whose root
-    the device no longer holds, a refused root's, is dropped with it and ends the hold as an answer
-    does. So the
+    holds, and the answer ends the hold whether or not the keys ever load. So the
     deployment refuses an envelope whose sender handle names no filed record as `moved`
     (sync/peers.yaml, Departed; fields/sealed.yaml, Audience) and no honest seal meets that
     refusal.
