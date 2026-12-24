@@ -1,8 +1,0 @@
-{
-  "side": "scale",
-  "harness": "outbox scale",
-  "item": "F81",
-  "gate": "outbox a store emptied while a compaction is due: files waiting to upload lost",
-  "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-  "cause": "the keep before an emptying abandons the compaction it began, which marks the kept file it writes retired, so the fence after its index empties that file (docs/spec/storage/outbox.md, Kept, Compact)"
-}

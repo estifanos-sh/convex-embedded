@@ -4789,6 +4789,9 @@ impl Outbox {
                 *shelf = Shelf::Retired;
             }
         }
+        if self.index.kept.any() {
+            self.retire[self.index.kept.file] = Shelf::Live;
+        }
     }
 
     /// docs/spec/storage/outbox.md, Kept; docs/spec/sync/auth/partitions.yaml, Clear
