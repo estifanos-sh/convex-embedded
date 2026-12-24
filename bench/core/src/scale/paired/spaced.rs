@@ -136,7 +136,9 @@ const HELD: u64 = 3;
 /// sealed arguments check their space once (fields/sealed.yaml, Audience). Each record reads its
 /// block once and each write reads the row it rewrites, as Convex's patch does, and the push reads
 /// each row its records name once before any record runs, its `S`: the one block row here, `r` = 1
-/// (fields/log.yaml, Hold; mutations/nested.yaml, Snapshot). Each held field's fold keeps its
+/// (fields/log.yaml, Hold; mutations/nested.yaml, Snapshot). A push reads its writer's admission and
+/// each held field's head, name and body once in its own transaction, and the patch of each reads it
+/// again, as the block's does (fields/log.yaml, Snapshot). Each held field's fold keeps its
 /// records in one fold and deletes its oldest kept one, reading it and the next it stops at
 /// (fields/merge.yaml, Floor), and notes on its writer's name row how far it folded that writer
 /// (sync/peers.yaml, Placed).
@@ -163,21 +165,21 @@ const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 15] = [
     ),
     (
         "chunkHeads",
+        [0, 2, 0],
         [0, 1, 0],
-        [0, 1, 0],
-        "fields/log.yaml, Hold, Control",
+        "fields/log.yaml, Snapshot, Control",
     ),
     (
         "chunkNames",
-        [0, 1, 0],
+        [0, 2, 0],
         [0, 1, 0],
         "sync/peers.yaml, Placed",
     ),
     (
         "chunkBodies",
+        [0, 0, 2],
         [0, 0, 1],
-        [0, 0, 1],
-        "fields/log.yaml, Parted",
+        "fields/log.yaml, Snapshot, Parted",
     ),
     (
         "chunkFolds",
@@ -187,9 +189,9 @@ const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 15] = [
     ),
     (
         "admissions",
+        [0, 0, 2],
         [0, 0, 1],
-        [0, 0, 1],
-        "mutations/admission.yaml, Counter, Clock",
+        "mutations/admission.yaml, Counter, Clock; fields/log.yaml, Snapshot",
     ),
     (
         "receipts",

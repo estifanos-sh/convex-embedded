@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core pushed keystroke",
-  "gate": "two devices' pushes into disjoint rows meet no write conflict with each other or a job at depths 1, 19 and 1000",
-  "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
-  "cause": "every push conflicts with `_settle:run` on the note's row (settle _embedded/transport/_settle:run /notes._id), 2 of 2, 38 of 38 and 2,000 of 2,000 pushes at depths 1, 19 and 1000, a settle the push redesign removes"
-}

@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core pushed keystroke",
-  "gate": "a keystroke push's own code makes one nested call, fields:push, at depths 1, 19 and 1000",
-  "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
-  "cause": "each push makes 2 own calls at depths 1, 19 and 1000, where the bound is 1; every push conflicts with `_settle:run` on the note's row (settle _embedded/transport/_settle:run /notes._id), 2 of 2, 38 of 38 and 2,000 of 2,000 pushes at depths 1, 19 and 1000, a settle the push redesign removes"
-}

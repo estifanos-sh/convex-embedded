@@ -57,12 +57,14 @@ const FLOOR: [(&str, u64, u64, Scale); 6] = [
     ("notes", 2, 1, Scale::Record),
     // docs/spec/fields/merge.yaml, Floor
     ("chunkFolds", 1, 2, Scale::Push),
-    // docs/spec/mutations/admission.yaml, Counter, Clock; docs/spec/fields/log.yaml, Hold
-    ("admissions", 1, 1, Scale::Push),
+    // docs/spec/mutations/admission.yaml, Counter, Clock; docs/spec/fields/log.yaml, Snapshot: read
+    // in the push's transaction, then patched, which reads it again as the note's does
+    ("admissions", 2, 1, Scale::Push),
     // docs/spec/mutations/admission.yaml, Resend
     ("receipts", 0, 1, Scale::Push),
-    // docs/spec/fields/log.yaml, Hold, Control; docs/spec/fields/merge.yaml, Versioned
-    ("chunkHeads", 1, 1, Scale::Push),
+    // docs/spec/fields/log.yaml, Snapshot, Control; docs/spec/fields/merge.yaml, Versioned: read, then
+    // patched, as the admission is
+    ("chunkHeads", 2, 1, Scale::Push),
     // docs/spec/sync/reset.md, Pushed
     ("contracts", 1, 0, Scale::Push),
 ];
@@ -547,7 +549,7 @@ fn per(count: u64, of: u64) -> f64 {
 const GATES: [&str; 13] = [
     "a keystroke push makes one component call, fields:push, at depths 1, 19 and 1000",
     "a keystroke push's own code makes one nested call, fields:push, at depths 1, 19 and 1000",
-    "a warm push reads and writes at most each table's floor at depths 1, 19 and 1000: notes 2 and 1 a record answered, and 1 and 1 more where the call ends before its last record, chunkFolds 1 and 2, admissions 1 and 1, receipts 0 and 1, chunkHeads 1 and 1, contracts 1 and 0, any other table none",
+    "a warm push reads and writes at most each table's floor at depths 1, 19 and 1000: notes 2 and 1 a record answered, and 1 and 1 more where the call ends before its last record, chunkFolds 1 and 2, admissions 2 and 1, receipts 0 and 1, chunkHeads 2 and 1, contracts 1 and 0, any other table none",
     "a held warm push makes at most five nested calls besides its records' steps, its one view among them, at depths 1, 19 and 1000",
     "two devices' pushes into disjoint rows meet no write conflict with each other or a job at depths 1, 19 and 1000",
     "every keystroke of both devices settles at depths 1, 19 and 1000",

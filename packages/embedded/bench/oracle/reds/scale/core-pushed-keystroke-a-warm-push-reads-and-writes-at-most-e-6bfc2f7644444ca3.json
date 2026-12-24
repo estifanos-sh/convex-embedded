@@ -1,7 +1,0 @@
-{
-  "side": "scale",
-  "harness": "core pushed keystroke",
-  "gate": "a warm push reads and writes at most each table's floor at depths 1, 19 and 1000: notes 2 and 1 a record answered, and 1 and 1 more where the call ends before its last record, chunkFolds 1 and 2, admissions 1 and 1, receipts 0 and 1, chunkHeads 1 and 1, contracts 1 and 0, any other table none",
-  "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
-  "cause": "each push writes 1 chunkRows row, a table with no floor, at depths 1, 19 and 1000; every push conflicts with `_settle:run` on the note's row (settle _embedded/transport/_settle:run /notes._id), 2 of 2, 38 of 38 and 2,000 of 2,000 pushes at depths 1, 19 and 1000, a settle the push redesign removes"
-}
