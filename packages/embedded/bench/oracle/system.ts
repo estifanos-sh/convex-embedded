@@ -661,7 +661,10 @@ export class System {
   /** The index the field's dictionary gives `writer` at `ctx`'s version, or {@link PENDING}: what a
    * view applies its own records under, as `Head.open` applies a writer's own rows. */
   static async #own(ctx: Ctx, writer: string): Promise<number> {
-    return (await queried(ctx).name(FIELD, writer))?.index ?? PENDING;
+    const reads = queried(ctx);
+    const last = (await reads.head(FIELD))?.last;
+    if (last?.writer === writer) return last.index;
+    return (await reads.name(FIELD, writer))?.index ?? PENDING;
   }
 
   /** A record of its device's applied to `opened` as its device holds it: its ops, then the
