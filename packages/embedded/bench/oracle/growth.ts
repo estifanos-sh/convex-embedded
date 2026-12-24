@@ -1671,6 +1671,19 @@ export class Growth {
     return { failed: failed.length + (red ? 1 : 0) };
   }
 
+  /** docs/spec/runtime/limits/transactions.yaml, Started, Line: {@link Replay.roomed}. */
+  static async roomed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const { failed, filed } = await new Replay(SEED).roomed();
+    const red = filed.most === filed.fewest;
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} a push whose first record leaves the rest less and less room filed from ${filed.most} records to ${filed.fewest}`,
+    );
+    for (const line of failed) print(`growth: RED deployment ${line}`);
+    if (failed.length === 0)
+      print("growth: deployment every push with less room than its records answered what it filed");
+    return { failed: failed.length + (red ? 1 : 0) };
+  }
+
   /** docs/spec/sync/peers.yaml, Superseded: a room record's admission ends the claims on it, its
    * superseded and passed cells alike, and the release of the record claimed ends them, each by one
    * range of claims, never one a kind. */

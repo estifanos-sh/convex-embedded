@@ -546,6 +546,11 @@ const OVERWRITTEN = "seedy";
 const TRAILING_ROWS = 32;
 /** The inserts of each record {@link Replay.minting} pushes. */
 const MINTING = 20;
+/** The records a `roomed` push carries, the most ranges its first leaves them, room for each, and
+ * the most a second leaves its own call. */
+const WAITING = 4;
+const ROOMED = 320;
+const EMPTIED = 80;
 /** The rows one `fill` call of {@link Replay.absorbed} inserts. */
 const ABSORBED = 500;
 
@@ -5059,6 +5064,115 @@ export class Replay {
       }
       await again("an id filed before a reset", first, 2, id(first, 7));
       return { failed, reads };
+    });
+  }
+
+  /** docs/spec/runtime/limits/transactions.yaml, Started, Line: a push of several records whose
+   * first, a `spend`, leaves the rest each count of index ranges from {@link ROOMED} to none, and a
+   * push whose second drains its own call to each count from {@link EMPTIED} to none: every push
+   * answers, files its records in counter order from its first, never its transaction lost
+   * ({@link Versions.lost}), refuses `limitExceeded` only a record it started with, and what it left
+   * the next files. `filed`: the most and the fewest a first push filed of its {@link WAITING}. */
+  async roomed(): Promise<{ failed: string[]; filed: { most: number; fewest: number } }> {
+    return await this.#quiet(async () => {
+      const failed: string[] = [];
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      await this.#registry.drain(JOBS);
+      let writers = 0;
+      const sent = async (
+        what: string,
+        waiting: readonly { readonly name: string; readonly args: Record<string, Value> }[],
+      ): Promise<number> => {
+        writers += 1;
+        const replicaId = writers.toString(16).padStart(8, "0").repeat(4);
+        let next = 0;
+        let first: number | undefined;
+        while (next < waiting.length) {
+          const from = next;
+          const said = await this.#registry
+            .mutation(App.PUSH, {
+              request: {
+                kind: "push",
+                contract: CURRENT_WIRE_CONTRACT_ID,
+                replicaId,
+                partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+                ...(from === 0 ? {} : { acked: from - 1 }),
+                records: waiting.slice(from).map(({ name, args }, at) => ({
+                  n: `notes:${name}`,
+                  a: args,
+                  c: from + at,
+                  k: from + at,
+                  s: "0".repeat(32),
+                  t: EPOCH + from + at,
+                  p: new ArrayBuffer(8),
+                })),
+              },
+            })
+            .then(
+              (value) => valueItems(valueField(Registry.value(value), "answers")),
+              (error: unknown) => (error instanceof Error ? error.message : String(error)),
+            );
+          if (typeof said === "string") {
+            failed.push(
+              `${what}: a push of ${waiting.length - from} records failed whole (${this.#store.lost ?? said.slice(0, 160)})`,
+            );
+            return first ?? 0;
+          }
+          if (said.length === 0) {
+            failed.push(`${what}: a push answered no record`);
+            return first ?? 0;
+          }
+          for (const [at, answer] of said.entries()) {
+            const outcome = valueText(valueField(answer, "outcome"));
+            const refused = !/^(?:merge|head|none)$/u.test(outcome);
+            const { code } = record(valueField(answer, "error")) ?? {};
+            const insert = waiting[from + at]?.name === "insert";
+            if (refused && (at > 0 || insert || code !== "EMBEDDED_INADMISSIBLE"))
+              failed.push(
+                `${what}: record ${from + at}, its push's ${at}, answered ${outcome} ${JSON.stringify(valueField(answer, "error") ?? null).slice(0, 200)}`,
+              );
+          }
+          next += said.length;
+          first ??= said.length;
+        }
+        return first ?? 0;
+      };
+      const insert = () => ({ name: "insert", args: { key: this.#key() } });
+      const spend = async (room: number) => {
+        const key = this.#key();
+        await this.#registry.mutation("notes:insert", { key });
+        return { name: "spend", args: { key, room, body: "spent" } };
+      };
+      let [most, fewest] = [0, WAITING];
+      for (let room = ROOMED; room >= 0; room -= 1) {
+        const rest = Array.from({ length: WAITING - 1 }, insert);
+        const filed = await sent(`a first record leaving ${room} ranges`, [
+          await spend(room),
+          ...rest,
+        ]);
+        [most, fewest] = [Math.max(most, filed), Math.min(fewest, filed)];
+        const stood = new Set(this.#store.docs(this.#store.scoped("notes")).map(({ key }) => key));
+        const gone = rest.flatMap(({ args }, at) => (stood.has(args.key) ? [] : [at + 1]));
+        if (gone.length > 0)
+          failed.push(
+            `a first record leaving ${room} ranges: records ${gone.join(", ")} never landed, ${filed} filed by the first push`,
+          );
+      }
+      for (let room = EMPTIED; room >= 0; room -= 1) {
+        await sent(`a lone record leaving its call ${room} ranges`, [await spend(room)]);
+        await sent(`a second record leaving its call ${room} ranges`, [
+          insert(),
+          await spend(room),
+        ]);
+        const plain = { name: "parent", args: { key: this.#key(), room } };
+        await sent(`a second record of a plain table leaving its call ${room} ranges`, [
+          await spend(LIMITS.indexRanges / 2),
+          plain,
+        ]);
+      }
+      return { failed, filed: { most, fewest } };
     });
   }
 
