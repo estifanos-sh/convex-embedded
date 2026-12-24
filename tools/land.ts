@@ -99,26 +99,21 @@ const memory = (): number => {
   return bytes / 2 ** 30;
 };
 
-// What the compilers take, measured: one cargo job under 2 GiB and eight together under 4; checking
-// `lean/Embedded/Made.lean` 12.5, and the next largest proof, `Lifetime.lean`, 7.5.
+// What the compilers take, measured: one cargo job under 2 GiB and eight together under 4; one Lean
+// module under 3 and eight together under 10.
 const CARGO_GIB = 2;
 const CARGO_TOGETHER_GIB = 0.5;
-const PROOF_GIB = 13;
-const NEXT_GIB = 8;
+const LEAN_GIB = 3;
 const cores = availableParallelism();
 const held = memory();
 const cargoJobs = Math.max(1, Math.min(cores, Math.floor(held / CARGO_GIB)));
-// Lean proves beside cargo only where memory holds the largest proof and cargo's jobs; else after.
-const spare = held - cargoJobs * CARGO_TOGETHER_GIB;
-const beside = spare >= PROOF_GIB;
+// Lean proves beside cargo, in what cargo's jobs leave.
 const leanJobs = Math.max(
   1,
-  Math.min(cores, 1 + Math.floor(((beside ? spare : held) - PROOF_GIB) / NEXT_GIB)),
+  Math.min(cores, Math.floor((held - cargoJobs * CARGO_TOGETHER_GIB) / LEAN_GIB)),
 );
-// Each round's chains run at once, each in order.
-const CHECKS: Step[][][] = beside
-  ? [[[...TYPESCRIPT, LEAN], RUST]]
-  : [[TYPESCRIPT, RUST], [[LEAN]]];
+// The two chains run at once, each in order.
+const CHECKS: Step[][] = [[...TYPESCRIPT, LEAN], RUST];
 
 const root = resolve(import.meta.dirname, "..");
 const target = resolve(root, process.env.CARGO_TARGET_DIR ?? "target");
@@ -455,14 +450,11 @@ const land = async (revisions: string[], changes: string[]): Promise<void> => {
       (path) => /^(vite\.config\.ts|\.cargo\/config\.toml)$/.test(path) || reads.test(path),
     ),
   );
-  const [first, ...rest] = CHECKS;
-  for (const round of [[...first, ...readers.map((reader) => [reader])], ...rest]) {
-    await Promise.all(
-      round.map(async (chain) => {
-        for (const each of chain) if (!(await step(each))) failed.push(each.name);
-      }),
-    );
-  }
+  await Promise.all(
+    [...CHECKS, ...readers.map((reader) => [reader])].map(async (chain) => {
+      for (const each of chain) if (!(await step(each))) failed.push(each.name);
+    }),
+  );
   // The checks ran over the working copy, so a file one of them wrote is in no commit main would
   // hold.
   const written = lines(jj("diff", "--name-only", "-r", "@"));
