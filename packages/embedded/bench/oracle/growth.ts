@@ -3712,9 +3712,10 @@ export class Growth {
     return { pairs, failed: fields.red ? 1 : 0 };
   }
 
-  /** docs/spec/errors/codes.yaml, Forged: one `forge` record, whose handler throws a
-   * `ConvexError` naming Embedded's limit refusal, answered `EMBEDDED_REJECTED` with that data
-   * whole, directly and from a nested call, and a page of `listed` answered the application's
+  /** docs/spec/errors/codes.yaml, Forged: `forge` records, whose handler throws a
+   * `ConvexError` naming Embedded's limit refusal or a control signal, answered `EMBEDDED_REJECTED`
+   * with that data whole, and each forwarded, which throws it, directly and from a nested call, and
+   * a page of `listed` answered the application's
    * error naming `EMBEDDED_COMMIT_INDETERMINATE`, no code of it. */
   static async forged(
     this: void,

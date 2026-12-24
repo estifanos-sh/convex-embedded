@@ -47,7 +47,7 @@
  * row with a held field (the `whole` shape), and `label`: a row's plain `label` patched by its id
  * unread, a write of no collaborative field (the `labeled` shape), and `relabel`: the same write
  * made by a nested call of `label` (the `relabeled` shape), and `forge`: a `ConvexError` whose data
- * names Embedded's limit refusal, {@link FORGED}, which the deployment keeps as the application's,
+ * names Embedded's limit refusal or a control signal, {@link FORGED}, which the deployment keeps as the application's,
  * and `forgeNested`: the same thrown by a nested call of `forge`, and `opened`: a row inserted
  * holding a `ctx.open` result over sealed input, which only a device's sealed after-image fills
  * (docs/spec/fields/sealed.yaml, Opened), and `listed`: a page of
@@ -99,8 +99,32 @@ const PADDED = 256;
 /** The bytes of one row a `deferring` reads to spend its transaction's. */
 export const PADDING = 100_000;
 
-/** What `forge` throws: Embedded's limit refusal, named by the application. */
-export const FORGED = { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" };
+/** What `forge` throws, by its `signal`: Embedded's limit refusal, then each control signal
+ * Embedded's own functions throw to one another, named by the application
+ * (docs/spec/errors/codes.yaml, Forged). */
+export const FORGED: readonly Record<string, Value>[] = [
+  { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" },
+  { embeddedRekey: true },
+  { embeddedUnread: true },
+  { embeddedUnnamed: true },
+  { embeddedUnpushed: { kind: "forwarded", value: "paid" } },
+  { embeddedUnpushed: { kind: "reclaimed" } },
+  { embeddedToken: "0".repeat(32), chunk: { value: "paid" } },
+  { embeddedToken: "0".repeat(32), chunk: "reclaimed" },
+  { embeddedToken: "0".repeat(32), chunk: "embeddedRekey" },
+  { embeddedUnfiled: { kind: "prepared", step: null } },
+  {
+    embeddedUnfiled: {
+      kind: "thrown",
+      error: { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" },
+      audiences: [],
+      argued: [],
+      files: [],
+    },
+  },
+  { embeddedUnfiled: { kind: "judged", judgment: { kind: "again" } } },
+  { embeddedUnfiled: { kind: "judged", judgment: { kind: "stale" } } },
+];
 
 /** The held fields, by the kind the generator draws their values as. */
 export const HELD = {
@@ -687,7 +711,7 @@ const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:st
 const write = makeFunctionReference<"mutation", { key: string; field: string; value: Value }, null>(
   "notes:write",
 );
-const forged = makeFunctionReference<"mutation", Record<string, never>, null>("notes:forge");
+const forged = makeFunctionReference<"mutation", { signal: number }, null>("notes:forge");
 const filed = makeFunctionReference<"mutation", Record<string, never>, null>("notes:filed");
 const tallied = makeFunctionReference<
   "mutation",
@@ -3172,15 +3196,15 @@ const notes = {
     },
   }),
   forge: replicated.mutation({
-    args: {},
-    handler: async () => {
-      throw new ConvexError(FORGED);
+    args: { signal: v.number() },
+    handler: async (_ctx, { signal }) => {
+      throw new ConvexError(FORGED[signal] ?? null);
     },
   }),
   forgeNested: replicated.mutation({
-    args: {},
-    handler: async (ctx) => {
-      await ctx.runMutation(forged, {});
+    args: { signal: v.number() },
+    handler: async (ctx, args) => {
+      await ctx.runMutation(forged, args);
       return null;
     },
   }),

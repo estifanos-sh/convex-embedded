@@ -2885,30 +2885,70 @@ export class Replay {
   }
 
   /** docs/spec/errors/codes.yaml, Forged: a `forge` record, whose handler throws a `ConvexError`
-   * whose data names Embedded's limit refusal, and a `forgeNested` record, which throws it from a
-   * nested call of `forge`, each answered `rejected` `EMBEDDED_REJECTED` with that data whole, as
-   * Convex keeps an application's error's data; and docs/spec/fields/sealed.yaml, Opened: an
+   * whose data names Embedded's limit refusal or a control signal of its own, each of
+   * {@link FORGED}, and a `forgeNested` record, which throws it from a nested call of `forge`, each
+   * answered `rejected` `EMBEDDED_REJECTED` with that data whole, as Convex keeps an application's
+   * error's data, and each forwarded, which throws it whole; and docs/spec/fields/sealed.yaml, Opened: an
    * `opened` record carrying no sealed after-image for the `ctx.open` result its run writes,
    * answered `rejected` `EMBEDDED_REJECTED` carrying `EMBEDDED_UNHELD`, writing nothing. */
   async forged(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
         await this.#guard(async () => {
-          for (const name of ["forge", "forgeNested"] as const) {
-            this.#counter += 1;
-            const key = this.#key();
-            await this.#push([
-              this.#sent(name, {}, this.#counter, key, true, [], undefined, () => undefined),
-            ]);
-            const code = valueText(valueField(this.#forge ?? null, "code"));
-            const refusal = valueText(valueField(this.#forge ?? null, "refusal"));
-            const data = valueField(this.#forge ?? null, "data");
-            if (code !== "EMBEDDED_REJECTED" || refusal !== "" || !equalValues(data, FORGED))
-              this.#fail(
-                "refused",
-                `${name} answered ${code} ${refusal} carrying ${JSON.stringify(data ?? null)}, the application's ${JSON.stringify(FORGED)} rejected`,
+          const wrong: string[] = [];
+          for (const [signal, thrown] of FORGED.entries())
+            for (const name of ["forge", "forgeNested"] as const) {
+              const told = `${name} of ${JSON.stringify(thrown)}`;
+              this.#counter += 1;
+              const sent = this.#sent(
+                name,
+                { signal },
+                this.#counter,
+                this.#key(),
+                true,
+                [],
+                undefined,
+                () => undefined,
               );
-          }
+              this.#forge = undefined;
+              await this.#push([sent]).catch((error: unknown) => {
+                if (error instanceof Stop) throw error;
+                this.#counter -= 1;
+                wrong.push(`a pushed ${told} left the push thrown and unfiled`);
+              });
+              const code = valueText(valueField(this.#forge ?? null, "code"));
+              const refusal = valueText(valueField(this.#forge ?? null, "refusal"));
+              const data = valueField(this.#forge ?? null, "data");
+              if (
+                this.#forge !== undefined &&
+                (code !== "EMBEDDED_REJECTED" || refusal !== "" || !equalValues(data, thrown))
+              )
+                wrong.push(
+                  `a pushed ${told} answered ${code} ${refusal} carrying ${JSON.stringify(data ?? null)}`,
+                );
+              const forwarded = await this.#registry
+                .mutation(App.PUSH, {
+                  request: {
+                    kind: "forward",
+                    replicaId: REPLICA,
+                    mutationId: `forged-${name}-${signal}`,
+                    partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+                    contract: CURRENT_WIRE_CONTRACT_ID,
+                    crossed: false,
+                    functionName: `notes:${name}`,
+                    args: { signal },
+                  },
+                })
+                .then(
+                  (answer) => `was answered ${JSON.stringify(Registry.value(answer))}`,
+                  (error: unknown) =>
+                    error instanceof ConvexError && equalValues(error.data, thrown)
+                      ? undefined
+                      : `threw ${message(error)}`,
+                );
+              if (forwarded !== undefined) wrong.push(`a forwarded ${told} ${forwarded}`);
+            }
+          if (wrong.length > 0) this.#fail("refused", wrong.join("; "));
           for (const nested of [false, true]) {
             this.#counter += 1;
             const key = this.#key();
@@ -3197,11 +3237,11 @@ export class Replay {
             await ctx.app.insert(App.PARENTS, { key: "plain", n: 0 }),
             await ctx.app.insert(App.PARENTS, { key: "other", n: 0 }),
           ]);
-          await send({ c: 1, n: "forge", a: {} });
+          await send({ c: 1, n: "forge", a: { signal: 0 } });
           for (const [what, record] of [
             ["another record's", { ...resent, a: { key: "other" } }],
             ["a taken counter's", { ...resent, s: "1".repeat(32) }],
-            ["a refused record's", { c: 1, n: "forge", a: {} }],
+            ["a refused record's", { c: 1, n: "forge", a: { signal: 0 } }],
           ] as const) {
             const answered = await send(record, [row(other)]);
             if (keyrooted(App.PARENTS, other))
