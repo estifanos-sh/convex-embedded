@@ -88,8 +88,8 @@ Withheld:
     that moves to another partition ends every one of them, so none is opened under another account's
     keys nor shown to it: a watch whose publication was held or kept runs again for the account that
     stands and shows that run whatever it answers, and a held answer goes to its caller, which
-    outlives its partition (runtime/tabs.yaml, Receipt), with its envelopes, and into no record of
-    the store.
+    outlives its partition (runtime/tabs.yaml, Receipt), with its envelopes, and the move writes
+    no record of it beyond the receipt its commit wrote.
   from:
     [fields/sealed.Unkeyed, principles.Deterministic, principles.Events, principles.Authorization]
 
