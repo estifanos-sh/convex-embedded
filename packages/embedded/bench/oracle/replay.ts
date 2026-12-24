@@ -1693,6 +1693,69 @@ export class Replay {
     });
   }
 
+  /** docs/spec/sync/push.yaml, Batch: a call of two records is refused
+   * `EMBEDDED_INVALID_ARGUMENT` and files neither, and each record's own call then files it. Each
+   * red names its case. */
+  async several(): Promise<string[]> {
+    return await this.#quiet(async () => {
+      const failed: string[] = [];
+      const replicaId = "c1".repeat(16);
+      const record = (counter: number) => ({
+        n: "notes:insert",
+        a: { key: this.#key() },
+        c: counter,
+        k: counter * MINTING * MINTING,
+        s: "0".repeat(32),
+        t: EPOCH + counter,
+        p: new ArrayBuffer(8),
+      });
+      const call = async (records: readonly ReturnType<typeof record>[]): Promise<string> =>
+        await this.#registry
+          .mutation(App.PUSH, {
+            request: {
+              kind: "push",
+              contract: CURRENT_WIRE_CONTRACT_ID,
+              replicaId,
+              replicaRoot: replicaId,
+              partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+              records: [...records],
+            },
+          })
+          .then(
+            (value) =>
+              valueItems(valueField(Registry.value(value), "answers"))
+                .map((answer) => valueText(valueField(answer, "outcome")))
+                .join(" "),
+            (error: unknown) => {
+              if (!(error instanceof ConvexError)) throw error;
+              return `refused ${valueText(valueField(error.data, "code"))}`;
+            },
+          );
+      const rows = async (): Promise<number> =>
+        await this.#store.read(
+          this.#store.now,
+          async (ctx) => (await ctx.app.query(App.TABLE).collect()).length,
+        );
+      const [first, second] = [record(0), record(1)];
+      const before = await rows();
+      const both = await call([first, second]);
+      if (both !== "refused EMBEDDED_INVALID_ARGUMENT")
+        failed.push(`a call of two records answered ${both}`);
+      const refused = (await rows()) - before;
+      if (refused !== 0) failed.push(`a call of two records inserted ${refused} row(s)`);
+      for (const [what, sent] of [
+        ["the first record's own call", first],
+        ["the second record's own call", second],
+      ] as const) {
+        const said = await call([sent]);
+        if (!/^(?:merge|head|none)$/u.test(said)) failed.push(`${what} answered ${said}`);
+      }
+      const filed = (await rows()) - before;
+      if (filed !== 2) failed.push(`two records, each in its own call, inserted ${filed} row(s)`);
+      return failed;
+    });
+  }
+
   /** docs/spec/runtime/limits/transactions.yaml, Guarded: the bytes a run of `calls` nested
    * calls over two modules hands each of them. */
   async fanned(calls: number): Promise<number> {
