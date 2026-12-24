@@ -570,7 +570,7 @@ Hold:
     transaction with the authoritative one: the budget a rolled-back run spent (reads, ranges,
     schedules) is never the one its record's run is judged within. A record whose roots must be
     read before its handler runs, one carrying a plain sealed argument its field's validator
-    refuses (fields/sealed.yaml, Rooted), is prepared first from its first call. A record is pure when all it writes is ops into the
+    refuses (fields/sealed.yaml, Rooted), and one queued behind a record of its field answered `stale` (sync/push.yaml, Resent), is prepared first from its first call. A record is pure when all it writes is ops into the
     collaborative fields of one row, and mixed otherwise: a plain column, a field of another row, an
     insert, a delete, a schedule or a file. A pure record's push adds to each field it wrote only a
     log row (its ops keyed on the device's view, its writer, counter and seed, the view's frontier,

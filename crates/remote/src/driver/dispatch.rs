@@ -571,7 +571,7 @@ impl Resent {
     }
 
     /// docs/spec/sync/remote.yaml, Batched
-    fn state(&self, envelope: &PushEnvelope) -> State {
+    fn state(&self, envelope: &PushEnvelope, behind: &Behind) -> State {
         match self {
             Self::Stubbed {
                 counter, refusal, ..
@@ -581,6 +581,7 @@ impl Resent {
             {
                 State::Prepared
             }
+            _ if behind.holds(envelope) => State::Prepared,
             Self::Piped
             | Self::Alone { .. }
             | Self::Stubbed { .. }
@@ -643,6 +644,65 @@ impl Resent {
             | Self::Stubbed { counter, .. }
             | Self::Isolated { counter } => Some(*counter),
             Self::Piped | Self::Parked { .. } | Self::Prepared { .. } | Self::Ended => None,
+        }
+    }
+}
+
+/// docs/spec/fields/log.yaml, Hold
+#[derive(Default)]
+enum Behind {
+    #[default]
+    Level,
+    Backlog {
+        through: i64,
+        fields: BTreeSet<String>,
+    },
+}
+
+impl Behind {
+    fn named(envelope: &PushEnvelope) -> impl Iterator<Item = String> {
+        let held = envelope
+            .held
+            .iter()
+            .map(|entry| (&entry.table, &entry.row_id, &entry.name));
+        let rows = envelope
+            .fields
+            .iter()
+            .map(|row| (&row.table, &row.row_id, &row.field));
+        let unfolded = envelope
+            .unfolded
+            .iter()
+            .map(|(table, row_id, name)| (table, row_id, name));
+        held.chain(rows)
+            .chain(unfolded)
+            .map(|(table, row_id, name)| storage::reference(table, row_id, name))
+    }
+
+    fn stale(&mut self, envelope: &PushEnvelope, last: i64) {
+        let mut fields = match std::mem::take(self) {
+            Self::Level => BTreeSet::new(),
+            Self::Backlog { fields, .. } => fields,
+        };
+        fields.extend(Self::named(envelope));
+        *self = Self::Backlog {
+            through: last,
+            fields,
+        };
+    }
+
+    fn answered(&mut self, seq: i64) {
+        if matches!(self, Self::Backlog { through, .. } if seq >= *through) {
+            *self = Self::Level;
+        }
+    }
+
+    fn holds(&self, envelope: &PushEnvelope) -> bool {
+        match self {
+            Self::Level => false,
+            Self::Backlog { through, fields } => {
+                envelope.commit_seq <= *through
+                    && Self::named(envelope).any(|name| fields.contains(&name))
+            }
         }
     }
 }
@@ -758,6 +818,8 @@ pub(crate) struct PushLane {
     resent: Resent,
     /// docs/spec/sync/push.yaml, Untyped; docs/spec/sync/remote.yaml, Retried
     pub(crate) retry: super::ops::Retry,
+    /// docs/spec/sync/push.yaml, Resent
+    behind: Behind,
     /// docs/spec/fields/log.yaml, Hold
     committed_at: Option<Timestamp>,
     /// docs/spec/sync/remote.yaml, Batched
@@ -1550,6 +1612,11 @@ impl PushLane {
                     // docs/spec/sync/push.yaml, Resent
                     Effect::Prepare => {
                         self.resent = Resent::Prepared { counter: wire };
+                        let last = session
+                            .store
+                            .step(Partition, |store| Ok(store.remote().envelope().last()?))?;
+                        self.behind
+                            .stale(sent, last.map_or(sent.commit_seq, |(seq, _)| seq));
                         break 'answers;
                     }
                     // docs/spec/fields/log.yaml, Hold
@@ -1612,6 +1679,7 @@ impl PushLane {
             }
             first = false;
             self.resent.answered(wire);
+            self.behind.answered(sent.commit_seq);
             if !call.retired {
                 self.answers.settled(fences, wire);
             }
@@ -1848,6 +1916,7 @@ impl PushLane {
             held.respelled(unkeyed);
         }
         self.resent.moved(Event::Rotate);
+        self.behind = Behind::Level;
         self.reclaimed = None;
         self.acked = None;
         self.answers = Answers::default();
@@ -1863,6 +1932,7 @@ impl PushLane {
             return Ok(());
         }
         self.resent.moved(Event::Replay);
+        self.behind = Behind::Level;
         let (reclaimed, answered, begun) = session.store.step(Partition, |store| {
             Ok((
                 store.fields().reclaim()?,
@@ -1996,7 +2066,7 @@ impl PushLane {
                 Ok(!store.replica().retired()?.is_empty())
             })?;
         if !queued && !sealing {
-            self.resent = Resent::default();
+            self.drained();
             self.retry = super::ops::Retry::Clear;
             return Ok(false);
         }
@@ -2100,7 +2170,7 @@ impl PushLane {
                 (writer, batch, held),
                 (&session.config.runtime, &session.borne, rows),
                 frame,
-                &failed,
+                (&failed, &self.behind),
                 limit,
             )
         })? {
@@ -2209,6 +2279,7 @@ impl PushLane {
     /// docs/spec/sync/remote.yaml, Batched
     fn drained(&mut self) {
         self.resent = Resent::default();
+        self.behind = Behind::Level;
     }
 
     /// docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml, Sealed
@@ -2235,7 +2306,7 @@ impl PushLane {
         let retired = front.is_some();
         let replica = front.unwrap_or(current);
         if self.batch.as_ref() != Some(&replica) {
-            self.resent = Resent::default();
+            self.drained();
             self.batch = Some(replica.clone());
         }
         // docs/spec/sync/push.yaml, Resent
@@ -2284,7 +2355,7 @@ impl PushLane {
         (writer, batch, held): (Writer, Writer, &mut Held),
         (runtime, borne, rows): (&RuntimeWireIdentity, &super::keyrings::Borne, &RowsLane),
         frame: usize,
-        failed: &Resent,
+        (failed, behind): (&Resent, &Behind),
         limit: Limit,
     ) -> RemoteResult<Next> {
         let fields = store.fields();
@@ -2358,7 +2429,7 @@ impl PushLane {
             }
             let asks = limit.asked.is_some_and(|asked| envelope.counter < asked);
             let event = if asks { Event::Ask } else { Event::Send };
-            let Some(went) = failed.state(&envelope).step(event).0.entry() else {
+            let Some(went) = failed.state(&envelope, behind).step(event).0.entry() else {
                 break;
             };
             if went != Entry::Asked && !shown.is_empty() {

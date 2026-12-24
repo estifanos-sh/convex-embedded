@@ -2187,7 +2187,7 @@ theorem retracted_then_next :
       watermark (World.after .law (note true) steps).dep.store 1 0 = some 3 := by
   decide
 
-/-- **A backlog behind another writer stays linear.** Writer 1 made three records offline while
+/-- **A backlog of three behind another writer files in four calls.** Writer 1 made three records offline while
 writer 0 typed. The first is answered `stale` once, and it and every later record of its writer
 in the field go prepared from then, each filed at its next send: four calls for three records,
 and both writers' text stands. -/
@@ -2200,6 +2200,26 @@ theorem backlog_linear :
       ((push .law (typed 1 1 70 'a' "cata")).ans s).1 = .stale ∧
       text (after s (offline.map fun c => { c with form := .prepared })) 1 = some "catsabc" ∧
       ((after s (offline.map fun c => { c with form := .prepared })).adm 1).length = 3 := by
+  decide
+
+/-- **A lost `stale` answer costs one call.** The same backlog, the first `stale` lost: its record
+is still as made, so it goes again and hears `stale` once more, and then the whole backlog is
+prepared. Five calls file the three records in order, one for each record, one for the answer
+heard and one for the answer lost. -/
+theorem backlog_lost :
+    let offline := [typed 1 1 70 'a' "cata", typed 1 2 71 'b' "catab", typed 1 3 72 'c' "catabc"]
+    let before := World.after .law (note true)
+      ([.make (typed 0 1 64 's' "cats"), .send 0 1 false true] ++ offline.map .make)
+    let steps : List Step :=
+      [.send 1 1 false false, .send 1 1 false true, .send 1 1 false true, .send 1 2 false true,
+        .send 1 3 false true]
+    ((steps.take 1).foldl (World.step .law) before).made.map (·.form) =
+        [.fresh, .fresh, .fresh, .fresh] ∧
+      ((steps.take 2).foldl (World.step .law) before).made.map (·.form) =
+        [.fresh, .prepared, .prepared, .prepared] ∧
+      (((steps.take 4).foldl (World.step .law) before).dep.store.adm 1).length = 2 ∧
+      ((steps.foldl (World.step .law) before).dep.store.adm 1).length = 3 ∧
+      text (steps.foldl (World.step .law) before).dep.store 1 = some "catsabc" := by
   decide
 
 /-- **Two writers type the same character.** The row holds writer 1's `cats`; writer 0's record

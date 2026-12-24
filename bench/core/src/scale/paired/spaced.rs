@@ -93,7 +93,7 @@ const OBLIGED_RED: &str = "a member types into 10, 100 and 1,000 texts offline w
 /// The unnamed part's verdict text.
 const UNNAMED_RED: &str = "a device whose notes, each disclosed by its own watch, were retitled and settled so none wants a name, keeps no follow of any once every watch is dropped, at 10, 100 and 1,000 notes, and the seeks that find whether a row keeps an active discloser grow at most twofold a note (sync/driver.yaml, Follow; principles.yaml, Cost)";
 /// The backlog part's verdict text.
-const BACKLOG_RED: &str = "a member types a backlog of 10, 100 and 1,000 keystrokes offline into one text while another member's keystroke lands in it first, then returns, the other member done or landing one keystroke between each of its pushes and that push's answer until the backlog drains: the deployment keeps every mark, and the round trips, crossings, documents, index ranges and bytes read and wire bytes until the last record files grow at most twofold a record from each backlog to the next (sync/push.yaml, Resent; fields/log.yaml, Prepared; principles.yaml, Cost)";
+const BACKLOG_RED: &str = "a member types a backlog of 1, 5, 20, 100 and 1,000 keystrokes offline into one text while another member's keystroke lands in it first, then returns, the other member done or landing one keystroke between each of its pushes and that push's answer until the backlog drains, or the socket closing before the first answer is heard: one stale answer prepares the whole backlog, so n keystrokes file in n + 1 pushes, and one more for the answer lost, the deployment keeps every mark, and the round trips, crossings, documents, index ranges and bytes read and wire bytes until the last record files grow at most twofold a record from each backlog of 20 or more to the next (sync/push.yaml, Resent; fields/log.yaml, Prepared; principles.yaml, Cost)";
 /// The blamed part's verdict text.
 const BLAMED_RED: &str = "a member types three keystrokes offline into one text while another member's keystroke lands in it, and once back their socket closes 1011 naming a limit, as a query's error closes one, before the deployment runs a record they send prepared: each keystroke still lands, none refused for a close it did not cause (sync/push.yaml, Resent; principles.yaml, NoLoss)";
 /// The undeleted part's verdict text.
@@ -3168,14 +3168,28 @@ fn unnamed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
 /// Who writes the field beside the backlog: one keystroke landed before the device returns, or that
 /// and one more landed between each of the backlog's pushes and its answer until the backlog
 /// drains, the answer held after the push ran: typing between pushes at a window of one, never a
-/// transaction beside another. Under `Closed` the one keystroke landed, and the socket closes 1011
+/// transaction beside another. Under `Lost` the one keystroke landed, and the socket closes before
+/// the backlog's first `stale` answer is heard. Under `Closed` it landed, and the socket closes 1011
 /// naming a limit, as a query's error closes one, at record `counter`'s first push prepared, which
 /// the deployment never ran.
 #[derive(Clone, Copy)]
 enum Other {
     Ahead,
     Beside,
+    Lost,
     Closed { counter: u64 },
+}
+
+impl Other {
+    /// The `stale` answers a backlog hears or loses: one, and one more for the one lost. A close
+    /// that blames a record is judged by what became of the records alone.
+    const fn stale(self) -> Option<u64> {
+        match self {
+            Self::Ahead | Self::Beside => Some(1),
+            Self::Lost => Some(2),
+            Self::Closed { .. } => None,
+        }
+    }
 }
 
 /// What a backlog's writer spent until its last record filed, its pushes alone.
@@ -3210,24 +3224,23 @@ struct Drained {
 
 impl Drained {
     /// The faults of a drain of `n` records beside `typed` of the other writer's keystrokes: none
-    /// when each record was answered `stale` once and merged once, and the deployment's text holds
-    /// her whole run of keystrokes and his last.
-    /// A drain whose socket closed is judged by its merges alone.
+    /// when one `stale` answer prepared the whole backlog, so it took `n + 1` pushes and one more
+    /// for a `stale` lost, each record merged once, and the deployment's text holds her whole run
+    /// of keystrokes and his last (docs/spec/sync/push.yaml, Resent). A drain whose socket closed
+    /// is judged by its merges alone.
     fn judged(&self, deployment: &str, n: usize, typed: usize, other: Other) -> Vec<String> {
         let mut faults = Vec::new();
         let records = u64::try_from(n).unwrap_or(u64::MAX);
         let answered = |outcome: &str| self.outcomes.get(outcome).copied().unwrap_or(0);
-        let stale = match other {
-            Other::Ahead | Other::Beside => records,
-            Other::Closed { .. } => answered("stale"),
-        };
+        let stale = other.stale().unwrap_or_else(|| answered("stale"));
         if answered("stale") != stale
             || answered("merge") != records
-            || self.outcomes.values().sum::<u64>() != stale + records
+            || self.outcomes.values().sum::<u64>() != records + stale
+            || self.pushes != records + stale
         {
             faults.push(format!(
-                "{n} records: bob's answers were {:?}, not {stale} stale and {n} merged",
-                self.outcomes
+                "{n} records: bob's {} pushes were answered {:?}, not {stale} stale and {n} merged",
+                self.pushes, self.outcomes
             ));
         }
         let hers = format!("[w0r1]{} ", "y".repeat(typed));
@@ -3427,6 +3440,20 @@ fn drained(
     match other {
         Other::Ahead => drop(world.settle_within(ROUNDS)?),
         Other::Beside => typed = beside(&mut world, &note, n, &mut faults)?,
+        Other::Lost => {
+            world.late = Some((1, "push", Vec::new()));
+            world.settle_within(ROUNDS)?;
+            let lost = world.late.take().map_or_else(Vec::new, |(_, _, kept)| kept);
+            if lost.len() != 1 {
+                faults.push(format!(
+                    "{n} records: {} answers were lost, not one",
+                    lost.len()
+                ));
+            }
+            world.network(1, false)?;
+            world.network(1, true)?;
+            world.settle_within(ROUNDS)?;
+        }
         Other::Closed { counter } => faults.extend(closing(&mut world, counter)?),
     }
     out.ms = began.elapsed().as_secs_f64() * 1_000.0;
@@ -3503,15 +3530,18 @@ fn blamed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
     Ok(faults)
 }
 
-/// The faults of [`drained`] at 10, 100 and 1,000 records beside each [`Other`]: none when each
-/// drain keeps every mark and its round trips, crossings, documents and ranges read and bytes, a
-/// record, grow
-/// at most twofold from each backlog to the next.
+/// The faults of [`drained`] at 1, 5, 20, 100 and 1,000 records beside each [`Other`]: none when
+/// each drain keeps every mark and its round trips, crossings, documents and ranges read and bytes,
+/// a record, grow at most twofold from each backlog of 20 or more to the next.
 fn backlog(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     let mut faults = Vec::new();
-    for (other, name) in [(Other::Ahead, "ahead"), (Other::Beside, "beside")] {
+    for (other, name) in [
+        (Other::Ahead, "ahead"),
+        (Other::Beside, "beside"),
+        (Other::Lost, "lost"),
+    ] {
         let mut per: Vec<(u64, [u64; 6])> = Vec::new();
-        for n in [10_usize, 100, 1_000] {
+        for n in [1_usize, 5, 20, 100, 1_000] {
             let (out, mut found) =
                 drained(pack, program, &dir.join(format!("{name}-{n}")), n, other)?;
             eprintln!(
@@ -3538,6 +3568,8 @@ fn backlog(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
                 ],
             ));
         }
+        // A lone record may read no document, against which no count is a ratio.
+        per.retain(|(records, _)| *records >= 20);
         for pair in per.windows(2) {
             let [(small, few), (large, many)] = pair else {
                 continue;
