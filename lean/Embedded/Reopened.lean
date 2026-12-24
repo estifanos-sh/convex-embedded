@@ -18,11 +18,10 @@ answer is made of the chunks as they stand in the run that returns the value, an
 their past.
 
 A run takes chunks only while they fit its reads and its answer crosses whole, and never throws for
-one that does not, but where the handler returned no page (`outcome`). A page of more than two rows,
-which Convex's `paginate` names a `splitCursor` for, asks to be split: the device lands nothing of
-it but that, so Convex's own client splits it, and each half is a page of its own. A page of two
-rows or fewer is answered without those chunks. A run that returned no page fails, as Convex's past
-its read limit does.
+one that does not where the handler paginated (`outcome`). Past two rows, where Convex's `paginate`
+names a `splitCursor`, it answers without those chunks and asks to be split, which Convex's own
+client does, each half a page of its own; at two rows or fewer it answers without them. A run that
+paginated nothing fails, as Convex's past its read limit does.
 
 - Every answer leaves the device with the text as it stands, whatever folded since the version
   named or since the last answer (`rebuilds`, `loads`, `stays`): nothing depends on the round trip.
@@ -31,8 +30,9 @@ its read limit does.
 - A page is subscribed again at most once for each writer while it stays open (`once_a_writer`),
   and never one whose text the device never held behind, so a lone writer reads nothing more
   (`lone`).
-- The hold is the state of that subscription unanswered; its answer, an error included, its
-  removal or the socket closing ends it (`hold_ends`). Refused, ended by the answer alone, for a
+- The hold is the state of that subscription unanswered; its answer, a split one or an error
+  included, its removal or the socket closing ends it (`hold_ends`), so no hold waits on a client
+  splitting, which one paging by hand never does. Refused, ended by the answer alone, for a
   removed subscription is answered by nothing (`removed_strands`).
 - A paged handler is never failed (`paged_served`), and splitting ends, in pages of at most two
   rows that hold every row (`splits_end`).
@@ -42,7 +42,8 @@ its read limit does.
   a subscription naming no writer, or a writer since retired (`doubled`).
 - The row and its text land in one transition, so no watch is withheld (`lands_runs`).
 
-Not modelled: a page of two rows or fewer whose chunks do not fit, whose text stays behind as today;
+Not modelled: the rows answered without their chunks, whose texts stay behind as today until a
+half brings them;
 chunk maps of a re-key; marks; kinds other than text.
 -/
 
@@ -239,7 +240,7 @@ inductive Outcome where
   | failed
 deriving DecidableEq, Repr
 
-/-- `rows` is what `paginate` read, where the handler returned a page. -/
+/-- `rows` is what `paginate` read, where the handler paginated, whatever it returned. -/
 def outcome (fits : Bool) (rows : Option Nat) : Outcome :=
   if fits then .whole else
   match rows with
@@ -288,10 +289,8 @@ inductive Signal where
   | behind
   /-- A chunk read of one of its rows answers `renew`. -/
   | renewed
-  /-- The subscription answers, whole, short or with an error. -/
+  /-- The subscription answers, whatever the run's outcome. -/
   | answered
-  /-- The subscription answers that the page is to be split. -/
-  | split
   /-- The device takes another writer: a key arrives, or it reclaims. -/
   | renamed
   /-- The page is closed, or replaced by its halves. -/
@@ -307,12 +306,10 @@ def Page.step : Page → Signal → Page
   | .carried, .renamed => .unanswered
   | page, _ => page
 
-/-- A split is no answer: the page holds until its halves replace it. -/
 theorem hold_ends :
     Page.step .unanswered .answered ≠ .unanswered ∧
       Page.step .unanswered .removed ≠ .unanswered ∧
-      Page.step .unanswered .closed ≠ .unanswered ∧
-      Page.step .unanswered .split = .unanswered := by
+      Page.step .unanswered .closed ≠ .unanswered := by
   decide
 
 /-- Once carried, nothing the device sees subscribes the page again while it stands and the writer
