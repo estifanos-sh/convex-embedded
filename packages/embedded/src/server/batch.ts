@@ -879,7 +879,6 @@ export const finalValidator = () =>
     /** {@link Hold} */
     owes: v.boolean(),
     entered: pagedValidator(enteredValidator()),
-    woken: pagedValidator(rowValidator()),
     /** docs/spec/sync/peers.yaml, Housed */
     units: v.array(writtenValidator()),
   });

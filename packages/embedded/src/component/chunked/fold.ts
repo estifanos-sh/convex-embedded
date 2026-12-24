@@ -185,7 +185,6 @@ export class Folder {
   #unclosed: Unclosed | undefined;
   #born = false;
   /** {@link Hold} */
-  #held = false;
   /** docs/spec/sync/peers.yaml, Folded */
   readonly #taken: Taken[] = [];
   /** {@link Placed} */
@@ -204,10 +203,6 @@ export class Folder {
   /** docs/spec/sync/peers.yaml, Folded */
   get taken(): readonly Taken[] {
     return this.#taken;
-  }
-
-  get held(): boolean {
-    return this.#held;
   }
 
   /** {@link Cut} */
@@ -664,7 +659,7 @@ export class Folder {
       }
     }
     let row = from;
-    if (!more && own.length > 0 && !(await this.store.narrowed(asked.table, asked.rowId))) {
+    if (own.length > 0) {
       const past =
         asked.moved !== true
           ? []
@@ -685,7 +680,6 @@ export class Folder {
       }
       if (past.length > 0 && from !== asked.value) row = asked.value;
       changed = true;
-      this.#held = true;
     }
     const outside = !sameVersion(asked.entry, control.row);
     if (!changed && !outside) {

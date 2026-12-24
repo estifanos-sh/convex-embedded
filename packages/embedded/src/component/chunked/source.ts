@@ -3,7 +3,7 @@ import type { Value } from "convex/values";
 import type { Doc } from "../server";
 import type { Stood } from "../stamp";
 import type { HeldVerdicts, Bare } from "../sequenced/answers";
-import type { Admitted, Entry, Logged, Marks } from "./log";
+import type { Admitted, Logged, Marks } from "./log";
 import type { Framed } from "./patched";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Snap } from "./snapshot";
@@ -32,7 +32,7 @@ export interface Stored {
 
 /** {@link Hold} */
 export interface Row extends Stored {
-  readonly gone?: true;
+  readonly gone?: readonly string[];
   readonly entries?: Value;
   readonly rest: number;
   readonly present: boolean;
@@ -75,7 +75,6 @@ export interface Holds {
   readonly viewed?: number;
   /** {@link Hold} */
   readonly leaves?: string;
-  readonly logged: number;
 }
 
 /** {@link Versioned} */
@@ -90,7 +89,7 @@ export interface Entered {
 }
 
 /** {@link Hold} */
-export type Marked = Omit<Marks, "trusted" | "forget"> & { readonly forget: readonly string[] };
+export type Marked = Omit<Marks, "forget"> & { readonly forget: readonly string[] };
 
 /** {@link Ranged} */
 export interface Booked extends Admitted<Logged> {
@@ -130,11 +129,9 @@ export interface Source {
   hold(
     fields: readonly Holds[],
     keep: { bytes: number; documents: number },
-  ): Promise<{ held: ReadonlySet<string>; entered: readonly Entered[] }>;
+  ): Promise<readonly Entered[]>;
   /** {@link Hold} */
   mark(marks: Marked, verdicts: readonly Kept[], admitted: Booked): Promise<void>;
-  /** {@link Hold} */
-  log(writer: string, rows: Entry["rows"]): Promise<void>;
   refuse(error: unknown): Promise<Error | undefined>;
   kind(table: string, name: string): Kind | undefined;
 }

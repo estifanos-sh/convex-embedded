@@ -5,12 +5,10 @@ import { Reserved } from "./reserved";
 import type { Usage } from "../lib/limit";
 import { internalQuery, mutation, type MutationCtx, query, type QueryCtx } from "./server";
 import { Answers, type Chunks } from "./chunked/answer";
-import { keptValidator } from "./chunked/applied";
 import { Check } from "./chunked/check";
 import { FurtherReads } from "./chunked/further";
 import { type Answer, Folder } from "./chunked/fold";
 import { Host } from "./chunked/hosted";
-import { Log } from "./chunked/log";
 import { type Snap, snapValidator } from "./chunked/snapshot";
 import { ConvexReads } from "./chunked/reads";
 import { ConvexStore, stored } from "./chunked/store";
@@ -19,8 +17,7 @@ import { Frames } from "./frames";
 import { ensureKind, kindValidator } from "./chunked/kind";
 import { Folds } from "./chunked/folds";
 import { framedValidator, Patched } from "./chunked/patched";
-import { pairValidator, sameVersion, versionValidator } from "./chunked/version";
-import { bareValidator, judgedValidator } from "./sequenced/answers";
+import { sameVersion, versionValidator } from "./chunked/version";
 import { Paged, pagedValidator } from "../server/paged";
 import {
   followedValidator,
@@ -38,7 +35,6 @@ import {
 } from "./chunked/holder";
 import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
-import { Admissions } from "./sequenced/admissions";
 import { Meter, readValidator } from "./meter";
 import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
@@ -63,37 +59,9 @@ import type { Indexed, Moved, Markers, Status } from "../../../../docs/spec/sync
 import type { Folded, Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Stale, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
-import type { Verdicts } from "../../../../docs/spec/fields/merge.yaml";
 import type { Renewed } from "../../../../docs/spec/fields/feeds.yaml";
 
 export const experimental_reuseContext = true;
-
-/** {@link Verdicts} */
-const verdictsValidator = () =>
-  pagedValidator(
-    v.object({
-      counter: v.number(),
-      held: v.optional(judgedValidator()),
-      bare: v.optional(pagedValidator(bareValidator())),
-    }),
-  );
-
-const rowValidator = () =>
-  v.object({
-    field: v.string(),
-    rowId: v.string(),
-    name: v.string(),
-    records: v.bytes(),
-    last: v.number(),
-    /** docs/spec/fields/log.yaml, Cursor */
-    seq: v.number(),
-    wake: v.string(),
-    pair: v.optional(pairValidator()),
-    seed: v.optional(v.string()),
-    kept: v.optional(keptValidator()),
-    /** docs/spec/sync/auth/partitions.yaml, Partition */
-    principal: v.optional(v.string()),
-  });
 
 /** {@link Moved} */
 const succeeded = async (
@@ -270,41 +238,6 @@ export const bodies = query({
   },
 });
 
-export const log = mutation({
-  get args() {
-    return {
-      writer: v.string(),
-      rows: pagedValidator(rowValidator()),
-      forget: pagedValidator(v.id("chunkMarkers")),
-      deployed: v.optional(v.number()),
-      held: v.optional(v.number()),
-      trusted: v.optional(v.object({ logged: v.union(v.null(), v.number()), stamp: v.string() })),
-      verdicts: v.optional(verdictsValidator()),
-      marked: v.optional(v.literal(true)),
-    };
-  },
-  get returns() {
-    return pagedValidator(v.id("chunkRows"));
-  },
-  handler: async (ctx, { verdicts, rows, forget, marked, ...args }) => {
-    const store = new ConvexStore(ctx);
-    const decoded = Paged.decode(rows);
-    if (marked === true)
-      return Paged.encode(await new Log(store, store).insert(args.writer, decoded));
-    const admissions = new Admissions(ctx, undefined);
-    await (await admissions.receipts(args.writer)).hold(Paged.decode(verdicts ?? []));
-    const stood = args.trusted === undefined || (await new Stamp(ctx.db).since(args.trusted.stamp));
-    const ids = await new Log(store, admissions).write(
-      { ...args, rows: decoded, forget: Paged.decode(forget) },
-      stood,
-    );
-    // docs/spec/mutations/admission.yaml, Slot
-    await admissions.file();
-    await admissions.close();
-    return Paged.encode(ids);
-  },
-});
-
 /** {@link Slice}, {@link Settled}, {@link Folded} */
 export const fold = mutation({
   get args() {
@@ -360,9 +293,7 @@ export const drafted = internalQuery({
   get returns() {
     return v.object({
       full: v.boolean(),
-      answers: pagedValidator(
-        v.object({ folded: heldValidator(v.optional(v.any())), held: v.boolean() }),
-      ),
+      answers: pagedValidator(v.object({ folded: heldValidator(v.optional(v.any())) })),
       taken: pagedValidator(
         v.array(
           v.object({
@@ -574,7 +505,7 @@ export const hostedFields = async (
       read,
     );
     const index = folding.named(written.writer);
-    if (!folding.held || index === undefined)
+    if (index === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a hosted run's row its field's fold did not take");
     const restored = folded.kind === "folded" && folded.entered && !folded.shown;
     owed = Meter.plus(owed, patched.add({ ...patch, restored }, folded));

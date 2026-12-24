@@ -5,10 +5,9 @@ import { api, internal } from "../_generated/api";
 import type { Doc, MutationCtx } from "../server";
 import { Meter } from "../meter";
 import { Room } from "../room";
-import { Folder } from "./fold";
 import { type Folded, Holder } from "./holder";
 import { Frames } from "../frames";
-import { type Entry, Log } from "./log";
+import { Log } from "./log";
 import { ConvexStore, type Chunked, type Fields } from "./store";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Version } from "./version";
@@ -27,14 +26,14 @@ import type {
 import { Unpushed } from "./unpushed";
 import { Amends } from "../sequenced/amends";
 
-import { hostedError } from "../../lib/error";
+import { hostedError, inadmissible } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { Paged } from "../../server/paged";
 import type { Kind } from "../../sequence/schema";
 import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 import type { Ranged } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Stale as StaleLaw } from "../../../../../docs/spec/runtime/meta.yaml";
-import type { Cut, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Cut } from "../../../../../docs/spec/fields/merge.yaml";
 
 type Drafted = FunctionReturnType<typeof internal.chunks.drafted>;
 /** {@link Hold} */
@@ -48,7 +47,6 @@ const CHUNKED: readonly Chunked[] = [
   "chunkBodies",
   "chunkMaps",
   "chunkNames",
-  "chunkRows",
   "chunkMarkers",
   "chunkHosted",
   "chunkFolds",
@@ -116,7 +114,7 @@ export class Stale implements Source {
   }
 
   gone(field: string): boolean {
-    return this.#row(field).gone === true;
+    return this.#row(field).gone !== undefined;
   }
 
   async bodies(
@@ -149,26 +147,21 @@ export class Stale implements Source {
   async hold(
     fields: readonly Holds[],
     keep: { bytes: number; documents: number },
-  ): Promise<{ held: ReadonlySet<string>; entered: readonly Entered[] }> {
-    const kept = { ...keep };
+  ): Promise<readonly Entered[]> {
     const snapped: Rowed[] = [];
     const stepped: Rowed[] = [];
     for (const each of fields) {
       const row = this.#row(each.place.field);
-      if (row.gone === true) {
-        kept.bytes += each.logged;
-        kept.documents += 1;
-      } else if (each.start.kind === "step") stepped.push({ each, row });
+      if (row.gone !== undefined) continue;
+      if (each.start.kind === "step") stepped.push({ each, row });
       else snapped.push({ each, row });
     }
-    const held = new Set<string>();
     const entered: Entered[] = [];
-    if (snapped.length === 0 && stepped.length === 0) return { held, entered };
     const reserve = { bytesWritten: 0, documentsWritten: 0 };
     const meter = new Meter(this.ctx);
     const left = await meter.residual({
-      bytesWritten: kept.bytes,
-      documentsWritten: kept.documents,
+      bytesWritten: keep.bytes,
+      documentsWritten: keep.documents,
     });
     const room = { bytesWritten: left.bytesWritten, documentsWritten: left.documentsWritten };
     const ordered = Stale.#byRow(snapped);
@@ -180,7 +173,8 @@ export class Stale implements Source {
         { fields: Paged.encode(page.map(({ each, row }) => Stale.#asked(each, row))), room },
         { useStaleSnapshot: true },
       );
-      if (drafted.full) return { held, entered: Stale.#unfolded([...snapped, ...stepped]) };
+      if (drafted.full)
+        throw inadmissible("limitExceeded", "its fold writes more than its push has left");
       const answered = Paged.decode(drafted.answers).length;
       if (answered === 0)
         throw hostedError("EMBEDDED_INVARIANT", "a push's hold answered no field");
@@ -200,7 +194,6 @@ export class Stale implements Source {
         page,
         Paged.decode(drafted.answers),
         Paged.decode(drafted.taken),
-        held,
         entered,
       );
     }
@@ -209,19 +202,19 @@ export class Stale implements Source {
       const store = new ConvexStore(
         this.ctx,
         new Map(live.map(({ each }) => [each.place.field, each.place.rowId])),
-        Meter.plus(reserve, { bytesWritten: kept.bytes, documentsWritten: kept.documents }),
+        Meter.plus(reserve, { bytesWritten: keep.bytes, documentsWritten: keep.documents }),
       );
       const folded = await new Holder(store, new Frames(this.ctx.db)).run(
         Paged.encode(live.map(({ each, row }) => Stale.#asked(each, row))),
       );
       reserve.bytesWritten += folded.reserve.bytesWritten;
       reserve.documentsWritten += folded.reserve.documentsWritten;
-      await this.#entered(live, folded.answers, folded.taken, held, entered);
+      await this.#entered(live, folded.answers, folded.taken, entered);
     }
     await new Meter(this.ctx).hold(
-      Meter.plus(reserve, { bytesWritten: kept.bytes, documentsWritten: kept.documents }),
+      Meter.plus(reserve, { bytesWritten: keep.bytes, documentsWritten: keep.documents }),
     );
-    return { held, entered };
+    return entered;
   }
 
   static #byRow(this: void, holding: readonly Rowed[]): Rowed[] {
@@ -238,7 +231,6 @@ export class Stale implements Source {
     page: readonly Rowed[],
     answers: Folded["answers"],
     taken: Folded["taken"],
-    held: Set<string>,
     entered: Entered[],
   ): Promise<void> {
     for (const [at, answer] of answers.entries()) {
@@ -247,8 +239,6 @@ export class Stale implements Source {
         throw hostedError("EMBEDDED_INVARIANT", "a hold answered past its ask");
       const { each, row } = one;
       if (row.room !== undefined) await this.room.folded(each.place, taken[at] ?? [], row.room);
-      if (!answer.held) continue;
-      held.add(each.place.field);
       const { folded } = answer;
       if (folded.kind !== "folded" || !folded.entered) continue;
       const { table, rowId, name } = each.place;
@@ -264,16 +254,6 @@ export class Stale implements Source {
     }
   }
 
-  /** {@link Versioned} */
-  static #unfolded(this: void, holding: readonly Rowed[]): Entered[] {
-    return holding.flatMap(({ each, row }) => {
-      if (Folder.commutes(each.kind, each.own)) return [];
-      const { table, rowId, name } = each.place;
-      const version = { counter: row.entry?.counter ?? 0, nonce: ConvexStore.nonce() };
-      return [{ table, rowId, name, version, present: row.present, kind: each.kind }];
-    });
-  }
-
   /** {@link Hold}, {@link Ranged} */
   async mark(marks: Marked, verdicts: readonly Kept[], admitted: Booked): Promise<void> {
     await (await admitted.receipts(marks.writer)).hold(verdicts);
@@ -286,12 +266,6 @@ export class Stale implements Source {
     });
     await admitted.file();
     await admitted.close();
-  }
-
-  /** {@link Hold} */
-  async log(writer: string, rows: Entry["rows"]): Promise<void> {
-    const store = new ConvexStore(this.ctx);
-    await new Log(store, store).insert(writer, rows);
   }
 
   async refuse(error: unknown): Promise<Error | undefined> {
@@ -315,7 +289,7 @@ export class Stale implements Source {
   }
 
   static #asked(this: void, each: Holds, row: Row) {
-    const { place, kind, own, start, named, read, digest, viewed, leaves, logged } = each;
+    const { place, kind, own, start, named, read, digest, viewed, leaves } = each;
     return {
       ...place,
       kind,
@@ -334,7 +308,6 @@ export class Stale implements Source {
       ...(start.kind === "unstarted" ? { unstarted: true as const } : {}),
       ...(named === undefined ? {} : { named }),
       framed: row.framed,
-      logged,
       ...(row.room === undefined ? {} : { room: row.room }),
     };
   }

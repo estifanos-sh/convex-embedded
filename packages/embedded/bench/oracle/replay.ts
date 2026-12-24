@@ -16,7 +16,10 @@ import { ConvexError, convexToJson, type Value } from "convex/values";
 
 import { Addressed } from "../../src/component/chunked/addressed";
 import { Field, PENDING, type Row as Opened } from "../../src/component/chunked/field";
+import { Log } from "../../src/component/chunked/log";
 import { ConvexReads } from "../../src/component/chunked/reads";
+import { ConvexStore } from "../../src/component/chunked/store";
+import { Admissions } from "../../src/component/sequenced/admissions";
 import type { Frame } from "../../src/component/viewed";
 import { writerTie } from "../../src/component/chunked/records";
 import { digest } from "../../src/component/chunked/version";
@@ -398,6 +401,7 @@ interface Sent {
     | "mirror"
     | "twin"
     | "jot"
+    | "mend"
     | "strict"
     | "doubled"
     | "denied"
@@ -580,7 +584,7 @@ export interface Split {
 }
 
 /** What {@link Replay.jotted} counts. */
-export type Jotted = "rows" | "admission" | "ranges" | "status" | "owed";
+export type Jotted = "admission" | "ranges";
 
 export class Replay {
   readonly #app = new App();
@@ -931,18 +935,15 @@ export class Replay {
     });
   }
 
-  /** docs/spec/fields/log.yaml, Slice; docs/spec/principles.yaml, Cost: `n` pure `jot`s of
-   * `held` texts of one row, each pushed and settled, then one more naming the first of them or
-   * all: the dead index entries its push walked in the row's chunk rows and in its writer's
-   * admission, and the ranges it began; then a read of its writer's oldest unfolded chunk row of the
-   * first, and an `owed` of its row at that row's key, each over the rows the settles folded and
-   * deleted ({@link Versions.tombs}). */
+  /** docs/spec/fields/log.yaml, Hold; docs/spec/principles.yaml, Cost: `n` pure `jot`s of `held`
+   * texts of one row, each pushed and settled, then one more naming the first of them or all: the
+   * dead index entries its push walked in its writer's admission, and the ranges it began. */
   async jotted(
     n: number,
     held: number,
     naming: "one" | "all",
   ): Promise<{ failure?: Failure; walked: Record<Jotted, number> }> {
-    const walked = { rows: 0, admission: 0, ranges: 0, status: 0, owed: 0 };
+    const walked = { admission: 0, ranges: 0 };
     const texts = ["body", NOTE, ...TEXTS].slice(0, held);
     return await this.#quiet(async () => {
       try {
@@ -964,51 +965,11 @@ export class Replay {
             await this.#settle();
           }
           const { deadIn, counted } = this.#store;
-          const walk = async (body: () => Promise<unknown>) => {
-            const before = new Map(deadIn);
-            const ranges = counted.ranges;
-            await body();
-            const grew = (table: string): number =>
-              (deadIn.get(table) ?? 0) - (before.get(table) ?? 0);
-            return {
-              rows: grew("chunkRows"),
-              admission: grew("admissions"),
-              ranges: counted.ranges - ranges,
-            };
-          };
-          const pushed = await walk(async () =>
-            this.#push([await this.#jot(key, naming === "one" ? ["body"] : texts, "x")]),
-          );
-          Object.assign(walked, pushed);
-          const field = Lineage.ref(App.TABLE, id, "body");
-          const [row] = this.#store.docs("chunkRows").filter((doc) => doc.field === field);
-          if (
-            row === undefined ||
-            typeof row.rowId !== "string" ||
-            typeof row.ts !== "bigint" ||
-            typeof row.seq !== "number"
-          )
-            this.#fail("threw", `the last of ${n + 1} jots logged no chunk row`);
-          const { rowId, ts, seq } = row;
-          // As a follow's answer reads it: by the row its fields stand in (`chunks.ts`, answer).
-          walked.status = (
-            await walk(() =>
-              this.#store.read(this.#store.now, (ctx) => {
-                const reads: ConvexReads = Reflect.construct(ConvexReads, [
-                  ctx,
-                  new Map([[field, rowId]]),
-                ]);
-                return reads.status(field, WRITER);
-              }),
-            )
-          ).rows;
-          walked.owed = (
-            await walk(() =>
-              this.#registry.query("embedded:pull", {
-                request: { kind: "owed", rows: [], row: { table: App.TABLE, rowId: id, ts, seq } },
-              }),
-            )
-          ).rows;
+          const dead = deadIn.get("admissions") ?? 0;
+          const began = counted.ranges;
+          await this.#push([await this.#jot(key, naming === "one" ? ["body"] : texts, "x")]);
+          walked.admission = (deadIn.get("admissions") ?? 0) - dead;
+          walked.ranges = counted.ranges - began;
           await this.#settle();
           for (const text of naming === "one" ? ["body"] : texts) {
             const value = valueText(Registry.value(this.#row(key)[text] ?? ""));
@@ -6934,6 +6895,51 @@ export class Replay {
     });
   }
 
+  /** docs/spec/fields/log.yaml, Collected: a device's edit of a held text whose row the deployment
+   * deleted since, its handler returning where the row is missing, is answered as plain Convex
+   * answers it, and starts the pass that leaves no chunk document of the text: one never edited, and
+   * one a device's edit grew; and a device's delete of the row starts it at once. */
+  async mended(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          for (const [grown, late] of [
+            [false, true],
+            [true, true],
+            [true, false],
+          ]) {
+            const { key, id } = grown ? await this.#grown() : await this.#inserted();
+            const gone = (rows: Map<string, Row>) => void rows.delete(key);
+            if (late) {
+              const edit = { ...(await this.#jot(key, ["body"], "x")), name: "mend" as const };
+              await this.#store.write(async (ctx) => {
+                await ctx.app.delete("notes", id);
+              });
+              gone(this.#model);
+              await this.#push([edit]);
+            } else {
+              this.#counter += 1;
+              await this.#push([
+                this.#sent("remove", { key }, this.#counter, key, false, [], undefined, gone),
+              ]);
+            }
+            await this.#settle();
+            const field = Lineage.ref(App.TABLE, id, "body");
+            const left = (
+              ["chunkHeads", "chunkBodies", "chunkMaps", "chunkNames", "chunkFolds"] as const
+            ).filter((table) => this.#store.docs(table).some((doc) => doc.field === field));
+            if (left.length > 0)
+              this.#fail("threw", `a deleted row's text stands in ${left.join(", ")}`);
+          }
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   /** docs/spec/storage/ids.md, Behind; docs/spec/sync/pages.yaml, Transport: a page's read and a
    * forwarded call handed the id a device minted for a row answer as the row's hosted id does,
    * and one no replay inserted as a deleted row's, each paying one component call past the hosted
@@ -7960,8 +7966,8 @@ export class Replay {
     });
   }
 
-  /** docs/spec/mutations/admission.yaml, Slot: a push refused with `data` characters, then a call of
-   * the component's `chunks:log` naming the writer's newest logged counter, which its admission row
+  /** docs/spec/mutations/admission.yaml, Slot: a push refused with `data` characters, then a push's
+   * mark of the writer's newest logged counter, which its admission row
    * held none of: the row's bytes after each, and what a resend of the refusal answers. */
   async logged(
     data: number,
@@ -7974,11 +7980,17 @@ export class Replay {
           const before = this.#acked;
           const denied = await this.#denied(key, data);
           out.fitted = this.#admission().bytes;
-          await this.#registry.mutation("chunks:log", {
-            writer: WRITER,
-            rows: [],
-            forget: [],
-            held: denied.counter,
+          await this.#store.write(async (ctx) => {
+            const admissions: Admissions = Reflect.construct(Admissions, [ctx, undefined]);
+            const store: ConvexStore = Reflect.construct(ConvexStore, [ctx]);
+            await (await admissions.receipts(WRITER)).hold([]);
+            await new Log(store, admissions).mark({
+              writer: WRITER,
+              forget: [],
+              logged: denied.counter,
+            });
+            await admissions.file();
+            await admissions.close();
           });
           const { row, bytes } = this.#admission();
           if (row.logged !== denied.counter) this.#fail("threw", "the call logged no counter");

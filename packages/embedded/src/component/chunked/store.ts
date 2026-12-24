@@ -12,7 +12,6 @@ import type { Usage } from "../../lib/limit";
 import type { Cursor } from "./version";
 import type {
   Flipped,
-  Hold,
   Parted,
   Slice,
   Cursor as CursorLaw,
@@ -79,8 +78,6 @@ export interface Store extends Reads, Writes {
   retiring(field: string, least: number | undefined): AsyncIterable<Doc<"chunkMaps">>;
   /** docs/spec/runtime/limits/transactions.yaml, Ranged */
   room(owed: Partial<Usage>): Promise<number>;
-  /** {@link Hold} */
-  narrowed(table: string, rowId: string): Promise<boolean>;
   /** {@link Flipped} */
   flip(writer: string, counter: number, code: string): Promise<void>;
 }

@@ -27,7 +27,9 @@ type Created =
   | "fieldNodes"
   | "fieldRoots"
   | "fieldClocks"
-  | "fieldControl";
+  | "fieldControl"
+  | "chunkHeads"
+  | "chunkHosted";
 type Indexed =
   | "fieldLog"
   | "fieldLists"
@@ -36,7 +38,11 @@ type Indexed =
   | "fieldReached"
   | "fieldIds"
   | "fieldMoves"
-  | "fieldPages";
+  | "fieldPages"
+  | "chunkFolds"
+  | "chunkBodies"
+  | "chunkMaps"
+  | "chunkNames";
 type Range =
   | { kind: "created"; table: Created }
   | { kind: "indexed"; table: Indexed; index: string; columns: readonly string[] };
@@ -63,16 +69,17 @@ type Fields = [
   string,
   string,
 ];
+type Columns = GenericDocument | { _id: string };
 type Ladder = {
   [table: string]: {
-    document: GenericDocument;
+    document: Columns;
     fieldPaths: string;
     indexes: { [index: string]: Fields };
     searchIndexes: {};
     vectorIndexes: {};
   };
 };
-type Rung = IndexRangeBuilder<GenericDocument, Fields, number>;
+type Rung = IndexRangeBuilder<Columns, Fields, number>;
 
 export const droppedValidator = () =>
   v.object({
@@ -122,6 +129,10 @@ export class Collect {
           .first()) !== null ||
         (await this.db
           .query("fieldClocks")
+          .withIndex("by_field", (q) => q.eq("field", field))
+          .first()) !== null ||
+        (await this.db
+          .query("chunkHeads")
           .withIndex("by_field", (q) => q.eq("field", field))
           .first()) !== null
       )
@@ -193,6 +204,12 @@ export class Collect {
     { kind: "created", table: "fieldRoots" },
     { kind: "created", table: "fieldClocks" },
     { kind: "created", table: "fieldControl" },
+    { kind: "created", table: "chunkHeads" },
+    { kind: "indexed", table: "chunkFolds", index: "by_counter", columns: ["counter"] },
+    { kind: "indexed", table: "chunkBodies", index: "by_inc", columns: ["address", "inc", "part"] },
+    { kind: "indexed", table: "chunkMaps", index: "by_version", columns: ["version"] },
+    { kind: "indexed", table: "chunkNames", index: "by_index", columns: ["index"] },
+    { kind: "created", table: "chunkHosted" },
   ];
 
   /** {@link Collected} */
@@ -255,8 +272,7 @@ export class Collect {
       const key: { [name: string]: Value } = {};
       for (const column of columns) {
         const value = doc[column];
-        if (value === undefined) throw new EmbeddedInvariantError(`collect: no ${table} ${column}`);
-        key[column] = value;
+        if (value !== undefined) key[column] = value;
       }
       yield { id, doc, key };
     }

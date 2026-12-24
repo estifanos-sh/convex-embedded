@@ -203,15 +203,6 @@ export default defineEmbeddedSchema({
   }).index("by_run", ["run"]),
   // What the hosted job `deferred:defer` schedules writes: the deployment's alone.
   deferredLog: defineTable({ run: v.string() }),
-  // The component gate's notes (`chunked.ts`): a body the chunked field renders, and the version
-  // its fold wrote beside it.
-  chunkNotes: defineTable({
-    run: v.string(),
-    // The gate's kind (`kinds.ts`), none for a text.
-    kind: v.optional(v.string()),
-    body: v.any(),
-    embedded: v.optional(v.object({ counter: v.number(), nonce: v.string() })),
-  }),
   // The `unions` check's rows (`bench/unions.ts`): a table declared by a union of objects, as a
   // ledger's entries are, an index on a field only one member declares and one on an id.
   entries: replicatedTable(

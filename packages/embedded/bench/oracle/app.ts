@@ -396,6 +396,7 @@ const NAMES = [
   "mirror",
   "twin",
   "jot",
+  "mend",
   "strict",
   "doubled",
   "denied",
@@ -2925,6 +2926,14 @@ const notes = {
     },
     handler: async (ctx, { id, ...values }) => {
       await ctx.db.patch("notes", id, values);
+      return null;
+    },
+  }),
+  /** docs/spec/fields/log.yaml, Hold: a held text written where its row still stands. */
+  mend: replicated.mutation({
+    args: { id: v.id("notes"), body: v.string() },
+    handler: async (ctx, { id, body }) => {
+      if ((await ctx.db.get("notes", id)) !== null) await ctx.db.patch("notes", id, { body });
       return null;
     },
   }),

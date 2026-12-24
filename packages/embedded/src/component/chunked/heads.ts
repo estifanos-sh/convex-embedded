@@ -26,7 +26,6 @@ import {
   type Wrote,
 } from "../../server/batch";
 import { hostedError } from "../../lib/error";
-import { rowValidator } from "../../schema/embedded";
 import { Paged, pagedValidator } from "../../server/paged";
 import { type Kind, emptyValue } from "../../sequence/schema";
 import type {
@@ -76,7 +75,8 @@ export const placeValidator = () =>
       rest: v.number(),
       present: v.boolean(),
       room: v.optional(v.string()),
-      gone: v.optional(v.literal(true)),
+      /** docs/spec/fields/log.yaml, Collected */
+      gone: v.optional(v.array(v.string())),
       framed: framedValidator(),
     }),
   });
@@ -103,7 +103,6 @@ export const enteredValidator = () =>
 export const headsAnswerValidator = () =>
   v.object({
     landed: pagedValidator(landedValidator()),
-    woken: pagedValidator(rowValidator()),
     entered: pagedValidator(enteredValidator()),
   });
 
@@ -135,7 +134,7 @@ export class Heads {
       this.#kinds.set(table, name, ensureKind(kind));
       this.#rows.set(field, row);
       this.#at.set(table, rowId, name, field);
-      if (row.gone !== true && !born.has(table, rowId))
+      if (row.gone === undefined && !born.has(table, rowId))
         this.#placed.group(table, rowId, { name, kind: ensureKind(kind), row });
     }
     this.#push = new Push(
@@ -285,10 +284,9 @@ export class Heads {
     admissions: Admissions,
     owed: Partial<Usage> = {},
   ): Promise<Infer<ReturnType<typeof headsAnswerValidator>> & { owed: Partial<Usage> }> {
-    const { landed, woken, entered } = await this.#push.log(admissions, this.call.identity, owed);
+    const { landed, entered } = await this.#push.log(admissions, this.call.identity, owed);
     return {
       landed: Paged.encode(landed),
-      woken: Paged.encode(woken),
       entered: Paged.encode([...entered]),
       owed: Meter.plus(owed, this.#rendered(entered)),
     };

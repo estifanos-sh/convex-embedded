@@ -50,7 +50,6 @@ export const heldFieldValidator = () =>
     moved: v.optional(v.literal(true)),
     left: v.optional(v.string()),
     framed: v.optional(framedValidator()),
-    logged: v.number(),
   });
 export type HeldField = Infer<ReturnType<typeof heldFieldValidator>>;
 
@@ -73,7 +72,7 @@ export const heldValidator = <Optional extends OptionalProperty>(value: VAny<Val
 export type Held = Infer<ReturnType<typeof heldValidator<"optional">>>;
 
 export interface Folded {
-  readonly answers: readonly { readonly folded: Held; readonly held: boolean }[];
+  readonly answers: readonly { readonly folded: Held }[];
   readonly taken: readonly Taken[][];
   readonly reserve: { readonly bytesWritten: number; readonly documentsWritten: number };
 }
@@ -87,17 +86,12 @@ export class Holder {
   ) {}
 
   async run(pages: readonly (readonly HeldField[])[]): Promise<Folded> {
-    const answers: { folded: Held; held: boolean }[] = [];
-    const rowed: string[] = [];
+    const answers: { folded: Held }[] = [];
     const patched = new Patched();
     let reserve: Folded["reserve"] = { bytesWritten: 0, documentsWritten: 0 };
-    const holds = new Map<
-      string,
-      { left: boolean; bytesWritten: number; documentsWritten: number }
-    >();
     const taken: Taken[][] = [];
     const folders: Folder[] = [];
-    for (const { unstarted, left: seated, framed, logged, room, ...asked } of Paged.decode(pages)) {
+    for (const { unstarted, left: seated, framed, room, ...asked } of Paged.decode(pages)) {
       const kind = ensureKind(asked.kind);
       const folding = new Folder(
         this.store,
@@ -107,7 +101,6 @@ export class Holder {
       const folded = await folding.fold({ ...asked, kind }, unstarted === true ? null : undefined);
       if (room !== undefined) await this.rendered?.folded(asked, folding.taken, room);
       taken.push([...folding.taken]);
-      const held = folding.held;
       const told: Held =
         folded.kind === "folded" && folded.shown && folding.unmoved(seated)
           ? Folder.kept(folded)
@@ -127,22 +120,8 @@ export class Holder {
         );
         reserve = Holder.#plus(reserve, patch);
       }
-      // docs/spec/fields/merge.yaml, Cut; docs/spec/fields/log.yaml, Hold
-      const row = holds.get(asked.rowId) ?? { left: false, bytesWritten: 0, documentsWritten: 0 };
-      row.left ||= !held;
-      row.bytesWritten += logged;
-      row.documentsWritten += 1;
-      if (row.left) {
-        reserve = Holder.#plus(reserve, row);
-        row.bytesWritten = 0;
-        row.documentsWritten = 0;
-      }
-      holds.set(asked.rowId, row);
-      answers.push({ folded: told, held });
-      rowed.push(asked.rowId);
+      answers.push({ folded: told });
     }
-    for (const [at, answer] of answers.entries())
-      if (holds.get(rowed[at] ?? "")?.left === true) answer.held = false;
     const crossed = DocumentSize.refusal(patched.largest);
     if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
     await Folder.close(folders, reserve);

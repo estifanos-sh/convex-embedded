@@ -3,7 +3,6 @@ import type { Doc, Id, QueryCtx } from "../server";
 import { Cells } from "../../lib/cells";
 import type { Usage } from "../../lib/limit";
 import { Rows } from "../../lib/rows";
-import { Controls } from "../sequenced/controls";
 import { Meter } from "../meter";
 import type { Chunked, Reads } from "./store";
 import type { Address } from "../../sequence/chunk/fold";
@@ -28,7 +27,6 @@ export class ConvexReads implements Reads {
   readonly #own: Ranges<Doc<"chunkRows">> = new Rows();
   readonly #fields = new Map<string, { table: Chunked; field: string; key: string }>();
   readonly #written = new Cells();
-  readonly #narrowed = new Rows<boolean>();
 
   readonly #rows = new Map<string, Span>();
 
@@ -342,18 +340,5 @@ export class ConvexReads implements Reads {
   async floor(): Promise<number> {
     const minted = await this.ctx.db.query("minted").first();
     return minted === null ? 0 : minted.index + 1;
-  }
-
-  /** {@link Hold} */
-  async narrowed(table: string, rowId: string): Promise<boolean> {
-    const known = this.#narrowed.get(table, rowId);
-    if (known !== undefined) return known;
-    const control = await this.ctx.db
-      .query("rowControls")
-      .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId))
-      .first();
-    const narrowed = Controls.narrowed(control);
-    this.#narrowed.set(table, rowId, narrowed);
-    return narrowed;
   }
 }

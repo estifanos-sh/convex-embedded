@@ -162,12 +162,11 @@ export class Deployment {
           ),
         };
       }
-      const { landed, woken, entered } = await holds.log(admissions);
+      const { landed, entered } = await holds.log(admissions);
       await admissions.close();
       return {
         ...(answered === undefined ? {} : { record: answered }),
         landed,
-        woken,
         entered,
       };
     },

@@ -224,7 +224,7 @@ export class Call {
 
   /** {@link Hold} */
   async run(record: Crossed | undefined, ran?: Ran): Promise<PushAnswer> {
-    const { ctx, request } = this;
+    const { request } = this;
     await this.#principal();
     if (request.held !== undefined) {
       const writer = ReplicaName.held(request.replicaId).writer.bytes.slice().buffer;
@@ -252,7 +252,6 @@ export class Call {
         : await this.#ran(crossing, sized, record, ran);
     this.#bound = crossed.bound;
     await this.#enter(crossed.final, crossed.final.owes ? stepped : undefined, stepped?.refiled);
-    await new Settles(ctx.scheduler).rows(Paged.decode(crossed.final.woken));
     return await this.#answers(crossed);
   }
 
@@ -521,7 +520,7 @@ export class Call {
       rest: Folds.rest(row, name),
       present: stood,
       ...(typeof room === "string" ? { room } : {}),
-      ...(row === null ? { gone: true as const } : {}),
+      ...(row === null ? { gone: this.#refs(table, rowId) } : {}),
       framed: {
         row: { table, id: rowId },
         base,
@@ -789,7 +788,6 @@ export class Call {
 
   /** {@link Collected} */
   async #gone(fields: readonly { table: string; rowId: string }[]): Promise<Dropped[]> {
-    const { kinds } = this.installation;
     const unwritten = Rows.distinct(fields).filter(
       ({ table, rowId }) => !this.#inserted.has(table, rowId),
     );
@@ -800,10 +798,14 @@ export class Call {
       .map(({ table, rowId }) => ({
         table,
         rowId,
-        fields: [...(kinds.get(table)?.keys() ?? [])].map((named) =>
-          Lineage.ref(table, rowId, named),
-        ),
+        fields: this.#refs(table, rowId),
       }));
+  }
+
+  /** {@link Collected} */
+  #refs(table: string, rowId: string): string[] {
+    const kinds = this.installation.kinds.get(table);
+    return [...(kinds?.keys() ?? [])].map((named) => Lineage.ref(table, rowId, named));
   }
 
   /** {@link RefusedLaw}, {@link Untyped} */

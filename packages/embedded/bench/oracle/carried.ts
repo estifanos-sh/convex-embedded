@@ -30,7 +30,7 @@ import type { Owed } from "../../src/server/recorder";
 import { Folds } from "../../src/server/folds";
 import { HeldKind } from "../../src/server/held";
 import { Paged, pagedValidator } from "../../src/server/paged";
-import { entryOf, Settles, valueOf } from "../../src/server/settles";
+import { entryOf, valueOf } from "../../src/server/settles";
 import type { Deployment } from "./deployment";
 
 const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
@@ -169,7 +169,7 @@ export class Carried {
   }
 
   /** docs/spec/fields/merge.yaml, Versioned; docs/spec/fields/log.yaml, Removed */
-  async enter(answer: Pick<HeadsAnswer, "entered" | "woken">): Promise<void> {
+  async enter(answer: Pick<HeadsAnswer, "entered">): Promise<void> {
     const patches = new Map<
       string,
       {
@@ -236,7 +236,6 @@ export class Carried {
       });
     }
     await this.flush();
-    await new Settles(this.ctx.scheduler).rows(Paged.decode(answer.woken));
   }
 
   #row(
@@ -263,7 +262,7 @@ export class Carried {
       rest: Folds.rest(row, name),
       present: left === "removed" ? false : left === "wrote" || stood,
       ...(typeof room === "string" ? { room } : {}),
-      ...(row === null ? { gone: true as const } : {}),
+      ...(row === null ? { gone: [] } : {}),
       framed: {
         row: { table, id: rowId },
         base,

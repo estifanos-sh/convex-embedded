@@ -3434,11 +3434,10 @@ export class Growth {
     return { pairs: 2, failed: 0 };
   }
 
-  /** docs/spec/fields/log.yaml, Slice; docs/spec/principles.yaml, Cost: {@link JOTTED} and `10x`
-   * as many settled pure records of a row's held texts, then one push naming one of them or all:
-   * the dead index entries it walked in the row's chunk rows and its writer's admission, the
-   * ranges it began, its writer's oldest unfolded row (status) and its row's `owed`, each one call
-   * and so its own unit; and a push naming one text of eight begins no more ranges than of one. */
+  /** docs/spec/fields/log.yaml, Hold; docs/spec/principles.yaml, Cost: {@link JOTTED} and `10x` as
+   * many settled pure records of a row's held texts, then one push naming one of them or all: the
+   * dead index entries it walked in its writer's admission and the ranges it began; and a push
+   * naming one text of eight begins no more ranges than of one. */
   static async jotted(
     this: void,
     found: (red: Red) => void,
@@ -3466,7 +3465,7 @@ export class Growth {
       }
       const [small, grown] = [ran[0].walked, ran[1].walked];
       big.set(of, grown);
-      for (const op of ["rows", "admission", "ranges", "status", "owed"] as const) {
+      for (const op of ["admission", "ranges"] as const) {
         const judged = new Judged([[small[op], 1]], [[grown[op], 1]]);
         pairs += 1;
         print(
@@ -4892,6 +4891,7 @@ export class Growth {
     }
     const failure =
       (await new Replay(SEED).argued()) ??
+      (await new Replay(SEED).mended()) ??
       (await new Replay(SEED).mapped()) ??
       (await new Replay(SEED).rolled()) ??
       (await new Replay(SEED).doubled()) ??

@@ -29,7 +29,6 @@ import type { Settled } from "../../../../docs/spec/fields/log.yaml";
 import { Addressed } from "../../src/component/chunked/addressed";
 import { Field, PENDING } from "../../src/component/chunked/field";
 import { type Answer, Folder } from "../../src/component/chunked/fold";
-import { Log } from "../../src/component/chunked/log";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { Answers } from "../../src/component/chunked/answer";
 import { sameBytes } from "../../src/component/sequenced/bytes";
@@ -466,26 +465,11 @@ export class System {
       this.#commit({ value: seed }, true);
       return;
     }
-    await this.#store.write(async (ctx) => {
-      await stamp(ctx);
-      const store = written(ctx);
-      await new Log(store, store).write({
-        writer: STARTER,
-        rows: [
-          {
-            field: FIELD,
-            rowId: PLACE.rowId,
-            name: PLACE.name,
-            records: buffer(new Records([{ counter: 1, record: 0, ops: [] }]).encode(STARTER)),
-            last: 1,
-            seq: 1,
-            wake: "w",
-          },
-        ],
-        forget: [],
-      });
-    });
+    await this.#store.write(stamp);
     this.#commit({ value: seed }, false);
+    // The starter's one record holds no ops, as no push sends one: the fold that starts the field
+    // gives its writer the dictionary's first index and counts it in the control. It stands for a
+    // start before the history.
     const folded = await this.#store.write(
       async (ctx) =>
         await new Folder(written(ctx)).run({
@@ -494,19 +478,18 @@ export class System {
           kind: this.#shape,
           value: seed,
           rest: 0,
+          own: [
+            {
+              writer: STARTER,
+              records: buffer(new Records([{ counter: 1, record: 0, ops: [] }]).encode(STARTER)),
+            },
+          ],
         }),
     );
-    const row: Row =
-      folded.kind === "folded" ? { value: folded.value, entry: folded.version } : { value: seed };
-    this.#commit(row, false);
-    // The starter's row holds one record of no ops, as no push logs a row of none: the fold that
-    // starts the field gives its writer the dictionary's first index and counts it in the
-    // control, and deletes the row. It stands for a start before the history.
-    await this.#store.write(async (ctx) => {
-      for (const logged of await ctx.db.query("chunkRows").collect())
-        if (logged.writer === STARTER) await ctx.db.delete("chunkRows", logged._id);
-    });
-    this.#commit(row, true);
+    this.#commit(
+      folded.kind === "folded" ? { value: folded.value, entry: folded.version } : { value: seed },
+      true,
+    );
     this.#born = this.#store.now;
     for (const device of this.#devices) device.at = this.#store.now;
   }

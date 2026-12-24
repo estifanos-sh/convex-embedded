@@ -17,9 +17,7 @@ export class Resumed {
     return held;
   }
 
-  value(name: string): Value {
-    const held = this.key[name];
-    if (held === undefined) throw new EmbeddedInvariantError(`collect: no ${name}`);
-    return held;
+  value(name: string): Value | undefined {
+    return this.key[name];
   }
 }

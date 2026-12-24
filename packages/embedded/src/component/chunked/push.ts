@@ -17,7 +17,6 @@ import { Folds as Chunked } from "./folds";
 import { Rows } from "../../lib/rows";
 import { Head } from "./head";
 import { Judged } from "../sequenced/judged";
-import { Log, type Entry } from "./log";
 import { type Logged, Records, writerTie } from "./records";
 import { type Snap, Snapshot, spelled } from "./snapshot";
 import { FIRST, type Pair, type Version, digest } from "./version";
@@ -39,7 +38,6 @@ import type {
   Wrote,
 } from "../../server/batch";
 import type { Landed } from "../../server/batch";
-import type { Wake } from "../../server/settles";
 import { HeldKind } from "../../server/held";
 import { Transport } from "../../server/transport";
 import { record as recordOf } from "../../lib/record";
@@ -155,8 +153,6 @@ interface Held {
 type Viewed = Checked["fields"][number] & { readonly current: boolean };
 
 const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
-
-type Line = Entry["rows"][number];
 
 export class Push {
   readonly #fields = new Map<string, Held>();
@@ -481,7 +477,7 @@ export class Push {
       const gone = !this.#born(holding.place) && this.source.gone(held.field);
       if (!gone && holding.head.replaced(held.pair))
         throw new ConvexError({ [Transport.REKEY]: true });
-      if (holding.head.restored(held.pair, holding.checked.entry)) {
+      if (!gone && holding.head.restored(held.pair, holding.checked.entry)) {
         const restored = this.#step({ kind: "field", fielded: { kind: "restored" } });
         return await this.#done(record, restored, touched);
       }
@@ -819,25 +815,22 @@ export class Push {
     admitted: Booked,
     identity?: string,
     after: Partial<Usage> = {},
-  ): Promise<{ landed: Landed[]; woken: Wake[]; entered: readonly Entered[] }> {
-    const logged: { holding: Held; last: number; row: Line }[] = [];
+  ): Promise<{ landed: Landed[]; entered: readonly Entered[] }> {
+    const logged: Held[] = [];
     let deployed: number | undefined;
+    let counter: number | undefined;
     for (const holding of this.#fields.values()) {
       const last = holding.logged[holding.logged.length - 1];
       if (last === undefined) continue;
       deployed = Math.max(deployed ?? 0, holding.head.counter);
-      logged.push({
-        holding,
-        last: last.counter,
-        row: this.#line(holding, holding.logged, identity),
-      });
+      counter = Math.max(counter ?? last.counter, last.counter);
+      logged.push(holding);
     }
-    if (logged.length === 0 && this.call.forget.length === 0)
-      return { landed: [], woken: [], entered: [] };
-    const bare = logged.filter(({ holding }) => this.#born(holding.place));
+    if (logged.length === 0 && this.call.forget.length === 0) return { landed: [], entered: [] };
+    const bare = logged.filter(({ place }) => this.#born(place));
     const { writer } = this.call;
-    const handed = logged.filter(({ holding }) => !this.#born(holding.place));
-    const verdicts = this.#kept(bare.map(({ holding }) => holding));
+    const handed = logged.filter(({ place }) => !this.#born(place));
+    const verdicts = this.#kept(bare);
     const refused = async (error: unknown): Promise<never> => {
       throw (await this.source.refuse(error)) ?? error;
     };
@@ -845,76 +838,36 @@ export class Push {
       .mark(
         {
           writer,
-          rows: logged.map(({ holding: { place }, last }) => ({
-            field: place.field,
-            rowId: place.rowId,
-            last,
-          })),
           forget: this.call.forget,
           ...(deployed === undefined ? {} : { deployed }),
+          ...(counter === undefined ? {} : { logged: counter }),
         },
         verdicts,
         admitted,
       )
       .catch(refused);
-    const folded =
+    const entered =
       handed.length === 0
-        ? { held: new Set<string>(), entered: [] }
+        ? []
         : await this.source.hold(
-            handed.map(({ holding, row }) => this.#holds(holding, row)),
+            handed.map((holding) => this.#holds(holding, identity)),
             {
               bytes: after.bytesWritten ?? 0,
               documents: after.documentsWritten ?? 0,
             },
           );
-    const holds = new Set([...folded.held, ...bare.map(({ holding }) => holding.place.field)]);
-    const landed: Landed[] = bare.map(({ holding }) => ({
-      field: holding.place.field,
-      chunks: {
-        kind: "unstarted" as const,
-        row: { digest: holding.row },
-        own: holding.head.own,
-      },
-    }));
-    const left = logged.filter(({ holding }) => !holds.has(holding.place.field));
-    const woken = new Rows<Wake>();
-    for (const { holding } of left) {
-      const { table, rowId } = holding.place;
-      woken.set(table, rowId, { table, rowId });
-    }
-    await this.source
-      .log(
-        writer,
-        left.map(({ row }) => row),
-      )
-      .catch(refused);
     return {
-      landed,
-      woken: [...woken.entries()].map(([, , wake]) => wake),
-      entered: folded.entered,
-    };
-  }
-
-  #line(holding: Held, logged: Held["logged"], identity: string | undefined): Omit<Line, "wake"> {
-    return {
-      field: holding.place.field,
-      rowId: holding.place.rowId,
-      name: holding.place.name,
-      records: stored(new Records(logged).encode(this.call.writer)),
-      last: logged[logged.length - 1]?.counter ?? 0,
-      seq: (logged[0]?.record ?? 0) + 1,
-      ...(identity === undefined ? {} : { principal: identity }),
-      ...(holding.pair === undefined ? {} : { pair: holding.pair }),
-      ...(holding.start.kind === "unstarted"
-        ? { seed: Push.#digest(holding, holding.checked.value) }
-        : {}),
+      landed: bare.map(({ place, row, head }) => ({
+        field: place.field,
+        chunks: { kind: "unstarted" as const, row: { digest: row }, own: head.own },
+      })),
+      entered,
     };
   }
 
   /** {@link CutLaw} */
-  #holds(holding: Held, row: Omit<Line, "wake">): Holding {
-    const { place, kind } = holding;
-    const { records, seed, pair, principal } = row;
+  #holds(holding: Held, identity: string | undefined): Holding {
+    const { place, kind, pair } = holding;
     const reference =
       holding.start.kind === "step"
         ? this.source.stored(place.field)
@@ -924,10 +877,12 @@ export class Push {
       kind,
       own: {
         writer: this.call.writer,
-        records,
-        ...(seed === undefined ? {} : { seed }),
+        records: stored(new Records(holding.logged).encode(this.call.writer)),
+        ...(holding.start.kind === "unstarted"
+          ? { seed: Push.#digest(holding, holding.checked.value) }
+          : {}),
         ...(pair === undefined ? {} : { pair }),
-        ...(principal === undefined ? {} : { principal }),
+        ...(identity === undefined ? {} : { principal: identity }),
       },
       start: holding.start,
       ...(holding.start.kind === "snapshot" && holding.head.indexed !== undefined
@@ -939,7 +894,6 @@ export class Push {
         ? { viewed: holding.head.field.control.version.counter }
         : {}),
       ...(holding.wrote ? {} : { leaves: holding.physical ?? holding.row }),
-      logged: Log.bytes(this.call.writer, row),
     };
   }
 

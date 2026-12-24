@@ -311,73 +311,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null | Array<ArrayBuffer>,
         Name
       >;
-      log: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          deployed?: number;
-          forget: Array<Array<string>>;
-          held?: number;
-          marked?: true;
-          rows: Array<
-            Array<{
-              field: string;
-              kept?: {
-                bytes: number;
-                docs: Array<{
-                  address: Array<string>;
-                  bytes: ArrayBuffer;
-                  holding: "chunk" | "ids" | "slots";
-                  inc: number;
-                }>;
-                seed: string;
-                version: { counter: number; nonce: string };
-              };
-              last: number;
-              name: string;
-              pair?: {
-                control?: { counter: number; nonce: string };
-                row?: { counter: number; nonce: string };
-                seed?: string;
-              };
-              principal?: string;
-              records: ArrayBuffer;
-              rowId: string;
-              seed?: string;
-              seq: number;
-              wake: string;
-            }>
-          >;
-          trusted?: { logged: null | number; stamp: string };
-          verdicts?: Array<
-            Array<{
-              bare?: Array<
-                Array<{ digest: string; field: string; own?: number }>
-              >;
-              counter: number;
-              held?: {
-                code?: string;
-                corrections?: Array<
-                  Array<{ at: number; correction: ArrayBuffer }>
-                >;
-                each: string;
-                keyed?: Array<
-                  Array<{
-                    address: Array<string>;
-                    at: number;
-                    field: string;
-                    more?: true;
-                    row: ArrayBuffer;
-                  }>
-                >;
-              };
-            }>
-          >;
-          writer: string;
-        },
-        Array<Array<string>>,
-        Name
-      >;
       markers: FunctionReference<
         "query",
         "internal",
@@ -912,7 +845,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                         stored: number;
                         versions: number;
                       };
-                      gone?: true;
+                      gone?: Array<string>;
                       present: boolean;
                       rest: number;
                       room?: string;
@@ -1416,7 +1349,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   unit: string;
                 };
               }>;
-              woken: Array<Array<{ rowId: string; table: string }>>;
             };
             segments: Array<{ ms: number; name: string }>;
           }

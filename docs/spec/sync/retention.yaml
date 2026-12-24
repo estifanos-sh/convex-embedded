@@ -46,7 +46,7 @@ Logged:
   rule: >-
     A collaborative field's log stays for its row's life and goes with the row (fields/log.yaml,
     Collected): a replicated delete starts the row's pass at once, and a row deleted outside the
-    replicated functions goes when a device's refused write or the next settle of one of its
+    replicated functions goes when a device's next write or the next settle of one of its
     fields finds it gone. A row deleted by a plain mutation that no device writes again keeps its
     documents: nothing in Convex tells the component of that delete, and a sweep looking for it
     would run on elapsed time. The floor that buries dead text stands as fields/log.yaml, Dead

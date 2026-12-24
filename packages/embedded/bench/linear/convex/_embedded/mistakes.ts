@@ -106,15 +106,6 @@ export const { replicated, revisions } = new Module<typeof schema>({
       trio: "mutation",
       write: "internal mutation",
     },
-    chunked: {
-      create: "remote mutation",
-      further: "remote query",
-      push: "remote mutation",
-      settle: "remote mutation",
-      settled: "remote query",
-      stale: "remote query",
-      view: "remote query",
-    },
     controls: {
       all: "remote query",
       bump: "remote mutation",

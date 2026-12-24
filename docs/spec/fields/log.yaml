@@ -1215,8 +1215,10 @@ Collected:
     so a feed of it answers nothing from the first step and none reads the log as one a restore moved
     back (sync/drift.yaml, Diverged), then its rendered, writers' renders and their parts (Render), log, pages, nodes, ids, moves, keys, lists,
     seeds, root, kept clock (sync/reset.md, Ids) and control documents, and the row control last, so a concurrent
-    wake finds it (Control). A row deleted by a plain mutation has no event of its own: the next
-    settle of one of its fields finds it gone and starts the pass. A push appends without holding
+    wake finds it (Control), and for a held field its control, kept records, chunks, maps, names and
+    hosted counter. A row deleted by a plain mutation has no event of its own: the next push of a
+    device's edit of one of its held fields, whose record folds nothing, or the next settle of
+    another of its fields finds it gone and starts the pass. A push appends without holding
     the row (Hold), so each of its rows was logged before or after the delete and both are answered
     by it, as a Convex write committed before a delete goes with the row; the pass reads none of
     them in a push's transaction, so a collection meets no push.

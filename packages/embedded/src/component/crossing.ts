@@ -462,7 +462,6 @@ export class Cross {
   /** {@link Hold} */
   readonly #rendered: Render[] = [];
   #heads: Heads | undefined;
-  /** {@link Hold} */
   /** {@link Collected} */
   readonly #dropped = new Rows<Dropped>();
   readonly #bornRows = new Rows<Ran["born"][number]>();
@@ -508,18 +507,23 @@ export class Cross {
       for (const { table, localId } of Inserts.decode(record.pushed.inserts))
         this.#inserted.set(table, localId, true);
     const { held } = args;
-    if (held !== undefined && record !== undefined)
+    if (held !== undefined && record !== undefined) {
+      const places = Paged.decode(args.places);
+      for (const { table, rowId, row } of places)
+        if (row.gone !== undefined)
+          this.#dropped.set(table, rowId, { table, rowId, fields: row.gone });
       this.#heads = new Heads(
         this.ctx,
         {
           ...held,
           ...(args.identity === undefined ? {} : { identity: args.identity }),
         },
-        Paged.decode(args.places),
+        places,
         record.pushed.held ?? [],
         this.#inserted,
         this.#room,
       );
+    }
     if (this.#admitted.kind === "unread") {
       let viewed: Viewed | undefined;
       let named;
@@ -1281,7 +1285,6 @@ export class Cross {
         owes: pending !== undefined,
         rendered: this.#rendered,
         entered: folded?.entered ?? [],
-        woken: folded?.woken ?? [],
         units: this.#room.written,
       },
     };
