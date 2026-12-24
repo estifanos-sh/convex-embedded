@@ -57,9 +57,9 @@ Devices:
     as the device opens, whose public the entry adding the device publishes (Published), so a
     member's signing key and the public that receives its wraps are two keys of one seed. The seed
     also signs its principal's directory digest (sync/peers.yaml, Members),
-    a verdict beside its frames (sync/peers.yaml, Released) and a room frame's digest
+    a verdict beside its frames (sync/peers.yaml, Verdict) and a room frame's digest
     (sync/peers.yaml, Room), each verified strictly (Verified).
-  from: [sync/keys.Slot, sync/peers.Members, sync/peers.Released, sync/peers.Room]
+  from: [sync/keys.Slot, sync/peers.Members, sync/peers.Verdict, sync/peers.Room]
   source:
     - name: Elliptic Curves for Security (RFC 7748)
       what: X25519, the half of X-Wing whose points of small order a public is refused for

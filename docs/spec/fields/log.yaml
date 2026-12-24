@@ -755,7 +755,7 @@ Spent:
     restart asks it again; and as a link opens, or an author whose frames the member holds leaves
     the link set or reaches it only after leaving (sync/peers.Return), the member asks it of every
     row of another writer it filed since the last ask, for a verdict may have gone round while it
-    was away (sync/peers.Released), and an author that left, or reopened with no session, tells it
+    was away (sync/peers.Offered), and an author that left, or reopened with no session, tells it
     none: the deployment's answer alone ends the row, so no member keeps a row the log will never
     land. Each row is kept asked until its answer, so an ask costs the rows filed since the one
     before and nothing at rest. A verdict, a link's open or an author's leaving is only the event

@@ -17,12 +17,12 @@ use super::{Containers, Draft, Landed, Layer, Rank};
 use std::ops::Bound;
 
 impl Containers {
-    /// docs/spec/sync/peers.yaml, Released; docs/spec/fields/base.yaml, Device
+    /// docs/spec/sync/peers.yaml, Left; docs/spec/fields/base.yaml, Device
     pub fn forget(&mut self, dot: Dot) -> bool {
         self.depart(dot, false)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Left
     pub fn refuse(&mut self, counter: i64) {
         self.depart(Dot::own(counter), true);
     }
@@ -413,7 +413,7 @@ impl Containers {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Dropped, Released
+    /// docs/spec/sync/peers.yaml, Dropped, Left
     pub fn unplace(&mut self, writer: Writer, counter: i64) -> bool {
         match self.members.find((session::ROOMED, writer.tie())) {
             Some(slot) => self.forget(Dot::member(slot, counter)),

@@ -30,7 +30,7 @@ impl Rows {
 pub(crate) enum Count {
     Envelopes,
     Uploads,
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Walked
     Stood,
 }
 

@@ -64,7 +64,7 @@ pub use owed::Owed;
 #[cfg(feature = "counters")]
 pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Released
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Walked
 #[cfg(feature = "counters")]
 pub static PAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/mutations/revisions.yaml, Shown
@@ -130,7 +130,7 @@ pub static PENDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// docs/spec/runtime/limits/documents.yaml, Measured
 #[cfg(feature = "counters")]
 pub static KEYED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Walked
 #[cfg(feature = "counters")]
 pub static PROJECTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/mutations/revisions.yaml, Archive

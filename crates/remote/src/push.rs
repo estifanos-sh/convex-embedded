@@ -674,7 +674,7 @@ pub(crate) fn version(version: crate::held::Version) -> Value {
         .finish()
 }
 
-/// docs/spec/sync/peers.yaml, Indexed, Released; docs/spec/fields/log.yaml, Hold
+/// docs/spec/sync/peers.yaml, Indexed, Status; docs/spec/fields/log.yaml, Hold
 pub(crate) struct HeldCall {
     pub writer: String,
     pub forget: Vec<String>,

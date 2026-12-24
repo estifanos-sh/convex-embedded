@@ -5,7 +5,8 @@ One executable model of a power cut over a device, the deployment and a member o
 the device's queue and one held field (its own pending rows and the rows it landed), the
 deployment's log of runs, the frames the device sent, and the member's placed records
 (`docs/spec/sync/reclaim.yaml`, Taken, Wait, Rotate, Resent, Sealed; `docs/spec/sync/peers.yaml`,
-Moved, Signed, Released; `docs/spec/storage/durability.md`, Commit; `docs/spec/fields/log.yaml`,
+Moved, Signed, Status, Markers, Retired; `docs/spec/storage/durability.md`, Commit;
+`docs/spec/fields/log.yaml`,
 Born). A record is its writer, its counter
 and its seed, drawn fresh at its mint. A fence keeps the device's state and a cut takes the device
 back to it, while what it sent, pushes the deployment ran and frames a member holds, stays sent.
@@ -452,7 +453,8 @@ theorem sealed_final : ∀ es ∈ histories session 5, (run .sealed es).late = f
 /-! ## Peers: a placed record is its writer and counter
 
 One author device, its frames and one member (`docs/spec/sync/peers.yaml`, Stamp, Placed,
-Signed, Released, Indexed; `docs/spec/sync/reclaim.yaml`, Sealed). The author writes under the
+Signed, Status, Markers, Retired, Indexed; `docs/spec/sync/reclaim.yaml`,
+Sealed). The author writes under the
 `sealed` design: a marker the first send arms, a fresh writer at an open after a cut, its retired
 writers named sealed by the next call. Every record is framed as it is written, the frame stamped
 one past the author's Lamport clock, which a cut takes back with the store. A frame states its

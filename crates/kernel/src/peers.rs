@@ -98,7 +98,7 @@ pub(crate) struct Peers {
     browsing: BTreeSet<[u8; 32]>,
     /// docs/spec/sync/peers.yaml, Book
     unwritten: Unwritten,
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Committed
     unrendered: Moved,
     /// docs/spec/storage/end.md, Failed; docs/spec/principles.yaml, Explicit
     work: VecDeque<(String, Owed<RoomWork>)>,
@@ -322,13 +322,13 @@ impl Peers {
         self.rooms.keyrings(store, entropy, outbox)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Replaced
     pub(crate) fn down(&mut self, store: &EmbeddedStore, broken: &mut Broken) -> Moved {
         self.room_work(store, RoomWork::Down);
         self.drive(store, None, broken)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     pub(crate) fn landed(&mut self, store: &EmbeddedStore, table: &str, row: &str) {
         let row = (table.to_owned(), row.to_owned());
         let key = store.standing().key();
@@ -512,7 +512,7 @@ impl Peers {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Committed
     #[inline(never)]
     pub(crate) fn turn(
         &mut self,
@@ -536,7 +536,7 @@ impl Peers {
         Ok(moved)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Committed
     #[inline(never)]
     pub(crate) fn drain(
         &mut self,

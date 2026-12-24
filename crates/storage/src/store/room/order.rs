@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Room, Ranked, Checked, Forked, Released;
+//! docs/spec/sync/peers.yaml, Room, Ranked, Checked, Forked, Overlaid, Committed, Lent;
 //! docs/spec/storage/durability.md, Marker
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -316,16 +316,16 @@ pub(super) struct Held {
     pub(super) values: Vec<Option<value::Value>>,
     pub(super) stage: Stage,
     pub(super) depth: u64,
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Verdict
     pub(super) rejected: bool,
     /// docs/spec/sync/peers.yaml, Ranked
     pub(super) under: u32,
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Committed
     pub(super) placed: u32,
     pub(super) principal: Principal,
 }
 
-/// docs/spec/sync/peers.yaml, Ranked, Released
+/// docs/spec/sync/peers.yaml, Ranked, Own
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Principal {
     Unnamed,
@@ -999,7 +999,7 @@ impl Room {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Released
+    /// docs/spec/sync/peers.yaml, Ranked, Own
     fn restate(&mut self, record: (Author, u32), from: Principal, to: Principal) {
         if let Some(frame) = self
             .frames
@@ -1344,7 +1344,7 @@ impl Room {
         self.frames.values().map(|held| held.motions.len()).sum()
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Own
     pub fn answered(&mut self, writer: &[u8; 17], counter: u64) {
         if let Some(key) = self.principals.get(&(*writer, counter)).copied()
             && self.frames.contains_key(&key)
@@ -1354,7 +1354,7 @@ impl Room {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Kept
     #[must_use]
     pub fn owed(&self, author: Author, turn: u32) -> bool {
         self.frames
@@ -1362,7 +1362,7 @@ impl Room {
             .is_some_and(|held| held.principal == Principal::Owed)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Kept
     pub fn owe(&mut self, author: Author, turn: u32) {
         self.restate((author, turn), Principal::Named, Principal::Owed);
     }
@@ -1469,7 +1469,7 @@ impl Room {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Verdict
     pub fn reject(&mut self, author: Author, turn: u32) {
         let Some(held) = self.frames.get_mut(&(author, turn)) else {
             return;

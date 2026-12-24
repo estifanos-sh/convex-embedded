@@ -239,7 +239,7 @@ enum Before {
     LetGo,
     /// Its own insert, still queued (docs/spec/sync/pages.yaml, Echo).
     Own,
-    /// A room frame placed it, no mapping filed (docs/spec/sync/peers.yaml, Released).
+    /// A room frame placed it, no mapping filed (docs/spec/sync/peers.yaml, Overlaid).
     Placed,
 }
 

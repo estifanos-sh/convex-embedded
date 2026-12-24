@@ -7,7 +7,7 @@
 //! Gated, from a size whose store already holds segments: the allocations the link-down's turns
 //! make and the segment blocks they reach, cached or read, grow at most linearly as her rooms
 //! grow tenfold, for a departure touches only the rows of the rooms it departs, each found by its
-//! room (docs/spec/sync/peers.yaml, Released, Departed; principles.Cost). And no write
+//! room (docs/spec/sync/peers.yaml, Replaced, Departed; principles.Cost). And no write
 //! transaction of hers fetches a block twice that it holds: what its lookups read and the first two
 //! blocks of each scan (docs/spec/storage/segments.md, Admission), counted by transaction and
 //! block, apart from maintenance. The reads alone are reported, not held to a growth, for the
@@ -509,7 +509,7 @@ fn expiries(world: &World) -> Result<BTreeSet<i64>, String> {
 /// then places a plain write on another row the store holds no document of and lets it go, and is
 /// unseated: the links it left wrong, the plain row's still standing once the write went and the
 /// unit row's missing before the unseat, and the unit row's left after every unseat
-/// (docs/spec/sync/peers.yaml, Released, Placed, Ranked).
+/// (docs/spec/sync/peers.yaml, Switched, Placed, Ranked).
 fn withdrawn(dir: &Path, moves: u64) -> Result<u64, String> {
     let failed = |error: storage::StorageError| error.to_string();
     let store = paged(dir, &format!("withdrawn-{moves}")).map_err(failed)?;
@@ -763,7 +763,7 @@ fn paged(dir: &Path, name: &str) -> Result<storage::EmbeddedStore, storage::Stor
 /// unseat passes every row its room met: after each release, whether the released room still
 /// links the row, whether the next room lost its link, and whether the row's units broke the rule
 /// that they stay while a room holds it and go with the last, each looked up by its key; and the
-/// links the releases' emptiness tests visit (docs/spec/sync/peers.yaml, Released, Departed).
+/// links the releases' emptiness tests visit (docs/spec/sync/peers.yaml, Switched, Departed).
 fn rehomed(dir: &Path, rooms: u64) -> Result<(u64, u64), String> {
     let failed = |error: storage::StorageError| error.to_string();
     let store = paged(dir, &format!("rehomed-{rooms}")).map_err(failed)?;

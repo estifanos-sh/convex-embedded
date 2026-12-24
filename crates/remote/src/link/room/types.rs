@@ -152,15 +152,15 @@ pub enum Message {
     Tips { tips: Vec<Tip>, reply: bool },
     /// docs/spec/sync/peers.yaml, Room, Keyrings
     Keys { records: Vec<Records> },
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Sent
     Undecided { records: Vec<(Author, u32)> },
-    /// docs/spec/sync/peers.yaml, Released, Signed
+    /// docs/spec/sync/peers.yaml, Verdict, Signed
     Rejected {
         author: Author,
         turn: u32,
         signature: [u8; 64],
     },
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Kept
     Holds { author: Author, turn: u32 },
     /// docs/spec/sync/peers.yaml, Carried
     Lane { up: bool },
@@ -171,7 +171,7 @@ pub enum Message {
     },
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Verdict
 #[must_use]
 pub fn statement(digest: &[u8; 32]) -> Vec<u8> {
     let mut out = Writer::with_capacity(33);

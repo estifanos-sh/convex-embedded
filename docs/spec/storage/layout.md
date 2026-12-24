@@ -321,8 +321,7 @@ A row's local history, per identity:
 ## RoomKeys
 
 What a device's rooms hold (docs/spec/sync/peers.yaml, Room, Checked, Forked, Ranked, Marked,
-Landed,
-Released; docs/spec/storage/durability.md, Marker), each room under the partition's identity
+Landed, Committed; docs/spec/storage/durability.md, Marker), each room under the partition's identity
 ordinal, as every partition's table is, so a clear lets go of exactly the partition's rooms
 (docs/spec/sync/auth/partitions.yaml, Clear), then the ordinal of the room's id, its audience
 row's:
@@ -331,7 +330,7 @@ row's:
   frame, and whether it is this device's own frame whose record's answer has not come, which
   the settle of that record's push clears in its commit), then the frame's wire form (its signed header's bytes, its signature, and its writes by name where it
   holds its body) and its author's verdict that names it (a `rejected`'s signature, or a
-  `paired`'s signature and pairs, sync/peers.yaml, Released), each where held. A frame decided is rewritten as its header or dropped in place, and a verdict
+  `paired`'s signature and pairs, sync/peers.yaml, Verdict), each where held. A frame decided is rewritten as its header or dropped in place, and a verdict
   outlives its frame until it retires, so the key goes once it holds neither. An author's last
   key is its turn in the room's vector, and the own author's names the turn, chain and fence
   this end resumes at (Forked keeps an author's last header), so no head is kept beside them; a
@@ -344,7 +343,7 @@ row's:
   `RemoteProjection` standing is switched, filed under each room it landed in or was
   first shown in while a page that answered held it. Going offline reads
   them in one scan, re-renders each held room's own rows, clears every filed row's switch, and drops
-  them all (docs/spec/sync/peers.yaml, Released).
+  them all (docs/spec/sync/peers.yaml, Switched).
 - rowed: `[RoomRowed][identity][0][table][row][room]` → nothing, each room holding a cell on the
   row, whose render left it standing, or which landed a unit of it while the row holds a unit
   (Ranked), and `[RoomRowed][identity][1][room][table][row]` → nothing, the same link filed by its
@@ -353,10 +352,10 @@ row's:
   drops them all, then lets go of the units and print of each row the room held a cell on that no
   other room's link still names, so another room's hold of a row is the link alone, and a landing reads the rooms a row stands in by the row, its document or none,
   and a row no room claims and none stands on lands in no room (docs/spec/sync/peers.yaml,
-  Released).
+  Switched).
 
 How a room's render left each row is the row's Origin `RemoteProjection` record
-(`crate::types::Standing`), beside its landed copy (docs/spec/sync/peers.yaml, Released).
+(`crate::types::Standing`), beside its landed copy (docs/spec/sync/peers.yaml, Overlaid).
 
 ## ScheduleKeys
 

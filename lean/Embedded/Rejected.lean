@@ -1,7 +1,7 @@
 /-!
 # A refused frame's verdict in the room's order
 
-The model of design (ii) for `docs/spec/sync/peers.yaml` (Released, Room) and
+The model of design (ii) for `docs/spec/sync/peers.yaml` (Verdict, Room) and
 `docs/spec/sync/keys.yaml`: a room frame its deployment refused is decided by a `Rejected` entry in
 the room's audience log, signed by the key the logs seat at the frame's author's place at the
 entry's own place, which every device reads before it places a frame. Nobody tracks who holds a

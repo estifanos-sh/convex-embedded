@@ -201,7 +201,7 @@ pub enum TickEvent {
     Row(ChangedRow),
     /// docs/spec/queries/watches.yaml, `OwnWrites`, Unsettled
     Kept(storage::RowKey),
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     Landed(storage::RowKey),
     /// docs/spec/sync/link.yaml, Ticked
     Result(String),

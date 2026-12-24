@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Released, Ranked, Departed
+//! docs/spec/sync/peers.yaml, Overlaid, Ranked, Departed
 
 use std::borrow::Cow;
 
@@ -30,7 +30,7 @@ enum Lodged {
 }
 
 impl Txn<'_> {
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Overlaid
     pub(super) fn room_render(
         &self,
         room: &str,
@@ -90,7 +90,7 @@ impl Txn<'_> {
         Ok(states)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Overlaid, Away
     fn room_show(
         &self,
         room: &str,
@@ -197,7 +197,7 @@ impl Txn<'_> {
         Ok(rendered)
     }
 
-    /// docs/spec/sync/peers.yaml, Released; docs/spec/sync/pages.yaml, Applied, Dropped
+    /// docs/spec/sync/peers.yaml, Overlaid; docs/spec/sync/pages.yaml, Applied, Dropped
     fn room_draws(
         &self,
         (table, id): (&str, &str),
@@ -225,7 +225,7 @@ impl Txn<'_> {
             || !self.doc_has(table, id)?)
     }
 
-    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/layout.md, `RoomKeys`
+    /// docs/spec/sync/peers.yaml, Overlaid; docs/spec/storage/layout.md, `RoomKeys`
     fn room_linked(
         &self,
         (room, table, id): (&str, &str, &str),
@@ -308,7 +308,7 @@ impl Txn<'_> {
                 );
                 // docs/spec/storage/ids.md, First
                 let kept_ids = self.local_bind(table, &mut fields)?;
-                // docs/spec/sync/peers.yaml, Released
+                // docs/spec/sync/peers.yaml, Overlaid
                 if held.is_none() && !inserted {
                     let mut row = value::Shared::from(&Value::Object(fields));
                     bound = self.fields_overlay(table, id, &mut row, kept_ids)?;
@@ -347,7 +347,7 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/ids.md, Reached
+    /// docs/spec/sync/peers.yaml, Overlaid; docs/spec/storage/ids.md, Reached
     fn room_written(
         &self,
         (table, id): (&str, &str),
@@ -385,7 +385,7 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Overlaid
     fn room_landed_copy(
         &self,
         (table, id): (&str, &str),
@@ -419,7 +419,7 @@ impl Txn<'_> {
         Ok((document.cloned(), false))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     pub(super) fn room_rowed(&self, table: &str, id: &str) -> Result<bool, StorageError> {
         Ok(self.origin_standing(table, id)?.rowed.is_some())
     }
@@ -454,7 +454,7 @@ impl Txn<'_> {
         Ok(projected)
     }
 
-    /// docs/spec/sync/peers.yaml, Scope, Released
+    /// docs/spec/sync/peers.yaml, Scope, Switched
     pub(super) fn room_rowing(&self, table: &str, id: &str) -> Result<Vec<String>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
@@ -481,7 +481,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.room_kept(&identity, (table, id)))
     }
 
-    /// docs/spec/sync/peers.yaml, Scope, Released
+    /// docs/spec/sync/peers.yaml, Scope, Walked
     pub(super) fn room_stands(&self, table: &str, row: &str) -> Result<bool, StorageError> {
         self.room_filed(table, row, &|id| {
             Ok(self.origin_standing(table, id)?.stands() || self.room_kept(table, id)?)
@@ -542,7 +542,7 @@ impl Txn<'_> {
         if before.rowed.is_none() && !holds {
             return Ok(false);
         }
-        // docs/spec/sync/peers.yaml, Released
+        // docs/spec/sync/peers.yaml, Overlaid
         if projection
             .as_ref()
             .is_none_or(|projection| projection.head.is_none())
@@ -566,7 +566,7 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/layout.md, `RoomKeys`
+    /// docs/spec/sync/peers.yaml, Replaced; docs/spec/storage/layout.md, `RoomKeys`
     pub(super) fn room_rows(&self, rooms: &[String]) -> Result<Unswitched, StorageError> {
         if !self.rooms_rowed()? {
             return Ok(Unswitched::default());
@@ -631,7 +631,7 @@ fn collaborative(
     Ok(())
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Overlaid
 enum Base {
     Landed((Object, f64)),
     Inserted((Object, f64)),
@@ -675,12 +675,12 @@ fn added(held: Option<&Value>, sum: i64) -> Value {
     })
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Overlaid
 fn rowed(projection: Option<&Projection>) -> bool {
     projection.is_some_and(|projection| projection.standing.rowed.is_some())
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Overlaid
 fn shown(
     fields: &mut Object,
     kinds: &[crate::types::MergeFieldDef],

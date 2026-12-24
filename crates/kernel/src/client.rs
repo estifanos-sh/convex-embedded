@@ -256,7 +256,7 @@ impl Client {
         self.driver.home(watches.turn(now), asked);
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Enrolled; docs/spec/sync/pages.yaml, Unreturned,
+    /// docs/spec/sync/peers.yaml, Status, Enrolled; docs/spec/sync/pages.yaml, Unreturned,
     /// Rewritten
     pub(crate) fn placed(
         &mut self,
@@ -401,7 +401,7 @@ impl Client {
         self.driver.connected()
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Answered
     pub(crate) fn paged(&self) -> Option<&dyn storage::room::Covers> {
         self.connected().then_some(self)
     }
@@ -1169,7 +1169,7 @@ pub(crate) fn exited(exit: &RemoteExit) -> Failure {
 }
 
 impl storage::room::Covers for Client {
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Answered
     fn covers(&self, page: &str) -> bool {
         self.driver.covers(page)
     }

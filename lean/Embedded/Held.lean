@@ -4,7 +4,7 @@ import Embedded.RoomOrder
 /-!
 # A member's held view of a field
 
-The executable model of `docs/spec/sync/peers.yaml, Placed`, `Released` and `Waited` over any
+The executable model of `docs/spec/sync/peers.yaml, Placed`, `Status` and `Waited` over any
 kind whose records fold over a state, instantiated below for every kind a session holds: a list's,
 a set's and a tree's items on Register's tree fold (`fstep`, section (f); a list's item and a
 set's member are nodes put at the root), its item floors ranking one principal's framed moves
@@ -19,9 +19,9 @@ rank order `(stamp, author, counter)`; its view is kept step by step:
 
 - an own write folds over the view (its stamp absorbs every one the member holds, `Stamp`);
 - a placed frame folds in at its rank, the records it ranks below folded again after it, once
-  its author's status has answered here; until then it is held out of the view (`Released`);
+  its author's status has answered here; until then it is held out of the view (`Status`);
 - a status answered (`decide`): every record of its author held out enters at its rank;
-- a landing (`Released`) takes the deployment's new head, and the records it admitted or refused
+- a landing (`Status`) takes the deployment's new head, and the records it admitted or refused
   leave the pending list.
 
 `view_sound` proves the view after every step equals a fold of the pending records in rank order

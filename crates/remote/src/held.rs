@@ -130,7 +130,7 @@ impl Chunks {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Indexed, Released
+/// docs/spec/sync/peers.yaml, Indexed, Status
 #[derive(Clone, Debug)]
 pub struct Named {
     pub writer: String,
@@ -240,7 +240,7 @@ impl Code {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Released, Indexed, Moved; docs/spec/sync/reclaim.yaml, Sealed
+/// docs/spec/sync/peers.yaml, Markers, Indexed, Moved; docs/spec/sync/reclaim.yaml, Sealed
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Admission {
     pub ready: Option<u64>,
@@ -916,7 +916,7 @@ struct Hold {
     row: Option<(u128, Arc<Value>, Option<Respelled>)>,
     /// docs/spec/fields/log.yaml, Reseeded, Flipped
     seeded: Seeded,
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Status
     statused: Vec<(Writer, Option<Status>, Admission)>,
     /// docs/spec/fields/log.yaml, Flipped
     flips: Layer<i64, (Code, u64)>,
@@ -938,16 +938,16 @@ struct Hold {
 struct Roomed {
     /// docs/spec/sync/link.yaml, Folded
     records: BTreeMap<Dot, (Writer, Option<u64>)>,
-    /// docs/spec/sync/peers.yaml, Tied, Released
+    /// docs/spec/sync/peers.yaml, Tied, Status
     told: BTreeSet<(u64, Dot)>,
-    /// docs/spec/sync/peers.yaml, Tied, Released
+    /// docs/spec/sync/peers.yaml, Tied, Status
     writers: BTreeMap<Writer, usize>,
-    /// docs/spec/sync/peers.yaml, Tied, Released
+    /// docs/spec/sync/peers.yaml, Tied, Status
     unnamed: Layer<Writer, ()>,
 }
 
 impl Roomed {
-    /// docs/spec/sync/peers.yaml, Tied, Released
+    /// docs/spec/sync/peers.yaml, Tied, Status
     fn place(&mut self, dot: Dot, writer: Writer) {
         let known = self.writers.contains_key(&writer);
         let was = self.records.insert(dot, (writer, None));
@@ -967,7 +967,7 @@ impl Roomed {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Tied, Released
+    /// docs/spec/sync/peers.yaml, Tied, Status
     fn release(&mut self, writer: Writer) {
         if let Some(count) = self.writers.get_mut(&writer) {
             *count = count.saturating_sub(1);
@@ -978,7 +978,7 @@ impl Roomed {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Tied, Released
+    /// docs/spec/sync/peers.yaml, Tied, Status
     fn tell(&mut self, dot: Dot, ts: u64) {
         if let Some((_, told @ None)) = self.records.get_mut(&dot) {
             *told = Some(ts);
@@ -986,7 +986,7 @@ impl Roomed {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Tied, Released
+    /// docs/spec/sync/peers.yaml, Tied, Status
     fn take(&mut self, dot: Dot) {
         if let Some((writer, told)) = self.records.remove(&dot) {
             if let Some(ts) = told {
@@ -996,7 +996,7 @@ impl Roomed {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Tied, Released
+    /// docs/spec/sync/peers.yaml, Tied, Status
     fn telling(&self) -> bool {
         !self.told.is_empty()
     }
@@ -1241,7 +1241,7 @@ pub struct Held {
     admitted: BTreeMap<Writer, u64>,
     /// docs/spec/sync/reclaim.yaml, Owners
     passed: Passed,
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Status
     drained: BTreeSet<String>,
     /// docs/spec/sync/pages.yaml, Applied
     retracting: BTreeSet<(u64, String, i64)>,
@@ -1573,7 +1573,7 @@ impl Held {
         names.into_iter().cloned().collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Tied, Released
+    /// docs/spec/sync/peers.yaml, Tied, Status
     #[must_use]
     pub fn placing(&self, name: &str) -> bool {
         self.fields.get(name).is_some_and(|holding| {
@@ -2374,7 +2374,7 @@ impl Held {
         Ok(self.unkeyed(name, unkeyed))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Status
     fn prior<'s>(
         &mut self,
         name: &str,
@@ -2731,7 +2731,7 @@ impl Held {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released; docs/spec/sync/link.yaml, Folded
+    /// docs/spec/sync/peers.yaml, Status; docs/spec/sync/link.yaml, Folded
     fn statuses(
         &mut self,
         fields: &mut Fields,
@@ -2890,7 +2890,7 @@ impl Held {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Status
     fn told(&self, source: &Self, fields: &mut Fields) -> Out<Vec<(String, Dot)>> {
         let mut left = Vec::new();
         for name in self.dirty.iter().flatten() {
@@ -3411,7 +3411,7 @@ fn landing(
     Ok(unkeyed)
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Status
 fn statused(
     holding: &mut Hold,
     held: &mut Field,

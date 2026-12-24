@@ -768,7 +768,7 @@ impl Txn<'_> {
         Ok(result)
     }
 
-    /// docs/spec/storage/ids.md, Reached; docs/spec/sync/peers.yaml, Released
+    /// docs/spec/storage/ids.md, Reached; docs/spec/sync/peers.yaml, Committed
     pub(super) fn rows_write<'b>(
         &self,
         batch: &'b mut WriteBatch<'_>,

@@ -262,7 +262,7 @@ pub(crate) struct Rooms {
     custodied: Option<i64>,
     /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/storage/end.md, Failed
     unanswered: Unanswered,
-    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/end.md, Failed
+    /// docs/spec/sync/peers.yaml, Committed; docs/spec/storage/end.md, Failed
     unshown: Moved,
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/ids.yaml, Owner
     #[cfg(feature = "counters")]
@@ -283,7 +283,7 @@ impl Rooms {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released; docs/spec/principles.yaml, Cost
+    /// docs/spec/sync/peers.yaml, Lent; docs/spec/principles.yaml, Cost
     fn event<T>(
         &mut self,
         store: &storage::Step<'_>,
@@ -500,7 +500,7 @@ impl Rooms {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Released
+    /// docs/spec/sync/peers.yaml, Room, Overlaid
     fn leave(&mut self, step: &storage::Step<'_>, scope: &Scope) -> Result<(), StorageError> {
         let moved = self.unseat(step, scope)?;
         self.unshown.join(moved);
@@ -552,7 +552,7 @@ impl Rooms {
         Ok((stream, moved))
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Released
+    /// docs/spec/sync/peers.yaml, Room, Overlaid
     fn unseat(&mut self, store: &storage::Step<'_>, scope: &Scope) -> Result<Moved, StorageError> {
         let Some(room) = self.held.lend(scope) else {
             return Ok(Moved::default());
@@ -723,7 +723,7 @@ impl Rooms {
         self.decided(store, principal, Some((mutation_id, rejected)), framed)
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Carried
+    /// docs/spec/sync/peers.yaml, Unproved, Carried
     pub(crate) fn refused(
         &mut self,
         store: &storage::Step<'_>,

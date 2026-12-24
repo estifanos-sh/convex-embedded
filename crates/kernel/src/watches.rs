@@ -554,7 +554,7 @@ impl Watches {
         self.reach(change, outbox)
     }
 
-    /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/sync/peers.yaml, Released
+    /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/sync/peers.yaml, Committed
     pub(crate) fn placed(
         &mut self,
         rows: &[(String, String)],

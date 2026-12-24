@@ -23,7 +23,7 @@ is one writer here (`Chain`). Every frame of the room is the room principal's, w
 store framed it (`seenOf`).
 
 The input is one room's fold (`OneRoom`): a frame of another room keeps its own key and lends no
-rank (`rooms_apart`). A row's switch at its answer (`peers.yaml, Released`) refolds the records
+rank (`rooms_apart`). A row's switch at its answer (`peers.yaml, Switched`) refolds the records
 still pending over the fresh answer; a key is a function of the room and the pending set
 (`key_perm`), so the switch moves none.
 

@@ -5,7 +5,7 @@ use super::{
     Seat, StorageError, Stream, Value, Writer, filed, frames, units,
 };
 
-/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Released
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Switched
 #[cfg(feature = "counters")]
 pub static LANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -229,7 +229,7 @@ impl Rooms {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     pub(crate) fn landed(
         &mut self,
         store: &storage::Step<'_>,
@@ -371,7 +371,7 @@ impl Rooms {
         Ok(claiming)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Replaced
     pub(crate) fn down(&mut self, store: &storage::Step<'_>) -> Result<Moved, StorageError> {
         if self.held.is_empty() {
             return Ok(Moved::default());
@@ -382,7 +382,7 @@ impl Rooms {
             .map(|scope| remote::link::room::named(&scope.ordered()))
             .collect();
         self.event(store, None, |event, streams, _| {
-            // docs/spec/sync/peers.yaml, Released, Departed
+            // docs/spec/sync/peers.yaml, Replaced, Departed
             let mut unswitched = event.unswitch(&rooms)?;
             let mut moved = Moved::default();
             for (scope, stream) in streams.iter_mut() {

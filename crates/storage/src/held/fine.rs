@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Released
+//! docs/spec/sync/peers.yaml, Left
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

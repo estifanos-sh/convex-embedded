@@ -82,7 +82,7 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.queued_frames(mutation_id))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Own
     pub fn answered(
         &self,
         room: &str,
@@ -107,7 +107,7 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.room_projected(rows))
     }
 
-    /// docs/spec/sync/peers.yaml, Scope, Released
+    /// docs/spec/sync/peers.yaml, Scope, Switched
     pub fn rowing(&self, table: &str, id: &str) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.room_rowing(table, id))
     }
@@ -118,7 +118,7 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.room_links(room, table, id))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Walked
     #[cfg(feature = "counters")]
     pub fn units(&self, table: &str, row: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| {
@@ -134,12 +134,12 @@ impl Rooms<'_> {
             .read(|txn| Ok(txn.origin_standing(table, id)?.foreign()))
     }
 
-    /// docs/spec/sync/peers.yaml, Scope, Released
+    /// docs/spec/sync/peers.yaml, Scope, Walked
     pub fn stands(&self, table: &str, row: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| txn.room_stands(table, row))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Overlaid
     pub fn states(
         &self,
         rows: &[(String, String)],

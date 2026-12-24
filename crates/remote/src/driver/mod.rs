@@ -642,7 +642,7 @@ impl RemoteDriver {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Status
     pub fn placed(&mut self, turn: Turn<'_>, held: Vec<storage::PlacedHeld>) {
         let Turn { now, names } = turn;
         if !held.is_empty() {
@@ -987,7 +987,7 @@ impl RemoteDriver {
         self.rows.awake(key)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Answered
     #[must_use]
     pub fn covers(&self, key: &str) -> bool {
         self.rows.covers(key)

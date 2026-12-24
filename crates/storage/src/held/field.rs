@@ -895,7 +895,7 @@ impl Field {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Left
     pub fn forget(&mut self, dot: Dot) -> Result<(), StorageError> {
         match self {
             Self::Text(chars) => match dot.owned() {

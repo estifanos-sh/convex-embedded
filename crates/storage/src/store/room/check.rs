@@ -614,7 +614,7 @@ impl Room {
         self.log.first()
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Kept
     #[must_use]
     pub fn past(&self, author: Author, turn: u32) -> bool {
         turn.checked_add(1).is_some_and(|next| {

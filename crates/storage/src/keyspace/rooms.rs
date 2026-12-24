@@ -1,6 +1,6 @@
-//! docs/spec/sync/peers.yaml, Room, Checked, Forked, Ranked, Released;
+//! docs/spec/sync/peers.yaml, Room, Checked, Forked, Ranked, Committed, Stored, Kept;
 //! docs/spec/storage/durability.md, Marker; docs/spec/sync/auth/partitions.yaml, Clear;
-//! docs/spec/sync/peers.yaml, Released
+//! docs/spec/sync/peers.yaml, Committed
 //! docs/spec/storage/layout.md, `RoomKeys`
 
 use super::Keys;
@@ -16,7 +16,7 @@ const FRAMED: i64 = 1;
 const BY_ROW: u8 = 0;
 /// docs/spec/storage/layout.md, `RoomKeys`
 const BY_ROOM: u8 = 1;
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Kept
 const OWED: i64 = 2;
 
 #[cold]
@@ -89,7 +89,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Own
     pub(crate) fn room_answered(
         &mut self,
         identity: &str,
@@ -118,7 +118,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Kept
     pub(crate) fn room_verdict(
         &self,
         identity: &str,
@@ -154,7 +154,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Released
+    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Switched
     pub(crate) fn room_switch(
         &mut self,
         identity: &str,
@@ -184,7 +184,7 @@ impl Keys<'_> {
         self.held(&prefix)
     }
 
-    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Released
+    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Switched
     pub(crate) fn room_rowed(
         &mut self,
         identity: &str,
@@ -222,7 +222,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Room, Released
+    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Room, Switched
     pub(crate) fn room_unrow(&mut self, identity: &str, room: &str) -> Result<(), StorageError> {
         let Some(ordinal) = self.name(Kind::Room, room)? else {
             return Ok(());
@@ -253,7 +253,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Released, Scope
+    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Switched, Scope
     pub(crate) fn room_rowing(
         &self,
         identity: &str,
@@ -324,7 +324,7 @@ impl Keys<'_> {
         Ok(rowed)
     }
 
-    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Released
+    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Replaced
     pub(crate) fn room_unswitch(
         &mut self,
         identity: &str,
@@ -446,7 +446,7 @@ impl Keys<'_> {
         Ok(stored)
     }
 
-    /// docs/spec/sync/peers.yaml, Forked, Released
+    /// docs/spec/sync/peers.yaml, Forked, Committed
     pub(crate) fn room_own(
         &self,
         identity: &str,

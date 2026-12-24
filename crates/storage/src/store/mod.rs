@@ -156,7 +156,7 @@ pub struct EmbeddedStore {
     entropy: Guarded<value::Entropy>,
     lease: Guarded<[u8; 16]>,
     session: Guarded<([u8; 16], u32)>,
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Walked
     rowed: Guarded<Option<bool>>,
     driver: Driver,
     identity_key: Guarded<std::sync::Arc<str>>,

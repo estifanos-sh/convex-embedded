@@ -153,7 +153,7 @@ Needed:
     earlier queued push left, or the deployment's copy), and a frame a room keeps unreleased, this
     device's or another member's, which names that room's audience; each read from the store at each load as Owes is,
     so its room stays seated until the transition's landing reaches it (sync/peers.yaml,
-    Released, Departed); or an
+    Switched, Departed); or an
     invite or join of it (sync/keys.yaml, Invited). It stays needed until the keys load again. Only a needed audience is
     seated as a room (sync/peers.yaml, Room), seated in the step it comes to be needed, whatever
     the keys keep, a step seating again only the audiences whose seat the keys changed, and read

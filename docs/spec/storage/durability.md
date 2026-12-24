@@ -80,7 +80,7 @@ it beside it and, for an own frame, whether its record's answer is owed, the rec
 place as the frame is decided and dropped once it holds neither. The room's signed facts (a
 membership delete, a proof of least cut, a unit's last landing) are kept the same way, each under
 its own key. The records the decisions since a room's last render changed are kept in the commit
-that renders the rows they moved (sync/peers.yaml, Released). An open takes the facts again,
+that renders the rows they moved (sync/peers.yaml, Committed). An open takes the facts again,
 then the frames in author and turn order, then the landings of the units those frames write over
 them, one point read a unit, so the room's order, its conviction index and its own turns stand
 as they stood, it reads what the room holds and never its history, and nothing that decides a

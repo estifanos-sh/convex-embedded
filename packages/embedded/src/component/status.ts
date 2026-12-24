@@ -1,6 +1,6 @@
 import { type PropertyValidators, v } from "convex/values";
 
-import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
+import type { Indexed, Moved, Markers } from "../../../../docs/spec/sync/peers.yaml";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
 
 export const statusValidator = () =>
@@ -24,7 +24,7 @@ export const statusAnswerValidator = () =>
     next: v.optional(nextValidator()),
   });
 
-/** {@link Ahead}, {@link Wait}, {@link Released} */
+/** {@link Ahead}, {@link Wait}, {@link Markers} */
 export const markersValidator = <Id extends PropertyValidators>(id: Id) =>
   v.object({
     markers: v.array(

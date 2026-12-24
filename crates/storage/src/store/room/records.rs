@@ -16,7 +16,7 @@ pub const PROVED: u8 = 1;
 /// docs/spec/sync/peers.yaml, Superseded
 pub type Place = (String, String, String);
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Verdict
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Rejected([u8; 64]),
@@ -43,7 +43,7 @@ impl Verdict {
     }
 }
 
-/// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Released
+/// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Committed
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
     pub author: u64,
@@ -75,7 +75,7 @@ impl Keep {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Replaced
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Unswitched {
     pub rooms: std::collections::BTreeMap<String, Vec<(String, String)>>,
@@ -253,7 +253,7 @@ impl Order<'_, '_> {
     }
 
     /// docs/spec/storage/durability.md, Savepoint;
-    /// docs/spec/sync/peers.yaml, Room, Forked, Released
+    /// docs/spec/sync/peers.yaml, Room, Forked, Committed
     pub fn restore(
         &mut self,
         stored: &Stored,
@@ -404,7 +404,7 @@ impl Order<'_, '_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Committed
     #[must_use]
     pub fn met(&self) -> BTreeSet<(String, String)> {
         let units: BTreeSet<&crate::room::UnitKey> =

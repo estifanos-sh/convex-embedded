@@ -766,7 +766,7 @@ pub(crate) struct PushLane {
     pub(crate) asked: Option<u64>,
     /// docs/spec/mutations/admission.yaml, Asked
     unasked: Option<u64>,
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Status
     placed: Vec<storage::PlacedHeld>,
     /// docs/spec/sync/peers.yaml, Dropped
     left: Vec<storage::LeftHeld>,
@@ -1266,7 +1266,7 @@ impl PushLane {
         self.watch.withholding()
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Status
     pub(crate) fn place(&mut self, held: Vec<storage::PlacedHeld>) {
         for placed in &held {
             self.watch.rejoin(&placed.field);

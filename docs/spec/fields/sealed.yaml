@@ -528,7 +528,7 @@ Quoted:
     only as its envelope and a keyless one's as the plaintext it already stores. Of the device's
     records only that revision holds it, in its encrypted files (storage/cipher.md), and no frame
     carries it to a peer: a verdict names its frame and nothing of the answer (sync/peers.yaml,
-    Released), and a room's frame holds no revision (sync/peers.yaml, Projected).
+    Verdict), and a room's frame holds no revision (sync/peers.yaml, Projected).
   from:
     [
       Opened,

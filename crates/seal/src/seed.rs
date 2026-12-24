@@ -46,7 +46,7 @@ impl Seed {
         signing.sign(&digest.finish()).to_bytes()
     }
 
-    /// docs/spec/sync/seal.yaml, Devices; docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/seal.yaml, Devices; docs/spec/sync/peers.yaml, Verdict
     #[must_use]
     pub fn said(&self, statement: &[u8]) -> [u8; 64] {
         use ed25519_dalek::Signer as _;
@@ -70,7 +70,8 @@ fn statement_digest(statement: &[u8]) -> [u8; 32] {
     digest.finish()
 }
 
-/// docs/spec/sync/seal.yaml, Devices, Verified; docs/spec/sync/peers.yaml, Released; docs/spec/sync/keys.yaml, Strict
+/// docs/spec/sync/seal.yaml, Devices, Verified; docs/spec/sync/peers.yaml, Verdict;
+/// docs/spec/sync/keys.yaml, Strict
 #[must_use]
 pub fn said_by(key: &[u8; 32], statement: &[u8], signature: &[u8; 64]) -> bool {
     verified(key, &statement_digest(statement), signature)

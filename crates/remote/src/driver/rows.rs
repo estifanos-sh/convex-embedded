@@ -181,7 +181,7 @@ pub(crate) struct HeldPage {
     landed: bool,
     /// docs/spec/queries/watches.yaml, Late
     pace: Pace,
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     switch: Switch,
     /// docs/spec/sync/remote.yaml, Opened
     currency: Currency,
@@ -199,7 +199,7 @@ struct Slotted {
     sent: Option<value::Digest>,
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Switched
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Switch {
     #[default]
@@ -221,7 +221,7 @@ impl Switch {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     const fn stand(&mut self) -> bool {
         let owed = matches!(self, Self::Owed);
         if owed {
@@ -1125,7 +1125,7 @@ pub(crate) struct RowsLane {
     owed: bool,
     /// docs/spec/queries/watches.yaml, `StoreRefused`
     refusing: BTreeMap<Arc<str>, (Vec<u8>, Option<String>)>,
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     landing: BTreeSet<Arc<str>>,
     /// docs/spec/sync/remote.yaml, Watched
     answered: usize,
@@ -1709,13 +1709,13 @@ impl RowsLane {
         Self::page_id(key).is_some_and(|page_id| self.counts(page_id))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     fn switch(&self, key: &str) -> Option<Switch> {
         let page = self.pages.get(Self::page_id(key)?)?;
         Some(page.switch)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Answered
     pub(crate) fn covers(&self, key: &str) -> bool {
         self.switch(key) == Some(Switch::Landed) && !self.dormant(key)
     }
@@ -4615,7 +4615,7 @@ impl RowsLane {
         self.seen = results.latest();
     }
 
-    /// docs/spec/sync/peers.yaml, Released; docs/spec/sync/link.yaml, Results
+    /// docs/spec/sync/peers.yaml, Switched; docs/spec/sync/link.yaml, Results
     fn stands_again(&mut self, session: &mut Session) {
         for query in session.base.take_stood() {
             for page_id in Self::queried(&self.watching, query) {
@@ -4960,7 +4960,7 @@ impl RowsLane {
         }))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     fn land_held(
         &mut self,
         session: &Session,

@@ -796,7 +796,7 @@ Watched:
     the store moved, runs again. A remote turn's row of a table some watch scanned or paged is read
     back whole, so a write that moves it into a window a watch read reaches that watch, while a
     change of collaborative fields alone travels without it; the rooms' rendered rows reach the
-    watches that read them (sync/peers.yaml, Released). A run publishes its answer unless it is the
+    watches that read them (sync/peers.yaml, Committed). A run publishes its answer unless it is the
     one last published or the watch holds it while the run loads for the deployment's
     (queries/watches.yaml, Holds); a sealed file's URL waited on a key re-runs the watches when it
     loads (fields/sealed.yaml, Served).
@@ -806,7 +806,7 @@ Watched:
       queries/watches.Holds,
       queries/watches.Paged,
       queries/watches.Unreturned,
-      sync/peers.Released,
+      sync/peers.Committed,
       fields/sealed.Served,
     ]
 

@@ -35,7 +35,7 @@ pub struct LeftHeld {
     pub landed: bool,
 }
 
-/// docs/spec/sync/peers.yaml, Released, Enrolled, Dropped
+/// docs/spec/sync/peers.yaml, Committed, Enrolled, Dropped
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rendered {
     pub moved: bool,

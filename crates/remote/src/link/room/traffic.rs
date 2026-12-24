@@ -229,7 +229,7 @@ impl Stream {
             .0)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Own
     pub fn answered(&mut self, principal: Principal) -> Result<Moved, storage::StorageError> {
         Ok(self
             .order(None, |room, _| {

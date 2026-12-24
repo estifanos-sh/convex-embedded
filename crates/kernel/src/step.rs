@@ -250,13 +250,13 @@ impl Core {
         self.answer_waiters(now, waiters);
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Replaced
     pub(super) fn down(&mut self, now: Time) {
         let moved = self.peers.down(&self.store, &mut self.broken);
         self.rendered(now, moved);
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Ranked
+    /// docs/spec/sync/peers.yaml, Committed, Ranked
     pub(super) fn rendered(&mut self, now: Time, moved: Moved) -> bool {
         let rendered = !moved.is_empty();
         match &mut self.client {

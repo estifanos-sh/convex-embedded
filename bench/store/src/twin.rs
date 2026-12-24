@@ -1095,7 +1095,7 @@ impl<'a> System<'a> {
         self.hold(d, "own view after its rank")
     }
 
-    /// docs/spec/sync/peers.yaml, Released: every other device's newest record placed at device
+    /// docs/spec/sync/peers.yaml, Switched: every other device's newest record placed at device
     /// `d` under its writer and room rank, then each dropped, as a switched row's held cell drops
     /// the foreign records standing there; the drops alone are measured.
     fn switched(&mut self, d: usize) -> Result<(), Failure> {
@@ -3816,7 +3816,7 @@ fn beside(current: Writer) -> Out<(Held, Fields, i64, Page)> {
 }
 
 /// The co-member's records a field still shows over its chunks, its room having told the one placed
-/// there landed, once chunks read past it land (docs/spec/sync/peers.yaml, Released).
+/// there landed, once chunks read past it land (docs/spec/sync/peers.yaml, Status).
 fn over(reached: Reached) -> Out<usize> {
     let current = Writer::replica("twin left current");
     let next = Writer::replica("twin left next");

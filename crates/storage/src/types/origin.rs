@@ -35,7 +35,7 @@ impl IdentityState {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Overlaid
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Rowed {
     Shown(Whose),
@@ -43,7 +43,7 @@ pub(crate) enum Rowed {
     Withheld,
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Overlaid
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Residue {
     pub rowed: Option<Rowed>,
@@ -139,7 +139,7 @@ pub(crate) enum Origin {
     PushEnvelope(Vec<u8>),
     Threshold(i64),
     Marker,
-    /// docs/spec/sync/pages.yaml, Rejected; docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/pages.yaml, Rejected; docs/spec/sync/peers.yaml, Overlaid
     RemoteProjection {
         head: Option<RowHead>,
         row: Option<value::Value>,

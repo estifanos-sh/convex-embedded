@@ -114,7 +114,7 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Overlaid
     pub(super) fn origin_remote_projection_write(
         &self,
         head: &RowHead,
@@ -207,7 +207,7 @@ impl Txn<'_> {
             .is_some_and(|(_, deleted)| deleted))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Overlaid
     pub(super) fn origin_base_capture(
         &self,
         table: &str,
@@ -234,7 +234,7 @@ impl Txn<'_> {
         self.origin_landed_keep(table, local_id, &head, (standing, &units))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Overlaid
     pub(super) fn origin_landed_keep(
         &self,
         table: &str,
@@ -308,7 +308,7 @@ impl Txn<'_> {
         record.map_or(Ok(None), |record| projected(&record))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Overlaid
     pub(super) fn origin_projections(
         &self,
         rows: &[(&str, &str)],
@@ -335,7 +335,7 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Overlaid
     pub(super) fn origin_standing(
         &self,
         table: &str,
@@ -352,7 +352,7 @@ impl Txn<'_> {
         Ok(standing.unwrap_or_default())
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Landed
+    /// docs/spec/sync/peers.yaml, Switched, Landed
     pub(super) fn origin_room(
         &self,
         table: &str,
@@ -472,7 +472,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Landed
+    /// docs/spec/sync/peers.yaml, Switched, Landed
     pub(in super::super) fn origin_units_drop(
         &self,
         table: &str,
@@ -518,7 +518,7 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Overlaid
     pub(super) fn origin_standing_write(
         &self,
         (table, local_id): (&str, &str),
@@ -572,7 +572,7 @@ impl Txn<'_> {
         self.origin_rowed_add(delta)
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Landed
+    /// docs/spec/sync/peers.yaml, Walked, Landed
     fn origin_rowed_add(&self, delta: i64) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver
@@ -582,7 +582,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Released; docs/spec/sync/pages.yaml, Applied
+    /// docs/spec/sync/peers.yaml, Overlaid; docs/spec/sync/pages.yaml, Applied
     pub(super) fn origin_landed(projection: Option<&Projection>) -> Option<Value> {
         let Some(Projection {
             head: Some(_),
@@ -680,7 +680,7 @@ impl Txn<'_> {
         Ok(Some(accepted))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Overlaid
     pub(super) fn origin_base_forget(
         &self,
         table: &str,

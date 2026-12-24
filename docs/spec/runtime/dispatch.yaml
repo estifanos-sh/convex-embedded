@@ -492,7 +492,7 @@ Readback:
     since. A row of a table the store does not replicate is a local edit, except a file's `_storage`
     row, which is one only while its upload is not yet bound to a hosted id (files/upload.yaml,
     Bind). Whether a row is a local edit, as one a room's render layers over its landed copy is
-    (sync/peers.yaml, Released), is asked of the store once and again only once a write of this
+    (sync/peers.yaml, Overlaid), is asked of the store once and again only once a write of this
     device reaches it or while it is one, each a probe of the row's keys, never its value: a rerun
     reading R rows of which Δ were written asks of those Δ and the edits. A read the store could not
     answer defers to the result; else the run's value stands where a covered result agrees with it
@@ -504,7 +504,7 @@ Readback:
     [
       queries/watches.Overlay,
       queries/watches.OwnWrites,
-      sync/peers.Released,
+      sync/peers.Overlaid,
       files/upload.Bind,
       principles.Cost,
     ]

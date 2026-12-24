@@ -380,7 +380,7 @@ pub(crate) struct Commit {
     pub(crate) removed: Vec<(String, Value)>,
     /// docs/spec/runtime/kernel.yaml, Recorded
     pub(crate) moved: Vec<(String, String, Value)>,
-    /// docs/spec/sync/peers.yaml, Released, Ranked
+    /// docs/spec/sync/peers.yaml, Committed, Ranked
     pub(crate) rendered: remote::link::room::Moved,
 }
 

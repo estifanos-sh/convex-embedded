@@ -143,7 +143,7 @@ Rewritten:
     A row the store rewrites by anything but a page's own answer, or for which it loses what an
     answer handed beside the row (a capability spent or refused, fields/feeds.yaml, Unrevoked; the
     room units of a room left) or shows a room cell the next answer must switch, plain or
-    collaborative (sync/peers.yaml, Released), marks its fingerprint rewritten in each page listing
+    collaborative (sync/peers.yaml, Switched), marks its fingerprint rewritten in each page listing
     it, in the store and the page the driver holds alike, and a marked one skips nothing and is
     named by no read, so the page's next answer, whole at its snapshot (Watch), writes the
     deployment's row over the store's copy (CatchUp) and lands in the row's rooms, even where that
@@ -158,7 +158,7 @@ Rewritten:
       CatchUp,
       Applied,
       fields/feeds.Unrevoked,
-      sync/peers.Released,
+      sync/peers.Switched,
       principles.Deterministic,
       principles.Cost,
     ]

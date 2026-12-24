@@ -147,7 +147,7 @@ impl Order<'_, '_> {
         self.room.land(&number, &landed, marks.clone());
     }
 
-    /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Overlaid
     fn inserted(&self, reference: &Reference, (table, name): (&str, &str)) -> Option<String> {
         let (author, turn, cells) = self.room.cells(reference)?;
         let (unit, id) = cells.iter().find_map(|cell| {

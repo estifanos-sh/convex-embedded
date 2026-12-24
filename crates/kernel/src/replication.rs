@@ -658,7 +658,7 @@ impl Core {
         self.rendered(now, moved);
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     fn changed(&mut self, row: &remote::ChangedRow) {
         self.hosted.mapped(&row.table, &row.id);
         self.outbox
@@ -670,7 +670,7 @@ impl Core {
         self.peers.landed(&self.store, &row.table, &row.id);
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     fn unroomed(&mut self, now: Time) {
         let moved = self.peers.drive(
             &self.store,
@@ -680,7 +680,7 @@ impl Core {
         self.rendered(now, moved);
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Frame
+    /// docs/spec/sync/peers.yaml, Switched, Frame
     fn roomed(&mut self, row: &storage::RowKey) {
         self.peers.landed(&self.store, &row.table, &row.document_id);
     }

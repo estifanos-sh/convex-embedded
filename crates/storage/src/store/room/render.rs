@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Released, Ranked
+//! docs/spec/sync/peers.yaml, Overlaid, Ranked
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{self, Excluded, Unbounded};
@@ -10,7 +10,7 @@ use super::order::{Cell, CellKey, Room, RowKey, UnitKey, VISITED, WALKED, count,
 use crate::StorageError;
 use crate::room::{Motion, Order};
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Answered
 pub trait Covers {
     fn covers(&self, page: &str) -> bool;
 }
@@ -22,7 +22,7 @@ pub enum Whose {
     Foreign,
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Switched
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Switched {
     Marked,
@@ -39,7 +39,7 @@ pub struct Rendered {
     pub sum: i64,
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Overlaid
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shown {
     Landed,
@@ -73,7 +73,7 @@ pub struct Placed {
 /// docs/spec/sync/peers.yaml, Tied, Indexed, Placed
 pub type Framed = (sequence::Writer, Option<u32>, Vec<u8>, Option<u128>);
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Overlaid
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     Placed,
@@ -98,7 +98,7 @@ pub(super) fn note(
     }
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Overlaid
 #[derive(Clone, Debug, PartialEq)]
 pub struct Render {
     pub table: String,
@@ -109,7 +109,7 @@ pub struct Render {
     pub cells: Vec<(String, Shown)>,
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Overlaid
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowState {
     pub id: String,
@@ -118,7 +118,7 @@ pub struct RowState {
 }
 
 impl Room {
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Walked
     pub fn changed(&self) -> impl Iterator<Item = &CellKey> + '_ {
         self.moved.iter()
     }
@@ -141,7 +141,7 @@ impl Room {
             .take_while(move |cell| cell.unit.table == table && cell.unit.row == *row)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Overlaid
     fn fresh(&self, table: u32, row: &RowKey) -> bool {
         let low = UnitKey {
             table,
@@ -196,7 +196,7 @@ impl Room {
         !self.moved.is_empty()
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Walked
     pub fn took(&mut self, cell: &CellKey) -> Option<BTreeMap<(Author, u32, u32), Change>> {
         let changes = self.changes.remove(cell).unwrap_or_default();
         if self.unoffered.remove(cell) {
@@ -258,7 +258,7 @@ impl Room {
         saturate(sum)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Overlaid
     pub fn shown(&self) -> impl Iterator<Item = (Author, u32)> + '_ {
         self.frames
             .iter()
@@ -291,7 +291,7 @@ impl Room {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Overlaid
     #[must_use]
     pub fn standing(
         &self,
@@ -315,13 +315,13 @@ impl Room {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Overlaid
 type Op = (Author, u32, u32);
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Overlaid
 type Left = (Op, bool, Option<Value>);
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Overlaid
 #[derive(Clone, Copy, Debug, Default)]
 struct Carries {
     held: bool,
@@ -399,7 +399,7 @@ pub fn projected(
 }
 
 impl Order<'_, '_> {
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Committed
     #[must_use]
     pub fn rows(&self, again: &BTreeSet<(String, String)>) -> Vec<(String, String)> {
         let mut rows: BTreeSet<(String, String)> = again
@@ -415,7 +415,7 @@ impl Order<'_, '_> {
         rows.into_iter().collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Departed; docs/spec/storage/durability.md, Marker
+    /// docs/spec/sync/peers.yaml, Committed, Departed; docs/spec/storage/durability.md, Marker
     pub fn renders(
         &mut self,
         (tables, again): (&Tables, &BTreeSet<(String, String)>),
@@ -477,7 +477,7 @@ impl Order<'_, '_> {
         Ok(renders)
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Departed, Waited
+    /// docs/spec/sync/peers.yaml, Overlaid, Away, Departed, Waited
     pub fn showing(
         &mut self,
         (table, row): (&str, &str),
@@ -543,7 +543,7 @@ impl Order<'_, '_> {
         (shown, whose)
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Ranked; docs/spec/fields/conflicts.yaml, Siblings
+    /// docs/spec/sync/peers.yaml, Offered, Ranked; docs/spec/fields/conflicts.yaml, Siblings
     fn field_shown(&mut self, cell: &CellKey, switched: bool, walked: &mut u64) -> Shown {
         let me = self.room.me();
         if switched {
@@ -618,7 +618,7 @@ impl Order<'_, '_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Released
+    /// docs/spec/sync/peers.yaml, Ranked, Offered
     fn held_shown(&self, placed: &[Op], left: &[Left]) -> Shown {
         let room = &*self.room;
         let me = room.me();
@@ -656,7 +656,7 @@ impl Order<'_, '_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     fn held_switched(&mut self, cell: &CellKey, walked: &mut u64) -> Option<Shown> {
         let me = self.room.me();
         let (mut taken, mut dropped) = (Vec::new(), Vec::new());
@@ -711,7 +711,7 @@ impl Order<'_, '_> {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     pub fn unshowing(&mut self, table: &str, row: &str) {
         let Some(unit) = self.facts.unit(table, row, None, false) else {
             return;
@@ -740,7 +740,7 @@ impl Order<'_, '_> {
             .cloned()
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Walked
     #[must_use]
     pub fn holding(&self, tables: &Tables, table: &str, row: &str) -> bool {
         if !tables.contains_key(table) {

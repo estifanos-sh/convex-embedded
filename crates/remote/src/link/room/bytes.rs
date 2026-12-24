@@ -115,7 +115,7 @@ impl Stream {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Verdict
     pub fn read_incoming(
         &self,
         link: u32,

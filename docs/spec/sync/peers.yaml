@@ -100,7 +100,7 @@ Placed:
     A held record is one of its frame's writes to its row: it places with them, after the author's
     frame before it on the row, whether the frame's arrival, another frame's or the feed's wake, or
     a rejection's places them, and each record placed is held pending on its author's push
-    (Released) from the placement that placed it, a wake no placement answers handing it to the
+    (Status) from the placement that placed it, a wake no placement answers handing it to the
     replication driver at its next turn. A placed record folds over the view, its framed ops and the
     member's own, each at its stamp, standing against the floors the view carries
     (fields/conflicts.yaml, Framed), as the deployment's fold will, so no record folded is taken
@@ -530,209 +530,15 @@ Released:
     member's placed frame, renders at once, as a Convex optimistic update does
     (queries/watches.yaml, OwnWrites), and a rejection takes it back as an own rejection does, the
     record's cells going, its fields back to the deployment's last answer, and every other member's
-    unconfirmed cell on its rows standing over that answer again, its base that answer; the rejected
-    write's revision is kept once, on its author's device (mutations/revisions.yaml, Archive), and
-    no other member keeps a trace of it. Online a room row renders the deployment's answer under
-    this end's own pending writes (queries/watches.yaml, OwnWrites), offline the answer with the
-    frames this end places folded over it in rank order (Ranked), the render the switch model keeps,
-    each cell placed by its rank whatever order it arrived in (`lean/Embedded/RoomSwitch.lean`,
-    `place_sorted`, `run_sorted`, `render_view`). The render is what the device's reads see, and a
-    function of two inputs alone, never of what it wrote before (`View.fold_history_free`): the
-    row's landed copy, the deployment's last answer for it advanced by the applied records its
-    answers did not carry (sync/pages.yaml, Applied), which the store keeps once while any write
-    stands on the row, taken from the row as it stood before the first, and which every landing of
-    the row replaces; and the writes standing at its cells, each from its frame, whoever wrote it,
-    this end's own records and its own account's other devices' among them. Each plain field shows
-    the value of the write standing at its cell, else the landed copy's; the row is present where
-    the landed copy holds it, or a standing insert brought it whole from the image its frame
-    carries, until its hosted id lands (an answer's unit naming the insert's frame as a source
-    decides that frame at the row its minted id named too, so the row never shows twice), and no
-    delete of it stands and no departure (Departed) hides it, so a row two deletes
-    stand on stays gone while either does (`View.fold_delete_stays`); an own write equal to a
-    foreign one stands as any other write once that one leaves (`View.fold_equal_kept`); no value
-    is compared to infer who wrote it. A taken frame's record is kept in the commit that takes it,
-    for an open places it again and renders its rows; the decisions since the last render (the
-    frames a landing, a verdict, a conviction or a cut let go, the verdicts taken or retired, the
-    proofs and deletes held) and the renders of every row they and the taken frames moved are one
-    commit (storage/durability.md, Marker), so no crash cuts a render off and an open renders
-    again only the rows its undecided frames write; this end's own write is not rendered again
-    where it stands, for its commit wrote it; each collaborative field's cell files the field-log rows other
-    accounts' records stand placed with there as its writers' pending rows, as Placed files a
-    member's frame's rows, folded with the field whatever their rank (fields/conflicts.yaml,
-    Siblings), each render offering the store the rows placed there since the cell's last render
-    and the store keeping every offered row that has not filed: a row that cannot file yet kept by
-    what it waits on, its field's landing or the one row it names, and offered again when that
-    moves (a row of the same render filing, the cell's next render, or a feed of the field), and a
-    row offered while its application row does not show kept until a render shows it; a row a
-    verdict took back leaves what is kept and is asked of the deployment's log (fields/log.yaml,
-    Spent); a held field's cell offers the held records placed there since its last render, the
-    store keeping each it took among the field's own records, which its reopen reads back, and a
-    render whose row the store files nowhere offering every record standing there again at the
-    next, the room keeping no mirror of what the store filed: a write taken out of its cell
-    keeps, until the next render, whether a landing or a take-back took it and the row or record
-    it carried; and a count's cell adds over the landed copy's value the sums every record stands
-    placed with above its standing reset (Floored; fields/conflicts.yaml, Exact); a render reads
-    and writes the store for the cells its event moved, the rows placed or taken back at them
-    since their last render and the kept rows those wake, never every undecided row again, and
-    walks in memory the writes placed at or taken out of a collaborative cell since its last
-    render, which the room keeps the changes of until that render, never every write standing
-    there. The room's order is the store's, lent to each event's transaction, which takes, lands
-    or renders in it and keys its cells by the names the store numbers; an event the store refuses
-    drops the order with what it moved, that turn answers the refusal, and the next seat opens
-    the room again from the store as a reopen does, its links bringing again at their `hello` what
-    it held unkept: what the order holds in
-    memory is its undecided frames and the cells a write stands placed at, each with its landed
-    floor and source and its unit's marks, read from the store's landing in the event that opens
-    the cell and gone with the last write placed there; a landing is kept on its row in the
-    commit of the page that carried it, whether or not a room is seated, the one read at the
-    latest snapshot kept where two land, and a room seated then lands it again in its own event
-    (a row a landing's source inserted under its minted id keeps the marks under that id too),
-    and a frame that later writes there, a late relay among them, reads
-    it in the event that places it, one read a unit, so a frame its marks decided never shows; a
-    cell whose render an input moved since the last render keeps the change until that render,
-    whether or not a write stands there; the queries reading a row it moved run again in that turn. A row that shows another principal's room cell
-    (Room) moves to the deployment's copy at one event alone: the landing, for that row, of the
-    deployment's answer read at or past this end's reconnect, and at each reconnect the end runs
-    again, at or past the reconnect, the application's queries it holds, so the read shows what
-    those queries return online, the deployment's answer ruling (Projected): a row such a query returns lands and switches, and a row none of them returns any longer
-    is withheld (fields/disclosure.yaml, Withheld), its foreign cells leaving with that answer, so
-    each row a page holds and a shown foreign cell is on switches once each page holding it has
-    answered, returning it or not (`lean/Embedded/RoomSwitch.lean`, `withdrawn_hides`,
-    `reconnect_hides`). A page owes that landing from the
-    reconnect to its first answer after it, changed or not, and at no other answer, so a page whose
-    answers change nothing between reconnects lands no row and costs nothing; a landed row goes to
-    the rooms its own scope names (Scope) and the rooms whose render stands on it, which the store
-    keeps by row as each render leaves it, so a row with no document left still finds its room,
-    never to every room (principles.Cost). Reaching the deployment moves nothing, nor
-    does an answer read before the reconnect, so a row never renders an answer older than what it
-    showed, and moves once, from the room's value to the copy, under this end's own pending writes
-    (`reconnect_holds`, `switch_lands`, `switch_once`); a row held by a page whose answer since this
-    end's reconnect has committed takes no foreign cell: that commit owes a landing to the rows the
-    answer returned and those it withdrew, which marks each a foreign cell is on, changed or not,
-    before any query is published; and the first foreign cell placed on a row reads, in the step
-    that places it, whether a page holding the row has answered, which the driver alone keeps
-    (`answered_hides`, `place_work_else`). A marked row stays so until this end is offline, its
-    pages let go or not; a row none marked that no page holds has no answer to show, so a foreign
-    cell first placed there shows until a page answers it (`orders`). A room frame is decided at
-    each cell by the
-    mark of the snapshot that cell landed with (Snapshot) and by signed facts alone, its
-    author's `rejected` verdict, a proof (Checked) or a `Remove`, its held fields' cells as its
-    others, never by an end's history or by the writer markers below, so a
-    decided frame never places again, offline or online, whoever sends it, and no own record waits
-    on it (Waited; `decided_stays_gone`). Going offline, every held room frame the answer has not
-    decided places again, those a switch hid among them, so two ends holding one answer and one set
-    of frames render alike whatever each did online (`offline_replaces`, `offline_history_free`,
-    where revision 3, which kept a switched frame out for good, split an end that switched from one
-    that never did, `switch_heals`): a co-member's undecided write can so show again once as the
-    network drops, and a member whose writes never reach the deployment, a viewer whose writes the
-    application refuses among them, shows online only on a row no page of a member's holds, or until
-    such a page's first answer. A
-    foreign cell stays in a member's overlay until the deployment's row carries the value it shows
-    for its field (the fingerprint of the row with the cell is the deployment's, sync/pages.yaml,
-    Applied), each field released alone, or the author's verdict frame names the record `rejected`,
-    which takes its fields back to the deployment's last answer (sync/pages.yaml, Rejected). An
-    author sends a verdict frame only for a record rejected: an accepted record has none, the
-    deployment's answer releasing its cells, and every row its values name lands under the lineage
-    the frame names it by (storage/ids.md, First). A
-    `rejected` is its author's alone: signed by its device key (domain `sync/session-frame` under an
-    empty frame, then the record's author and turn), or carrying another frame the author signed at
-    the record's turn (Signed), and an end takes one only so, refusing the link that brings another
-    `identity`, so no member can take back what another wrote. On a room stream (Room) the author's device sends the record's
-    frame's `rejected` in the turn its own deployment's answer rejects the record, its frame leaving
-    that device's room order then, and keeps it beside the frame in the store, so a reopen decides
-    the frame again: the frame's author and turn, signed, under that same domain, as the room
-    verdict's tag and then the frame's digest, by a device key the room's logs seat under the
-    frame's author's account, its own or, for a restored device's predecessor, its successor's
-    (sync/keys.yaml, Slot); an end takes one only of a frame it holds, its body, its header alone or
-    waiting, faulting the link that brings a signature that does not verify, and relays no frame a
-    `rejected` decided. A rejection no member can prove to another, a carried record its
-    own deployment answered rejected (Carried), is decided at that end alone and sent on by none
-    of the session's links: the author's own verdict goes round once its deployment answers it
-    (mutations/admission.yaml, Asked); on a room stream the carrying device, a device of the
-    author's account, decides the record's frame in the turn the answer lands and signs and sends
-    its `rejected` as the author's own device would. A verdict goes round the tree once as it is heard and is then kept by no end in memory,
-    only as what the end decided of the frame it holds: the frame's record marked rejected with its
-    author's signature. A `rejected` stays past its frame's prune (Forked), as the
-    frame's author, turn and signature alone, until every device the room's logs seat, the
-    frame's author and the end aside, holds it: one it heard the verdict from, or one that said it
-    holds it. An end that takes a verdict a link brought, holds it already, or let its frame go and
-    takes that turn no more, answers that link `Holds` with the frame's author and turn, and a
-    verdict sent counts for nothing until that answer comes, for its bytes may never arrive (a link
-    closing after the send, a turn's handle unlinked as it drains), so a lost verdict is sent again
-    at the next link to that device and no end retires it before every seated device holds it. A
-    member away while it went round so learns it from any end at its next link, and what verdicts
-    an end holds grows with the frames it holds and the rejections some seated device does not yet
-    hold, a device seated and never linked holding every tombstone of the frames it held, never
-    with every rejection the room saw; an end that takes a frame again of which it
-    holds a verdict is decided by it again. One heard before its frame is kept only beside that frame waiting
-    at the end, one a frame, and goes round as the frame places; one whose frame the end neither
-    holds nor has waiting is dropped, for whoever streams the frame sends its verdict after it, so
-    what verdicts make an end hold is bounded by the frames it holds. A member's own record is
-    decided by its own deployment's answer alone: a link's verdict on it is not taken, kept or sent
-    on, so no link can take back, flag or settle what the member wrote. Every verdict an end sends
-    of a record it did not just hear is read from that one fact: after the frame on each link it
-    streams it on; as a link's `hello` shows the far end holds the frame, once to its device; and
-    in answer to a link's `Undecided`, the records whose cells the far end still shows, which each
-    end sends as a link opens, in pages of Convex's 8,192-item array bound, and as it places a
-    foreign frame, to each other link whose far end holds it, so an end that takes a frame from an
-    end that never held its verdict, while linked to one that does, learns it then; the answering
-    end looks up at most one page's records of each. A member away while a verdict went round so
-    learns it at its next link, and the exchange costs what the members still show and the
-    verdicts not yet held everywhere: nothing at rest. A write the deployment decided while a
-    member was away reaches it offline as its frame's signed header alone (Forked), so the member
-    shows it once its own read lands it.
-    A cell an answer does not carry stays over it and takes it as its base, and one on a row the
-    member did not hold shows over that row's first answer; a row another member's delete stands on
-    stays deleted while the deployment's answer carries it, mapped and with no document, as a
-    pending write stands over its row, the answer its base. Another member's field-log row stays
-    pending until the member's own read answers its dot, the feed's row or the log's answer that
-    none will land (fields/log.Spent), or its author's session closes; what names its ids is held
-    out until each row's own answer, as an own chain's dependents are. Five limits follow, each
-    accepted: offline, a rejected row stays shown until the member's own read answers it; a record
-    of this member's rejected under it is a Head, kept as a `rejected` revision whose text the
-    committed value holds; a dependent of a refused row of another member is held out until its own
-    answer, two renders, as an own chain's; deletes and marks on a refused or re-minted row of
-    another member do not carry over to what lands in its place; and the escape's duplicate (Return)
-    stays for inserts alone. On the principal's session, among its own account's devices, a held
-    field's placed record is pending on its author's status of the field, read with the push the
-    frame counted (Stamp): it is released once that status shows it
-    folded, or, where the writer holds no unfolded row, its push decided; released at a transition
-    whose chunks are current, the chunks that carry it land in the transition that takes it out, and
-    a refused one leaves at the status's transition. The frame names the writer and the push its
-    author's record goes in, as its author's store holds them at the commit that frames it, so a
-    writer rotated before that commit is the one asked, and its frame counts past that push by the
-    frames its author's earlier writers took (Stamp). The writer's markers read, beside the status
-    at its transition, names the push the writer is decided through, and a member keeps the latest
-    it read of each author: a frame of a push at or below it is decided, its record already in the
-    chunks or refused, and is not placed; one past it is placed, for no chunks the member holds can
-    carry it; and one whose author's status the member has not read is held out of the view until
-    that status answers it, then placed or released by it. A record moved to a fresh writer after
-    its frame went (sync/reclaim.Rotate) is never decided under the writer its frame names: the
-    deployment's answer naming the writer that succeeded it re-keys it to the fresh writer and
-    record (Moved). The markers read names a writer the deployment sealed (sync/reclaim.Sealed):
-    every placed record of it past its decided push never runs, so it leaves pending and the view,
-    in the transition that lands that read, and a later frame of it is not placed
-    (`lean/Embedded/Cut.lean`, `Peers.read`, `sealed_ends`). A status read answered while the
-    field's chunks wait on an own record's answer (sync/reclaim.Wait) is taken up with those chunks,
-    in the transition that lands them, never before: a record it decides is in no view while the
-    chunks that carry its fold are held back. On a room stream no status or marker decides a
-    frame: a held field's room frame is decided as its other cells are, by the mark its field's fold
-    writes and its chunk answer carries, and the signed facts alone (Marked), so a record the fold
-    has not taken in places and one it took in is in the chunks, one snapshot, and it waits on no
-    status offline.
-    Whether a room's render stands on any row of a partition is read once, so a device that holds no
-    room reads no row's room state.
-    A record that leaves pending, this device's own or another member's, folded by the deployment or
-    refused there, joins the landing at the current sequence, so every live client that saw it still
-    bases on it and its window names the leave; one record is shared by the landing and the retained
-    window, never copied, and a placed record held out of the view leaves nothing behind. The view
-    folds again only what the head left unlike the record's fold over it: the names it touched
-    (`lean/Embedded/Rerank.lean`, `depart_names`), and none where the head's floor held each of its
-    ops out (`fold_stuck`). An own record the deployment refused folds again every document it read,
-    for its fold over the head as it stood then, without the pending records it folded after, may do
-    none of what it did to the view (a node under a parent a record below it inserted). A row of a
-    table the store does not replicate, a file's `_storage` row among them, is no room's, so its
-    landing moves no room.
+    unconfirmed cell on its rows standing over that answer again, its base that answer. A foreign
+    cell stays in a member's overlay until the deployment's row carries the value it shows for its
+    field (the fingerprint of the row with the cell is the deployment's, sync/pages.yaml, Applied),
+    each field released alone, or the author's verdict frame names the record `rejected`, which
+    takes its fields back to the deployment's last answer (sync/pages.yaml, Rejected). An author
+    sends a verdict frame only for a record rejected: an accepted record has none, the deployment's
+    answer releasing its cells, and every row its values name lands under the lineage the frame
+    names it by (storage/ids.md, First). The rejected write's revision is kept once, on its author's
+    device (mutations/revisions.yaml, Archive), and no other member keeps a trace of it.
   from:
     [
       Placed,
@@ -744,6 +550,286 @@ Released:
       principles.Deterministic,
       principles.NoLoss,
     ]
+
+Overlaid:
+  rule: >-
+    Online a room row renders the deployment's answer under this end's own pending writes
+    (queries/watches.yaml, OwnWrites), offline the answer with the frames this end places folded
+    over it in rank order (Ranked), the render the switch model keeps, each cell placed by its rank
+    whatever order it arrived in (`lean/Embedded/RoomSwitch.lean`, `place_sorted`, `run_sorted`,
+    `render_view`). The render is what the device's reads see, and a function of two inputs alone,
+    never of what it wrote before (`View.fold_history_free`): the row's landed copy, the
+    deployment's last answer for it advanced by the applied records its answers did not carry
+    (sync/pages.yaml, Applied), which the store keeps once while any write stands on the row, taken
+    from the row as it stood before the first, and which every landing of the row replaces; and the
+    writes standing at its cells, each from its frame, whoever wrote it, this end's own records and
+    its own account's other devices' among them. Each plain field shows the value of the write
+    standing at its cell, else the landed copy's; the row is present where the landed copy holds it,
+    or a standing insert brought it whole from the image its frame carries, until its hosted id
+    lands (an answer's unit naming the insert's frame as a source decides that frame at the row its
+    minted id named too, so the row never shows twice), and no delete of it stands and no departure
+    (Departed) hides it, so a row two deletes stand on stays gone while either does
+    (`View.fold_delete_stays`); an own write equal to a foreign one stands as any other write once
+    that one leaves (`View.fold_equal_kept`); no value is compared to infer who wrote it. A count's
+    cell adds over the landed copy's value the sums every record stands placed with above its
+    standing reset (Floored; fields/conflicts.yaml, Exact).
+  from: [Released, queries/watches.OwnWrites, sync/pages.Applied]
+
+Committed:
+  rule: >-
+    A taken frame's record is kept in the commit that takes it, for an open places it again and
+    renders its rows; the decisions since the last render (the frames a landing, a verdict, a
+    conviction or a cut let go, the verdicts taken or retired, the proofs and deletes held) and the
+    renders of every row they and the taken frames moved are one commit (storage/durability.md,
+    Marker), so no crash cuts a render off and an open renders again only the rows its undecided
+    frames write; this end's own write is not rendered again where it stands, for its commit wrote
+    it. A cell whose render an input moved since the last render keeps the change until that render,
+    whether or not a write stands there; the queries reading a row it moved run again in that turn.
+  from: [Overlaid, principles.NoLoss]
+
+Offered:
+  rule: >-
+    Each collaborative field's cell files the field-log rows other accounts' records stand placed
+    with there as its writers' pending rows, as Placed files a member's frame's rows, folded with
+    the field whatever their rank (fields/conflicts.yaml, Siblings), each render offering the store
+    the rows placed there since the cell's last render and the store keeping every offered row that
+    has not filed: a row that cannot file yet kept by what it waits on, its field's landing or the
+    one row it names, and offered again when that moves (a row of the same render filing, the cell's
+    next render, or a feed of the field), and a row offered while its application row does not show
+    kept until a render shows it; a row a verdict took back leaves what is kept and is asked of the
+    deployment's log (fields/log.yaml, Spent); a held field's cell offers the held records placed
+    there since its last render, the store keeping each it took among the field's own records, which
+    its reopen reads back, and a render whose row the store files nowhere offering every record
+    standing there again at the next, the room keeping no mirror of what the store filed: a write
+    taken out of its cell keeps, until the next render, whether a landing or a take-back took it and
+    the row or record it carried.
+  from: [Committed, Placed]
+
+Walked:
+  rule: >-
+    A render reads and writes the store for the cells its event moved, the rows placed or taken back
+    at them since their last render and the kept rows those wake, never every undecided row again,
+    and walks in memory the writes placed at or taken out of a collaborative cell since its last
+    render, which the room keeps the changes of until that render, never every write standing there.
+    Whether a room's render stands on any row of a partition is read once, so a device that holds no
+    room reads no row's room state.
+  from: [Overlaid, principles.Cost]
+
+Lent:
+  rule: >-
+    The room's order is the store's, lent to each event's transaction, which takes, lands or renders
+    in it and keys its cells by the names the store numbers; an event the store refuses drops the
+    order with what it moved, that turn answers the refusal, and the next seat opens the room again
+    from the store as a reopen does, its links bringing again at their `hello` what it held unkept:
+    what the order holds in memory is its undecided frames and the cells a write stands placed at,
+    each with its landed floor and source and its unit's marks, read from the store's landing in the
+    event that opens the cell and gone with the last write placed there.
+  from: [Committed, principles.Deterministic]
+
+Stored:
+  rule: >-
+    A landing is kept on its row in the commit of the page that carried it, whether or not a room is
+    seated, the one read at the latest snapshot kept where two land, and a room seated then lands it
+    again in its own event (a row a landing's source inserted under its minted id keeps the marks
+    under that id too), and a frame that later writes there, a late relay among them, reads it in
+    the event that places it, one read a unit, so a frame its marks decided never shows.
+  from: [Lent, principles.NoLoss]
+
+Switched:
+  rule: >-
+    A row that shows another principal's room cell (Room) moves to the deployment's copy at one
+    event alone: the landing, for that row, of the deployment's answer read at or past this end's
+    reconnect, and at each reconnect the end runs again, at or past the reconnect, the application's
+    queries it holds, so the read shows what those queries return online, the deployment's answer
+    ruling (Projected): a row such a query returns lands and switches, and a row none of them
+    returns any longer is withheld (fields/disclosure.yaml, Withheld), its foreign cells leaving
+    with that answer, so each row a page holds and a shown foreign cell is on switches once each
+    page holding it has answered, returning it or not (`lean/Embedded/RoomSwitch.lean`,
+    `withdrawn_hides`, `reconnect_hides`). A page owes that landing from the reconnect to its first
+    answer after it, changed or not, and at no other answer, so a page whose answers change nothing
+    between reconnects lands no row and costs nothing; a landed row goes to the rooms its own scope
+    names (Scope) and the rooms whose render stands on it, which the store keeps by row as each
+    render leaves it, so a row with no document left still finds its room, never to every room
+    (principles.Cost). Reaching the deployment moves nothing, nor does an answer read before the
+    reconnect, so a row never renders an answer older than what it showed, and moves once, from the
+    room's value to the copy, under this end's own pending writes (`reconnect_holds`,
+    `switch_lands`, `switch_once`). A row of a table the store does not replicate, a file's
+    `_storage` row among them, is no room's, so its landing moves no room.
+  from: [Released, Overlaid, principles.Deterministic]
+
+Answered:
+  rule: >-
+    A row held by a page whose answer since this end's reconnect has committed takes no foreign
+    cell: that commit owes a landing to the rows the answer returned and those it withdrew, which
+    marks each a foreign cell is on, changed or not, before any query is published; and the first
+    foreign cell placed on a row reads, in the step that places it, whether a page holding the row
+    has answered, which the driver alone keeps (`answered_hides`, `place_work_else`). A marked row
+    stays so until this end is offline, its pages let go or not; a row none marked that no page
+    holds has no answer to show, so a foreign cell first placed there shows until a page answers it
+    (`orders`).
+  from: [Switched]
+
+Decided:
+  rule: >-
+    A room frame is decided at each cell by the mark of the snapshot that cell landed with
+    (Snapshot) and by signed facts alone, its author's `rejected` verdict, a proof (Checked) or a
+    `Remove`, its held fields' cells as its others, never by an end's history or by the writer
+    markers (Markers), so a decided frame never places again, offline or online, whoever sends it,
+    and no own record waits on it (Waited; `decided_stays_gone`). On a room stream no status or
+    marker decides a frame: a held field's room frame is decided as its other cells are, by the mark
+    its field's fold writes and its chunk answer carries, and the signed facts alone (Marked), so a
+    record the fold has not taken in places and one it took in is in the chunks, one snapshot, and
+    it waits on no status offline.
+  from: [Released, Overlaid]
+
+Replaced:
+  rule: >-
+    Going offline, every held room frame the answer has not decided places again, those a switch hid
+    among them, so two ends holding one answer and one set of frames render alike whatever each did
+    online (`offline_replaces`, `offline_history_free`, where revision 3, which kept a switched
+    frame out for good, split an end that switched from one that never did, `switch_heals`): a
+    co-member's undecided write can so show again once as the network drops, and a member whose
+    writes never reach the deployment, a viewer whose writes the application refuses among them,
+    shows online only on a row no page of a member's holds, or until such a page's first answer.
+  from: [Decided, Switched]
+
+Verdict:
+  rule: >-
+    A `rejected` is its author's alone: signed by its device key (domain `sync/session-frame` under
+    an empty frame, then the record's author and turn), or carrying another frame the author signed
+    at the record's turn (Signed), and an end takes one only so, refusing the link that brings
+    another `identity`, so no member can take back what another wrote. On a room stream (Room) the
+    author's device sends the record's frame's `rejected` in the turn its own deployment's answer
+    rejects the record, its frame leaving that device's room order then, and keeps it beside the
+    frame in the store, so a reopen decides the frame again: the frame's author and turn, signed,
+    under that same domain, as the room verdict's tag and then the frame's digest, by a device key
+    the room's logs seat under the frame's author's account, its own or, for a restored device's
+    predecessor, its successor's (sync/keys.yaml, Slot); an end takes one only of a frame it holds,
+    its body, its header alone or waiting, faulting the link that brings a signature that does not
+    verify, and relays no frame a `rejected` decided.
+  from: [Released, Decided, sync/pages.Rejected]
+
+Unproved:
+  rule: >-
+    A rejection no member can prove to another, a carried record its own deployment answered
+    rejected (Carried), is decided at that end alone and sent on by none of the session's links: the
+    author's own verdict goes round once its deployment answers it (mutations/admission.yaml,
+    Asked); on a room stream the carrying device, a device of the author's account, decides the
+    record's frame in the turn the answer lands and signs and sends its `rejected` as the author's
+    own device would.
+  from: [Verdict]
+
+Kept:
+  rule: >-
+    A verdict goes round the tree once as it is heard and is then kept by no end in memory, only as
+    what the end decided of the frame it holds: the frame's record marked rejected with its author's
+    signature. A `rejected` stays past its frame's prune (Forked), as the frame's author, turn and
+    signature alone, until every device the room's logs seat, the frame's author and the end aside,
+    holds it: one it heard the verdict from, or one that said it holds it. An end that takes a
+    verdict a link brought, holds it already, or let its frame go and takes that turn no more,
+    answers that link `Holds` with the frame's author and turn, and a verdict sent counts for
+    nothing until that answer comes, for its bytes may never arrive (a link closing after the send,
+    a turn's handle unlinked as it drains), so a lost verdict is sent again at the next link to that
+    device and no end retires it before every seated device holds it. A member away while it went
+    round so learns it from any end at its next link, and what verdicts an end holds grows with the
+    frames it holds and the rejections some seated device does not yet hold, a device seated and
+    never linked holding every tombstone of the frames it held, never with every rejection the room
+    saw; an end that takes a frame again of which it holds a verdict is decided by it again.
+  from: [Verdict, principles.NoLoss]
+
+Early:
+  rule: >-
+    A verdict heard before its frame is kept only beside that frame waiting at the end, one a frame,
+    and goes round as the frame places; one whose frame the end neither holds nor has waiting is
+    dropped, for whoever streams the frame sends its verdict after it, so what verdicts make an end
+    hold is bounded by the frames it holds.
+  from: [Kept]
+
+Own:
+  rule: >-
+    A member's own record is decided by its own deployment's answer alone: a link's verdict on it is
+    not taken, kept or sent on, so no link can take back, flag or settle what the member wrote.
+  from: [Verdict]
+
+Sent:
+  rule: >-
+    Every verdict an end sends of a record it did not just hear is read from one fact, the frame's
+    record marked rejected (Kept): after the frame on each link it streams it on; as a link's
+    `hello` shows the far end holds the frame, once to its device; and in answer to a link's
+    `Undecided`, the records whose cells the far end still shows, which each end sends as a link
+    opens, in pages of Convex's 8,192-item array bound, and as it places a foreign frame, to each
+    other link whose far end holds it, so an end that takes a frame from an end that never held its
+    verdict, while linked to one that does, learns it then; the answering end looks up at most one
+    page's records of each. A member away while a verdict went round so learns it at its next link,
+    and the exchange costs what the members still show and the verdicts not yet held everywhere:
+    nothing at rest.
+  from: [Kept]
+
+Away:
+  rule: >-
+    A write the deployment decided while a member was away reaches it offline as its frame's signed
+    header alone (Forked), so the member shows it once its own read lands it. A cell an answer does
+    not carry stays over it and takes it as its base, and one on a row the member did not hold shows
+    over that row's first answer; a row another member's delete stands on stays deleted while the
+    deployment's answer carries it, mapped and with no document, as a pending write stands over its
+    row, the answer its base. Another member's field-log row stays pending until the member's own
+    read answers its dot, the feed's row or the log's answer that none will land (fields/log.Spent),
+    or its author's session closes; what names its ids is held out until each row's own answer, as
+    an own chain's dependents are. Five limits follow, each accepted: offline, a rejected row stays
+    shown until the member's own read answers it; a record of this member's rejected under it is a
+    Head, kept as a `rejected` revision whose text the committed value holds; a dependent of a
+    refused row of another member is held out until its own answer, two renders, as an own chain's;
+    deletes and marks on a refused or re-minted row of another member do not carry over to what
+    lands in its place; and the escape's duplicate (Return) stays for inserts alone.
+  from: [Released, Overlaid]
+
+Status:
+  rule: >-
+    On the principal's session, among its own account's devices, a held field's placed record is
+    pending on its author's status of the field, read with the push the frame counted (Stamp): it is
+    released once that status shows it folded, or, where the writer holds no unfolded row, its push
+    decided; released at a transition whose chunks are current, the chunks that carry it land in the
+    transition that takes it out, and a refused one leaves at the status's transition. The frame
+    names the writer and the push its author's record goes in, as its author's store holds them at
+    the commit that frames it, so a writer rotated before that commit is the one asked, and its
+    frame counts past that push by the frames its author's earlier writers took (Stamp). A status
+    read answered while the field's chunks wait on an own record's answer (sync/reclaim.Wait) is
+    taken up with those chunks, in the transition that lands them, never before: a record it decides
+    is in no view while the chunks that carry its fold are held back.
+  from: [Released, Placed, Stamp]
+
+Markers:
+  rule: >-
+    The writer's markers read, beside the status at its transition, names the push the writer is
+    decided through, and a member keeps the latest it read of each author: a frame of a push at or
+    below it is decided, its record already in the chunks or refused, and is not placed; one past it
+    is placed, for no chunks the member holds can carry it; and one whose author's status the member
+    has not read is held out of the view until that status answers it, then placed or released by
+    it.
+  from: [Status]
+
+Retired:
+  rule: >-
+    A record moved to a fresh writer after its frame went (sync/reclaim.Rotate) is never decided
+    under the writer its frame names: the deployment's answer naming the writer that succeeded it
+    re-keys it to the fresh writer and record (Moved). The markers read names a writer the
+    deployment sealed (sync/reclaim.Sealed): every placed record of it past its decided push never
+    runs, so it leaves pending and the view, in the transition that lands that read, and a later
+    frame of it is not placed (`lean/Embedded/Cut.lean`, `Peers.read`, `sealed_ends`).
+  from: [Markers]
+
+Left:
+  rule: >-
+    A record that leaves pending, this device's own or another member's, folded by the deployment or
+    refused there, joins the landing at the current sequence, so every live client that saw it still
+    bases on it and its window names the leave; one record is shared by the landing and the retained
+    window, never copied, and a placed record held out of the view leaves nothing behind. The view
+    folds again only what the head left unlike the record's fold over it: the names it touched
+    (`lean/Embedded/Rerank.lean`, `depart_names`), and none where the head's floor held each of its
+    ops out (`fold_stuck`). An own record the deployment refused folds again every document it read,
+    for its fold over the head as it stood then, without the pending records it folded after, may do
+    none of what it did to the view (a node under a parent a record below it inserted).
+  from: [Released, principles.Deterministic]
 
 Moved:
   rule: >-
@@ -768,7 +854,7 @@ Moved:
     records are a suffix of the retired writer's counters.
   from:
     [
-      Released,
+      Status,
       sync/reclaim.Rotate,
       mutations/admission.Bound,
       principles.Events,
@@ -800,7 +886,7 @@ Signed:
   from:
     [
       Link,
-      Released,
+      Verdict,
       Members,
       Scope,
       errors/codes.PeerRefused,
@@ -868,7 +954,7 @@ Bounded:
     arrived, never once the bytes it declares have, so a link holds at most a message and its
     length unread, each byte moved at most twice before it is read; bytes that do not decode
     refuse it `contract`, for the far end does not speak the link contract its handshake offered
-    (Gated); a note or a `rejected` its author did not sign (Tree, Released) refuses it
+    (Gated); a note or a `rejected` its author did not sign (Tree, Verdict) refuses it
     `identity`; none places or writes anything, nor ends another link. A count is what the sender
     claims: the lists a message decodes reserve room for at most one item a byte it holds, a
     declared type's list for no more bytes than are left, so a decode reserves within a few times
@@ -960,7 +1046,7 @@ Waited:
     index entry, a list's or a tree's, that either fold wrote (the item put, moved, changed or
     removed, where the op does work there; every node read on the walk from the item, or from the
     parent it goes under, to the root). It is pushed after that record is admitted or refused, its
-    wait ending on that record's status (Released), and never restates the reset: so what it stands
+    wait ending on that record's status (Status), and never restates the reset: so what it stands
     on commits first, the deployment's fold counts each difference once over the reset, and every
     item an op names stands there as its author saw it, none put under a parent the deployment holds
     no entry of and lost, none dropped before its put and kept. Every other held record places and
@@ -968,7 +1054,7 @@ Waited:
     Framed), and two ops that only read one entry, or touch apart ones, fold alike in either order.
     Each record waits only on what its author saw, so no two wait on each other. In a room a record
     waits too on each row its run read (a `get`, a query's row or a row it wrote over) while another
-    principal's plain cell (a field's value, an insert or a delete) showed there (Released), so the
+    principal's plain cell (a field's value, an insert or a delete) showed there (Overlaid), so the
     deployment, which folds two principals in commit order (fields/conflicts.yaml, Framed), commits
     what the write read before the write. No member
     pushes another principal's record (Carried), so online the wait stands, row by row, only while
@@ -988,7 +1074,16 @@ Waited:
     its writes only while this end is offline too, and later own records wait behind the first that
     waits, in counter order, no longer.
   from:
-    [fields/conflicts.Framed, Stamp, Room, Released, Checked, principles.NoLoss, principles.Events]
+    [
+      fields/conflicts.Framed,
+      Stamp,
+      Room,
+      Status,
+      Overlaid,
+      Checked,
+      principles.NoLoss,
+      principles.Events,
+    ]
 Carried:
   rule: >-
     Records cross a stream only in the account scope, whose members are the devices its account
@@ -1096,7 +1191,7 @@ Indexed:
     member's records it saw are released, a refused one included, it is pushed as it stands, and
     the deployment's fold applies what it names as the member that pushes it shows it, a child
     under a refused node unseen on both.
-  from: [Placed, Released, fields/ids.Named, principles.OnePath, principles.Events]
+  from: [Placed, Status, fields/ids.Named, principles.OnePath, principles.Events]
 
 Ahead:
   rule: >-
@@ -1216,7 +1311,7 @@ Disclosed:
     claims or records but where Carried sends one; a member of another principal sees only the
     room's projection of them, every row of the room whole (Projected); a receiver checks no authorization, which runs on the
     author and at the deployment, and a foreign write is advisory until the deployment's answer
-    releases it, the switch drops it (Released), or its author's signed verdict takes it back
+    releases it, the switch drops it (Switched), or its author's signed verdict takes it back
     (`lean/Embedded/Room.lean`,
     `retracted`, `forged_verdict_ignored`, `own_verdict_ignored`, `own_kept`).
   from: [Effects, Released, Projected, principles.Authorization]
@@ -1242,7 +1337,7 @@ Room:
     its account's `Remove` or an account its audience's `Remove` drops leaves the room
     (`removed_dropped`): the ordered `Remove` decides its undecided frames, which leave every end's
     offline view in the commit that takes it, its committed writes standing in the answer
-    (Released), where a principal session's member keeps its placed cells (Members). A removed
+    (Overlaid), where a principal session's member keeps its placed cells (Members). A removed
     member's own device learns it from its next read of the audience's log, which the deployment
     refuses carrying the log through the `Remove` (sync/keys.yaml, Appended): its keys verify the
     entry, its room leaves in the turn that takes it and dials the removed-from members no more,
@@ -1251,7 +1346,7 @@ Room:
     answers it, as a removed member's do in Convex. A room the logs no longer seat a device in
     closes in the turn that takes the logs: its stream keeps what it took and sends what it
     queued, its verdicts among them, every row it met renders as a row whose answer landed does,
-    the deployment's copy under this device's own writes (Released), and the store lets go of all
+    the deployment's copy under this device's own writes (Switched), and the store lets go of all
     it kept of the room but this device's own frame records (Forked); a stream a successor root
     replaces keeps what it took and sends what it queued before its successor opens from the store
     (sync/keys.yaml, Succeeded). The room's records are the partition's, so `clear()` lets go of
@@ -1658,7 +1753,7 @@ Verified:
     row a restore's new key replaced, a `Remove` deleted or a conviction ended still has the records
     it framed admitted (sync/keys.yaml, Slot), and no member's frame sets another's mark. The
     component's fold of a field-log field and a row's plain fields is unchanged
-    (fields/conflicts.yaml, Framed): online the commit order rules (Released), and admission gains
+    (fields/conflicts.yaml, Framed): online the commit order rules (Overlaid), and admission gains
     only Superseded.
   from: [Headed, Filed, fields/conflicts.Framed, principles.NoLoss]
 
@@ -1687,7 +1782,7 @@ Enrolled:
     held once, ranked by the room, whichever frame came first. No status or marker holds such a
     record out, and it leaves only when the room decides its write at the field's cell (a landing's
     marks, a verdict, a `Remove` or a cut) or a switched row shows this end's own writes alone
-    (Released). Each room record so filed registers with the replication driver's held state as a
+    (Switched). Each room record so filed registers with the replication driver's held state as a
     session member's placed record does (Placed), at its placement and again at the store's open, so
     the field is held whether or not this end ever wrote it: the placement starts following the
     field and reading its canonical chunks from the deployment (fields/log.yaml, Followed,
@@ -1876,7 +1971,8 @@ Forked:
     read from the store in that commit, never from a room order a failed event may have dropped:
     every frame record of its own the store holds, its undecided frames whether or not a queued
     push still carries them and the headers its chain still needs, its last among them, the
-    verdict of one a queued push carries signed if the push is refused (Released). Its own frame's record is written in the commit of the write it
+    verdict of one a queued push carries signed if the push is refused (Verdict). Its own frame's
+    record is written in the commit of the write it
     projects, beside the frames its push carries, so its next own frame takes the turn past every
     frame it signed. A room's order a failed event dropped, or a transaction that rolled back
     after an event lent it, is seated again from the room's records by the room's next event
@@ -1928,15 +2024,15 @@ Forked:
     session convicts its device as a room's does, its unsent writes refused as a retired replica's
     and kept `rejected` once its account removes it (sync/keys.yaml, Leave). The
     convicted device keeps and pushes what it wrote, which online the deployment's copy rules
-    (Released); its account's other devices are untouched, and the field `convicted` of the `peers`
+    (Overlaid); its account's other devices are untouched, and the field `convicted` of the `peers`
     report names it (Observed). An end keeps an undecided frame until its answer or a signed fact
     decides it; a frame every unit it writes decided by the marks of its landing, one its author's
     `rejected` or a conviction decided, and a signed header held without its body, keep only that
     signed header, while it is its author's last frame the end holds, which its `hello` vector
     names, or an undecided frame the end holds with its body names it, and nothing after, its
-    verdict kept until every seated device holds it (Released); a frame that moves a row goes as
+    verdict kept until every seated device holds it (Kept); a frame that moves a row goes as
     any other once decided, and a frame of the end's own record stays until the record's answer
-    comes, a verdict owed on it (Released), its record flagged owed from the commit that frames it until
+    comes, a verdict owed on it (Kept), its record flagged owed from the commit that frames it until
     the commit that settles the record's push, which clears the flag; of a
     convicted device the proof, its frames below the cut and the headers an undecided held frame
     names, dropping every body at or past the cut at the conviction and the proof once the account
@@ -1955,7 +2051,7 @@ Forked:
   from:
     [
       Signed,
-      Released,
+      Kept,
       Room,
       Scope,
       Fingers,
@@ -2152,7 +2248,7 @@ Departed:
     [
       Projected,
       Ranked,
-      Released,
+      Overlaid,
       fields/disclosure.Withheld,
       fields/sealed.Audience,
       principles.Deterministic,

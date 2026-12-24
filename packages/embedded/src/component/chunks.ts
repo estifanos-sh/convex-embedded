@@ -59,7 +59,7 @@ import type {
   Wedged,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
-import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
+import type { Indexed, Moved, Markers, Status } from "../../../../docs/spec/sync/peers.yaml";
 import type { Folded, Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Stale, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
@@ -759,7 +759,7 @@ export const follow = query({
   },
 });
 
-/** {@link Indexed}, {@link Moved}, {@link Released} */
+/** {@link Indexed}, {@link Moved}, {@link Status} */
 export const status = query({
   get args() {
     return { writer: v.string(), field: v.string(), record: v.optional(v.number()) };
@@ -781,7 +781,7 @@ export const status = query({
   },
 });
 
-/** {@link Ahead}, {@link Wait}, {@link Released} */
+/** {@link Ahead}, {@link Wait}, {@link Markers} */
 export const markers = query({
   get args() {
     return {

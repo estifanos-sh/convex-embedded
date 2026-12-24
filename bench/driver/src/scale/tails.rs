@@ -1544,7 +1544,7 @@ fn regrown(dir: &Path, n: usize) -> Result<[usize; 2], String> {
 
 /// The device's own write to a field of a row a member then deletes, the delete taken back: the
 /// field as the row then shows it, the write `answered` or not while the row was hidden, and as it
-/// showed before (docs/spec/sync/peers.yaml, Released).
+/// showed before (docs/spec/sync/peers.yaml, Overlaid).
 fn undeleted(
     dir: &Path,
     (field, followed): (&str, bool),

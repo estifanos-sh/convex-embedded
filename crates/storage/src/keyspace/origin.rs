@@ -264,7 +264,7 @@ impl Keys<'_> {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     pub(crate) fn origin_standing(
         &mut self,
         identity: &str,

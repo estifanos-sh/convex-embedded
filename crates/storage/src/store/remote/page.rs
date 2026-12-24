@@ -498,7 +498,7 @@ impl Txn<'_> {
         }
     }
 
-    // docs/spec/sync/peers.yaml, Released
+    // docs/spec/sync/peers.yaml, Switched
     pub(in super::super) fn remote_page_disclosure_verify(
         &self,
         carried: &[(String, String)],

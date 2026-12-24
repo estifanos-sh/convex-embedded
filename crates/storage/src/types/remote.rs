@@ -859,7 +859,7 @@ pub struct RemotePageWriteResult {
     pub paired: Vec<String>,
     /// docs/spec/fields/feeds.yaml, Renewed
     pub unlisted: Vec<String>,
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     pub landed: Vec<super::doc::RowKey>,
     /// docs/spec/sync/driver.yaml, Follow
     pub named: Vec<String>,

@@ -7,7 +7,7 @@ use super::{
 };
 use storage::room::UnitLanded;
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Verdict
 pub(super) const ROOM_REJECTED: u8 = 3;
 
 /// docs/spec/sync/peers.yaml, Keyrings

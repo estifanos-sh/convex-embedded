@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Link, Forked, Released
+//! docs/spec/sync/peers.yaml, Link, Forked, Verdict, Kept, Sent
 
 use storage::room::{Keep, Order, Room, Taken, Verdict};
 
@@ -89,7 +89,7 @@ impl Draft<'_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Link, Released, Forked, Room
+    /// docs/spec/sync/peers.yaml, Link, Sent, Forked, Room
     pub(super) fn hello(
         &mut self,
         order: &mut Order<'_, '_>,
@@ -205,7 +205,7 @@ impl Draft<'_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Sent
     pub(super) fn undecided(
         &mut self,
         order: &Order<'_, '_>,
@@ -225,7 +225,7 @@ impl Draft<'_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Sent
     pub(super) fn verdicts(&mut self, order: &Order<'_, '_>, link: u32) {
         let Some(far) = self.links.get(&link) else {
             return;
@@ -244,7 +244,7 @@ impl Draft<'_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Verdict
     pub(super) fn verdict(&mut self, order: &Order<'_, '_>, link: u32, author: Author, turn: u32) {
         if !self.told.contains_key(&(author, turn)) || !self.reaches(order.room, link) {
             return;
@@ -263,7 +263,7 @@ impl Draft<'_> {
         });
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Kept
     pub(super) fn verdicted(&self, order: &mut Order<'_, '_>, author: Author, turn: u32) {
         if self.told.contains_key(&(author, turn))
             && order.room.header(author, turn).is_some()
@@ -276,7 +276,7 @@ impl Draft<'_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Sent
     pub(super) fn ask(&mut self, room: &Room, from: Option<u32>, author: Author, turn: u32) {
         if author == room.me() {
             return;
@@ -302,7 +302,7 @@ impl Draft<'_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Kept
     pub(super) fn retire(&mut self, order: &Order<'_, '_>, key: (Author, u32)) {
         let Some(told) = self.told.get(&key) else {
             return;
@@ -319,7 +319,7 @@ impl Draft<'_> {
         self.kept.insert(key);
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Signed; docs/spec/sync/keys.yaml, Slot
+    /// docs/spec/sync/peers.yaml, Verdict, Early, Signed; docs/spec/sync/keys.yaml, Slot
     pub(super) fn heard(
         &mut self,
         order: &mut Order<'_, '_>,
@@ -337,7 +337,7 @@ impl Draft<'_> {
         self.acknowledge(link, author, turn);
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Kept
     fn received(
         &mut self,
         order: &Order<'_, '_>,
@@ -374,7 +374,7 @@ impl Draft<'_> {
         vouched
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Kept
     pub(super) fn acknowledge(&mut self, link: u32, author: Author, turn: u32) {
         self.out.push(Out::Send {
             link,
@@ -384,7 +384,7 @@ impl Draft<'_> {
 }
 
 impl Stream {
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Verdict
     pub fn decide(
         &mut self,
         from: Option<u32>,
@@ -399,7 +399,7 @@ impl Stream {
 }
 
 impl Draft<'_> {
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Verdict
     fn decided(
         &mut self,
         order: &Order<'_, '_>,
@@ -445,7 +445,7 @@ impl Draft<'_> {
         true
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Sent
     fn broadcast(&mut self, room: &Room, from: Option<u32>, message: &Message) {
         let links: Vec<u32> = self
             .links
@@ -461,7 +461,7 @@ impl Draft<'_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Kept
     pub(super) fn told_by(&mut self, order: &Order<'_, '_>, link: u32, author: Author, turn: u32) {
         let far = self.links.get(&link).map(|far| far.author);
         let Some(told) = self.told.get_mut(&(author, turn)) else {
@@ -475,13 +475,13 @@ impl Draft<'_> {
 }
 
 impl Stream {
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Kept
     #[must_use]
     pub fn rejections(&self) -> usize {
         self.told.len()
     }
 
-    /// docs/spec/sync/peers.yaml, Released; docs/spec/sync/keys.yaml, Slot
+    /// docs/spec/sync/peers.yaml, Verdict; docs/spec/sync/keys.yaml, Slot
     pub fn rejected(
         &mut self,
         principal: Principal,

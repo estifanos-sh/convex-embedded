@@ -312,7 +312,7 @@ theorem claim_covers_nothing (s : Store) {f : Frame} (hm : ∀ w ∈ f.writes, m
 def Monotone : Prop := ∀ u t₁ t₂ a, t₁ ≤ t₂ → (answer u t₁).marks a ≤ (answer u t₂).marks a
 
 /-- **Decided stays gone.** Whatever event comes next, a frame decided at a cell stays decided
-there, so it never places again (peers.yaml Released, `decided_stays_gone`). -/
+there, so it never places again (peers.yaml Decided, `decided_stays_gone`). -/
 theorem decided_stays (hm : Monotone answer) (s : Store) (f : Frame) (c : Cell) (e : Ev)
     (h : decided answer s f c) : decided answer (apply s e) f c := by
   rcases h with h | h | h | ⟨t, ht, hle⟩

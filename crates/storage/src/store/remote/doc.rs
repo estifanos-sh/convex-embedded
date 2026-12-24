@@ -110,7 +110,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.projection_by_server(&identity, table, server_document_id))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Overlaid
     pub(super) fn remote_head_held(
         &self,
         held: &HeldRow<'_>,

@@ -10,7 +10,7 @@ Archive:
     empty one with nothing to log, is a plain write the run applied as written
     (mutations/admission.yaml, Empty), and keeps none); a refused write no device row carries (an
     outbox replay) is archived from its after-image alone. On a row a room's render stands on
-    (sync/peers.yaml, Released) the revision is the row's landed copy with what the record's run
+    (sync/peers.yaml, Overlaid) the revision is the row's landed copy with what the record's run
     wrote of the row over it, its write set (sync/peers.yaml, Effects): never the rendered row, so
     it holds no value another account's write rendered there.
     A held record answered `replaced` with a correction is applied as Head: its handler ran at head

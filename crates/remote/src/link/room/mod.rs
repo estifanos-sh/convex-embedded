@@ -44,7 +44,7 @@ pub use storage::room::Record;
 
 pub use storage::room::{Tables, projected};
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Overlaid
 pub type Rendered = (String, String, Vec<(String, storage::room::Shown)>);
 
 /// docs/spec/sync/peers.yaml, Projected
@@ -133,13 +133,13 @@ pub struct Counts {
     pub tips: u64,
     pub keys: u64,
     pub key_bytes: u64,
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Kept
     pub verdicts: u64,
     pub dropped: u64,
     pub answered: u64,
     /// docs/spec/sync/link.yaml, Counted
     pub rendered: u64,
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Walked
     pub rows: u64,
     pub cells: u64,
     pub offered: u64,
@@ -196,7 +196,7 @@ pub struct Stream {
     heads: Heads,
     out: Vec<Out>,
     pub counts: Counts,
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Kept
     told: BTreeMap<(Author, u32), BTreeSet<Author>>,
     /// docs/spec/sync/peers.yaml, Carried
     lane: bool,
@@ -214,7 +214,7 @@ fn injected() -> StorageError {
     StorageError::Invariant("a room's event failed as the bench asked".to_owned())
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Committed
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[must_use]
 pub struct Moved {
@@ -229,7 +229,7 @@ pub struct Moved {
 }
 
 impl Moved {
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Committed
     pub fn join(&mut self, other: Self) {
         self.rows.extend(other.rows);
         self.placed.extend(other.placed);
@@ -401,7 +401,7 @@ impl Stream {
         self.lend_by(None, work)
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Released
+    /// docs/spec/sync/peers.yaml, Room, Lent
     fn lend_by<T>(
         &mut self,
         covers: Option<&dyn storage::room::Covers>,
@@ -432,7 +432,8 @@ impl Stream {
 }
 
 impl Draft<'_> {
-    /// docs/spec/sync/peers.yaml, Room, Forked, Released; docs/spec/storage/durability.md, Marker, Savepoint
+    /// docs/spec/sync/peers.yaml, Room, Forked, Lent; docs/spec/storage/durability.md, Marker,
+    /// Savepoint
     pub fn lend_in<T>(
         &mut self,
         event: &Event<'_, '_>,
@@ -441,7 +442,7 @@ impl Draft<'_> {
         self.lend_as(event, (false, &BTreeSet::new()), work)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Lent
     fn lend_as<T>(
         &mut self,
         event: &Event<'_, '_>,
@@ -533,7 +534,7 @@ impl Stream {
 }
 
 impl Stream {
-    /// docs/spec/sync/peers.yaml, Released, Departed
+    /// docs/spec/sync/peers.yaml, Switched, Departed
     pub fn shown(
         &mut self,
         again: &BTreeSet<(String, String)>,
@@ -560,7 +561,7 @@ impl Stream {
 }
 
 impl Draft<'_> {
-    /// docs/spec/sync/peers.yaml, Released, Departed
+    /// docs/spec/sync/peers.yaml, Switched, Departed
     fn show_in(
         &mut self,
         event: &Event<'_, '_>,
@@ -629,7 +630,7 @@ impl Draft<'_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Committed
     pub fn again_in(
         &mut self,
         event: &Event<'_, '_>,
@@ -640,14 +641,14 @@ impl Draft<'_> {
 }
 
 impl Stream {
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Committed
     pub fn again(&mut self, rows: &BTreeSet<(String, String)>) -> Result<Moved, StorageError> {
         self.stepped(None, |event, reading| reading.again_in(event, rows))
     }
 }
 
 impl Draft<'_> {
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Walked
     pub fn holds_in(
         &mut self,
         event: &Event<'_, '_>,
@@ -671,7 +672,7 @@ impl Draft<'_> {
             .1)
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Released
+    /// docs/spec/sync/peers.yaml, Room, Overlaid
     pub fn unseat_in(&mut self, event: &Event<'_, '_>) -> Result<Moved, StorageError> {
         let (met, mut moved) = self.lend_in(event, |_, order| order.met())?;
         moved.join(self.lend_as(event, (true, &met), |_, _| ())?.1);
@@ -680,7 +681,7 @@ impl Draft<'_> {
 }
 
 impl Stream {
-    /// docs/spec/sync/peers.yaml, Released, Departed
+    /// docs/spec/sync/peers.yaml, Switched, Departed
     pub fn row_shown(
         &mut self,
         table: &str,
@@ -702,7 +703,7 @@ impl Stream {
         Ok(self.lend(|_, order| order.released(table, row))?.1)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     pub fn unshown(&mut self, table: &str, row: &str) -> Result<Moved, StorageError> {
         Ok(self.lend(|_, order| order.unshowing(table, row))?.1)
     }
@@ -749,7 +750,7 @@ impl Stream {
         self.peek(|_, order| order.found((table, row, field)))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Walked
     pub fn holds(&mut self, table: &str, row: &str) -> Result<bool, StorageError> {
         Ok(self
             .lend(|stream, order| order.holding(&stream.tables, table, row))?
@@ -763,7 +764,7 @@ impl Draft<'_> {
         self.kept.insert((frame.header.author, frame.header.turn));
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Verdict
     fn rejection(&self, order: &Order<'_, '_>, key: (Author, u32)) -> Option<Verdict> {
         self.told
             .contains_key(&key)
@@ -847,7 +848,7 @@ impl Stream {
 }
 
 impl Draft<'_> {
-    /// docs/spec/sync/peers.yaml, Forked, Released; docs/spec/storage/durability.md, Marker
+    /// docs/spec/sync/peers.yaml, Forked, Committed; docs/spec/storage/durability.md, Marker
     pub(super) fn kept_in(&mut self, order: &mut Order<'_, '_>) -> Keep {
         self.prune(order);
         let kept = std::mem::take(&mut self.kept);
@@ -917,7 +918,7 @@ impl Draft<'_> {
             for key in &verdicts {
                 self.told.insert(*key, BTreeSet::new());
             }
-            // docs/spec/sync/peers.yaml, Released
+            // docs/spec/sync/peers.yaml, Committed
             for key in verdicts {
                 self.retire(order, key);
             }
@@ -948,7 +949,7 @@ impl Draft<'_> {
 }
 
 impl Stream {
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Committed
     pub fn met(&mut self) -> Result<BTreeSet<(String, String)>, StorageError> {
         Ok(self.lend(|_, order| order.met())?.0)
     }

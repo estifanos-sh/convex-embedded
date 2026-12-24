@@ -396,7 +396,7 @@ impl Txn<'_> {
                     if unfiled.is_none() {
                         self.remote_doc_write(&head)?;
                     }
-                    // docs/spec/sync/peers.yaml, Released
+                    // docs/spec/sync/peers.yaml, Overlaid
                     if existing.is_some() {
                         self.origin_base_forget(&record.table, &local_id)?;
                     }

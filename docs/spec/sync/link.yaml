@@ -71,7 +71,7 @@ Results:
     every query or comparing results. An answer equal to the result held is still the deployment's
     answer on this connection: its query is told to the reader as answered, with no value and no
     stamp moved, which ends what a reader owes a connection's first answer (sync/peers.yaml,
-    Released) and runs nothing again; once its one reader has taken it up only its digest is kept,
+    Switched) and runs nothing again; once its one reader has taken it up only its digest is kept,
     and one shared by readers is held once. A result reaches its subscribers only while its query is
     in the local set, one computed before the deployment applied an unsubscribe kept apart, and a
     refusal while the deployment's state is reset to this build's contract reaches none, the query

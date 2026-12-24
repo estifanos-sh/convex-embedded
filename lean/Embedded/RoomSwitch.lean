@@ -1305,7 +1305,7 @@ theorem read_ends_wait (e : AEnd) (n : Nat) :
   · exact Or.inl (List.mem_append_right _ (List.mem_map.2 ⟨p, List.mem_filter.2 ⟨hp, by simp [h]⟩, rfl⟩))
   · exact Or.inr (List.mem_map.2 ⟨p, List.mem_filter.2 ⟨hp, by simp; omega⟩, rfl⟩)
 
-/-! ## The row's render (docs/spec/sync/peers.yaml, Released; mutations/revisions.yaml, Archive)
+/-! ## The row's render (docs/spec/sync/peers.yaml, Overlaid; mutations/revisions.yaml, Archive)
 
 One cell's placed writes, each with its rank, whether this account wrote it and what it sets
 (`none` on the row's own cell is a delete); ranks distinct. Values are `Nat`. Marks, floors, epochs

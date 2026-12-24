@@ -163,7 +163,7 @@ impl Maintenance<'_> {
         Ok(out)
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Ranked
+    /// docs/spec/sync/peers.yaml, Walked, Ranked
     #[cfg(feature = "counters")]
     pub fn stood(&self) -> Result<usize, StorageError> {
         self.store.read(|txn| {

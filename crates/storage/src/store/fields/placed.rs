@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Released
+//! docs/spec/sync/peers.yaml, Offered
 
 use std::collections::{BTreeSet, VecDeque};
 use std::ops::Bound;
@@ -36,7 +36,7 @@ struct Offer {
     wait: Option<Wait>,
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Offered
 #[derive(Default)]
 struct Offers {
     rows: FxHashMap<Dot, Offer>,
@@ -109,7 +109,7 @@ impl Offers {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Released; docs/spec/storage/durability.md, Cached
+/// docs/spec/sync/peers.yaml, Offered; docs/spec/storage/durability.md, Cached
 #[derive(Default)]
 pub(in crate::store) struct Offered {
     offers: FxHashMap<FieldPlace, Offers>,
@@ -245,7 +245,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.field_meta_write(at, meta))
     }
 
-    /// docs/spec/sync/peers.yaml, Placed, Released
+    /// docs/spec/sync/peers.yaml, Placed, Offered
     pub(in crate::store) fn fields_logged(
         &self,
         (table, row): (&str, &str),
@@ -289,7 +289,7 @@ impl Txn<'_> {
         Ok(moved)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Offered
     pub(in crate::store) fn fields_hidden(
         &self,
         (table, row): (&str, &str),
@@ -322,7 +322,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Offered
     fn fields_offered(
         &self,
         place: &FieldPlace,
@@ -397,7 +397,7 @@ impl Txn<'_> {
                 .is_some_and(|doc| doc.get(place.2.as_str()).is_none()))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Offered
     pub(super) fn fields_risen(
         &self,
         place: &FieldPlace,

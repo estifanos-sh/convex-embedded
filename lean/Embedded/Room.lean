@@ -471,7 +471,7 @@ inductive DEv where
   | place (c : Cell)
   /-- The deployment's answer to the device's own push of a record. -/
   | answered (r : Nat × Nat) (accepted : Bool)
-  /-- A link's `rejected` verdict of a record, signed by `signer` (peers.yaml, Released). -/
+  /-- A link's `rejected` verdict of a record, signed by `signer` (peers.yaml, Verdict). -/
   | verdict (r : Nat × Nat) (signer : Nat)
 
 def Dev.step (d : Dev) : DEv → Dev

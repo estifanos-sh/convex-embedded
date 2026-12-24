@@ -434,7 +434,7 @@ impl Txn<'_> {
                     updated_time: now_ms,
                 }
             }
-            // docs/spec/sync/peers.yaml, Released
+            // docs/spec/sync/peers.yaml, Overlaid
             None if self.room_rowed(table, local_id)? => {
                 self.clear_pending_row(table, local_id)?;
                 self.fields_kept_apply(table, local_id)?;
@@ -666,7 +666,7 @@ impl Txn<'_> {
         self.queued_drain()
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Own
     fn push_frames_settle(&self, op_id: &str) -> Result<(), StorageError> {
         let frames = self.queued_frames(op_id)?;
         if frames.is_empty() {

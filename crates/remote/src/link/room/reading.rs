@@ -131,7 +131,7 @@ pub struct Draft<'a> {
     greetings: BTreeMap<u32, Greeted>,
     proved: BTreeMap<(u32, Author), u32>,
     removed: BTreeSet<u32>,
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Answered
     pub(super) covers: Option<&'a dyn storage::room::Covers>,
 }
 

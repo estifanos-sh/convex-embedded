@@ -422,7 +422,7 @@ impl Facts<'_, '_> {
         self.held(done);
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Verdict
     #[must_use]
     pub fn verdict(
         &self,
@@ -444,7 +444,7 @@ impl Facts<'_, '_> {
         self.held(self.txn.room_states(rows))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Committed
     #[must_use]
     pub fn render(&self, rows: &[Render]) -> Option<(Vec<(String, String)>, super::Rendered)> {
         if rows.is_empty() {
@@ -609,7 +609,7 @@ impl<'e, 't> Event<'e, 't> {
             .keys(&mut |keys| keys.room_read(&identity, room))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Stored
     pub fn landed(
         &self,
         table: &str,
@@ -619,7 +619,7 @@ impl<'e, 't> Event<'e, 't> {
         self.txn.room_landed(table, id, holds)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     pub fn switched(
         &self,
         (table, id): (&str, &str),
@@ -643,7 +643,7 @@ impl<'e, 't> Event<'e, 't> {
         Ok(self.landed(table, id, (true, &[room.to_owned()]))? || switched == Switched::Marked)
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Forked, Released
+    /// docs/spec/sync/peers.yaml, Room, Forked, Overlaid
     pub fn clear(
         &self,
         room: &str,
@@ -666,7 +666,7 @@ impl<'e, 't> Event<'e, 't> {
         Ok(unprinted)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Replaced
     pub fn unswitch(&self, rooms: &[String]) -> Result<crate::room::Unswitched, StorageError> {
         self.txn.room_rows(rooms)
     }

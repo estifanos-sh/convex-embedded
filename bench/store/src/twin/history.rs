@@ -81,7 +81,7 @@ pub(super) enum Step {
     },
     /// Every other device's newest record placed at the device as a room frame, then each let go
     /// at once, as a switched row's render lets go the foreign records its answer does not carry
-    /// (docs/spec/sync/peers.yaml, Released).
+    /// (docs/spec/sync/peers.yaml, Switched).
     Switched {
         d: usize,
     },

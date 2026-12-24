@@ -948,7 +948,7 @@ pub(super) enum Hold {
     /// docs/spec/mutations/revisions.yaml, Listed
     Archived,
     Edit,
-    /// docs/spec/runtime/dispatch.yaml, Readback; docs/spec/sync/peers.yaml, Released
+    /// docs/spec/runtime/dispatch.yaml, Readback; docs/spec/sync/peers.yaml, Overlaid
     Rendered(Option<i64>),
 }
 

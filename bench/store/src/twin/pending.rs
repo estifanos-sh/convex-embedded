@@ -265,7 +265,7 @@ fn waits(n: u64) -> Out<u64> {
 
 /// Visits as `n` transitions each bring a status to the one field whose started answer waits on a
 /// retired writer: a transition stages only the statuses it queues, never the field's queue
-/// (docs/spec/sync/peers.yaml, Released).
+/// (docs/spec/sync/peers.yaml, Status).
 fn statused(n: u64) -> Out<u64> {
     waiting(n, 0)
 }
@@ -278,7 +278,7 @@ fn members(n: u64) -> Out<u64> {
 
 /// Visits as one transition lands the field's started answer beside `n` statuses of its own
 /// writer, each folding one more of its `n` tracked records: the landing folds each writer once,
-/// through its highest cutoff (docs/spec/sync/peers.yaml, Released; docs/spec/sync/link.yaml,
+/// through its highest cutoff (docs/spec/sync/peers.yaml, Status; docs/spec/sync/link.yaml,
 /// Folded).
 fn drained(n: u64) -> Out<u64> {
     rising(n, true)

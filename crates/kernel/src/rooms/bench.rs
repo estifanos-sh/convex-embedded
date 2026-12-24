@@ -14,7 +14,7 @@ type Logged<'a> = (Digest, &'a [([u8; 32], u32)], Vec<Digest>);
 pub struct Bench {
     rooms: Rooms,
     outbox: Outbox,
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Committed
     moved: Moved,
     /// docs/spec/runtime/dispatch.yaml, Harness
     connected: bool,
@@ -137,7 +137,7 @@ impl Bench {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Answered
     fn covers(&self) -> Option<&'static dyn storage::room::Covers> {
         self.connected.then_some(&Unpaged)
     }
@@ -255,7 +255,7 @@ impl Bench {
         Ok(())
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Released
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Committed
     #[must_use]
     pub fn owes(&self) -> bool {
         !self.moved.is_empty()
@@ -312,7 +312,7 @@ impl Bench {
         self.moved.join(moved);
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Projected
+    /// docs/spec/sync/peers.yaml, Switched, Projected
     pub fn show(
         &mut self,
         store: &EmbeddedStore,
@@ -326,7 +326,7 @@ impl Bench {
         Ok(std::mem::take(&mut self.moved).rows)
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Switched
     pub fn landed(
         &mut self,
         store: &EmbeddedStore,
@@ -350,7 +350,7 @@ impl Bench {
         self.read().expect("read incoming room bytes");
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Released
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Switched
     pub fn land(
         &mut self,
         store: &EmbeddedStore,
@@ -585,7 +585,7 @@ fn seat(
     }
 }
 
-/// docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/peers.yaml, Answered
 struct Unpaged;
 
 impl storage::room::Covers for Unpaged {
