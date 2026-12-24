@@ -423,6 +423,7 @@ const entries = {
     set: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   raw: {
+    bared: { kind: "mutation", placement: "remote", visibility: "internal" },
     count: { kind: "query", placement: "remote", visibility: "internal" },
     large: { kind: "mutation", placement: "remote", visibility: "internal" },
     lineaged: { kind: "mutation", placement: "remote", visibility: "public" },
@@ -879,7 +880,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "c6c111842641382d6233a9b044c73fd90f64378667ff533c7c67a3e92304efe7";
+export const moduleGraphHash = "d6bab55ade32c4b785f96bc972508b09abcb0c7fc3aee28b00f2ad79cbb9b758";
 
 export const schemaHash = "0088b503de3852ed63d5794e3b2270162bfd22b323a9d3bad17ddc5cc2c35a11";
 

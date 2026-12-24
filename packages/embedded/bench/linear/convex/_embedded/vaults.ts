@@ -393,6 +393,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
     },
     pulled: { gated: "query", pieces: "query", rows: "query", seed: "mutation", set: "mutation" },
     raw: {
+      bared: "remote mutation",
       count: "remote query",
       large: "remote mutation",
       lineaged: "remote mutation",

@@ -12,6 +12,10 @@
 //! first's lookup is refused on the read limit, so the first is refused `limitExceeded`, and the
 //! second, whose own lookup reads one vault, is asked again and refused `EMBEDDED_UNHELD`, as plain
 //! Convex runs each.
+//!
+//! `copied`: plain code copies the row of Alice's vault with the lineage it states, and a device of
+//! hers that holds neither row seals a pay to each: the lookup of the vault answers its lineage, and
+//! that of the copy, which no keyring roots, answers `null`.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -19,7 +23,7 @@ use std::process::ExitCode;
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
-use super::{World, object, request};
+use super::{Driven, Peer, World, object, request};
 
 const RUN: &str = "looked";
 /// More rows than `bytesRead` / `documentBytes` whole documents, each a small one.
@@ -93,6 +97,83 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Looked, String> {
     };
     world.socket.close();
     Ok(looked)
+}
+
+/// The lineage the lookups of Alice's vault and of plain code's copy of its row each answer a device
+/// of hers that holds neither, and the one the vault's row states.
+fn copied(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+) -> Result<([serde_json::Value; 2], String), String> {
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
+    let pay = object(&[
+        ("owner", Value::String("alice".to_owned())),
+        ("salary", Value::Float64(1.0)),
+    ]);
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[
+            ("run", Value::String("copied".to_owned())),
+            ("pay", pay.clone()),
+        ]),
+    )?;
+    world.settle()?;
+    let vaults = |world: &mut World| -> Result<Vec<serde_json::Value>, String> {
+        let mut rows = world.socket.rows("vaults")?;
+        rows.retain(|row| row["run"] == "copied");
+        Ok(rows)
+    };
+    let honest = vaults(&mut world)?
+        .pop()
+        .ok_or("the deployment holds no vault")?;
+    let lineage = honest["embedded"]["lineage"]
+        .as_str()
+        .ok_or("alice's vault states no lineage")?
+        .to_owned();
+    let mut copy = honest.clone();
+    let row = copy.as_object_mut().ok_or("a vault row is no object")?;
+    row.remove("_id");
+    row.remove("_creationTime");
+    world.socket.insert("vaults", &[copy])?;
+    let copy = vaults(&mut world)?
+        .into_iter()
+        .find(|row| row["_id"] != honest["_id"])
+        .ok_or("the deployment holds no copy")?;
+    let mut second = Peer::new("alice", 2, Driven::apart(pack, &dir.join("second"))?);
+    second.boot()?;
+    world.peers.push(second);
+    world.settle()?;
+    let mut answers = Vec::with_capacity(2);
+    for row in [honest, copy] {
+        let vault = row["_id"].as_str().ok_or("a vault row has no id")?;
+        let args = object(&[
+            ("vault", Value::String(vault.to_owned())),
+            ("pay", pay.clone()),
+            ("owned", Value::Array(Vec::new())),
+        ]);
+        world.socket.heard = Some(Vec::new());
+        // The device holds neither row, so the call is refused whatever its lookup answers.
+        world
+            .call(1, CallKind::Mutation, "secrets:named", &args)
+            .ok();
+        let looked = (world.socket.heard.take().into_iter().flatten())
+            .filter_map(|frame| serde_json::from_str::<serde_json::Value>(&frame).ok())
+            .find_map(|frame| {
+                (frame["modifications"].as_array()?.iter())
+                    .find_map(|each| each["value"]["looked"].get(0).cloned())
+            })
+            .ok_or("the call looked up no row")?;
+        answers.push(looked);
+    }
+    world.socket.close();
+    let answers = answers
+        .try_into()
+        .map_err(|_| "two rows were not looked up".to_owned())?;
+    Ok((answers, lineage))
 }
 
 /// The answers of the two calls `shared` makes in one turn: the one naming every grown vault, and
@@ -184,10 +265,12 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("looked"),
         PathBuf::from,
     );
-    let measured = measured(pack, program, &dir.join("named"))
-        .and_then(|looked| Ok((looked, shared(pack, program, &dir.join("shared"))?)));
+    let measured = measured(pack, program, &dir.join("named")).and_then(|looked| {
+        let shared = shared(pack, program, &dir.join("shared"))?;
+        Ok((looked, shared, copied(pack, program, &dir.join("copied"))?))
+    });
     std::fs::remove_dir_all(&dir).ok();
-    let (looked, [every, one]) = match measured {
+    let (looked, [every, one], ([honest, copy], lineage)) = match measured {
         Ok(measured) => measured,
         Err(error) => {
             eprintln!("looked: {error}");
@@ -197,6 +280,10 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     println!(
         "looked shared {}",
         serde_json::json!({ "every": every, "one": one })
+    );
+    println!(
+        "looked copied {}",
+        serde_json::json!({ "honest": honest, "copy": copy })
     );
     println!(
         "looked {}",
@@ -233,6 +320,18 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             "calls naming one vault of another call's lookup refused on the read limit, refused other than EMBEDDED_UNHELD",
             "calls",
             u64::from(!one.contains("EMBEDDED_UNHELD")),
+            0,
+        ),
+        (
+            "lookups of a vault answering other than its lineage",
+            "lookups",
+            u64::from(honest != lineage.as_str()),
+            0,
+        ),
+        (
+            "lookups of a copy plain code made of a vault's row answering a lineage",
+            "lookups",
+            u64::from(!copy.is_null()),
             0,
         ),
     ]
