@@ -1035,6 +1035,19 @@ impl Core {
         }
     }
 
+    /// docs/spec/runtime/kernel.yaml, Broken
+    pub(crate) fn refuse_hosted(&mut self) {
+        let placing = std::mem::take(&mut self.hosted.placing).into_iter();
+        let unplaced = placing.filter_map(|(_, placing)| match placing {
+            Anchored::Deferred(asked) => Some(asked),
+            Anchored::Sent { .. } => None,
+        });
+        self.hosted.mutations.extend(unplaced);
+        self.send_actions(false, Deployed::None);
+        self.send_deferred(false, Deployed::None);
+        self.send_mutations(false, Deployed::None);
+    }
+
     /// docs/spec/sync/hosted.yaml, Ids
     fn send_actions(&mut self, open: bool, deployed: Deployed) {
         if !open || matches!(deployed, Deployed::None | Deployed::Refused) {

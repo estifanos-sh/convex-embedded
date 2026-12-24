@@ -266,6 +266,7 @@ impl Core {
                 .settle((&self.store, &mut self.broken), ready.call, refused.clone());
             waiters.extend(ready.waiter);
         }
+        self.refuse_hosted();
         self.answer_waiters(now, waiters);
     }
 
