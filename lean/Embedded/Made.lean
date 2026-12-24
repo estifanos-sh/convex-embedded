@@ -1,3 +1,5 @@
+import Embedded.Closed
+
 /-!
 # A call is the read it was made under
 
@@ -91,7 +93,7 @@ namespace Embedded.Made
 
 inductive Person where
   | ada | bob
-  deriving DecidableEq, Repr
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr, Lean.ToExpr
 
 /-- A token's person, `none` for a token naming no one. -/
 abbrev Who := Option Person
@@ -100,7 +102,7 @@ abbrev Who := Option Person
 inductive Ask where
   | own (forced : Bool)
   | link (forced : Bool)
-  deriving DecidableEq, Repr
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr, Lean.ToExpr
 
 def Ask.forced : Ask → Bool
   | .own f | .link f => f
@@ -118,24 +120,24 @@ inductive Last where
   | unread
   | token (w : Who)
   | failed
-  deriving DecidableEq, Repr
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr, Lean.ToExpr
 
 /-- What a posted call's frame is stamped with: the bearer of its read, or the store's key. -/
 inductive Stamp where
   | bearer (w : Who)
   | store
-  deriving DecidableEq, Repr
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr, Lean.ToExpr
 
 inductive Phase where
   | idle | held | posted | unread | guessed (p : Person) | bound (w : Who) | refused | ran (w : Who)
-  deriving DecidableEq, Repr
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr, Lean.ToExpr
 
 inductive Msg where
   | ans (t : Who) (a : Ask)
   | post (s : Stamp)
   /-- The page, told of the give-up, cleared its source. -/
   | clear
-  deriving DecidableEq, Repr
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr, Lean.ToExpr
 
 structure Rule where
   linkReads : Bool := true
@@ -187,7 +189,7 @@ structure State where
   owner : Option Who := none
   /-- The read that bound the call, a ghost; `none` while none has. -/
   bond : Option Who := none
-  deriving DecidableEq, Repr
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr, Lean.ToExpr
 
 inductive Event where
   | ask
@@ -204,7 +206,7 @@ inductive Event where
   | hear
   /-- The store, its source naming no one, moves to signed out once nothing exclusive holds it. -/
   | leave
-  deriving DecidableEq, Repr
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr, Lean.ToExpr
 
 def events : List Event :=
   [.ask, .dial] ++ ([0, 1].flatMap fun i => [none, some .ada, some .bob].map (.answer i)) ++
@@ -401,50 +403,39 @@ def State.mix (s : State) : Nat :=
     if s.given then 1 else 0, if s.report then 1 else 0, if s.cleared then 1 else 0].foldl
     (fun h x => h * 11 + x) 0
 
-/-- The states seen, filed in 32 × 32 bins by their mix. -/
-abbrev Seen := List (List (List State))
-
-def Seen.bin (s : State) : Nat × Nat := (s.mix % 32, s.mix / 32 % 32)
-
-def Seen.has (seen : Seen) (s : State) : Bool :=
-  let (i, j) := Seen.bin s
-  ((seen.getD i []).getD j []).contains s
-
-def Seen.add (seen : Seen) (s : State) : Seen :=
-  let (i, j) := Seen.bin s
-  seen.modify i fun row => row.modify j (s :: ·)
-
-/-- Every state reached from the frontier, once no step reaches a state not yet seen; `none` if
-the fuel ran out first. -/
-def reach (r : Rule) (es : List Event) : Nat → List State → Seen → Option Seen
-  | 0, _, _ => none
-  | n + 1, frontier, seen =>
-    let (next, seen) := (frontier.flatMap fun s => es.filterMap (step r s)).foldl
-      (fun (next, seen) t => if seen.has t then (next, seen) else (t :: next, seen.add t))
-      ([], seen)
-    if next.isEmpty then some seen else reach r es n next seen
-
 /-- Every event but `move`, `run`, `relaunch` and `leave`. -/
 def calm : List Event :=
   events.filter fun e => e ≠ .move && e ≠ .run && e ≠ .relaunch && e ≠ .leave
 
-/-- Whether the search over `es` closed, and every state it reached agrees. -/
-def safe (r : Rule) (s0 : State) (es : List Event) : Option Bool :=
-  (reach r es 60 [s0] (Seen.add (List.replicate 32 (List.replicate 32 [])) s0)).map fun seen =>
-    seen.flatten.flatten.all agrees
+theorem run_eq (r : Rule) (s : State) (es : List Event) : run r s es = es.foldlM (step r) s := by
+  induction es generalizing s with
+  | nil => rfl
+  | cons e es ih => simp only [run, List.foldlM_cons]; cases step r s e <;> simp [ih]
+
+closed_states quick : State by State.mix, step { attempts := 0 }, calm, agrees from {}
 
 /-- Every interleaving of the design with two reads, each refusal giving the source up at once:
-the search closed, and in every state it reached the core bound a call as the read it was made
-under, and ran it only as accepted. -/
-theorem new_safe : safe { attempts := 0 } {} calm = some true := by
-  decide +kernel
+in every state it reaches the core bound a call as the read it was made under, and ran it only as
+accepted. -/
+theorem new_safe (es : List Event) (within : ∀ e ∈ es, e ∈ calm) (s : State)
+    (ran : run { attempts := 0 } {} es = some s) : agrees s = true :=
+  Embedded.Closed.every_run State.mix (step { attempts := 0 }) calm quick {} (by decide +kernel)
+    quick.closed es within s (run_eq .. ▸ ran)
+
+closed_states confirmed : State by State.mix, step { budget := 1 }, events, agrees from
+  { held := true }
 
 /-- Every interleaving of one read with the link's confirmation attempts, from a store holding
-Ada, `move`, `run` and `relaunch` included. The two searches together leave out two reads with confirmations,
-which an `#eval` of the search closes at 22,096 states from a store holding no one and 65,420 from
-one holding Ada with every event, all agreeing. -/
-theorem new_confirmed_safe : safe { budget := 1 } { held := true } events = some true := by
-  decide +kernel
+Ada, `move`, `run` and `relaunch` included. The two searches together leave out two reads with
+confirmations, which an `#eval` of the search closes at 22,096 states from a store holding no one
+and 65,420 from one holding Ada with every event, all agreeing. -/
+theorem new_confirmed_safe (es : List Event) (within : ∀ e ∈ es, e ∈ events) (s : State)
+    (ran : run { budget := 1 } { held := true } es = some s) : agrees s = true :=
+  Embedded.Closed.every_run State.mix (step { budget := 1 }) events confirmed { held := true }
+    (by decide +kernel) confirmed.closed es within s (run_eq .. ▸ ran)
+
+#guard (Embedded.Closed.reached State.mix (step { attempts := 0 }) calm {}).size = 3946
+#guard (Embedded.Closed.reached State.mix (step { budget := 1 }) events { held := true }).size = 1272
 
 /-- Main's core names no link read: a call made under Ada's link read is unread to the core, and
 the admitted gate binds it to Bob, whose later session the deployment accepts. -/

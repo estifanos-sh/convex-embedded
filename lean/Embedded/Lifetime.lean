@@ -1,3 +1,5 @@
+import Embedded.Closed
+
 /-!
 # A subscription's lifetime has one owner: the client
 
@@ -43,7 +45,7 @@ structure Seen where
   handed : Bool := false
   valued : Bool := false
   illegal : Bool := false
-  deriving DecidableEq, Repr
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr, Lean.ToExpr
 
 def Seen.late (s : Seen) (closed : Bool) : Bool :=
   s.illegal || (!s.raced && (s.cancelled || (closed && s.before)))
@@ -206,14 +208,14 @@ namespace New
 
 inductive Phase where
   | unmade | asked | queued | marked | done
-  deriving DecidableEq, Repr
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr, Lean.ToExpr
 
 /-- The client's one state: the ids it holds. Open, they are the admitted subscriptions, each
 registered with the overlay; closed, they are the subscriptions it is refusing. -/
 structure Client where
   closed : Bool := false
   held : Bool × Bool := (false, false)
-  deriving DecidableEq, Repr
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr, Lean.ToExpr
 
 /-- `busy`: whether a main-queue block is between a delivery's mark and its call. -/
 structure State where
@@ -227,7 +229,7 @@ structure State where
   buffers : Bool × Bool := (false, false)
   /-- Whether each collector took a value under the lock and has not yet emitted it. -/
   takes : Bool × Bool := (false, false)
-  deriving DecidableEq, Repr
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr, Lean.ToExpr
 
 def State.phase (s : State) (i : Fin 2) : Phase := Fin2.get s.phases i
 def State.saw (s : State) (i : Fin 2) : Seen := Fin2.get s.seen i
@@ -326,17 +328,23 @@ def leaks (s : State) (i : Fin 2) : Bool :=
 def bad (s : State) : Bool :=
   (s.saw 0).illegal || (s.saw 1).illegal || leaks s 0 || leaks s 1
 
-/-- Every state reached from the frontier, once no step reaches a state not yet seen; `none` if
-the fuel ran out first. -/
-def reach (es : List Event) : Nat → List State → List State → Option (List State)
-  | 0, _, _ => none
-  | n + 1, frontier, seen =>
-    let next := (frontier.flatMap fun s => es.filterMap (step true s)).eraseDups.filter (· ∉ seen)
-    if next.isEmpty then some seen else reach es n next (seen ++ next)
+theorem run_eq (s : State) (es : List Event) : run s es = es.foldlM (step true) s := by
+  unfold run
+  induction es generalizing s with
+  | nil => rfl
+  | cons e es ih => simp only [runWith, List.foldlM_cons]; cases step true s e <;> simp [ih]
 
-def reached : List State := (reach events 16 [{}] [{}]).getD []
-
-def reachedBuffered : List State := (reach buffered 16 [{}] [{}]).getD []
+/-- Spreads the states the search files; equal states have equal keys. -/
+def State.mix (s : State) : Nat :=
+  let phase : Phase → Nat := fun
+    | .unmade => 0 | .asked => 1 | .queued => 2 | .marked => 3 | .done => 4
+  let seen (v : Seen) : Nat :=
+    [v.before, v.cancelled, v.raced, v.handed, v.valued, v.illegal].foldl
+      (fun h b => h * 2 + if b then 1 else 0) 0
+  [s.client.closed, s.client.held.1, s.client.held.2, s.busy, s.buffers.1, s.buffers.2, s.takes.1,
+      s.takes.2].foldl (fun h b => h * 2 + if b then 1 else 0)
+    (phase s.phases.1 + 5 * (phase s.phases.2 + 5 * (seen s.seen.1 + 64 * (seen s.seen.2 +
+      64 * s.transitions))))
 
 /-- Only another thread races a call: a cancel or close on the main queue never lands between a
 delivery's mark and its call. -/
@@ -356,14 +364,19 @@ def transitions (s : State) : Bool :=
     (((step true s (.deliver i)).bind (step true · (.call i))).map fun t =>
       (t.saw i).handed && t.transitions = s.transitions + 1) = some true
 
-/-- Every interleaving: the search closed before its fuel ran out, and every state it reached
-calls no sink after a cancel or a close that did not race it from another thread, keeps no
-finished subscription, lets no main-queue step into a block between its mark and its call,
-holds no id once closed and idle, and hands a held subscription's queued failure with one
-transition. -/
-theorem new_safe : (reach events 16 [{}] [{}]).isSome = true ∧
-    reached.all (fun s => !bad s && mainNeverRaces s && drains s && transitions s) = true := by
-  decide +kernel
+/-- What every reachable state holds to. -/
+def holds (s : State) : Bool := !bad s && mainNeverRaces s && drains s && transitions s
+
+closed_states interleaved : State by State.mix, step true, events, holds from {}
+
+/-- Every interleaving: no state it reaches calls a sink after a cancel or a close that did not
+race it from another thread or keeps a finished subscription, none lets a main-queue step into a
+block between its mark and its call, a closed and idle client holds no id, and a held
+subscription's queued failure is handed with one transition. -/
+theorem new_safe (es : List Event) (within : ∀ e ∈ es, e ∈ events) (s : State)
+    (ran : run {} es = some s) : holds s = true :=
+  Embedded.Closed.every_run State.mix (step true) events interleaved {} (by decide +kernel)
+    interleaved.closed es within s (run_eq .. ▸ ran)
 
 /-- A page's first open fails, then its retry (a new subscription) fails: each failure is handed
 in a transition of its own. -/
@@ -413,12 +426,18 @@ theorem new_raced :
     ((run {} [.admit 0, .fail 0, .deliver 0, .cancel 0, .call 0]).map fun s =>
       (s.saw 0).handed && (s.saw 0).raced && !(s.saw 0).illegal) = some true := by decide
 
+closed_states collected : State by State.mix, step true, buffered, holds from {}
+
 /-- Every interleaving of one subscription's updates, takes and emits with its failure, cancels
 and closes: no value or failure reaches the application after a cancel or close that did not
 race it from another thread, and no closed, idle client keeps a buffered value. -/
-theorem new_buffered_safe : (reach buffered 16 [{}] [{}]).isSome = true ∧
-    reachedBuffered.all (fun s => !bad s && mainNeverRaces s && drains s && transitions s) = true := by
-  decide +kernel
+theorem new_buffered_safe (es : List Event) (within : ∀ e ∈ es, e ∈ buffered) (s : State)
+    (ran : run {} es = some s) : holds s = true :=
+  Embedded.Closed.every_run State.mix (step true) buffered collected {} (by decide +kernel)
+    collected.closed es within s (run_eq .. ▸ ran)
+
+#guard (Embedded.Closed.reached State.mix (step true) events {}).size = 517
+#guard (Embedded.Closed.reached State.mix (step true) buffered {}).size = 113
 
 /-- 859ee39f's Kotlin collector: close leaves a buffered value in place and the collector takes
 it without asking the state, so it emits after close. -/

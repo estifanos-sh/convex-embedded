@@ -1,4 +1,5 @@
 import Embedded.Claimed
+import Embedded.Closed
 import Embedded.Register
 import Embedded.Staged
 import Embedded.Held
