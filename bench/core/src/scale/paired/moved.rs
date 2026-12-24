@@ -141,7 +141,9 @@ fn labelled(world: &mut World, at: usize, named: (&str, &str)) -> Result<String,
 }
 
 /// What device `at`'s `query` of `memo` in `vault` answers, numbered by the calls it made so it
-/// asked none like it before.
+/// asked none like it before: where its device lacks another's row, `unheld` offline and `barred`
+/// where the deployment throws, the reader no member of its vault (docs/spec/queries/watches.yaml,
+/// Named).
 pub(super) fn read(
     world: &mut World,
     at: usize,
@@ -154,7 +156,11 @@ pub(super) fn read(
         ("vault", Value::String(vault.to_owned())),
         ("read", Value::Float64(f64::from(read))),
     ]);
-    let answer = world.loaded(at, CallKind::Query, query, &args)?;
+    let answer = match world.loaded(at, CallKind::Query, query, &args) {
+        Err(refused) if refused.contains("EMBEDDED_UNHELD") => return Ok("unheld".to_owned()),
+        Err(refused) if refused.contains("Server Error") => return Ok("barred".to_owned()),
+        answer => answer?,
+    };
     let text = answer.as_ref().and_then(|row| row.get("memo")).cloned();
     Ok(match text.or(answer) {
         Some(Value::String(label)) => label,
@@ -478,7 +484,7 @@ fn shelved(at: (&str, &str, &Path), told: Heard) -> Result<usize, String> {
                 .as_str()
                 .ok_or("bob's insert named no memo")?
                 .to_owned();
-            Some((made, "", "absent"))
+            Some((made, "", "unheld"))
         }
     };
     if let Some((memo, held, refused)) = heard {
@@ -1380,7 +1386,8 @@ fn theirs(
         bobs.len(),
         heard.len(),
     );
-    let there = |shown: &str| usize::from(!["absent", "elsewhere"].contains(&shown));
+    let there =
+        |shown: &str| usize::from(!["absent", "elsewhere", "unheld", "barred"].contains(&shown));
     Ok(there(&shown) + there(&after) + bobs.len() + heard.len() + unread)
 }
 
@@ -1494,8 +1501,9 @@ fn arrived((pack, program, dir): (&str, &str, &Path)) -> Result<(usize, usize), 
     if !departed {
         return Err("bob was not told the memo left".to_owned());
     }
-    let unseen = usize::from(["absent", "elsewhere", "loading"].contains(&entered.as_str()))
-        + usize::from(label != "alices-label");
+    let unseen = usize::from(
+        ["absent", "elsewhere", "loading", "unheld", "barred"].contains(&entered.as_str()),
+    ) + usize::from(label != "alices-label");
     Ok((
         carol.len() + carol_unread + usize::from(holds) + past.len() + bob_unread,
         unseen,
