@@ -35,6 +35,7 @@ import { Told } from "./told";
 import { Waited } from "./waited";
 import { BURIES, type Jotted, Replay, type Trailed, UNOWNED } from "./replay";
 import { MASK } from "./app";
+import { SAME } from "./walked";
 import { Builders } from "./builders";
 import { Transport } from "../../src/server/transport";
 import { FIELDED } from "./fielded";
@@ -131,6 +132,8 @@ const CARRIED = 100;
 const ALLOCATED = 300;
 /** The rows a page {@link Growth.derived} reads, and ten times as many. */
 const DERIVED = 100;
+/** The notes a page of `sweep walked` returns. */
+const WALKED_ROWS = 3;
 /** docs/spec/mutations/admission.yaml, Amended: the refused fields of one receipt. */
 const AMENDS = 100;
 /** docs/spec/mutations/admission.yaml, Amended: the bytes a live writer's slot holds. */
@@ -1042,6 +1045,30 @@ export class Growth {
           `growth: ${red ? "RED deployment" : "deployment"} a hosted page of ${rows} rows read by notes:${query}: its answer's file walk found ${found} ids, ${plain} of them no file's (want none), ${(plain / rows).toFixed(2)} a row; ${files} files answered of ${want}${red ? "; replay: sweep filed" : ""}`,
         );
       }
+    return { failed };
+  }
+
+  /** docs/spec/fields/disclosure.yaml, Returned ({@link Replay.walked}): a hosted read answers the
+   * result Convex's own walk makes of what its handler returned, each getter run once, or refuses
+   * it in Convex's words, and answers one text for one page however its handler built it. */
+  static async walked(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const answered = await new Replay(SEED).walked(WALKED_ROWS);
+    const itself = answered.find(({ shape }) => shape === "itself");
+    let failed = 0;
+    for (const { shape, text, got, want } of answered) {
+      const said = [];
+      if (got !== want) said.push(`answered ${got.slice(0, 400)}, not ${want.slice(0, 400)}`);
+      if (Object.hasOwn(SAME, shape) && text !== itself?.text)
+        said.push(`answered ${text.slice(0, 400)}, not the text of the rows themselves`);
+      if (said.length === 0) continue;
+      failed += 1;
+      print(
+        `growth: RED deployment a hosted page returned ${shape}: ${said.join("; ")}; replay: sweep walked`,
+      );
+    }
+    print(
+      `growth: deployment a hosted page returned in ${answered.length} shapes: ${failed} answered otherwise than Convex's walk`,
+    );
     return { failed };
   }
 
@@ -5520,6 +5547,7 @@ export class Growth {
       reds += Growth.packed(print).failed;
       reds += (await Growth.derived(print)).failed;
       reds += (await Growth.filed(print)).failed;
+      reds += (await Growth.walked(print)).failed;
       reds += (await Growth.identified(print)).failed;
       reds += (await Growth.unitised(print)).failed;
       reds += (await Growth.numbered(print)).failed;

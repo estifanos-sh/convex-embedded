@@ -93,6 +93,7 @@ import { LIMITS } from "../../src/lib/limits";
 import { record } from "../../src/lib/record";
 import type { Kind } from "../../src/sequence/schema";
 import type { Registry } from "./registry";
+import { WALKED } from "./walked";
 
 /** What a `heavy` row costs beside its `pin`: its writes leave their room within it. */
 const PADDED = 256;
@@ -312,6 +313,7 @@ const MODULE = "notes";
 const NAMES = [
   "listed",
   "summed",
+  "walked",
   "filings",
   "ordered",
   "upped",
@@ -521,6 +523,7 @@ const NAMES = [
 ] as const;
 const QUERIES: ReadonlySet<string> = new Set([
   "summed",
+  "walked",
   "filings",
   "ordered",
   "upped",
@@ -1445,6 +1448,17 @@ const notes = {
       const { page } = await ctx.db.query("notes").paginate(paginationOpts);
       return page.reduce((sum, row) => sum + row.n, 0);
     },
+  }),
+  /** docs/spec/fields/disclosure.yaml, Returned: the notes of `key` returned as `shape` makes them. */
+  walked: replicated.query({
+    args: { key: v.string(), shape: v.string() },
+    handler: async (ctx, { key, shape }) =>
+      WALKED[shape]?.(
+        await ctx.db
+          .query("notes")
+          .withIndex("by_key", (q) => q.eq("key", key))
+          .collect(),
+      ),
   }),
   /** docs/spec/sync/pages.yaml, Unreturned: the block `key` returned, its handler first, in place,
    * reversing its held `order` and naming the block itself in it (`field`) or adding a key the

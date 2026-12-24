@@ -120,6 +120,7 @@ import {
 } from "./app";
 import type { RoomClaim } from "../../src/component/room";
 import { authSession } from "./auth";
+import { placed, WALKED } from "./walked";
 import { Called } from "./called";
 import { Registry } from "./registry";
 import { Reds } from "./reds";
@@ -2868,6 +2869,56 @@ export class Replay {
         needed += 2 + 2 * caps;
       }
       return { rows, capped, extra: texts - needed };
+    });
+  }
+
+  /** docs/spec/fields/disclosure.yaml, Returned; docs/spec/runtime/kernel.yaml, Bounded: what a
+   * hosted read of `rows` notes answers for each shape its handler returns them in, beside what
+   * Convex's own walk makes of the same shape over plain rows, a value it refuses redacted. */
+  async walked(
+    rows: number,
+  ): Promise<{ shape: string; text: string; got: string; want: string }[]> {
+    return await this.#quiet(async () => {
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      await this.#registry.drain(JOBS);
+      const key = this.#key();
+      await this.#registry.mutation("notes:fill", { key, count: rows });
+      await this.#registry.drain(JOBS);
+      const read = async (shape: string): Promise<Record<string, unknown>> => {
+        const answer = await this.#landed(`${Transport.READS}/notes:walked`, {
+          [Transport.READ]: { kind: "open" },
+          [Transport.ARGS]: { key, shape },
+        });
+        return record(answer) ?? {};
+      };
+      const spelled = (value: unknown): string => JSON.stringify(Values.convexJson(value));
+      const plain = placed(await read("list"));
+      const answered = [];
+      for (const [shape, made] of Object.entries(WALKED)) {
+        const answer = await read(shape);
+        const result = made(Array.isArray(plain) ? structuredClone(plain) : []);
+        let want: string;
+        try {
+          const value = Values.convex(convexToJson(result as Value));
+          const crossed = Limit.crossed(value);
+          want =
+            crossed === undefined
+              ? spelled(value)
+              : `refused: ${Limit.returned("notes:walked", crossed)}`;
+        } catch {
+          want = "refused: Server Error";
+        }
+        const { refused } = answer;
+        answered.push({
+          shape,
+          text: spelled({ ...answer, upTo: null }),
+          got: typeof refused === "string" ? `refused: ${refused}` : spelled(placed(answer)),
+          want,
+        });
+      }
+      return answered;
     });
   }
 
