@@ -827,10 +827,18 @@ it wrote held and writes nothing, and an open of a store that owes no restore re
 
 The store holds only the schema it stands on, so it cannot tell a table declared again from a new
 one. A schema change that declares a local table the schema before did not (a new one, one an
-earlier schema dropped, or one it replicated) or changes a local table's validator writes in its
-cutover's commit that the store owes a restore in every partition, as the setup does, so the rows
-an earlier schema refused are written back and no re-keep writes a `gone` for a row the store lacks
-only because that schema refused it (Kept). One that drops a local table or declares it replicated
+earlier schema dropped, or one it replicated) writes in its cutover's commit that the store owes a
+restore in every partition, as the setup does, so the rows an earlier schema refused are written
+back and no re-keep writes a `gone` for a row the store lacks only because that schema refused it
+(Kept). A table that stays declared has such a row only where a restore left one unwritten: a
+commit keeps only a row its schema takes, and no change stands over a held row it refuses. So a
+restore that leaves a kept row unwritten because its local table's validator refuses it records, in
+the commit of the rows read beside it, that the store refused one, a fact of the store that every
+change owing a restore drops with its own commit, each partition recording it anew; and a change of
+a local table's validator owes a restore in every partition only while that fact stands
+(`lean/Embedded/Refused.lean`, `no_row_missed`). A restore an install finds underway starts again
+from its first item once the install is answered, so no partition's debt ends over a row read under
+a schema the store no longer stands on. One that drops a local table or declares it replicated
 owes none: its rows leave the store and stay kept, unwritten, until a later schema declares the
 table local again. A changed validator that a row the store holds fails refuses the change
 `EMBEDDED_DEFINITION` (storage/migration.md, Failure), so no change leaves the store a row its schema

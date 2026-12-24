@@ -361,7 +361,7 @@ pub struct StoreSchema {
 
 impl StoreSchema {
     /// docs/spec/storage/migration.md, Widened
-    pub(crate) fn widens(&self, earlier: &Self) -> Result<bool, StorageError> {
+    pub(crate) fn widens(&self, earlier: &Self, refused: bool) -> Result<bool, StorageError> {
         if self.tables.len() != earlier.tables.len() {
             return Ok(false);
         }
@@ -372,7 +372,7 @@ impl StoreSchema {
             let Some(before) = held.get(table.name.as_str()) else {
                 return Ok(false);
             };
-            if !table.widens(before)? {
+            if !table.widens(before, refused)? {
                 return Ok(false);
             }
         }
@@ -834,7 +834,7 @@ impl TableDef {
     }
 
     /// docs/spec/storage/migration.md, Widened
-    fn widens(&self, earlier: &Self) -> Result<bool, StorageError> {
+    fn widens(&self, earlier: &Self, refused: bool) -> Result<bool, StorageError> {
         let kept = self.placement == earlier.placement
             && self.columns == earlier.columns
             && self.merge_fields == earlier.merge_fields
@@ -846,7 +846,8 @@ impl TableDef {
         if !kept || self.document == earlier.document {
             return Ok(kept);
         }
-        if self.placement != TablePlacement::Replicated {
+        // docs/spec/storage/outbox.md, Restored
+        if self.placement == TablePlacement::Device && refused {
             return Ok(false);
         }
         let (document, held) = (self.validator()?, earlier.validator()?);

@@ -17,15 +17,18 @@ refused `EMBEDDED_INVARIANT`, writing nothing.
 ## Widened
 
 A schema that keeps every table of the active one, with its placement, columns, field kinds,
-indexes and scope, keeps each local table's document validator, and whose replicated tables'
-validators each admit every value the active one admits and read the stored rows as it does,
-stands without a candidate: preparation writes its schema and contract over the active ones in a
-FULL commit. A row is encoded against its validator's top-level field names (storage/layout.md, Data), an
-index or filter key by the table its `v.id` field names (storage/layout.md, Tagged), and a row's references are those
-its validator types (Walk), so a change of any takes a candidate, a top-level field added among
+indexes and scope, and whose tables' validators each admit every value the active one admits and
+read the stored rows as it does, stands without a candidate: preparation writes its schema and
+contract over the active ones in a FULL commit. A row is encoded against its validator's top-level
+field names (storage/layout.md, Data), an index or filter key by the table its `v.id` field names
+(storage/layout.md, Tagged), and a row's references are those its validator types
+(storage/layout.md, Walk), so a change of any takes a candidate, a top-level field added among
 them; a type made `any` within a field, a union with a member more, a field made optional or a
-nested optional field added does not. Every row the store holds passes the new schema already, no queued write can newly be refused (Policy) and nothing is owed a restore
-(storage/outbox.md, Restored), so the upgrade costs no row, whatever the tables hold.
+nested optional field added does not, where the validator types the same ids. Every row the store holds passes the new schema already, no
+queued write can newly be refused (Policy) and nothing is owed a restore (storage/outbox.md,
+Restored), so the upgrade costs no row, whatever the tables hold. A store holding that a restore
+refused a row takes a candidate for a change of a local table's validator, its cutover owing the
+restore that writes the row back.
 
 ## Candidate
 
@@ -86,6 +89,7 @@ changes: each partition's replica, the field store, the id mappings with the syn
 lineages, scheduled jobs, uploads, stored files, page memberships and retained results, the address
 book, which no browse rebuilds on a schema change, the keyrings a device verified, and a session's
 state, whose cells stand on the rows the copy carries; and of the counts and the meta, only the
-upload count, the identity state and its results' confirmation, and of each partition the restore
-it owes and the ids of the rows its deletes recorded meanwhile (storage/outbox.md, Restored).
+upload count, the identity state and its results' confirmation, whether a restore refused a row,
+and of each partition the restore it owes and the ids of the rows its deletes recorded meanwhile
+(storage/outbox.md, Restored).
 Nothing else of a generation outlives a schema change.

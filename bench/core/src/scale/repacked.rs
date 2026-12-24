@@ -16,7 +16,7 @@
 //!   (docs/spec/storage/migration.md, Abandoned). The field declared is the replicated table's, so
 //!   no local table changes and no restore is owed (docs/spec/storage/outbox.md, Restored);
 //! - `reset`: a store whose local rows a compaction moved to the kept file is reset, then upgraded
-//!   to a schema that changes a local table, which owes a restore
+//!   by a pack that drops a local table and one that declares it again, which owes a restore
 //!   (docs/spec/sync/auth/partitions.yaml, Clear; docs/spec/storage/outbox.md, Kept, Restored);
 //! - `returned`: a store holds `n` rows of a local table no compaction moved yet, a second pack
 //!   drops the table and a third declares it again, which owes a restore
@@ -445,6 +445,11 @@ fn cleared(pack: &str, dir: &Path, n: u32, resets: Resets) -> Result<(u64, u64),
 fn reset(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
     let at = dir.join(format!("reset-{n}"));
     let mut driven = serving(pack, &at)?;
+    let without = respelled(
+        pack,
+        &at.join("without"),
+        ("shapeLocal", b"shapeLocal", (0, b"shapeOther")),
+    )?;
     let next = retyped(pack, &at.join("next"), ("shapeLocal", "body", NUMBER))?;
     written(&mut driven, n)?;
     // Enough rows written and deleted that a compaction moves the rows' items to the kept file.
@@ -466,8 +471,10 @@ fn reset(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
     if standing(&mut driven, n)? != (0, 0) {
         return Err("a reset left rows".to_owned());
     }
-    if let Some(failure) = driven.install(next, None, Vec::new())? {
-        return Err(format!("the upgrade: {}", failure.message));
+    for next in [without, next] {
+        if let Some(failure) = driven.install(next, None, Vec::new())? {
+            return Err(format!("the upgrade: {}", failure.message));
+        }
     }
     standing(&mut driven, n)
 }

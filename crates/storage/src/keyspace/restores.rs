@@ -45,6 +45,21 @@ impl Keys<'_> {
     }
 
     /// docs/spec/storage/outbox.md, Restored
+    pub(crate) fn restore_refuses(&self) -> Result<bool, StorageError> {
+        self.holds(self.table(Table::Restores))
+    }
+
+    /// docs/spec/storage/outbox.md, Restored
+    pub(crate) fn restore_refuse(&mut self, refused: bool) {
+        let key = self.table(Table::Restores);
+        if refused {
+            self.write(key, Vec::new());
+        } else {
+            self.delete(key);
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Restored
     pub(crate) fn restore_settle(&mut self, identity: &str) -> Result<(), StorageError> {
         let head = self.scoped(Table::Restores, identity)?;
         self.clear(&head);

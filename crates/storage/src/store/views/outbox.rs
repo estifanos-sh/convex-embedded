@@ -724,6 +724,7 @@ impl Txn<'_> {
 impl Restore<'_> {
     fn pending(&self) -> bool {
         !self.restored.is_empty()
+            || self.invalid
             || !self.jobs.is_empty()
             || !self.device.doc_writes.is_empty()
             || !self.remote.doc_writes.is_empty()
@@ -740,6 +741,8 @@ struct Restore<'a> {
     jobs: Vec<crate::types::ScheduledJob>,
     /// docs/spec/mutations/revisions.yaml, Refused
     refused: std::collections::BTreeSet<String>,
+    /// docs/spec/storage/outbox.md, Restored
+    invalid: bool,
     restored: Vec<(u64, u64)>,
     bytes: usize,
 }
@@ -751,6 +754,7 @@ impl Txn<'_> {
             .driver
             .outbox_read(&mut crate::outbox::Outbox::partitions);
         self.driver.keys(&mut |keys| {
+            keys.restore_refuse(false);
             for partition in &partitions {
                 keys.restore_owe(partition)?;
             }
@@ -1076,6 +1080,7 @@ impl Txn<'_> {
             crate::store::revision::kept(&mut fields);
         }
         let Some(fields) = self.schema_holds(table, fields)? else {
+            rows.invalid |= !remote;
             return Ok(None);
         };
         // docs/spec/mutations/revisions.yaml, Refused
@@ -1199,12 +1204,19 @@ impl Txn<'_> {
         let device = std::mem::take(&mut rows.device);
         let remote = std::mem::take(&mut rows.remote);
         let refused = std::mem::take(&mut rows.refused);
+        let invalid = std::mem::take(&mut rows.invalid);
         let restored = std::mem::take(&mut rows.restored);
         let pairs = std::mem::take(&mut rows.pairs);
         let jobs = std::mem::take(&mut rows.jobs);
         rows.bytes = 0;
         let now = self.store().clock.lock().reading.now_ms();
         self.atomic(|| {
+            if invalid {
+                self.driver.keys(&mut |keys| {
+                    keys.restore_refuse(true);
+                    Ok(())
+                })?;
+            }
             self.id_keep(&pairs)?;
             // docs/spec/mutations/scheduler.yaml, Retention, Ended
             for job in &jobs {

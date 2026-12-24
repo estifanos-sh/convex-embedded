@@ -259,13 +259,14 @@ impl Txn<'_> {
             .outbox_keep(&mut crate::outbox::Outbox::compact_held)?;
         let previous_generation = self.driver.generation();
         // docs/spec/storage/outbox.md, Restored
-        let relocated = {
+        let refused = self.driver.keys(&mut |keys| keys.restore_refuses())?;
+        let due = {
             let previous = self.store().tables.lock();
             schema.tables.iter().any(|table| {
                 table.placement == TablePlacement::Device
                     && previous.def(&table.name).is_none_or(|before| {
                         before.placement != TablePlacement::Device
-                            || before.document != table.document
+                            || refused && before.document != table.document
                     })
             })
         };
@@ -281,7 +282,7 @@ impl Txn<'_> {
         let contract = target.encode();
         let cutover = self.atomic(|| {
             self.bootstrap_activate(active_generation, generation, &contract)?;
-            if !relocated {
+            if !due {
                 return Ok(());
             }
             self.driver.generation_write(generation);

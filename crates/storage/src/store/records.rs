@@ -1639,6 +1639,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         Table::Restores => {
             keys.restore_owe(IDENTITY)?;
             keys.restore_skip(IDENTITY, (TABLE, ROW), true)?;
+            keys.restore_refuse(true);
         }
         Table::Uploads => {
             for upload in uploads() {

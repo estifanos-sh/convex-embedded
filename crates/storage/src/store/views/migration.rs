@@ -428,8 +428,9 @@ impl Txn<'_> {
             ));
         }
         // docs/spec/storage/migration.md, Widened
+        let refused = self.driver.keys(&mut |keys| keys.restore_refuses())?;
         if let Some(stored) = self.stored_schema_manifest()?
-            && schema.widens(&stored)?
+            && schema.widens(&stored, refused)?
         {
             self.schema_widen(schema, &target_json)?;
             return self.migration_stands(schema, active_generation, source.deleted_generations);

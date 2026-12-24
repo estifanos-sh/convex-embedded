@@ -298,7 +298,8 @@ whether a call naming it sealed was answered, the draw its frames went under, th
 What each partition owes a restore (docs/spec/storage/outbox.md, Restored): `[Restores][identity]`
 → empty while it owes one, and `[Restores][identity][table][id]` → empty for each row deleted since,
 which the restore writes no more. A write of the row drops its key; the restore's end and a clear
-drop the partition's keys.
+drop the partition's keys. `[Restores]` alone → empty once a restore left a row its local table's
+validator refused, which a commit owing a restore drops.
 
 ## Results
 
