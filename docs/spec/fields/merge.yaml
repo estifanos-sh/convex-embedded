@@ -286,10 +286,11 @@ Floor:
 
     A held field's floor is the version its oldest kept fold folded past: each fold that moves a
     started field's version keeps the records it applied (fields/log.yaml, Follow) in the field's
-    head, in the one write the fold makes of it, and drops the oldest kept while those kept outweigh
-    the head's own state, its first chunk and its route, or the document has no room for them
-    (runtime/limits/documents.yaml, Document), so a head is at most twice its state and a fold reads
-    and writes no other document for what it keeps (`lean/Embedded/Chunks.lean`, `head_bound`). A
+    head, in the one write the fold makes of it, and drops the oldest kept while the records of
+    those kept outweigh the head's own state, its first chunk and its route, or the document has no
+    room for them (runtime/limits/documents.yaml, Document), so a head's records and state are at
+    most twice its state and a fold reads and writes no other document for what it keeps
+    (`lean/Embedded/Chunks.lean`, `head_bound`). A
     fold that re-seeds after an outside write, holds the field raw or numbers a document (a split or
     a re-key, fields/log.yaml, Repointed) keeps nothing and drops those before it, so no follow
     reaches past it. Dropping a fold leaves the chunks at every version at or past the new floor as

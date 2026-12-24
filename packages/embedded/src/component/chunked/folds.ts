@@ -80,7 +80,7 @@ export class Folds {
     }: Pick<Kept, "digest" | "next" | "entries"> & {
       readonly landed: readonly Landed[];
     },
-    bound: number,
+    { weight, room }: { readonly weight: number; readonly room: number },
   ): ArrayBuffer | undefined {
     const records = new Bytes();
     records.count(landed.length);
@@ -88,16 +88,20 @@ export class Folds {
     const folds = [
       ...this.kept,
       { ...fold, nonce: this.head.version.nonce, records: records.finish() },
-    ].map(Folds.#encode);
+    ];
+    const encoded: Uint8Array[] = [];
+    let held = 0;
     let bytes = 0;
-    let from = folds.length;
-    for (; from > 0; from -= 1) {
-      bytes += folds[from - 1]?.length ?? 0;
-      if (bytes > bound) break;
+    for (const each of folds.reverse()) {
+      const fold = Folds.#encode(each);
+      held += each.records.length;
+      bytes += fold.length;
+      if (held > weight || bytes > room) break;
+      encoded.push(fold);
     }
-    if (from === folds.length) return undefined;
+    if (encoded.length === 0) return undefined;
     const out = new Bytes();
-    for (const fold of folds.slice(from)) out.raw(fold);
+    for (const fold of encoded.reverse()) out.raw(fold);
     return stored(out.finish());
   }
 

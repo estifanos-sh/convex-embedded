@@ -1143,7 +1143,8 @@ export class Replay {
    * texts of one row by its id, each a keystroke past the last, over a stamped store. Each edit
    * past the first crosses into the component once and reads each document it writes at most
    * twice, its own read and the one Convex's rewrite of it makes, as plain Convex's `editTitle`
-   * reads its row, and nothing it does not write but the stamp (docs/spec/sync/reset.md, Hosted). */
+   * reads its row, and nothing it does not write but the stamp (docs/spec/sync/reset.md, Hosted)
+   * and its author's name in each text it writes (docs/spec/sync/peers.yaml, Indexed). */
   async hosted(): Promise<{ failure?: Failure; counted: string[] }> {
     return await this.#quiet(async () => {
       const counted: string[] = [];
@@ -1181,7 +1182,8 @@ export class Replay {
             if (op.crossed.length > 1)
               this.#fail("crossed", `edit ${at} crossed ${op.crossed.join(", ")}`);
             const over = Object.entries(read).flatMap(([table, docs]) => {
-              const allowed = table === "contracts" ? 1 : 2 * (rows[table] ?? 0);
+              const named = table === "chunkNames" ? (rows["chunkHeads"] ?? 0) : 0;
+              const allowed = table === "contracts" ? 1 : 2 * (rows[table] ?? 0) + named;
               return docs > allowed ? [`${table} ${docs} of ${allowed}`] : [];
             });
             if (over.length > 0)

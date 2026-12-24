@@ -608,10 +608,10 @@ export class Folder {
             ),
             landed: this.#landed,
           },
-          Math.min(
-            state.state.byteLength,
-            LIMITS.documentBytes - DocumentSize.measure(head, LIMITS.longestId),
-          ),
+          {
+            weight: state.state.byteLength,
+            room: LIMITS.documentBytes - DocumentSize.measure(head, LIMITS.longestId),
+          },
         );
     const unclosed: Unclosed = {
       field,
