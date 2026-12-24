@@ -449,7 +449,12 @@ const land = async (revisions: string[], changes: string[]): Promise<void> => {
   jj("new", gated);
   const failed: string[] = [];
   const paths = changed(base, gated);
-  const readers = READERS.filter(({ reads }) => paths.some((path) => reads.test(path)));
+  // Every reader reads its own command (`vite.config.ts`) and cargo's configuration.
+  const readers = READERS.filter(({ reads }) =>
+    paths.some(
+      (path) => /^(vite\.config\.ts|\.cargo\/config\.toml)$/.test(path) || reads.test(path),
+    ),
+  );
   const [first, ...rest] = CHECKS;
   for (const round of [[...first, ...readers.map((reader) => [reader])], ...rest]) {
     await Promise.all(
