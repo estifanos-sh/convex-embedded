@@ -55,7 +55,7 @@ enum Landed {
     Carried(Requeued),
     Done,
     /// docs/spec/storage/outbox.md, Forwarded, Reconcile
-    Placed(storage::Forward, storage::Forwarded),
+    Placed(storage::Forward, (storage::Forwarded, storage::Witness)),
     Opened(Option<Box<Opened>>),
     Batch(Batch),
     Shelved(Restored),
@@ -361,13 +361,13 @@ impl Core {
         )>,
     ) {
         let partition = self.calls.partition().to_owned();
-        for (call, durable, request) in self.hosted.relaunch(&partition, waiting) {
+        for (call, (durable, witness), request) in self.hosted.relaunch(&partition, waiting) {
             self.bar(call);
             if let Some(replay) = &request.replay {
                 self.scope.relaunched(call, crate::hosted::kept(replay));
             }
             if matches!(call, CallId::Relaunched(_)) {
-                self.outbox.reopen(call, durable);
+                self.outbox.reopen(call, durable, witness);
             }
             // docs/spec/fields/sealed.yaml, Quoted
             if self.quotes(&request) {
@@ -497,11 +497,7 @@ impl Core {
             }
             (Carry::Replay(mut replaying), Landed::Placed(forward, forwarded)) => {
                 if let Some(call) = replaying.left.pop_front() {
-                    replaying.placed.push((
-                        call,
-                        forward,
-                        (forwarded, storage::Witness::Uncrossed),
-                    ));
+                    replaying.placed.push((call, forward, forwarded));
                 }
                 self.replays_left(replaying)
             }
@@ -767,8 +763,8 @@ fn carried(
             if let storage::Outcome::Forwarded(forward) = &call.outcome {
                 let (_, barrier) = step.remote().envelope().span()?;
                 let forwarded = storage::Forwarded { barrier };
-                outbox.placed(&call.id, forwarded.clone())?;
-                return Ok(Landed::Placed(forward.clone(), forwarded));
+                let witness = outbox.placed(&call.id, forwarded.clone())?;
+                return Ok(Landed::Placed(forward.clone(), (forwarded, witness)));
             }
             outbox
                 .replay(handlers.replayed(call)?)

@@ -769,6 +769,7 @@ impl Core {
     #[inline(never)]
     pub(super) fn step(&mut self, now: Time) -> Step {
         if self.phase == Phase::Fenced(Stop::Reopen { emptied: true }) {
+            self.rejoin();
             match self.decide(|owing| &mut owing.anchor, Self::anchor) {
                 Decided::Landed(()) => {}
                 Decided::Refused(Refusal::Ended) => self.unanchored(),

@@ -25,8 +25,9 @@ scoped! {
 
 /// docs/spec/storage/outbox.md, Reconcile
 /// docs/spec/storage/outbox.md, Crossed
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Witness {
+    #[default]
     Uncrossed,
     Crossed,
 }
@@ -271,14 +272,17 @@ impl Outbox<'_> {
         })
     }
 
-    /// docs/spec/storage/outbox.md, Forwarded
-    pub fn placed(&self, mutation_id: &str, forwarded: Forwarded) -> Result<(), StorageError> {
+    /// docs/spec/storage/outbox.md, Forwarded, Crossed
+    pub fn placed(&self, mutation_id: &str, forwarded: Forwarded) -> Result<Witness, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
+                let identity = txn.identity_key.read();
+                let waited = txn.laid_carry(&identity, mutation_id)?;
                 txn.origin_record_put(
                     mutation_id.as_bytes(),
                     &crate::types::Origin::PushForwarded(forwarded),
-                )
+                )?;
+                Ok(waited.witness)
             })
         })
     }

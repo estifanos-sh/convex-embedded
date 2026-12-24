@@ -172,8 +172,6 @@ pub struct Forward {
     pub replica: storage::Replica,
     /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
     pub partition: String,
-    /// docs/spec/fields/base.yaml, Restart
-    pub witness: storage::Witness,
 }
 
 /// docs/spec/sync/remote.yaml, Called
@@ -193,7 +191,8 @@ pub enum Command {
         args: ConvexArgs,
         request: Option<SessionRequestSeqNumber>,
         receipt: Option<(String, String)>,
-        forward: Option<Box<Forward>>,
+        /// docs/spec/sync/push.yaml, Forward; docs/spec/fields/base.yaml, Restart
+        forward: Option<(Box<Forward>, storage::Witness)>,
     },
     /// docs/spec/fields/sealed.yaml, Looked
     Lookup { rows: Vec<(String, String)> },
@@ -1724,8 +1723,8 @@ impl RemoteDriver {
                 receipt,
                 forward,
             } => {
-                let sent = if let Some(forwarding) = forward {
-                    self.forward(path, args, forwarding)
+                let sent = if let Some((forwarding, witness)) = forward {
+                    self.forward(path, args, forwarding, *witness)
                 } else {
                     path.parse::<UdfPath>()
                         .map(|path| (path, std::mem::take(args)))
@@ -1839,6 +1838,7 @@ impl RemoteDriver {
         function: &str,
         args: &mut ConvexArgs,
         forwarding: &Forward,
+        witness: storage::Witness,
     ) -> RemoteResult<(UdfPath, ConvexArgs)> {
         let session = &self.session;
         let replica = crate::push::ReplicaId::held(forwarding.replica)?;
@@ -1852,7 +1852,7 @@ impl RemoteDriver {
             root: &session.root()?,
             runtime: &session.config.runtime,
             mutation: &forwarding.mutation,
-            crossed: forwarding.witness.crossed(),
+            crossed: witness.crossed(),
             next,
             function,
             args: std::mem::take(args),

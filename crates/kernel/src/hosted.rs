@@ -343,7 +343,6 @@ impl Kept {
                     key: None,
                 },
                 partition: String::new(),
-                witness: storage::Witness::Uncrossed,
             });
             hosted.rejoining.insert(mutation(at), asked);
             let since = Asked::new(
@@ -385,7 +384,7 @@ impl Kept {
         let half = self.calls / 2;
         let mut joined = 0;
         for batch in [0..half, half..self.calls] {
-            for (call, durable, _) in hosted.relaunch("", batch.map(placed).collect()) {
+            for (call, (durable, _), _) in hosted.relaunch("", batch.map(placed).collect()) {
                 if matches!(call, CallId::Made(at) if mutation(at) == durable) {
                     joined += 1;
                 }
@@ -430,12 +429,7 @@ pub(crate) struct Hosted {
 /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
 enum Anchored {
     Deferred(Asked),
-    Sent {
-        call: CallId,
-        origin: Origin,
-        /// docs/spec/storage/outbox.md, Forwarded
-        forwarded: Option<String>,
-    },
+    Sent { call: CallId, origin: Origin },
 }
 
 impl Anchored {
@@ -443,14 +437,6 @@ impl Anchored {
         match self {
             Self::Deferred(asked) => asked.call,
             Self::Sent { call, .. } => *call,
-        }
-    }
-
-    /// docs/spec/storage/outbox.md, Forwarded
-    fn forwarded(&self) -> Option<&str> {
-        match self {
-            Self::Deferred(asked) => asked.forward().map(|forward| forward.mutation.as_str()),
-            Self::Sent { forwarded, .. } => forwarded.as_deref(),
         }
     }
 
@@ -496,18 +482,18 @@ impl Hosted {
             storage::Forward,
             (storage::Forwarded, storage::Witness),
         )>,
-    ) -> Vec<(CallId, String, CallRequest)> {
+    ) -> Vec<(CallId, (String, storage::Witness), CallRequest)> {
         let mut placed: Vec<(Asked, i64)> = Vec::with_capacity(waiting.len());
         let mut requests = Vec::with_capacity(waiting.len());
         for (carried, forward, (forwarded, witness)) in waiting {
-            let call = match self.rejoining.remove(&carried.id) {
-                Some(asked) => asked.call,
-                None => self.relaunched(),
+            let (call, request) = match self.rejoining.remove(&carried.id) {
+                Some(asked) => (asked.call, asked.request),
+                None => (self.relaunched(), None),
             };
             let receipt = forward.receipt;
             requests.push((
                 call,
-                carried.id.clone(),
+                (carried.id.clone(), witness),
                 CallRequest {
                     kind: binding::CallKind::Mutation,
                     name: carried.path.clone(),
@@ -523,18 +509,16 @@ impl Hosted {
                     landed: None,
                 },
             ));
-            placed.push((
-                Asked::new(call, carried.path, carried.args, None)
-                    .arrived(Origin::Relaunched)
-                    .kept(receipt)
-                    .forwarded(remote::Forward {
-                        mutation: carried.id,
-                        replica: forward.replica,
-                        partition: partition.to_owned(),
-                        witness,
-                    }),
-                forwarded.barrier,
-            ));
+            let asked = Asked::new(call, carried.path, carried.args, None)
+                .arrived(Origin::Relaunched)
+                .kept(receipt)
+                .forwarded(remote::Forward {
+                    mutation: carried.id,
+                    replica: forward.replica,
+                    partition: partition.to_owned(),
+                });
+            // docs/spec/sync/reset.md, Carried
+            placed.push((Asked { request, ..asked }, forwarded.barrier));
         }
         // docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Reconcile
         let ahead = self
@@ -589,6 +573,26 @@ impl Hosted {
             elsewhere
         });
         unread
+    }
+
+    /// docs/spec/sync/reset.md, Carried; docs/spec/storage/end.md, Corrupt
+    fn rejoin(&mut self) -> Vec<CallId> {
+        let forwards = |asked: &mut Asked| asked.forward.is_some();
+        let mut held: Vec<Asked> = self.mutations.extract_if(.., forwards).collect();
+        let deferred = self.deferred.extract_if(.., |(asked, _)| forwards(asked));
+        held.extend(deferred.map(|(asked, _)| asked));
+        self.awaiting.parked.retain(|_, row| {
+            held.extend(row.mutations.extract_if(.., forwards));
+            !row.is_empty()
+        });
+        let mut calls = Vec::with_capacity(held.len());
+        for asked in held {
+            if let Some(forward) = &asked.forward {
+                calls.push(asked.call);
+                self.rejoining.insert(forward.mutation.clone(), asked);
+            }
+        }
+        calls
     }
 
     /// docs/spec/storage/end.md, Corrupt
@@ -825,7 +829,6 @@ impl Hosted {
         {
             self.visits += (self.mutations.len()
                 + self.deferred.len()
-                + self.placing.len()
                 + self.rejoining.len()
                 + self.awaiting.parked.len()) as u64;
         }
@@ -834,10 +837,6 @@ impl Hosted {
             .retain(|asked| asked.stays(partition, &mut left));
         self.deferred
             .retain(|(asked, _)| asked.stays(partition, &mut left));
-        self.placing.retain(|(_, placing)| match placing {
-            Anchored::Deferred(asked) => asked.stays(partition, &mut left),
-            Anchored::Sent { .. } => true,
-        });
         self.rejoining
             .retain(|_, asked| asked.stays(partition, &mut left));
         self.awaiting.parked.retain(|_, row| {
@@ -869,15 +868,16 @@ impl Hosted {
             && self.awaiting.is_empty()
             && self.mutations.is_empty()
             && self.deferred.is_empty()
-            && self.rejoining.is_empty()
             && !self.unplaced()
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
     fn unplaced(&self) -> bool {
-        self.placing
-            .iter()
-            .any(|(_, placing)| matches!(placing, Anchored::Deferred(_)))
+        !self.rejoining.is_empty()
+            || self
+                .placing
+                .iter()
+                .any(|(_, placing)| matches!(placing, Anchored::Deferred(_)))
     }
 }
 
@@ -1152,28 +1152,28 @@ impl Core {
                 })
                 .collect::<Result<Vec<i64>, StorageError>>()
         })?;
-        // docs/spec/storage/outbox.md, Forwarded
-        for ((_, placing), barrier) in hosted.placing.iter().zip(&placed) {
-            let waits = matches!(placing, Anchored::Deferred(_));
-            if (waits || hosted.barred.contains(&placing.call()))
-                && let Some(mutation) = placing.forwarded()
-            {
-                let forwarded = storage::Forwarded { barrier: *barrier };
-                store.outbox().placed(mutation, forwarded)?;
-            }
-        }
-        // docs/spec/runtime/kernel.yaml, Barred
-        let mut barriers = VecDeque::with_capacity(placed.len() + hosted.barriers.len());
-        let mut deferred = Vec::with_capacity(placed.len() + hosted.deferred.len());
+        // docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
+        let relaunched = |origin: Origin| origin == Origin::Relaunched;
+        let ahead = hosted.barriers.iter();
+        let ahead = ahead.take_while(|each| relaunched(each.2)).count();
+        let since = hosted.barriers.split_off(ahead);
+        let mut barriers = Vec::from(std::mem::replace(&mut hosted.barriers, since));
+        let ahead = hosted.deferred.iter();
+        let ahead = ahead.take_while(|(asked, _)| relaunched(asked.origin));
+        let since = hosted.deferred.split_off(ahead.count());
+        let mut deferred = std::mem::replace(&mut hosted.deferred, since);
         for ((_, placing), barrier) in std::mem::take(&mut hosted.placing).into_iter().zip(placed) {
             let call = placing.call();
             if hosted.barred.contains(&call) {
-                barriers.push_back((call, barrier, placing.origin()));
+                barriers.push((call, barrier, placing.origin()));
             }
             if let Anchored::Deferred(asked) = placing {
                 deferred.push((asked, barrier));
             }
         }
+        barriers.sort_by_key(|(call, barrier, _)| (*barrier, *call));
+        deferred.sort_by_key(|(asked, barrier)| (*barrier, asked.call));
+        let mut barriers = VecDeque::from(barriers);
         barriers.append(&mut hosted.barriers);
         hosted.barriers = barriers;
         deferred.append(&mut hosted.deferred);
@@ -1207,51 +1207,33 @@ impl Core {
             .map(|(asked, _)| (asked.call, asked))
             .collect();
         for (call, anchor, origin) in named {
-            let placing = anchored.remove(&call).map_or_else(
-                || Anchored::Sent {
-                    call,
-                    origin,
-                    forwarded: self.outbox.durable_of(call).map(str::to_owned),
-                },
-                Anchored::Deferred,
-            );
+            let placing = anchored
+                .remove(&call)
+                .map_or(Anchored::Sent { call, origin }, Anchored::Deferred);
             self.hosted.placing.push((anchor, placing));
         }
         Ok(())
     }
 
-    /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried;
+    /// docs/spec/sync/reset.md, Carried; docs/spec/storage/end.md, Corrupt
+    pub(super) fn rejoin(&mut self) {
+        let calls = self.hosted.rejoin();
+        self.unsend(&calls);
+    }
+
     /// docs/spec/storage/end.md, Corrupt
     pub(super) fn unanchored(&mut self) {
-        let (mut kept, mut unkept) = (Vec::new(), Vec::new());
-        for (asked, _) in std::mem::take(&mut self.hosted.deferred) {
-            match asked
-                .forward
-                .as_ref()
-                .map(|forward| forward.mutation.clone())
-            {
-                Some(mutation) => {
-                    kept.push(asked.call);
-                    self.hosted.rejoining.insert(mutation, asked);
-                }
-                None => unkept.push(asked.call),
-            }
-        }
-        self.unsend(&kept);
+        let unkept: Vec<CallId> = std::mem::take(&mut self.hosted.deferred)
+            .into_iter()
+            .map(|(asked, _)| asked.call)
+            .collect();
         self.refuse_unsent(&unkept, &ended());
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
     fn unplaced(&mut self) {
-        let mut forwarded = Vec::new();
-        self.hosted.placing.retain(|(_, placing)| match placing {
-            Anchored::Deferred(asked) if asked.forward.is_some() => {
-                forwarded.push(asked.call);
-                false
-            }
-            _ => true,
-        });
         let answer = crate::dispatch::answer_of(crate::handlers::Ran::unready().done);
+        let forwarded = self.hosted.unjoin();
         self.refuse_unsent(&forwarded, &answer);
         self.place();
     }
@@ -1357,7 +1339,8 @@ impl Core {
                 asked
             };
             if let ClientState::Active(client) = &mut self.client {
-                client.mutation(asked);
+                let witness = self.outbox.witness(asked.call);
+                client.mutation(asked, witness);
             }
         }
     }

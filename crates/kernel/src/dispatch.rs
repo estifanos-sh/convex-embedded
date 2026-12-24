@@ -458,7 +458,6 @@ impl Core {
                     mutation: durable.clone(),
                     replica,
                     partition: self.calls.partition().to_owned(),
-                    witness,
                 }),
             barrier,
         );

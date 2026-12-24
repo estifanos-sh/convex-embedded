@@ -497,7 +497,7 @@ impl Client {
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
-    pub(crate) fn mutation(&mut self, asked: Asked) {
+    pub(crate) fn mutation(&mut self, asked: Asked, witness: storage::Witness) {
         let Value::Object(object) = asked.args() else {
             return;
         };
@@ -507,7 +507,10 @@ impl Client {
             args: object.clone(),
             request: asked.request(),
             receipt: asked.receipt().cloned(),
-            forward: asked.forward().cloned().map(Box::new),
+            forward: asked
+                .forward()
+                .cloned()
+                .map(|forward| (Box::new(forward), witness)),
         };
         self.mutations.insert(call, asked);
         self.wait(Input::Call {

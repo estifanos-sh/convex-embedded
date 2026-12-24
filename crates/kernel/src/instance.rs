@@ -107,6 +107,8 @@ impl Core {
         if request.job.is_some() {
             return self.refuse(call);
         }
+        // docs/spec/storage/outbox.md, Crossed; docs/spec/sync/reset.md, Carried
+        self.outbox.cross(call);
         match (call, account) {
             (CallId::Made(call), None) => self.carried.push(CoreInput::Call { call, request }),
             (call, account) => self.reloaded.push((call, request, account)),
@@ -129,6 +131,12 @@ impl Core {
         for call in self.hosted.unjoin() {
             self.settle(call, crate::hosted::indeterminate());
         }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/outbox.md, Crossed
+    fn emptied(&mut self) {
+        self.reopen = crate::Reopen::Held;
+        self.outbox.emptied();
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened
@@ -156,6 +164,9 @@ impl Core {
         };
         // docs/spec/storage/end.md, Reopen; docs/spec/storage/outbox.md, Recovery
         let emptied = fresh.store.emptied();
+        if emptied {
+            self.rejoin();
+        }
         // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Watches
         std::mem::swap(&mut fresh.outbox, &mut self.outbox);
         fresh.outbox.sealer.unload();
@@ -183,7 +194,7 @@ impl Core {
         fresh.store.carry_fault(&self.store);
         fresh.recovered = std::mem::take(&mut self.recovered);
         if emptied {
-            fresh.reopen = crate::Reopen::Held;
+            fresh.emptied();
         }
         #[cfg(feature = "counters")]
         {
@@ -229,9 +240,6 @@ impl Core {
         }
         self.reseat(deferred, reloaded);
         for input in carried {
-            if let CoreInput::Call { call, .. } = &input {
-                self.outbox.cross(CallId::Made(*call));
-            }
             self.order(input);
         }
     }
@@ -362,10 +370,6 @@ impl Core {
         for (call, request, account) in deferred {
             let replicated = self.replicated(&request);
             self.calls.carried(call, request, (account, replicated));
-        }
-        // docs/spec/storage/outbox.md, Crossed; docs/spec/sync/reset.md, Carried
-        for (call, ..) in &reloaded {
-            self.outbox.cross(*call);
         }
         let (gated, reloaded): (Vec<_>, Vec<_>) = reloaded
             .into_iter()
