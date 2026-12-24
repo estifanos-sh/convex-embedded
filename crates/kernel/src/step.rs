@@ -583,11 +583,9 @@ impl Core {
             self.outbox.sealer.seedless(failure);
         }
         // docs/spec/fields/sealed.yaml, Unkeyed
-        if self.slot.refused(&self.store) {
-            self.outbox.sealer.unslotted();
-        }
+        let unslotted = self.slot.refused(&self.store) && self.outbox.sealer.unslotted();
         let reached = self.reach_keys();
-        if loaded || reached {
+        if loaded || reached || unslotted {
             self.unseal();
         }
     }

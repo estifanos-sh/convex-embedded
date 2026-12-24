@@ -2723,14 +2723,18 @@ impl Sealer {
         self.held.failure().is_some()
     }
 
-    /// docs/spec/sync/sealer.yaml, Stood; docs/spec/errors/codes.yaml, Invariant
-    pub(crate) fn unslotted(&mut self) {
-        if self.sealing() && self.held.keys().is_none() {
+    /// docs/spec/fields/sealed.yaml, Unkeyed
+    pub(crate) fn unslotted(&mut self) -> bool {
+        let moves = self.sealing()
+            && self.held.keys().is_none()
+            && !matches!(self.held.phase(), Some(Unready::Unslotted));
+        if moves {
             self.held.wait(Unready::Unslotted);
         }
+        moves
     }
 
-    /// docs/spec/sync/sealer.yaml, Stood
+    /// docs/spec/sync/sealer.yaml, Stood; docs/spec/errors/codes.yaml, Invariant
     pub(crate) fn seedless(&mut self, failure: &Failure) {
         if self.sealing() {
             self.fail(INVARIANT, failure.clone());
