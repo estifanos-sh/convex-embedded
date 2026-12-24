@@ -739,6 +739,7 @@ impl Core {
                         let rereads = self.watches.cleared(&mut self.outbox);
                         self.tally.reread(rereads);
                         self.restart();
+                        self.outbox.acks.emptied();
                         self.carry();
                         CoreAnswer::Done
                     }),

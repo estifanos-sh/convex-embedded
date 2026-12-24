@@ -627,6 +627,12 @@ const rowsOf = (venue: Venue): readonly Row[] => {
       "costs",
     ],
     ["core begun writer", core, ["scale", "spaced", "begun", pack, socket, dir("begun")], "costs"],
+    [
+      "core cleared reader",
+      core,
+      ["scale", "spaced", "cleared", pack, socket, dir("cleared")],
+      "costs",
+    ],
     ["core idle reader", core, ["scale", "spaced", "idle", pack, socket, dir("idle")], "costs"],
     [
       "core lagging tab",

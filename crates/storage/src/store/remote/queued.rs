@@ -574,6 +574,20 @@ impl Txn<'_> {
         })
     }
 
+    /// docs/spec/storage/outbox.md, Crossed; docs/spec/sync/auth/partitions.yaml, Clear
+    pub(in super::super) fn laid_clear(&self, identity: &str) -> Result<(), StorageError> {
+        for id in self
+            .driver
+            .outbox_read(&mut |outbox| outbox.ids(identity))?
+        {
+            let laid = self.laid_read(identity, &id)?;
+            if laid.is_some_and(|laid| !laid.witness.crossed()) {
+                self.laid_delete(identity, &id)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(in super::super) fn queued_push_held_write(
         &self,
         mutation_id: &str,

@@ -91,6 +91,8 @@ const NEWER_RED: &str = "a member types their own mark after their core reopens,
 const OLDER_RED: &str = "a member's app reopens, and another member's mark lands on their device after it: their next mark, typed into the text their page then shows, lands and keeps every mark; typed from the landing their page held before that mark, their app open since or reopened once more, it is refused EMBEDDED_REJECTED to them and their next lands (fields/base.yaml, Device, Restart; principles.yaml, NoLoss)";
 /// The stayed part's verdict text.
 const STAYED_RED: &str = "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows, their core open throughout: the deployment keeps both marks (fields/base.yaml, Landed; principles.yaml, NoLoss)";
+/// The cleared part's verdict text.
+const CLEARED_RED: &str = "a member who only read a text clears their data, and another member's mark lands after it: a keystroke they typed before the clear, made after it or waiting since, is refused to the page that typed it, which types it again and it lands, or, that page gone, kept with its text across a reopen, and one typed a landing behind since lands, the deployment keeping every other mark once (sync/auth/partitions.yaml, Clear; runtime/kernel.yaml, Acked, Passed; principles.yaml, NoLoss)";
 /// The seeded part's verdict text.
 const SEEDED_RED: &str = "a member reads a text, goes offline, and types their own mark into the text they were shown while another member's mark lands: once back, the deployment and both devices keep both marks (fields/log.yaml, Unlanded; principles.yaml, NoLoss)";
 /// The outside part's verdict text.
@@ -1351,6 +1353,128 @@ fn lagging(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
     Ok(faults)
 }
 
+/// Clears the data of the member at `at` (sync/auth/partitions.yaml, Clear).
+fn reset(world: &mut World, at: usize) -> Result<(), String> {
+    let driven = &mut world.peer_mut(at)?.driven;
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Reset { call }]).map(drop)
+}
+
+fn code_of(answer: &str) -> String {
+    answer.split(' ').next().unwrap_or_default().to_owned()
+}
+
+/// What is amiss once the member at `at`, told his keystroke was refused, types it again into the
+/// text his page shows now: it lands beside every mark there.
+fn again(world: &mut World, at: usize, note: &Value) -> Result<Vec<String>, String> {
+    let (shown, landed) = (shown_text(world, at)?, world.peer(at)?.driven.landed);
+    let answered = retitled(world, at, &ended(note, &shown, 1, 9), landed)?;
+    world.settle_within(ROUNDS)?;
+    let deployment = deployed(world, note)?;
+    Ok(if deployment == format!("{shown}[w1r9]") {
+        Vec::new()
+    } else {
+        vec![format!(
+            "typed again his keystroke answered {answered}, and the deployment holds {deployment:?}"
+        )]
+    })
+}
+
+/// What is amiss with what device `at` keeps of the refused keystroke `typed`, whose maker is gone,
+/// once its app reopens: one refusal, holding the arguments as he typed them
+/// (docs/spec/mutations/revisions.yaml, Called).
+fn unkept(world: &mut World, at: usize, typed: &Value) -> Result<Vec<String>, String> {
+    world.restart_between(at, true, &|_| Ok(()))?;
+    world.settle_within(ROUNDS)?;
+    let page = world.call(at, CallKind::Query, "vaults:called", &object(&[]))?;
+    let kept: Vec<Value> = revisions_of(&page, "code", "EMBEDDED_REJECTED")
+        .iter()
+        .filter_map(|revision| super::oracle::call_of(revision)?.1.cloned())
+        .collect();
+    Ok(if matches!(&kept[..], [args] if args == typed) {
+        Vec::new()
+    } else {
+        vec![format!(
+            "his device keeps {kept:?} of the keystroke, not its text once"
+        )]
+    })
+}
+
+/// Bob reads a text over `read` landings, then clears his data; Alice's mark lands, his page shows it,
+/// and a call his client typed before the clear, or one landing behind since, reaches his core: what
+/// it answered, and what is amiss (sync/auth/partitions.yaml, Clear; runtime/kernel.yaml, Acked).
+fn cleared_by(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (read, before): (u32, bool),
+) -> Result<Vec<String>, String> {
+    let (mut world, note) = read_by_two(pack, program, dir, ("lorem", true))?;
+    let alice = |world: &mut World, round: u32| -> Result<(), String> {
+        let hers = ended(&note, &shown_text(world, 0)?, 0, round);
+        let landed = world.peer(0)?.driven.landed;
+        retitled(world, 0, &hers, landed)?;
+        world.settle_within(ROUNDS)?;
+        Ok(())
+    };
+    for round in 0..read {
+        alice(&mut world, round)?;
+    }
+    let mut stood = (shown_text(&world, 1)?, world.peer(1)?.driven.landed);
+    reset(&mut world, 1)?;
+    world.settle_within(ROUNDS)?;
+    if !before {
+        stood = (shown_text(&world, 1)?, world.peer(1)?.driven.landed);
+    }
+    world.peer_mut(1)?.driven.applies = false;
+    alice(&mut world, read)?;
+    let stands = world.peer(1)?.driven.landed;
+    let answered = retitled(&mut world, 1, &ended(&note, &stood.0, 1, 0), stood.1)?;
+    world.settle_within(ROUNDS)?;
+    let deployment = deployed(&mut world, &note)?;
+    let mut faults = if before {
+        again(&mut world, 1, &note)?
+    } else {
+        Vec::new()
+    };
+    world.socket.close();
+    let world = format!("{read} marks read, typed before the clear {before}");
+    eprintln!(
+        "{}",
+        serde_json::json!({ "world": world, "handed": stood.1, "stands": stands, "answered": code_of(&answered) })
+    );
+    if before != answered.starts_with("EMBEDDED_REJECTED") {
+        faults.push(format!("his call answered {answered}"));
+    }
+    let mut counted: Vec<_> = (0..=read)
+        .map(|round| (format!("[w0r{round}]"), 1))
+        .collect();
+    counted.push(("[w1r0]".to_owned(), usize::from(!before)));
+    faults.extend(miscounted(&deployment, &counted));
+    Ok(faults
+        .into_iter()
+        .map(|fault| format!("{world}: {fault}"))
+        .collect())
+}
+
+fn cleared(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for read in [0, 5] {
+        for before in [true, false] {
+            let dir = dir.join(format!("cleared-{read}-{before}"));
+            faults.extend(cleared_by(pack, program, &dir, (read, before))?);
+        }
+    }
+    for queued in [false, true] {
+        for maker in [Maker::Stays, Maker::Leaves, Maker::Reopens] {
+            let dir = dir.join(format!("cleared-waiting-{queued}-{maker:?}"));
+            let by = Relaunch::Cleared { queued, maker };
+            faults.extend(waited_by(pack, program, &dir, by)?);
+        }
+    }
+    Ok(faults)
+}
+
 /// How a tab is away while the other member types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Away {
@@ -2321,11 +2445,25 @@ enum Relaunch {
     /// Alice's mark lands on his device, the deployment's contract moves, so his app empties its
     /// store in place, and then his app closes and opens again (docs/spec/sync/reset.md, Epoch).
     Rotated,
+    /// He clears his data, a write of his own unsent or none, then Alice's mark lands on his device
+    /// (docs/spec/sync/auth/partitions.yaml, Clear).
+    Cleared { queued: bool, maker: Maker },
+}
+
+/// Where the page that typed a waiting keystroke is once its refusal comes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Maker {
+    Stays,
+    /// A tab of an app still open, which ends.
+    Leaves,
+    /// His app closed and opened again.
+    Reopens,
 }
 
 /// The faults of `by` in the note's text the deployment ends with, none when it keeps both marks
 /// or, where his app closed after her mark landed, his device keeps the refused keystroke
-/// (fields/base.yaml, Restart).
+/// (fields/base.yaml, Restart), or, where he cleared his data in an app still open, it is refused to
+/// him (runtime/kernel.yaml, Passed).
 fn kept_both(by: Relaunch, deployment: &str, codes: &[String]) -> Vec<String> {
     let mut faults = Vec::new();
     if !deployment.contains("[w0r1]") {
@@ -2333,8 +2471,7 @@ fn kept_both(by: Relaunch, deployment: &str, codes: &[String]) -> Vec<String> {
             "{by:?}: the deployment's text lacks alice's [w0r1]: {deployment:?}"
         ));
     }
-    let kept = matches!(by, Relaunch::After | Relaunch::Emptied | Relaunch::Rotated)
-        && codes == ["EMBEDDED_REJECTED"];
+    let kept = !matches!(by, Relaunch::Open | Relaunch::Before) && codes == ["EMBEDDED_REJECTED"];
     if !deployment.contains("[w1r1]") && !kept {
         faults.push(format!(
             "{by:?}: bob's [w1r1] is neither the deployment's nor kept as refused ({codes:?}): {deployment:?}"
@@ -2343,15 +2480,11 @@ fn kept_both(by: Relaunch, deployment: &str, codes: &[String]) -> Vec<String> {
     faults
 }
 
-/// Alice and Bob's second device hold a note's text, and that device holds no key of his account
-/// until his first approves it (docs/spec/sync/keys.yaml, Unlocked). On it Bob makes a sealed vault
-/// and then types his mark into the text he is shown, so both calls wait in order
-/// (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked). Alice's mark lands on his device as
-/// `by` names, and his first device approves the second. The faults, none when the deployment keeps
-/// both marks or, where his app closed after her mark landed, his device keeps the refused
-/// keystroke (fields/base.yaml, Restart).
-fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<String>, String> {
-    const FRESH: usize = 2;
+/// The second device of [`waited_by`]'s world.
+const FRESH: usize = 2;
+
+/// Alice and Bob's second device, each having marked the note's text once, and the note.
+fn unapproved(pack: &str, program: &str, dir: &Path) -> Result<(World, Value), String> {
     let mut world = super::parked::booted(pack, program, dir)?;
     let id = world.socket.write("notes:create", &serde_json::json!({}))?;
     let id = id.as_str().ok_or("the create returned no id")?.to_owned();
@@ -2363,7 +2496,6 @@ fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<
         .socket
         .write("notes:set", &serde_json::json!({ "id": id, "plain": seed }))?;
     let note = Value::String(id);
-    let retitle = |title: String| object(&[("id", note.clone()), ("title", Value::String(title))]);
     let mut fresh = Peer::new(
         "bob",
         3,
@@ -2380,11 +2512,34 @@ fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<
         let first =
             marked(&shown_text(&world, at)?, by, 0).ok_or("the text has no paragraph to mark")?;
         let landed = world.peers.get(at).ok_or("no such device")?.driven.landed;
-        retitled(&mut world, at, &retitle(first), landed)?;
+        retitled(&mut world, at, &titled(&note, first), landed)?;
         world.settle_within(ROUNDS)?;
     }
+    Ok((world, note))
+}
+
+/// Alice and Bob's second device hold a note's text, and that device holds no key of his account
+/// until his first approves it (docs/spec/sync/keys.yaml, Unlocked). On it Bob makes a sealed vault
+/// and then types his mark into the text he is shown, so both calls wait in order
+/// (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked). Alice's mark lands on his device as
+/// `by` names, and his first device approves the second. The faults, none when the deployment keeps
+/// both marks or, where his app closed after her mark landed, his device keeps the refused
+/// keystroke (fields/base.yaml, Restart).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: its calls, what befalls his app, its refusal and what is kept of it"
+)]
+fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<String>, String> {
+    let (mut world, note) = unapproved(pack, program, dir)?;
+    let retitle = |title: String| object(&[("id", note.clone()), ("title", Value::String(title))]);
     let shown = shown_text(&world, FRESH)?;
     let landed = world.peer(FRESH)?.driven.landed;
+    if matches!(by, Relaunch::Cleared { queued: true, .. }) {
+        let made = called(&mut world, FRESH, "notes:create", &object(&[]), landed)?.1;
+        if made != "returned" {
+            return Err(format!("{by:?}: his create answered {made:?}"));
+        }
+    }
     let vault = object(&[
         ("run", Value::String("waited".to_owned())),
         (
@@ -2397,7 +2552,27 @@ fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<
     ]);
     let (_, made) = called(&mut world, FRESH, "vaults:create", &vault, landed)?;
     let his = marked(&shown, 1, 1).ok_or("the text has no paragraph to mark")?;
-    let typed = retitled(&mut world, FRESH, &retitle(his), landed)?;
+    let leaves = matches!(
+        by,
+        Relaunch::Cleared {
+            maker: Maker::Leaves,
+            ..
+        }
+    );
+    let bob = world.peer_mut(FRESH)?;
+    let maker = if leaves {
+        tabbed(&mut bob.driven, &note, (1, landed))?
+    } else {
+        bob.provider
+    };
+    let keystroke = retitle(his);
+    let (call, typed) = called_as(
+        &mut world,
+        (FRESH, maker),
+        "notes:retitle",
+        &keystroke,
+        landed,
+    )?;
     if [made.as_str(), typed.as_str()] != ["waiting", "waiting"] {
         return Err(format!(
             "{by:?}: the calls answered {made:?} and {typed:?}, not waiting"
@@ -2407,6 +2582,10 @@ fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<
     if matches!(by, Relaunch::Before) {
         world.restart_between(FRESH, true, &|_| Ok(()))?;
         read_text(&mut world, FRESH, &note)?;
+        world.settle_within(ROUNDS)?;
+    }
+    if matches!(by, Relaunch::Cleared { .. }) {
+        reset(&mut world, FRESH)?;
         world.settle_within(ROUNDS)?;
     }
     let hers = marked(&shown_text(&world, 0)?, 0, 1).ok_or("the text has no paragraph to mark")?;
@@ -2419,7 +2598,15 @@ fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<
             "{by:?}: bob's device shows {waits:?} while his keystroke waits"
         ));
     }
-    if matches!(by, Relaunch::After | Relaunch::Emptied | Relaunch::Rotated) {
+    if !matches!(
+        by,
+        Relaunch::Open
+            | Relaunch::Before
+            | Relaunch::Cleared {
+                maker: Maker::Stays | Maker::Leaves,
+                ..
+            }
+    ) {
         match by {
             Relaunch::Emptied => {
                 let bob = world.peers.get(FRESH).ok_or("no fresh device")?;
@@ -2435,16 +2622,36 @@ fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<
         read_text(&mut world, FRESH, &note)?;
         world.settle_within(ROUNDS)?;
     }
+    if leaves {
+        world.peer_mut(FRESH)?.driven.drive(vec![
+            CoreInput::Gone {
+                worker: "tab-1".to_owned(),
+            },
+            CoreInput::Ended {
+                client: "tab".to_owned(),
+            },
+        ])?;
+    }
     super::reseated::unlocked(&mut world, FRESH, 1)?;
     world.settle_within(ROUNDS)?;
     let deployment = deployed(&mut world, &note)?;
-    let codes = rejected(&mut world, FRESH)?;
+    let mut codes = rejected(&mut world, FRESH)?;
     let mut faults = parted(&world, &deployment, &["alice"]);
+    if let Relaunch::Cleared { maker, .. } = by {
+        faults.extend(match maker {
+            Maker::Stays => {
+                let heard = world.peer_mut(FRESH)?.driven.settled(call);
+                codes.extend(heard.map(|answer| code_of(&kind_of(&answer))));
+                again(&mut world, FRESH, &note)?
+            }
+            Maker::Leaves | Maker::Reopens => unkept(&mut world, FRESH, &keystroke)?,
+        });
+    }
     world.socket.close();
     let (alice, bob) = (deployment.contains("[w0r1]"), deployment.contains("[w1r1]"));
     eprintln!(
         "{}",
-        serde_json::json!({ "waited": format!("{by:?}"), "from": landed, "alice": alice, "bob": bob, "rejected": codes })
+        serde_json::json!({ "waited": format!("{by:?}"), "from": landed, "alice": alice, "bob": bob, "rejected": codes, "faults": faults })
     );
     faults.extend(kept_both(by, &deployment, &codes));
     Ok(faults)
@@ -8236,6 +8443,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("reoffline") => Some((reoffline as Part, REOFFLINE_RED)),
         Some("alone") => Some((alone as Part, ALONE_RED)),
         Some("own") => Some((own as Part, OWN_RED)),
+        Some("cleared") => Some((cleared as Part, CLEARED_RED)),
         Some("newer") => Some((newer as Part, NEWER_RED)),
         Some("mixed") => Some((mixed as Part, MIXED_RED)),
         Some("parked") => Some((parked as Part, PARKED_RED)),
@@ -8274,7 +8482,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|begun|idle|lagging|away|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed|barred|split <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|begun|cleared|idle|lagging|away|raced|respanned|pinned|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unwritten|corrected|unwatched|excluded|unanchored|continued|unnamed|obliged|backlog|blamed|undeleted|waited|unseen|dismissed|observed|refused|projections|noticed|barred|split <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };

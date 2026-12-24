@@ -148,6 +148,7 @@ impl Identity<'_> {
                 base: numbered.base,
                 draw: numbered.draw,
                 drawn: numbered.drawn,
+                landed: numbered.landed,
                 ..crate::fields::Replica::default()
             };
             txn.atomic(|| {
@@ -174,11 +175,15 @@ impl Identity<'_> {
                 txn.holds_release_identity(&identity_key)?;
                 txn.write_replica_for_identity(&identity_key, &replica)?;
                 if let Some(deferred) = deferred {
-                    return txn.replica_defer(&identity_key, deferred);
+                    txn.replica_defer(&identity_key, deferred)?;
+                    txn.laid_clear(&identity_key)?;
+                } else {
+                    txn.driver
+                        .keys(&mut |keys| keys.field_replica_write(&identity_key, &numbered))?;
+                    txn.commit_seq_high_delete()?;
                 }
-                txn.driver
-                    .keys(&mut |keys| keys.field_replica_write(&identity_key, &numbered))?;
-                txn.commit_seq_high_delete()
+                let landing = txn.fields_landed_next()?;
+                txn.fields_gone(landing)
             })?;
             *txn.store().replica_id.lock() = Some(replica_id);
             txn.store().partition_forget();
