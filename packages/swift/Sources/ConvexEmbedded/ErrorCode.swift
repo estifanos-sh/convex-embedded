@@ -39,7 +39,7 @@ public enum EmbeddedErrorCode: String, Sendable, Hashable, CaseIterable {
   case rejected = "EMBEDDED_REJECTED"
   /// the write crossed a bound, which its refusal names.
   case inadmissible = "EMBEDDED_INADMISSIBLE"
-  /// the deployment already settled and reclaimed the write.
+  /// the deployment no longer holds the write's answer: this device was removed, or a copy of its store used its place; the write may have been applied.
   case replayReclaimed = "EMBEDDED_REPLAY_RECLAIMED"
   /// a peer's link or a carried batch was refused, `data.reason` naming why; nothing was written.
   case peerRefused = "EMBEDDED_PEER_REFUSED"

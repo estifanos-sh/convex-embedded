@@ -2994,16 +2994,7 @@ impl RowsLane {
         if sent || !session.open() {
             return Ok(!sent);
         }
-        self.reckon(session);
-        self.ledger.begin();
-        if self.lone(session, names, pulls, true)? {
-            return Ok(false);
-        }
-        while let Some(key) = self.ledger.spent() {
-            self.abandoned(session, pulls, &key)?;
-            self.ledger.refuse(&key);
-        }
-        Ok(true)
+        Ok(!self.later(session, names, pulls, true)?)
     }
 
     /// docs/spec/sync/remote.yaml, Later
@@ -3011,14 +3002,16 @@ impl RowsLane {
         session.open() && self.ledger.settles()
     }
 
-    /// docs/spec/sync/pages.yaml, Order
-    fn lone(
+    /// docs/spec/sync/remote.yaml, Later
+    fn later(
         &mut self,
         session: &mut Session,
         names: &mut dyn Namer,
-        pulls: &PullLane,
+        pulls: &mut PullLane,
         own: bool,
     ) -> RemoteResult<bool> {
+        self.reckon(session);
+        self.ledger.begin();
         let mut sent = false;
         for key in self.ledger.alone() {
             if let Some(subscription) = self.openable(pulls, &key) {
@@ -3027,6 +3020,10 @@ impl RowsLane {
                 sent = true;
             }
         }
+        while let Some(key) = self.ledger.spent() {
+            self.abandoned(session, pulls, &key)?;
+            self.ledger.refuse(&key);
+        }
         Ok(sent)
     }
 
@@ -3034,7 +3031,7 @@ impl RowsLane {
         &mut self,
         session: &mut Session,
         names: &mut dyn Namer,
-        pulls: &PullLane,
+        pulls: &mut PullLane,
     ) -> RemoteResult<()> {
         if !self.front.waits() || !self.begun {
             return Ok(());
@@ -3055,9 +3052,7 @@ impl RowsLane {
             self.started(session, names, (&key, &subscription), start, false)?;
         }
         if self.settles(session) {
-            self.reckon(session);
-            self.ledger.begin();
-            self.lone(session, names, pulls, false)?;
+            self.later(session, names, pulls, false)?;
         }
         Ok(())
     }

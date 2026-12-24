@@ -78,7 +78,7 @@ impl Codes {
     }
     #[must_use]
     pub const fn embedded_replay_reclaimed() -> &'static str {
-        "the deployment already settled and reclaimed the write"
+        "the deployment no longer holds the write's answer: this device was removed, or a copy of its store used its place; the write may have been applied"
     }
     #[must_use]
     pub const fn embedded_peer_refused() -> &'static str {
@@ -173,7 +173,7 @@ impl Stated {
     }
     #[must_use]
     pub const fn embedded_replay_reclaimed() -> &'static str {
-        "EMBEDDED_REPLAY_RECLAIMED: the deployment already settled and reclaimed the write"
+        "EMBEDDED_REPLAY_RECLAIMED: the deployment no longer holds the write's answer: this device was removed, or a copy of its store used its place; the write may have been applied"
     }
     #[must_use]
     pub const fn embedded_peer_refused() -> &'static str {

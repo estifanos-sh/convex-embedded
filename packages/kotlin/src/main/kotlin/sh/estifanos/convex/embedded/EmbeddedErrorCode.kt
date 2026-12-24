@@ -43,7 +43,7 @@ enum class EmbeddedErrorCode(val code: String) {
     REJECTED("EMBEDDED_REJECTED"),
     /** the write crossed a bound, which its refusal names. */
     INADMISSIBLE("EMBEDDED_INADMISSIBLE"),
-    /** the deployment already settled and reclaimed the write. */
+    /** the deployment no longer holds the write's answer: this device was removed, or a copy of its store used its place; the write may have been applied. */
     REPLAY_RECLAIMED("EMBEDDED_REPLAY_RECLAIMED"),
     /** a peer's link or a carried batch was refused, `data.reason` naming why; nothing was written. */
     PEER_REFUSED("EMBEDDED_PEER_REFUSED"),

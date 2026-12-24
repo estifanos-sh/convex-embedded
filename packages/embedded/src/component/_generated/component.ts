@@ -1250,6 +1250,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 forwarded: {
                   answered?: { value: any };
                   mutationId: string;
+                  next?: number;
                   replicaId: string;
                 };
               };
@@ -1419,7 +1420,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
             segments: Array<{ ms: number; name: string }>;
           }
-        | { kept: { value: any } | null },
+        | { kept: { value: any } | "reclaimed" | null },
         Name
       >;
       rendered: FunctionReference<

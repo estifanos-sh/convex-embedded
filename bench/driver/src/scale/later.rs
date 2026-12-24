@@ -16,6 +16,9 @@
 //! - `strayed`: a later page opened and landed, the page it continues then answering again at an
 //!   earlier row, as one with no journal may. Gated: the later page is asked again or refused, for
 //!   the rows between the two are in neither.
+//! - `beside`: one turn's answers leaving a page of one list to open alone and a page of another
+//!   to refuse, then a third list's page scoped while the page opened is on the wire. Gated: each
+//!   is refused in its own turn, waiting for no answer of another list.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -40,6 +43,24 @@ fn later(id: usize, after: usize) -> Arc<RemoteSubscription> {
         })),
         ..(*subscription(id, None)).clone()
     })
+}
+
+/// The page `id` continuing the list at the deployment's own cursor `sealed`.
+fn sealed(id: usize, sealed: &str) -> Arc<RemoteSubscription> {
+    let mut page = (*first(id)).clone();
+    if let Some(cursor) = page.pull_args.pointer_mut("/paginationOpts/cursor") {
+        *cursor = Value::String(sealed.to_owned());
+    }
+    Arc::new(page)
+}
+
+/// `page` as one of the list `n`.
+fn of(n: u32, page: &RemoteSubscription) -> Arc<RemoteSubscription> {
+    let mut page = page.clone();
+    if let Some(list) = page.pull_args.pointer_mut("/n") {
+        *list = Value::Float64(f64::from(n));
+    }
+    Arc::new(page)
 }
 
 /// A list's pages on the wire of one deployment.
@@ -77,11 +98,22 @@ impl List {
 
     /// Page `id` answered with the row `at`, its cursor `sealed`, and the pages then asked.
     fn land(&mut self, id: usize, at: usize, sealed: &str) -> Result<Vec<usize>, String> {
-        let query = *self.reads.get(&id).ok_or("the page was not asked")?;
+        self.land_all(&[(id, at, sealed)])
+    }
+
+    /// Each page answered as [`Self::land`] answers one, all in one turn.
+    fn land_all(&mut self, pages: &[(usize, usize, &str)]) -> Result<Vec<usize>, String> {
         let none = (&BTreeMap::new(), &BTreeSet::new());
-        let (page, _) = answer(&[at], none, (&cursor(sealed, at), false, None));
+        let answers = pages
+            .iter()
+            .map(|(id, at, sealed)| {
+                let query = *self.reads.get(id).ok_or("the page was not asked")?;
+                let (page, _) = answer(&[*at], none, (&cursor(sealed, *at), false, None));
+                Ok((query, page))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let query_set = self.deployment.version.0;
-        self.deployment.transition(query_set, &[(query, page)]);
+        self.deployment.transition(query_set, &answers);
         self.deployment.drain()?;
         Ok(self.asked())
     }
@@ -183,6 +215,24 @@ fn strayed(dir: &Path) -> Result<bool, String> {
     Ok(list.land(0, 9, "c")?.contains(&1) || list.refused(1) > 0)
 }
 
+/// The pages refused in their own turn: list 1's as one turn's answers leave it none to wait for
+/// and open list 0's page alone, and list 2's scoped while that page is on the wire.
+fn beside(dir: &Path) -> Result<[bool; 2], String> {
+    let hold = vec![
+        first(0),
+        sealed(1, "x"),
+        of(1, &first(2)),
+        of(1, &later(3, 30)),
+    ];
+    let mut list = List::open(dir, "later-beside", hold)?;
+    if !list.land_all(&[(0, 10, "a"), (2, 20, "b")])?.contains(&1) {
+        return Err("the page of the deployment's own cursor did not open".to_owned());
+    }
+    let same = list.refused(3) == 1;
+    list.scope(vec![of(2, &later(4, 40))], Vec::new())?;
+    Ok([same, list.refused(4) == 1])
+}
+
 pub(super) fn later_pages(dir: &Path) -> Result<bool, String> {
     let n = 100;
     let sizes = (n as u64, 10 * n as u64);
@@ -220,6 +270,21 @@ pub(super) fn later_pages(dir: &Path) -> Result<bool, String> {
         "0",
         refusals == 0,
     );
+    let [same, scoped] = beside(dir)?;
+    for (name, refused) in [
+        ("as another list's page opens alone", same),
+        ("as it is scoped, another list's page on the wire", scoped),
+    ] {
+        let refused_count = u64::from(refused);
+        held &= line(
+            &format!("later: a page its list owes no answer, refused in the same turn {name}"),
+            "refused",
+            (1, 1),
+            (refused_count, refused_count),
+            "1",
+            refused,
+        );
+    }
     for (name, opens) in [
         ("each page opened as the one before it lands", chained(dir)?),
         (
