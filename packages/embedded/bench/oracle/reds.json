@@ -1671,13 +1671,6 @@
   {
     "side": "scale",
     "harness": "enterprise scale",
-    "gate": "shapes device: two writers editing one collaborative field at once, rounds whose text is one writer's whole",
-    "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
-    "cause": "two writers' concurrent pushes of `write`, whose handler takes the held field as an undeclared argument, each log a record on a snapshot without the other's, and the settle folds both records' ops into text neither wrote (k5w0 and k5w1 as k55w) where the later write should stand whole (docs/spec/fields/merge.yaml, Turn); the oracle's replay row ended rewritten merged drives it"
-  },
-  {
-    "side": "scale",
-    "harness": "enterprise scale",
     "gate": "shapes device: one writer typing into one text every 200 ms, 40 ms each way from the deployment, keystrokes the deployment keeps",
     "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
     "cause": "each keystroke is written from the text the writer's own watch shows, and that watch answers nothing while the field's chunk read is asked (docs/spec/queries/watches.yaml, Late); in his first second the row's read is queued behind his own unanswered push (docs/spec/sync/driver.yaml, Follow, queued: 6 and 9 times in the two runs traced), so a keystroke typed then replaces the marks before it and the deployment keeps 50, 48, 46, 50 and 47 of 50 in five runs, the second and third beside a gate row holding a core; it kept 4 or 5 before a read standing asked under an older capability was asked again at the page (docs/spec/fields/feeds.yaml, Reasked); the gate flips, two runs of five keeping all 50, so one green run of it shows nothing and it is green only when it is green run after run"
@@ -6439,12 +6432,6 @@
     "check": "nested bearer",
     "owner": "call binding (T-01a29993-0724-72f2-a033-e5a854aa645a)",
     "cause": "Stage.bearer (packages/embedded/src/browser/stage.ts) decodes a token's claims with atob, which reads their UTF-8 bytes as Latin-1, so a staged call's stamp tells é apart from its JSON escape and reads it as Ã©, another subject (docs/spec/storage/stage.yaml, Stamped). Decoding them as Claims.decode does ends both, and lands with the stage's next format, since a stamp the old decoder saved would name another subject to the new one"
-  },
-  {
-    "side": "replay",
-    "check": "ended rewritten merged",
-    "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
-    "cause": "two pushes beside each other on one snapshot each log a record whose handler takes the held text as an undeclared argument, and the settle folds both records' ops into text neither wrote where the later commit should stand alone as its handler's whole write (docs/spec/fields/merge.yaml, Turn)"
   },
   {
     "side": "planted",
