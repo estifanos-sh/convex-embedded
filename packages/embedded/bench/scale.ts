@@ -64,7 +64,9 @@ import { signingKey } from "./benchkey.ts";
 import { LogTail } from "./logtail.ts";
 import { exec } from "./scale/exec.ts";
 import { Lag } from "./scale/lag.ts";
+import { marked } from "./scale/marked.ts";
 import { Passkey, type Tokens } from "./scale/passkey.ts";
+import type { Reached } from "./scale/plug.ts";
 import { Functions, type Window } from "./runner/functions.ts";
 import { PER } from "./runner/scale.ts";
 import { PAGE } from "../../../demos/notes/lib/workspace.ts";
@@ -3789,8 +3791,10 @@ interface Shape {
   checked?: true;
   /** `writers` writers each typing its own mark into its own paragraph of one text, at once or
    * each `gap` ms after the one before it, on the text its own client showed it last. The gap that
-   * meets a landing moves with the machine's speed; `core raced writer` meets it at every speed. */
-  typed?: { writers: number; gap?: number };
+   * meets a landing moves with the machine's speed; `core raced writer` meets it at every speed.
+   * `first`: each round is the first typing in a new text, the second writer's once the first
+   * letter's page reached his device, one turn of its event loop later than the round before. */
+  typed?: { writers: number; gap?: number; first?: true };
   /**
    * One writer typing into one text every `every` ms, waiting on no answer, each keystroke the
    * text its own client shows with one mark more, as a controlled input writes it; `lag`: its
@@ -3844,6 +3848,11 @@ const SHAPES: readonly Shape[] = [
     name: `two writers typing into different paragraphs of one text, ${gap} ms apart`,
     typed: { writers: 2, gap },
   })),
+  {
+    key: "typeFirst",
+    name: "a second writer typing in a new text as another's first letter reaches his device",
+    typed: { writers: 2, first: true },
+  },
   { key: "typeLone20", name: "one writer typing into one text every 50 ms", typing: { every: 50 } },
   {
     key: "typeLag5",
@@ -4028,16 +4037,6 @@ const shapesAxis = async (size: number): Promise<void> => {
     /** A text of `paragraphs` paragraphs, two a writer, each with a space past column 40. */
     const paragraphed = (paragraphs: number): string =>
       Array.from({ length: paragraphs }, (_, k) => shapedBody(`p${k}`, 200).trimEnd()).join("\n\n");
-    /** `value` with writer `by`'s `at`th mark in the second of its two paragraphs. */
-    const marked = (value: string, by: number, at: number): string =>
-      value
-        .split("\n\n")
-        .map((paragraph, k) => {
-          if (k !== 2 * by + 1) return paragraph;
-          const cut = paragraph.indexOf(" ", 40) + 1;
-          return `${paragraph.slice(0, cut)}[w${by}r${at + 1}] ${paragraph.slice(cut)}`;
-        })
-        .join("\n\n");
     /** Resolves once the deployment's newest scheduled jobs have all run. */
     const settled = (): Promise<void> =>
       new Promise((resolve) => {
@@ -4077,7 +4076,7 @@ const shapesAxis = async (size: number): Promise<void> => {
         // Each writer types its mark into its own paragraph of the text its client shows, through
         // `type`, as an editor writes after a keystroke; a round keeps the deployment's text where
         // it is the round's text with every mark in its paragraph and nothing else changed.
-        const { writers: count, gap = 0 } = shape.typed;
+        const { writers: count, gap = 0, first: fresh = false } = shape.typed;
         const paragraphs = 2 * count;
         const seed = paragraphed(paragraphs);
         // A base each writer can mark: every paragraph there, each with a space past column 40.
@@ -4085,18 +4084,18 @@ const shapesAxis = async (size: number): Promise<void> => {
           const split = value.split("\n\n");
           return split.length === paragraphs && split.every((one) => one.indexOf(" ", 40) > 0);
         };
-        const calling = await writers(arm, count, `${twin[arm]}:type`);
+        // Starts the second writer's device where none runs yet.
+        await writers(arm, count);
         const table = arm === "device" ? "shaped" : "plainShaped";
-        /** A writer's client: the row's id as it names it, and its text once it shows `base`. */
+        /** A writer's client: its text once it shows `base`, and its typing. */
         interface View {
-          id: string;
           /** `guard` ends a wait that would never end: the owner's `rounds`, its STUCK. */
           shown(base: string, guard: Promise<number>): Promise<string>;
-          /** The text it shows now, none while it waits for one. */
-          current(): Promise<string | undefined>;
+          /** Types round `at`'s mark into the text it shows at the call, once `upon` came. */
+          type(at: number, upon?: Reached): Promise<{ local?: number }>;
           stop(): Promise<void>;
         }
-        const views = await timed(`${window} seed`, async (): Promise<View[]> => {
+        const open = async (group: string): Promise<View[]> => {
           const seeded = { ...write, group, inserts: 1, fields: 1, body: seed };
           const first =
             (arm === "device"
@@ -4121,14 +4120,21 @@ const shapesAxis = async (size: number): Promise<void> => {
                 }
                 await each.hold("typed", `${twin[arm]}:get`, { id });
                 return {
-                  id,
                   shown: async (base) => {
                     // A device's wait fails by its own STUCK. The row's own `f0`, closed by its
                     // quote: `body` holds the seed too.
                     await each.until("typed", `"f0":${JSON.stringify(base)}`);
                     return text(record(await each.ask("read", { tag: "typed" }))?.f0) ?? "";
                   },
-                  current: async () => text(record(await each.ask("read", { tag: "typed" }))?.f0),
+                  type: async (at, upon) =>
+                    await each.ask<{ local: number }>("type", {
+                      tag: "typed",
+                      name: `${twin[arm]}:type`,
+                      args: { id },
+                      by,
+                      at,
+                      ...upon,
+                    }),
                   stop: async () => {
                     await each.ask("drop", { tag: "typed" });
                   },
@@ -4139,7 +4145,8 @@ const shapesAxis = async (size: number): Promise<void> => {
               let last: string | undefined;
               let failed: Error | undefined;
               const waiting = new Set<{ base: string } & PromiseWithResolvers<string>>();
-              const unwatch = (by === 0 ? plain : plainOther).onUpdate(
+              const typist = by === 0 ? plain : plainOther;
+              const unwatch = typist.onUpdate(
                 makeFunctionReference<"query">(`${twin[arm]}:get`),
                 { id: first },
                 (answer: unknown) => {
@@ -4157,7 +4164,6 @@ const shapesAxis = async (size: number): Promise<void> => {
                 },
               );
               return {
-                id: first,
                 shown: async (base, guard) => {
                   if (failed !== undefined) throw failed;
                   if (last === base) return base;
@@ -4172,7 +4178,14 @@ const shapesAxis = async (size: number): Promise<void> => {
                     );
                   return seen;
                 },
-                current: async () => last,
+                type: async (at) => {
+                  if (last === undefined) throw new Error(`${window}: writer ${by} shows no text`);
+                  await typist.mutation(makeFunctionReference<"mutation">(`${twin[arm]}:type`), {
+                    id: first,
+                    f0: marked(last, by, at),
+                  });
+                  return {};
+                },
                 stop: async () => unwatch(),
               };
             }),
@@ -4184,24 +4197,40 @@ const shapesAxis = async (size: number): Promise<void> => {
           ).entries())
             if (value !== seed) throw new Error(`${window}: writer ${by} shows another text`);
           return opened;
-        });
+        };
+        let views = await timed(`${window} seed`, () => open(group));
+        let base = seed;
+        // What reaches a device whose user has not typed in the text yet is `first`'s to judge.
+        if (!fresh)
+          for (const [by, view] of views.entries()) {
+            await view.shown(base, owner.ask<number>("rounds", { parallel: true }));
+            await view.type(-1);
+            await settled();
+            base = marked(base, by, -1);
+          }
         let passed = 0;
         let miss: string | undefined;
         await timed(window, async () => {
-          let base = seed;
           for (let at = 0; at < samples; at++) {
+            const typedIn = fresh ? `${group}-${at}` : group;
+            if (fresh) {
+              for (const view of views) await view.stop();
+              views = await open(typedIn);
+              base = seed;
+            }
             const guard = owner.ask<number>("rounds", { parallel: true });
             const shown = await Promise.all(views.map((view) => view.shown(base, guard)));
             for (const [by, value] of shown.entries())
               if (value !== base) throw new Error(`${window}: writer ${by} shows another text`);
             const began = performance.now();
             const answered = await Promise.all(
-              calling.map(async (writer, by) => {
-                if (by === 0 || gap === 0)
-                  return await writer.call([{ id: views[by]?.id ?? "", f0: marked(base, by, at) }]);
-                await new Promise((resolve) => setTimeout(resolve, by * gap));
-                const seen = (await views[by]?.current()) ?? base;
-                return await writer.call([{ id: views[by]?.id ?? "", f0: marked(seen, by, at) }]);
+              views.map(async (view, by) => {
+                if (by > 0 && gap > 0)
+                  await new Promise((resolve) => setTimeout(resolve, by * gap));
+                return await view.type(
+                  at,
+                  fresh && by > 0 ? { mark: `[w0r${at + 1}]`, turns: at } : undefined,
+                );
               }),
             );
             // From the last writer's call, so a gapped round reads beside one typed at once.
@@ -4210,7 +4239,7 @@ const shapesAxis = async (size: number): Promise<void> => {
             if (called !== undefined) local.push(called);
             await settled();
             const expected = views.reduce((value, _, by) => marked(value, by, at), base);
-            const held = text(await hosted.query("ranges:typed", { table, group }));
+            const held = text(await hosted.query("ranges:typed", { table, group: typedIn }));
             if (held === expected) passed += 1;
             else miss ??= held ?? "null";
             if (held === undefined || !usable(held))

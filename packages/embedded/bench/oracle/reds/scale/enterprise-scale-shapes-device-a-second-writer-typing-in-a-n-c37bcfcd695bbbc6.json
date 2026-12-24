@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "enterprise scale",
+  "gate": "shapes device: a second writer typing in a new text as another's first letter reaches his device, rounds keeping every mark whole and the rest unchanged",
+  "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
+  "cause": "9, 29 and 8 of 30 first letters deleted: the page that brings the first letter of a text whose field has not started does not move the landing the client is handed (seen in a trace: landing 13 handed with the text before the letter and again with the text after it), so a call typed on the text before it and taken after the page landed names a landing the core reads as holding the letter, and its whole value deletes it (docs/spec/fields/base.yaml, Landed, Device; principles.yaml, NoLoss). Where the core takes that base from is untraced"
+}

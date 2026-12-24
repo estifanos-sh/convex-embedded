@@ -12,6 +12,12 @@ interface Relayed {
   readonly markers: Map<number, boolean>;
 }
 
+/** The moment a frame holding `mark` reached the client, and `turns` turns of its event loop more. */
+export interface Reached {
+  readonly mark: string;
+  readonly turns: number;
+}
+
 /**
  * A relay between the client and its deployment, standing in the device process for the network:
  * `unplug` ends every socket and refuses every later socket and request until `replug`, as a dropped
@@ -29,8 +35,16 @@ export class Plug {
   journals: boolean[] = [];
   markers = 0;
 
+  readonly #awaited = new Map<string, () => void>();
+
   private constructor(url: string) {
     this.url = url;
+  }
+
+  /** Resolves `turns` turns of the event loop after a frame holding `mark` went to the client. */
+  async reached({ mark, turns }: Reached): Promise<void> {
+    await new Promise<void>((seen) => this.#awaited.set(mark, seen));
+    for (let turn = 0; turn < turns; turn++) await new Promise((next) => setImmediate(next));
   }
 
   static async open(deployment: string): Promise<Plug> {
@@ -91,6 +105,11 @@ export class Plug {
     deployment.on("message", (data, binary) => {
       if (!binary) this.moved(Plug.text(data), relayed.markers);
       client.send(data, { binary });
+      for (const [mark, seen] of this.#awaited)
+        if (Plug.text(data).includes(mark)) {
+          this.#awaited.delete(mark);
+          seen();
+        }
     });
     const end = () => {
       this.#relayed.delete(relayed);

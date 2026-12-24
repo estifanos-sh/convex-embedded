@@ -14,6 +14,7 @@ import { makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
 import { record, text } from "../../src/lib/record.ts";
+import { marked } from "./marked.ts";
 import { Passkey, type Tokens } from "./passkey.ts";
 import { Plug } from "./plug.ts";
 import { Split } from "./split.ts";
@@ -467,6 +468,17 @@ class Device {
     return { ms: now() - began, local, at };
   }
 
+  /**
+   * Types writer `by`'s `at`th mark into the `f0` held as `tag`, in the turn that reads it: an
+   * answer handed between a read and its call would make the call one that deletes what the screen
+   * showed (docs/spec/fields/base.yaml, Landed).
+   */
+  async type(tag: string, name: string, args: Args, by: number, at: number) {
+    const shown = text(record(this.read(tag))?.f0);
+    if (shown === undefined) throw new Error(`${tag} shows no text to type into`);
+    return await this.burst(name, [{ ...args, f0: marked(shown, by, at) }]);
+  }
+
   memory(): Record<string, number> {
     const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage();
     return { rss, heapUsed, external, arrayBuffers };
@@ -576,6 +588,16 @@ const handle = async (request: Record<string, unknown>): Promise<unknown> => {
         String(request.name),
         Array.isArray(request.list) ? request.list : [],
         request.beside === true,
+      );
+    case "type":
+      if (typeof request.mark === "string")
+        await plug.reached({ mark: request.mark, turns: Number(request.turns) });
+      return device.type(
+        String(request.tag),
+        String(request.name),
+        args,
+        Number(request.by),
+        Number(request.at),
       );
     case "record":
       return device.record(String(request.tag));
