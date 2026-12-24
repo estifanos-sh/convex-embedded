@@ -22,6 +22,7 @@ import {
 import { Paged } from "../../server/paged";
 import type {
   Amended,
+  Gap,
   Reminted,
   Resend,
   Retired,
@@ -106,14 +107,12 @@ interface Stored {
 /** {@link Retired} */
 interface Open {
   readonly kind: "open";
-  readonly from: number;
   readonly entries: readonly Receipt[];
 }
 
 /** {@link Resend} */
 interface Slotted {
   readonly kind: "slot";
-  readonly from: number;
   readonly entries: readonly Receipt[];
 }
 
@@ -173,7 +172,7 @@ export class Receipts {
   async find(counter: number, acked = -1): Promise<Receipt | null> {
     if (counter <= acked) return null;
     const filed = await this.#holding(counter);
-    const receipt = filed?.entries[counter - filed.from];
+    const receipt = filed === null ? undefined : filed.entries[Receipts.#at(filed, counter)];
     if (receipt === undefined) return null;
     const refused: { field: string }[] = [];
     let flipped: string | undefined;
@@ -205,17 +204,18 @@ export class Receipts {
     };
   }
 
+  /** {@link Gap} */
+  static #at(this: void, filed: Filed, counter: number): number {
+    return filed.kind === "stored"
+      ? counter - filed.from
+      : filed.entries.findIndex((entry) => entry.counter === counter);
+  }
+
   async #holding(counter: number): Promise<Filed | null> {
-    const open = this.#filed[0];
-    if (
-      open !== undefined &&
-      open.counter <= counter &&
-      counter - open.counter < this.#filed.length
-    )
-      return { kind: "open", from: open.counter, entries: this.#filed };
-    const slot = this.#slot[0];
-    if (slot !== undefined && slot.counter <= counter && counter - slot.counter < this.#slot.length)
-      return { kind: "slot", from: slot.counter, entries: this.#slot };
+    const open: Open = { kind: "open", entries: this.#filed };
+    if (Receipts.#at(open, counter) >= 0) return open;
+    const slot: Slotted = { kind: "slot", entries: this.#slot };
+    if (Receipts.#at(slot, counter) >= 0) return slot;
     const read = this.#read;
     if (read !== null && read.from <= counter && counter - read.from < read.entries.length)
       return read;
@@ -644,7 +644,7 @@ export class Receipts {
         filed = holding;
         entries = [...holding.entries];
       }
-      const at = counter - holding.from;
+      const at = Receipts.#at(holding, counter);
       const entry = entries[at];
       if (entry !== undefined)
         entries[at] = {

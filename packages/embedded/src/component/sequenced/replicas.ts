@@ -376,18 +376,6 @@ export class Replicas {
     throw hostedError("EMBEDDED_INVARIANT", "A record its admission answers was admitted to run.");
   }
 
-  /** {@link Admitted} */
-  static unadmitted(
-    this: void,
-    counter: number,
-  ): ConvexError<{ code: "EMBEDDED_INVALID_ARGUMENT"; message: string; unadmitted: number }> {
-    return new ConvexError({
-      code: "EMBEDDED_INVALID_ARGUMENT",
-      message: "a record its replica's admission row answers is not run",
-      unadmitted: counter,
-    });
-  }
-
   /** {@link Admitted} {@link Held} */
   static async open(
     this: void,

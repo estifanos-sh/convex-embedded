@@ -273,7 +273,9 @@ const logged = async (
 > => {
   const from = admissions.from;
   const counter = args.envelope.mutationId;
-  if (replicas.answer() !== undefined) throw Replicas.unadmitted(counter);
+  // docs/spec/mutations/replay.yaml, Admitted
+  if (replicas.answer() !== undefined)
+    throw Unfiled.encode({ kind: "judged", judgment: { kind: "again" } });
   const dot = counter + 1;
   if (!args.rendering) ensureDeferred(args);
   const writer = new Writer(new Uint8Array(args.writer));
@@ -871,8 +873,11 @@ export class Cross {
       case "refused":
         await this.#refuse(pushed, judgment.error, [], judgment.held);
         return;
-      case "again":
+      case "again": {
+        const told = (await this.#admissions.next(await this.#claimed(pushed))).answer();
+        if (told !== undefined) this.#answer({ ...told, rows: [] });
         return;
+      }
     }
   }
 
