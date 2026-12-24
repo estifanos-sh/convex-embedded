@@ -53,13 +53,6 @@ export function fieldKind(kind: Kind, key: string): Kind | undefined {
   return kind.kind === "map" ? kind.fields.find(([name]) => name === key)?.[1] : undefined;
 }
 
-export function containerCount(kind: Kind): number {
-  if (kind.kind === "list" || kind.kind === "tree") return 1 + containerCount(kind.item);
-  if (kind.kind === "map")
-    return kind.fields.reduce((sum, [, nested]) => sum + containerCount(nested), 0);
-  return 0;
-}
-
 /** {@link Assigned} */
 export function unnamedValue(kind: Kind, value: Value | undefined): boolean {
   switch (kind.kind) {

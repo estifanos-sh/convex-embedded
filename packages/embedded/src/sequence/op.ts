@@ -52,15 +52,6 @@ export type Change =
   | { readonly kind: "cell"; readonly value: Value }
   | { readonly kind: "clear" };
 
-export interface Edit {
-  readonly path: Path;
-  readonly change: Change;
-}
-
-function readValue(reader: Reader): Value | undefined {
-  return reader.bool() ? reader.value() : undefined;
-}
-
 export function writePath(out: Bytes, path: Path, ids: Writers): void {
   out.count(path.length);
   for (const step of path) {
@@ -80,87 +71,4 @@ export function readPath(reader: Reader, ids: Writers): Path {
   for (let at = 0; at < count; at++)
     path.push(reader.tag(2) === 0 ? { key: reader.str() } : { item: ids.readId(reader) });
   return path;
-}
-
-export function child(path: Path, step: Step): Path {
-  return [...path, step];
-}
-
-export function minted(edit: Edit): number {
-  const change = edit.change;
-  if (change.kind === "insert") return Array.from(change.text).length;
-  if (change.kind === "place") return change.values.length;
-  return 0;
-}
-
-function readChange(reader: Reader, ids: Writers): Change {
-  switch (reader.tag(13)) {
-    case 0:
-      return { kind: "insert", rank: reader.u32(), text: reader.str() };
-    case 1:
-      return { kind: "delete", rank: reader.u32(), len: reader.u32() };
-    case 2: {
-      const from = reader.u32();
-      const to = reader.u32();
-      const key = reader.str();
-      const value = readValue(reader);
-      const count = reader.count();
-      const covers: (readonly [Id, number])[] = [];
-      for (let at = 0; at < count; at++) covers.push([ids.readId(reader), reader.u32()]);
-      return { kind: "mark", from, to, key, value, covers };
-    }
-    case 3: {
-      const parent = ids.readOptId(reader);
-      const rank = reader.u32();
-      const count = reader.count();
-      const values: Value[] = [];
-      for (let at = 0; at < count; at++) values.push(reader.value());
-      return { kind: "place", parent, rank, values };
-    }
-    case 4:
-      return {
-        kind: "retract",
-        parent: ids.readOptId(reader),
-        rank: reader.u32(),
-        id: ids.readId(reader),
-      };
-    case 5:
-      return {
-        kind: "move",
-        from: ids.readOptId(reader),
-        at: reader.u32(),
-        to: ids.readOptId(reader),
-        rank: reader.u32(),
-        id: ids.readId(reader),
-      };
-    case 6:
-      return { kind: "assign", key: reader.str(), value: reader.value() };
-    case 7:
-      return { kind: "unset", key: reader.str() };
-    case 8:
-      return { kind: "add", value: reader.value() };
-    case 9:
-      return { kind: "remove", value: reader.value() };
-    case 10:
-      return { kind: "count", delta: reader.i64() };
-    case 11:
-      return { kind: "cell", value: reader.value() };
-    default:
-      return { kind: "clear" };
-  }
-}
-
-function readEdits(reader: Reader): Edit[] {
-  const ids = new Writers();
-  const count = reader.count();
-  const edits: Edit[] = [];
-  for (let at = 0; at < count; at++) {
-    const path = readPath(reader, ids);
-    edits.push({ path, change: readChange(reader, ids) });
-  }
-  return edits;
-}
-
-export function decodeEdits(bytes: Uint8Array): Edit[] {
-  return Reader.whole(bytes, readEdits);
 }

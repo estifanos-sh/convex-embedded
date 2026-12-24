@@ -1435,17 +1435,6 @@ export class Fold {
     return [out, splits];
   }
 
-  static alone(this: void, router: Router, chunks: readonly Chunk[]): Views {
-    const view: View = { router, maps: new KeyMaps(), chunks, ids: [], slots: [], values: [] };
-    return {
-      view: (address) => {
-        if (address.length > 0)
-          throw new EmbeddedInvariantError("sequence: a nested container of a field of one");
-        return view;
-      },
-    };
-  }
-
   /** {@link Composed} */
   static addresses(this: void, kind: Kind): Address[] {
     const out: Address[] = [[]];

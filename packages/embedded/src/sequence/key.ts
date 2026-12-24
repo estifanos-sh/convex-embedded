@@ -35,11 +35,6 @@ export function encodeKey(value: Value): Uint8Array {
   return bytes.slice(0, at);
 }
 
-export function sameKey(left: Value, right: Value): boolean {
-  const [a, b] = [encodeKey(left), encodeKey(right)];
-  return a.length === b.length && a.every((byte, at) => byte === b[at]);
-}
-
 export function decodeKey(key: Uint8Array): Value | undefined {
   const read = { bytes: key, at: 0 };
   const value = readKey(read);

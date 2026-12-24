@@ -1,6 +1,6 @@
 import { compare } from "../../lib/compare";
 import { Writer } from "../writer";
-import type { Floor, Frontier as FrontierLaw } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Frontier as FrontierLaw } from "../../../../../docs/spec/fields/merge.yaml";
 import { point } from "../point";
 
 /** {@link FrontierLaw} */
@@ -38,21 +38,6 @@ export class Frontier {
         ([writer, counter], at) =>
           other.#known[at]?.[0].hex === writer.hex && other.#known[at]?.[1] === counter,
       )
-    );
-  }
-
-  /** {@link Floor} */
-  static meet(frontiers: readonly Frontier[]): Frontier {
-    const [first, ...rest] = frontiers;
-    if (first === undefined) return new Frontier();
-    return new Frontier(
-      first.entries.map(
-        ([writer, counter]) =>
-          [
-            writer,
-            rest.reduce((low, frontier) => Math.min(low, frontier.get(writer)), counter),
-          ] as const,
-      ),
     );
   }
 

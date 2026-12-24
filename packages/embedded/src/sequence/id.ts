@@ -7,8 +7,6 @@ export const ID = 25;
 
 const URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const DIGITS = new Int8Array(128).fill(-1);
-for (let at = 0; at < URL.length; at++) DIGITS[URL.charCodeAt(at)] = at;
-
 /** {@link Counter} */
 export class Id {
   constructor(
@@ -81,10 +79,6 @@ export class Id {
 
   equals(other: Id | undefined): boolean {
     return other !== undefined && this.clock === other.clock && this.writer.equals(other.writer);
-  }
-
-  precedes(next: Id): boolean {
-    return this.clock + 1 === next.clock && this.writer.equals(next.writer);
   }
 
   static compare(a: Id, b: Id): number {

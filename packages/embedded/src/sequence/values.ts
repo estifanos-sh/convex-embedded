@@ -1,7 +1,6 @@
 /** {@link Compared} */
 import { CommitTsPlaceholder, type Value } from "convex/values";
 
-import { Reader } from "../lib/reader";
 import { Writer } from "../lib/writer";
 import type { Compared } from "../../../../docs/spec/fields/cost.yaml";
 
@@ -120,12 +119,5 @@ function sameTree(a: Value, b: Value): boolean {
 export class Values {
   static encode(value: Value): Uint8Array {
     return Writer.encode((out) => out.value(value));
-  }
-
-  static decode(bytes: Uint8Array): Value {
-    const reader = new Reader(bytes);
-    const value = reader.value();
-    reader.finish();
-    return value;
   }
 }

@@ -1,6 +1,6 @@
 import type { Value } from "convex/values";
 
-import { Diff } from "../../sequence/diff";
+import { textChanges } from "../../sequence/diff";
 import { richChanges } from "../../sequence/rich";
 import { Id } from "../../sequence/id";
 import { Writer } from "../../sequence/writer";
@@ -102,10 +102,7 @@ export class Compile {
     if (equalValues(head ?? null, written ?? null)) return;
     switch (kind.kind) {
       case "text":
-        return await this.#text(
-          path,
-          Diff.textChanges(Compile.#string(head), Compile.#string(written)),
-        );
+        return await this.#text(path, textChanges(Compile.#string(head), Compile.#string(written)));
       case "rich":
         return await this.#text(path, richChanges(head, written));
       case "count": {

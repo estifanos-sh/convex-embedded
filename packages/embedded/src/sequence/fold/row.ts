@@ -9,8 +9,7 @@ import { WRITER } from "../writer";
 import { Writer } from "../writer";
 import { type Path, readPath, writePath } from "../op";
 import { Writers, readNumber, readOptValue, writeOptValue } from "../codec";
-import { equalValues } from "../values";
-import type { Merged, Named, Row as RowLaw } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Row as RowLaw } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Spelled } from "../../../../../docs/spec/fields/log.yaml";
 import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Counter } from "../../../../../docs/spec/fields/ids.yaml";
@@ -94,12 +93,6 @@ export function opMinted(op: Op): number {
   return form.kind === "move" ? 1 : 0;
 }
 
-export function opMints(op: Op, each: (id: Id) => void): void {
-  const run = opRun(op);
-  if (run === undefined) return;
-  for (let offset = 0; offset <= run[1].clock - run[0].clock; offset++) each(run[0].add(offset));
-}
-
 /** {@link Counter} */
 export function opRun(op: Op): readonly [Id, Id] | undefined {
   const form = op.form;
@@ -111,89 +104,6 @@ export function opRun(op: Op): readonly [Id, Id] | undefined {
         : undefined;
   const length = opMinted(op);
   return first === undefined || length === 0 ? undefined : [first, first.add(length - 1)];
-}
-
-export function opNames(op: Op, each: (id: Id, seated: boolean) => void): void {
-  for (const step of op.path) if ("item" in step) each(step.item, false);
-  const form = op.form;
-  const some = (id: Id | undefined, seated: boolean): void => {
-    if (id !== undefined) each(id, seated);
-  };
-  switch (form.kind) {
-    case "insert":
-      some(form.left, true);
-      some(form.right, true);
-      return;
-    case "delete":
-    case "mark":
-      each(form.first, true);
-      each(form.last, true);
-      return;
-    case "place":
-      some(form.parent, false);
-      some(form.left, true);
-      some(form.right, true);
-      return;
-    case "move":
-      each(form.item, false);
-      some(form.parent, false);
-      some(form.left, true);
-      some(form.right, true);
-      return;
-    case "retract":
-      for (const item of form.items) each(item, false);
-      return;
-    default:
-  }
-}
-
-export function sameMint(a: Op, b: Op): boolean {
-  const [left, right] = [a.form, b.form];
-  const ids = (x: Id | undefined, y: Id | undefined): boolean =>
-    x === undefined ? y === undefined : x.equals(y);
-  if (!samePath(a, b)) return false;
-  if (left.kind === "insert" && right.kind === "insert")
-    return left.first.equals(right.first) && left.text === right.text;
-  if (left.kind === "place" && right.kind === "place")
-    return (
-      ids(left.parent, right.parent) &&
-      left.first.equals(right.first) &&
-      left.values.length === right.values.length &&
-      left.values.every((value, at) => {
-        const other = right.values[at];
-        return other !== undefined && equalValues(value, other);
-      })
-    );
-  if (left.kind === "move" && right.kind === "move")
-    return (
-      left.item.equals(right.item) && left.key.equals(right.key) && ids(left.parent, right.parent)
-    );
-  return false;
-}
-
-export function samePath(a: Op, b: Op): boolean {
-  return (
-    a.path.length === b.path.length &&
-    a.path.every((step, at) => {
-      const other = b.path[at];
-      if (other === undefined) return false;
-      if ("key" in step) return "key" in other && step.key === other.key;
-      return "item" in other && step.item.equals(other.item);
-    })
-  );
-}
-
-export function sameOp(a: Op, b: Op): boolean {
-  const [left, right] = [opsBytes([a]), opsBytes([b])];
-  return left.length === right.length && left.every((byte, at) => byte === right[at]);
-}
-
-export function opRanged(op: Op): boolean {
-  return op.form.kind === "delete" || op.form.kind === "mark";
-}
-
-export function opParent(op: Op): Id | undefined {
-  return op.form.kind === "place" || op.form.kind === "move" ? op.form.parent : undefined;
 }
 
 export function writeOp(op: Op, out: Bytes, ids: Writers): void {
@@ -346,19 +256,7 @@ export function readOp(reader: Reader, ids: Writers): Op {
   }
 }
 
-/** {@link Merged} */
-export function opsBytes(ops: readonly Op[]): Uint8Array {
-  return Bytes.encode((out) => {
-    const ids = new Writers();
-    out.count(ops.length);
-    for (const op of ops) writeOp(op, out, ids);
-  });
-}
-
 /** {@link RowLaw} */
-/** {@link Unsettled} */
-export const PENDING = Number.MAX_SAFE_INTEGER;
-
 export interface Placed {
   readonly id: Id;
   readonly anchor: Id | undefined;
@@ -393,11 +291,6 @@ export class Row {
       out.count(this.ops.length);
       for (const op of this.ops) writeOp(op, out, ids);
     });
-  }
-
-  /** {@link Named} */
-  spell(base: Row | undefined): Uint8Array {
-    return Row.spelled(this.lead(base), this.encode());
   }
 
   /** {@link Spelled} */
@@ -444,45 +337,6 @@ export class Row {
     out.set(lead);
     out.set(ops, lead.length);
     return out;
-  }
-
-  /** {@link Named} */
-  static named(bytes: Uint8Array, base: Row | undefined): Row | undefined {
-    const reader = new Reader(bytes);
-    const writer = new Writer(reader.take(WRITER).slice());
-    const counter = readNumber(reader, "a u64 within a safe integer");
-    const below = readNumber(reader, "a u64 within a safe integer");
-    if (below !== 0) {
-      if (below >= counter) reader.refuse("a base below its row");
-      if (base === undefined || base.counter !== counter - below) return undefined;
-    }
-    const stands = below === 0 ? undefined : base;
-    const stamp = (stands?.stamp ?? 0) + reader.i64();
-    if (!Number.isSafeInteger(stamp) || stamp < 0) reader.refuse("a stamp within a safe integer");
-    const entries = stands?.frontier.entries ?? [];
-    const frontier = new Frontier(entries);
-    if (stands !== undefined) frontier.raise(writer, stands.counter);
-    const count = reader.count();
-    let last: Writer | undefined;
-    for (let at = 0; at < count; at++) {
-      const place = readNumber(reader, "a writer its base names");
-      const named =
-        place === 0
-          ? new Writer(reader.take(WRITER).slice())
-          : (entries[place - 1]?.[0] ?? reader.refuse("a writer its base names"));
-      const raised = readNumber(reader, "a u64 within a safe integer");
-      if ((last !== undefined && last.hex >= named.hex) || raised <= frontier.get(named))
-        reader.refuse("a delta in writer order that raises");
-      last = named;
-      frontier.raise(named, raised);
-    }
-    const ids = new Writers();
-    for (const [held] of frontier.entries) ids.held(held);
-    const ops: Op[] = [];
-    const length = reader.count();
-    for (let at = 0; at < length; at++) ops.push(readOp(reader, ids));
-    reader.finish();
-    return new Row(writer, counter, stamp, frontier, ops);
   }
 
   static decode(bytes: Uint8Array): Row {
