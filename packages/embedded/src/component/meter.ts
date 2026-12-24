@@ -375,10 +375,11 @@ export class Meter {
 
   /** {@link Snapshot} */
   static spent(this: void, metrics: TransactionMetrics, read: Read): TransactionMetrics {
-    const spend = (metric: keyof Read) => ({
-      used: metrics[metric].used + read[metric],
-      remaining: Math.max(0, metrics[metric].remaining - read[metric]),
-    });
+    const spend = (metric: keyof Read) => {
+      const { used, remaining } = metrics[metric];
+      const left = Math.max(0, remaining - read[metric]);
+      return { used: used + remaining - left, remaining: left };
+    };
     return {
       ...metrics,
       databaseQueries: spend("databaseQueries"),
