@@ -862,9 +862,9 @@ fn withdrawn(at: (&str, &str, &Path), shared: Shared) -> Result<String, String> 
 }
 
 /// What Alice shows, away and linked to Bob, once he added "2" to `shared` and once she added "3",
-/// device `wrote` having written its "0" and "1" while the other only showed them
+/// and what he shows then, device `wrote` having written its "0" and "1" while the other only showed them
 /// (docs/spec/sync/peers.yaml, Placed). Both show every edit once both are back.
-fn showed(at: (&str, &str, &Path), shared: Shared, wrote: usize) -> Result<[String; 2], String> {
+fn showed(at: (&str, &str, &Path), shared: Shared, wrote: usize) -> Result<[String; 3], String> {
     std::fs::remove_dir_all(at.2).ok();
     let (mut world, [vault, _], [memo, _]) = pair(at, "showed")?;
     let query = format!("vaults:{}", shared.field());
@@ -885,7 +885,7 @@ fn showed(at: (&str, &str, &Path), shared: Shared, wrote: usize) -> Result<[Stri
     let heard = shows(&mut world, 0)?;
     shared.append(&mut world, 0, (&memo, "3"), false)?;
     world.settle()?;
-    let over = shows(&mut world, 0)?;
+    let [over, his] = [shows(&mut world, 0)?, shows(&mut world, 1)?];
     for at in [1, 0] {
         world.refuse(at, false)?;
         world.settle()?;
@@ -896,17 +896,18 @@ fn showed(at: (&str, &str, &Path), shared: Shared, wrote: usize) -> Result<[Stri
         return Err(format!("back online, {held} is shown as {back:?}"));
     }
     world.socket.close();
-    Ok([heard, over])
+    Ok([heard, over, his])
 }
 
-/// [`showed`]: the edits the link leaves off her screen, and her screen out of order.
+/// [`showed`]: the edits the link leaves off either screen, and hers out of order.
 fn unheard(at: (&str, &str, &Path)) -> Result<Counted, String> {
-    let (mut unsent, mut unplaced, mut unordered) = (0, 0, 0);
+    let (mut unsent, mut unplaced, mut unordered, mut above) = (0, 0, 0, 0);
     for shared in [Shared::Marks, Shared::Lines] {
         for (wrote, late) in [(0, &mut unsent), (1, &mut unplaced)] {
-            let [heard, over] = showed(at, shared, wrote)?;
+            let [heard, over, his] = showed(at, shared, wrote)?;
             *late += u64::from(!heard.contains('2'));
             unordered += u64::from(!over.starts_with("0,1"));
+            above += u64::from(wrote == 0 && !his.contains('3'));
         }
     }
     Ok(vec![
@@ -926,6 +927,12 @@ fn unheard(at: (&str, &str, &Path)) -> Result<Counted, String> {
             "fields out of order on her screen once she wrote over a peer's edit, linked to him",
             "reads",
             unordered,
+            0,
+        ),
+        (
+            "offline edits of hers missing from a peer's screen, linked to her, once he wrote a field he only showed",
+            "reads",
+            above,
             0,
         ),
     ])
