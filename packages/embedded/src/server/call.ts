@@ -122,7 +122,7 @@ interface Held {
 export class Call {
   readonly #snapped: Snapped;
   /** {@link RefusedLaw} */
-  readonly #laid = new Overlay();
+  readonly #laid: Overlay;
   /** {@link Guarded} */
   readonly #guarded: Ctx;
   /** {@link Born} */
@@ -141,6 +141,7 @@ export class Call {
     for (const { inserts } of request.records)
       for (const { table, localId } of Inserts.decode(inserts))
         this.#inserted.set(table, localId, true);
+    this.#laid = new Overlay(ctx.meta);
     this.#snapped = new Snapped(ctx, this.#existing(request.records), this.#laid, behind);
     this.#guarded = Meter.guard(
       ctx,
@@ -482,7 +483,7 @@ export class Call {
           break;
         behind = { kept, earlier };
       }
-      const { written } = laid;
+      const { flushed } = laid;
       const stepped = await this.#step(asked, image, record, runs, {
         snapped: this.#snapped,
         standing: laid,
@@ -497,7 +498,7 @@ export class Call {
         entering = await this.#entering(pushed, named);
       }
       if (stepped.kind !== "before") this.#take(handed, [pushed]);
-      if (laid.written > written) Call.#lay(held, ran);
+      if (laid.flushed > flushed) Call.#lay(held, ran);
       const limited =
         stepped.kind === "thrown" && stepped.thrown.error.code === "EMBEDDED_INADMISSIBLE";
       if (stepped.kind === "before" || (limited && at > 0)) {

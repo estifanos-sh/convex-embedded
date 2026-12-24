@@ -86,7 +86,7 @@ export class Snapped {
   }
 
   get began(): boolean {
-    return this.#stale && this.standing.written === 0;
+    return this.#stale && this.standing.flushed === 0;
   }
 
   #over(table: string, rowId: string, row: GenericDocument | null): GenericDocument | null {

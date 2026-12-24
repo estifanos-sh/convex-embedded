@@ -1,4 +1,9 @@
-import type { GenericDataModel, GenericDatabaseWriter, GenericDocument } from "convex/server";
+import type {
+  GenericDataModel,
+  GenericDatabaseWriter,
+  GenericDocument,
+  GenericMutationCtx,
+} from "convex/server";
 import type { Value } from "convex/values";
 
 import { compare } from "../lib/compare";
@@ -11,13 +16,27 @@ type Patch = Record<string, Value | undefined>;
 /** {@link Refused} */
 export class Overlay {
   readonly #patches = new Rows<Patch>();
+  #flushed = 0;
   #written = 0;
   #torn = false;
+
+  constructor(
+    private readonly meta: Pick<
+      GenericMutationCtx<GenericDataModel>["meta"],
+      "getTransactionMetrics"
+    >,
+  ) {}
 
   get stands(): boolean {
     return this.#patches.size > 0;
   }
 
+  /** {@link Refused} */
+  get flushed(): number {
+    return this.#flushed;
+  }
+
+  /** {@link Refused} */
   get written(): number {
     return this.#written;
   }
@@ -50,6 +69,8 @@ export class Overlay {
   async flush(
     writes: Pick<GenericDatabaseWriter<GenericDataModel>, "patch" | "normalizeId">,
   ): Promise<void> {
+    if (!this.stands) return;
+    const before = await this.#used();
     for (const [table, row, patch] of this.#patches.entries()) {
       const id = writes.normalizeId(table, row);
       if (id !== null) {
@@ -57,9 +78,14 @@ export class Overlay {
           this.#torn = true;
           throw limited(error);
         });
-        this.#written += 1;
+        this.#flushed += 1;
       }
       this.#patches.delete(table, row);
     }
+    this.#written += (await this.#used()) - before;
+  }
+
+  async #used(): Promise<number> {
+    return (await this.meta.getTransactionMetrics()).documentsWritten.used;
   }
 }

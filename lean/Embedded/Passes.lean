@@ -19,6 +19,10 @@ module, so the records of another module start a pass of their own; that adds pa
 
 - `push_serial`: a push files exactly what one nested call a record files, outcome for outcome, and
   leaves the same state.
+- `Docs.told_own`: `wrote` is what Convex's count of documents rose by while the handler ran, less
+  what it rose by while the held patches went down. `Docs.number_misses`: less the number of those
+  patches, it misses a write behind a patch that changes nothing, and the write stays
+  (`Rec.stays`), so a crossing that goes on past it breaks `push_serial`.
 - `refused_apart`: a refused record leaves no trace, and the records around it file as if it were
   never sent.
 - `push_whole`: where no record ends the push (`stale`, and for a record after the first an
@@ -55,18 +59,54 @@ inductive Verdict (σ : Type) where
   | refuse
   | stale
 
+/-- The documents written while a handler ran. -/
+structure Docs where
+  /-- The held patches of the records before it that its calls put down, each whether it changed its
+  row: Convex writes no document for one that does not. -/
+  flushed : List Bool
+  /-- What its own calls wrote. A schedule, a file and a nested call are known apart, and count here. -/
+  own : Nat
+
+/-- What Convex's count rose by while the held patches went down. -/
+def Docs.laid (d : Docs) : Nat := d.flushed.count true
+
+/-- What Convex's count rose by while the handler ran, all the pass can see of its writes. -/
+def Docs.used (d : Docs) : Nat := d.laid + d.own
+
+/-- The pass's word for whether the handler wrote. -/
+def Docs.told (d : Docs) : Bool := decide (d.laid < d.used)
+
+/-- It says so exactly where the handler did. -/
+theorem Docs.told_own (d : Docs) : d.told = decide (0 < d.own) := by
+  simp [told, used]
+
+/-- Taking off the number of patches instead, one that changes nothing hides a write. -/
+theorem Docs.number_misses : ∃ d : Docs, 0 < d.own ∧ ¬ d.flushed.length < d.used :=
+  ⟨⟨[false], 1⟩, by decide, by decide⟩
+
 /-- A record's handler run on a state, and the crossing's judgment of that run. -/
 structure Rec (σ : Type) where
   /-- The rows as the handler left them, or none where it threw. -/
   left : σ → Option σ
-  /-- It wrote something only a rollback undoes. -/
-  wrote : σ → Bool
+  docs : σ → Docs
+  /-- The rows as its own writes leave them where it threw and nothing rolls them back. -/
+  stays : σ → σ
+  still : ∀ s, (docs s).own = 0 → stays s = s
   /-- Its handler called a mutation (`ctx.runMutation`), a component's or one that may reach a
   component, so it may have retired its own device: it is the last its pass runs. -/
   ends : σ → Bool
   verdict : σ → Verdict σ
 
 variable {σ : Type} [DecidableEq σ]
+
+/-- It wrote something only a rollback undoes, as the pass counts it. -/
+def Rec.wrote (r : Rec σ) (s : σ) : Bool := (r.docs s).told
+
+omit [DecidableEq σ] in
+/-- A handler the pass takes to have written nothing leaves nothing behind. -/
+theorem Rec.unwritten (r : Rec σ) (s : σ) (h : r.wrote s = false) : r.stays s = s := by
+  rw [Rec.wrote, Docs.told_own] at h
+  exact r.still s (by simpa using h)
 
 /-- One nested call a record, as main runs them: what is filed, the state left, the records not
 reached. A `stale` record ends the push. -/
@@ -81,12 +121,12 @@ def serial : List (Rec σ) → σ → List Outcome × σ × List (Rec σ)
 /-- The runs of a pass: each handler on what the one before it left. -/
 def views : List (Rec σ) → σ → List (Rec σ × σ)
   | [], _ => []
-  | r :: rs, v => (r, v) :: views rs ((r.left v).getD v)
+  | r :: rs, v => (r, v) :: views rs ((r.left v).getD (r.stays v))
 
 /-- The records a pass takes of `rs`: up to the first whose run ends it, that one among them. -/
 def upto : List (Rec σ) → σ → List (Rec σ)
   | [], _ => []
-  | r :: rs, v => if r.ends v then [r] else r :: upto rs ((r.left v).getD v)
+  | r :: rs, v => if r.ends v then [r] else r :: upto rs ((r.left v).getD (r.stays v))
 
 omit [DecidableEq σ] in
 theorem upto_take (rs : List (Rec σ)) (s : σ) :
@@ -97,7 +137,7 @@ theorem upto_take (rs : List (Rec σ)) (s : σ) :
     simp only [upto]
     split
     · exact ⟨1, rfl, by simp⟩
-    · obtain ⟨n, a, _⟩ := ih ((r.left s).getD s)
+    · obtain ⟨n, a, _⟩ := ih ((r.left s).getD (r.stays s))
       exact ⟨n + 1, by rw [a]; rfl, by simp⟩
 
 inductive End where
@@ -124,7 +164,7 @@ def cross : List (Rec σ × σ) → σ → Filed σ
     | .stale => ⟨[], s, .stale, (r, v) :: xs, 0⟩
     | .refuse =>
       if r.left v = none ∧ r.wrote v = false then
-        let f := cross xs s
+        let f := cross xs (r.stays s)
         { f with outs := .refused :: f.outs, stood := f.stood + 1 }
       else ⟨[.refused], s, .short, (r, v) :: xs, 0⟩
     | .files u =>
@@ -159,8 +199,8 @@ theorem pass_serial (rs more : List (Rec σ)) (s : σ) :
       by_cases h : r.left s = none ∧ r.wrote s = false
       · have i := ih s
         simp only [pass] at i
-        simp only [h, and_self, ↓reduceIte, Option.getD_none, List.length_cons, List.cons_append,
-          List.drop_succ_cons, serial, hv]
+        simp only [h, and_self, ↓reduceIte, Option.getD_none, r.unwritten s h.2, List.length_cons,
+          List.cons_append, List.drop_succ_cons, serial, hv]
         obtain ⟨a, b, c, d, e⟩ := i
         refine ⟨by omega, fun k => by rw [b k], fun k => ?_, fun _ _ => by omega, ?_⟩
         · rw [c k]
@@ -211,7 +251,7 @@ theorem stood_le (xs : List (Rec σ × σ)) (s : σ) : (cross xs s).stood ≤ (c
     | stale => simp
     | refuse =>
       by_cases h : r.left v = none ∧ r.wrote v = false
-      · simpa [h] using ih s
+      · simpa [h] using ih (r.stays s)
       · simp [h]
     | files u =>
       by_cases h : r.left v = some u
@@ -282,7 +322,7 @@ where
       | stale => simp
       | refuse =>
         by_cases h : r.left s = none ∧ r.wrote s = false
-        · simp only [h, and_self, ↓reduceIte, Option.getD_none]; exact ih s
+        · simp only [h, and_self, ↓reduceIte, Option.getD_none]; exact ih (r.stays s)
         · simp [h]
       | files u =>
         by_cases h : r.left s = some u
@@ -347,7 +387,8 @@ theorem plain_all (rs : List (Rec σ)) (s : σ) (h : ∀ r ∈ rs, r.plain) :
     have ih := fun t => ih t fun q m => h q (List.mem_cons_of_mem _ m)
     rcases (h r (List.mem_cons_self ..) s).2 with ⟨u, a, b⟩ | ⟨a, b, c⟩
     · simpa only [pass, views, cross, a, b, ↓reduceIte, Option.getD_some] using ih u
-    · simpa only [pass, views, cross, a, b, c, and_self, ↓reduceIte, Option.getD_none] using ih s
+    · simpa only [pass, views, cross, a, b, c, and_self, ↓reduceIte, Option.getD_none] using
+        ih (r.stays s)
 
 /-- The ordinary push: one pass, one crossing, each handler once. -/
 theorem ordinary_once (rs : List (Rec σ)) (s : σ) (h : ∀ r ∈ rs, r.plain) (hn : rs ≠ []) :
@@ -375,14 +416,16 @@ theorem lone_once (r : Rec σ) (s : σ) : (push [r] s).runs = 1 ∧ (push [r] s)
 
 /-- The worst a refusal does: every handler inserts a row and returns, and every record is refused.
 Were each pass to take every record left, 100 would run 5,050 handlers. -/
-def refuser : Rec Nat := ⟨fun s => some (s + 1), fun _ => true, fun _ => false, fun _ => .refuse⟩
+def refuser : Rec Nat :=
+  ⟨fun s => some (s + 1), fun _ => ⟨[], 1⟩, (· + 1), by simp, fun _ => false, fun _ => .refuse⟩
 
 theorem refused_runs : [1, 8, 100].map (fun n => (push (List.replicate n refuser) 0).runs) =
     [1, 21, 297] := by decide +kernel
 
 /-- One refused among 100 that insert, in the middle: those before it run twice, those after it
 run once more than they file. -/
-def inserter : Rec Nat := ⟨fun s => some (s + 1), fun _ => true, fun _ => false, fun s => .files (s + 1)⟩
+def inserter : Rec Nat :=
+  ⟨fun s => some (s + 1), fun _ => ⟨[], 1⟩, (· + 1), by simp, fun _ => false, fun s => .files (s + 1)⟩
 
 theorem refused_middle :
     (push (List.replicate 50 inserter ++ refuser :: List.replicate 49 inserter) 0).runs = 199 := by
@@ -402,14 +445,16 @@ its pass: the crossing sees the row once, as the last run left it, never which r
 only a rollback undoes it, and the call that reaches it ends the pass. -/
 structure Act (σ : Type) extends Rec σ where
   retires : σ → Bool
-  undone : ∀ s, retires s → wrote s
+  undone : ∀ s, retires s → (docs s).told
   last : ∀ s, retires s → ends s
 
 /-- The record beside its writer's row, `true` once closed: a closed row admits nothing, and a
 retiring record that files leaves it closed. -/
 def Act.on (a : Act σ) : Rec (σ × Bool) where
   left := fun (s, _) => (a.left s).map (·, a.retires s)
-  wrote := fun (s, _) => a.wrote s
+  docs := fun (s, _) => a.docs s
+  stays := fun (s, closed) => (a.stays s, closed)
+  still := fun (s, _) h => by simp [a.still s h]
   ends := fun (s, _) => a.ends s
   verdict := fun (s, closed) =>
     if closed then .stale
@@ -445,12 +490,12 @@ theorem retired_last (a : Act σ) (rs : List (Act σ)) (s u : σ) (hv : a.verdic
 /-- Some run of a pass retired the device: all its crossing reads of it. -/
 def opened : List (Act σ) → σ → Bool
   | [], _ => false
-  | a :: as, v => a.retires v || opened as ((a.left v).getD v)
+  | a :: as, v => a.retires v || opened as ((a.left v).getD (a.stays v))
 
 /-- The records of a pass, as `upto` takes them. -/
 def taken : List (Act σ) → σ → List (Act σ)
   | [], _ => []
-  | a :: as, v => if a.ends v then [a] else a :: taken as ((a.left v).getD v)
+  | a :: as, v => if a.ends v then [a] else a :: taken as ((a.left v).getD (a.stays v))
 
 /-- A crossing that judges each run as if its row stood, then closes the row it finds open. Where it
 drops the run that retired, the rollback takes the retirement back with it (`Act.undone`). -/
@@ -474,9 +519,9 @@ theorem blind_told (as : List (Act σ)) (s : σ) :
     · cases hv : a.verdict s with
       | stale => simp [taken, e, blind, pass, views, cross, opened, Act.on, hv]
       | refuse =>
-        by_cases h : a.left s = none ∧ a.wrote s = false
-        · simp [taken, e, blind, pass, views, cross, opened, Act.on, hv, h]
-        · simp [taken, e, blind, pass, views, cross, opened, Act.on, hv, h]
+        by_cases h : a.left s = none ∧ (a.docs s).told = false
+        · simp [taken, e, blind, pass, views, cross, opened, Act.on, Rec.wrote, hv, h]
+        · simp [taken, e, blind, pass, views, cross, opened, Act.on, Rec.wrote, hv, h]
       | files u =>
         by_cases h : a.left s = some u <;>
           simp [taken, e, blind, pass, views, cross, opened, Act.on, hv, h]
@@ -508,18 +553,18 @@ theorem blind_told (as : List (Act σ)) (s : σ) :
       cases hv : a.verdict s with
       | stale => simp [taken, e, blind, pass, views, cross, Act.on, hv]
       | refuse =>
-        by_cases h : a.left s = none ∧ a.wrote s = false
+        by_cases h : a.left s = none ∧ (a.docs s).told = false
         · obtain ⟨x, y⟩ := i s
           have g := grow .refused s
-          simp only [← y, ← x] at *
-          simp_all [taken, blind, pass, views, cross, Act.on, opened]
-        · simp [taken, e, blind, pass, views, cross, Act.on, hv, h]
+          have w := a.unwritten s h.2
+          simp_all [taken, blind, pass, views, cross, Act.on, Rec.wrote, opened]
+        · simp [taken, e, blind, pass, views, cross, Act.on, Rec.wrote, hv, h]
       | files u =>
         by_cases h : a.left s = some u
         · obtain ⟨x, y⟩ := i u
           have g := grow .committed u
           simp_all [taken, blind, pass, views, cross, Act.on, opened]
-        · cases k : opened (taken as ((a.left s).getD s)) ((a.left s).getD s) with
+        · cases k : opened (taken as ((a.left s).getD (a.stays s))) ((a.left s).getD (a.stays s)) with
           | false => simp [taken, e, blind, pass, views, cross, Act.on, opened, hv, h, hr, k]
           | true =>
             have := opened_some _ _ k
@@ -527,8 +572,8 @@ theorem blind_told (as : List (Act σ)) (s : σ) :
 
 /-- Of three records the second retires the device. -/
 def leaver : Act Nat :=
-  ⟨⟨fun s => some (s + 1), fun _ => true, fun s => s = 1, fun s => .files (s + 1)⟩, (· = 1),
-    fun _ _ => rfl, fun _ h => h⟩
+  ⟨⟨fun s => some (s + 1), fun _ => ⟨[], 1⟩, (· + 1), by simp, fun s => s = 1,
+    fun s => .files (s + 1)⟩, (· = 1), fun _ _ => rfl, fun _ h => h⟩
 
 /-- Main's crossing reads the placeholder as this record's, so it admits the one after it. -/
 theorem placeholder_admits :
