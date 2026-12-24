@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "chunk laws",
+  "gate": "Undone tree read back",
+  "owner": "nested kinds (T-01a2a73a-ace8-709e-b912-e7bc5832328c)",
+  "cause": "a device takes a landing back by ops to read the version from before it, and hangs each node the landing kept before it puts back the ones it dropped (crates/storage/src/held/undo.rs, items). A hang under a parent not back yet is no work, so a node whose parent the landing dropped stays where the landing left it: a page still at the older version shows it at the root, or under another node, beside the parent it stood under. Rule: docs/spec/fields/held.yaml, Undone"
+}

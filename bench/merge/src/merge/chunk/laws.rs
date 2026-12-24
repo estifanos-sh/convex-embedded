@@ -59,6 +59,9 @@
 //!   allocations, an item, flat, as the diff names them through one lookup built once.
 //! - `hidden pieces` (Hidden): a text written whole `n` times, never answered, so each write's
 //!   struck chars stay hidden pieces: the tree steps a render and a base take, flat in `n`.
+//! - `tree read back` (Undone): `n` branches of three nodes, one write dropping the top of every
+//!   other branch and the middle of the rest, their other nodes kept: the nodes a version from
+//!   before the write reads under another parent or in another place than they stood, none.
 //! - `leaves` (Q10): a value of `n` and `10n` bytes written by a set add, a map assign, a list
 //!   insert and a tree node's placement: the bytes allocated and the peak grow by at most the
 //!   original copies of the encoding's growth, and the allocations stay equal.
@@ -1001,6 +1004,66 @@ fn composed_lines() -> Out<Vec<String>> {
     ))
 }
 
+/// `n` branches of three nodes, then one write, folded, that drops the top of every other branch
+/// and the middle of the rest and keeps what stood under each: the nodes a version from before it
+/// reads other than they stood (docs/spec/fields/held.yaml, Undone).
+fn read_back(n: usize) -> Out<u64> {
+    const READER: u32 = 1;
+    let branch = |at: usize| {
+        let leaf = node(3 * at + 2, Vec::new());
+        node(3 * at, vec![node(3 * at + 1, vec![leaf])])
+    };
+    let value = crate::nested::flat(&Value::Array((0..n).map(branch).collect()));
+    let mut field = seeded(tree(), &value)?;
+    let version = field.sequence;
+    field.ack(READER, version);
+    let stood = field.read().map_err(held)?;
+    let kept = |node: &Value| roots(node.get("children").unwrap_or(&Value::Null));
+    let mut written = Vec::with_capacity(n);
+    for (at, mut top) in roots(&stood)?.into_iter().enumerate() {
+        let middles = kept(&top)?;
+        if at % 2 == 0 {
+            written.extend(middles);
+            continue;
+        }
+        let leaves: Out<Vec<_>> = middles.iter().map(kept).collect();
+        if let Value::Object(top) = &mut top {
+            top.insert("children", Value::Array(leaves?.concat()));
+        }
+        written.push(top);
+    }
+    let counter = field
+        .write(
+            &crate::nested::flat(&Value::Array(written)),
+            version,
+            0,
+            Mutation::default(),
+        )
+        .map_err(held)?
+        .ok_or("the write authors nothing")?;
+    field.fold(counter).map_err(held)?;
+    let (Value::Array(stood), Value::Array(read)) =
+        (stood, field.based(version, READER).map_err(held)?)
+    else {
+        return Err("a tree that reads as no array".to_owned());
+    };
+    let same = stood.iter().zip(&read).filter(|(a, b)| a == b).count();
+    Ok(wide(stood.len().max(read.len()) - same))
+}
+
+fn read_back_lines() -> Out<Vec<String>> {
+    let (small, large) = (read_back(10)?, read_back(1_000)?);
+    Ok(vec![gate(
+        "Undone",
+        "tree read back",
+        "nodes read other than they stood",
+        (10, 1_000),
+        (small, large),
+        "= 0",
+        small == 0 && large == 0,
+    )])
+}
+
 /// What a write of a value of `n` bytes allocates into an empty field of each kind, and the
 /// value's encoding's size.
 fn leaves(n: usize) -> Out<Vec<(&'static str, heap::Usage, u64)>> {
@@ -1295,6 +1358,7 @@ fn lines() -> Out<Vec<String>> {
     out.extend(leaf_lines(1_000)?);
     out.extend(composed_lines()?);
     out.extend(hidden_lines()?);
+    out.extend(read_back_lines()?);
     Ok(out)
 }
 
@@ -1306,6 +1370,7 @@ pub(super) fn run(only: Option<&str>) -> Out<()> {
         Some("keystroke") => keystroke_lines()?,
         Some("composed") => composed_lines()?,
         Some("hidden") => hidden_lines()?,
+        Some("undone") => read_back_lines()?,
         Some("retained") => {
             return retained_report();
         }
