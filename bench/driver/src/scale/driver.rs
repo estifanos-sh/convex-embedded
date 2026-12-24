@@ -3393,7 +3393,10 @@ fn drained(dir: &Path, n: usize) -> Result<bool, String> {
         "<= 2x",
         large <= 2 * small.max(1),
     );
-    let held_total = small <= 162 && large <= 162;
+    // Of the 168, 4 carry the matched row's collaborative field through the driver and the store
+    // (docs/spec/sync/push.yaml, Answered) and 2 read the stored row's field to judge whether the
+    // answer moved it (docs/spec/fields/base.yaml, Unwritten).
+    let held_total = small <= 168 && large <= 168;
     println!(
         "{}",
         super::gate(
@@ -3402,7 +3405,7 @@ fn drained(dir: &Path, n: usize) -> Result<bool, String> {
             "allocations",
             (n as u64, 10 * n as u64),
             (small, large),
-            "<= 162",
+            "<= 168",
             held_total,
         )
     );
@@ -3588,9 +3591,10 @@ fn settled(dir: &Path, n: usize) -> Result<(u64, bench_trace::phases::Totals), S
     granted(&store, n).map_err(|error| error.to_string())?;
     let (mut driver, socket, flight) = linked(store, entropy)?;
     let request = requested(&flight).ok_or("the driver sent no push")?;
-    // docs/spec/sync/push.yaml, Answered
+    // docs/spec/sync/push.yaml, Answered: a matched row holding a collaborative field is named
+    // with that field, never by its place alone.
     let text = format!(
-        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{{"effects":{{"inserts":[["{}"]]}},"outcome":"none","same":[[0,1]],"stamp":1000}}],{TRACE}}},"ts":"{}"}}"#,
+        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{{"effects":{{"inserts":[["{}"]]}},"outcome":"none","rows":[[{{"at":0,"fields":{{"body":"b"}}}}]],"stamp":1000}}],{TRACE}}},"ts":"{}"}}"#,
         super::store::convex_id(n + 1),
         timestamp(5)
     );
