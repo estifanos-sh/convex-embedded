@@ -40,7 +40,7 @@ import { Minted } from "../../src/lib/minted";
 import { TableNumber } from "../../src/lib/table";
 import { Partition } from "../../src/lib/partition";
 import { Prints } from "../../src/lib/prints";
-import { record } from "../../src/lib/record";
+import { record, text } from "../../src/lib/record";
 import { Sip } from "../../src/lib/sip";
 import { DocumentSize } from "../../src/lib/size";
 import { Writer } from "../../src/sequence/writer";
@@ -4052,8 +4052,9 @@ export class Replay {
         await this.#guard(async () => {
           const { id } = await this.#grown();
           const field = Lineage.ref(App.TABLE, id, "body");
-          const named = this.#store.docs("chunkNames").find((doc) => doc.field === field);
-          const writer = String(named?.writer);
+          const head = this.#store.docs("chunkHeads").find((doc) => doc.field === field);
+          const writer = text(record(head?.last)?.writer);
+          if (writer === undefined) this.#fail("invariant", `${field}'s head names no last writer`);
           const counter = 1_000_000;
           await this.#store.write(async (ctx) => {
             await ctx.db.insert("chunkRows", {
