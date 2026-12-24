@@ -648,6 +648,61 @@ type Scenario = fn(&str, &str, &Path) -> Result<Option<bool>, String>;
 /// One play of a refusal's row: what became of the writes.
 type Refusal = fn(&str, &str, &Path) -> Result<Told, String>;
 
+/// The rows of what a refused record takes: whether each held.
+fn refusals(pack: &str, program: &str, dir: &Path) -> bool {
+    let rows: [(&str, &str, Refusal, usize); 5] = [
+        (
+            "spaces",
+            "a member removed from one vault while his first sealed write to it waited hears that write refused, and his write to another vault behind it lands",
+            spaces,
+            1,
+        ),
+        (
+            "reseated",
+            "a member removed while his first sealed write waited, then seated again, hears that write refused, and his next one lands",
+            reseated,
+            1,
+        ),
+        (
+            "undecided",
+            "a first sealed write whose record's append failed untyped waits, and lands once the append is answered",
+            undecided,
+            0,
+        ),
+        (
+            "reset",
+            "a first sealed write whose record a reset refused is not refused with it, and lands and opens once the reset ends",
+            unfiled,
+            0,
+        ),
+        (
+            "refiled",
+            "a sealed write waiting as a reset begins, its record filed before, lands and opens once the reset ends",
+            refiled,
+            0,
+        ),
+    ];
+    let mut pass = true;
+    for (name, row, scenario, refused) in rows {
+        let expected = Told {
+            refused,
+            queued: 0,
+            landed: true,
+        };
+        let (held, bound) = match apart(dir, name, |dir| scenario(pack, program, dir)) {
+            Ok(told) => (told == expected, format!("{told:?}")),
+            Err(error) => (false, error),
+        };
+        pass &= held;
+        let at = u64::from(!held);
+        println!(
+            "{}",
+            gate(ITEM, row, "writers misled", (1, 1), (at, at), &bound, held)
+        );
+    }
+    pass
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale ordered <bench pack> <socket> [dir]");
@@ -697,55 +752,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             gate(ITEM, row, "pushes ahead", (1, 1), (at, at), &bound, held)
         );
     }
-    let refusals: [(&str, &str, Refusal, usize); 5] = [
-        (
-            "spaces",
-            "a member removed from one vault while his first sealed write to it waited hears that write refused, and his write to another vault behind it lands",
-            spaces,
-            1,
-        ),
-        (
-            "reseated",
-            "a member removed while his first sealed write waited, then seated again, hears that write refused, and his next one lands",
-            reseated,
-            1,
-        ),
-        (
-            "undecided",
-            "a first sealed write whose record's append failed untyped waits, and lands once the append is answered",
-            undecided,
-            0,
-        ),
-        (
-            "reset",
-            "a first sealed write whose record a reset refused is not refused with it, and lands and opens once the reset ends",
-            unfiled,
-            0,
-        ),
-        (
-            "refiled",
-            "a sealed write waiting as a reset begins, its record filed before, lands and opens once the reset ends",
-            refiled,
-            0,
-        ),
-    ];
-    for (name, row, scenario, refused) in refusals {
-        let expected = Told {
-            refused,
-            queued: 0,
-            landed: true,
-        };
-        let (held, bound) = match apart(&dir, name, |dir| scenario(pack, program, dir)) {
-            Ok(told) => (told == expected, format!("{told:?}")),
-            Err(error) => (false, error),
-        };
-        pass &= held;
-        let at = u64::from(!held);
-        println!(
-            "{}",
-            gate(ITEM, row, "writers misled", (1, 1), (at, at), &bound, held)
-        );
-    }
+    pass &= refusals(pack, program, &dir);
     let row = "a push sealing nothing reads no sender record to decide its order";
     let (at, bound, held) = match apart(&dir, "plain", |dir| plain(pack, program, dir)) {
         Ok((plain, sealed)) => (
