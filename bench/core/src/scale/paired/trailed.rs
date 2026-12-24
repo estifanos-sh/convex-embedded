@@ -16,6 +16,10 @@
 //! not anything on screen reads its row, and a clean close and a reopening leave it queued
 //! (docs/spec/principles.yaml, `NoLoss`).
 //!
+//! Last, a device creates a row and types into it out of reach ([`first`]), and another device types
+//! into the row between the answer of its creation and the push of what was typed: gated, the
+//! deployment holds that text.
+//!
 //! Not gated: an answered edit of the device's own on a row a watched page lists that stands
 //! unfollowed holds `queued` until the page lands it (docs/spec/fields/sequencer.yaml, Lag). No
 //! schedule here reaches it, for a push folds its own record.
@@ -247,6 +251,66 @@ fn unread(pack: &str, program: &str, dir: &Path, listed: bool) -> Result<Unread,
     })
 }
 
+/// Alice's first device creates a row offline and types into it. It returns, and once the
+/// deployment holds the row her second device types into it before the first sends another frame:
+/// the edits typed first that the deployment then lacks.
+fn first(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
+    const MINE: &str = "mine ";
+    const THEIRS: &str = "one two three theirs";
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
+    let mut second = Peer::new("alice", 2, Driven::apart(pack, &dir.join("second"))?);
+    second.boot()?;
+    world.peers.push(second);
+    world.settle()?;
+    world.network(0, false)?;
+    let text = |text: &str| Value::String(text.to_owned());
+    let born = object(&[
+        ("run", text("first")),
+        ("how", text("alone")),
+        ("field", text("text")),
+        ("last", text(TITLE)),
+    ]);
+    let id = world.call(0, CallKind::Mutation, "borns:insert", &born)?;
+    let typed = |value: &str| object(&[("id", id.clone()), ("value", text(value))]);
+    let mine = typed(&format!("{MINE}{TITLE}"));
+    world.call(0, CallKind::Mutation, "borns:typed", &mine)?;
+    let peer = world.peer_mut(0)?;
+    peer.online = true;
+    peer.driven
+        .drive(vec![CoreInput::Network { online: true }])?;
+    world.socket.seat(1);
+    while world.socket.rows("borns")?.is_empty() {
+        let peer = world.peers.first_mut().ok_or("no first device")?;
+        if !world.socket.step(&mut peer.driven)? {
+            return Err("the first device never sends the row it created".to_owned());
+        }
+    }
+    // The first device takes no turn while the second types.
+    let held = world.peers.remove(0);
+    let theirs = typed(THEIRS);
+    world.call(
+        0,
+        CallKind::Query,
+        "borns:row",
+        &object(&[("id", id.clone())]),
+    )?;
+    world.call(0, CallKind::Mutation, "borns:typed", &theirs)?;
+    let rows = world.socket.rows("borns")?;
+    if !rows.iter().any(|row| row["text"] == THEIRS) {
+        return Err("the second device's text never landed before the first's turn".to_owned());
+    }
+    world.peers.insert(0, held);
+    world.settle()?;
+    let rows = world.socket.rows("borns")?;
+    let [row] = rows.as_slice() else {
+        return Err(format!("one row, not {}", rows.len()));
+    };
+    let kept = row["text"].as_str().ok_or("the row holds no text")?;
+    world.socket.close();
+    Ok(u64::from(!kept.contains(MINE)))
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale trailed <pack> <socket> [dir]");
@@ -258,7 +322,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         .and_then(|()| {
             let measured = measured(pack, program, &dir).and_then(|closed| {
                 let unread = |listed| unread(pack, program, &dir.join("unread"), listed);
-                Ok((closed, unread(false)?, unread(true)?))
+                let first = first(pack, program, &dir.join("first"))?;
+                Ok((closed, unread(false)?, unread(true)?, first))
             });
             std::fs::remove_dir_all(&dir).ok();
             measured
@@ -272,6 +337,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         },
         unread,
         listed,
+        first,
     ) = match measured {
         Ok(measured) => measured,
         Err(error) => {
@@ -311,6 +377,10 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         (
             "rejected revisions no run decided of a row no query reads, once the device reopened",
             unread.rejected.len() as u64,
+        ),
+        (
+            "edits typed into a row before its creation was answered that the deployment lacks once another device types into it first",
+            first,
         ),
         (
             "devices that never read idle once a query closed with a row's chunks unread",
