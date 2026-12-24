@@ -638,7 +638,7 @@ pub struct RemotePageWrite {
     pub read_at: Option<i64>,
     /// docs/spec/fields/feeds.yaml, Tail
     pub tails: Vec<PageTail>,
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Landed
     pub landed: crate::room::LandedUnits,
     /// docs/spec/sync/driver.yaml, Follow
     pub carried: Vec<RemoteMember>,

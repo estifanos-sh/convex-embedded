@@ -318,7 +318,7 @@ def OneRoom (room : Nat) (rs : List (Rec α)) : Prop :=
 
 /-- A writer's framed ranks rise with its counter, as one room's frames of one store do: `prev`
 links them across the store's writer and author rotations within the room, so each frame's depth is
-past its predecessor's (`docs/spec/sync/peers.yaml, Ranked`). -/
+past its predecessor's (`docs/spec/sync/peers.yaml, Chained`). -/
 def Chain (rs : List (Rec α)) : Prop :=
   ∀ y ∈ rs, ∀ z ∈ rs, ∀ qy ry qz rz, y.writer = z.writer → y.counter ≤ z.counter →
     y.place = .framed qy ry → z.place = .framed qz rz → ry ≤ rz
@@ -505,7 +505,7 @@ deriving Repr
 
 /-- A keystroke's reset as `Register` folds it: an alone record is a plain write, a framed one the
 room principal `P`'s at its rank, whichever member's store framed it: every frame of a room is its
-scope's principal's (`docs/spec/sync/peers.yaml, Ranked`). -/
+scope's principal's (`docs/spec/sync/peers.yaml, Folded`). -/
 def seenOf (P : Nat) (x : Rec Keystroke) : Eff Nat :=
   ⟨match x.place with
     | .alone => .plain

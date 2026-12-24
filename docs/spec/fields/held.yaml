@@ -181,7 +181,7 @@ Reranked:
     or a name the reset reaches on its way, the view folds every record again. Where a record that passed one reaches a container that is not a keyed one,
     strips a prefix, or ranks no higher than it did, nothing moves by name and the view folds
     every record again.
-  from: [fields/log.Viewed, sync/peers.Ranked]
+  from: [fields/log.Viewed, sync/peers.Folded]
   lean:
     - Embedded.rerank_sums
     - Embedded.rerank_names

@@ -1,11 +1,11 @@
-/** {@link Ranked} {@link Framed} */
+/** {@link Folded} {@link Framed} */
 import { Hasher } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import { Rank as Order } from "../room/rank";
 import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
-import type { Ranked } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Folded } from "../../../../../docs/spec/sync/peers.yaml";
 
 export const PRINCIPAL = 8;
 

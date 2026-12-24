@@ -9,7 +9,7 @@ pub struct QueuedPush {
     pub shown: Vec<(String, String)>,
     /// docs/spec/fields/log.yaml, Prepared
     pub unfolded: Vec<(String, String, String)>,
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Headed
     pub frames: Vec<crate::room::Pushed>,
     /// docs/spec/fields/sealed.yaml, Image
     pub sealed: Vec<SealedImage>,

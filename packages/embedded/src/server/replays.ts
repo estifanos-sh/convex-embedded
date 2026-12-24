@@ -90,9 +90,9 @@ import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Added, Borne, Invited } from "../../../../docs/spec/sync/keys.yaml";
 import type { Audience, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type {
-  Ranked,
   Scope,
   Superseded as SupersededLaw,
+  Headed,
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type { Restart } from "../../../../docs/spec/fields/base.yaml";
@@ -898,7 +898,7 @@ export class Replays {
   }
 
   /**
-   * {@link Ranked}, {@link SupersededLaw}, {@link Audience}: what a record's push carries for its
+   * {@link Headed}, {@link SupersededLaw}, {@link Audience}: what a record's push carries for its
    * rooms: its frames and claims, each scope's row it wrote ({@link Scope}) with the plain fields named
    * (none where it wrote only collaborative fields of it) and the room its audience field leaves it
    * in, so every unit its push renders takes its marks and its cells' sources, a synthesized one

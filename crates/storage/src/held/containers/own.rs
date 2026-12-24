@@ -1,4 +1,4 @@
-//! docs/spec/fields/merge.yaml, Last; docs/spec/sync/peers.yaml, Ranked
+//! docs/spec/fields/merge.yaml, Last; docs/spec/sync/peers.yaml, Folded
 
 use std::collections::BTreeMap;
 
@@ -100,7 +100,7 @@ impl Own {
         self.resolve(top, &[], above, low)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/fields/merge.yaml, Last
+    /// docs/spec/sync/peers.yaml, Folded; docs/spec/fields/merge.yaml, Last
     pub(super) fn frame(
         &mut self,
         counters: &[i64],

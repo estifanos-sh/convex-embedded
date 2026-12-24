@@ -3,7 +3,8 @@ import Embedded.Register
 /-!
 # A room's order: one chain an author, carried depth, a checked rank, the answer's sources
 
-The executable model of `docs/spec/sync/peers.yaml` Ranked, Checked, Forked and Placed as revision 7
+The executable model of `docs/spec/sync/peers.yaml` Ranked, Agreed, Whole, Checked, Forked and
+Placed as revision 7
 states them (review 6).
 
 A room chain is one room author's frames: a store sends a room frame only once durable, no two
@@ -326,7 +327,7 @@ theorem depth_frame_only (f : Frame V) (i : Nat) :
   ⟨rfl, rfl⟩
 
 /-- The reference a header states of itself: what an honest namer copies, from the header or from
-the answer's source, which the component reads from the header (peers.yaml, Ranked). -/
+the answer's source, which the component reads from the header (peers.yaml, Headed). -/
 def Frame.ref (g : Frame V) : Ref := ⟨g.author, g.turn, g.id, g.rem, g.depth⟩
 
 /-- A reference is true of a header when it is that header's own reference. -/
@@ -1728,7 +1729,7 @@ theorem history_free :
     (view none0 [a1] 0).content = .val 4 ∧ view none0 (hold [a1, a1]) 0 = view none0 [a1] 0 := by
   decide
 
-/-! ## Held entries on a room row (docs/spec/sync/peers.yaml, Ranked)
+/-! ## Held entries on a room row (docs/spec/sync/peers.yaml, Folded)
 
 A held field's keyed entry on a room row is folded by the held engine in the order its records
 arrive, each reset admitted only above the floor its own principal left

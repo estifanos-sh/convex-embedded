@@ -18,7 +18,7 @@ back empty.
   replay's first record admitted past counters a rotation lost (admission.yaml, Gap) leaves those
   counters unfiled; the filing theorems do not cover it, and the read skips below hold for it
   (`admit`, `admit_fence`).
-- **Room frames** (`docs/spec/sync/peers.yaml, Ranked`). A `roomRecords` row is written only in the
+- **Room frames** (`docs/spec/sync/peers.yaml, Filed`). A `roomRecords` row is written only in the
   transaction that files its counter, and a refusal rolls it back, so a counter not yet filed has
   none, at any admission at or past `ready` (`Fence`, `frames_unfiled`): the `by_record` read
   before filing is dropped, and a record's frames

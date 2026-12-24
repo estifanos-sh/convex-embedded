@@ -35,13 +35,17 @@ import { DocumentSize } from "../lib/size";
 import type { Ranged } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type {
   Moved,
-  Ranked,
   Room as RoomLaw,
   Superseded as SupersededLaw,
+  Verified as VerifiedRule,
+  Marked,
+  Folded,
+  Housed,
+  Headed,
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 
-/** {@link Ranked} */
+/** {@link Headed} */
 export const roomFrameValidator = () =>
   v.object({
     room: v.string(),
@@ -63,7 +67,7 @@ export const roomClaimValidator = () =>
   });
 export type RoomClaim = Infer<ReturnType<typeof roomClaimValidator>>;
 
-/** {@link Ranked} */
+/** {@link Housed} */
 export const roomUnitValidator = () =>
   v.object({
     ...rowValidator().fields,
@@ -79,7 +83,7 @@ export const sealedHandleValidator = () =>
   v.object({ table: v.string(), row: v.string(), handle: v.string() });
 export type SealedHandle = Infer<ReturnType<typeof sealedHandleValidator>>;
 
-/** {@link Ranked} */
+/** {@link Headed} */
 export const roomPushValidator = () =>
   v.object({
     frames: v.optional(v.array(roomFrameValidator())),
@@ -93,7 +97,7 @@ export const roomPushValidator = () =>
   });
 export type RoomPush = Infer<ReturnType<typeof roomPushValidator>>;
 
-/** {@link Ranked}, {@link Moved} */
+/** {@link VerifiedRule}, {@link Moved} */
 interface Push {
   readonly writer: string;
   readonly counter: number;
@@ -109,14 +113,14 @@ interface Verified {
   readonly bytes: ArrayBuffer;
 }
 
-/** {@link Ranked} */
+/** {@link Marked} */
 export interface Rendered {
   readonly writer?: string;
   readonly counter?: number;
   readonly frame?: RenderedFrame;
 }
 
-/** {@link Ranked} */
+/** {@link Marked} */
 export interface RenderedFrame {
   readonly scope: Scope;
   readonly reference: Reference;
@@ -124,22 +128,22 @@ export interface RenderedFrame {
 
 const SIGNATURE = 64;
 
-/** {@link Ranked}, {@link SupersededLaw}, {@link RoomLaw} */
+/** {@link VerifiedRule}, {@link SupersededLaw}, {@link RoomLaw} */
 export class Room {
   readonly #keys = new Map<string, { key: CryptoKey; raw: Uint8Array; era: Era } | null>();
-  /** {@link Ranked} */
+  /** {@link VerifiedRule} */
   #signer: { readonly known: Signer | undefined; readonly found?: Signer } = { known: undefined };
   readonly #frames: Frames;
-  /** {@link Ranked} */
+  /** {@link Housed} */
   readonly #units = new Cells<Written>();
-  /** {@link Ranked} */
+  /** {@link Housed} */
   readonly #held = new Rows<{ units: readonly Unit[]; placed: ArrayBuffer | undefined }>();
 
   constructor(private readonly ctx: MutationCtx) {
     this.#frames = new Frames(ctx.db);
   }
 
-  /** {@link Ranked} */
+  /** {@link Housed} */
   holds(
     table: string,
     rowId: string,
@@ -149,7 +153,7 @@ export class Room {
     this.#held.set(table, rowId, { units, placed });
   }
 
-  /** {@link Ranked} */
+  /** {@link Housed} */
   #stored(
     table: string,
     rowId: string,
@@ -164,7 +168,7 @@ export class Room {
     return { unit: held.units.find((each) => each.unit === unit) ?? null, room: held.placed };
   }
 
-  /** {@link Ranked} */
+  /** {@link Housed} */
   get written(): Written[] {
     return [...this.#units.entries()].map(([, , , written]) => written);
   }
@@ -180,12 +184,12 @@ export class Room {
     return Math.max(0, size(held.placing(written)) - size(held));
   }
 
-  /** {@link Ranked} */
+  /** {@link VerifiedRule} */
   get signer(): Signer | undefined {
     return this.#signer.found;
   }
 
-  /** {@link Ranked} */
+  /** {@link VerifiedRule} */
   async admit(
     record: Push,
     frames: readonly RoomFrame[],
@@ -410,7 +414,7 @@ export class Room {
     );
   }
 
-  /** {@link Ranked} */
+  /** {@link Marked} */
   async references(taken: readonly Taken[], room: string): Promise<Rendered[]> {
     const scope = decodeNamed(room);
     const out: Rendered[] = [];
@@ -428,7 +432,7 @@ export class Room {
     return out;
   }
 
-  /** {@link Ranked} */
+  /** {@link Folded} */
   async ranks(
     writer: string,
     counters: readonly number[],
@@ -437,7 +441,7 @@ export class Room {
     return await this.#frames.ranks(writer, counters, room);
   }
 
-  /** {@link Ranked} */
+  /** {@link Folded} */
   async folded(
     { table, rowId, name }: { table: string; rowId: string; name: string },
     taken: readonly Taken[],
@@ -447,7 +451,7 @@ export class Room {
       await this.render({ table, rowId, unit: name }, await this.references(taken, room), [name]);
   }
 
-  /** {@link Ranked} */
+  /** {@link Marked} */
   async render(
     { table, rowId, unit, room }: Pick<RoomUnit, "table" | "rowId" | "unit" | "room">,
     records: readonly Rendered[],
@@ -466,7 +470,7 @@ export class Room {
     });
   }
 
-  /** {@link Ranked} */
+  /** {@link VerifiedRule} */
   static framed(this: void, { room, bytes }: { room: string; bytes: ArrayBuffer }): ArrayBuffer {
     return Writer.encode((out) => {
       encodeScope(out, decodeNamed(room));
@@ -503,7 +507,7 @@ export class Room {
     return { ...read, room, digest: Hex.encode(read.digest) };
   }
 
-  /** {@link Ranked}, {@link RoomLaw} */
+  /** {@link VerifiedRule}, {@link RoomLaw} */
   static read(
     this: void,
     room: string,
@@ -531,7 +535,7 @@ export class Room {
     };
   }
 
-  /** {@link RoomLaw}, {@link Ranked} */
+  /** {@link RoomLaw}, {@link VerifiedRule} */
   async #key(
     room: string,
     header: Header,
@@ -593,7 +597,7 @@ export class Room {
     return `${room}\u0000${anchor}\u0000${log}\u0000${account}\u0000${device}`;
   }
 
-  /** {@link Ranked} */
+  /** {@link VerifiedRule} */
   static #names(
     this: void,
     signer: Signer,

@@ -664,7 +664,7 @@ impl RemoteDriver {
         released
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Enrolled
     pub fn followed(&mut self, turn: Turn<'_>, followed: Vec<String>) {
         let Turn { now, names } = turn;
         if !followed.is_empty() {
@@ -673,7 +673,7 @@ impl RemoteDriver {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Dropped
     pub fn left(&mut self, turn: Turn<'_>, left: Vec<storage::LeftHeld>) {
         let Turn { now, names } = turn;
         if !left.is_empty() {
@@ -976,7 +976,7 @@ impl RemoteDriver {
         operations
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Landed
     pub fn rooms(&mut self) -> Vec<(String, String, Vec<u8>)> {
         self.rows.rooms()
     }

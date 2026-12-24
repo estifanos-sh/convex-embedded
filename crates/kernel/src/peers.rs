@@ -397,7 +397,7 @@ impl Peers {
         self.rooms.custody(store, false).map(drop)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Landed
     pub(crate) fn land(
         &mut self,
         store: &EmbeddedStore,

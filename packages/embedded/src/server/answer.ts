@@ -27,7 +27,7 @@ import { Position } from "./position";
 import type { Minted, QueryRow } from "./query";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
-import type { Ranked, Scope } from "../../../../docs/spec/sync/peers.yaml";
+import type { Scope, Snapshot } from "../../../../docs/spec/sync/peers.yaml";
 import type {
   Fingerprint,
   Known,
@@ -65,7 +65,7 @@ const changedFields = () => ({
   embedded: v.optional(v.any()),
   ...inlineFields(),
   files: v.optional(v.array(v.string())),
-  /** {@link Ranked} */
+  /** {@link Snapshot} */
   units: v.optional(v.bytes()),
 });
 
@@ -241,7 +241,7 @@ export class Answer {
     return new Uint8Array(bytes).buffer;
   }
 
-  /** {@link Ranked}, {@link Scope} */
+  /** {@link Snapshot}, {@link Scope} */
   #units({ table, rowId, units }: QueryRow, scoped: Keyed<true>): ArrayBuffer | undefined {
     return units === undefined || (!this.installation.roomed(table) && !scoped.has(table, rowId))
       ? undefined

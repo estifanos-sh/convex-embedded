@@ -14,7 +14,7 @@ pub(crate) enum OriginKind {
     PushAuthor = 18,
     /// docs/spec/fields/log.yaml, Reads
     PushReads = 19,
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Headed
     PushFrames = 20,
     /// docs/spec/sync/peers.yaml, Effects
     PushWritten = 21,
@@ -26,7 +26,7 @@ pub(crate) enum OriginKind {
     PushAllocated = 24,
     /// docs/spec/mutations/revisions.yaml, Archive
     RemovedBase = 25,
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Headed
     PushRooms = 26,
     /// docs/spec/storage/outbox.md, Seals
     PushSeals = 27,

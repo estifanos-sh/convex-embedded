@@ -16,7 +16,7 @@ use super::{Containers, Draft, Layer, Rank, rejoin};
 type Named = (usize, Arc<[u8]>);
 
 impl Containers {
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Folded
     pub(super) fn reranked(
         &mut self,
         dot: Dot,

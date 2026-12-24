@@ -303,7 +303,7 @@ impl Wired {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Landed
 pub use storage::room::Unit;
 
 /// docs/spec/sync/link.yaml, Framed; docs/spec/sync/pages.yaml, Lean
@@ -327,7 +327,7 @@ pub fn units<'a>(
                 let cells = (0..cells)
                     .map(|_| {
                         let name = input.str()?;
-                        // docs/spec/sync/peers.yaml, Ranked
+                        // docs/spec/sync/peers.yaml, Landed
                         let at = usize::try_from(input.u32()?).unwrap_or(usize::MAX);
                         Ok((name, references.get(at).copied()))
                     })
@@ -340,7 +340,7 @@ pub fn units<'a>(
         .collect()
 }
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Landed
 pub fn landed<'a>(
     rows: impl IntoIterator<Item = (&'a str, &'a str, &'a [u8])>,
     ts: Option<i64>,

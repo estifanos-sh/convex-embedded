@@ -23,7 +23,7 @@ as a drop, a move and a set do (`crates/sequence/src/chunk/op.rs`), and folds in
 - two count ops commute, on one item or two (`add_add`), and ops on two items commute
   whatever their kinds (`add_assign`, `text_text`), so one item's write moves only that item's
   containers;
-- every field in a room takes the room rank (`docs/spec/sync/peers.yaml, Ranked`; owner,
+- every field in a room takes the room rank (`docs/spec/sync/peers.yaml, Folded`; owner,
   2026-12-10): two room writes of an item's cell, framed under the room's one principal, commute
   in either arrival order (`assign_assign`), and a room record of any op here folds by the room's
   order (`Held.room_below`, `Held.view_sound`).

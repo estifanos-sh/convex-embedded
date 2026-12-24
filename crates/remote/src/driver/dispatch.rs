@@ -768,9 +768,9 @@ pub(crate) struct PushLane {
     unasked: Option<u64>,
     /// docs/spec/sync/peers.yaml, Released
     placed: Vec<storage::PlacedHeld>,
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Dropped
     left: Vec<storage::LeftHeld>,
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Enrolled
     pub(crate) followed: Vec<String>,
     /// docs/spec/sync/remote.yaml, Keyless
     pub(crate) keys: Keys,
@@ -1274,7 +1274,7 @@ impl PushLane {
         self.placed.extend(held);
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Dropped
     pub(crate) fn leave(&mut self, left: Vec<storage::LeftHeld>) {
         for gone in &left {
             self.watch.rejoin(&gone.field);

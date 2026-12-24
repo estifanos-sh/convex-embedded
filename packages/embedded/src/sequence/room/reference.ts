@@ -1,8 +1,8 @@
-/** {@link Ranked} */
+/** {@link Headed} */
 import type { Reader } from "../../lib/reader";
 import type { Writer } from "../../lib/writer";
 import { type Author, type Era, Rank } from "./rank";
-import type { Ranked } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Headed } from "../../../../../docs/spec/sync/peers.yaml";
 
 export class Reference {
   constructor(

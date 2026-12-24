@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Ranked; docs/spec/fields/conflicts.yaml, Framed
+//! docs/spec/sync/peers.yaml, Folded; docs/spec/fields/conflicts.yaml, Framed
 
 use std::cmp::Ordering;
 

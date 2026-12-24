@@ -66,7 +66,7 @@ import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Unlogged } from "../../../../docs/spec/fields/merge.yaml";
 import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Minted } from "../../../../docs/spec/sync/reset.md";
-import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
+import type { Housed, Marked } from "../../../../docs/spec/sync/peers.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
@@ -575,7 +575,7 @@ export class Settle {
     return refused ? new ConvexError({ code: LIMIT, embeddedFlip: true, rows }) : error;
   }
 
-  /** {@link Ranked} */
+  /** {@link Marked} */
   static #room(
     this: void,
     installation: Installation,
@@ -587,7 +587,7 @@ export class Settle {
     return typeof room === "string" ? { room } : {};
   }
 
-  /** {@link Ranked} */
+  /** {@link Housed} */
   static #units(this: void, row: GenericDocument): { units?: Unit[]; placed?: ArrayBuffer } {
     const { units, room } = Embedded.decode(row);
     return {

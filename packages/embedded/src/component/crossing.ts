@@ -104,7 +104,11 @@ import type {
 } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Lost } from "../../../../docs/spec/sync/push.yaml";
 import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
+import type {
+  Superseded as SupersededLaw,
+  Housed,
+  Verified,
+} from "../../../../docs/spec/sync/peers.yaml";
 import type { Audience, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
@@ -135,7 +139,7 @@ const unmoved = () =>
     "A push states a move only with its writer's own push 0, at a counter of the writer it took over.",
   );
 
-/** {@link Ranked} */
+/** {@link Verified} */
 interface Framed {
   readonly frames: Awaited<ReturnType<Rooms["admit"]>>;
   readonly at: (table: string, rowId: string) => ArrayBuffer | undefined;
@@ -143,7 +147,7 @@ interface Framed {
   readonly rooms: Rows<string>;
 }
 
-/** {@link Ranked}, {@link SupersededLaw}, {@link Audience} */
+/** {@link Verified}, {@link SupersededLaw}, {@link Audience} */
 const framing = async (
   room: Rooms,
   record: Pushed,
@@ -189,7 +193,7 @@ const framing = async (
   };
 };
 
-/** {@link Ranked}, {@link SupersededLaw} */
+/** {@link Housed}, {@link SupersededLaw} */
 const roomed = async (room: Rooms, record: Pushed, { placing, rooms }: Framed): Promise<void> => {
   const pushed = record.room;
   if (pushed === undefined) return;
@@ -437,7 +441,7 @@ interface Unflushed {
 export class Cross {
   readonly #spent = new Spent();
   readonly #writer: ArrayBuffer;
-  /** {@link Ranked} */
+  /** {@link Housed} */
   readonly #room: Rooms;
   /** {@link Shared} */
   readonly #insertions: Insertions;

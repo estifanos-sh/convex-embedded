@@ -161,7 +161,7 @@ impl Named {
         logged.chain(records)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Floored
     fn sum(row: &[u8]) -> Option<i64> {
         let row = sequence::fold::Row::decode(row).ok()?;
         let mut sum: i64 = 0;
@@ -189,7 +189,7 @@ impl Named {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked, Superseded
+/// docs/spec/sync/peers.yaml, Headed, Superseded
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pushed {
     pub room: String,

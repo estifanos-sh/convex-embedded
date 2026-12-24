@@ -1,4 +1,4 @@
-/** docs/spec/sync/peers.yaml, Ranked */
+/** docs/spec/sync/peers.yaml, Marked */
 import type { Reader } from "../../lib/reader";
 import type { Writer } from "../../lib/writer";
 import { type Author, Rank } from "./rank";

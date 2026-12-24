@@ -28,7 +28,7 @@ Framed:
     a name keeps the name's floor with it, and an unset keeps the head of a map one later write of
     the room left a key under. A room row's cell keeps beside it the room reference of the record
     whose write it holds, which the fold carries and never compares, and an answer brings it with
-    the cell (sync/peers.yaml, Ranked): the fold is unchanged.
+    the cell (sync/peers.yaml, Sourced): the fold is unchanged.
     A jump that landed a framed reset of a name ranked above a pending record leaves the head's
     floor there, which the record's op no longer passes, so its fold over the head leaves it, unless
     the floor is its own, the jump having landed it. A placed record folds over the view as it

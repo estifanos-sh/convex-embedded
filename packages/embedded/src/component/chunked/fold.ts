@@ -36,7 +36,7 @@ import type {
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Born, Floor, Last, Versioned, Cut } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Ranged } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
-import type { Placed, Ranked } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Placed, Folded } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Lag } from "../../../../../docs/spec/fields/sequencer.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 
@@ -123,7 +123,7 @@ interface Given {
 
 interface Flipped {
   readonly counter: number;
-  /** {@link Ranked} */
+  /** {@link Folded} */
   readonly record: number;
   readonly code: string;
 }
@@ -133,7 +133,7 @@ const cursorPast = (row: Doc<"chunkRows">): Cursor => ({
   seq: row.seq,
 });
 
-/** {@link Ranked} */
+/** {@link Folded} */
 export interface Roomed {
   ranks(
     writer: string,
@@ -142,7 +142,7 @@ export interface Roomed {
   ): Promise<ReadonlyMap<number, { readonly rank: Rank; readonly bytes: ArrayBuffer }>>;
 }
 
-/** {@link Ranked} */
+/** {@link Folded} */
 export interface Taken {
   readonly writer: string;
   readonly counter: number;
@@ -186,7 +186,7 @@ export class Folder {
   #born = false;
   /** {@link Hold} */
   #held = false;
-  /** docs/spec/sync/peers.yaml, Ranked */
+  /** docs/spec/sync/peers.yaml, Folded */
   readonly #taken: Taken[] = [];
   /** {@link Placed} */
   readonly #fed = new Map<string, number>();
@@ -201,7 +201,7 @@ export class Folder {
     private readonly rooms?: { readonly order: Roomed; readonly room: string },
   ) {}
 
-  /** docs/spec/sync/peers.yaml, Ranked */
+  /** docs/spec/sync/peers.yaml, Folded */
   get taken(): readonly Taken[] {
     return this.#taken;
   }
@@ -829,7 +829,7 @@ export class Folder {
     }
   }
 
-  /** {@link Ranked} */
+  /** {@link Folded} */
   static #took(
     this: void,
     writer: string,
@@ -840,7 +840,7 @@ export class Folder {
     return { writer, counter, ...(bytes === undefined ? {} : { reference: bytes }) };
   }
 
-  /** {@link Ranked} */
+  /** {@link Folded} */
   async #rooms(
     writer: string,
     records: readonly Logged[],

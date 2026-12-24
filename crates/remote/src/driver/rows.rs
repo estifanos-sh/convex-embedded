@@ -766,7 +766,7 @@ impl HeldPage {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Landed
     fn holds(&self, answer: &PageAnswer) -> bool {
         matches!(answer, PageAnswer::Rows { page, .. }
         if page.members.len() == self.prints.len()
@@ -1061,7 +1061,7 @@ pub(crate) struct RowsLane {
     pub(crate) seats: Seats,
     /// docs/spec/principles.yaml, Cost
     pub pages: BTreeMap<Arc<str>, Box<HeldPage>>,
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Landed
     roomed: Vec<(String, String, Vec<u8>)>,
     /// docs/spec/fields/feeds.yaml, Tail
     pub tails: super::tails::Tails,
@@ -1410,7 +1410,7 @@ impl RowsLane {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Landed
     pub(crate) fn rooms(&mut self) -> Vec<(String, String, Vec<u8>)> {
         std::mem::take(&mut self.roomed)
     }

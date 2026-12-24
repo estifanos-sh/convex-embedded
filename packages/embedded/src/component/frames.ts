@@ -2,21 +2,21 @@ import { Reader } from "../lib/reader";
 import { Rank as Held } from "../sequence/chunk/rank";
 import { Reference } from "../sequence/room/reference";
 import type { QueryCtx } from "./server";
-import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
+import type { Verified, Folded } from "../../../../docs/spec/sync/peers.yaml";
 
-/** {@link Ranked} */
+/** {@link Verified} */
 export interface Framed {
   readonly reference: Reference;
   readonly bytes: ArrayBuffer;
 }
 
-/** {@link Ranked} */
+/** {@link Verified} */
 export class Frames {
   readonly #frames = new Map<string, ReadonlyMap<string, Framed>>();
 
   constructor(private readonly db: QueryCtx["db"]) {}
 
-  /** {@link Ranked} */
+  /** {@link Folded} */
   async ranks(
     writer: string,
     counters: readonly number[],
@@ -34,12 +34,12 @@ export class Frames {
     return ranks;
   }
 
-  /** {@link Ranked} */
+  /** {@link Verified} */
   know(writer: string, counter: number, frames: ReadonlyMap<string, Framed>): void {
     this.#frames.set(`${writer}:${counter}`, frames);
   }
 
-  /** {@link Ranked} */
+  /** {@link Verified} */
   async framed(writer: string, counter: number): Promise<ReadonlyMap<string, Framed>> {
     const key = `${writer}:${counter}`;
     const known = this.#frames.get(key);
@@ -54,7 +54,7 @@ export class Frames {
     return frames;
   }
 
-  /** {@link Ranked} */
+  /** {@link Verified} */
   static decode(this: void, bytes: ArrayBuffer): Framed {
     return { reference: Reference.decode(new Reader(new Uint8Array(bytes))), bytes };
   }

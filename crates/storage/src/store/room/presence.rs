@@ -10,13 +10,13 @@ pub(super) fn ranked(room: &Room, author: Author, turn: u32, op: u32) -> Option<
 }
 
 impl Facts<'_, '_> {
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Landed
     #[must_use]
     pub fn landed(&self, table: &str, row: &str, unit: &str) -> Option<UnitLanded> {
         self.unit_landed(&self.landing(table, row, unit)?)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/storage/ids.md, First
+    /// docs/spec/sync/peers.yaml, Landed; docs/spec/storage/ids.md, First
     #[must_use]
     pub(crate) fn landed_in(&self, table: &str, row: &Rowed<'_>, unit: &str) -> Option<UnitLanded> {
         self.unit_landed(&self.landing_in(table, row, unit)?)
@@ -47,7 +47,7 @@ impl Snapshots for &Facts<'_, '_> {
         )
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Sourced
     fn source(&mut self, cell: &CellKey) -> Option<(Reference, u32)> {
         let (table, row, field) = self.spell(&cell.unit)?;
         let landing = self.landed(&table, &row, field.as_deref().unwrap_or_default())?;

@@ -8,15 +8,15 @@ import { type Era, Rank } from "../sequence/room/rank";
 import { Reference } from "../sequence/room/reference";
 import type { Placement, Unit } from "../schema/embedded";
 import type { Rendered, RoomUnit } from "./room";
-import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
+import type { Housed, Synthesized, Marked } from "../../../../docs/spec/sync/peers.yaml";
 
 export const REFERENCE = 60;
 
-/** {@link Ranked} */
+/** {@link Housed} */
 export class UnitRow {
   constructor(private readonly place: Pick<RoomUnit, "unit"> & { room?: ArrayBuffer }) {}
 
-  /** {@link Ranked} */
+  /** {@link Housed} */
   unit(
     held: Unit | null,
     was: ArrayBuffer | undefined,
@@ -64,7 +64,7 @@ export class UnitRow {
     };
   }
 
-  /** {@link Ranked} */
+  /** {@link Marked} */
   static #marked(this: void, held: Unit | null, records: readonly Rendered[]): ArrayBuffer {
     const marks =
       held === null ? new Marks() : Marks.decode(new Reader(new Uint8Array(held.marks)));
@@ -74,7 +74,7 @@ export class UnitRow {
     return Writer.encode((out) => marks.encode(out)).slice().buffer;
   }
 
-  /** {@link Ranked} */
+  /** {@link Synthesized} */
   static #synthesized(
     this: void,
     unit: string,
@@ -120,7 +120,7 @@ export class UnitRow {
     );
   }
 
-  /** {@link Ranked} */
+  /** {@link Housed} */
   static room(this: void, room: string): ArrayBuffer {
     return new Hasher(Domain.PLAIN).text(room).finish().slice().buffer;
   }

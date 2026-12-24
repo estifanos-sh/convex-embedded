@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Placed, Ranked
+//! docs/spec/sync/peers.yaml, Placed, Enrolled
 
 use crate::error::StorageError;
 use crate::held::record::{Dot, Mutation, Place};
@@ -130,7 +130,7 @@ impl Containers {
         self.records.rank_at(counter)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Folded
     pub fn room_ranked(
         &mut self,
         counters: &[i64],
@@ -157,7 +157,7 @@ impl Containers {
         self.fresh()
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Folded
     fn restamped(&mut self, counter: i64, was: Rank) -> Rank {
         let dot = Dot::own(counter);
         let rank = self.records.rank_at(counter).unwrap_or(was);
@@ -194,7 +194,7 @@ impl Containers {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Folded
     fn fold_ranked(&mut self, ranked: &[(Rank, Dot)]) -> Result<u64, StorageError> {
         let mut view = std::mem::take(&mut self.view);
         let mut traced = self.traces.take().unwrap_or_default();
@@ -286,7 +286,7 @@ impl Containers {
             .map_or(self.own, |retired| retired.index)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Placed
+    /// docs/spec/sync/peers.yaml, Enrolled, Placed
     pub fn place_room(
         &mut self,
         writer: Writer,
@@ -396,14 +396,14 @@ impl Containers {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Enrolled
     pub(crate) fn roomed(&self, writer: Writer, counter: i64) -> Option<Dot> {
         let slot = self.members.find((session::ROOMED, writer.tie()))?;
         let dot = Dot::member(slot, counter);
         self.foreign.contains_key(&dot).then_some(dot)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Dropped
     pub(crate) fn landed_room(&mut self, dot: Dot) {
         if let Some(record) = self.foreign.get_mut(&dot)
             && !record.stage.answered()
@@ -413,7 +413,7 @@ impl Containers {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Released
+    /// docs/spec/sync/peers.yaml, Dropped, Released
     pub fn unplace(&mut self, writer: Writer, counter: i64) -> bool {
         match self.members.find((session::ROOMED, writer.tie())) {
             Some(slot) => self.forget(Dot::member(slot, counter)),

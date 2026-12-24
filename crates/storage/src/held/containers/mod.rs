@@ -377,12 +377,12 @@ pub enum Seat {
     Framed(Roomed),
 }
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Folded
 pub(super) type Rank = (u64, u32, u64, i64);
 
 pub type Roomed = ([u8; PRINCIPAL], sequence::room::Rank);
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Folded
 fn room_rank(rank: &sequence::room::Rank) -> Rank {
     let depth = rank.depth & ((1 << 62) - 1);
     let device = u64::from(rank.author.device);
@@ -1388,7 +1388,7 @@ impl Containers {
         self.pending(dot).map_or_default(|record| self.rank(record))
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/fields/merge.yaml, Last
+    /// docs/spec/sync/peers.yaml, Folded; docs/spec/fields/merge.yaml, Last
     pub(super) fn rank(&self, record: &Draft) -> Rank {
         match record.dot().place {
             Place::Own => self.records.rank(record),
@@ -1655,7 +1655,7 @@ impl Draft {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Folded
     #[must_use]
     pub const fn room(&self) -> Option<Roomed> {
         match self.seat {
@@ -1664,20 +1664,20 @@ impl Draft {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Folded
     #[must_use]
     pub const fn seat(&self) -> Seat {
         self.seat
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Folded
     #[must_use]
     pub const fn with_room(mut self, room: Roomed) -> Self {
         self.seat = Seat::Framed(room);
         self
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/fields/merge.yaml, Last
+    /// docs/spec/sync/peers.yaml, Folded; docs/spec/fields/merge.yaml, Last
     pub(super) fn frame_rank(&self) -> Rank {
         match &self.seat {
             Seat::Framed((_, rank)) => room_rank(rank),
@@ -1685,7 +1685,7 @@ impl Draft {
         }
     }
 
-    /// docs/spec/fields/conflicts.yaml, Framed; docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/fields/conflicts.yaml, Framed; docs/spec/sync/peers.yaml, Folded
     pub(super) fn framing(&self) -> Option<Framed> {
         self.room()
             .map(|(principal, rank)| Framed::room(principal, rank))

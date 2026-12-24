@@ -42,9 +42,10 @@ import type {
 import type {
   Members,
   Moved,
-  Ranked,
   Signed,
   Superseded as SupersededLaw,
+  Verified,
+  Housed,
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Published, Requested } from "../../../../docs/spec/sync/seal.yaml";
@@ -53,7 +54,7 @@ import { recipientValidator } from "./keyring";
 import { stagingStateValidator } from "./staged";
 import { contractStatusValidator, sliceStatusValidator } from "./stamped";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Listed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Hold}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Reappended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Ranked}, {@link SupersededLaw}, {@link Signed}, {@link Retired}, {@link Sealed}, {@link Validated}, {@link Published}, {@link Requested} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Listed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Hold}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Reappended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Housed}, {@link Verified}, {@link SupersededLaw}, {@link Signed}, {@link Retired}, {@link Sealed}, {@link Validated}, {@link Published}, {@link Requested} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -68,7 +69,7 @@ export default defineSchema({
     verdict: v.optional(v.union(v.literal("rendered"), v.literal("refused"))),
     digest: v.optional(v.string()),
     wake: v.optional(v.string()),
-    /** {@link Ranked} */
+    /** {@link Housed} */
     room: v.optional(v.bytes()),
   })
     .index("by_cursor", ["field", "ts", "seq"])
@@ -235,7 +236,7 @@ export default defineSchema({
       logged: v.optional(v.number()),
       /** docs/spec/mutations/admission.yaml, Slot */
       slot: v.optional(v.array(receiptValidator())),
-      /** docs/spec/sync/peers.yaml, Ranked */
+      /** docs/spec/sync/peers.yaml, Verified */
       signer: v.optional(
         v.object({
           room: v.string(),
@@ -564,7 +565,7 @@ export default defineSchema({
   })
     .index("by_key", ["key"])
     .index("by_principal_and_name", ["principal", "name"]),
-  /** {@link Ranked} */
+  /** {@link Verified} */
   roomRecords: defineTable({
     writer: v.string(),
     counter: v.number(),
@@ -632,7 +633,7 @@ export default defineSchema({
     head: v.string(),
     length: v.number(),
     generations: v.number(),
-    /** docs/spec/sync/peers.yaml, Ranked */
+    /** docs/spec/sync/peers.yaml, Eras */
     removals: v.number(),
     status: v.union(
       v.object({ kind: v.literal("staged") }),
@@ -660,7 +661,7 @@ export default defineSchema({
     at: v.number(),
     bytes: v.bytes(),
     generations: v.number(),
-    /** docs/spec/sync/peers.yaml, Ranked */
+    /** docs/spec/sync/peers.yaml, Eras */
     removals: v.number(),
     member: v.optional(v.string()),
     removed: v.optional(v.literal(true)),

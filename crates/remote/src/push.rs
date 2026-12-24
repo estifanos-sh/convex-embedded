@@ -108,7 +108,7 @@ pub struct PushEnvelope {
     pub reads: Vec<(String, String)>,
     /// docs/spec/fields/log.yaml, Prepared
     pub unfolded: Vec<(String, String, String)>,
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Headed
     pub frames: Vec<storage::room::Pushed>,
     /// docs/spec/fields/sealed.yaml, Image
     pub sealed: Vec<storage::SealedImage>,
@@ -347,7 +347,7 @@ impl PushEnvelope {
         );
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Superseded, Departed
+    /// docs/spec/sync/peers.yaml, Headed, Superseded, Departed
     fn rooms<'a>(&'a self, entry: &mut Vec<(&'static str, Json<'a>)>) {
         let framed = |room: &str, header: &[u8], signature: &[u8; 64]| {
             Json::Object(vec![

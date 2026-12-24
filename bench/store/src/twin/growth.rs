@@ -494,7 +494,7 @@ impl Built {
 
 /// `growth.ts`, `Growth.history`: the same steps, with an idle turn of each device, a `reopen` of
 /// the held device ending each probe round, and the room rank `held_room_ranked` gives each of its
-/// writes (docs/spec/sync/peers.yaml, Ranked).
+/// writes (docs/spec/sync/peers.yaml, Folded).
 fn history(
     kind: Kind,
     axis: Axis,

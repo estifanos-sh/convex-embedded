@@ -160,7 +160,7 @@ pub(crate) enum Origin {
     /// docs/spec/sync/peers.yaml, Waited
     PushShown(Vec<(String, String)>),
     PushFrames(Vec<crate::room::Pushed>),
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Headed
     PushRooms(Vec<String>),
     PushWritten(super::Writes),
     PushSealed(Vec<super::SealedImage>),
@@ -524,7 +524,7 @@ fn unwritten() -> StorageError {
     )
 }
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Headed
 fn pushed_frames(values: &mut Values<'_>) -> Result<Vec<crate::room::Pushed>, StorageError> {
     let count = values.count()?;
     let mut frames = Vec::with_capacity(count.min(values.remaining()));

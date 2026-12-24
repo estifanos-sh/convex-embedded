@@ -499,7 +499,7 @@ const keyed = (ctx: MutationCtx, key: string) =>
 /**
  * The block keyed `key` moved to the space `into` and back in one run, the way a run that undoes
  * its own move writes: the block ends where it started, with the room placement it started with
- * (docs/spec/sync/peers.yaml, Ranked).
+ * (docs/spec/sync/peers.yaml, Unframed).
  */
 export const roundTrip = replicated.internalMutation({
   args: { key: v.string(), into: v.id("spaces") },

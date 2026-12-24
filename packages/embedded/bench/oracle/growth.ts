@@ -98,7 +98,7 @@ import {
 import { Pairs } from "../../src/schema/pairs";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Runs } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
+import type { Unframed } from "../../../../docs/spec/sync/peers.yaml";
 
 export type Axis = "items" | "history" | "queued" | "writers";
 
@@ -643,7 +643,7 @@ export class Growth {
     return { pairs, worst };
   }
 
-  /** {@link Ranked}: a mutation writing {@link ROOMED} and `10s` roomed rows, each with its
+  /** {@link Unframed}: a mutation writing {@link ROOMED} and `10s` roomed rows, each with its
    * EMBEDDED render already among the run's renders, places each row's units in that render.
    * `reads`: the renders it reads, per row. */
   static async units(this: void, found: (red: Red) => void): Promise<Judged> {
@@ -777,7 +777,7 @@ export class Growth {
    * of `n` declared tables: the table names it looks at to place each, flat from `n` to `10n`; and a
    * push's placements in each of `n` audience frames and its account frame read frames flat from `n`
    * to `10n`; and a row's one-field patches, set entries added a patch flat from `n` to `10n`
-   * (docs/spec/sync/peers.yaml, Ranked). */
+   * (docs/spec/sync/peers.yaml, Unframed). */
   static async placed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
     const looks = async (n: number): Promise<number> => {
@@ -1068,7 +1068,7 @@ export class Growth {
     return { failed };
   }
 
-  /** docs/spec/sync/peers.yaml, Ranked; principles.Cost ({@link Replay.unitised}): a hosted read
+  /** docs/spec/sync/peers.yaml, Housed; principles.Cost ({@link Replay.unitised}): a hosted read
    * answers a room's row with the units bytes it stores, decoding and encoding none, at 100 and
    * 1,000 rows. */
   static async unitised(this: void, print: (line: string) => void): Promise<{ failed: number }> {
@@ -1398,7 +1398,7 @@ export class Growth {
   /** {@link Inserted}: the first reads of a row the run inserted, a revision's alone, beside a get in
    * either order, two gets and a hundred reads at once and beside a delete, read the row once for the `_creationTime` Convex stamped, which each
    * answers; and a push's run that stores a row's plain unit at its insert reads back only the
-   * fields plain Convex's row holds (docs/spec/sync/peers.yaml, Ranked). */
+   * fields plain Convex's row holds (docs/spec/sync/peers.yaml, Inserted). */
   static async stamped(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
     const schema = defineEmbeddedSchema({ notes: replicatedTable({ n: v.number() }) });
@@ -1515,7 +1515,7 @@ export class Growth {
    * its writer passed have stood and gone, reads that cell's passed rows and no other cell's, and
    * stands the one passed row it touches while another writer's stay; a row the record inserted
    * reads none. */
-  /** docs/spec/sync/peers.yaml, Ranked: a record's room frame, sent twice in its push, is held
+  /** docs/spec/sync/peers.yaml, Filed: a record's room frame, sent twice in its push, is held
    * once, and admitting it reads no room record of the deployment's, for no earlier call admitted
    * that record's counter. */
   static async #frame(this: void): Promise<{
@@ -4514,7 +4514,7 @@ export class Growth {
 
   /** docs/spec/fields/log.yaml, Hosted: a hosted run's view of a list not started whose item holds
    * a rich text with no marks renders it as the row holds it. */
-  /** docs/spec/sync/peers.yaml, Ranked: a unit's stored bytes decode to the unit they were written
+  /** docs/spec/sync/peers.yaml, Housed: a unit's stored bytes decode to the unit they were written
    * from, and name the cells holding a source as that unit does (runtime/schema.yaml, Versioned),
    * and each of the deployment's own renders names a source apart from every earlier one, and apart
    * from its render of the same cells in a row whose sources reach another era. */
@@ -4629,7 +4629,7 @@ export class Growth {
     return { pairs: 0, failed: failures.length };
   }
 
-  /** docs/spec/sync/peers.yaml, Ranked; docs/spec/principles.yaml, Cost: a unit's render keeps each
+  /** docs/spec/sync/peers.yaml, Sourced; docs/spec/principles.yaml, Cost: a unit's render keeps each
    * distinct source once, finding a source it kept by the source itself, so a unit of
    * {@link SOURCED} sources and one of `10x` compare as many byte arrays a source: the byte arrays
    * its render compares (`Uint8Array.prototype.every`, counted while it runs) are judged a source. */

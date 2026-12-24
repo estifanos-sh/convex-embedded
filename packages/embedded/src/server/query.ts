@@ -148,7 +148,7 @@ export const trackedRowValidator = () =>
     handed: v.optional(v.any()),
     /** docs/spec/runtime/schema.yaml, Versioned */
     embedded: v.optional(v.any()),
-    /** docs/spec/sync/peers.yaml, Ranked */
+    /** docs/spec/sync/peers.yaml, Snapshot */
     units: v.optional(v.bytes()),
     ...inlineFields(),
   });

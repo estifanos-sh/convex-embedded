@@ -933,21 +933,21 @@ struct Hold {
     unanswered: i64,
 }
 
-/// docs/spec/sync/peers.yaml, Ranked, Indexed
+/// docs/spec/sync/peers.yaml, Tied, Indexed
 #[derive(Clone, Debug, Default)]
 struct Roomed {
     /// docs/spec/sync/link.yaml, Folded
     records: BTreeMap<Dot, (Writer, Option<u64>)>,
-    /// docs/spec/sync/peers.yaml, Ranked, Released
+    /// docs/spec/sync/peers.yaml, Tied, Released
     told: BTreeSet<(u64, Dot)>,
-    /// docs/spec/sync/peers.yaml, Ranked, Released
+    /// docs/spec/sync/peers.yaml, Tied, Released
     writers: BTreeMap<Writer, usize>,
-    /// docs/spec/sync/peers.yaml, Ranked, Released
+    /// docs/spec/sync/peers.yaml, Tied, Released
     unnamed: Layer<Writer, ()>,
 }
 
 impl Roomed {
-    /// docs/spec/sync/peers.yaml, Ranked, Released
+    /// docs/spec/sync/peers.yaml, Tied, Released
     fn place(&mut self, dot: Dot, writer: Writer) {
         let known = self.writers.contains_key(&writer);
         let was = self.records.insert(dot, (writer, None));
@@ -967,7 +967,7 @@ impl Roomed {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Released
+    /// docs/spec/sync/peers.yaml, Tied, Released
     fn release(&mut self, writer: Writer) {
         if let Some(count) = self.writers.get_mut(&writer) {
             *count = count.saturating_sub(1);
@@ -978,7 +978,7 @@ impl Roomed {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Released
+    /// docs/spec/sync/peers.yaml, Tied, Released
     fn tell(&mut self, dot: Dot, ts: u64) {
         if let Some((_, told @ None)) = self.records.get_mut(&dot) {
             *told = Some(ts);
@@ -986,7 +986,7 @@ impl Roomed {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Released
+    /// docs/spec/sync/peers.yaml, Tied, Released
     fn take(&mut self, dot: Dot) {
         if let Some((writer, told)) = self.records.remove(&dot) {
             if let Some(ts) = told {
@@ -996,7 +996,7 @@ impl Roomed {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Released
+    /// docs/spec/sync/peers.yaml, Tied, Released
     fn telling(&self) -> bool {
         !self.told.is_empty()
     }
@@ -1573,7 +1573,7 @@ impl Held {
         names.into_iter().cloned().collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Released
+    /// docs/spec/sync/peers.yaml, Tied, Released
     #[must_use]
     pub fn placing(&self, name: &str) -> bool {
         self.fields.get(name).is_some_and(|holding| {
@@ -1585,7 +1585,7 @@ impl Held {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Enrolled
     pub fn placed(&mut self, held: Vec<storage::PlacedHeld>) {
         for placed in held {
             self.hold(&placed.field);
@@ -1596,7 +1596,7 @@ impl Held {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Dropped
     pub fn left(&mut self, left: Vec<storage::LeftHeld>, ts: u64) {
         for left in left {
             let Some(holding) = self.fields.get_mut(&left.field) else {

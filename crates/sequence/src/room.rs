@@ -1,11 +1,11 @@
-//! docs/spec/sync/peers.yaml, Ranked, Checked
+//! docs/spec/sync/peers.yaml, Ranked, Headed, Eras, Marked, Checked
 
 use value::{Domain, Hasher, Reader, Refusal, Writer};
 
 /// docs/spec/sync/peers.yaml, Ranked
 pub const BOUND: u64 = 1 << 62;
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Headed
 pub const REFERENCES: usize = 2;
 
 pub const REFERENCE: usize = 60;
@@ -37,7 +37,7 @@ impl Author {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Eras
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Era {
     pub successions: u32,
@@ -103,7 +103,7 @@ pub struct Rank {
     pub op: u32,
 }
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Headed
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
     pub author: Author,
@@ -117,7 +117,7 @@ pub struct Header {
     pub commit: [u8; 32],
     pub counter: u64,
     pub chain: [u8; 32],
-    /// docs/spec/sync/peers.yaml, Ranked, Superseded
+    /// docs/spec/sync/peers.yaml, Headed, Superseded
     pub whole: bool,
     pub deletes: Vec<[u8; 32]>,
     pub references: Vec<Reference>,
@@ -292,14 +292,14 @@ impl Scope {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Marked
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Marks {
     scopes: Vec<(Scope, Vec<(Author, u32)>)>,
 }
 
 impl Marks {
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Marked
     #[must_use]
     pub fn decides(&self, scope: &Scope, author: Author, turn: u32) -> bool {
         self.scoped(scope)
@@ -320,7 +320,7 @@ impl Marks {
             .map(|(_, marks)| marks.as_slice())
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Marked
     pub fn take(&mut self, scope: &Scope, author: Author, turn: u32) {
         let next = turn.saturating_add(1);
         let at = match self.scopes.binary_search_by(|(held, _)| held.cmp(scope)) {

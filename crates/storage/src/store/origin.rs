@@ -352,7 +352,7 @@ impl Txn<'_> {
         Ok(standing.unwrap_or_default())
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Ranked
+    /// docs/spec/sync/peers.yaml, Released, Landed
     pub(super) fn origin_room(
         &self,
         table: &str,
@@ -368,7 +368,7 @@ impl Txn<'_> {
             }))
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Landed
     pub(super) fn origin_unit(
         &self,
         table: &str,
@@ -384,7 +384,7 @@ impl Txn<'_> {
         }))
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Landed
     pub(super) fn origin_unit_write(
         &self,
         (table, row, unit): (&str, &str, &str),
@@ -406,7 +406,7 @@ impl Txn<'_> {
         self.origin_units_put((table, row), projection, &units, unheld)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Landed
     pub(in super::super) fn origin_units_land(
         &self,
         landed: &crate::room::LandedUnits,
@@ -472,7 +472,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Ranked
+    /// docs/spec/sync/peers.yaml, Released, Landed
     pub(in super::super) fn origin_units_drop(
         &self,
         table: &str,
@@ -572,7 +572,7 @@ impl Txn<'_> {
         self.origin_rowed_add(delta)
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Ranked
+    /// docs/spec/sync/peers.yaml, Released, Landed
     fn origin_rowed_add(&self, delta: i64) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver

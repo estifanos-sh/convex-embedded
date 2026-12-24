@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Ranked
+//! docs/spec/sync/peers.yaml, Landed
 
 use std::collections::BTreeSet;
 
@@ -8,11 +8,11 @@ use value::Value;
 use crate::room::{CellKey, Motion, Order, Rowed};
 use crate::types::{Paired, RemoteIdMap};
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Landed
 pub type Unit = (String, Marks, Vec<(String, Option<Reference>)>);
 
 impl Order<'_, '_> {
-    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/sync/pages.yaml, Echo
+    /// docs/spec/sync/peers.yaml, Landed; docs/spec/sync/pages.yaml, Echo
     pub fn land(&mut self, rows: &[(&str, &str, &[Unit])]) -> Paired {
         let mut paired = Vec::new();
         for (table, row, units) in rows {
@@ -53,7 +53,7 @@ impl Order<'_, '_> {
         self.facts.paired(pairs)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/sync/pages.yaml, Echo
+    /// docs/spec/sync/peers.yaml, Landed; docs/spec/sync/pages.yaml, Echo
     fn landing(
         &mut self,
         (table, row, unit): (&str, &str, &str),
@@ -131,7 +131,7 @@ impl Order<'_, '_> {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Landed
     fn landed(&mut self, (table, row, unit): (&str, &Rowed<'_>, &str), landing: &UnitLanded) {
         let UnitLanded { marks, cells, .. } = landing;
         let own = !unit.is_empty();
@@ -171,7 +171,7 @@ impl Order<'_, '_> {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Landed
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnitLanded {
     pub ts: Option<i64>,
@@ -218,5 +218,5 @@ impl UnitLanded {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Landed
 pub type LandedUnits = Vec<(String, String, Vec<(String, UnitLanded)>)>;

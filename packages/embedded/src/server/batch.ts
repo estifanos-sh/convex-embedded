@@ -72,9 +72,9 @@ import type {
   Departed,
   Indexed,
   Moved,
-  Ranked,
   Signed,
   Superseded as SupersededLaw,
+  Headed,
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Opened, Image, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
@@ -189,7 +189,7 @@ export const failedValidator = () =>
     claims: v.optional(v.array(roomClaimValidator())),
   });
 
-/** {@link Run}, {@link Files}, {@link Signed}, {@link Answered}, {@link Ranked}, {@link SupersededLaw}, {@link Departed} */
+/** {@link Run}, {@link Files}, {@link Signed}, {@link Answered}, {@link Headed}, {@link SupersededLaw}, {@link Departed} */
 export const pushedValidator = () =>
   v.object({
     functionName: v.string(),
@@ -232,7 +232,7 @@ export const pushedValidator = () =>
     unfolded: v.optional(v.array(unfoldedValidator())),
     /** {@link Untyped}, {@link RefusedLaw} */
     failed: v.optional(failedValidator()),
-    /** {@link Ranked}: its room frames, one a room it wrote rows of. */
+    /** {@link Headed}: its room frames, one a room it wrote rows of. */
     frames: v.optional(v.array(roomFrameValidator())),
     /** {@link SupersededLaw}: the foreign room records it overwrote blindly. */
     claims: v.optional(v.array(roomClaimValidator())),
@@ -878,7 +878,7 @@ export const finalValidator = () =>
     owes: v.boolean(),
     entered: pagedValidator(enteredValidator()),
     woken: pagedValidator(rowValidator()),
-    /** docs/spec/sync/peers.yaml, Ranked */
+    /** docs/spec/sync/peers.yaml, Housed */
     units: v.array(writtenValidator()),
   });
 export type Final = Infer<ReturnType<typeof finalValidator>>;
@@ -979,7 +979,7 @@ export const joinValidator = () =>
     carried: v.optional(v.literal(true)),
     /** docs/spec/sync/peers.yaml, Superseded */
     watched: v.optional(v.literal(true)),
-    /** docs/spec/sync/peers.yaml, Ranked */
+    /** docs/spec/sync/peers.yaml, Housed */
     accounted: v.optional(v.literal(true)),
     /** docs/spec/runtime/meta.yaml, Nested */
     budget: v.optional(budgetValidator()),
@@ -1082,7 +1082,7 @@ export const joinedValidator = () =>
     refiled: v.optional(refiledValidator()),
     value: v.any(),
     refused: v.optional(v.string()),
-    /** docs/spec/sync/peers.yaml, Ranked */
+    /** docs/spec/sync/peers.yaml, Housed */
     units: v.optional(v.array(roomUnitValidator())),
   });
 export type Joined = Infer<ReturnType<typeof joinedValidator>>;

@@ -2,14 +2,14 @@ import { decodeNamed } from "../sequence/room/scope";
 import type { Placement } from "../schema/embedded";
 import { type Rendered, Room } from "./room";
 import { UnitRow } from "./unitrow";
-import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
+import type { Inserted, Housed } from "../../../../docs/spec/sync/peers.yaml";
 
 interface Frame {
   readonly room: string;
   readonly bytes: ArrayBuffer;
 }
 
-/** {@link Ranked} */
+/** {@link Housed} */
 export class UnitPlacement {
   readonly #rooms = new Map<string, Frame>();
   readonly #account: Frame | undefined;
@@ -30,23 +30,23 @@ export class UnitPlacement {
     this.#sole = frames.length === 1 ? frames[0] : undefined;
   }
 
-  /** {@link Ranked} */
+  /** {@link Housed} */
   get accounted(): boolean {
     return this.#account !== undefined;
   }
 
-  /** {@link Ranked} */
+  /** {@link Housed} */
   #frame(room: string | undefined): Frame | undefined {
     return room === undefined ? (this.#account ?? this.#sole) : this.#rooms.get(room);
   }
 
-  /** {@link Ranked} */
+  /** {@link Housed} */
   at(room: string | undefined): ArrayBuffer | undefined {
     const frame = this.#frame(room);
     return frame === undefined ? undefined : Room.framed(frame);
   }
 
-  /** {@link Ranked} */
+  /** {@link Housed} */
   rendered(room: string | undefined): Rendered {
     const { writer, counter } = this;
     const framed = this.at(room);
@@ -55,7 +55,7 @@ export class UnitPlacement {
       : { writer, counter, frame: Room.frame(framed) };
   }
 
-  /** {@link Ranked} */
+  /** {@link Inserted} */
   born(room: string | undefined, cells: readonly string[]): Placement {
     return new UnitRow({
       unit: "",

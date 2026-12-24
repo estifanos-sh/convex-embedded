@@ -173,7 +173,8 @@ name what you reused in the report. The per-edit hook reports a copy as you writ
 
 - **Files:** `crates/storage/src/store/room/order.rs` (`Room`); `crates/sequence/src/room.rs` and
   `packages/embedded/src/sequence/room/` (Header, Rank, Marks, `stand`).
-- **For:** Ranked, Forked and Released over undecided room frames: standing write, record floor,
+- **For:** Ranked, Floored, Absorbed, Forked and Released over undecided room frames: standing write,
+  record floor,
   convictions.
 - **Cost:** O(log) per put/out. Resident state must be bounded by the undecided set.
 - **Use this for:** deciding what stands at a room cell.

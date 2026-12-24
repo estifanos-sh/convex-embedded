@@ -113,7 +113,7 @@ impl Write {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked; docs/engineering/lexicon.yaml, Snapshots
+/// docs/spec/sync/peers.yaml, Snapshot; docs/engineering/lexicon.yaml, Snapshots
 pub trait Snapshots {
     /// docs/spec/fields/ids.yaml, Prefix
     fn rowed(&mut self, cell: &CellKey) -> bool;
@@ -373,7 +373,7 @@ impl Held {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Absorbed
     const fn absorbed(&self) -> bool {
         self.under > 0
     }
@@ -392,12 +392,12 @@ pub(super) struct Cell {
     pub(super) landed: Option<Landed>,
     pub(super) resets: BTreeSet<Rank>,
     pub(super) live: BTreeSet<Rank>,
-    /// docs/spec/sync/peers.yaml, Ranked, Superseded
+    /// docs/spec/sync/peers.yaml, Absorbed, Whole, Superseded
     pub(super) whole: BTreeSet<Rank>,
     pub(super) sums: Sums,
 }
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Landed
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Landed {
     pub(super) floor: Rank,
@@ -447,7 +447,7 @@ impl Cell {
         self.floor().is_some_and(|floor| rank < floor)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Superseded
+    /// docs/spec/sync/peers.yaml, Floored, Superseded
     pub(super) fn standing(&self, by: &dyn Fn(Author) -> bool) -> (Option<Rank>, usize) {
         let above = self.floor().map_or(Unbounded, Excluded);
         let mut walked = 0;
@@ -465,7 +465,7 @@ impl Cell {
         (live.max(whole), walked)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Waited
+    /// docs/spec/sync/peers.yaml, Absorbed, Waited
     pub(super) fn under(&self, rank: Rank) -> Option<Rank> {
         let live = self.live.range(..rank).next_back().copied();
         let live = live.filter(|under| self.floor().is_none_or(|floor| *under > floor));
@@ -489,7 +489,7 @@ pub(super) fn saturate(sum: i128) -> i64 {
     i64::try_from(sum).unwrap_or(if sum < 0 { i64::MIN } else { i64::MAX })
 }
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Headed
 #[derive(Default)]
 pub(super) struct Tops {
     pub(super) first: Option<Reference>,
@@ -599,7 +599,7 @@ pub struct Room {
     pub(super) refused: Vec<(Author, u32)>,
     pub(super) cells: BTreeMap<CellKey, Cell>,
     pub(super) index: BTreeSet<(UnitKey, Author, u32, u32)>,
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Marked
     pub(super) units: BTreeMap<UnitKey, Marks>,
     pub(super) removed: BTreeSet<u32>,
     /// docs/spec/sync/peers.yaml, Room
@@ -707,7 +707,7 @@ impl Room {
             .and_then(Option::as_ref)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Headed
     pub fn compose(
         &mut self,
         (writes, motions, values): Composed,
@@ -866,7 +866,7 @@ impl Room {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Snapshot
     fn open(&mut self, at: &CellKey, landings: &mut dyn Snapshots) {
         if !self.units.contains_key(&at.unit) {
             let marks = landings.marks(&at.unit).unwrap_or_default();
@@ -1377,7 +1377,7 @@ impl Room {
             .unwrap_or(0)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Landed
     pub fn land(
         &mut self,
         unit: &UnitKey,

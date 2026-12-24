@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Ranked, Indexed; docs/spec/fields/ids.yaml, Named
+//! docs/spec/sync/peers.yaml, Folded, Indexed; docs/spec/fields/ids.yaml, Named
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -32,7 +32,7 @@ const fn slot(who: Who) -> Option<u32> {
 
 pub type Member = (u32, Tie);
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Folded
 pub const ROOMED: u32 = u32::MAX;
 
 /// docs/spec/sync/peers.yaml, Indexed

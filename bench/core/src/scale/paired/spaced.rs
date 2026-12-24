@@ -127,7 +127,7 @@ const HELD: u64 = 3;
 /// The most documents a warm push of `n` records over `f` held fields reads and writes of each
 /// table, each `a n + b f + c` as `[a, b, c]`, by the rule that names them; none of any other.
 /// Each push's records write one block, whose units (its plain cells and each held field) a push
-/// renders once however many of its records write them (sync/peers.yaml, Ranked), and each record's
+/// renders once however many of its records write them (sync/peers.yaml, Housed), and each record's
 /// sealed arguments check their space once (fields/sealed.yaml, Audience). Each record reads its
 /// block once and each write reads the row it rewrites, as Convex's patch does, and the push reads
 /// each row its records name once before any record runs, its `S`: the one block row here, `r` = 1
@@ -388,7 +388,7 @@ const SPLIT_WRITES: u64 = 3;
 /// for its `records`: each record's own writes, and each room row it wrote rendered once more, its
 /// plain unit and each held field into its reserved field however many records write it; each
 /// write read at most twice, by its record and by the patch that rewrites it, as Convex's patch
-/// reads (runtime/schema.yaml, Versioned; sync/peers.yaml, Ranked).
+/// reads (runtime/schema.yaml, Versioned; sync/peers.yaml, Housed).
 fn rendered(tabled: &serde_json::Value, records: u64) -> [u64; 5] {
     let (mut rows, mut read, mut written) = (0, 0, 0);
     for table in ROOMED {

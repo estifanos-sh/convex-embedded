@@ -1044,7 +1044,7 @@ theorem ticket_not_refused :
 
 `End.render` shows a row's last shown foreign cell; `RoomOrder.view` folds the RoomOrder.placed writes sorted
 by rank over the answer. They are one value where the end keeps a cell's shown foreign writes in
-rank order, those at or below the answer's floor absorbed (peers.yaml, Ranked): a sorted fold of
+rank order, those at or below the answer's floor absorbed (peers.yaml, Floored): a sorted fold of
 resets ends on its greatest write above the floor, or on the answer where none is above it. -/
 
 /-- A reset's value, as `End` holds a foreign cell's. -/

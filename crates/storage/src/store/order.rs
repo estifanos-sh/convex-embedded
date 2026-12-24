@@ -358,13 +358,13 @@ impl Facts<'_, '_> {
         Self::located(row, locus.as_ref())
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/storage/ids.md, First
+    /// docs/spec/sync/peers.yaml, Landed; docs/spec/storage/ids.md, First
     #[must_use]
     pub fn landing(&self, table: &str, row: &str, unit: &str) -> Option<Vec<u8>> {
         self.landing_of(table, self.document(table, row).into_owned(), unit)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/storage/ids.md, First
+    /// docs/spec/sync/peers.yaml, Landed; docs/spec/storage/ids.md, First
     #[must_use]
     pub(crate) fn landing_in(&self, table: &str, row: &Rowed<'_>, unit: &str) -> Option<Vec<u8>> {
         self.landing_of(table, row.document.clone().into_owned(), unit)
@@ -381,12 +381,12 @@ impl Facts<'_, '_> {
         entry
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/storage/ids.md, First
+    /// docs/spec/sync/peers.yaml, Landed; docs/spec/storage/ids.md, First
     pub fn land(&self, (table, row, unit): (&str, &str, &str), entry: Vec<u8>) {
         self.land_of((table, &self.document(table, row), unit), entry);
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/storage/ids.md, First
+    /// docs/spec/sync/peers.yaml, Landed; docs/spec/storage/ids.md, First
     pub(crate) fn land_in(&self, (table, row, unit): (&str, &Rowed<'_>, &str), entry: Vec<u8>) {
         self.land_of((table, &row.document, unit), entry);
     }
@@ -695,7 +695,7 @@ impl<'e, 't> Event<'e, 't> {
         Ok(self.txn.replica_record()?.writer_of(commit_seq))
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Folded
     pub fn held(
         &self,
         held: &[crate::push::HeldRow],
@@ -706,7 +706,7 @@ impl<'e, 't> Event<'e, 't> {
         self.txn.held_roomed(held)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Folded
     pub fn ranked(
         &self,
         held: &[crate::push::HeldRow],
@@ -720,7 +720,7 @@ impl<'e, 't> Event<'e, 't> {
         self.txn.held_room_ranked(held, roomed)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Headed
     pub fn framed(
         &self,
         mutation_id: &str,

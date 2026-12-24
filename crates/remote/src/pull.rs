@@ -33,7 +33,7 @@ pub struct PullChange {
     pub lineage: Option<Box<str>>,
     /// docs/spec/fields/lineage.yaml, Packed
     pub pairs: storage::Packed,
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Snapshot
     pub units: Option<Box<[u8]>>,
 }
 

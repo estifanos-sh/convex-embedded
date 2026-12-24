@@ -29,7 +29,7 @@ impl Principal {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Headed
     #[must_use]
     pub fn framed(room: &str, header: &[u8]) -> Option<Self> {
         Header::decode(header, super::digest(room, header))

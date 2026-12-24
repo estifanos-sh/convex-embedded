@@ -497,7 +497,7 @@ Succeeded:
     meets the row at a successor, holding no log of a root before it (a member added past the
     split, a new device), reads the successions and the ordinal of its first generation from its
     `Succeeds`, which the device that witnessed the succession verified alike, so both state one
-    era (sync/peers.yaml, Ranked) and seal under one ordinal. Values sealed under the old log keep
+    era (sync/peers.yaml, Eras) and seal under one ordinal. Values sealed under the old log keep
     opening from its generations, whose ordinals the successor's follow, and new ones seal under
     the successor's newest; until one is adopted, a seal to the row waits online
     and refuses `EMBEDDED_UNHELD` offline (fields/sealed.yaml, Unkeyed).
@@ -887,10 +887,10 @@ Slot:
     copies write. A store that holds no device key opens as a new device, locked, and unlocks with
     the synced `recovery` slot (Recovery; Unlocked), a device its audiences have not met. It pushes
     the records it holds queued with the signed room headers its store holds, each built and signed
-    in the commit of its write (sync/peers.yaml, Ranked), so the backup holds the very bytes the
+    in the commit of its write (sync/peers.yaml, Headed), so the backup holds the very bytes the
     device before signed at those turns and never a second frame at one: the component verifies
     each under the key the room's logs give its author, the predecessor's, whatever key the
-    directory lists for the writer now (sync/peers.yaml, Ranked), files their references, and the
+    directory lists for the writer now (sync/peers.yaml, Verified), files their references, and the
     units that render them move their marks as any push does (sync/reclaim.yaml, Copies). Once it unlocks and those pushes are answered, it appends its predecessor's `Remove`
     to its account's log, the key its store held naming that device, before any other append or
     push, so every frame the device before sent and never pushed, which no answer will decide, is

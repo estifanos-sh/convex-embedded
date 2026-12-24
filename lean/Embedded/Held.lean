@@ -35,7 +35,7 @@ and `krests` over a keyed container's sums, which `waited_sound`, `waited_sound_
 A room's record ranks by its frame's room rank (`Rec.room`, `room_below`), so every field of a
 room row, its text, its marks and its items' nested containers alike, folds by the room's order
 under the room's one principal, the held rule for every kind (`docs/spec/sync/peers.yaml,
-Ranked`; owner, 2026-12-10).
+Folded`; owner, 2026-12-10).
 
 The follow (`docs/spec/fields/merge.yaml, Holds`; `docs/spec/sync/driver.yaml, Follow`) lands a
 field as the records past the device's version, folded in cursor order by the fold the

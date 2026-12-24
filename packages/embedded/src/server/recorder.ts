@@ -48,7 +48,7 @@ import {
 import type { Gone } from "../../../../docs/spec/sync/keys.yaml";
 import type { Explicit, NoLoss } from "../../../../docs/spec/principles.yaml";
 import type { Born, Inserted, Removed, Rendered } from "../../../../docs/spec/fields/log.yaml";
-import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
+import type { Joined, Inserted as InsertedRule } from "../../../../docs/spec/sync/peers.yaml";
 import type { Audience, Stated } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Located } from "../../../../docs/spec/runtime/dispatch.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
@@ -65,7 +65,7 @@ type Address<V> =
   | [id: GenericId<string>, value: V]
   | [table: string, id: GenericId<string>, value: V];
 
-/** {@link Ranked} */
+/** {@link Joined} */
 interface Lodged {
   readonly cells: Set<string>;
   readonly placed:
@@ -251,7 +251,7 @@ export class Recorder extends Capture implements HostedWriter {
     );
   }
 
-  /** {@link Ranked} */
+  /** {@link InsertedRule} */
   #born(table: string, room: unknown, fields: readonly string[]): Placement | undefined {
     const { placing } = this;
     const cells = fields.filter((field) => !field.startsWith("_"));
@@ -264,10 +264,10 @@ export class Recorder extends Capture implements HostedWriter {
     return placing.born(typeof room === "string" ? room : undefined, cells);
   }
 
-  /** {@link Ranked} */
+  /** {@link Joined} */
   readonly #lodged = new Rows<Lodged>();
 
-  /** {@link Ranked} */
+  /** {@link Joined} */
   lodge(units: readonly RoomUnit[]): void {
     for (const unit of units) {
       const cells = this.#lodged.get(unit.table, unit.rowId)?.cells ?? new Set<string>();
@@ -276,14 +276,14 @@ export class Recorder extends Capture implements HostedWriter {
     }
   }
 
-  /** {@link Ranked} */
+  /** {@link Joined} */
   #rewrote(table: string, id: string): void {
     const prior = this.#lodged.get(table, id);
     if (prior?.placed.kind === "joined")
       this.#lodged.set(table, id, { cells: prior.cells, placed: { kind: "rewritten" } });
   }
 
-  /** {@link Ranked} */
+  /** {@link Joined} */
   lodging(also: readonly { table: string; rowId: string }[]): RoomUnit[] {
     const written = new Rows<Set<string>>();
     const add = (table: string, rowId: string, cells: Iterable<string>) => {

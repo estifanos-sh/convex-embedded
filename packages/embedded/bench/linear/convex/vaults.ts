@@ -282,7 +282,7 @@ export const moveUnless = replicated.mutation({
 });
 
 /** Moves `memo` into `vault` as the deployment's own mutation, which no device frames
- * (docs/spec/sync/peers.yaml, Ranked). */
+ * (docs/spec/sync/peers.yaml, Unframed). */
 export const place = replicated.internalMutation({
   args: { memo: v.id("memos"), vault: v.id("vaults") },
   handler: async (ctx, { memo, vault }) => {

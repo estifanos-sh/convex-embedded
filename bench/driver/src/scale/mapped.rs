@@ -137,7 +137,7 @@ fn own(dir: &Path, n: usize, times: usize) -> Result<[u64; 2], String> {
 }
 
 /// A plain unit of `cells` cells, none sourced, as a page's `units` carries it
-/// (docs/spec/sync/peers.yaml, Ranked).
+/// (docs/spec/sync/peers.yaml, Housed).
 fn unit(cells: usize) -> Vec<(String, Option<sequence::room::Reference>)> {
     (0..cells).map(|cell| (format!("c{cell}"), None)).collect()
 }

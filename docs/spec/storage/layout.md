@@ -320,7 +320,8 @@ A row's local history, per identity:
 
 ## RoomKeys
 
-What a device's rooms hold (docs/spec/sync/peers.yaml, Room, Checked, Forked, Ranked,
+What a device's rooms hold (docs/spec/sync/peers.yaml, Room, Checked, Forked, Ranked, Marked,
+Landed,
 Released; docs/spec/storage/durability.md, Marker), each room under the partition's identity
 ordinal, as every partition's table is, so a clear lets go of exactly the partition's rooms
 (docs/spec/sync/auth/partitions.yaml, Clear), then the ordinal of the room's id, its audience

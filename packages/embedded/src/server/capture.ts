@@ -60,7 +60,11 @@ import type { Absent, Accessors, Capability } from "../../../../docs/spec/fields
 import type { Nested as NestedLimits } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Caller, Nested, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Readings } from "./readings";
-import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
+import type {
+  Superseded as SupersededLaw,
+  Unframed,
+  Sourced,
+} from "../../../../docs/spec/sync/peers.yaml";
 import type { Rooted, Stated } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
@@ -83,7 +87,7 @@ type Deferred = Deferral["root"];
 export type Taken =
   | { readonly kind: "deferred"; readonly root: Deferred }
   | { readonly kind: "admitted"; readonly table: string; readonly id: GenericId<string> };
-/** {@link Ranked} */
+/** {@link Unframed} */
 export interface Celled {
   readonly fields: readonly string[];
   readonly stored: Embedded;
@@ -142,15 +146,15 @@ export class Capture implements HostedReader {
   readonly #members = new Map<string, Held>();
   /** {@link Written} */
   protected readonly replaced = new Rows<true>();
-  /** {@link Ranked} */
+  /** {@link Unframed} */
   readonly #cells = new Rows<{ readonly cells: Set<string>; readonly stored: Embedded }>();
-  /** {@link Ranked} */
+  /** {@link Unframed} */
   readonly #placements = new Map<string, { unit: Placement; units: ArrayBuffer }>();
-  /** {@link Ranked} */
+  /** {@link Unframed} */
   #placing = false;
-  /** {@link Ranked} */
+  /** {@link Sourced} */
   #named: { held: ArrayBuffer; cells: ReadonlySet<string> } | undefined;
-  /** {@link Ranked} */
+  /** {@link Unframed} */
   readonly #rooms = new Map<string, ArrayBuffer>();
   /** {@link SupersededLaw} */
   #watched: Watched | undefined;
@@ -990,17 +994,17 @@ export class Capture implements HostedReader {
     }
   }
 
-  /** {@link Ranked} */
+  /** {@link Unframed} */
   get cells(): Rows<{ readonly cells: ReadonlySet<string> }> {
     return this.#cells;
   }
 
-  /** {@link Ranked} */
+  /** {@link Unframed} */
   place(): void {
     this.#placing = true;
   }
 
-  /** {@link Ranked} */
+  /** {@link Unframed} */
   get placed(): Placed[] {
     if (!this.#placing) return [];
     return [...this.#cells.entries()].flatMap(([table, rowId, { stored }]) => {
@@ -1011,7 +1015,7 @@ export class Capture implements HostedReader {
     });
   }
 
-  /** {@link Ranked} */
+  /** {@link Unframed} */
   protected placement(
     table: string,
     id: string,
@@ -1030,7 +1034,7 @@ export class Capture implements HostedReader {
     );
   }
 
-  /** {@link Ranked} */
+  /** {@link Sourced} */
   #sourced(stored: Embedded): ReadonlySet<string> {
     const { held } = stored;
     if (held === undefined) return new Set();
@@ -1041,7 +1045,7 @@ export class Capture implements HostedReader {
     return cells;
   }
 
-  /** {@link Ranked} */
+  /** {@link Unframed} */
   static #same(this: void, left: ArrayBuffer | undefined, right: ArrayBuffer | undefined): boolean {
     if (left === right) return true;
     if (left === undefined || right === undefined || left.byteLength !== right.byteLength)
@@ -1052,7 +1056,7 @@ export class Capture implements HostedReader {
     return true;
   }
 
-  /** {@link Ranked} */
+  /** {@link Unframed} */
   static #spelled(this: void, bytes: ArrayBuffer | undefined): string {
     if (bytes === undefined) return "";
     const all = new Uint8Array(bytes);
@@ -1066,7 +1070,7 @@ export class Capture implements HostedReader {
     return spelled;
   }
 
-  /** {@link Ranked} */
+  /** {@link Unframed} */
   #roomed(room: string): ArrayBuffer {
     let digest = this.#rooms.get(room);
     if (digest === undefined) this.#rooms.set(room, (digest = UnitRow.room(room)));
@@ -1080,7 +1084,7 @@ export class Capture implements HostedReader {
     return typeof room === "string" && Capture.#same(this.#roomed(room), embedded.room);
   }
 
-  /** {@link Ranked} */
+  /** {@link Unframed} */
   #unit(
     table: string,
     rowId: string,
@@ -1139,7 +1143,7 @@ export class Capture implements HostedReader {
     return placed;
   }
 
-  /** {@link Ranked} */
+  /** {@link Unframed} */
   left(table: string, id: string): GenericDocument | undefined {
     return this.#rows.value(table, id) ?? this.inserted.get(id) ?? undefined;
   }
@@ -1177,7 +1181,7 @@ export class Capture implements HostedReader {
     return watched.row(table, rowId, row);
   }
 
-  /** {@link Ranked} */
+  /** {@link Unframed} */
   protected celled(table: string, id: string, fields: readonly string[], stored: Embedded): Celled {
     return {
       fields: fields.filter((field) => !field.startsWith("_")),
@@ -1185,7 +1189,7 @@ export class Capture implements HostedReader {
     };
   }
 
-  /** {@link Ranked} */
+  /** {@link Unframed} */
   protected cell(table: string, id: string, { fields, stored }: Celled): void {
     const held = this.#cells.get(table, id) ?? { cells: new Set<string>(), stored };
     for (const field of fields) held.cells.add(field);

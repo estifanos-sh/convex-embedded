@@ -1,10 +1,10 @@
-/** {@link Ranked} {@link Checked} */
+/** {@link Headed} {@link Checked} */
 import { Reader } from "../../lib/reader";
 import { Writer } from "../../lib/writer";
 import { Writer as Owner_ } from "../writer";
 import { type Author, type Era, Rank } from "./rank";
 import { Reference } from "./reference";
-import type { Ranked, Checked } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Checked, Headed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Owner } from "../../../../../docs/spec/fields/ids.yaml";
 
 export const BOUND = 1n << 62n;

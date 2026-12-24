@@ -2,7 +2,7 @@
  * `node node_modules/.cache/oracle-build/signers.mjs`: one uncached signer lookup
  * (`component/signers.ts`, `Signers.find`) over a log of `n` `Remove`s before its anchor, an
  * account's log and an audience's, at `n` of 100 and 1,000 and one past Convex's 32,000
- * documents a query reads. A frame's era counts the log's `Remove`s before its anchor (Ranked), so
+ * documents a query reads. A frame's era counts the log's `Remove`s before its anchor (Eras), so
  * a lookup that reads them one by one grows with the log and fails past Convex's read limit; it
  * reads what the anchor names, the same count at every length (AGENTS.md, Principle 7). A
  * position a staged run joined to the log is read beside `n` stagings of other generations there
@@ -27,7 +27,7 @@ import { Signers } from "../../src/component/signers";
 import { ConvexError } from "convex/values";
 import { type Ctx, Versions } from "./store";
 import { type Call, OWN, ROW, ROWS } from "./appending";
-import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
+import type { Eras } from "../../../../docs/spec/sync/peers.yaml";
 import type { Borne, Paged } from "../../../../docs/spec/sync/keys.yaml";
 
 const SMALL = 100;
@@ -57,10 +57,10 @@ type Measured =
   | { readonly read: number; readonly ranges: number; readonly queries: number }
   | { readonly failed: string };
 
-/** {@link Ranked}: what one lookup read over a log of `removals`, or the failure it met. */
+/** {@link Eras}: what one lookup read over a log of `removals`, or the failure it met. */
 type Looked = { readonly read: number; readonly ranges: number } | { readonly failed: string };
 
-/** {@link Ranked} */
+/** {@link Eras} */
 class Log {
   readonly #bytes: Uint8Array[] = [];
   #prev: Uint8Array = new Uint8Array(32);
@@ -88,7 +88,7 @@ class Log {
 /** The anchor a lookup names, the tip of its log there, and the era's `Remove`s it states. */
 type Anchored = { readonly anchor: number; readonly tip: string; readonly removals: number };
 
-/** {@link Ranked} */
+/** {@link Eras} */
 class Lookup {
   /** An account's log: its device's `Root`, then `removals` `Remove`s. */
   static async account(this: void, removals: number): Promise<Looked> {

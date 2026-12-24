@@ -32,7 +32,7 @@ export const askedValidator = () => ({
   rest: v.number(),
   entry: v.optional(versionValidator()),
   own: v.optional(v.array(ownedValidator())),
-  /** docs/spec/sync/peers.yaml, Ranked */
+  /** docs/spec/sync/peers.yaml, Folded */
   room: v.optional(v.string()),
 });
 

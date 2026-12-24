@@ -13,11 +13,11 @@ pub static LANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 #[cfg(feature = "counters")]
 pub static VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Landed
 type Landed<'a> = (&'a str, &'a str, &'a [remote::link::room::Unit]);
 
 impl Rooms {
-    /// docs/spec/sync/peers.yaml, Ranked, Superseded
+    /// docs/spec/sync/peers.yaml, Headed, Superseded
     pub(crate) fn committed(
         &mut self,
         event: &storage::room::Event<'_, '_>,
@@ -108,7 +108,7 @@ impl Rooms {
         let held = event.held(&push.held)?;
         let record = (push, written, held.as_slice());
         let mut ranked = Vec::new();
-        // docs/spec/sync/peers.yaml, Ranked, Superseded
+        // docs/spec/sync/peers.yaml, Headed, Superseded
         let whole = removed
             || !push.inserts.is_empty()
             || !push.local_schedules.is_empty()
@@ -177,7 +177,7 @@ impl Rooms {
         Ok((moved, Delta(scopes.into_iter().zip(landings).collect())))
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Landed
     pub(crate) fn land(
         &mut self,
         store: &storage::Step<'_>,

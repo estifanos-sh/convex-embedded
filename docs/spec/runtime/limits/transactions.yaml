@@ -38,11 +38,11 @@ Unadded:
     row: a page's read spends its handler's ranges and a fixed count beside them, whatever the
     number of rows the run returns, so a query whose handler Convex answers within its limits is
     never refused for what Embedded adds to its transaction. What a page answers beside a returned
-    row, its room units (sync/peers.yaml, Ranked) among them, comes with that row's own read, so a
+    row, its room units (sync/peers.yaml, Housed) among them, comes with that row's own read, so a
     unit is read where its row is. The scale harness's spaces axis states it: its page of
     `spaces:list` at 1,000 spaces, whose handler spends about two ranges a space, is answered, and
     its ranges a space are reported beside the handler's.
-  from: [Convex, Query, principles.Convex, principles.Cost, sync/peers.Ranked]
+  from: [Convex, Query, principles.Convex, principles.Cost, sync/peers.Housed]
 
 System:
   rule: >-

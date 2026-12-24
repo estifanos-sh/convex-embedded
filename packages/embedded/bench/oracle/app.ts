@@ -254,7 +254,7 @@ const schema = defineEmbeddedSchema({
     n: v.number(),
     // oxlint-disable-next-line unicorn/no-thenable -- docs/spec/sync/peers.yaml, Superseded: a field named `then` reads as any other
     then: v.optional(v.number()),
-    /** docs/spec/sync/peers.yaml, Ranked: written by a caught call alone. */
+    /** docs/spec/sync/peers.yaml, Joined: written by a caught call alone. */
     caught: v.optional(v.number()),
   }),
   /** docs/spec/fields/log.yaml, Removed: required and optional texts named as every object's own
@@ -570,7 +570,7 @@ const unroomed = async (ctx: { db: object }, tally: string): Promise<void> => {
   if (taken) throw new ConvexError({ code: "replaced" });
 };
 const refailed = makeFunctionReference<"mutation", { tally: string }, null>("notes:refailed");
-/** docs/spec/sync/peers.yaml, Ranked: a tally inserted in `room`, or `id`'s count set to `n`. */
+/** docs/spec/sync/peers.yaml, Joined: a tally inserted in `room`, or `id`'s count set to `n`. */
 type Lodged = { room: string; id?: string; n: number };
 const lodged = makeFunctionReference<"mutation", Lodged, GenericId<"tallies">>("notes:lodged");
 const unlodged = makeFunctionReference<"mutation", Lodged, null>("notes:unlodged");
@@ -3703,7 +3703,7 @@ const notes = {
       return handedCount(lazy, () => tally?.n ?? 0);
     },
   }),
-  /** docs/spec/sync/peers.yaml, Ranked: `lodged`'s write, answering the tally's id. */
+  /** docs/spec/sync/peers.yaml, Joined: `lodged`'s write, answering the tally's id. */
   lodged: replicated.mutation({
     args: lodging,
     handler: async (ctx, { room, id, n }) => {
@@ -3712,7 +3712,7 @@ const notes = {
       return id;
     },
   }),
-  /** docs/spec/sync/peers.yaml, Ranked: a write of `caught`, then thrown, so it commits nothing. */
+  /** docs/spec/sync/peers.yaml, Joined: a write of `caught`, then thrown, so it commits nothing. */
   unlodged: replicated.mutation({
     args: lodging,
     handler: async (ctx, { room, id, n }) => {
@@ -3721,7 +3721,7 @@ const notes = {
       throw new ConvexError("unlodged");
     },
   }),
-  /** docs/spec/sync/peers.yaml, Ranked: `lodged`'s write in each of `steps`, by this run, a nested
+  /** docs/spec/sync/peers.yaml, Joined: `lodged`'s write in each of `steps`, by this run, a nested
    * call, a nested call it catches, or a patch of `caught` Convex refuses, caught, the first
    * inserting where `id` is absent. */
   lodge: replicated.mutation({

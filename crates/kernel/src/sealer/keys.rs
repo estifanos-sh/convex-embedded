@@ -1252,7 +1252,7 @@ pub(crate) struct Seated {
     pub(crate) users: BTreeMap<Digest, String>,
     pub(crate) withheld: Vec<u32>,
     pub(crate) removed: Vec<Digest>,
-    /// docs/spec/sync/peers.yaml, Room, Ranked; docs/spec/sync/keys.yaml, Succeeded
+    /// docs/spec/sync/peers.yaml, Room, Eras; docs/spec/sync/keys.yaml, Succeeded
     pub(crate) log: Vec<(Digest, room::Era)>,
     pub(crate) before: Vec<Vec<(Digest, room::Era)>>,
     /// docs/spec/sync/peers.yaml, Room
@@ -1265,7 +1265,7 @@ pub(crate) struct Seated {
     pub(crate) rule: room::Rule,
 }
 
-/// docs/spec/sync/peers.yaml, Room, Ranked; docs/spec/sync/keys.yaml, Succeeded
+/// docs/spec/sync/peers.yaml, Room, Eras; docs/spec/sync/keys.yaml, Succeeded
 fn eras(held: &Audience, log: &Log) -> (Chain, Vec<Chain>) {
     let mut priors = Vec::new();
     let mut prior = held.prior.as_deref();
@@ -1293,10 +1293,10 @@ fn eras(held: &Audience, log: &Log) -> (Chain, Vec<Chain>) {
     (chain(&held.ring, log, newest), chains)
 }
 
-/// docs/spec/sync/peers.yaml, Room, Ranked
+/// docs/spec/sync/peers.yaml, Room, Eras
 type Chain = Vec<(Digest, room::Era)>;
 
-/// docs/spec/sync/peers.yaml, Room, Ranked
+/// docs/spec/sync/peers.yaml, Room, Eras
 fn chain(ring: &Ring, log: &Log, successions: u32) -> Chain {
     let era = |removals: u32| room::Era {
         successions,

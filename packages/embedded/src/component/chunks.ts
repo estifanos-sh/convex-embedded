@@ -320,7 +320,7 @@ export const fold = mutation({
   handler: async (ctx, { refused, room, ...args }): Promise<Answer> => {
     const reset = await Reset.settles(ctx.db, args.field);
     if (!reset.folds) return { kind: "idle" };
-    // docs/spec/sync/peers.yaml, Ranked
+    // docs/spec/sync/peers.yaml, Folded
     if (room !== undefined)
       throw hostedError("EMBEDDED_INVARIANT", "an orphaned log's fold names no room");
     const folding = new Folder(new ConvexStore(ctx), undefined);

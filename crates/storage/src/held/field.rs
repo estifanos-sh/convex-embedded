@@ -1154,7 +1154,7 @@ impl Field {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Enrolled
     pub fn place_room(
         &mut self,
         writer: Writer,
@@ -1185,7 +1185,7 @@ impl Field {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Enrolled
     #[must_use]
     pub fn room_dot(&self, writer: Writer, counter: i64) -> Option<Dot> {
         match self {
@@ -1203,7 +1203,7 @@ impl Field {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Folded
     pub fn room_ranked(
         &mut self,
         counters: &[i64],
@@ -1215,7 +1215,7 @@ impl Field {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Dropped
     pub fn unplace(&mut self, writer: Writer, counter: i64) -> bool {
         match self {
             Self::Kinds(containers) => containers.unplace(writer, counter),
@@ -1257,7 +1257,7 @@ impl Field {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Dropped
     #[must_use]
     pub fn decided(&self) -> Vec<Dot> {
         match self {
@@ -1271,7 +1271,7 @@ impl Field {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Dropped
     pub fn landed_room(&mut self, dot: Dot) {
         if let Self::Kinds(containers) = self {
             containers.landed_room(dot);

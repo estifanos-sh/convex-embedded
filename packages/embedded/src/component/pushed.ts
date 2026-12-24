@@ -108,6 +108,6 @@ export const pushedValidator = () =>
     ),
     /** docs/spec/fields/merge.yaml, Assigned */
     starts: v.optional(v.array(startValidator())),
-    /** docs/spec/sync/peers.yaml, Ranked */
+    /** docs/spec/sync/peers.yaml, Headed */
     room: v.optional(roomPushValidator()),
   });

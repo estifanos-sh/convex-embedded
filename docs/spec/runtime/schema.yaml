@@ -121,7 +121,7 @@ Versioned:
     A replicated row's reserved `embedded` field holds what the system keeps of the row in the row
     itself: its collaborative fields' version entries, which the device reads, its lineage and its
     references' lineages (fields/lineage.yaml, Inline), which a page sends, and its room units
-    (sync/peers.yaml, Ranked), which only the deployment reads, as the bytes an answer sends them
+    (sync/peers.yaml, Housed), which only the deployment reads, as the bytes an answer sends them
     in, and the digest of the room its plain unit last rendered in. The transaction that writes the row
     writes them in the same patch; no handler reads the field.
   from: [Collaborative]

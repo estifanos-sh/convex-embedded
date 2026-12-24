@@ -70,7 +70,7 @@ pub struct Placed {
     pub seed: Option<u128>,
 }
 
-/// docs/spec/sync/peers.yaml, Ranked, Indexed, Placed
+/// docs/spec/sync/peers.yaml, Tied, Indexed, Placed
 pub type Framed = (sequence::Writer, Option<u32>, Vec<u8>, Option<u128>);
 
 /// docs/spec/sync/peers.yaml, Released
@@ -241,7 +241,7 @@ impl Room {
             .into_iter()
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Floored
     #[must_use]
     pub fn summed(&self, cell: &CellKey, counted: &dyn Fn(Author) -> bool) -> i64 {
         let Some(held) = self.cells.get(cell) else {
@@ -266,7 +266,7 @@ impl Room {
             .map(|(key, _)| *key)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Floored
     #[must_use]
     pub fn render(&self, cell: &CellKey) -> Rendered {
         let Some(held) = self.cells.get(cell) else {
@@ -328,7 +328,7 @@ struct Carries {
     row: bool,
 }
 
-/// docs/spec/sync/peers.yaml, Ranked, Indexed
+/// docs/spec/sync/peers.yaml, Tied, Indexed
 type Record<'a> = (
     sequence::Writer,
     i64,

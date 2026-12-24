@@ -824,7 +824,13 @@ Inserted:
     closes, before anything is logged or answered, and a digest hashes what the row then holds, or a
     later adoption would revert the log to the insert's value (Adopted). A value the insert stored
     and nothing replaced is not stored twice, the row's plain unit among them (sync/peers.yaml,
-    Ranked). The run's write of a row it inserted works from what its insert stored and reads nothing of it, the row's `_creationTime` the one value it lacks, which only a read of the row tells: the handler's read of the row, by a get, a query or a revision, reads it once for that stamp, and the push's write of it reads it once, so a call that inserts a row and writes it reads what plain Convex's does, no more and no fewer (Hold; principles.Convex). A held field of a row the record's run inserted is bare, its row no fold takes (Born), so the run stores what its handler left of each such field as it closes, as it stores a row it inserted: the row then
+    Inserted). The run's write of a row it inserted works from what its insert stored and reads
+    nothing of it, the row's `_creationTime` the one value it lacks, which only a read of the row
+    tells: the handler's read of the row, by a get, a query or a revision, reads it once for that
+    stamp, and the push's write of it reads it once, so a call that inserts a row and writes it
+    reads what plain Convex's does, no more and no fewer (Hold; principles.Convex). A held field of
+    a row the record's run inserted is bare, its row no fold takes (Born), so the run stores what
+    its handler left of each such field as it closes, as it stores a row it inserted: the row then
     holds the record's judged value, or the push answers that field unstarted with the digest of a
     value its row never held and the device's write is lost unseen (principles.NoLoss). No verdict
     stores such a field, so a run that renders never stores it back to what its row held before a
@@ -1531,7 +1537,7 @@ Unlanded:
     of its held fields (Followed). A field a co-member's room record places into is seeded from the
     row's value so too, subject to the seed-digest check (sync/peers.yaml, Placed), and its chunks
     are asked for from that placement on, though no record of this device's waits on them
-    (sync/peers.yaml, Ranked).
+    (sync/peers.yaml, Enrolled).
     A record of a row its own writer inserted, the field holding no answer, waits for none, whether it goes in the call carrying the insert or in a later one, the insert's settlement having filed the row's mapping (storage/ids.md, Settled), so no push of the writer's waits on a read (principles.Convex): the field's first state is the seed of the value the insert stored, the one the device seeded from, and each such record goes keyed on it, carrying that value's digest as below (`lean/Embedded/Burst.lean`, `born_applied`); a plain write or another writer's start between the insert and the settle that starts the field moves that seed, and the settle refuses the records keyed on the old one (Settled), each kept as a `rejected` revision (`born_moved`, `later_head`).
     Each record keyed on the seed carries in its pair the 16 B digest of the value the seed was
     taken from, never an answer's, so a plain write that moved the row before the first answer

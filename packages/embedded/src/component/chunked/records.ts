@@ -7,7 +7,7 @@ import { Hex } from "../../lib/digest";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Tie } from "../../sequence/chunk/tie";
 import type { Prepared } from "../../../../../docs/spec/fields/log.yaml";
-import type { Ranked } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Folded } from "../../../../../docs/spec/sync/peers.yaml";
 
 export const writerTie = (writer: string): Tie => {
   const bytes = Hex.decode(writer);
@@ -22,7 +22,7 @@ const RETRACTED = 2;
 
 export interface Logged {
   readonly counter: number;
-  /** {@link Ranked} */
+  /** {@link Folded} */
   readonly record: number;
   readonly ops: readonly Edited[];
   readonly correction?: readonly Edited[];

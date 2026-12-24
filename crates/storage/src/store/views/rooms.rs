@@ -77,7 +77,7 @@ impl Rooms<'_> {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Superseded
+    /// docs/spec/sync/peers.yaml, Headed, Superseded
     pub fn pushed(&self, mutation_id: &str) -> Result<Vec<crate::room::Pushed>, StorageError> {
         self.store.read(|txn| txn.queued_frames(mutation_id))
     }

@@ -389,7 +389,7 @@ impl Fields<'_> {
         self.store.read(|txn| txn.held_waiting(names, ts))
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Enrolled
     pub fn prepare(&self, rows: &[(String, String)]) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.atomic(|| txn.held_prepare(rows)))
     }

@@ -13,7 +13,7 @@ import { Kinds } from "./kinds";
 import { EMBEDDED, Embedded } from "../schema/embedded";
 import { type Located, type Pair, Pairs } from "../schema/pairs";
 import type { Filed, Inline } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Projected, Ranked } from "../../../../docs/spec/sync/peers.yaml";
+import type { Projected, Unframed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Scope } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
 
@@ -214,7 +214,7 @@ export class Installation {
     return known === undefined ? rowId : known.room;
   }
 
-  /** {@link Projected}, {@link Ranked} */
+  /** {@link Projected}, {@link Unframed} */
   known(
     table: string,
     row: Record<string, unknown> | undefined,

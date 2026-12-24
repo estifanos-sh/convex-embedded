@@ -19,7 +19,7 @@ use crate::types::{
     RowKey, WriteBatch,
 };
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Enrolled
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlacedHeld {
     pub field: String,
@@ -27,7 +27,7 @@ pub struct PlacedHeld {
     pub writer: sequence::Writer,
 }
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Dropped
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeftHeld {
     pub field: String,
@@ -35,7 +35,7 @@ pub struct LeftHeld {
     pub landed: bool,
 }
 
-/// docs/spec/sync/peers.yaml, Released, Ranked
+/// docs/spec/sync/peers.yaml, Released, Enrolled, Dropped
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rendered {
     pub moved: bool,
@@ -616,7 +616,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/fields/log.yaml, Followed
+    /// docs/spec/sync/peers.yaml, Enrolled; docs/spec/fields/log.yaml, Followed
     pub(crate) fn held_prepare(
         &self,
         rows: &[(String, String)],
@@ -1532,7 +1532,7 @@ impl Txn<'_> {
         Ok(queued)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Folded
     pub(super) fn held_framed(&self, rows: &[HeldRow]) -> Result<Vec<Vec<u8>>, StorageError> {
         let mut holds = self.holds()?;
         self.held_open(&mut holds, rows.iter().map(|row| &row.field))?;
@@ -1555,7 +1555,7 @@ impl Txn<'_> {
         Ok(framed)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Folded
     pub(super) fn held_room_ranked(
         &self,
         held: &[HeldRow],
@@ -1585,7 +1585,7 @@ impl Txn<'_> {
             .collect())
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Enrolled
     pub(super) fn held_roomed(
         &self,
         held: &[HeldRow],
@@ -1604,7 +1604,7 @@ impl Txn<'_> {
             .collect())
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Placed
+    /// docs/spec/sync/peers.yaml, Enrolled, Placed
     pub(super) fn held_room(
         &self,
         (table, id, field): (&str, &str, &str),

@@ -7,7 +7,7 @@
 //! answers each rename with one rerun of its `open`. An answer of the untouched sheet makes one
 //! component call; an answer of the renamed sheet reads its fold units from the row it returns,
 //! held in the row's reserved field, and so reads no document more (docs/spec/runtime/schema.yaml,
-//! Versioned; docs/spec/sync/peers.yaml, Scope, Ranked; principles.Cost; owner ruling 12-10).
+//! Versioned; docs/spec/sync/peers.yaml, Scope, Housed; principles.Cost; owner ruling 12-10).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

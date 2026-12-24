@@ -216,7 +216,7 @@ Members:
     it held to push, which the deployment refuses as a retired replica's, and counts a barrier
     naming one of its frames as met; its cells placed before stay as a vanished member's do
     (Scope). No directory row verifies a room frame: the component verifies each against the key
-    the room's logs give its author (Ranked), so a device whose row a new key replaced or a
+    the room's logs give its author (Verified), so a device whose row a new key replaced or a
     `Remove` deleted still has the records it framed admitted. The directory itself needs no pin: a frame carries only rows and fields the
     deployment may read, so a device the deployment adds learns nothing it could not, and the
     account log, which it cannot write, decides who is removed. Each write or delete of a
@@ -571,7 +571,7 @@ Released:
     next, the room keeping no mirror of what the store filed: a write taken out of its cell
     keeps, until the next render, whether a landing or a take-back took it and the row or record
     it carried; and a count's cell adds over the landed copy's value the sums every record stands
-    placed with above its standing reset (Ranked; fields/conflicts.yaml, Exact); a render reads
+    placed with above its standing reset (Floored; fields/conflicts.yaml, Exact); a render reads
     and writes the store for the cells its event moved, the rows placed or taken back at them
     since their last render and the kept rows those wake, never every undecided row again, and
     walks in memory the writes placed at or taken out of a collaborative cell since its last
@@ -615,7 +615,7 @@ Released:
     pages let go or not; a row none marked that no page holds has no answer to show, so a foreign
     cell first placed there shows until a page answers it (`orders`). A room frame is decided at
     each cell by the
-    mark of the snapshot that cell landed with (Ranked) and by signed facts alone, its
+    mark of the snapshot that cell landed with (Snapshot) and by signed facts alone, its
     author's `rejected` verdict, a proof (Checked) or a `Remove`, its held fields' cells as its
     others, never by an end's history or by the writer markers below, so a
     decided frame never places again, offline or online, whoever sends it, and no own record waits
@@ -717,7 +717,7 @@ Released:
     in the transition that lands them, never before: a record it decides is in no view while the
     chunks that carry its fold are held back. On a room stream no status or marker decides a
     frame: a held field's room frame is decided as its other cells are, by the mark its field's fold
-    writes and its chunk answer carries, and the signed facts alone (Ranked), so a record the fold
+    writes and its chunk answer carries, and the signed facts alone (Marked), so a record the fold
     has not taken in places and one it took in is in the chunks, one snapshot, and it waits on no
     status offline.
     Whether a room's render stands on any row of a partition is read once, so a device that holds no
@@ -1310,7 +1310,7 @@ Room:
     adds again, or one removed and invited again, is one author at every end that verified the log
     through the anchor, a frame past the second entry a new author whose turns start again, whose
     first frame names as `prev` the store's last room frame under the author before, as a new
-    device's after a restore does (Ranked); an end that has not read a log that far holds the frame
+    device's after a restore does (Chained); an end that has not read a log that far holds the frame
     unplaced until the entry that brings its log to the anchor lands, which places it in that
     commit, or until the end holds the log read through the length the deployment last answered,
     every entry it holds verified, still short of the anchor, which refuses the frame at the end
@@ -1408,7 +1408,7 @@ Scope:
     `two_scopes_one_unit`; `lean/Embedded/RoomOrder.lean`, `two_scopes_agree`). Every write of a
     scope ranks under the scope's principal, so a floor its frames left blocks no other principal's
     write and none is ever collected: its own later frames rank above it and a concurrent one below
-    it is absorbed whole (Ranked; `lean/Embedded/RoomOrder.lean`, `roomed_floor_stands`). A fork
+    it is absorbed whole (Absorbed; `lean/Embedded/RoomOrder.lean`, `roomed_floor_stands`). A fork
     convicts its device in every scope, the account scope included (Forked): its own account
     removes it (sync/keys.yaml, Leave), and its unsent writes are refused as a
     retired replica's and kept `rejected`. Two things alone differ by scope, each one
@@ -1461,243 +1461,324 @@ Ranked:
   rule: >-
     A room row's writes, every member's and this end's own and its own principal's devices' alike,
     place from room frames alone (Projected), online and offline, and rank in the row's room by
-    `(era, depth, room author, room turn, op index)`. A room chain is one room author's frames
-    (Forked): a room frame goes only once durable (storage/durability.md, Marker), so the store's
-    author continues its turns across its writers, two stores never share a device key, and a store
-    a restore brings back under its key resumes past every turn it sent where its host keeps a
-    marker no backup holds (sync/keys.yaml, Slot), so no honest author writes two frames at one
-    turn; elsewhere a restore that resumes an older turn is one device running twice (Forked). A record's room frame
-    is built and signed in the commit of its write and takes no stamp (Stamp): its header holds its room author, its room turn, its anchor (Room) with the audience
-    log's 32-byte chain digest at it, its era, the digest of its body, its principal's `(writer, counter)`, whether the record is whole, writing beyond standing plain cells of existing rows (an insert, a delete, a schedule or its cancel, an upload, a stored file or its delete, a held or collaborative field, a count), the record's id with the digest of
-    each of its parts (Placed), the membership deletes it carries (Room; sync/keys.yaml, Added), and
-    at most two references: `prev`, its author's previous room frame, and `top`, the deepest frame
-    of its era its author knew as it wrote, one it placed, one of its own or a cell's
-    source in the answer it held. A reference is the named header's own `(room author, room turn,
-    digest, era, depth)`, 60 B, copied from the header or from the answer's source, which carries the
-    same fields, so a frame known only as a source names the era it is in and its namer needs no
-    header to state it (`lean/Embedded/RoomOrder.lean`, `p2_unconvicted`). A frame's era is
-    `(successions, removals)`: the successions the `Succeeds` of the log its anchor is on states
-    (sync/keys.yaml, Succeeded), 0 on a row's first root, then the `Remove`s of that log, which a
-    succession starts again from 0, so an end that first met the row past a succession and one that
-    witnessed it state one era; an end checks it against the log it holds that far where that log's
-    digest there is the header's (Room; Checked), a frame on a root before the first it holds
-    refused as one past a log it holds whole, and the deployment admits a pushed frame only where
-    it is the era its audience log states at the anchor, the successions its `Succeeds` states,
-    admitted only one past its predecessor's, and the log's ordered `Remove`s before the anchor,
-    so no member's forged era raises a synthesized source's. The signing key and era a header's
-    room, anchor, log digest, account and device name are fixed by the logs that digest chains
-    (Room), so the deployment keeps on its writer's admission row the ones its last frame verified
-    and reads the keyrings again only for a header naming others (principles.Cost). Eras compare by successions, then removals, so a frame anchored past a
-    succession stands above every frame before it, whatever count the old log reached, and an era's
-    place among the eras its room passed through keeps that order (`place_mono`), the count every
-    theorem below reads. Its depth is one past the greatest depth its references carry in its own
-    era, a reference of an earlier era counting 0. So a frame's
-    rank is a function of its header alone, derived once and alike at every end
-    (`depth_frame_only`); a well-formed frame stands above every
-    frame it truly names, in one era by depth and across a `Remove` or a succession by the era
-    (`named_above`), so a write made after its author placed, wrote or was answered another stands
-    above it at every end and in every arrival order (`knew_above`); and a `Remove` or a succession
-    restarts the rank space, whatever depth the removed author reached (`removal_restarts`). The first frame of a
-    new room author, one a re-key or a second invitation makes new (Room) or a new device's after a
-    restore (sync/keys.yaml, Slot), names as `prev` its store's last room frame under the author
-    before, a plain reference, so a store's later write outranks its earlier ones across both. An
-    honest end names no frame of its own era at or past depth 2^62, so honest depth never
-    passes it and its u64 never fills (`honest_bounded`). The deployment's answer brings, with each
-    room cell, its source: the reference of the record whose write it holds, or, for a write no
-    room frame made, a synthesized reference naming the reserved room author 0, which no member's
-    is (a room author's places count from 1), the committing record's counter as its turn, 0 for
-    the deployment's own mutation, which no device record carries, its digest under the domain
-    `sync/room-source` over that record's writer and counter, or, for the deployment's own, over
-    the unit's name, the era it states and each cell it writes with the source that cell held
-    before, which no later write of the unit holds again, so apart from every room frame's, from
-    every source the unit held and from every source of another era, and alike in every row whose
-    unit held the same, as a record's is in every row it writes,
-    so a run renders such rows' units once, the greatest era the unit's sources and the references its render took in name, which
-    is never above the era at its commit, so no frame written after it ranks below it for its era,
-    and one depth above the source it replaced in that era, 1 where it replaced none of it, which a
-    namer copies as any source, which convicts no one and which moves no mark
-    (`honest_unconvicted`, `synth_unconvicted`): the render that writes a unit names it, the push
-    of a record with no frame of the row's room, the deployment's own mutation, and the fold of a
-    field-log or held field whose last record no frame made, so every cell of a room
-    row has a source; an answer carries a row's distinct sources once, each cell naming its own by
-    index. The deployment's own mutation judges a row by the room its run leaves it in against the
-    room it found it in, never by those between, and then each cell it writes by the source that
-    cell
-    held: in another room every written cell takes the synthesized one, which writes the row anyway,
-    and in the same room only a written cell that held none does (a row it inserted in one write
-    takes them once its id is known). A source so kept ranks that write as the write it replaced: a
-    frame above that one stands above it, one at or below
-    stands only as an undecided whole record does over any landed source (`whole_under_source`),
-    and an end that lands it shows it at that floor alike; so a run that writes only sourced cells
-    of standing plain fields and leaves their row in the room it found it in writes what plain
-    Convex writes and leaves the unit it found (principles.Cost). Each fold unit of a room row, its
-    plain fields, which the push
-    that writes them renders, and each collaborative field, which its fold renders
-    (fields/sequencer.yaml, Lag; fields/merge.yaml, Holds), lives in the row's reserved field
-    (runtime/schema.yaml, Versioned), so an answer reads a row's units from the row it returns and
-    a page of rows costs no read beyond its rows; it keeps beside its cells' sources one mark
-    a `(scope, author)` whose record it took in (Scope): one past the greatest room turn of that
-    author's records
-    its render took in, applied or refused, so a frame of that author is decided at the unit's
-    cells exactly when its turn is below the unit's mark, none where the unit holds no mark of its
-    `(scope, author)`. The transaction that renders the unit writes its marks: the push of a record that
-    renders in its own transaction, the settle of a deferred one (fields/log.yaml, Hold), the
-    fold of a held field; each writes the unit's row anyway, so a mark contends for no document its
+    `(era, depth, room author, room turn, op index)`. This end's own record of a room row ranks so
+    too from the commit that frames it, never by its session's stamp or chain, so one write takes
+    one rank at every end and at the deployment. A frame's depth is one past the greatest depth its
+    references carry in its own era, a reference of an earlier era counting 0. So a frame's rank is
+    a function of its header alone, derived once and alike at every end (`depth_frame_only`); a
+    well-formed frame stands above every frame it truly names, in one era by depth and across a
+    `Remove` or a succession by the era (`named_above`), so a write made after its author placed,
+    wrote or was answered another stands above it at every end and in every arrival order
+    (`knew_above`); and a `Remove` or a succession restarts the rank space, whatever depth the
+    removed author reached (`removal_restarts`). An honest end names no frame of its own era at or
+    past depth 2^62, so honest depth never passes it and its u64 never fills (`honest_bounded`). A
+    room record's place in the fold is its room rank `(era, depth, author, turn)` spelled big-endian
+    across four words that compare as the spelling does: successions and removals the first word,
+    the depth's high 32 bits the second, its low 30 bits, the account and the device's high 2 bits
+    the third, the device's low 30 bits and the turn the last, which stays below 2^62.
+  from: [Headed, Eras, Projected, principles.Convex, principles.Deterministic]
+
+Chained:
+  rule: >-
+    A room chain is one room author's frames (Forked): a room frame goes only once durable
+    (storage/durability.md, Marker), so the store's author continues its turns across its writers,
+    two stores never share a device key, and a store a restore brings back under its key resumes
+    past every turn it sent where its host keeps a marker no backup holds (sync/keys.yaml, Slot), so
+    no honest author writes two frames at one turn; elsewhere a restore that resumes an older turn
+    is one device running twice (Forked). The first frame of a new room author, one a re-key or a
+    second invitation makes new (Room) or a new device's after a restore (sync/keys.yaml, Slot),
+    names as `prev` its store's last room frame under the author before, a plain reference, so a
+    store's later write outranks its earlier ones across both.
+  from: [Forked, principles.NoLoss]
+
+Headed:
+  rule: >-
+    A record's room frame is built and signed in the commit of its write and takes no stamp (Stamp):
+    its header holds its room author, its room turn, its anchor (Room) with the audience log's
+    32-byte chain digest at it, its era, the digest of its body, its principal's `(writer,
+    counter)`, whether the record is whole, writing beyond standing plain cells of existing rows (an
+    insert, a delete, a schedule or its cancel, an upload, a stored file or its delete, a held or
+    collaborative field, a count), the record's id with the digest of each of its parts (Placed),
+    the membership deletes it carries (Room; sync/keys.yaml, Added), and at most two references:
+    `prev`, its author's previous room frame, and `top`, the deepest frame of its era its author
+    knew as it wrote, one it placed, one of its own or a cell's source in the answer it held. A
+    reference is the named header's own `(room author, room turn, digest, era, depth)`, 60 B, copied
+    from the header or from the answer's source, which carries the same fields, so a frame known
+    only as a source names the era it is in and its namer needs no header to state it
+    (`lean/Embedded/RoomOrder.lean`, `p2_unconvicted`).
+  from: [Room, Placed, Stamp, Chained]
+  source:
+    - name: Kleppmann, Making CRDTs Byzantine Fault Tolerant (2022)
+      what: an operation names the hashes of its predecessors, so every claim about its causal past is checked
+      url: https://martin.kleppmann.com/papers/bft-crdt-papoc22.pdf
+
+Eras:
+  rule: >-
+    A frame's era is `(successions, removals)`: the successions the `Succeeds` of the log its anchor
+    is on states (sync/keys.yaml, Succeeded), 0 on a row's first root, then the `Remove`s of that
+    log, which a succession starts again from 0, so an end that first met the row past a succession
+    and one that witnessed it state one era; an end checks it against the log it holds that far
+    where that log's digest there is the header's (Room; Checked), a frame on a root before the
+    first it holds refused as one past a log it holds whole, and the deployment admits a pushed
+    frame only where it is the era its audience log states at the anchor, the successions its
+    `Succeeds` states, admitted only one past its predecessor's, and the log's ordered `Remove`s
+    before the anchor, so no member's forged era raises a synthesized source's. The signing key and
+    era a header's room, anchor, log digest, account and device name are fixed by the logs that
+    digest chains (Room), so the deployment keeps on its writer's admission row the ones its last
+    frame verified and reads the keyrings again only for a header naming others (principles.Cost).
+    Eras compare by successions, then removals, so a frame anchored past a succession stands above
+    every frame before it, whatever count the old log reached, and an era's place among the eras its
+    room passed through keeps that order (`place_mono`), the count the rank theorems read (Ranked).
+  from: [Room, Headed, principles.Deterministic, principles.Cost]
+
+Sourced:
+  rule: >-
+    The deployment's answer brings, with each room cell, its source: the reference of the record
+    whose write it holds, or, for a write no room frame made, a synthesized reference (Synthesized).
+    The render that writes a unit names a synthesized one: the push of a record with no frame of the
+    row's room, the deployment's own mutation, and the fold of a field-log or held field whose last
+    record no frame made, so every cell of a room row has a source. An answer carries a row's
+    distinct sources once, each cell naming its own by index.
+  from: [Ranked, principles.Deterministic]
+
+Synthesized:
+  rule: >-
+    A synthesized reference names the reserved room author 0, which no member's is (a room author's
+    places count from 1), and takes as its turn the committing record's counter, 0 for the
+    deployment's own mutation, which no device record carries. Its digest is under the domain
+    `sync/room-source` over that record's writer and counter, or, for the deployment's own, over the
+    unit's name, the era it states and each cell it writes with the source that cell held before,
+    which no later write of the unit holds again, so apart from every room frame's, from every
+    source the unit held and from every source of another era, and alike in every row whose unit
+    held the same, as a record's is in every row it writes, so a run renders such rows' units once.
+    It states the greatest era the unit's sources and the references its render took in name, which
+    is never above the era at its commit, so no frame written after it ranks below it for its era.
+    Its depth is one above the source it replaced in that era, 1 where it replaced none of it. A
+    namer copies it as any source, it convicts no one and it moves no mark (`honest_unconvicted`,
+    `synth_unconvicted`).
+  from: [Sourced, principles.Deterministic]
+
+Unframed:
+  rule: >-
+    The deployment's own mutation judges a row by the room its run leaves it in against the room it
+    found it in, never by those between, and then each cell it writes by the source that cell held:
+    in another room every written cell takes the synthesized one, which writes the row anyway, and
+    in the same room only a written cell that held none does (a row it inserted in one write takes
+    them once its id is known). A source so kept ranks that write as the write it replaced: a frame
+    above that one stands above it, one at or below stands only as an undecided whole record does
+    over any landed source (`whole_under_source`), and an end that lands it shows it at that floor
+    alike; so a run that writes only sourced cells of standing plain fields and leaves their row in
+    the room it found it in writes what plain Convex writes and leaves the unit it found
+    (principles.Cost).
+  from: [Synthesized, mutations/settlement.Written, principles.Convex, principles.Cost]
+
+Housed:
+  rule: >-
+    Each fold unit of a room row, its plain fields, which the push that writes them renders, and
+    each collaborative field, which its fold renders (fields/sequencer.yaml, Lag; fields/merge.yaml,
+    Holds), lives in the row's reserved field (runtime/schema.yaml, Versioned), so an answer reads a
+    row's units from the row it returns and a page of rows costs no read beyond its rows.
+  from: [Sourced, principles.Cost]
+
+Marked:
+  rule: >-
+    A fold unit of a room row keeps beside its cells' sources one mark a `(scope, author)` whose
+    record it took in (Scope): one past the greatest room turn of that author's records its render
+    took in, applied or refused, so a frame of that author is decided at the unit's cells exactly
+    when its turn is below the unit's mark, none where the unit holds no mark of its `(scope,
+    author)`. The transaction that renders the unit writes its marks: the push of a record that
+    renders in its own transaction, the settle of a deferred one (fields/log.yaml, Hold), the fold
+    of a held field; each writes the unit's row anyway, so a mark contends for no document its
     render does not already write, and a deferred record's push, which renders nothing, moves none.
-    The plain unit of a row a record's run inserts where the row's room is known before its id is
-    rendered by the run from the record's own frames as the crossing would, the one `UnitRow` over
-    no unit the row held, and stored by the insert, so the row is written once, as plain Convex's
-    insert is (principles.Cost); the crossing renders the plain unit of a row the record inserted
-    only where that unit names no source for a cell the record wrote (a row whose room is its id, a
-    cell a later write of the run added, a row a nested call wrote), as it renders any written
-    row, and a frame it refuses refuses the push, so no row keeps a render of a frame it refused.
-    A nested call's run names each room row it wrote with its cells, its room and the units and
-    placed room it left, and its caller takes them in the order its calls joined: a later write's
-    room, units and placed room stand over an earlier one's, its caller's own among them, and
-    its cells add to theirs, so a row a nested call alone wrote is placed as one its caller wrote;
-    a call rolled back before joining (mutations/nested.yaml, Rollback) committed nothing and names
-    nothing, and one that wrote no room row names none, so it costs its caller nothing.
+    A unit takes each author's records in turn order, for a store pushes its records in counter
+    order and a unit renders its log in the order of their pushes (fields/sequencer.yaml, Lag), so
+    the mark is exact with no other state (`fold_in_order`). No subscription, cursor or room-wide
+    row carries a mark: a landing costs the marks of the rows it lands, a unit's distinct room
+    authors, and a room commit reruns only the queries that read what it wrote. A record its removed
+    author never pushed is decided by the ordered `Remove` (Room), never by a mark.
+  from: [Housed, Scope, principles.Deterministic]
+
+Snapshot:
+  rule: >-
     The answer carries each unit's marks with its cells, a held field's with its chunks, so a cell's
     content and the marks that judge it are one snapshot by construction: a committed record no
-    render has taken in is neither in the content nor below the mark and adds once offline, over
-    the content, as one taken in adds once, in it (`lean/Embedded/RoomOrder.lean`,
-    `counter_exact`, where a mark that moved at admission hid a deferred `+1` committed and not yet
-    settled). A unit takes each author's records in turn order, for a store pushes its records in
-    counter order and a unit renders its log in the order of their pushes (fields/sequencer.yaml,
-    Lag), so the mark is exact with no other state (`fold_in_order`). No subscription, cursor or
-    room-wide row carries a mark: a landing costs the marks of the rows it lands, a unit's distinct
-    room authors, and a room commit reruns only the queries that read what it wrote. A record its
-    removed author never pushed is decided by the ordered `Remove` (Room), never by a mark. An end
+    render has taken in is neither in the content nor below the mark and adds once offline, over the
+    content, as one taken in adds once, in it (`lean/Embedded/RoomOrder.lean`, `counter_exact`,
+    where a mark that moved at admission hid a deferred `+1` committed and not yet settled). An end
     judges each frame at each cell against the marks of the snapshot that cell landed with, kept
     with the cell as its content is, so no sum is hidden or counted twice
     (`lean/Embedded/RoomSwitch.lean`, `same_snapshot_once`, where two snapshots hide one,
     `thru_ahead_hides`, or count it twice, `thru_behind_doubles`), and two ends that landed one
     snapshot hold one decided set whatever each read before (`lean/Embedded/RoomOrder.lean`,
-    `p4_history_free`, `p4_per_cell`). The component files a record's room records once, in the
-    call that admits its counter: no stale, held or again judgment files a frame, and a refusal
-    admits its counter filing none (sync/push.yaml, Refused). No later call admits that counter again: a
-    resend of it is answered from its receipt (mutations/admission.yaml, Resend), a store reset
-    replaying it under its claim meets that receipt too, for the deployment's reset keeps every
-    admission and its counters (sync/reset.md, Kept), and a retirement ends the admission row in
-    place (mutations/admission.yaml, Retired). So admitting a frame reads no room record, and a
-    frame sent twice in one push is filed once. The component keeps each room record's reference beside its run, 60 B,
-    read from the header the push carries, never from the pusher's word: it admits a frame only
-    where the header names the pushing record, its writer and counter the record's, and the key
-    the room's logs give the header's author signed it, the account the audience log's entry at
-    the author's account place, at or before the anchor whose entry digest is the header's, admits,
-    and the device that account's log seats at its device place (Room), never the directory's
-    current row, and refuses the record `EMBEDDED_INVALID_ARGUMENT` otherwise; the logs are
-    append-only, so a device whose row a restore's new key replaced, a `Remove` deleted or a
-    conviction ended still has the records it framed admitted (sync/keys.yaml, Slot), and no
-    member's frame sets another's mark. Its fold of a field-log
-    field and a row's plain fields is unchanged (fields/conflicts.yaml, Framed): online the commit
-    order rules (Released), and admission gains only Superseded. A held field's fold ranks each
-    op of a record a room frame made by that frame's rank, its frame of the row's room for a
-    record framing two rooms, the room's order standing where a
-    session's `(stamp, chain)` does, under the room's principal, the first 8 bytes of the digest
-    under the domain `sync/room-rank` over the room's id, which no partition's is: every room write
-    of the row compares as one principal's, so a keyed entry's floor is the room rank of the write
-    it holds and a write ranked at or below it is no work, in any commit order
-    (`lean/Embedded/RoomOrder.lean`, `step_resets_comm`, `held_agree`); a record no frame made folds
-    at its session's rank, another principal's. Offline an end files each held record another
-    device's frame carries, its own account's other devices' among them, its writer, its counter
-    and its rows, its writers spelled by tie (a room writer's place in the field is its tie alone,
-    a session member's writer's too, whose place no co-member's session seats, and an end reads its
-    own writers back by their ties), once, as a room record of the field's held engine, ranked by
-    its frame's rank under the room's principal, and folded over the landed chunks as a session
-    member's record is (Placed): a sibling's session frame reaching the end first places it for
-    the session, and its room frame then takes it over, a session frame of a record the field
-    holds from a room frame placing nothing, so the record is held once, ranked by the room,
-    whichever frame came first. No status or marker holds it out, and it leaves only when the
-    room decides its write at the field's cell (a landing's marks, a verdict, a `Remove` or a cut)
-    or a switched row shows this end's own writes alone (Released). Each room record so filed
-    registers with the replication driver's held state as a session member's placed record does
-    (Placed), at its placement and again at the store's open, so the field is held whether or not
-    this end ever wrote it: the placement starts following the field and reading its canonical
-    chunks from the deployment (fields/log.yaml, Followed, Unlanded), and a disclosure or a room's
-    opening starts none. A record placed before those
-    chunks land follows them from its placement and folds over them once they land, over the
-    field's row as it stood only until then, with the seed-digest check unchanged (Placed). Its frame
-    names, beside its writer, the index the field's dictionary gave that writer where its author's
-    view holds one, and an end holding that writer under no index takes it before the rows
-    unframe, renaming its view where it stands (Indexed), so the record's ids and keys name the
-    landed items as the deployment's chunks do, offline as online; online the held state reads the
-    status of each room writer the field holds under no index and takes the index it names, as it
-    does a session member's (Indexed), and reads no other fact of it: no status, marker or push
-    counter decides a room record. The room hands the held state each record it decided: one a
-    verdict, a `Remove`, a conviction or a cut took back leaves at once, for no chunks will hold
-    it; one the marks of a landing decided, or a switch held out, leaves in the transition whose
-    chunks, read at or past the commit that told it, land, or at once where the deployment refuses
-    the field's chunks, the held state asking the chunks again while one waits, so a held cell's
-    frames are judged by the marks of the snapshot its chunks landed with and the view moves from
-    the record over the older chunks to the chunks holding it in one commit, never through a render
-    holding neither (principles.Deterministic). This end's own record of a room
-    row ranks so too from the commit that frames it, never by its session's stamp or chain, so
-    one write takes one rank at every end and at the deployment. Offline a cell folds the frames this end places at it sorted by rank over the
-    answer, the end keeping a row's shown cells in rank order, each placed by its rank
-    (`lean/Embedded/RoomSwitch.lean`, `place_sorted`, `run_sorted`); the fold's result is the
-    cell's standing reset, the greatest placed reset above its floor that the record floor below
-    leaves, with the sums ranked above it, every placed sum where none stands, so a render walks
-    no sum and its cost is flat in the frames the end holds. The record floor absorbs a placed
-    frame a source outranks at any cell it resets, that cell's snapshot leaving it undecided, at
-    every cell it resets, exactly where its header states it is not whole, the one kind the
-    deployment can refuse as superseded (Superseded); every other placed frame stands over its
-    cells' landed sources until decided (`lean/Embedded/RoomOrder.lean`, `whole_under_source`), so a whole record's insert and overwrites show together,
-    never a part of it standing in for the record until an answer swaps it
-    (principles.Deterministic). Any other reset ranked at or below the cell's
-    floor, its source's rank or the greatest placed reset's above it, is absorbed, one above it is
-    the new floor, and a sum always adds, for under Convex's order it commits after everything the
-    answer holds. So two ends holding one answer and one set of frames
-    render one value on every cell, in any arrival order, forks among them, with no hypothesis on
-    which frames arrive in which order (`lean/Embedded/RoomOrder.lean`, `agree`, `agree_hold`); an
-    own record's author shows its own write, once its push is answered, from the row's landed
-    copy, the deployment's row where the answer carries it and otherwise the settlement's answer
-    advanced by the plain fields the record's run wrote (sync/pages.yaml, Applied, Rejected), so
-    the room absorbing that record at a cell an outranking source holds never reaches what its
-    author sees; a placed record enters the fold
-    of every cell it resets or of none, so no source tears it (`record_floor`), and two records
-    never split two cells, one shown on each (`record_whole`). Whole records hold within one room, for no rank crosses rooms: a record writing two
-    rooms can show in one room's offline view and not in the other's, and a record a newer snapshot
-    of one row decided and an older one of another row did not shows on the older row until that
-    row's next landing. Neither shows a stand-in: a record the deployment applied is the
-    deployment's, so the older row's next landing shows it as it stands and no device sees a
-    difference; one it refused leaves at that landing, as a refused write's rows go back to the
-    deployment's answer and Convex's own client rolls an optimistic write back when its mutation
-    fails (principles.Convex, principles.NoLoss; sync/pages.yaml, Rejected). A
-    device lands the units an answer's change carries with its row (sync/pages.yaml, Lean) by the
-    row's name in each room its store's image of the row
-    names; units for a row its store holds no image of yet, or no room it holds names, are kept by
-    the row's name, the latest answer's of each unit, and land in the turn the row lands or a room
-    is seated: a wait on that event, never a drop, so a frame the marks decide never stays
-    undecided offline beside the landed row that counts it. A unit's landing is kept with the room's
-    frames in the turn it lands, and a reopen lands it again in its place among them (Forked), so
-    the marks that decided a frame decide it after a restart too.
-    A room record's place in the fold is its room rank `(era, depth, author, turn)` spelled
-    big-endian across four words that compare as the spelling does: successions and removals the
-    first word, the depth's high 32 bits the second, its low 30 bits, the account and the device's
-    high 2 bits the third, the device's low 30 bits and the turn the last, which stays below 2^62.
-  from:
-    [
-      Room,
-      Scope,
-      Placed,
-      Projected,
-      Released,
-      Stamp,
-      Forked,
-      fields/conflicts.Framed,
-      mutations/settlement.Written,
-      sync/pages.Applied,
-      sync/pages.Rejected,
-      principles.Convex,
-      principles.Deterministic,
-      principles.NoLoss,
-      principles.Cost,
-    ]
-  source:
-    - name: Kleppmann, Making CRDTs Byzantine Fault Tolerant (2022)
-      what: an operation names the hashes of its predecessors, so every claim about its causal past is checked
-      url: https://martin.kleppmann.com/papers/bft-crdt-papoc22.pdf
+    `p4_history_free`, `p4_per_cell`).
+  from: [Marked, principles.Deterministic]
+
+Inserted:
+  rule: >-
+    The plain unit of a row a record's run inserts where the row's room is known before its id is
+    rendered by the run from the record's own frames as the crossing would, the one `UnitRow` over
+    no unit the row held, and stored by the insert, so the row is written once, as plain Convex's
+    insert is (principles.Cost); the crossing renders the plain unit of a row the record inserted
+    only where that unit names no source for a cell the record wrote (a row whose room is its id, a
+    cell a later write of the run added, a row a nested call wrote), as it renders any written row,
+    and a frame it refuses refuses the push, so no row keeps a render of a frame it refused.
+  from: [Housed, Marked, principles.Convex, principles.Cost]
+
+Joined:
+  rule: >-
+    A nested call's run names each room row it wrote with its cells, its room and the units and
+    placed room it left, and its caller takes them in the order its calls joined: a later write's
+    room, units and placed room stand over an earlier one's, its caller's own among them, and its
+    cells add to theirs, so a row a nested call alone wrote is placed as one its caller wrote; a
+    call rolled back before joining (mutations/nested.yaml, Rollback) committed nothing and names
+    nothing, and one that wrote no room row names none, so it costs its caller nothing.
+  from: [Housed, principles.Cost]
+
+Filed:
+  rule: >-
+    The component files a record's room records once, in the call that admits its counter: no stale,
+    held or again judgment files a frame, and a refusal admits its counter filing none
+    (sync/push.yaml, Refused). No later call admits that counter again: a resend of it is answered
+    from its receipt (mutations/admission.yaml, Resend), a store reset replaying it under its claim
+    meets that receipt too, for the deployment's reset keeps every admission and its counters
+    (sync/reset.md, Kept), and a retirement ends the admission row in place
+    (mutations/admission.yaml, Retired). So admitting a frame reads no room record, and a frame sent
+    twice in one push is filed once.
+  from: [Headed, principles.NoLoss]
+
+Verified:
+  rule: >-
+    The component keeps each room record's reference beside its run, 60 B, read from the header the
+    push carries, never from the pusher's word: it admits a frame only where the header names the
+    pushing record, its writer and counter the record's, and the key the room's logs give the
+    header's author signed it, the account the audience log's entry at the author's account place,
+    at or before the anchor whose entry digest is the header's, admits, and the device that
+    account's log seats at its device place (Room), never the directory's current row, and refuses
+    the record `EMBEDDED_INVALID_ARGUMENT` otherwise; the logs are append-only, so a device whose
+    row a restore's new key replaced, a `Remove` deleted or a conviction ended still has the records
+    it framed admitted (sync/keys.yaml, Slot), and no member's frame sets another's mark. The
+    component's fold of a field-log field and a row's plain fields is unchanged
+    (fields/conflicts.yaml, Framed): online the commit order rules (Released), and admission gains
+    only Superseded.
+  from: [Headed, Filed, fields/conflicts.Framed, principles.NoLoss]
+
+Folded:
+  rule: >-
+    A held field's fold ranks each op of a record a room frame made by that frame's rank, its frame
+    of the row's room for a record framing two rooms, the room's order standing where a session's
+    `(stamp, chain)` does, under the room's principal, the first 8 bytes of the digest under the
+    domain `sync/room-rank` over the room's id, which no partition's is: every room write of the row
+    compares as one principal's, so a keyed entry's floor is the room rank of the write it holds and
+    a write ranked at or below it is no work, in any commit order (`lean/Embedded/RoomOrder.lean`,
+    `step_resets_comm`, `held_agree`); a record no frame made folds at its session's rank, another
+    principal's.
+  from: [Ranked, Verified, fields/conflicts.Framed]
+
+Enrolled:
+  rule: >-
+    Offline an end files each held record another device's frame carries, its own account's other
+    devices' among them, its writer, its counter and its rows, its writers spelled by tie (a room
+    writer's place in the field is its tie alone, a session member's writer's too, whose place no
+    co-member's session seats, and an end reads its own writers back by their ties), once, as a room
+    record of the field's held engine, ranked by its frame's rank under the room's principal, and
+    folded over the landed chunks as a session member's record is (Placed): a sibling's session
+    frame reaching the end first places it for the session, and its room frame then takes it over, a
+    session frame of a record the field holds from a room frame placing nothing, so the record is
+    held once, ranked by the room, whichever frame came first. No status or marker holds such a
+    record out, and it leaves only when the room decides its write at the field's cell (a landing's
+    marks, a verdict, a `Remove` or a cut) or a switched row shows this end's own writes alone
+    (Released). Each room record so filed registers with the replication driver's held state as a
+    session member's placed record does (Placed), at its placement and again at the store's open, so
+    the field is held whether or not this end ever wrote it: the placement starts following the
+    field and reading its canonical chunks from the deployment (fields/log.yaml, Followed,
+    Unlanded), and a disclosure or a room's opening starts none. A record placed before those chunks
+    land follows them from its placement and folds over them once they land, over the field's row as
+    it stood only until then, with the seed-digest check unchanged (Placed).
+  from: [Folded, Placed, principles.NoLoss]
+
+Tied:
+  rule: >-
+    A filed record's frame names, beside its writer, the index the field's dictionary gave that
+    writer where its author's view holds one, and an end holding that writer under no index takes it
+    before the rows unframe, renaming its view where it stands (Indexed), so the record's ids and
+    keys name the landed items as the deployment's chunks do, offline as online; online the held
+    state reads the status of each room writer the field holds under no index and takes the index it
+    names, as it does a session member's (Indexed), and reads no other fact of it: no status, marker
+    or push counter decides a room record.
+  from: [Enrolled, Indexed]
+
+Dropped:
+  rule: >-
+    The room hands the held state each record it decided: one a verdict, a `Remove`, a conviction or
+    a cut took back leaves at once, for no chunks will hold it; one the marks of a landing decided,
+    or a switch held out, leaves in the transition whose chunks, read at or past the commit that
+    told it, land, or at once where the deployment refuses the field's chunks, the held state asking
+    the chunks again while one waits, so a held cell's frames are judged by the marks of the
+    snapshot its chunks landed with and the view moves from the record over the older chunks to the
+    chunks holding it in one commit, never through a render holding neither
+    (principles.Deterministic).
+  from: [Enrolled, Snapshot, principles.Deterministic]
+
+Floored:
+  rule: >-
+    Offline a cell folds the frames this end places at it sorted by rank over the answer, the end
+    keeping a row's shown cells in rank order, each placed by its rank
+    (`lean/Embedded/RoomSwitch.lean`, `place_sorted`, `run_sorted`); the fold's result is the cell's
+    standing reset, the greatest placed reset above its floor that the record floor (Absorbed)
+    leaves, with the sums ranked above it, every placed sum where none stands, so a render walks no
+    sum and its cost is flat in the frames the end holds. Any other reset ranked at or below the
+    cell's floor, its source's rank or the greatest placed reset's above it, is absorbed, one above
+    it is the new floor, and a sum always adds, for under Convex's order it commits after everything
+    the answer holds.
+  from: [Ranked, Sourced, principles.Convex, principles.Deterministic]
+
+Absorbed:
+  rule: >-
+    The record floor absorbs a placed frame a source outranks at any cell it resets, that cell's
+    snapshot leaving it undecided, at every cell it resets, exactly where its header states it is
+    not whole, the one kind the deployment can refuse as superseded (Superseded); every other placed
+    frame stands over its cells' landed sources until decided (`lean/Embedded/RoomOrder.lean`,
+    `whole_under_source`), so a whole record's insert and overwrites show together, never a part of
+    it standing in for the record until an answer swaps it (principles.Deterministic).
+  from: [Floored, principles.Deterministic]
+
+Agreed:
+  rule: >-
+    Two ends holding one answer and one set of frames render one value on every cell, in any arrival
+    order, forks among them, with no hypothesis on which frames arrive in which order
+    (`lean/Embedded/RoomOrder.lean`, `agree`, `agree_hold`); an own record's author shows its own
+    write, once its push is answered, from the row's landed copy, the deployment's row where the
+    answer carries it and otherwise the settlement's answer advanced by the plain fields the
+    record's run wrote (sync/pages.yaml, Applied, Rejected), so the room absorbing that record at a
+    cell an outranking source holds never reaches what its author sees.
+  from: [Absorbed, sync/pages.Applied, sync/pages.Rejected]
+  lean: [Embedded.RoomOrder.agree, Embedded.RoomOrder.agree_hold]
+
+Whole:
+  rule: >-
+    A placed record enters the fold of every cell it resets or of none, so no source tears it
+    (`record_floor`), and two records never split two cells, one shown on each (`record_whole`).
+    Whole records hold within one room, for no rank crosses rooms: a record writing two rooms can
+    show in one room's offline view and not in the other's, and a record a newer snapshot of one row
+    decided and an older one of another row did not shows on the older row until that row's next
+    landing. Neither shows a stand-in: a record the deployment applied is the deployment's, so the
+    older row's next landing shows it as it stands and no device sees a difference; one it refused
+    leaves at that landing, as a refused write's rows go back to the deployment's answer and
+    Convex's own client rolls an optimistic write back when its mutation fails (principles.Convex,
+    principles.NoLoss; sync/pages.yaml, Rejected).
+  from: [Absorbed, sync/pages.Rejected, principles.Convex, principles.NoLoss]
+
+Landed:
+  rule: >-
+    A device lands the units an answer's change carries with its row (sync/pages.yaml, Lean) by the
+    row's name in each room its store's image of the row names; units for a row its store holds no
+    image of yet, or no room it holds names, are kept by the row's name, the latest answer's of each
+    unit, and land in the turn the row lands or a room is seated: a wait on that event, never a
+    drop, so a frame the marks decide never stays undecided offline beside the landed row that
+    counts it. A unit's landing is kept with the room's frames in the turn it lands, and a reopen
+    lands it again in its place among them (Forked), so the marks that decided a frame decide it
+    after a restart too.
+  from: [Snapshot, Forked, principles.NoLoss]
 
 Checked:
   rule: >-
@@ -1707,7 +1788,7 @@ Checked:
     `rev3_waits_now_places`), and it stays placed until the answer or a signed fact decides it or a
     proof cuts it (`placed_stays`); the one wait is for the audience log to reach its anchor (Room).
     Wherever an end holds a header a reference names by digest, the reference is checked against it
-    (Ranked). Each of these is a proof against the frame's chain that needs no one's word: a
+    (Headed). Each of these is a proof against the frame's chain that needs no one's word: a
     reference that is not its named held header's own; two headers of one room author at one turn,
     or one and the author's next whose stated chain the first does not continue (Forked); a body
     inserting a row under an id prefix not its header writer's (fields/ids.yaml, Prefix); a header
@@ -1730,7 +1811,7 @@ Checked:
     the chain's frames from the proof's turn on (Forked). An honest device is convicted nowhere,
     whatever the others send (`honest_unconvicted`): it signs one frame a turn, for a room frame
     goes only once durable, its key is its store's alone, and a store a restore brings back resumes
-    past its sent turns where its host keeps a marker no backup holds (Ranked; sync/keys.yaml,
+    past its sent turns where its host keeps a marker no backup holds (Chained; sync/keys.yaml,
     Slot), and a reference is copied whole from the header or the source that states it, its era
     included, a synthesized
     source's reserved author among them (`synth_unconvicted`). Where every reference an end holds is
@@ -1761,10 +1842,11 @@ Checked:
     holds never ends (`rev3_waits_now_places`). The window needs a member to lie, shows only offline
     and loses no write; a membership delete held offline withholds from the liar at once
     (sync/keys.yaml, Added) but restarts no rank space, for a frame's era is the ordered log's at
-    its anchor (Ranked).
+    its anchor (Eras).
   from:
     [
-      Ranked,
+      Headed,
+      Eras,
       Forked,
       Signed,
       Room,
@@ -1902,7 +1984,8 @@ Projected:
     that room, and to the audience row itself, their sealed fields as envelopes (Sealed), the plain
     fields its run wrote (Effects) with the values they write, an unset with none, never a field of
     the row it only read, an inserted row's own cell with the row's image, and their field-log rows,
-    a count's row as the sum of its differences, which adds over the cell's standing reset (Ranked),
+    a count's row as the sum of its differences, which adds over the cell's standing reset
+    (Floored),
     any other as a reset of its cell carrying the row's bytes, and nothing of another table or room.
     A row's room is the one the deployment last put it in or, for a row it holds no copy of, the one
     its author's insert named, never the one an undecided move names, its author's own included: a
@@ -1919,7 +2002,7 @@ Projected:
     writes frame in that room, the deployment renders its fold units as a room table's, and its
     answers carry them, so its frames are decided by their marks as every room row's are. Its author
     builds and signs one room frame for each room it holds that the record wrote rows of in the
-    commit of its write (Ranked); a write needs its room (sync/sealer.yaml, Needed), and one
+    commit of its write (Headed); a write needs its room (sync/sealer.yaml, Needed), and one
     committed before its room opens reaches the room's members through the deployment alone. A commit
     or a landed answer visits only the rooms its rows name: the account's, the row's own where it is
     an audience row, the one its audience field names and the one it left (Departed), and a
@@ -2107,7 +2190,7 @@ Superseded:
     and no read of R's, and a claimed cell
     stands, as a
     superseded claim of the component, only where A's header verifies under the key the room's
-    logs give its author (Ranked) and states the claimed
+    logs give its author (Verified) and states the claimed
     writer and counter, A is above `readyThrough`, R
     applied and wrote that cell, and R read none of the claimed cells, each checked against R's run
     at R's admission, one row a cell however many records claim it. A claim R carries that does not
@@ -2123,7 +2206,8 @@ Superseded:
     deployment deciding which from its own runs; A's own writes are checked against the standing claims at A's admission, so no
     check reads A's tags. A runs at its admission as any record, and is refused only where every
     write it makes is a standing cell of an existing row, with no insert, delete, schedule, cancel,
-    file, file delete or order-free op, its header states it is not whole (Ranked), and its digest is the header's: its run rolls back, it is answered
+    file, file delete or order-free op, its header states it is not whole (Headed), and its digest
+    is the header's: its run rolls back, it is answered
     `EMBEDDED_REJECTED` with `data.reason: "superseded"`, its counter spent, and its author's device
     keeps it as a `rejected` revision (`lean/Embedded/RoomSwitch.lean`, `superseded_kept`);
     otherwise it commits whole (`mixed_commits_whole`), and a header its digest differs from is a

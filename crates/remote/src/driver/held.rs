@@ -507,7 +507,7 @@ pub(crate) struct Watch {
     pub(crate) granted: Vec<(String, String)>,
     /// docs/spec/sync/driver.yaml, Follow
     unreached: BTreeSet<Row>,
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Enrolled
     placing: BTreeSet<Name>,
     /// docs/spec/sync/remote.yaml, Transited
     seen: u64,

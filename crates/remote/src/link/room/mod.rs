@@ -109,7 +109,7 @@ pub type Carried = (Vec<u8>, [u8; 64]);
 /// docs/spec/sync/link.yaml, Counted
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Landed
     pub landings: u64,
     pub bodies: u64,
     pub headers: u64,

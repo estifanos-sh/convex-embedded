@@ -159,7 +159,7 @@ impl PullLane {
         let pulled_at = session.clock.now_ms();
         // docs/spec/sync/remote.yaml, Staged
         let authoritative_at = page.read_at;
-        // docs/spec/sync/peers.yaml, Ranked
+        // docs/spec/sync/peers.yaml, Landed
         let landed = crate::link::room::landed(
             page.changes.iter().filter_map(|change| {
                 let units = change.units.as_deref()?;

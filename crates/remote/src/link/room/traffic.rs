@@ -503,7 +503,7 @@ impl Draft<'_> {
 }
 
 impl Stream {
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Landed
     #[cfg(feature = "counters")]
     pub fn land(
         &mut self,
@@ -519,7 +519,7 @@ impl Stream {
 }
 
 impl Draft<'_> {
-    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/sync/pages.yaml, Echo
+    /// docs/spec/sync/peers.yaml, Landed; docs/spec/sync/pages.yaml, Echo
     pub fn land_in(
         &mut self,
         event: &Event<'_, '_>,
@@ -578,7 +578,7 @@ impl Draft<'_> {
 }
 
 impl Stream {
-    /// docs/spec/sync/peers.yaml, Ranked, Room
+    /// docs/spec/sync/peers.yaml, Headed, Room
     pub fn frame(
         &mut self,
         (named, whole): (&[Named], bool),

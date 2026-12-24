@@ -6,7 +6,7 @@ import { Pairs } from "./pairs";
 import { record } from "../lib/record";
 import { decodeValue } from "../runtime/context/values";
 import { Writer } from "../lib/writer";
-import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
+import type { Housed, Sourced } from "../../../../docs/spec/sync/peers.yaml";
 import type { Versioned } from "../../../../docs/spec/runtime/schema.yaml";
 import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 
@@ -15,7 +15,7 @@ export const EMBEDDED = "embedded";
 
 export const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
-/** {@link Ranked} */
+/** {@link Housed} */
 export const unitValidator = () =>
   v.object({
     unit: v.string(),
@@ -25,7 +25,7 @@ export const unitValidator = () =>
   });
 export type Unit = Infer<ReturnType<typeof unitValidator>>;
 
-/** {@link Ranked} */
+/** {@link Housed} */
 export const writtenValidator = () =>
   v.object({
     ...rowValidator().fields,
@@ -33,10 +33,10 @@ export const writtenValidator = () =>
     room: v.optional(v.bytes()),
   });
 export type Written = Infer<ReturnType<typeof writtenValidator>>;
-/** {@link Ranked} */
+/** {@link Housed} */
 export type Placement = Pick<Written, "unit" | "room">;
 
-/** {@link Ranked} */
+/** {@link Housed} */
 export const heldFields = () => ({
   units: v.optional(v.array(unitValidator())),
   placed: v.optional(v.bytes()),
@@ -66,9 +66,9 @@ export class Embedded {
 
   constructor(
     readonly versions: Record<string, unknown>,
-    /** {@link Ranked} */
+    /** {@link Housed} */
     readonly held: ArrayBuffer | undefined,
-    /** {@link Ranked} */
+    /** {@link Housed} */
     readonly room: ArrayBuffer | undefined,
     /** {@link Inline} */
     readonly lineage: string | undefined,
@@ -100,23 +100,23 @@ export class Embedded {
       : undefined;
   }
 
-  /** {@link Ranked} */
+  /** {@link Housed} */
   get units(): Unit[] {
     this.#units ??= this.held === undefined ? [] : Embedded.#decoded(this.held, true).units;
     return this.#units;
   }
 
-  /** {@link Ranked} */
+  /** {@link Sourced} */
   get sourced(): ReadonlySet<string> {
     return Embedded.cells(this.named);
   }
 
-  /** {@link Ranked} */
+  /** {@link Sourced} */
   get named(): Uint8Array {
     return this.held === undefined ? new Uint8Array(0) : Embedded.#decoded(this.held, false).named;
   }
 
-  /** {@link Ranked} */
+  /** {@link Sourced} */
   static cells(this: void, named: Uint8Array): ReadonlySet<string> {
     const cells = new Set<string>();
     if (named.length === 0) return cells;
@@ -173,7 +173,7 @@ export class Embedded {
     return new Embedded(this.versions, this.held, this.room, lineage, pairs);
   }
 
-  /** {@link Ranked} */
+  /** {@link Housed} */
   placing(written: readonly Placement[], held: readonly Unit[] = this.units): Embedded {
     const named = new Map(held.map((unit) => [unit.unit, unit]));
     for (const { unit } of written) named.set(unit.unit, unit);
@@ -184,12 +184,12 @@ export class Embedded {
     );
   }
 
-  /** {@link Ranked} */
+  /** {@link Housed} */
   housed(units: ArrayBuffer | undefined, room: ArrayBuffer | undefined): Embedded {
     return new Embedded(this.versions, units, room, this.lineage, this.pairs);
   }
 
-  /** {@link Ranked} */
+  /** {@link Housed} */
   static encode(this: void, units: readonly Unit[]): ArrayBuffer {
     return Writer.encode((out) => {
       out.count(units.length);
@@ -206,7 +206,7 @@ export class Embedded {
     }).slice().buffer;
   }
 
-  /** {@link Ranked} */
+  /** {@link Housed} */
   static #decoded(
     this: void,
     bytes: ArrayBuffer,

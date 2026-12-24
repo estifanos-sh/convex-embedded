@@ -9,15 +9,16 @@ import type { Signer } from "./sequenced/admissions";
 import type { Doc, QueryCtx } from "./server";
 import type { Staged, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
 import type {
-  Ranked,
   Room as RoomLaw,
   Scope as ScopeLaw,
+  Eras,
+  Verified,
 } from "../../../../docs/spec/sync/peers.yaml";
 
-/** {@link Ranked} */
+/** {@link Verified} */
 export type Named = Pick<Signer, "room" | "anchor" | "log" | "account" | "device">;
 
-/** {@link Ranked} */
+/** {@link Verified} */
 export interface Found {
   readonly key: Uint8Array;
   readonly era: Era;
@@ -76,7 +77,7 @@ export class Signers {
     return key === undefined ? undefined : { key, era: await this.#era(head, tip) };
   }
 
-  /** {@link Ranked}, {@link Succeeded}, {@link Staged} */
+  /** {@link Eras}, {@link Succeeded}, {@link Staged} */
   async #era(audience: Doc<"keyrings">, tip: Doc<"entries">): Promise<Era> {
     const stated =
       audience.succeeds === undefined

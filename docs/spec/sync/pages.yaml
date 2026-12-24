@@ -274,7 +274,7 @@ Lean:
     A page's answer carries only what the device reads and cannot name itself: a change is a row's
     table, id, body without `_id` (which its id names), files, its fields' manifests, each
     naming its `fieldRef` only where the row's table, id and field do not, and its room units
-    where its table names a room or the read's scope names the row (sync/peers.yaml, Ranked),
+    where its table names a room or the read's scope names the row (sync/peers.yaml, Housed),
     each only where the read does not name the row's fingerprint (Known), so a page holds no
     second structure a row; the device names
     each change's plain hash (its body but `_creationTime`, under the `plain` domain) and
@@ -287,7 +287,7 @@ Lean:
     count (`resultItems`) and lists the rest. The answer crosses as text (Chunked), so a page
     whose run reads more rows than one Convex array holds answers as plain Convex answers its
     query. So each fact goes down once, and an open's answer costs its rows' bodies.
-  from: [Fingerprint, sync/peers.Ranked, principles.Cost]
+  from: [Fingerprint, sync/peers.Housed, principles.Cost]
 
 Projected:
   rule: >-

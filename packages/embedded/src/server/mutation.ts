@@ -42,7 +42,7 @@ import type { Atomicity, Write } from "../../../../docs/spec/fields/hosted.yaml"
 import type { Faithful, Hosted, Removed } from "../../../../docs/spec/fields/log.yaml";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
-import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
+import type { Unframed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Hosted as HostedReset, Minted } from "../../../../docs/spec/sync/reset.md";
 import type { RefusalCodes } from "../../../../docs/spec/queries/watches.yaml";
 
@@ -347,7 +347,7 @@ export class Mutation {
     return { renders, hosted: rows };
   }
 
-  /** {@link Ranked} */
+  /** {@link Unframed} */
   private async units(
     capture: Recorder,
     renders: Render[],

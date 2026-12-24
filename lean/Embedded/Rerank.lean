@@ -4,7 +4,7 @@ import Embedded.Register
 # A record re-ranked over a keyed view
 
 The executable model of what the held view does when an own record's rank moves
-(`docs/spec/sync/peers.yaml, Ranked`): its room frame places it in the room's order, and the view
+(`docs/spec/sync/peers.yaml, Folded`): its room frame places it in the room's order, and the view
 must again be the fold of every pending record in rank order over the
 head (`docs/spec/sync/peers.yaml, Placed`). Every name of a keyed container folds on its own
 (`State.at_fold`), so two narrowings hold:

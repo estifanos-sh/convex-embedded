@@ -1158,7 +1158,7 @@ impl Bench {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Eras
     #[must_use]
     pub fn era(&self, (table, row): (&str, &str)) -> Option<(u32, u32)> {
         let held = self

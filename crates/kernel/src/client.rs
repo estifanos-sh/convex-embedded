@@ -256,7 +256,8 @@ impl Client {
         self.driver.home(watches.turn(now), asked);
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Ranked; docs/spec/sync/pages.yaml, Unreturned, Rewritten
+    /// docs/spec/sync/peers.yaml, Released, Enrolled; docs/spec/sync/pages.yaml, Unreturned,
+    /// Rewritten
     pub(crate) fn placed(
         &mut self,
         now: Time,
@@ -349,7 +350,7 @@ impl Client {
         self.driver.carried()
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Landed
     pub(crate) fn rooms(&mut self) -> Vec<(String, String, Vec<u8>)> {
         self.driver.rooms()
     }

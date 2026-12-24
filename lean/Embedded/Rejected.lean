@@ -293,7 +293,7 @@ theorem rejected_kept (l : List Entry) (e : Entry) (f : Header) (hf : rejectedIn
 /-! ## The device rule -/
 
 /-- Whether a row's landed answer, carrying `applied`, marks frame `f`'s turn: its author has an
-applied record at or past it on the row (sync/peers.yaml, Ranked). -/
+applied record at or past it on the row (sync/peers.yaml, Marked). -/
 def covers (applied : List Header) (f : Header) : Bool :=
   applied.any fun g => g.author = f.author ∧ f.turn ≤ g.turn
 

@@ -2429,7 +2429,7 @@ export class Replay {
     });
   }
 
-  /** docs/spec/sync/peers.yaml, Ranked; principles.Cost: a hosted read of `rows` tallies of one
+  /** docs/spec/sync/peers.yaml, Housed; principles.Cost: a hosted read of `rows` tallies of one
    * room: the times it decodes a row's stored units and encodes units, the rows it answers with
    * units, and those whose units are not the bytes their row stores. */
   async unitised(
@@ -5456,7 +5456,7 @@ export class Replay {
   /** docs/spec/mutations/nested.yaml, Seated: a nested call whose writes its limit refuses to seat
    * runs no later call and answers nothing, no pass over the row it deleted started, whichever
    * write the limit falls on; one that answers keeps them all. */
-  /** docs/spec/sync/peers.yaml, Ranked: a pushed record's insert of a room row and its patch of
+  /** docs/spec/sync/peers.yaml, Joined: a pushed record's insert of a room row and its patch of
    * one, written by its own run, by nested calls alone, by both in either order, the last join
    * after an own write, and by a nested call it caught, leave the row one plain unit naming every cell a committed write wrote, and a
    * caught call's writes none. */

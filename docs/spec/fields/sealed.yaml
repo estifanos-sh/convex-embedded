@@ -253,7 +253,7 @@ Audience:
     alone: who is admitted (sync/keys.yaml, Added, Invited), which devices link as its room
     (sync/peers.yaml, Room), what crosses between them, its rows whole (sync/peers.yaml,
     Projected), the keyring its sealed fields seal under, and the domain a room write ranks in
-    (sync/peers.yaml, Ranked). A write that moves a row to
+    (sync/peers.yaml, Folded). A write that moves a row to
     another audience seals each of its sealed fields again, on the mover's device, to the
     destination's newest generation, and the replicated wrapper swaps those envelopes in after the
     handler's replay, so no envelope sealed to the old audience's generation stays on a row of the new one,

@@ -656,7 +656,7 @@ impl Txn<'_> {
         Ok(records)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Headed
     pub(in super::super) fn queued_frames(
         &self,
         mutation_id: &str,
@@ -686,7 +686,7 @@ impl Txn<'_> {
         Ok(frames)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked
+    /// docs/spec/sync/peers.yaml, Headed
     pub(in super::super) fn queued_framed_put(
         &self,
         mutation_id: &[u8],
