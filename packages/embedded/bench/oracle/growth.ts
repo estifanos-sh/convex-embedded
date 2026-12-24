@@ -76,6 +76,7 @@ import { Mutation } from "../../src/server/mutation";
 import { Readings } from "../../src/server/readings";
 import { Views } from "../../src/server/views";
 import { Lent } from "../../src/server/lent";
+import { record } from "../../src/lib/record";
 import { Returned } from "../../src/lib/returned";
 import { Clones } from "../../src/server/clones";
 import { Watched } from "../../src/server/watched";
@@ -3802,7 +3803,7 @@ export class Growth {
     _found: (red: Red) => void,
     print: (line: string) => void,
   ): Promise<{ pairs: number; failed: number }> {
-    const isolated = [...Growth.#isolated(), ...Growth.#differential()];
+    const isolated = [...Growth.#isolated(), ...Growth.#differential(), ...Growth.#reentered()];
     for (const line of isolated)
       print(`growth: RED deployment absorbed: ${line}; replay: sweep absorbed`);
     const { failure, counted } = await new Replay(SEED).absorbed([3000, 4000]);
@@ -3837,6 +3838,73 @@ export class Growth {
       `growth: ${red ? "RED " : ""}deployment allocated ${small.rows} -> ${big.rows} rows: merge ${Math.round(merged)} B a row, plain ${Math.round(plain)} B a row (${(merged / plain).toFixed(2)}x), ${grown.toFixed(2)}x a row from ${small.rows} to ${big.rows}${red ? "; replay: sweep allocated" : ""}`,
     );
     return { failed: red ? 1 : 0 };
+  }
+
+  /** docs/spec/fields/disclosure.yaml, Returned: handler code that runs as its row is copied, and
+   * changes another field's value in place, shows in the copy as it does in the plain object's. */
+  static #reentered(this: void): string[] {
+    type Inner = Record<string, unknown>;
+    const inner = (row: GenericDocument): Inner => record(row["b"]) ?? {};
+    const cases: readonly [string, (row: GenericDocument) => void][] = [
+      [
+        "a getter of the row's own",
+        (row) =>
+          Object.defineProperty(row, "z", {
+            get: () => (inner(row)["held"] = 1),
+            enumerable: true,
+            configurable: true,
+          }),
+      ],
+      [
+        "a getter in a value it wrote",
+        (row) => {
+          row["a"] = {
+            get x() {
+              return (inner(row)["held"] = 1);
+            },
+          };
+        },
+      ],
+      [
+        "a getter in a value it read",
+        (row) =>
+          Object.defineProperty(record(row["a"]) ?? {}, "x", {
+            get: () => (inner(row)["held"] = 1),
+            enumerable: true,
+            configurable: true,
+          }),
+      ],
+    ];
+    const failures: string[] = [];
+    for (const [name, act] of cases)
+      for (const top of ["a", "b", "none"]) {
+        const row = (): GenericDocument => ({ _id: "notes:1", a: { held: 0 }, b: { held: 0 } });
+        const plain = row();
+        const stored = row();
+        const lent = new Lent(undefined, "notes", stored, new Map(), stored, {
+          tops: new Set([top]),
+          note: () => undefined,
+        });
+        act(plain);
+        act(lent.row);
+        const copied = JSON.stringify(
+          new Returned().wrote(lent.row, (each) =>
+            each === lent.row
+              ? {
+                  name: "notes:1",
+                  handed: (field) => lent.handed(field),
+                  shown: lent.shown,
+                }
+              : undefined,
+          ),
+        );
+        const copy = JSON.stringify(new Returned().wrote(plain, () => undefined));
+        if (copied !== copy)
+          failures.push(`a lent row, ${top} lent, with ${name} copied ${copied}, not ${copy}`);
+        if (JSON.stringify(stored) !== JSON.stringify(row()))
+          failures.push(`a lent row, ${top} lent, with ${name} changed its stored row`);
+      }
+    return failures;
   }
 
   /** docs/spec/mutations/replay.yaml, Owned; docs/spec/sync/pages.yaml, Unreturned: every sequence
@@ -3979,11 +4047,15 @@ export class Growth {
         said.push(`handed ${String(!handed)}, not ${String(handed)}`);
       const returned = new Returned();
       const copied = shown(
-        returned.wrote(lent.row, () => ({
-          name: "notes:1",
-          handed: (field) => lent.handed(field),
-          shown: (field) => lent.shown(field),
-        })),
+        returned.wrote(lent.row, (row) =>
+          row === lent.row
+            ? {
+                name: "notes:1",
+                handed: (field) => lent.handed(field),
+                shown: lent.shown,
+              }
+            : undefined,
+        ),
       );
       const copy = shown(new Returned().wrote(plain, () => undefined));
       if (copied !== copy) said.push(`copied ${copied}, not ${copy}`);

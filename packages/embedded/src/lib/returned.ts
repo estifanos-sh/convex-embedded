@@ -23,7 +23,7 @@ export interface Handed {
 export interface Original {
   readonly name: string;
   handed(key: string): boolean;
-  shown(key: string): { readonly value: unknown } | undefined;
+  readonly shown: ((key: string) => unknown) | undefined;
 }
 
 /** {@link Unreturned} */
@@ -70,19 +70,13 @@ export class Returned<F = never> {
     if (!Returned.#plain(result)) return result;
     const fields: { readonly key: string; readonly value: unknown }[] = [];
     const original = handed(result);
+    const shown = original?.shown;
     let ordered = true;
     for (const key of Reflect.ownKeys(result)) {
       if (typeof key !== "string") continue;
-      let value: unknown;
-      if (original === undefined) {
-        if (!Object.prototype.propertyIsEnumerable.call(result, key)) continue;
-        value = Reflect.get(result, key);
-      } else {
-        const shown = original.shown(key);
-        if (shown === undefined) continue;
-        if (original.handed(key)) this.read(original.name, key);
-        value = shown.value;
-      }
+      if (shown === undefined && !Object.prototype.propertyIsEnumerable.call(result, key)) continue;
+      if (original?.handed(key) === true) this.read(original.name, key);
+      const value: unknown = shown === undefined ? Reflect.get(result, key) : shown(key);
       const last = fields.at(-1);
       if (last !== undefined && last.key > key) ordered = false;
       fields.push({ key, value });

@@ -27,6 +27,8 @@ interface Loans {
 /** {@link Owned}, {@link Hosted} */
 export class Lent implements ProxyHandler<GenericDocument> {
   readonly #own = new Set<string>();
+  /** {@link Returned} */
+  #reached = false;
   /** {@link Unreturned} */
   readonly #noting: Loans | undefined;
   #embedded: Embedded | undefined;
@@ -132,6 +134,7 @@ export class Lent implements ProxyHandler<GenericDocument> {
     );
     if (!defined) return false;
     this.#own.add(key);
+    this.#reached = true;
     const written = "value" in descriptor || "get" in descriptor || "set" in descriptor;
     const kept =
       !written ||
@@ -149,12 +152,14 @@ export class Lent implements ProxyHandler<GenericDocument> {
   }
 
   /** {@link Returned} */
-  shown(field: string): { readonly value: unknown } | undefined {
-    const own = Reflect.getOwnPropertyDescriptor(this.#target, field);
-    if (own?.enumerable !== true) return undefined;
-    if (this.#lent(field)) return { value: this.#noting?.lending.get(field)?.held };
-    if (this.#own.has(field)) return { value: Reflect.get(this.#target, field, this.row) };
-    return { value: this.#held(field) };
+  get shown(): ((field: string) => unknown) | undefined {
+    if (this.#reached) return undefined;
+    return (field) =>
+      this.#lent(field)
+        ? this.#noting?.lending.get(field)?.held
+        : this.#own.has(field)
+          ? this.#target[field]
+          : this.#held(field);
   }
 
   /** {@link Unreturned} */
@@ -175,6 +180,7 @@ export class Lent implements ProxyHandler<GenericDocument> {
   #materialize(top: string, held: unknown): unknown {
     if (!this.#lent(top)) return this.#target[top];
     const value = Value.clone(held);
+    if (typeof value === "object" && value !== null) this.#reached = true;
     Reflect.defineProperty(this.#target, top, {
       value,
       writable: true,
@@ -229,7 +235,9 @@ export class Lent implements ProxyHandler<GenericDocument> {
   #take(target: GenericDocument, field: string): void {
     if (this.#own.has(field) || !Object.hasOwn(target, field)) return;
     const held = this.#held(field);
-    Value.put(target, field, typeof held === "object" && held !== null ? Value.clone(held) : held);
+    const reached = typeof held === "object" && held !== null;
+    if (reached) this.#reached = true;
+    Value.put(target, field, reached ? Value.clone(held) : held);
     this.#own.add(field);
   }
 }

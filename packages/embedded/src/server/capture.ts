@@ -1227,7 +1227,7 @@ export class Capture implements HostedReader {
         tracked && {
           name: tracked.key,
           handed: (top: string) => tracked.tops.has(top) && tracked.lent.handed(top),
-          shown: (key: string) => tracked.lent.shown(key),
+          shown: tracked.lent.shown,
         }
       );
     });
