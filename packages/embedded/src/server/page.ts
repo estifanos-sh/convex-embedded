@@ -10,7 +10,7 @@ import { Bounds } from "./bounds";
 import { Evaluation } from "./evaluation";
 import type { Queries } from "./queries";
 import { Value } from "../client/value";
-import { type Chunk, Chunks, drawnValidator } from "./chunks";
+import { Chunks, drawnValidator, type ReadChunk } from "./chunks";
 import { EntropyStream } from "../lib/entropy";
 import { Hasher, Hex } from "../lib/digest";
 import { Keyed } from "../lib/domain";
@@ -85,7 +85,7 @@ export class Page {
   ) {}
 
   /** {@link TransportLaw}, {@link Reset}, {@link Chunked}, {@link Pass} */
-  async serve(ctx: Reader, name: string, args: unknown, request: Request): Promise<Chunk> {
+  async serve(ctx: Reader, name: string, args: unknown, request: Request): Promise<ReadChunk> {
     const { page } = this.installation.component.rows;
     const bounds = new Bounds(ctx, page, await ctx.runQuery(page, {}));
     const asked = request.drawn;
@@ -101,24 +101,27 @@ export class Page {
     const upTo = asked === undefined ? ctx.meta.getSnapshotTs() : BigInt(asked.upTo);
     const answer = await this.#answer(ctx, bounds, name, args, request, { seed, clock, upTo });
     const caller = bounds.observed;
-    const chunk = Chunks.encode(answer, request.chunk ?? 0);
+    const { text, part } = Chunks.encode(answer, request.chunk ?? 0);
+    if (part === undefined) {
+      if (asked === undefined) return { text };
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A read's seed or clock is not its open's.");
+    }
     if (asked !== undefined) {
-      const mac = await Page.#mac(ctx, bounds, name, args, request, chunk.digest, asked);
+      const mac = await Page.#mac(ctx, bounds, name, args, request, part.digest, asked);
       /** {@link Compared} */
       let difference = (mac.length ^ asked.mac.length) | Number(asked.caller !== caller);
       for (let at = 0; at < mac.length; at += 1)
         difference |= mac.charCodeAt(at) ^ asked.mac.charCodeAt(at);
       if (difference !== 0)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A read's seed or clock is not its open's.");
-      return { ...chunk, drawn: asked };
+      return { text, part: { ...part, drawn: asked } };
     }
-    if (chunk.chunks === 1) return chunk;
     const minted = { seed, clock, upTo: upTo.toString(), caller };
     const drawn = {
       ...minted,
-      mac: await Page.#mac(ctx, bounds, name, args, request, chunk.digest, minted),
+      mac: await Page.#mac(ctx, bounds, name, args, request, part.digest, minted),
     };
-    return { ...chunk, drawn };
+    return { text, part: { ...part, drawn } };
   }
 
   /** {@link Chunked}, {@link Pass} */

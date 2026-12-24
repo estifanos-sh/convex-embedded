@@ -368,11 +368,12 @@ impl Deployment {
         let piece = text.len().div_ceil(count);
         let from = (at * piece).min(text.len());
         let stale = asked.as_ref().is_some_and(|asked| {
-            self.sealed
-                && !self
-                    .minted
-                    .iter()
-                    .any(|(minted, sealed)| minted == asked && *sealed == digest)
+            count == 1
+                || self.sealed
+                    && !self
+                        .minted
+                        .iter()
+                        .any(|(minted, sealed)| minted == asked && *sealed == digest)
         });
         let digest = if self.disagree {
             format!("{at:0>64}")
@@ -384,18 +385,22 @@ impl Deployment {
             self.minted.push((minted.clone(), digest.clone()));
             minted
         });
-        let mut chunk = serde_json::json!({
-            "text": &text[from..((at + 1) * piece).min(text.len())],
+        let mut part = serde_json::json!({
             "chunk": at,
             "chunks": self.counts.get(&at).copied().unwrap_or(count),
             "digest": digest,
             "drawn": drawn,
         });
         if self.undrawn
-            && let Some(chunk) = chunk.as_object_mut()
+            && let Some(part) = part.as_object_mut()
         {
-            chunk.remove("drawn");
+            part.remove("drawn");
         }
+        let chunk = if count == 1 {
+            serde_json::json!({ "text": text })
+        } else {
+            serde_json::json!({ "text": &text[from..((at + 1) * piece).min(text.len())], "part": part })
+        };
         if stale {
             (
                 r#""errorMessage":"A read's seed or clock is not its open's.""#.to_owned(),
@@ -626,22 +631,9 @@ fn singleton() -> Result<(), String> {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Chunked: a landed text that changes under the digest it named
-/// refuses the read, alone or in a set Convex sends only the changed chunk of.
+/// docs/spec/sync/pages.yaml, Chunked: a landed set's text that changes under the digest it named,
+/// Convex sending only the changed chunk, refuses the read.
 fn respelled() -> Result<(), String> {
-    let mut alone = Deployment::open()?;
-    alone.transition(1, 1, 1, false, false)?;
-    if !alone.landed(1)? {
-        return Err("a one-chunk read never lands".to_owned());
-    }
-    alone.digest_of = Some(1);
-    alone.transition(2, 2, 1, true, false)?;
-    if !alone.invariant() {
-        return Err(
-            "a landed chunk whose text changes under its digest is not refused EMBEDDED_INVARIANT"
-                .to_owned(),
-        );
-    }
     let mut set = Deployment::open()?;
     set.transition(1, 1, 2, false, false)?;
     set.transition(2, 2, 2, true, false)?;

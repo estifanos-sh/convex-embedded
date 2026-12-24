@@ -12,16 +12,19 @@ text included, so each subscription keeps beside its slot the answer the deploym
 (`sent`), and a round answers every subscription at one world, sending only what changed
 (`round`). Whether texts spell the digest they name is `spells`, any function.
 
+An answer of one chunk is its text alone, whose digest the device names itself, so such a text
+always spells it (`lone_lands`).
+
 A read is `own`, its open alone answering a one-chunk answer, or `set`, its chunk queries
-answering one evaluation of the open; an answer the deployment sends the open of a set is a new
+answering one evaluation of the open, which spanned more than one chunk; an answer the deployment sends the open of a set is a new
 evaluation, which lets the set go and makes the read its open again. After a round the device settles the read once
 (`settle`) by what its slots say (`says`), in the rule's order: a slot still asked waits, for
 Convex answers every query it is newly asked; a bad slot refuses the read, and so do slots naming
-more than one count or digest, whatever else failed; a failed one answers its failure; slots
-agreeing at the set's count and all held are checked and land, or refuse the read when their text
-is not the one their digest names; slots agreeing and all let go keep what the read shows; slots
-agreeing at one chunk land the first alone, checked; any other agreement asks for one fresh set of
-its count, which answers every text at once.
+more than one count or digest, whatever else failed, and a set's naming one chunk, whose seal no
+such text passes; a failed one answers its failure; slots agreeing at the read's count and all
+held are checked and land, or refuse the read when their text is not the one their digest names;
+slots agreeing and all let go keep what the read shows; any other agreement asks for one fresh set
+of its count, which answers every text at once.
 
 `settle_quiet` is the ask: every state settles to a wait on Convex's answer to a fresh set or to
 what its slots say, landed, failed or refused (`Quiet`). `checked` says a read never shows a
@@ -147,28 +150,23 @@ def settle : Phase → Shown → Phase × Shown
     | .refused => (.own o, .refused)
     | .failed => (.own o, .failed)
     | .agree c d =>
-      if c = 0 then (.own o, .refused)
-      else if c = 1 then
+      if 1 < c then (fresh o c, s)
+      else if c = 0 then (.own o, .refused)
+      else
         match o.slot with
         | .Held _ _ t => (.own { o with slot := .Landed 1 d }, checks spells [t] d)
-        | _ => if s = .landed d ∨ s = .refused then (.own o, s) else (fresh o 1, s)
-      else (fresh o c, s)
+        | _ => (.own o, if s = .landed d then s else .refused)
   | .set o xs, s =>
     match says (slots xs) with
     | .wait => (.set o xs, s)
     | .refused => (.set o xs, .refused)
     | .failed => (.set o xs, .failed)
     | .agree c d =>
-      if c = 0 then (.set o xs, .refused)
+      if c ≤ 1 then (.set o xs, .refused)
       else if c = xs.length ∧ (slots xs).all held = true then
-        if c = 1 then (.own { o with slot := .Landed 1 d }, checks spells (texts (slots xs)) d)
-        else (.set o (xs.map letGo), checks spells (texts (slots xs)) d)
+        (.set o (xs.map letGo), checks spells (texts (slots xs)) d)
       else if c = xs.length ∧ (slots xs).all landed = true ∧ (s = .landed d ∨ s = .refused) then
         (.set o xs, s)
-      else if c = 1 then
-        match (slots xs).head? with
-        | some (.Held _ _ t) => (.own { o with slot := .Landed 1 d }, checks spells [t] d)
-        | _ => (fresh o c, s)
       else (fresh o c, s)
 
 end
@@ -188,7 +186,7 @@ def Quiet : Phase → Shown → Prop
     | .refused => s = .refused
     | .failed => s = .failed
     | .agree c d =>
-      (c = 0 ∧ s = .refused) ∨
+      (c ≤ 1 ∧ s = .refused) ∨
         (c = xs.length ∧ (slots xs).all landed = true ∧ (s = .landed d ∨ s = .refused))
 
 theorem says_asked {c : Nat} (h : 0 < c) : says (slots (asked c)) = .wait := by
@@ -271,6 +269,49 @@ theorem checks_shows (spells : List Nat → Nat → Bool) (ts : List Nat) (d : N
     checks spells ts d = .landed d ∨ checks spells ts d = .refused := by
   unfold checks; split <;> simp
 
+/-- What an own slot agreeing at one chunk or none settles to, and what one agreeing at more. -/
+theorem own_many (spells : List Nat → Nat → Bool) {o : Query} {s : Shown}
+    (h : says [o.slot] = .agree c d) (hc : 1 < c) :
+    settle spells (.own o) s = (fresh o c, s) := by
+  simp only [settle]; rw [h]; dsimp only; rw [if_pos hc]
+
+theorem own_none (spells : List Nat → Nat → Bool) {o : Query} {s : Shown}
+    (h : says [o.slot] = .agree 0 d) : settle spells (.own o) s = (.own o, .refused) := by
+  simp only [settle]; rw [h]; rfl
+
+theorem own_held (spells : List Nat → Nat → Bool) {o : Query} {s : Shown}
+    (h : says [o.slot] = .agree 1 d) (ht : o.slot = .Held 1 d t) :
+    settle spells (.own o) s = (.own { o with slot := .Landed 1 d }, checks spells [t] d) := by
+  simp only [settle]; rw [h]; dsimp only
+  rw [if_neg (by omega), if_neg (by omega), ht]
+
+theorem own_landed (spells : List Nat → Nat → Bool) {o : Query} {s : Shown}
+    (h : says [o.slot] = .agree 1 d) (ht : o.slot = .Landed 1 d) :
+    settle spells (.own o) s = (.own o, if s = .landed d then s else .refused) := by
+  simp only [settle]; rw [h]; dsimp only
+  rw [if_neg (by omega), if_neg (by omega), ht]
+
+/-- A set's agreement, by its four outcomes. -/
+theorem set_agree (spells : List Nat → Nat → Bool) {o : Query} {xs : List Query} {s : Shown}
+    (h : says (slots xs) = .agree c d) :
+    (c ≤ 1 ∧ settle spells (.set o xs) s = (.set o xs, .refused)) ∨
+    (1 < c ∧ c = xs.length ∧ (slots xs).all held = true ∧ settle spells (.set o xs) s =
+      (.set o (xs.map letGo), checks spells (texts (slots xs)) d)) ∨
+    (1 < c ∧ c = xs.length ∧ (slots xs).all landed = true ∧ (s = .landed d ∨ s = .refused) ∧
+      settle spells (.set o xs) s = (.set o xs, s)) ∨
+    (1 < c ∧ settle spells (.set o xs) s = (fresh o c, s)) := by
+  simp only [settle]; rw [h]; dsimp only
+  by_cases h1 : c ≤ 1
+  · exact Or.inl ⟨h1, by rw [if_pos h1]⟩
+  have hc : 1 < c := by omega
+  rw [if_neg h1]
+  by_cases hh : c = xs.length ∧ (slots xs).all held = true
+  · exact Or.inr (Or.inl ⟨hc, hh.1, hh.2, by rw [if_pos hh]⟩)
+  rw [if_neg hh]
+  by_cases hl : c = xs.length ∧ (slots xs).all landed = true ∧ (s = .landed d ∨ s = .refused)
+  · exact Or.inr (Or.inr (Or.inl ⟨hc, hl.1, hl.2.1, hl.2.2, by rw [if_pos hl]⟩))
+  · exact Or.inr (Or.inr (Or.inr ⟨hc, by rw [if_neg hl]⟩))
+
 theorem settle_quiet (spells : List Nat → Nat → Bool) (p : Phase) (s : Shown) :
     Quiet (settle spells p s).1 (settle spells p s).2 := by
   cases p with
@@ -281,76 +322,35 @@ theorem settle_quiet (spells : List Nat → Nat → Bool) (p : Phase) (s : Shown
     | failed => simp [settle, Quiet, h]
     | agree c d =>
       have hn := (says_agree h).2 o.slot (List.mem_singleton_self _)
+      by_cases hc : 1 < c
+      · rw [own_many spells h hc]; simp [Quiet, fresh, says_asked (Nat.lt_trans Nat.zero_lt_one hc)]
       by_cases h0 : c = 0
-      · simp [settle, Quiet, h, h0]
-      by_cases h1 : c = 1
-      · subst h1
-        rcases named_cases hn with ⟨t, ht⟩ | ht
-        · have e : settle spells (.own o) s =
-              (.own { o with slot := .Landed 1 d }, checks spells [t] d) := by
-            simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_pos rfl, ht]
-          rw [e]; simp [Quiet, says_landed, checks_shows]
-        · by_cases hs : s = .landed d ∨ s = .refused
-          · have e : settle spells (.own o) s = (.own o, s) := by
-              simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_pos rfl, ht]
-              simp only [if_pos hs]
-            rw [e]; simp only [Quiet, ht, says_landed]; exact Or.inr ⟨trivial, trivial, hs⟩
-          · have e : settle spells (.own o) s = (fresh o 1, s) := by
-              simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_pos rfl, ht]
-              simp only [if_neg hs]
-            rw [e]; simp [Quiet, fresh, says_asked]
-      · have e : settle spells (.own o) s = (fresh o c, s) := by
-          simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_neg h1]
-        rw [e]; simp [Quiet, fresh, says_asked (Nat.pos_of_ne_zero h0)]
+      · subst h0; rw [own_none spells h]; simp [Quiet, h]
+      obtain rfl : c = 1 := by omega
+      rcases named_cases hn with ⟨t, ht⟩ | ht
+      · rw [own_held spells h ht]; simp [Quiet, says_landed, checks_shows]
+      · rw [own_landed spells h ht]
+        simp only [Quiet, ht, says_landed]
+        exact Or.inr ⟨trivial, trivial, by split <;> simp_all⟩
   | set o xs =>
     cases h : says (slots xs) with
     | wait => simp [settle, Quiet, h]
     | refused => simp [settle, Quiet, h]
     | failed => simp [settle, Quiet, h]
     | agree c d =>
-      have hall := (says_agree h).2
-      by_cases h0 : c = 0
-      · simp [settle, Quiet, h, h0]
-      by_cases hc : c = xs.length ∧ (slots xs).all held = true
-      · by_cases h1 : c = 1
-        · have e : settle spells (.set o xs) s =
-              (.own { o with slot := .Landed 1 d }, checks spells (texts (slots xs)) d) := by
-            simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_pos hc, if_pos h1]
-          rw [e]; simp [Quiet, says_landed, checks_shows]
-        · have e : settle spells (.set o xs) s =
-              (.set o (xs.map letGo), checks spells (texts (slots xs)) d) := by
-            simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_pos hc, if_neg h1]
-          rw [e]
-          simp only [Quiet, says_letGo, h, List.length_map]
-          exact Or.inr ⟨hc.1, landed_letGo hall, checks_shows _ _ _⟩
-      · by_cases hk : c = xs.length ∧ (slots xs).all landed = true ∧ (s = .landed d ∨ s = .refused)
-        · have e : settle spells (.set o xs) s = (.set o xs, s) := by
-            simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_neg hc, if_pos hk]
-          rw [e]; simp only [Quiet, h]; exact Or.inr hk
-        · by_cases h1 : c = 1
-          · cases hh : (slots xs).head? with
-            | none =>
-              have e : settle spells (.set o xs) s = (fresh o c, s) := by
-                simp only [settle]; rw [h]; dsimp only
-                rw [if_neg h0, if_neg hc, if_neg hk, if_pos h1, hh]
-              rw [e]; simp [Quiet, fresh, says_asked (Nat.pos_of_ne_zero h0)]
-            | some x =>
-              cases x with
-              | Held c' d' t =>
-                have e : settle spells (.set o xs) s =
-                    (.own { o with slot := .Landed 1 d }, checks spells [t] d) := by
-                  simp only [settle]; rw [h]; dsimp only
-                  rw [if_neg h0, if_neg hc, if_neg hk, if_pos h1, hh]
-                rw [e]; simp [Quiet, says_landed, checks_shows]
-              | _ =>
-                have e : settle spells (.set o xs) s = (fresh o c, s) := by
-                  simp only [settle]; rw [h]; dsimp only
-                  rw [if_neg h0, if_neg hc, if_neg hk, if_pos h1, hh]
-                rw [e]; simp [Quiet, fresh, says_asked (Nat.pos_of_ne_zero h0)]
-          · have e : settle spells (.set o xs) s = (fresh o c, s) := by
-              simp only [settle]; rw [h]; dsimp only
-              rw [if_neg h0, if_neg hc, if_neg hk, if_neg h1]
-            rw [e]; simp [Quiet, fresh, says_asked (Nat.pos_of_ne_zero h0)]
+      rcases set_agree spells (o := o) (s := s) h with
+        ⟨hc, e⟩ | ⟨_, hl, _, e⟩ | ⟨_, hl, ha, hs, e⟩ | ⟨hc, e⟩ <;> rw [e]
+      · simp only [Quiet, h]; exact Or.inl ⟨hc, trivial⟩
+      · simp only [Quiet, says_letGo, h, List.length_map]
+        exact Or.inr ⟨hl, landed_letGo (says_agree h).2, checks_shows _ _ _⟩
+      · simp only [Quiet, h]; exact Or.inr ⟨hl, ha, hs⟩
+      · simp [Quiet, fresh, says_asked (Nat.lt_trans Nat.zero_lt_one hc)]
+
+/-- An answer of one chunk lands whatever the read showed: its digest is the device's own of it. -/
+theorem lone_lands (spells : List Nat → Nat → Bool) (hd : spells [t] d = true) (a : Option Input)
+    (s : Shown) : settle spells (.own ⟨.Held 1 d t, a⟩) s = (.own ⟨.Landed 1 d, a⟩, .landed d) := by
+  rw [own_held spells (d := d) (t := t) (by simp [says, named, isAsked, isBad, isFailed]) rfl]
+  simp [checks, hd]
 
 /-- Whether the read waits on a query's first answer. -/
 def awaits : Phase → Bool
@@ -362,19 +362,21 @@ def heeded : Phase → List State
   | .own o => [o.slot]
   | .set _ xs => slots xs
 
-/-- A read that holds a text and settles to a landed answer, waiting on nothing, checked that
-text: every held text of its slots, or its first alone where it lands that. -/
+/-- A read that holds a text and settles to a landed answer, waiting on nothing, checked every
+text its slots hold. -/
 theorem checked (spells : List Nat → Nat → Bool) {p : Phase} {s : Shown}
     (hh : (heeded p).any held = true) (ha : awaits (settle spells p s).1 = false)
-    (hl : (settle spells p s).2 = .landed d) :
-    spells (texts (heeded p)) d = true ∨
-      ∃ t c' d', (heeded p).head? = some (.Held c' d' t) ∧ spells [t] d = true := by
+    (hl : (settle spells p s).2 = .landed d) : spells (texts (heeded p)) d = true := by
   have hc : ∀ {ts : List Nat} {d' : Nat}, checks spells ts d' = .landed d → spells ts d = true := by
     intro ts d' h
     unfold checks at h
     split at h
     · cases h; assumption
     · cases h
+  have hfresh : ∀ {o : Query} {c : Nat}, 1 < c → awaits (fresh o c) = true := by
+    intro o c hp
+    obtain ⟨k, rfl⟩ : ∃ k, c = k + 1 := ⟨c - 1, by omega⟩
+    simp [awaits, fresh, slots, asked, List.replicate_succ, isAsked]
   cases p with
   | own o =>
     cases h : says [o.slot] with
@@ -385,24 +387,15 @@ theorem checked (spells : List Nat → Nat → Bool) {p : Phase} {s : Shown}
     | failed => simp [settle, h] at hl
     | agree c e =>
       have hn := (says_agree h).2 o.slot (List.mem_singleton_self _)
+      by_cases h1 : 1 < c
+      · rw [own_many spells h h1] at ha; simp [hfresh h1] at ha
       by_cases h0 : c = 0
-      · simp [settle, h, h0] at hl
-      by_cases h1 : c = 1
-      · subst h1
-        rcases named_cases hn with ⟨t, ht⟩ | ht
-        · have e' : settle spells (.own o) s =
-              (.own { o with slot := .Landed 1 e }, checks spells [t] e) := by
-            simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_pos rfl, ht]
-          rw [e'] at hl
-          left; simpa [heeded, texts, ht, text] using hc hl
-        · simp [heeded, ht, held] at hh
-      · have e' : settle spells (.own o) s = (fresh o c, s) := by
-          simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_neg h1]
-        rw [e'] at ha
-        have := says_asked (Nat.pos_of_ne_zero h0)
-        simp [awaits, fresh, slots, asked] at ha
-        obtain ⟨k, rfl⟩ : ∃ k, c = k + 1 := ⟨c - 1, by omega⟩
-        simp [List.replicate_succ, isAsked] at ha
+      · subst h0; rw [own_none spells h] at hl; simp at hl
+      obtain rfl : c = 1 := by omega
+      rcases named_cases hn with ⟨t, ht⟩ | ht
+      · rw [own_held spells h ht] at hl
+        simpa [heeded, texts, ht, text] using hc hl
+      · simp [heeded, ht, held] at hh
   | set o xs =>
     cases h : says (slots xs) with
     | wait =>
@@ -414,52 +407,14 @@ theorem checked (spells : List Nat → Nat → Bool) {p : Phase} {s : Shown}
     | refused => simp [settle, h] at hl
     | failed => simp [settle, h] at hl
     | agree c e =>
-      have hfresh : 0 < c → awaits (fresh o c) = true := by
-        intro hp
-        obtain ⟨k, rfl⟩ : ∃ k, c = k + 1 := ⟨c - 1, by omega⟩
-        simp [awaits, fresh, slots, asked, List.replicate_succ, isAsked]
-      by_cases h0 : c = 0
-      · simp [settle, h, h0] at hl
-      by_cases hc' : c = xs.length ∧ (slots xs).all held = true
-      · by_cases h1 : c = 1
-        · have e' : settle spells (.set o xs) s =
-              (.own { o with slot := .Landed 1 e }, checks spells (texts (slots xs)) e) := by
-            simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_pos hc', if_pos h1]
-          rw [e'] at hl; exact Or.inl (hc hl)
-        · have e' : settle spells (.set o xs) s =
-              (.set o (xs.map letGo), checks spells (texts (slots xs)) e) := by
-            simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_pos hc', if_neg h1]
-          rw [e'] at hl; exact Or.inl (hc hl)
-      · by_cases hk : c = xs.length ∧ (slots xs).all landed = true ∧ (s = .landed e ∨ s = .refused)
-        · exfalso
-          obtain ⟨x, hx, hxh⟩ := List.any_eq_true.mp hh
-          have := List.all_eq_true.mp hk.2.1 x hx
-          cases x <;> simp_all [held, landed]
-        · by_cases h1 : c = 1
-          · cases hh' : (slots xs).head? with
-            | none =>
-              have e' : settle spells (.set o xs) s = (fresh o c, s) := by
-                simp only [settle]; rw [h]; dsimp only
-                rw [if_neg h0, if_neg hc', if_neg hk, if_pos h1, hh']
-              rw [e'] at ha; simp [hfresh (by omega)] at ha
-            | some x =>
-              cases x with
-              | Held c' d' t =>
-                have e' : settle spells (.set o xs) s =
-                    (.own { o with slot := .Landed 1 e }, checks spells [t] e) := by
-                  simp only [settle]; rw [h]; dsimp only
-                  rw [if_neg h0, if_neg hc', if_neg hk, if_pos h1, hh']
-                rw [e'] at hl
-                exact Or.inr ⟨t, c', d', hh', hc hl⟩
-              | _ =>
-                have e' : settle spells (.set o xs) s = (fresh o c, s) := by
-                  simp only [settle]; rw [h]; dsimp only
-                  rw [if_neg h0, if_neg hc', if_neg hk, if_pos h1, hh']
-                rw [e'] at ha; simp [hfresh (by omega)] at ha
-          · have e' : settle spells (.set o xs) s = (fresh o c, s) := by
-              simp only [settle]; rw [h]; dsimp only
-              rw [if_neg h0, if_neg hc', if_neg hk, if_neg h1]
-            rw [e'] at ha; simp [hfresh (by omega)] at ha
+      rcases set_agree spells (o := o) (s := s) h with
+        ⟨_, e'⟩ | ⟨_, _, _, e'⟩ | ⟨_, _, hk, _, _⟩ | ⟨h1, e'⟩
+      · rw [e'] at hl; simp at hl
+      · rw [e'] at hl; exact hc hl
+      · obtain ⟨x, hx, hxh⟩ := List.any_eq_true.mp hh
+        have := List.all_eq_true.mp hk x hx
+        cases x <;> simp_all [held, landed]
+      · rw [e'] at ha; simp [hfresh h1] at ha
 
 /-- The deployment answers `a` to a subscription, sent only where it differs from what it last
 sent; the device takes it into the slot of a query it heeds. -/
@@ -575,14 +530,6 @@ theorem fresh_known (o : Query) (c : Nat) : Known (fresh o c) := by
         Option.some.injEq] at hq
       exact Or.inl (by rw [← hq])
 
-/-- Where a set's first chunk is named, its open was last sent what that chunk was. -/
-theorem opened_fits {o q : Query} {xs : List Query} (hk : Known (.set o (q :: xs)))
-    (h : named q.slot = some (c, d)) : fits (.Landed c d) o.sent = true := by
-  have hq : fits q.slot q.sent = true := hk.1 q (List.mem_cons_self ..)
-  rcases hk.2 q rfl with hn | ho
-  · rw [hn] at hq; cases hs : q.slot <;> simp_all [fits, named]
-  · rw [← ho]; exact fits_landed hq h
-
 theorem settle_known (spells : List Nat → Nat → Bool) {p : Phase} (hp : Known p) (s : Shown) :
     Known (settle spells p s).1 := by
   cases p with
@@ -593,91 +540,35 @@ theorem settle_known (spells : List Nat → Nat → Bool) {p : Phase} (hp : Know
     | failed => simpa [settle, h] using hp
     | agree c d =>
       have hn := (says_agree h).2 o.slot (List.mem_singleton_self _)
+      by_cases h1 : 1 < c
+      · rw [own_many spells h h1]; exact fresh_known o c
       by_cases h0 : c = 0
-      · simpa [settle, h, h0] using hp
-      by_cases h1 : c = 1
-      · subst h1
-        rcases named_cases hn with ⟨t, ht⟩ | ht
-        · have e : settle spells (.own o) s =
-              (.own { o with slot := .Landed 1 d }, checks spells [t] d) := by
-            simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_pos rfl, ht]
-          rw [e]; exact fits_landed (show fits o.slot o.sent = true from hp) hn
-        · by_cases hs : s = .landed d ∨ s = .refused
-          · have e : settle spells (.own o) s = (.own o, s) := by
-              simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_pos rfl, ht]
-              simp only [if_pos hs]
-            rw [e]; exact hp
-          · have e : settle spells (.own o) s = (fresh o 1, s) := by
-              simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_pos rfl, ht]
-              simp only [if_neg hs]
-            rw [e]; exact fresh_known o 1
-      · have e : settle spells (.own o) s = (fresh o c, s) := by
-          simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_neg h1]
-        rw [e]; exact fresh_known o c
+      · subst h0; rw [own_none spells h]; exact hp
+      obtain rfl : c = 1 := by omega
+      rcases named_cases hn with ⟨t, ht⟩ | ht
+      · rw [own_held spells h ht]
+        exact fits_landed (show fits o.slot o.sent = true from hp) hn
+      · rw [own_landed spells h ht]; exact hp
   | set o xs =>
     cases h : says (slots xs) with
     | wait => simpa [settle, h] using hp
     | refused => simpa [settle, h] using hp
     | failed => simpa [settle, h] using hp
     | agree c d =>
-      have hall := (says_agree h).2
-      have hown : xs ≠ [] → Known (.own { o with slot := .Landed c d }) := by
-        intro hne
-        cases xs with
-        | nil => exact absurd rfl hne
-        | cons x rest =>
-          exact opened_fits hp (hall x.slot (List.mem_cons_self ..))
-      have hne : c ≠ 0 → xs ≠ [] := by
-        intro h0 hx; subst hx; simp [slots, says] at h
-      by_cases h0 : c = 0
-      · simpa [settle, h, h0] using hp
-      by_cases hc : c = xs.length ∧ (slots xs).all held = true
-      · by_cases h1 : c = 1
-        · have e : settle spells (.set o xs) s =
-              (.own { o with slot := .Landed 1 d }, checks spells (texts (slots xs)) d) := by
-            simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_pos hc, if_pos h1]
-          rw [e]; exact h1 ▸ hown (hne h0)
-        · have e : settle spells (.set o xs) s =
-              (.set o (xs.map letGo), checks spells (texts (slots xs)) d) := by
-            simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_pos hc, if_neg h1]
-          rw [e]
-          refine ⟨fun q hq => ?_, fun q hq => ?_⟩
-          · obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hq
-            exact fits_letGo _ _ (hp.1 x hx)
-          · cases xs with
-            | nil => simp at hq
-            | cons x rest =>
-              simp only [List.map_cons, List.head?_cons, Option.mem_def, Option.some.injEq] at hq
-              subst hq
-              exact hp.2 x rfl
-      · by_cases hk : c = xs.length ∧ (slots xs).all landed = true ∧ (s = .landed d ∨ s = .refused)
-        · have e : settle spells (.set o xs) s = (.set o xs, s) := by
-            simp only [settle]; rw [h]; dsimp only; rw [if_neg h0, if_neg hc, if_pos hk]
-          rw [e]; exact hp
-        · by_cases h1 : c = 1
-          · cases hh : (slots xs).head? with
-            | none =>
-              have e : settle spells (.set o xs) s = (fresh o c, s) := by
-                simp only [settle]; rw [h]; dsimp only
-                rw [if_neg h0, if_neg hc, if_neg hk, if_pos h1, hh]
-              rw [e]; exact fresh_known o c
-            | some x =>
-              cases x with
-              | Held c' d' t =>
-                have e : settle spells (.set o xs) s =
-                    (.own { o with slot := .Landed 1 d }, checks spells [t] d) := by
-                  simp only [settle]; rw [h]; dsimp only
-                  rw [if_neg h0, if_neg hc, if_neg hk, if_pos h1, hh]
-                rw [e]; exact h1 ▸ hown (hne h0)
-              | _ =>
-                have e : settle spells (.set o xs) s = (fresh o c, s) := by
-                  simp only [settle]; rw [h]; dsimp only
-                  rw [if_neg h0, if_neg hc, if_neg hk, if_pos h1, hh]
-                rw [e]; exact fresh_known o c
-          · have e : settle spells (.set o xs) s = (fresh o c, s) := by
-              simp only [settle]; rw [h]; dsimp only
-              rw [if_neg h0, if_neg hc, if_neg hk, if_neg h1]
-            rw [e]; exact fresh_known o c
+      rcases set_agree spells (o := o) (s := s) h with
+        ⟨_, e⟩ | ⟨_, _, _, e⟩ | ⟨_, _, _, _, e⟩ | ⟨_, e⟩ <;> rw [e]
+      · exact hp
+      · refine ⟨fun q hq => ?_, fun q hq => ?_⟩
+        · obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hq
+          exact fits_letGo _ _ (hp.1 x hx)
+        · cases xs with
+          | nil => simp at hq
+          | cons x rest =>
+            simp only [List.map_cons, List.head?_cons, Option.mem_def, Option.some.injEq] at hq
+            subst hq
+            exact hp.2 x rfl
+      · exact hp
+      · exact fresh_known o c
 
 /-- Slots a set's first answers leave: none asked, each held unless bad or failed. -/
 def Answered (xs : List Query) : Prop :=
@@ -739,16 +630,13 @@ theorem fresh_answers (spells : List Nat → Nat → Bool) {w : Nat → Input} (
         intro q hq
         simp only [slots, List.any_map, List.any_eq_false, Function.comp_def] at hb hf
         exact (ha q hq).2 (by simpa using hb q hq) (by simpa using hf q hq)
-      have hc : n = (x :: rest).length ∧ (slots (x :: rest)).all held = true := ⟨hl.symm, hheld⟩
-      have h0' : n ≠ 0 := by omega
-      by_cases h1 : n = 1
-      · have e : settle spells (.set o' (x :: rest)) s =
-            (.own { o' with slot := .Landed 1 d }, checks spells (texts (slots (x :: rest))) d) := by
-          simp only [settle]; rw [h]; dsimp only; rw [if_neg h0', if_pos hc, if_pos h1]
-        rw [e]; rfl
+      by_cases h1 : n ≤ 1
+      · have e : settle spells (.set o' (x :: rest)) s = (.set o' (x :: rest), .refused) := by
+          simp only [settle]; rw [h]; dsimp only; rw [if_pos h1]
+        rw [e]; exact hask
       · have e : settle spells (.set o' (x :: rest)) s =
             (.set o' ((x :: rest).map letGo), checks spells (texts (slots (x :: rest))) d) := by
-          simp only [settle]; rw [h]; dsimp only; rw [if_neg h0', if_pos hc, if_neg h1]
+          simp only [settle]; rw [h]; dsimp only; rw [if_neg h1, if_pos ⟨hl.symm, hheld⟩]
         rw [e]
         have hj : ∀ y, isAsked (take y .Joined) = isAsked y := by intro y; cases y <;> rfl
         simp only [awaits, slots, List.map_map, List.any_map, Function.comp_def, letGo, hj]
@@ -773,8 +661,8 @@ example : (run [[.Chunk 2 7 3, .Chunk 2 7 4], [.Chunk 2 7 3, .Chunk 2 7 4],
     [.Chunk 2 7 3, .Fail], [.Malformed, .Chunk 2 7 4], [.Chunk 2 7 3, .Chunk 2 7 4],
     [.Chunk 2 7 3, .Chunk 2 7 4]]).2 = .landed 7 := by decide
 
-/-- Both chunks fail; chunk 1 alone recovers naming one chunk; then chunk 0 does, and the read
-lands it alone. -/
+/-- Both chunks fail; chunk 1 alone recovers; then the open answers one chunk, which the read
+lands. -/
 example : run [[.Chunk 2 7 3, .Chunk 2 7 4], [.Chunk 2 7 3, .Chunk 2 7 4], [.Fail, .Fail],
     [.Fail, .Chunk 1 8 0], [.Chunk 1 8 8, .Chunk 1 8 0]] =
       (.own ⟨.Landed 1 8, some (.Chunk 1 8 8)⟩, .landed 8) := by decide
@@ -794,9 +682,6 @@ answers beside it: the read keeps its answer and asks a fresh set. -/
 example : run [[.Chunk 2 7 3, .Chunk 2 7 4], [.Chunk 2 7 3, .Chunk 2 7 4],
     [.Chunk 2 9 3, .Chunk 2 9 5]] matches (.set _ [⟨.Asked, none⟩, ⟨.Asked, none⟩], .landed 7) := by
   decide
-
-/-- A landed chunk's text changes under the same digest: Convex sends it, and the read refuses. -/
-example : (run [[.Chunk 1 7 7], [.Chunk 1 7 5]]).2 = .refused := by decide
 
 /-- Of a landed set, chunk 1's text changes under the same digest: the read asks the whole set
 once and refuses it. -/

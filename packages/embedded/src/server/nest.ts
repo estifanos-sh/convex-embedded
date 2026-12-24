@@ -246,9 +246,9 @@ export class Nest {
     take(first.tape ?? [], first.past);
     if (!stale) tally?.add(first.asked);
     let text = first.text;
-    for (let at = 1; at < first.chunks; at += 1) {
+    for (let at = 1; at < (first.part?.chunks ?? 1); at += 1) {
       const next = chunkCrossing.decode(await asked(at));
-      if (next.digest !== first.digest || next.chunks !== first.chunks)
+      if (next.part?.digest !== first.part?.digest || next.part?.chunks !== first.part?.chunks)
         throw hostedError("EMBEDDED_INVARIANT", `${name}'s chunk ${at} named another answer.`);
       text += next.text;
     }

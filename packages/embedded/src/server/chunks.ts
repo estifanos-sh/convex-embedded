@@ -1,4 +1,4 @@
-import { v, type Infer } from "convex/values";
+import { v, type Infer, type PropertyValidators } from "convex/values";
 
 import { Value } from "../client/value";
 import { Hasher, Hex } from "../lib/digest";
@@ -20,15 +20,14 @@ export const drawnValidator = () =>
   });
 
 /** {@link Chunked} */
-export const chunkValidator = () =>
-  v.object({
-    text: v.string(),
-    chunk: v.number(),
-    chunks: v.number(),
-    digest: v.string(),
-    drawn: v.optional(drawnValidator()),
-  });
+const partedValidator = <Drawn extends PropertyValidators>(drawn: Drawn) => {
+  const named = { chunk: v.number(), chunks: v.number(), digest: v.string() };
+  return v.object({ text: v.string(), part: v.optional(v.object({ ...named, ...drawn })) });
+};
+export const chunkValidator = () => partedValidator({});
 export type Chunk = Infer<ReturnType<typeof chunkValidator>>;
+export const readChunkValidator = () => partedValidator({ drawn: drawnValidator() });
+export type ReadChunk = Infer<ReturnType<typeof readChunkValidator>>;
 
 /** {@link Chunked} */
 const DIGEST = "0".repeat(64);
@@ -45,15 +44,16 @@ export class Chunks {
   static encode(this: void, answer: unknown, chunk: number, reserve = 0): Chunk {
     const text = JSON.stringify(Value.convexJson(answer));
     const bytes = Chunks.#utf8.encode(text);
-    const digest = Hex.encode(new Hasher(Domain.CHUNK).fixed(bytes).finish());
     const room =
       LIMITS.functionResultBytes -
       DocumentSize.value({
         text: "",
-        chunk: 2 ** 31,
-        chunks: 2 ** 31,
-        digest: DIGEST,
-        drawn: { seed: SEED, clock: 2 ** 53, upTo: UP_TO, caller: true, mac: SEED },
+        part: {
+          chunk: 2 ** 31,
+          chunks: 2 ** 31,
+          digest: DIGEST,
+          drawn: { seed: SEED, clock: 2 ** 53, upTo: UP_TO, caller: true, mac: SEED },
+        },
       });
     if (reserve >= room) throw inadmissible("limitExceeded", Limit.result("", reserve));
     const starts = [0];
@@ -62,17 +62,18 @@ export class Chunks {
       while (((bytes[at] ?? 0) & 0xc0) === 0x80) at -= 1;
       starts.push(at);
     }
+    if (starts.length === 1) return { text };
     const from = starts[chunk];
     return {
       text:
         from === undefined
           ? ""
-          : starts.length === 1
-            ? text
-            : Chunks.#text.decode(bytes.subarray(from, starts[chunk + 1] ?? bytes.length)),
-      chunk,
-      chunks: starts.length,
-      digest,
+          : Chunks.#text.decode(bytes.subarray(from, starts[chunk + 1] ?? bytes.length)),
+      part: {
+        chunk,
+        chunks: starts.length,
+        digest: Hex.encode(new Hasher(Domain.CHUNK).fixed(bytes).finish()),
+      },
     };
   }
 

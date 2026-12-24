@@ -52,21 +52,30 @@ impl Drawn {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Chunked
-struct Chunk {
-    text: String,
-    chunks: usize,
-    digest: String,
-    drawn: Option<Drawn>,
+#[derive(Clone, PartialEq, Eq)]
+enum Named {
+    Whole {
+        digest: String,
+    },
+    Part {
+        chunks: usize,
+        digest: String,
+        drawn: Drawn,
+    },
 }
 
-impl Chunk {
-    /// docs/spec/sync/pages.yaml, Chunked
-    fn decode(answer: &Returned, at: usize) -> RemoteResult<Self> {
+impl Named {
+    fn digest(&self) -> &str {
+        match self {
+            Self::Whole { digest } | Self::Part { digest, .. } => digest,
+        }
+    }
+
+    fn part(bytes: &[u8], at: usize) -> RemoteResult<Self> {
         let fields = Spans::exact(
-            answer.bytes(),
-            "read chunk",
-            &["text", "chunk", "chunks", "digest", "drawn"],
+            bytes,
+            "read chunk part",
+            &["chunk", "chunks", "digest", "drawn"],
         )?;
         let count = |name| {
             usize::try_from(fields.count(name)?).map_err(|_| fields.invalid(name, "a count"))
@@ -75,19 +84,39 @@ impl Chunk {
             return Err(fields.invalid("chunk", "the index it was asked"));
         }
         let chunks = count("chunks")?;
-        if !(1..=Chunks::most()).contains(&chunks) {
+        if !(2..=Chunks::most()).contains(&chunks) {
             return Err(fields.invalid("chunks", "a count Convex's limits allow"));
         }
-        let drawn = fields.present("drawn").map(Drawn::decode).transpose()?;
-        if chunks > 1 && drawn.is_none() {
-            return Err(fields.invalid("drawn", "a seed and clock for more than one chunk"));
-        }
-        Ok(Self {
-            text: fields.string("text")?,
+        Ok(Self::Part {
             chunks,
             digest: fields.string("digest")?,
-            drawn,
+            drawn: Drawn::decode(fields.required("drawn")?)?,
         })
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Chunked
+struct Chunk {
+    text: String,
+    named: Named,
+}
+
+impl Chunk {
+    /// docs/spec/sync/pages.yaml, Chunked
+    fn decode(answer: &Returned, at: usize) -> RemoteResult<Self> {
+        let fields = Spans::exact(answer.bytes(), "read chunk", &["text", "part"])?;
+        let text = fields.string("text")?;
+        let named = match fields.present("part") {
+            Some(part) => Named::part(part, at)?,
+            None => Named::Whole {
+                digest: Self::digest(&text),
+            },
+        };
+        Ok(Self { text, named })
+    }
+
+    fn digest(text: &str) -> String {
+        value::Hex::encode(&value::Domain::CHUNK.hash(text.as_bytes()))
     }
 }
 
@@ -103,11 +132,7 @@ enum Slot {
     Failed(FunctionResult),
     Bad(String),
     Held(Chunk),
-    Landed {
-        chunks: usize,
-        digest: String,
-        drawn: Option<Drawn>,
-    },
+    Landed(Named),
 }
 
 impl Slot {
@@ -120,24 +145,10 @@ impl Slot {
             failed => Self::Failed(failed),
         }
     }
-    fn named(&self) -> Option<(usize, &str, &Option<Drawn>)> {
+    fn named(&self) -> Option<&Named> {
         match self {
-            Self::Held(chunk) => Some((chunk.chunks, &chunk.digest, &chunk.drawn)),
-            Self::Landed {
-                chunks,
-                digest,
-                drawn,
-            } => Some((*chunks, digest, drawn)),
+            Self::Held(Chunk { named, .. }) | Self::Landed(named) => Some(named),
             Self::Asked | Self::Failed(_) | Self::Bad(_) => None,
-        }
-    }
-    fn let_go(&mut self) {
-        if let Self::Held(chunk) = self {
-            *self = Self::Landed {
-                chunks: chunk.chunks,
-                digest: std::mem::take(&mut chunk.digest),
-                drawn: chunk.drawn.clone(),
-            };
         }
     }
 }
@@ -145,7 +156,7 @@ enum Says {
     Wait,
     Refused(String),
     Failed(FunctionResult),
-    Agree(usize, String, Option<Drawn>),
+    Agree(Named),
 }
 
 impl Says {
@@ -170,7 +181,7 @@ impl Says {
             return Self::Failed(failed.clone());
         }
         match agreed {
-            Some((count, digest, drawn)) => Self::Agree(count, digest.to_owned(), drawn.clone()),
+            Some(named) => Self::Agree(named.clone()),
             None => Self::Refused("a read holds no chunk".to_owned()),
         }
     }
@@ -190,13 +201,6 @@ impl Phase {
         own.into_iter().chain(set.iter().map(|(_, slot)| slot))
     }
 
-    fn count(&self) -> usize {
-        match self {
-            Self::Own(_) => 1,
-            Self::Set(set) => set.len(),
-        }
-    }
-
     fn queries(&self) -> Vec<QueryId> {
         match self {
             Self::Own(_) => Vec::new(),
@@ -205,22 +209,27 @@ impl Phase {
     }
 
     /// docs/spec/sync/pages.yaml, Chunked
-    /// docs/spec/sync/pages.yaml, Chunked
-    fn joined(&self, count: usize, digest: &str) -> RemoteResult<Returned> {
-        let mut text = String::new();
-        for slot in self.slots().take(count) {
-            if let Slot::Held(chunk) = slot {
-                text.push_str(&chunk.text);
+    fn joined(&self) -> Option<String> {
+        self.slots()
+            .map(|slot| match slot {
+                Slot::Held(chunk) => Some(chunk.text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn let_go(&mut self, named: &Named) {
+        match self {
+            Self::Own(slot) => *slot = Slot::Landed(named.clone()),
+            Self::Set(set) => {
+                for (_, slot) in set {
+                    *slot = Slot::Landed(named.clone());
+                }
             }
         }
-        if value::Hex::encode(&value::Domain::CHUNK.hash(text.as_bytes())) != digest {
-            return Err(RemoteError::protocol(
-                "a read's chunks spell a text their digest does not name",
-            ));
-        }
-        Returned::read(&text)
     }
 }
+
 #[derive(PartialEq, Eq)]
 enum Shown {
     Blank,
@@ -253,6 +262,43 @@ impl Read {
             (Phase::Own(_), Source::Set(_)) => {}
         }
         Vec::new()
+    }
+
+    /// docs/spec/sync/pages.yaml, Chunked
+    fn land(&mut self, named: &Named, text: &str) -> Said {
+        self.phase.let_go(named);
+        if matches!(named, Named::Part { digest, .. } if *digest != Chunk::digest(text)) {
+            return self.refuse(&RemoteError::protocol(
+                "a read's chunks spell a text their digest does not name",
+            ));
+        }
+        if matches!(&self.shown, Shown::Landed(shown) if shown == named.digest()) {
+            return Said::Stands;
+        }
+        match Returned::read(text) {
+            Ok(whole) => {
+                self.shown = Shown::Landed(named.digest().to_owned());
+                Said::Lands(FunctionResult::Value(whole))
+            }
+            Err(error) => self.refuse(&error),
+        }
+    }
+
+    fn refuse(&mut self, error: &RemoteError) -> Said {
+        self.shown = Shown::Refused;
+        Said::Lands(Chunks::refused(error))
+    }
+
+    /// docs/spec/sync/pages.yaml, Chunked
+    fn stands(&self, named: &Named) -> bool {
+        self.phase
+            .slots()
+            .all(|slot| matches!(slot, Slot::Landed(_)))
+            && match &self.shown {
+                Shown::Landed(shown) => shown == named.digest(),
+                Shown::Refused => true,
+                Shown::Blank | Shown::Failed => false,
+            }
     }
 }
 
@@ -288,8 +334,7 @@ pub(crate) struct Chunks {
 }
 
 /// docs/spec/sync/pages.yaml, Chunked
-pub(crate) type Together<'a> =
-    dyn FnMut(QueryId, usize, Option<&Drawn>) -> RemoteResult<Vec<QueryId>> + 'a;
+pub(crate) type Together<'a> = dyn FnMut(QueryId, usize, &Drawn) -> RemoteResult<Vec<QueryId>> + 'a;
 
 impl Chunks {
     /// docs/spec/sync/pages.yaml, Chunked
@@ -297,19 +342,24 @@ impl Chunks {
     pub(crate) fn most() -> usize {
         let empty = Value::Object(::value::Object::from([
             ("text".to_owned(), Value::String(String::new())),
-            ("chunk".to_owned(), Value::Float64(f64::from(u32::MAX))),
-            ("chunks".to_owned(), Value::Float64(f64::from(u32::MAX))),
-            ("digest".to_owned(), Value::String("0".repeat(64))),
             (
-                "drawn".to_owned(),
-                Drawn {
-                    seed: "0".repeat(32),
-                    clock: 1 << 53,
-                    up_to: "0".repeat(20),
-                    caller: true,
-                    mac: "0".repeat(32),
-                }
-                .value(),
+                "part".to_owned(),
+                Value::Object(::value::Object::from([
+                    ("chunk".to_owned(), Value::Float64(f64::from(u32::MAX))),
+                    ("chunks".to_owned(), Value::Float64(f64::from(u32::MAX))),
+                    ("digest".to_owned(), Value::String("0".repeat(64))),
+                    (
+                        "drawn".to_owned(),
+                        Drawn {
+                            seed: "0".repeat(32),
+                            clock: 1 << 53,
+                            up_to: "0".repeat(20),
+                            caller: true,
+                            mac: "0".repeat(32),
+                        }
+                        .value(),
+                    ),
+                ])),
             ),
         ]));
         (2 * Limits::RUNTIME_MEMORY_BYTES).div_ceil(Limits::FUNCTION_RESULT_BYTES - empty.size())
@@ -345,74 +395,43 @@ impl Chunks {
             }
             let says = match Says::of(held.phase.slots()) {
                 Says::Wait => Said::Waits,
-                Says::Refused(why) => {
-                    held.shown = Shown::Refused;
-                    Said::Lands(Self::refused(&RemoteError::protocol(&why)))
-                }
+                Says::Refused(why) => held.refuse(&RemoteError::protocol(&why)),
                 Says::Failed(failed) => {
                     held.shown = Shown::Failed;
                     Said::Lands(failed)
                 }
-                Says::Agree(count, digest, drawn) => {
-                    let count_held = count == held.phase.count();
-                    let all = held.phase.slots().all(|slot| matches!(slot, Slot::Held(_)));
-                    let kept = held
-                        .phase
-                        .slots()
-                        .all(|slot| matches!(slot, Slot::Landed { .. }))
-                        && (held.shown == Shown::Landed(digest.clone())
-                            || held.shown == Shown::Refused);
-                    let first =
-                        held.phase.slots().next().is_some_and(
-                            |slot| matches!(slot, Slot::Held(chunk) if chunk.chunks == 1),
-                        );
-                    if count_held && kept {
-                        Said::Stands
-                    } else if count_held && all || count == 1 && first {
-                        let says = match held.phase.joined(count, &digest) {
-                            Ok(_) if held.shown == Shown::Landed(digest.clone()) => Said::Stands,
-                            Ok(whole) => {
-                                held.shown = Shown::Landed(digest.clone());
-                                Said::Lands(FunctionResult::Value(whole))
-                            }
-                            Err(error) => {
-                                held.shown = Shown::Refused;
-                                Said::Lands(Self::refused(&error))
-                            }
-                        };
-                        if count == 1 {
-                            dropped.extend(held.phase.queries());
-                            held.phase = Phase::Own(Slot::Landed {
-                                chunks: 1,
-                                digest,
-                                drawn,
-                            });
-                        } else if let Phase::Set(set) = &mut held.phase {
-                            for (_, slot) in set {
-                                slot.let_go();
-                            }
+                Says::Agree(named) => {
+                    let set = match &held.phase {
+                        Phase::Own(_) => None,
+                        Phase::Set(set) => Some(set.len()),
+                    };
+                    match (&named, set) {
+                        (Named::Whole { .. }, Some(_)) => held.refuse(&RemoteError::protocol(
+                            "a set's chunk names an answer of one chunk",
+                        )),
+                        (Named::Part { chunks, drawn, .. }, set) if set != Some(*chunks) => {
+                            Self::fresh(
+                                &mut self.of,
+                                (read, held),
+                                (*chunks, drawn),
+                                together,
+                                &mut dropped,
+                            )
                         }
-                        says
-                    } else {
-                        match together(read, count, drawn.as_ref()) {
-                            Ok(queries) => {
-                                dropped.extend(held.phase.queries());
-                                for (at, query) in queries.iter().enumerate() {
-                                    self.of.insert(*query, (read, at));
-                                }
-                                held.phase = Phase::Set(
-                                    queries
-                                        .into_iter()
-                                        .map(|query| (query, Slot::Asked))
-                                        .collect(),
-                                );
-                                Said::Waits
-                            }
-                            Err(error) => {
-                                held.shown = Shown::Refused;
-                                Said::Lands(Self::refused(&error))
-                            }
-                        }
+                        (named, _) if held.stands(named) => Said::Stands,
+                        (named, _) => match (held.phase.joined(), named) {
+                            (Some(text), named) => held.land(named, &text),
+                            (None, Named::Part { chunks, drawn, .. }) => Self::fresh(
+                                &mut self.of,
+                                (read, held),
+                                (*chunks, drawn),
+                                together,
+                                &mut dropped,
+                            ),
+                            (None, Named::Whole { .. }) => held.refuse(&RemoteError::protocol(
+                                "a read let go the text it was to show",
+                            )),
+                        },
                     }
                 }
             };
@@ -429,11 +448,29 @@ impl Chunks {
     }
 
     /// docs/spec/sync/pages.yaml, Chunked
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    pub(crate) fn unseeded() -> RemoteError {
-        RemoteError::protocol("a read of more than one chunk names no seed")
+    fn fresh(
+        of: &mut BTreeMap<QueryId, (QueryId, usize)>,
+        (read, held): (QueryId, &mut Read),
+        (chunks, drawn): (usize, &Drawn),
+        together: &mut Together<'_>,
+        dropped: &mut Vec<QueryId>,
+    ) -> Said {
+        match together(read, chunks, drawn) {
+            Ok(queries) => {
+                dropped.extend(held.phase.queries());
+                for (at, query) in queries.iter().enumerate() {
+                    of.insert(*query, (read, at));
+                }
+                held.phase = Phase::Set(
+                    queries
+                        .into_iter()
+                        .map(|query| (query, Slot::Asked))
+                        .collect(),
+                );
+                Said::Waits
+            }
+            Err(error) => held.refuse(&error),
+        }
     }
 
     /// docs/spec/sync/pages.yaml, Chunked

@@ -568,9 +568,7 @@ pub fn request(add: &serde_json::Value) -> serde_json::Value {
 /// as Convex JSON text (docs/spec/sync/pages.yaml, Chunked).
 #[must_use]
 pub fn chunked(answer: &str) -> String {
-    let text = texted(answer);
-    let digest = value::Hex::encode(&value::Domain::CHUNK.hash(text.as_bytes()));
-    serde_json::json!({ "text": text, "chunk": 0, "chunks": 1, "digest": digest }).to_string()
+    serde_json::json!({ "text": texted(answer) }).to_string()
 }
 
 /// `answer`, a page answer, as a read's chunks spell it: its lists whole and its result as Convex

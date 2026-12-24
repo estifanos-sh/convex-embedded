@@ -5102,9 +5102,8 @@ export class Replay {
         ["wrapped", {}],
       ] as const) {
         const path = `${Transport.READS}/notes:${name}`;
-        const chunks = valueField(
+        const chunks = Replay.#chunks(
           Registry.value(await this.#registry.query(path, opened(args))),
-          "chunks",
         );
         const whole = await this.#landed(path, opened(args));
         const result = valueField(whole, "result") ?? null;
@@ -5127,17 +5126,16 @@ export class Replay {
       const drawnPad = Math.floor((LIMITS.functionResultBytes - 32 - drawnBare) / 2);
       const drawnArgs = opened({ drawn: true }, drawnPad);
       const drawnPath = `${Transport.READS}/notes:padded`;
-      const drawnChunks = valueField(
+      const drawnChunks = Replay.#chunks(
         Registry.value(await this.#registry.query(drawnPath, drawnArgs)),
-        "chunks",
       );
       const drawnPage = valueItems(
         valueField(valueField(await this.#landed(drawnPath, drawnArgs), "result") ?? null, "page"),
       );
-      if (typeof drawnChunks !== "number" || drawnChunks < 2 || drawnPage.length !== 2)
+      if (drawnChunks < 2 || drawnPage.length !== 2)
         this.#red(
           "refused",
-          `padded drawing Math.random and crypto answered ${JSON.stringify(drawnChunks ?? null)} chunks of ${drawnPage.length} rows, not their two rows whole from more than one chunk of one evaluation`,
+          `padded drawing Math.random and crypto answered ${drawnChunks} chunks of ${drawnPage.length} rows, not their two rows whole from more than one chunk of one evaluation`,
         );
       this.#registry.observed = 0;
       const single = Registry.value(
@@ -5146,13 +5144,13 @@ export class Replay {
           [Transport.ARGS]: {},
         }),
       );
-      if (valueField(single, "chunks") !== 1 || this.#registry.observed !== 0)
+      if (Replay.#chunks(single) !== 1 || this.#registry.observed !== 0)
         this.#red(
           "refused",
-          `count's one-chunk public open, which renders no field, answered ${JSON.stringify(valueField(single, "chunks") ?? null)} chunks reading the caller's identity ${this.#registry.observed} times, not one chunk reading it none`,
+          `count's one-chunk public open, which renders no field, answered ${Replay.#chunks(single)} chunks reading the caller's identity ${this.#registry.observed} times, not one chunk reading it none`,
         );
       const minted = record(
-        valueField(Registry.value(await this.#registry.query(drawnPath, drawnArgs)), "drawn"),
+        Replay.#drawn(Registry.value(await this.#registry.query(drawnPath, drawnArgs))),
       );
       const forged = async (
         drawn: unknown,
@@ -5203,11 +5201,11 @@ export class Replay {
       const branchedPath = `${Transport.READS}/notes:branched`;
       const unbound = Registry.value(await this.#registry.query(branchedPath, branched));
       await this.#registry.mutation("notes:insert", { key: `${prefix}c` });
-      const shrunk = await forged(valueField(unbound, "drawn"), branched, branchedPath, 0);
-      if (valueField(unbound, "chunks") !== 2 || shrunk !== "EMBEDDED_INVALID_ARGUMENT")
+      const shrunk = await forged(Replay.#drawn(unbound), branched, branchedPath, 0);
+      if (Replay.#chunks(unbound) !== 2 || shrunk !== "EMBEDDED_INVALID_ARGUMENT")
         this.#red(
           "refused",
-          `branched's open of ${JSON.stringify(valueField(unbound, "chunks") ?? null)} chunks reading no identity, its set's chunk shrunk to one by a run reading it, answered ${shrunk}, not EMBEDDED_INVALID_ARGUMENT`,
+          `branched's open of ${Replay.#chunks(unbound)} chunks reading no identity, its set's chunk shrunk to one by a run reading it, answered ${shrunk}, not EMBEDDED_INVALID_ARGUMENT`,
         );
       const past = await this.#landed(
         `${Transport.READS}/notes:wrapped`,
@@ -5290,13 +5288,13 @@ export class Replay {
         );
       const args = opened(LIMITS.functionResultBytes / 2);
       const open = Registry.value(await this.#registry.query(path, args));
-      const chunks = valueField(open, "chunks");
+      const chunks = Replay.#chunks(open);
       await this.#registry.mutation("notes:parent", { key: this.#key() });
-      const later = await this.#chunk(path, args, valueField(open, "drawn"));
-      if (typeof chunks !== "number" || chunks < 2 || later !== "answered")
+      const later = await this.#chunk(path, args, Replay.#drawn(open));
+      if (chunks < 2 || later !== "answered")
         this.#red(
           "refused",
-          `drawings' chunk 1 of ${JSON.stringify(chunks ?? null)}, asked at its open's seed, clock and snapshot across a commit to parents, answered ${later}, not its chunk: a call beneath it ran on other inputs than its open's`,
+          `drawings' chunk 1 of ${chunks}, asked at its open's seed, clock and snapshot across a commit to parents, answered ${later}, not its chunk: a call beneath it ran on other inputs than its open's`,
         );
       this.#counter += 1;
       const counter = this.#counter;
@@ -6613,7 +6611,7 @@ export class Replay {
             [Transport.ARGS]: { thrown, over, size: LIMITS.functionResultBytes / 2 },
           };
           const open = Registry.value(await this.#registry.query(path, args));
-          const drawn = valueField(open, "drawn") ?? null;
+          const drawn = Replay.#drawn(open) ?? null;
           const own = await this.#chunk(path, args, drawn);
           as("bob");
           const other = await this.#chunk(path, args, drawn);
@@ -6707,16 +6705,13 @@ export class Replay {
             [Transport.READ]: { kind: "open" },
             [Transport.ARGS]: { paginationOpts, pad },
           };
-          const counted = valueField(
-            Registry.value(await this.#registry.query(path, args)),
-            "chunks",
-          );
+          const counted = Replay.#chunks(Registry.value(await this.#registry.query(path, args)));
           const whole = await this.#landed(path, args);
           const page = valueItems(valueField(valueField(whole, "result") ?? null, "page"));
-          if (typeof counted !== "number" || page.length !== rows)
+          if (page.length !== rows)
             this.#fail(
               "refused",
-              `padded's ${rows} rows answered ${JSON.stringify(counted ?? null)} chunks of ${page.length} rows, not their rows whole`,
+              `padded's ${rows} rows answered ${counted} chunks of ${page.length} rows, not their rows whole`,
             );
           chunks = counted;
         });
@@ -9144,12 +9139,28 @@ export class Replay {
   }
 
   /** What `name` answers `args`, or the text of its refusal. */
+  /** docs/spec/sync/pages.yaml, Chunked: how many chunks an answer spans, one naming no part. */
+  static #chunks(this: void, answer: Value): number {
+    const part = valueField(answer, "part");
+    if (part === undefined) return 1;
+    const chunks = valueField(part, "chunks");
+    return typeof chunks === "number" ? chunks : 0;
+  }
+
+  static #digest(this: void, answer: Value): Value | undefined {
+    return valueField(valueField(answer, "part") ?? null, "digest");
+  }
+
+  static #drawn(this: void, answer: Value): Value | undefined {
+    return valueField(valueField(answer, "part") ?? null, "drawn");
+  }
+
   /** docs/spec/sync/pages.yaml, Chunked: a read's answer as the device lands it, each later chunk
    * read at its index, every chunk naming one digest and the text they spell digesting to it. */
   async #landed(name: string, args: Record<string, unknown>): Promise<Value> {
     const request = record(args[Transport.READ]) ?? {};
     const first = Registry.value(await this.#registry.query(name, args));
-    const drawn = valueField(first, "drawn");
+    const drawn = Replay.#drawn(first);
     const chunk = async (at: number) =>
       Registry.value(
         await this.#registry.query(name, {
@@ -9159,14 +9170,14 @@ export class Replay {
       );
     if (DocumentSize.value(first) > LIMITS.functionResultBytes)
       this.#fail("refused", `${name}'s chunk 0 is past Convex's return limit`);
-    const digest = valueField(first, "digest");
-    const chunks = valueField(first, "chunks");
+    const digest = Replay.#digest(first);
+    const chunks = Replay.#chunks(first);
     let text = valueText(valueField(first, "text") ?? null);
-    for (let at = 1; typeof chunks === "number" && at < chunks; at += 1) {
+    for (let at = 1; at < chunks; at += 1) {
       const later = await chunk(at);
       if (
-        valueField(later, "digest") !== digest ||
-        valueField(later, "chunks") !== chunks ||
+        Replay.#digest(later) !== digest ||
+        Replay.#chunks(later) !== chunks ||
         DocumentSize.value(later) > LIMITS.functionResultBytes
       )
         this.#fail(
@@ -9175,7 +9186,10 @@ export class Replay {
         );
       text += valueText(valueField(later, "text") ?? null);
     }
-    if (Hex.encode(new Hasher(Domain.CHUNK).fixed(Bytes.utf8(text)).finish()) !== digest)
+    if (
+      chunks > 1 &&
+      Hex.encode(new Hasher(Domain.CHUNK).fixed(Bytes.utf8(text)).finish()) !== digest
+    )
       this.#fail("refused", `${name}'s chunks spell a text their digest does not name`);
     const answer = Values.decodeJson(JSON.parse(text));
     if (answer !== null && typeof answer === "object" && !Array.isArray(answer)) {
