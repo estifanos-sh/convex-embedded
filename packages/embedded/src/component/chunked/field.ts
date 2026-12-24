@@ -589,13 +589,11 @@ export class Field {
           ? this.#first.maps.find((each) => each.inc === inc)?.map
           : undefined;
     if (bytes === undefined) {
-      const retired = this.retired;
       if (
         item === undefined &&
         this.#first === undefined &&
         this.control.mapped?.collected !== undefined &&
-        retired !== undefined &&
-        inc < retired
+        inc <= this.next
       )
         throw new ConvexError({ [Transport.REKEY]: true });
       return;

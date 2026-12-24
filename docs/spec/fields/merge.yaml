@@ -325,7 +325,12 @@ Floor:
     whole, its documents and every map kept; a device whose router holds an incarnation that
     answer neither routes nor maps realigns its view to the answer's chunks (fields/log.yaml,
     Reseeded), each record it sent unanswered keyed again on a later answer, which the deployment
-    refuses to fold until it is (`embeddedRekey`). A device drops a map it holds below the floor
+    refuses to fold until it is (`embeddedRekey`): once a map was deleted, a record naming an
+    incarnation the field numbered, one at or below the last its control counts, that the router
+    does not hold and no kept map retired is refused so wherever the floor or the least kept map
+    stands, for a chunk no fold wrote since stays live below the maps deleted after it, and a later
+    fold's map of that chunk is kept below them. An incarnation past the last was never numbered,
+    so no key made again could name it, and it is unread. A device drops a map it holds below the floor
     once it holds no pending record and its view holds no key of that incarnation.
   from: [Frontier, Ready, runtime/limits/documents.Document, principles.Cost]
 
