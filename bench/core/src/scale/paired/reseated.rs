@@ -23,7 +23,6 @@ use super::ordered::{Vault, apart, booted, member, opened, watch};
 use super::{Driven, Peer, URL, World, object};
 use crate::scale::scratch;
 
-const ITEM: &str = "core reseated removal";
 const RUN: &str = "reseated";
 /// What a row counted, its bound, and whether it held.
 type Judged = (u64, String, bool);
@@ -524,7 +523,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         held &= pass;
         println!(
             "{}",
-            gate(ITEM, name, "removes", (1, 1), (at, at), &bound, pass)
+            gate("", name, "removes", (1, 1), (at, at), &bound, pass)
         );
     };
     line(

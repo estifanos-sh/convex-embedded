@@ -30,7 +30,6 @@ use super::parked::drive;
 use super::{World, object};
 use crate::scale::scratch;
 
-const ITEM: &str = "core tampered file";
 const RUN: &str = "tampered";
 /// Bob's watch of the vault's file rows, which his device downloads each file by.
 const ROWS: u32 = 9_106;
@@ -316,14 +315,14 @@ fn listed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         [Value::String(first), Value::Null, Value::String(last)] if first != last
     );
     let whole = exact(
-        ITEM,
+        "",
         "one refused file refuses the whole query that reads its URL, and no query of another file's alone",
         "wrong answers",
         u64::from(shown(&world, THROWN) != refusal("unsuited")) + u64::from(!others),
         0,
     );
     let online = exact(
-        ITEM,
+        "",
         "a watched list whose handler catches a file's refusal answers what the handler returned, one open before the file came, one opened after and a page of it",
         "lists left",
         left(&world, &files),
@@ -333,7 +332,7 @@ fn listed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     world.settle()?;
     world.network(1, false)?;
     let offline = exact(
-        ITEM,
+        "",
         "the same lists offline",
         "lists left",
         left(&world, &files),
@@ -353,7 +352,7 @@ fn listed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         return Err("a file is refused once the altered one is replaced".to_owned());
     }
     let mended = exact(
-        ITEM,
+        "",
         "each of those lists, and the one that let the refusal out, answers every file once the refused one is replaced",
         "lists left",
         lists + u64::from(thrown),
@@ -436,14 +435,14 @@ fn own(world: &mut World, vault: &Vault, files: &[Value]) -> Result<bool, String
     eprintln!("tampered: own write, before {before:?}, offline {offline:?}, by rows {own:?}");
     let moved = before.iter().zip(&offline).filter(|(was, now)| was != now);
     let kept = exact(
-        ITEM,
+        "",
         "the same lists, which return no row, keep their answer whole over the device's own offline write to a row of theirs, each file's own URL in it",
         "lists moved",
         moved.count() as u64,
         0,
     );
     let covered = exact(
-        ITEM,
+        "",
         "a list that returns each row beside its file's URL shows that write at once, the newly named file's own URL in it",
         "lists left",
         u64::from(own != written),
@@ -458,7 +457,7 @@ fn own(world: &mut World, vault: &Vault, files: &[Value]) -> Result<bool, String
         lists(world)
     );
     let landed = exact(
-        ITEM,
+        "",
         "each of those lists shows the write as the device reconnects and once it settles",
         "lists left",
         late,
@@ -477,7 +476,7 @@ fn own(world: &mut World, vault: &Vault, files: &[Value]) -> Result<bool, String
         files.len()
     );
     let added = exact(
-        ITEM,
+        "",
         "the same lists as the device adds a file and names another in its place, online: no answer is a failure, and the last holds what it named",
         "answers wrong",
         failed.len() as u64 + lists + u64::from(files.len() != 4),
@@ -508,7 +507,7 @@ fn unpushed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
                 && urls.last() != Some(&first)
     );
     let copied = exact(
-        ITEM,
+        "",
         "a list that catches a refusal keeps the deployment's copy over the device's own offline write until the write lands",
         "lists showing the write",
         u64::from(!copied),
@@ -516,7 +515,7 @@ fn unpushed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     );
     let answer = Shown::Returned(Value::Array(vec![first.clone(), Value::Null, first]));
     let landed = exact(
-        ITEM,
+        "",
         "the same list answers the write once it lands",
         "lists left",
         u64::from(landed != answer),
@@ -555,7 +554,7 @@ fn dropped(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     world.socket.close();
     eprintln!("tampered: dropped {before:?}, offline {offline:?}, landed {landed:?}");
     Ok(exact(
-        ITEM,
+        "",
         "a list whose run catches a refusal and then throws keeps the deployment's copy offline over a row of it the device deleted, until the delete lands",
         "lists left",
         u64::from(offline != before) + u64::from(landed != left),
@@ -601,9 +600,9 @@ fn swapped(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     let offline = wrong(&world, &[SWAPPED, REOPENED].concat());
     world.socket.close();
     let name = "a query that catches a forged file's refusal and then returns the file's row, or throws it, which the deployment's answer withholds, shows that answer, no URL in it for the file";
-    let online = exact(ITEM, name, "watches showing another answer", online, 0);
+    let online = exact("", name, "watches showing another answer", online, 0);
     let offline = exact(
-        ITEM,
+        "",
         "the same offline, watched before and opened after",
         "watches showing another answer",
         offline,
@@ -650,7 +649,7 @@ fn partial(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         Some([Value::Null, Value::String(_), Value::String(_)])
     );
     Ok(exact(
-        ITEM,
+        "",
         "a page whose handler catches a refusal, on a device that holds the refused file and not the page's others, answers each of them as the deployment's does",
         "pages answering otherwise",
         u64::from(!whole),
@@ -680,7 +679,7 @@ fn unopened(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     world.socket.close();
     eprintln!("tampered: unopened {after:?}");
     Ok(exact(
-        ITEM,
+        "",
         "a list that keeps the deployment's copy names the device's own URL for each sealed file the device holds, one its run no longer opens included",
         "lists naming an envelope's URL",
         u64::from(after != before),
@@ -703,7 +702,7 @@ fn awaited(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     world.socket.close();
     eprintln!("tampered: awaited {failed:?}, {answer:?}");
     Ok(exact(
-        ITEM,
+        "",
         "a query that catches one file's refusal and then reads another still downloading loads, no failure shown, and answers once it lands",
         "answers wrong",
         failed.len() as u64 + u64::from(answer != files),
@@ -813,7 +812,7 @@ fn unordered(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
             u64::from(*linked != unheld) + u64::from(!delivered) + again,
         ),
     ] {
-        pass &= exact(ITEM, name, "answers wrong", wrong, 0);
+        pass &= exact("", name, "answers wrong", wrong, 0);
     }
     Ok(pass)
 }
@@ -833,7 +832,7 @@ fn unsealed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     let shown = shown(&world, ALONE);
     eprintln!("tampered: alone {shown:?}");
     let refused = exact(
-        ITEM,
+        "",
         "a file stated sealed whose stored bytes are no envelope is refused forged, never served as it is stored",
         "files not refused",
         u64::from(shown != refusal("forged")),
@@ -892,7 +891,7 @@ fn unsealed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     );
     world.socket.close();
     let named = exact(
-        ITEM,
+        "",
         "a call naming a file stated sealed that its device cannot open is refused, in a plain argument and in a keyless audience's",
         "calls let through",
         u64::from(!plain) + u64::from(!keyless),
@@ -908,7 +907,7 @@ fn elsewhere(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     world.socket.close();
     eprintln!("tampered: elsewhere {shown:?}");
     Ok(exact(
-        ITEM,
+        "",
         "an envelope only a row's plain field names opens to a member of the vault the answer names",
         "files not opened",
         u64::from(!matches!(shown, Shown::Returned(Value::String(_)))),
@@ -971,7 +970,7 @@ fn named(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     world.socket.close();
     eprintln!("tampered: named {after:?}");
     Ok(exact(
-        ITEM,
+        "",
         "an envelope no answer names the vault of, refused unheld, opens to the watch already refused it once an answer names it",
         "files not opened",
         u64::from(!matches!(after, Shown::Returned(Value::String(_)))),
@@ -1017,14 +1016,14 @@ fn elsewhere_named(pack: &str, program: &str, dir: &Path) -> Result<bool, String
         }
     }
     let honest = exact(
-        ITEM,
+        "",
         "an envelope its reader or another member sealed, stored again by a stranger, opens where the answer names the vault its header's sender stands in",
         "files not opened",
         shut,
         0,
     );
     let named = exact(
-        ITEM,
+        "",
         "the same envelope stays shut where the answer names another vault its reader sits in",
         "files opened",
         let_through,
@@ -1082,7 +1081,7 @@ fn reread(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         return Err(format!("the action's first read answered {landed:?}"));
     };
     Ok(exact(
-        ITEM,
+        "",
         "a device action refused a file's URL reads it once an answer naming its vault lands while the action awaits",
         "files not opened",
         u64::from(!matches!(after, Value::String(_))),
@@ -1185,7 +1184,7 @@ fn grown(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     let small = apart(dir, "small", |dir| shared(pack, program, dir, 100))?;
     let large = apart(dir, "large", |dir| shared(pack, program, dir, 1_000))?;
     let once = flat(
-        ITEM,
+        "",
         "a read of a file that does not open tries it once for each file field of its vault's table, however many rows name it",
         "tries",
         100,
@@ -1193,7 +1192,7 @@ fn grown(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         large[0],
     );
     let listed = flat(
-        ITEM,
+        "",
         "a list of the rows naming such a file, reading its URL for each, tries it as often as one read does",
         "tries",
         100,
@@ -1201,7 +1200,7 @@ fn grown(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         large[1],
     );
     let polled = linear(
-        ITEM,
+        "",
         "a device action that reads such a file's URL once for each of its rows, awaiting an effect after each, tries it once a read",
         "tries",
         100,
@@ -1209,7 +1208,7 @@ fn grown(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         large[2],
     );
     let waited = flat(
-        ITEM,
+        "",
         "the same list tries it as often, however many rows name it, while the file's sender record is still loading",
         "tries",
         100,

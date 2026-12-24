@@ -39,7 +39,6 @@ use super::ordered::{
 use super::{Peer, World, object, request, token};
 use crate::scale::scratch;
 
-const ITEM: &str = "core own words";
 const RUN: &str = "authored";
 /// The run the deployment flagged, whose calls it refuses.
 const FLAGGED: &str = "authored-flagged";
@@ -568,7 +567,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             for (row, unit, held) in rows {
                 pass &= held;
                 let at = u64::from(!held);
-                println!("{}", gate(ITEM, &row, unit, (1, 1), (at, at), &bound, held));
+                println!("{}", gate("", &row, unit, (1, 1), (at, at), &bound, held));
             }
         }
     }
@@ -592,7 +591,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     for ((at, bound, held), (row, unit)) in rows.into_iter().zip(SWITCHED) {
         pass &= held;
         let at = at as u64;
-        println!("{}", gate(ITEM, row, unit, (1, 1), (at, at), &bound, held));
+        println!("{}", gate("", row, unit, (1, 1), (at, at), &bound, held));
     }
     let row = "a watch whose sealed answer nobody signed in could open shows it opened once a member signs in";
     let (at, bound, held) = match apart(&dir, "returned", |dir| returned(pack, program, dir)) {
@@ -602,7 +601,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     pass &= held;
     println!(
         "{}",
-        gate(ITEM, row, "publications", (1, 1), (at, at), &bound, held)
+        gate("", row, "publications", (1, 1), (at, at), &bound, held)
     );
     if pass {
         ExitCode::SUCCESS
