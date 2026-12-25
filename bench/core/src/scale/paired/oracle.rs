@@ -8807,7 +8807,10 @@ impl Rooms {
                 .map(|(_, cells)| cells.iter().collect())
                 .collect();
             for at in 0..DEVICES {
-                let Some((_, listed)) = self.table(at, block) else {
+                let Some(listed) = self
+                    .listed(at, block)
+                    .and_then(|row| row.get("table").map(rows))
+                else {
                     continue;
                 };
                 let listed: Vec<Vec<&String>> = listed
@@ -8988,10 +8991,11 @@ impl Rooms {
     /// its cells' texts: none where it lists no table.
     fn table(&self, at: usize, block: usize) -> Option<(String, TableRows)> {
         let made = self.blocks.get(block)?;
-        Some((
-            made.key.clone(),
-            rows(self.listed(at, block)?.get("table")?),
-        ))
+        let mut rows = rows(self.listed(at, block)?.get("table")?);
+        // A reset leaves a row's items naming no `_id` until their field starts again
+        // (docs/spec/sync/reset.md, Ids), so no edit can name one.
+        rows.retain(|(id, _)| !id.is_empty());
+        Some((made.key.clone(), rows))
     }
 
     /// Block `block`'s key and the text device `at`'s editor shows of it.
@@ -12147,14 +12151,15 @@ fn rows(table: &Value) -> TableRows {
     };
     rows.iter()
         .filter_map(|row| {
-            let Some(Value::String(id)) = row.get("_id") else {
-                return None;
+            let id = match row.get("_id") {
+                Some(Value::String(id)) => id.clone(),
+                _ => String::new(),
             };
             let Some(Value::Array(cells)) = row.get("cells") else {
                 return None;
             };
             Some((
-                id.clone(),
+                id,
                 cells
                     .iter()
                     .map(|cell| cell.as_str().unwrap_or_default().to_owned())
