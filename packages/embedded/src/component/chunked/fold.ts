@@ -32,7 +32,6 @@ import { Folds, type Applied } from "./folds";
 import { type Fields, type Patch, type Store, stored } from "./store";
 import { FIRST, type Pair, type Version, sameVersion, unseeded } from "./version";
 import type {
-  Collected,
   Flipped,
   Hold,
   Issued,
@@ -66,9 +65,6 @@ export const FLIPS = {
   /** {@link Settled} */
   invariant: "EMBEDDED_INVARIANT",
 } as const;
-
-/** {@link Collected} */
-const ALL = -1;
 
 interface Writer {
   readonly writer: string;
@@ -291,9 +287,11 @@ export class Folder {
 
   /** {@link Named} */
   async #lay(first: First, field: string): Promise<void> {
+    const generation = first.control.seeded?.nonce;
     for (const { inc, map } of first.maps) {
       await this.store.insert("chunkMaps", {
         field,
+        ...(generation === undefined ? {} : { generation }),
         inc,
         version: first.control.version.counter,
         map: stored(map),
@@ -445,19 +443,6 @@ export class Folder {
     return { mapped: { weight: left, least: next, collected }, retired: gone.length > 0 };
   }
 
-  /** {@link Reseeded} */
-  async #replace(field: string, control: Stored): Promise<number> {
-    for (const doc of await this.store.bodies(field))
-      if (doc.address !== undefined || (doc.inc !== 0 && doc.inc <= control.next))
-        await this.store.delete("chunkBodies", doc._id);
-    for (const doc of await this.store.maps(field, ALL))
-      if (doc.address !== undefined || doc.inc <= control.next)
-        await this.store.delete("chunkMaps", doc._id);
-    if (control.parts === undefined) return 0;
-    const [parts = []] = await this.store.parts(field, [0]);
-    return parts.reduce((bytes, { chunk }) => bytes + chunk.byteLength, 0);
-  }
-
   /** {@link Settled} */
   async run(asked: Asked, read?: Stored | null): Promise<Answer> {
     const answer = await this.fold(asked, read);
@@ -478,7 +463,7 @@ export class Folder {
     )
       this.#entries.set(asked.named.writer, asked.named);
     this.#head = stored;
-    const bodies = new Bodies(this.store, asked.field, born);
+    const bodies = new Bodies(this.store, asked.field, stored?.seeded?.nonce, born);
     const own = asked.own ?? [];
     let opened: { control: Omit<Fields<"chunkHeads">, "weight">; field: Field | undefined };
     if (stored === null) {
@@ -514,7 +499,10 @@ export class Folder {
     const first = stored === null ? undefined : field.first;
     let weight = stored === null ? 0 : stored.weight - stored.state.byteLength;
     if (stored !== null && first !== undefined) {
-      weight = await this.#replace(asked.field, stored);
+      // docs/spec/fields/log.yaml, Reseeded
+      await this.store.free(asked.field, stored.seeded?.nonce);
+      bodies.reseed(first.control.seeded?.nonce);
+      weight = 0;
       await this.#lay(first, asked.field);
     }
     const chain = field.chain;
@@ -820,7 +808,7 @@ export class Folder {
       for (const inc of laid) bodies.leave(inc, item);
       if (laid.length > 0) freed.push(item);
     }
-    if (freed.length > 0) await this.store.free(field.field, field.control.seeded, freed);
+    if (freed.length > 0) await this.store.free(field.field, field.control.seeded?.nonce, freed);
   }
 
   /** {@link Parted} {@link Repointed} */
@@ -833,6 +821,7 @@ export class Folder {
   ): Promise<void> {
     const head = field.router.first;
     const name = field.field;
+    const generation = field.control.seeded?.nonce;
     let wrote = false;
     for (const { address, folded, container } of written) {
       const item = container.housed;
@@ -854,6 +843,7 @@ export class Folder {
         const bytes = out.finish();
         await this.store.insert("chunkMaps", {
           field: name,
+          ...(generation === undefined ? {} : { generation }),
           ...(item === undefined ? {} : { address: [...item] }),
           inc: map.inc,
           version: counter,

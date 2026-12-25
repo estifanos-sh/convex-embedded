@@ -3,7 +3,6 @@ import { v, type Infer, type Value } from "convex/values";
 import type { internal } from "./_generated/api";
 import { Reference } from "../lib/reference";
 import type { Id, MutationCtx } from "./server";
-import { versionValidator } from "./chunked/version";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
@@ -35,8 +34,8 @@ const freedValidator = () =>
     pass: v.literal("free"),
     field: v.string(),
     head: v.id("chunkHeads"),
-    seeded: v.optional(versionValidator()),
-    items: v.array(v.array(v.string())),
+    generation: v.optional(v.string()),
+    items: v.optional(v.array(v.array(v.string()))),
     done: v.number(),
   });
 

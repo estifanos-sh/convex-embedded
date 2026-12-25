@@ -3,7 +3,7 @@ import type { Address } from "../../sequence/chunk/fold";
 import type { Id } from "../server";
 import { Parts } from "./parts";
 import { type Store, stored } from "./store";
-import type { Parted } from "../../../../../docs/spec/fields/log.yaml";
+import type { Parted, Reseeded } from "../../../../../docs/spec/fields/log.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
 
@@ -37,8 +37,15 @@ export class Bodies {
   constructor(
     private readonly store: Store,
     private readonly field: string,
-    private readonly born = false,
+    private generation: string | undefined,
+    private born: boolean,
   ) {}
+
+  /** {@link Reseeded} */
+  reseed(generation: string | undefined): void {
+    this.generation = generation;
+    this.born = true;
+  }
 
   async #read(inc: number, address: Address | undefined): Promise<Part[]> {
     const key = keyed(inc, address);
@@ -94,6 +101,7 @@ export class Bodies {
         written.push({
           id: await this.store.insert("chunkBodies", {
             field: this.field,
+            ...(this.generation === undefined ? {} : { generation: this.generation }),
             ...(address === undefined ? {} : { address: [...address] }),
             inc,
             ...(part === 0 ? {} : { part }),

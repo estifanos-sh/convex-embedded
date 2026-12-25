@@ -5,7 +5,6 @@ import type { CommitTsPlaceholder } from "convex/values";
 import type { DataModel, Doc, Id, MutationCtx } from "../server";
 import { Receipts } from "../sequenced/receipts";
 import { Pass } from "../pass";
-import type { Version } from "./version";
 import { ConvexReads, type Span } from "./reads";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Usage } from "../../lib/limit";
@@ -36,7 +35,6 @@ export interface Reads {
   map(field: string, inc: number, address?: Address): Promise<Doc<"chunkMaps"> | null>;
   name(field: string, writer: string): Promise<Doc<"chunkNames"> | null>;
   named(field: string, index: number): Promise<Doc<"chunkNames"> | null>;
-  bodies(field: string): Promise<Doc<"chunkBodies">[]>;
   maps(field: string, since: number): Promise<Doc<"chunkMaps">[]>;
   hosted(field: string): Promise<Doc<"chunkHosted"> | null>;
 }
@@ -57,7 +55,7 @@ export interface Store extends Reads, Writes {
   /** docs/spec/sync/reset.md, Ids */
   floor(): Promise<number>;
   /** {@link Composed} */
-  free(field: string, seeded: Version | undefined, items: readonly Address[]): Promise<void>;
+  free(field: string, generation: string | undefined, items?: readonly Address[]): Promise<void>;
 }
 
 /** docs/spec/fields/log.yaml, Hold */
@@ -103,19 +101,24 @@ export class ConvexStore extends ConvexReads implements Store {
     return this.writer.db.delete(table, id);
   }
 
-  async free(field: string, seeded: Version | undefined, items: readonly Address[]): Promise<void> {
+  async free(
+    field: string,
+    generation: string | undefined,
+    items?: readonly Address[],
+  ): Promise<void> {
     const head = await this.head(field);
     if (head === null) return;
+    const work = {
+      pass: "free" as const,
+      field,
+      head: head._id,
+      ...(generation === undefined ? {} : { generation }),
+      done: 0,
+    };
     const pass = new Pass(this.writer);
+    if (items === undefined) return await pass.start(work);
     for (const page of Pass.pages(items.map((item) => [...item])))
-      await pass.start({
-        pass: "free",
-        field,
-        head: head._id,
-        ...(seeded === undefined ? {} : { seeded }),
-        items: page,
-        done: 0,
-      });
+      await pass.start({ ...work, items: page });
   }
 
   nonce(): string {

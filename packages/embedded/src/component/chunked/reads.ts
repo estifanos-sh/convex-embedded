@@ -1,4 +1,6 @@
 /** {@link Snapshot} */
+import type { IndexRange } from "convex/server";
+
 import type { Doc, QueryCtx } from "../server";
 import { Cells } from "../../lib/cells";
 import type { Usage } from "../../lib/limit";
@@ -8,7 +10,7 @@ import { Meter } from "../meter";
 import { Replicas } from "../sequenced/replicas";
 import type { Chunked, Reads } from "./store";
 import type { Address } from "../../sequence/chunk/fold";
-import type { Snapshot } from "../../../../../docs/spec/fields/log.yaml";
+import type { Reseeded, Snapshot } from "../../../../../docs/spec/fields/log.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Ranged } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
@@ -21,12 +23,34 @@ export interface Span {
   last: string;
 }
 
+interface Numbered<R> {
+  eq(
+    name: "field",
+    value: string,
+  ): {
+    eq(
+      name: "generation",
+      value: string | undefined,
+    ): {
+      eq(name: "address", value: string[] | undefined): { eq(name: "inc", value: number): R };
+    };
+  };
+}
+
+/** {@link Reseeded} */
+const numbered =
+  (field: string, generation: string | undefined, address: string[] | undefined, inc: number) =>
+  <R extends IndexRange>(q: Numbered<R>): R =>
+    q.eq("field", field).eq("generation", generation).eq("address", address).eq("inc", inc);
+
 export class ConvexReads implements Reads {
   readonly snapshot: bigint;
   readonly #heads: Ranges<Doc<"chunkHeads">> = new Rows();
   readonly #names: Ranges<Doc<"chunkNames">> = new Rows();
   /** {@link Composed} */
   readonly #items = new Map<string, Promise<Map<string, Doc<"chunkBodies">[]>>>();
+  /** {@link Reseeded} */
+  readonly #generations = new Map<string, Promise<string | undefined>>();
   readonly #fields = new Map<string, { table: Chunked; field: string; key: string }>();
   readonly #written = new Cells();
 
@@ -93,6 +117,17 @@ export class ConvexReads implements Reads {
           : this.#fields.get(id)
         : { table, field, key };
     if (written !== undefined) this.#written.add(written.table, written.field, written.key);
+    if (table === "chunkHeads") this.#generations.clear();
+  }
+
+  /** {@link Reseeded} */
+  #generation(field: string): Promise<string | undefined> {
+    let held = this.#generations.get(field);
+    if (held === undefined) {
+      held = this.head(field).then((control) => control?.seeded?.nonce);
+      this.#generations.set(field, held);
+    }
+    return held;
   }
 
   static readonly #keyed: ReadonlySet<Chunked> = new Set(["chunkNames"]);
@@ -121,14 +156,12 @@ export class ConvexReads implements Reads {
   }
 
   /** {@link Floor} */
-  retiring(field: string, least: number | undefined): AsyncIterable<Doc<"chunkMaps">> {
-    return this.ctx.db
-      .query("chunkMaps")
-      .withIndex("by_inc", (q) =>
-        least === undefined
-          ? q.eq("field", field).eq("address", undefined)
-          : q.eq("field", field).eq("address", undefined).gte("inc", least),
-      );
+  async *retiring(field: string, least: number | undefined): AsyncIterable<Doc<"chunkMaps">> {
+    const generation = await this.#generation(field);
+    yield* this.ctx.db.query("chunkMaps").withIndex("by_inc", (q) => {
+      const root = q.eq("field", field).eq("generation", generation).eq("address", undefined);
+      return least === undefined ? root : root.gte("inc", least);
+    });
   }
 
   /** {@link Ranged} */
@@ -136,36 +169,43 @@ export class ConvexReads implements Reads {
     return await new Meter(this.ctx, owed).room(Number.MAX_SAFE_INTEGER);
   }
 
-  parts(
+  async parts(
     field: string,
     incs: readonly number[],
     address?: Address,
   ): Promise<Doc<"chunkBodies">[][]> {
+    const generation = await this.#generation(field);
     const at = address === undefined ? undefined : [...address];
     if (
       at?.some((key) => key.startsWith("$")) === true &&
       !this.#written.has("chunkBodies", field, "")
-    )
-      return this.#itemised(field).then((held) =>
-        incs.map((inc) => held.get(JSON.stringify([at, inc])) ?? []),
-      );
-    return Promise.all(
+    ) {
+      const held = await this.#itemised(field, generation);
+      return incs.map((inc) => held.get(JSON.stringify([at, inc])) ?? []);
+    }
+    return await Promise.all(
       incs.map((inc) =>
         this.ctx.db
           .query("chunkBodies")
-          .withIndex("by_inc", (q) => q.eq("field", field).eq("address", at).eq("inc", inc))
+          .withIndex("by_inc", numbered(field, generation, at, inc))
           .collect(),
       ),
     );
   }
 
   /** {@link Composed} */
-  #itemised(field: string): Promise<Map<string, Doc<"chunkBodies">[]>> {
-    let held = this.#items.get(field);
+  #itemised(
+    field: string,
+    generation: string | undefined,
+  ): Promise<Map<string, Doc<"chunkBodies">[]>> {
+    const read = JSON.stringify([field, generation]);
+    let held = this.#items.get(read);
     if (held === undefined) {
       held = this.ctx.db
         .query("chunkBodies")
-        .withIndex("by_inc", (q) => q.eq("field", field).gte("address", []))
+        .withIndex("by_inc", (q) =>
+          q.eq("field", field).eq("generation", generation).gte("address", []),
+        )
         .collect()
         .then((docs) => {
           const out = new Map<string, Doc<"chunkBodies">[]>();
@@ -178,16 +218,17 @@ export class ConvexReads implements Reads {
           }
           return out;
         });
-      this.#items.set(field, held);
+      this.#items.set(read, held);
     }
     return held;
   }
 
-  map(field: string, inc: number, address?: Address): Promise<Doc<"chunkMaps"> | null> {
+  async map(field: string, inc: number, address?: Address): Promise<Doc<"chunkMaps"> | null> {
+    const generation = await this.#generation(field);
     const at = address === undefined ? undefined : [...address];
-    return this.ctx.db
+    return await this.ctx.db
       .query("chunkMaps")
-      .withIndex("by_inc", (q) => q.eq("field", field).eq("address", at).eq("inc", inc))
+      .withIndex("by_inc", numbered(field, generation, at, inc))
       .first();
   }
 
@@ -219,19 +260,13 @@ export class ConvexReads implements Reads {
       .first();
   }
 
-  async bodies(field: string): Promise<Doc<"chunkBodies">[]> {
-    return (
-      await this.ctx.db
-        .query("chunkBodies")
-        .withIndex("by_inc", (q) => q.eq("field", field))
-        .collect()
-    ).filter((doc) => doc.inc > 0 || doc.address !== undefined);
-  }
-
-  maps(field: string, since: number): Promise<Doc<"chunkMaps">[]> {
-    return this.ctx.db
+  async maps(field: string, since: number): Promise<Doc<"chunkMaps">[]> {
+    const generation = await this.#generation(field);
+    return await this.ctx.db
       .query("chunkMaps")
-      .withIndex("by_version", (q) => q.eq("field", field).gt("version", since))
+      .withIndex("by_version", (q) =>
+        q.eq("field", field).eq("generation", generation).gt("version", since),
+      )
       .collect();
   }
 

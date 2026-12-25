@@ -88,6 +88,14 @@ const revisionRefusal = {
 };
 
 /** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Listed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Hold}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Reappended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Housed}, {@link Verified}, {@link SupersededLaw}, {@link Signed}, {@link Retired}, {@link Sealed}, {@link Validated}, {@link Published}, {@link Requested} */
+const contained = {
+  field: v.string(),
+  /** docs/spec/fields/log.yaml, Reseeded */
+  generation: v.optional(v.string()),
+  /** docs/spec/fields/kinds.yaml, Composed */
+  address: v.optional(v.array(v.string())),
+};
+
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -510,24 +518,20 @@ export default defineSchema({
     .index("by_row", ["rowId", "field"]),
   /** docs/spec/fields/log.yaml, Parted */
   chunkBodies: defineTable({
-    field: v.string(),
-    /** docs/spec/fields/kinds.yaml, Composed */
-    address: v.optional(v.array(v.string())),
+    ...contained,
     inc: v.number(),
     part: v.optional(v.number()),
     chunk: v.bytes(),
-  }).index("by_inc", ["field", "address", "inc", "part"]),
+  }).index("by_inc", ["field", "generation", "address", "inc", "part"]),
   /** docs/spec/fields/log.yaml, Repointed */
   chunkMaps: defineTable({
-    field: v.string(),
-    /** docs/spec/fields/kinds.yaml, Composed */
-    address: v.optional(v.array(v.string())),
+    ...contained,
     inc: v.number(),
     version: v.number(),
     map: v.bytes(),
   })
-    .index("by_inc", ["field", "address", "inc"])
-    .index("by_version", ["field", "version"]),
+    .index("by_inc", ["field", "generation", "address", "inc"])
+    .index("by_version", ["field", "generation", "version"]),
   /** docs/spec/fields/log.yaml, Hold */
   chunkNames: defineTable({
     field: v.string(),

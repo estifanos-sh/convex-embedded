@@ -283,7 +283,9 @@ Reseeded:
     version counter plus one with a nonce hashed from the control's version and the row's digest,
     so every reader holding the same documents derives the same state and the device keys on it.
     The control names that version as `seeded`. The fold writes it in place of the state it
-    replaced, deleting that state's bodies and maps, and folds the rows logged since on it: a row
+    replaced and folds the rows logged since on it. Its bodies and maps are keyed by that version,
+    the state's generation, so the fold only inserts the new one's and schedules a pass that deletes
+    the replaced generation's, reading none of it: a row
     keyed against a control version the re-seed replaced (one below `seeded`, or another
     derivation at its counter) folds to nothing, for the outside write committed after it and
     overwrote what it wrote. A device's row keyed on a seed the control no longer holds is answered

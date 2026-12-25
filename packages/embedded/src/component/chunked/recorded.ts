@@ -86,12 +86,6 @@ export class Recorded implements Reads {
     return this.#one(this.held.names, doc, asked("named", field, index));
   }
 
-  async bodies(field: string): Promise<Doc<"chunkBodies">[]> {
-    const docs = await this.reads.bodies(field);
-    this.#range(this.held.bodies, docs, asked("bodies", field));
-    return docs;
-  }
-
   async maps(field: string, since: number): Promise<Doc<"chunkMaps">[]> {
     const docs = await this.reads.maps(field, since);
     this.#range(this.held.maps, docs, asked("maps", field, since));

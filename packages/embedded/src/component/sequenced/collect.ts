@@ -190,8 +190,18 @@ export class Collect {
     { kind: "created", table: "fieldClocks" },
     { kind: "created", table: "fieldControl" },
     { kind: "created", table: "chunkHeads" },
-    { kind: "indexed", table: "chunkBodies", index: "by_inc", columns: ["address", "inc", "part"] },
-    { kind: "indexed", table: "chunkMaps", index: "by_version", columns: ["version"] },
+    {
+      kind: "indexed",
+      table: "chunkBodies",
+      index: "by_inc",
+      columns: ["generation", "address", "inc", "part"],
+    },
+    {
+      kind: "indexed",
+      table: "chunkMaps",
+      index: "by_version",
+      columns: ["generation", "version"],
+    },
     { kind: "indexed", table: "chunkNames", index: "by_index", columns: ["index"] },
     { kind: "created", table: "chunkHosted" },
   ];
