@@ -1,6 +1,7 @@
 import { type Infer, v } from "convex/values";
 
 import { namedValidator } from "./lineage";
+import { rowValidator } from "../../schema/embedded";
 import { pagedValidator } from "../../server/paged";
 import type {
   Bound,
@@ -10,7 +11,7 @@ import type {
 } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Held } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Prepared, Feed, Reread } from "../../../../../docs/spec/fields/log.yaml";
-import type { Tail } from "../../../../../docs/spec/fields/feeds.yaml";
+import type { Birth, Tail } from "../../../../../docs/spec/fields/feeds.yaml";
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 import type { Answered as AnsweredPush, Lost } from "../../../../../docs/spec/sync/push.yaml";
 import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
@@ -107,6 +108,26 @@ export const bareValidator = () =>
   v.object({ field: v.string(), digest: v.string(), own: v.optional(v.number()) });
 export type Bare = Infer<ReturnType<typeof bareValidator>>;
 
+/** {@link Birth}: a row a record inserted and the digest of each collaborative field as the
+ * insert's transaction left it. */
+export const birthValidator = () =>
+  v.object({
+    ...rowValidator().fields,
+    digests: v.array(v.object({ name: v.string(), digest: v.string() })),
+  });
+
+/** {@link Resend}: what an answer repeats of its record's receipt as the receipt keeps it. */
+const keptFields = () => ({
+  error: v.optional(errorValidator()),
+  fields: v.optional(v.array(committedValidator())),
+  /** {@link Resend} */
+  held: v.optional(judgedValidator()),
+  /** {@link Resent} */
+  bare: v.optional(pagedValidator(bareValidator())),
+  /** {@link Birth} */
+  births: v.optional(pagedValidator(birthValidator())),
+});
+
 /** {@link Resend}, {@link Lost} */
 export const receiptValidator = () =>
   v.object({
@@ -115,12 +136,7 @@ export const receiptValidator = () =>
     seed: v.bytes(),
     outcome: settledValidator(),
     effects: v.optional(effectsValidator()),
-    error: v.optional(errorValidator()),
-    fields: v.optional(v.array(committedValidator())),
-    /** {@link Resend} */
-    held: v.optional(judgedValidator()),
-    /** {@link Resent} */
-    bare: v.optional(pagedValidator(bareValidator())),
+    ...keptFields(),
     /** {@link Reminted} */
     keyed: v.optional(keyedValidator()),
   });
@@ -152,11 +168,7 @@ export const answerValidator = () =>
     clock: v.optional(v.number()),
     stamp: v.optional(v.number()),
     effects: v.optional(answeredEffectsValidator()),
-    error: v.optional(errorValidator()),
-    fields: v.optional(v.array(committedValidator())),
-    held: v.optional(judgedValidator()),
-    /** {@link Resent} */
-    bare: v.optional(pagedValidator(bareValidator())),
+    ...keptFields(),
   });
 export type Answered = Infer<ReturnType<typeof answerValidator>>;
 

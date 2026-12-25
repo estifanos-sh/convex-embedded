@@ -201,6 +201,13 @@ impl Socket {
         Ok(answer["rejected"].as_array().cloned().unwrap_or_default())
     }
 
+    /// Each capability a push answer handed that is not its row's birth capability, so far: the
+    /// seat it answered, the row and why (docs/spec/fields/feeds.yaml, Birth).
+    pub(super) fn regranted(&mut self) -> Result<Vec<serde_json::Value>, String> {
+        let answer = self.line(r#"{"regranted":true}"#)?;
+        Ok(answer["regranted"].as_array().cloned().unwrap_or_default())
+    }
+
     /// Each application mutation a device core's push ran, in order, those that rolled back too
     /// (`undone`), with its record's answer and the documents its whole push wrote.
     pub(super) fn ran(&mut self) -> Result<Vec<serde_json::Value>, String> {

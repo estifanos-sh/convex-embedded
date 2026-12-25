@@ -10,7 +10,6 @@ import { Lineage } from "../component/sequenced/lineage";
 import type { Refused } from "../component/sequenced/answers";
 import { digest } from "../component/chunked/version";
 import type { HeldLeft, Place } from "../component/chunked/heads";
-import { Taken } from "../component/sequenced/taken";
 import { Hex } from "../lib/digest";
 import { Reader } from "../lib/reader";
 import { readEntry } from "../lib/sealed";
@@ -65,7 +64,7 @@ import { Same } from "./same";
 import { Session } from "./session";
 import { Snapped } from "./snapped";
 import { Settle } from "./settle";
-import { disclosedOf, entryOf, valueOf } from "./settles";
+import { entryOf, valueOf } from "./settles";
 import type {
   Born,
   Collected,
@@ -76,7 +75,7 @@ import type {
 import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Aliased, FieldRef, Shared } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Birth } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type {
   Answered as AnsweredLaw,
@@ -105,8 +104,6 @@ export class Call {
   readonly #guarded: Ctx;
   /** {@link Born} */
   readonly #inserted = new Rows<true>();
-  /** {@link Prepared} */
-  readonly #entered = new Rows<GenericDocument>();
   readonly #lineages: Lineages;
   /** {@link SessionLaw} */
   #caller: Caller = { kind: "unread" };
@@ -613,7 +610,6 @@ export class Call {
       Object.assign(patch.patch, set);
       for (const name of unset) patch.patch[name] = undefined;
     }
-    for (const [table, rowId, row] of born.entries()) this.#entered.set(table, rowId, row);
     const left = Call.#fielded(leaving);
     for (const { table, rowId, field, value } of final.rendered)
       held(table, rowId).patch[field] = value;
@@ -680,12 +676,6 @@ export class Call {
               judgment: { kind: "refused", error: Runs.limited(limit) },
             });
       });
-      if (read !== undefined && read !== null) continue;
-      const entered: GenericDocument = { ...row };
-      for (const [name, value] of Object.entries(patched))
-        if (value === undefined) delete entered[name];
-        else entered[name] = value;
-      this.#entered.set(table, rowId, entered);
     }
   }
 
@@ -701,29 +691,15 @@ export class Call {
       throw Call.#told({ outcome: "unbound", readyThrough: -1 });
     const asked = request.asked ?? [];
     const mints: Map<string, string>[] = [];
-    const born: { table: string; rowId: string }[] = [];
     for (const [at, { effects }] of crossed.answers.entries()) {
-      const inserts = effects?.inserts ?? "";
       const record = request.records[at - asked.length];
       const minted = new Map<string, string>();
       mints.push(minted);
-      if (record === undefined) {
-        for (const id of Taken.decode(inserts)) {
-          if (id === null) continue;
-          const table = this.#kinded(id);
-          if (table !== undefined) born.push({ table, rowId: id });
-        }
-        continue;
-      }
-      for (const { id, localId, table } of new Inserts(record.inserts).taken(inserts)) {
+      if (record === undefined) continue;
+      for (const { id, localId } of new Inserts(record.inserts).taken(effects?.inserts ?? ""))
         minted.set(id, localId);
-        if ((this.installation.kinds.get(table)?.size ?? 0) > 0) born.push({ table, rowId: id });
-      }
     }
-    const grants =
-      request.carried === true
-        ? []
-        : await this.#grants(crossed.caps, crossed.identity, Rows.distinct(born));
+    const grants = request.carried === true ? [] : this.#grants(crossed);
     const metrics = await new Meter(this.ctx).metrics();
     const trace: PushAnswer["trace"] = {
       segments: crossed.segments,
@@ -776,41 +752,26 @@ export class Call {
     );
   }
 
-  /** {@link Reasked} */
-  async #grants(
-    caps: ArrayBuffer | undefined,
-    identity: string | undefined,
-    born: Iterable<{ table: string; rowId: string }>,
-  ): Promise<Granted[]> {
+  /** {@link Birth} */
+  #grants({ caps, identity, answers }: CrossAnswer): Granted[] {
     if (caps === undefined) return [];
     const seal = new Seal(new Uint8Array(caps));
-    const upTo = this.ctx.meta.getSnapshotTs();
+    const snapshot = this.ctx.meta.getSnapshotTs();
     const out: Granted[] = [];
-    for (const { table, rowId } of born) {
-      const fields = this.installation.kinds.get(table);
-      if (fields === undefined || fields.size === 0) continue;
-      const sealing = seal.row(identity, { table, rowId });
-      const id = this.ctx.db.normalizeId(table, rowId);
-      const row =
-        this.#entered.get(table, rowId) ?? (id === null ? null : await this.ctx.db.get(table, id));
-      out.push({
-        table,
-        rowId,
-        caps: [...fields].map(([field, kind]) => ({
-          field,
-          cap: sealing.field(field, upTo, disclosedOf(row, field, HeldKind.decode(kind))),
-          upTo,
-        })),
-      });
+    for (const { at, births } of answers) {
+      const upTo = at ?? snapshot;
+      for (const { table, rowId, digests } of Paged.decode(births ?? [])) {
+        const fields = this.installation.kinds.get(table);
+        const sealing = seal.row(identity, { table, rowId });
+        const caps = digests.flatMap(({ name, digest }) =>
+          fields?.has(name) === true
+            ? [{ field: name, cap: sealing.field(name, upTo, digest), upTo }]
+            : [],
+        );
+        if (caps.length > 0) out.push({ table, rowId, caps });
+      }
     }
     return out;
-  }
-
-  /** {@link Reasked} */
-  #kinded(id: string): string | undefined {
-    for (const [table, fields] of this.installation.kinds)
-      if (fields.size > 0 && this.ctx.db.normalizeId(table, id) !== null) return table;
-    return undefined;
   }
 
   #digested(

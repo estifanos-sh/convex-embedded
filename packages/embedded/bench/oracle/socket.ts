@@ -34,10 +34,10 @@
  * [text]}`), and the close a lost transaction ends its session's socket with (`"closed": {code,
  * reason}`); to another client's mutation its response alone, with the documents its transaction
  * read and wrote (`spent`). `{"rows": table}` is answered the documents the table holds, and
- * `{"pushes": true}`, `{"chains": true}`, `{"refused": true}`, `{"rejected": true}`, `{"decided":
- * true}`, `{"applied": true}` and `{"pulls": true}` what the deployment did so far
- * ({@link Socket.pushes}, {@link Socket.refused}, {@link Socket.rejected}, {@link Socket.decided},
- * {@link Socket.applied}). As Convex's sync worker
+ * `{"pushes": true}`, `{"chains": true}`, `{"refused": true}`, `{"rejected": true}`,
+ * `{"regranted": true}`, `{"decided": true}`, `{"applied": true}` and `{"pulls": true}` what the
+ * deployment did so far ({@link Socket.pushes}, {@link Socket.refused}, {@link Socket.rejected},
+ * {@link Socket.regranted}, {@link Socket.decided}, {@link Socket.applied}). As Convex's sync worker
  * does, every transition the core's session is handed starts at the version the one before it
  * ended at: another client's commit reaches that session in its next transition, never by moving
  * the version it stands at unseen. Each `embedded:pull` run is counted by its request's kind, with
@@ -58,6 +58,7 @@ import { Transport } from "../../src/server/transport";
 import { EMBEDDED_PROTOCOL_MISMATCH } from "../../src/contract/wire";
 import { EntropyStream } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
+import { Seal } from "../../src/lib/seal";
 import { record } from "../../src/lib/record";
 import { decodeNamed } from "../../src/sequence/room/scope";
 import * as actions from "../linear/convex/actions";
@@ -165,6 +166,7 @@ import { pull as notesPull, push as notesPush } from "../../../../demos/notes/co
 import * as counterPublic from "../../../../node_modules/@convex-dev/sharded-counter/dist/component/public.js";
 import counterSchema from "../../../../node_modules/@convex-dev/sharded-counter/dist/component/schema.js";
 import { ConvexStore } from "../../src/component/chunked/store";
+import { digest } from "../../src/component/chunked/version";
 import { authSession } from "./auth";
 import { Registry, type Applied } from "./registry";
 import { Validator } from "./validator";
@@ -464,6 +466,15 @@ class Socket {
     /** Whether its record carried a frame of an account's room (docs/spec/sync/peers.yaml, Scope). */
     accounted: boolean;
   })[] = [];
+  /** Each capability a push answer handed that is not its row's birth capability, the seat it
+   * answered, the row and why: of a row no record of that push inserted, a first answer's sealed
+   * over another value than its row stores, or one read back from its receipt sealed at another
+   * bound than the receipt's commit or over another value than its first answer's, and each field
+   * a first answer handed that its answer read back does not (docs/spec/fields/feeds.yaml, Birth). */
+  readonly regranted: { seat: number; table: string; rowId: string; why: string }[] = [];
+  /** The digest each first answer sealed a field of a row it inserted over, by row and then
+   * field, beside the row's table. */
+  readonly #births = new Map<string, { table: string; fields: Map<string, string> }>();
   /** Each record a device core's session pushed that the deployment decided, in order: the seat
    * that sent it, its mutation id (the seed its device laid it under), function, arguments and
    * outcome, an applied one's verdict or the refusal its device archives. */
@@ -1262,6 +1273,7 @@ class Socket {
     const writer = String(Reflect.get(Object(request), "replicaId"));
     const counters = Socket.#counters(request);
     const answers: unknown = Reflect.get(Object(value), "answers");
+    this.#granted(Array.isArray(answers) ? answers : [], Reflect.get(Object(value), "grants"));
     for (const [at, answer] of (Array.isArray(answers) ? answers : []).entries()) {
       const outcome: unknown = Reflect.get(Object(answer), "outcome");
       const pushed = this.#records.get(`${writer} ${String(counters[at])}`);
@@ -1290,6 +1302,70 @@ class Socket {
         message: typeof message === "string" ? message : null,
         crossed: { ...crossed },
       });
+    }
+  }
+
+  /** {@link Socket.regranted}: a push's `grants` against the rows its `answers` inserted, an
+   * answer read back from its receipt naming its commit (`at`). */
+  #granted(answers: readonly unknown[], grants: unknown): void {
+    const paged = (pages: unknown): unknown[] => (Array.isArray(pages) ? pages.flat() : []);
+    const born = new Map<unknown, bigint | undefined>();
+    for (const answer of answers) {
+      const at: unknown = Reflect.get(Object(answer), "at");
+      const effects: unknown = Reflect.get(Object(answer), "effects");
+      for (const id of paged(Reflect.get(Object(effects), "inserts")))
+        born.set(id, typeof at === "bigint" ? at : undefined);
+    }
+    const again = new Set<string>();
+    for (const grant of paged(grants)) {
+      const table = String(Reflect.get(Object(grant), "table"));
+      const rowId = String(Reflect.get(Object(grant), "rowId"));
+      const fail = (why: string): void => {
+        this.regranted.push({ seat: this.#seat, table, rowId, why });
+      };
+      if (!born.has(rowId)) {
+        fail("which no record of that push inserted");
+        continue;
+      }
+      const at = born.get(rowId);
+      const stored =
+        at === undefined
+          ? this.rows(table).find((doc) => Reflect.get(Object(doc), "_id") === rowId)
+          : undefined;
+      const caps: unknown = Reflect.get(Object(grant), "caps");
+      for (const cap of Array.isArray(caps) ? caps : []) {
+        const field = String(Reflect.get(Object(cap), "field"));
+        const sealed = Seal.disclosed(String(Reflect.get(Object(cap), "cap")));
+        const upTo: unknown = Reflect.get(Object(cap), "upTo");
+        const birth = this.#births.get(rowId) ?? { table, fields: new Map<string, string>() };
+        const first = birth.fields.get(field);
+        if (at === undefined) {
+          this.#births.set(rowId, birth);
+          birth.fields.set(field, sealed);
+          const held: unknown = Reflect.get(Object(stored), field);
+          if (held !== undefined && sealed !== digest(held))
+            fail(`its "${field}" sealed over another value than its row stores`);
+        } else {
+          again.add(`${rowId} ${field}`);
+          if (upTo !== at)
+            fail(`its "${field}" sealed at ${String(upTo)}, not its receipt's commit ${at}`);
+          if (first !== undefined && first !== sealed)
+            fail(`its "${field}" sealed over another value than its first answer's`);
+        }
+      }
+    }
+    for (const [id, at] of born) {
+      const rowId = String(id);
+      const first = this.#births.get(rowId);
+      if (at === undefined || first === undefined) continue;
+      for (const field of first.fields.keys())
+        if (!again.has(`${rowId} ${field}`))
+          this.regranted.push({
+            seat: this.#seat,
+            table: first.table,
+            rowId,
+            why: `short of its "${field}", which its first answer handed`,
+          });
     }
   }
 
@@ -1572,6 +1648,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "rejected") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], rejected: socket.rejected })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "regranted") === true) {
+    process.stdout.write(`${JSON.stringify({ frames: [], regranted: socket.regranted })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "pushes") === true) {

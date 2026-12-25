@@ -138,6 +138,33 @@ Reasked:
     keys under its name, which no later writer of the device can write beside.
   from: [CapabilityRefused, Unrevoked, principles.Events, principles.NoLoss]
 
+Birth:
+  rule: >-
+    A push answer hands the capability of each collaborative field of each row its record inserted
+    (Reasked), sealed for the caller its admission bound over the digest of the value the insert's
+    transaction left the row, a list or tree it started as it named its items (fields/merge.yaml,
+    Assigned). The first answer seals at its push's snapshot; one read back from its receipt
+    (mutations/admission.yaml, Resend) seals at the receipt's commit over the digests the receipt
+    keeps, never over the row as it stands at the asking, so a record asked again reads the field
+    only as its insert left it, whatever was written and whoever was removed since
+    (`lean/Embedded/Reissued.lean`, `reissued_birth`, `reissued_covers`, `asking_newer`). A
+    device keeps the capability it holds of such a field where its bound is no older than the
+    answer's, a page having handed it since the insert committed. The
+    argument hand-off takes the capability at any bound and hands the field's head as it stands
+    (fields/log.yaml, Entrusted), to an inserter since removed as to any holder of a first answer:
+    the mutation's own check is what refuses that call (principles.Authorization).
+  from:
+    [
+      Reasked,
+      Renewed,
+      fields/disclosure.Capability,
+      fields/merge.Assigned,
+      fields/log.Entrusted,
+      mutations/admission.Resend,
+      principles.Authorization,
+      principles.NoLoss,
+    ]
+
 Durable:
   rule: >-
     Each disclosure is stored with its row in the page's write, a write changing it only for the rows

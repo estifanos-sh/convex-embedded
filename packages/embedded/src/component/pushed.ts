@@ -1,6 +1,7 @@
 import { type Infer, v } from "convex/values";
 
 import {
+  birthValidator,
   effectsValidator,
   epochValidator,
   keyedValidator,
@@ -15,6 +16,7 @@ import { roomPushValidator } from "./room";
 import { sendersValidator } from "./senders";
 import { appendValidator } from "./keyring";
 import { stoodValidator } from "./carrier";
+import { pagedValidator } from "../server/paged";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 
 export const ownerValidator = () =>
@@ -112,6 +114,8 @@ export const pushedValidator = () =>
     ),
     /** docs/spec/fields/merge.yaml, Assigned */
     starts: v.optional(v.array(startValidator())),
+    /** docs/spec/fields/feeds.yaml, Birth: each row the run inserted, digested as the run left it. */
+    births: v.optional(pagedValidator(birthValidator())),
     /** docs/spec/sync/peers.yaml, Headed */
     room: v.optional(roomPushValidator()),
     /** docs/spec/sync/keys.yaml, Withheld; docs/spec/fields/sealed.yaml, Audience */

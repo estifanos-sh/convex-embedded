@@ -19,8 +19,13 @@ export class ValueHasher {
 
   /** {@link Canonical} */
   digest(value: unknown): string {
-    return this.value(Domain.PLAIN, value).slice(0, 32);
+    return plainDigest(this.value(Domain.PLAIN, value));
   }
+}
+
+/** {@link Canonical}: a value's digest, from its `Domain.PLAIN` hash. */
+export function plainDigest(hash: string): string {
+  return hash.slice(0, 32);
 }
 
 /** {@link Canonical} */

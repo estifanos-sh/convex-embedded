@@ -285,7 +285,7 @@ impl Fields<'_> {
             .read(|txn| txn.fields_seeded(&(table.to_owned(), row.to_owned(), field.to_owned())))
     }
 
-    /// docs/spec/fields/feeds.yaml, Reasked
+    /// docs/spec/fields/feeds.yaml, Reasked, Birth
     pub fn grants(&self, grants: &[RowGrant]) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
@@ -293,7 +293,7 @@ impl Fields<'_> {
                     if let Some(row) = txn.id_hosted(table, server_row)?
                         && txn.doc_has(table, &row.local_id)?
                     {
-                        txn.fields_grants(table, &row.local_id, caps)?;
+                        txn.fields_births(table, &row.local_id, caps)?;
                     }
                 }
                 Ok(())

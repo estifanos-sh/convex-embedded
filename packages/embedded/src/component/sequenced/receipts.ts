@@ -35,6 +35,7 @@ import type { Flipped } from "../../../../../docs/spec/fields/log.yaml";
 
 const FIELDS_BYTES = "fields".length + 1 + 2;
 const BARE_BYTES = "bare".length + 1 + 2 + 2;
+const BIRTHS_BYTES = "births".length + 1 + 2 + 2;
 const CORRECTIONS_BYTES = "corrections".length + 1 + 2 + 2;
 const PAGE_BYTES = 2;
 /** {@link Reminted} */
@@ -461,8 +462,18 @@ export class Receipts {
 
   /** {@link Resend} */
   static #parts(this: void, writer: string, receipt: Receipt): Receipt[] {
-    const { effects, error, fields = [], bare: paged = [], held, keyed: rows, ...head } = receipt;
+    const {
+      effects,
+      error,
+      fields = [],
+      bare: paged = [],
+      births: born = [],
+      held,
+      keyed: rows,
+      ...head
+    } = receipt;
     const bare = Paged.decode(paged);
+    const births = Paged.decode(born);
     const keyed = Paged.decode(rows ?? []);
     let row = 0;
     let sliced = 0;
@@ -472,12 +483,14 @@ export class Receipts {
     let each = held?.each ?? "";
     let field = 0;
     let answered = 0;
+    let birth = 0;
     let correction = 0;
     while (
       parts.length === 0 ||
       inserts.length + each.length > 0 ||
       field < fields.length ||
       answered < bare.length ||
+      birth < births.length ||
       correction < corrections.length ||
       row < keyed.length
     ) {
@@ -527,6 +540,9 @@ export class Receipts {
       const unstarted = Receipts.#fit(bare, answered, BARE_BYTES, left);
       [answered, left] = [unstarted.at, unstarted.left];
       if (unstarted.taken.length > 0) part.bare = Paged.encode(unstarted.taken);
+      const inserted = Receipts.#fit(births, birth, BIRTHS_BYTES, left);
+      [birth, left] = [inserted.at, inserted.left];
+      if (inserted.taken.length > 0) part.births = Paged.encode(inserted.taken);
       if (part.held !== undefined) {
         const corrected = Receipts.#fit(corrections, correction, CORRECTIONS_BYTES, left);
         [correction, left] = [corrected.at, corrected.left];
@@ -564,9 +580,10 @@ export class Receipts {
     if (first === undefined) throw Receipts.#unfit();
     const fields = parts.flatMap((part) => part.fields ?? []);
     const bare = parts.flatMap((part) => Paged.decode(part.bare ?? []));
+    const births = parts.flatMap((part) => Paged.decode(part.births ?? []));
     const corrections = parts.flatMap((part) => Paged.decode(part.held?.corrections ?? []));
     const keyed = parts.flatMap((part) => Paged.decode(part.keyed ?? []));
-    const { fields: _, bare: __, keyed: ___, ...head } = first;
+    const { fields: _, bare: __, births: ___, keyed: ____, ...head } = first;
     return {
       ...head,
       ...(first.effects === undefined
@@ -579,6 +596,7 @@ export class Receipts {
           }),
       ...(fields.length === 0 ? {} : { fields }),
       ...(bare.length === 0 ? {} : { bare: Paged.encode(bare) }),
+      ...(births.length === 0 ? {} : { births: Paged.encode(births) }),
       ...(keyed.length === 0 ? {} : { keyed: Paged.encode(keyed) }),
       ...(first.held === undefined
         ? {}

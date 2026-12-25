@@ -2086,6 +2086,23 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.field_kept_clear(&identity, table, row))
     }
 
+    /// docs/spec/fields/feeds.yaml, Birth
+    pub(crate) fn fields_births(
+        &self,
+        table: &str,
+        row: &str,
+        caps: &[(String, String, i64)],
+    ) -> Result<(), StorageError> {
+        let mut later = Vec::with_capacity(caps.len());
+        for cap in caps {
+            let held = self.fields_grant(table, row, &cap.0)?;
+            if held.is_none_or(|(_, bound)| bound < cap.2) {
+                later.push(cap.clone());
+            }
+        }
+        self.fields_grants(table, row, &later)
+    }
+
     /// docs/spec/fields/log.yaml, Feed
     pub(crate) fn fields_grants(
         &self,

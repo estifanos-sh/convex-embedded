@@ -4,7 +4,7 @@ import { decodeValue } from "../runtime/context/values";
 
 import { Domain } from "../lib/domain";
 import { hostedError, movedRefused } from "../lib/error";
-import { hashValue } from "../lib/hash";
+import { hashValue, plainDigest } from "../lib/hash";
 import { record as recordOf } from "../lib/record";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { Writer } from "../sequence/writer";
@@ -331,16 +331,17 @@ const logged = async (
     log: Id<"fieldLog">,
     passed: boolean,
     held: { value?: Value } | { digest: string; unmoved: boolean } | undefined,
-  ): Promise<void> => {
+  ): Promise<string | undefined> => {
     if (held === undefined) {
       rendered.push({ field, cuts, log, passed });
-      return;
+      return undefined;
     }
     const { digest, unmoved } = "digest" in held ? held : await hosting(ctx.db, held.value, cuts);
     await ctx.db.patch("fieldLog", log, { digest });
     tailed(field).rendered(digest);
     if (passed && unmoved) await writing.unmoved(log);
     rendered.push({ field, cuts, log, passed, digest });
+    return digest;
   };
   const admitted = (at: number): Row => {
     const bytes = args.rows[at];
@@ -361,14 +362,30 @@ const logged = async (
   const appending = spent.now();
   for (const { step, ...named } of args.adopted)
     await writing.apply({ ...named, started: false }, step);
+  // docs/spec/fields/feeds.yaml, Birth
+  const named = new Cells<string>();
   for (const start of args.starts ?? []) {
     const { field, owner, kind } = start;
     const begun = await writing.start({ field, owner, kind, started: false }, start);
     if (begun?.written?.row === undefined) continue;
     const row = Row.decode(new Uint8Array(begun.written.row));
     const log = await writing.hosted(field, owner, row, begun.written.digest);
-    await stamped(field, begun.cuts, log, false, { value: undefined });
+    const digest = await stamped(field, begun.cuts, log, false, { value: undefined });
+    if (digest !== undefined) named.set(owner.table, owner.rowId, owner.name, plainDigest(digest));
   }
+  const births =
+    args.births === undefined || named.size === 0
+      ? args.births
+      : Paged.encode(
+          Paged.decode(args.births).map(({ table, rowId, digests }) => ({
+            table,
+            rowId,
+            digests: digests.map(({ name, digest }) => ({
+              name,
+              digest: named.get(table, rowId, name) ?? digest,
+            })),
+          })),
+        );
   for (const { compile, at, refused, cap, upTo, rendered: cuts, held, ...named } of args.fields) {
     if (compile !== undefined) {
       const { cuts, log, passed } = await writing.head(
@@ -409,7 +426,14 @@ const logged = async (
   }
   spent.add("append", appending);
   const settling = spent.now();
-  const answered = await replicas.settle(args.outcome, args.effects, undefined, committed);
+  const answered = await replicas.settle(
+    args.outcome,
+    args.effects,
+    undefined,
+    committed,
+    undefined,
+    births,
+  );
   spent.add("settle", settling);
   return {
     ...answered,
@@ -1351,8 +1375,7 @@ export class Cross {
     );
     const landed = [...this.#bare.values(), ...this.#landed];
     const caps =
-      this.args.caps === true &&
-      this.#answers.some((answer) => (answer.effects?.inserts ?? "").length > 0)
+      this.args.caps === true && this.#answers.some((answer) => answer.births !== undefined)
         ? (this.#admitted.kind === "unread"
             ? await Secret.open(this.ctx.db)
             : await this.#admitted.admissions.secret()

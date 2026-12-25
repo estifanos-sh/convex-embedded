@@ -28,7 +28,6 @@ import { Ancestry, type Move } from "./ancestry";
 import type { Envelope } from "./claim";
 import { Skips } from "./skips";
 import { Receipts } from "./receipts";
-import { Secret } from "./secret";
 import type { Admissions, Settled as SettledRow, Viewed } from "./admissions";
 import { type Admit, type Admitted as Decided, Outcome } from "../outcome";
 import { hostedError } from "../../lib/error";
@@ -182,13 +181,11 @@ export class Replicas {
       root: string;
       epoch: string | null;
       records: readonly { counter: number; seed: string }[];
-      caps?: true | undefined;
     },
   ): Promise<{
     bound: boolean;
     answers: Answered[];
     admission: Admission;
-    caps?: ArrayBuffer;
   }> {
     const { db } = ctx;
     const writer = ReplicaName.held(asked.replicaId).writer;
@@ -226,16 +223,7 @@ export class Replicas {
         Replicas.#answered(Outcome.admit({ kind: "asked" }, admit), readyThrough) ?? Replicas.#ran()
       );
     });
-    const caps =
-      asked.caps === true && answers.some((answer) => (answer.effects?.inserts ?? "").length > 0)
-        ? (await Secret.open(db)).caps.slice().buffer
-        : undefined;
-    return {
-      bound: true,
-      answers,
-      admission,
-      ...(caps === undefined ? {} : { caps }),
-    };
+    return { bound: true, answers, admission };
   }
 
   /** {@link Sealed} {@link Retired} */
@@ -486,6 +474,7 @@ export class Replicas {
       ...(receipt.fields === undefined ? {} : { fields: receipt.fields }),
       ...(held === undefined ? {} : { held }),
       ...(receipt.bare === undefined ? {} : { bare: receipt.bare }),
+      ...(receipt.births === undefined ? {} : { births: receipt.births }),
     };
   }
 
@@ -537,6 +526,7 @@ export class Replicas {
     error?: Refused,
     fields: readonly Committed[] = [],
     verdicts?: HeldVerdicts,
+    births?: Receipt["births"],
   ): Promise<Answered> {
     const { envelope, keyed, clock, minted, acked, identity, root } = this.claimed;
     const counter = envelope.mutationId;
@@ -549,6 +539,7 @@ export class Replicas {
       ...(error === undefined ? {} : { error }),
       ...(fields.length === 0 ? {} : { fields: [...fields] }),
       ...(verdicts === undefined || verdicts.each.length === 0 ? {} : { held: verdicts }),
+      ...(births === undefined ? {} : { births }),
       ...(keyed === undefined ? {} : { keyed }),
     };
     const hex = this.writer.hex;

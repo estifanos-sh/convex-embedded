@@ -436,7 +436,18 @@ export type SentAnswer = Infer<ReturnType<typeof sentAnswerValidator>>;
 
 /** {@link Answered}: `answer` as the device reads it, the answer of the record of `counter`. */
 export function encodeAnswer(answer: RecordAnswer, counter: number | undefined): SentAnswer {
-  const { readyThrough, rows, same, effects, fields, held, reseal, bare: _, ...rest } = answer;
+  const {
+    readyThrough,
+    rows,
+    same,
+    effects,
+    fields,
+    held,
+    reseal,
+    bare: _,
+    births: __,
+    ...rest
+  } = answer;
   const sent: SentAnswer = rest;
   if (readyThrough !== counter) sent.readyThrough = readyThrough;
   if (rows.length > 0) sent.rows = Paged.encode(rows);

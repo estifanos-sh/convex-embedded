@@ -191,7 +191,8 @@ Resend:
     judged it (outcome, the commit timestamp it settled at (sync/push.yaml, Lost), inserted rows,
     scheduled functions, upload URLs, revisions, a refusal's
     error, each field its record left bare with the index the judge gave its pusher:
-    sync/reclaim.yaml, Resent), and nothing its handler does on the resend commits: the push's one
+    sync/reclaim.yaml, Resent, the digest its transaction left each collaborative field of each
+    row it inserted: fields/feeds.yaml, Birth), and nothing its handler does on the resend commits: the push's one
     crossing finds the counter filed and throws its receipt's answer, which rolls back the handler's
     nested call (sync/push.yaml, Refused); one whose receipt holds another seed,
     another record, is answered `taken` (sync/reclaim.yaml, Taken), and one at or below the

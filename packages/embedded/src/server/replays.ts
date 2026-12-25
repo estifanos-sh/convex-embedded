@@ -65,7 +65,8 @@ import { Run } from "./run";
 import type { Snapped } from "./snapped";
 import { Swaps } from "./swaps";
 import type { Mutation } from "./mutation";
-import { Settles } from "./settles";
+import { Paged } from "./paged";
+import { Settles, disclosedOf } from "./settles";
 import { Transport } from "./transport";
 import { record as recordOf } from "../lib/record";
 import { Runs } from "./runs";
@@ -776,8 +777,20 @@ export class Replays {
         : [],
     );
     const refiled = capture.refiled();
+    const born = inserts.taken.flatMap(({ table, id }) => {
+      const left = capture.left(table, id);
+      return left === undefined ? [] : [{ table, rowId: id, left }];
+    });
+    // docs/spec/fields/feeds.yaml, Birth
+    const births = born.flatMap(({ table, rowId, left }) => {
+      const digests = [...(installation.kinds.get(table) ?? [])].map(([name, kind]) => ({
+        name,
+        digest: disclosedOf(left, name, HeldKind.decode(kind)),
+      }));
+      return digests.length === 0 ? [] : [{ table, rowId, digests }];
+    });
     return {
-      push: args,
+      push: births.length === 0 ? args : { ...args, births: Paged.encode(births) },
       kinds: verdicts.map(({ ref, kind }) => ({ field: ref, kind })),
       digests: [...merged].map(([field, { digest }]) => ({ field, digest })),
       rows: changes,
@@ -785,14 +798,12 @@ export class Replays {
       contexts: opened.count,
       dropped,
       ...(held === undefined ? {} : { held }),
-      born: inserts.taken.flatMap(({ table, id }) => {
-        const left = capture.left(table, id);
-        if (left === undefined) return [];
+      born: born.map(({ table, rowId, left }) => {
         const kinds = installation.kinds.get(table);
         const row = Object.fromEntries(
           Object.entries(left).filter(([name]) => name === EMBEDDED || kinds?.has(name) === true),
         );
-        return [{ table, rowId: id, row, bytes: DocumentSize.value(left) }];
+        return { table, rowId, row, bytes: DocumentSize.value(left) };
       }),
       ...(refiled.length === 0 ? {} : { refiled }),
       ...(outweighed.length === 0 ? {} : { outweighed }),

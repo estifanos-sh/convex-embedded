@@ -9074,6 +9074,28 @@ impl Rooms {
         Ok(())
     }
 
+    /// Whether every capability a push answer handed is its row's birth capability: of a row a
+    /// record of that push inserted, a first answer's sealed over the value its row stores, and
+    /// one read back from its receipt sealed at the receipt's commit over the value its first
+    /// answer was, for every field its first answer handed, however long after and whatever was
+    /// written since, so a device asking again reads what its insert left and no more (**born**;
+    /// docs/spec/fields/feeds.yaml, Birth; Principle 6).
+    fn born(&mut self) -> Result<(), String> {
+        for grant in self.world.socket.regranted()? {
+            self.failed.push((
+                "born",
+                format!(
+                    "a push answer handed device {} a capability of {} {}, {}",
+                    grant["seat"],
+                    grant["table"],
+                    grant["rowId"],
+                    grant["why"].as_str().unwrap_or_default()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// Block `block`'s key and the table device `at`'s view lists of it, each row its `_id` and
     /// its cells' texts: none where it lists no table.
     fn table(&self, at: usize, block: usize) -> Option<(String, TableRows)> {
@@ -9763,6 +9785,7 @@ impl Rooms {
         }
         self.tabled()?;
         self.entrusted()?;
+        self.born()?;
         // docs/spec/storage/outbox.md, Recovery; Principle 5
         self.typed.clear();
         let rows = self.world.socket.rows("blocks")?;
