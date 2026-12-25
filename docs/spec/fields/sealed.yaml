@@ -98,7 +98,15 @@ Attached:
     none; a file two sealed arguments of one call name is sealed once, and refused
     `EMBEDDED_INVALID_ARGUMENT` where they name other audiences or fields. Where the argument's audience row's verified root states it
     keyless (Audience) nothing is sealed: the call names an unnamed file plain, accepts one already
-    plain, and refuses `EMBEDDED_INVALID_ARGUMENT` one this device holds sealed.
+    plain, and refuses `EMBEDDED_INVALID_ARGUMENT` one this device holds sealed. A run that leaves
+    in a keyed audience's field a sealed file its row did not hold there, in that audience, is
+    judged at its commit by the audience the device knows the file sealed to, its own sender's or
+    the one the answer that disclosed it names (Named): another is refused
+    `EMBEDDED_INVALID_ARGUMENT`, writing nothing, and where the device knows neither, the file must
+    open under the row's audience: with its bytes not landed, the run waits online and is refused
+    `EMBEDDED_UNHELD` offline. A file the device has no record of, or holds as metadata alone, is
+    not judged, and neither is a call the deployment decides, so such a row can name a file its
+    members cannot open.
   from: [File, Call, Unkeyed, Audience, files/upload.Order, principles.NoLoss, principles.Typed]
 
 Stated:

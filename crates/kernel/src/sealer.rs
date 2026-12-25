@@ -2240,16 +2240,29 @@ impl Sealer {
         admitted(declared, store, (table, field), plain)?;
         if declared.file {
             let audience = declared.table.clone();
+            let carried =
+                carried(store, (table, field), row, &declared.audience).map_err(Failure::from)?;
             let id = row
                 .get(&declared.audience)
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
-            let keyless = self.inserted_keyed(store, &audience, id.as_deref())? != Some(true) && {
-                let row =
-                    self.audience_row(store, entropy, (table, field), (&audience, id.as_deref()))?;
-                self.keyless_row(store, (&audience, &row))?
+            // docs/spec/fields/sealed.yaml, Attached
+            let room = if self.inserted_keyed(store, &audience, id.as_deref())? == Some(true) {
+                None
+            } else {
+                Some(self.audience_row(
+                    store,
+                    entropy,
+                    (table, field),
+                    (&audience, id.as_deref()),
+                )?)
             };
-            return Self::file_written(store, (table, field), plain, keyless);
+            let keyless = match &room {
+                Some(room) => self.keyless_row(store, (&audience, room))?,
+                None => false,
+            };
+            let room = room.as_deref().map(|room| (audience.as_str(), room));
+            return self.file_written(store, (table, field), plain, (room, keyless, carried));
         }
         let audience = declared.table.clone();
         let id = row
@@ -2274,23 +2287,19 @@ impl Sealer {
 
     /// docs/spec/fields/sealed.yaml, Attached, Stated
     fn file_written(
+        &mut self,
         store: &storage::Step<'_>,
         (table, field): (&str, &str),
         plain: &Value,
-        keyless: bool,
+        (room, keyless, carried): (Option<(&str, &str)>, bool, bool),
     ) -> Result<(), Unsealed> {
         let Some(id) = plain.as_str() else {
             return Ok(());
         };
-        let local = RowId::decode(id)
-            .map(|row| store.id().resolve("_storage", row))
-            .transpose()
-            .map_err(Failure::from)?
-            .map_or_else(|| id.to_owned(), storage::Locus::into_id);
-        let sealed = store
-            .file()
-            .read(&local)
-            .map_err(Failure::from)?
+        let local = files::local_file(store, id)?;
+        let metadata = store.file().read(&local).map_err(Failure::from)?;
+        let sealed = metadata
+            .as_ref()
             .and_then(|metadata| metadata.state.seal().map(|seal| *seal != FileSeal::Plain));
         match sealed {
             Some(true) if keyless => Err(refused(
@@ -2305,6 +2314,24 @@ impl Sealer {
                 ),
             )
             .into()),
+            Some(true) if !carried => {
+                let opens = match (room, &metadata) {
+                    (Some(room), Some(metadata)) => self.opens_in(store, metadata, room),
+                    _ => Ok(false),
+                };
+                match opens {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(refused(
+                        "EMBEDDED_INVALID_ARGUMENT",
+                        &format!(
+                            "file {id} is sealed to another audience than the row of {table}.{field}: seal it in a sealed argument of that audience"
+                        ),
+                    )
+                    .into()),
+                    Err(files::Unread::Unloaded) => Err(self.file_unanswered(id)),
+                    Err(files::Unread::Refused(failure)) => Err(failure.into()),
+                }
+            }
             _ => Ok(()),
         }
     }
@@ -3783,6 +3810,21 @@ fn draw<T>(
     let sealed = seal(keys);
     keys.drawn(store)?;
     Ok(sealed)
+}
+
+/// docs/spec/fields/sealed.yaml, Attached
+fn carried(
+    store: &storage::Step<'_>,
+    (table, field): (&str, &str),
+    row: &Value,
+    audience: &str,
+) -> Result<bool, StorageError> {
+    let Some(id) = row.get("_id").and_then(Value::as_str) else {
+        return Ok(false);
+    };
+    Ok(store.doc().image(table, id)?.is_some_and(|before| {
+        before.get(field) == row.get(field) && before.get(audience) == row.get(audience)
+    }))
 }
 
 /// docs/spec/fields/sealed.yaml, Audience, Image

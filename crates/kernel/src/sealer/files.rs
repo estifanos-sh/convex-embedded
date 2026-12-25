@@ -225,9 +225,17 @@ pub(super) struct Sealable {
     key: Key,
 }
 
+/// docs/spec/storage/ids.md, First
+pub(super) fn local_file(store: &storage::Step<'_>, id: &str) -> Result<String, Failure> {
+    Ok(RowId::decode(id)
+        .map(|row| store.id().resolve("_storage", row))
+        .transpose()?
+        .map_or_else(|| id.to_owned(), storage::Locus::into_id))
+}
+
 impl Sealer {
     /// docs/spec/fields/sealed.yaml, Attached
-    fn file_unanswered(&self, id: &str) -> Unsealed {
+    pub(super) fn file_unanswered(&self, id: &str) -> Unsealed {
         Unsealed {
             failure: Box::new(unheld(&format!(
                 "file {id}'s audience keys are not answered yet"
@@ -245,11 +253,7 @@ impl Sealer {
         audience: (&str, &str),
         place: (&str, &str),
     ) -> Result<Attach, Unsealed> {
-        let local = RowId::decode(id)
-            .map(|row| store.id().resolve("_storage", row))
-            .transpose()
-            .map_err(Failure::from)?
-            .map_or_else(|| id.to_owned(), storage::Locus::into_id);
+        let local = local_file(store, id)?;
         let metadata = match store.file().read(&local).map_err(Failure::from)? {
             Some(metadata) if metadata.held() => metadata,
             // docs/spec/files/reads.yaml, Uninstalled
@@ -297,7 +301,8 @@ impl Sealer {
                 .sealable(store, entropy, metadata, audience, place)
                 .map(|sealable| Attach::Seal(Box::new(sealable)));
         }
-        match self.opened_under(store, &metadata, (audience, place)) {
+        let places = vec![(place.0.to_owned(), place.1.to_owned())];
+        match self.opened_under(store, &metadata, (audience, places)) {
             Ok(Some(_)) => Ok(Attach::Held),
             Err(Unread::Refused(failure)) => Err(failure.into()),
             Ok(None) => Err(refused(
@@ -472,16 +477,13 @@ impl Sealer {
         &mut self,
         store: &storage::Step<'_>,
         metadata: &FileMetadata,
-        (audience, place): ((&str, &str), (&str, &str)),
+        (audience, places): ((&str, &str), Vec<(String, String)>),
     ) -> Result<Option<Plain>, Unread> {
         if !metadata.sealed() {
             return Ok(None);
         }
         let (mut envelope, prefix, found) = self.envelope(store, metadata)?;
-        let audiences = vec![(
-            (audience.0.to_owned(), audience.1.to_owned()),
-            vec![(place.0.to_owned(), place.1.to_owned())],
-        )];
+        let audiences = vec![((audience.0.to_owned(), audience.1.to_owned()), places)];
         let mut tried = Tried::Unnamed;
         self.under(store, &mut envelope, &prefix, found, &audiences, &mut tried)?;
         self.tried(tried, metadata)
@@ -532,17 +534,52 @@ impl Sealer {
             Some(FileSeal::Under { table, row }) => Some((table.clone(), row.clone())),
             _ => None,
         })?;
-        let places: Vec<(String, String)> = self
-            .fields
+        let places = self.file_places(&audience.0);
+        (!places.is_empty()).then(|| vec![(audience, places)])
+    }
+
+    /// docs/spec/fields/sealed.yaml, Served
+    fn file_places(&self, audience: &str) -> Vec<(String, String)> {
+        self.fields
             .iter()
             .flat_map(|(table, fields)| {
                 fields
                     .iter()
-                    .filter(|field| field.file && field.table == audience.0)
+                    .filter(|field| field.file && field.table == audience)
                     .map(move |field| (table.clone(), field.name.clone()))
             })
-            .collect();
-        (!places.is_empty()).then(|| vec![(audience, places)])
+            .collect()
+    }
+
+    /// docs/spec/fields/sealed.yaml, Attached, Served
+    pub(super) fn opens_in(
+        &mut self,
+        store: &storage::Step<'_>,
+        metadata: &FileMetadata,
+        (audience, row): (&str, &str),
+    ) -> Result<bool, Unread> {
+        let known = if metadata.held() {
+            let (.., found) = self.envelope(store, metadata)?;
+            self.stated(found, metadata)
+                .and_then(|mut stated| stated.pop())
+                .map(|(stated, _)| stated)
+        } else {
+            match metadata.state.seal() {
+                Some(FileSeal::Under { table, row }) => Some((table.clone(), row.clone())),
+                Some(FileSeal::Plain | FileSeal::Sealed) | None => None,
+            }
+        };
+        if let Some((table, known)) = known {
+            let known = super::named(store, &table, &known)
+                .map_err(|error| Unread::Refused(Failure::from(error)))?;
+            return Ok(table == audience && known.as_deref() == Some(row));
+        }
+        if !metadata.held() {
+            return Err(Unread::Unloaded);
+        }
+        let places = self.file_places(audience);
+        self.opened_under(store, metadata, ((audience, row), places))
+            .map(|opened| opened.is_some())
     }
 
     /// docs/spec/fields/sealed.yaml, Unkeyed
