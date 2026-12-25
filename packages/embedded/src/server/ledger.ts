@@ -1,8 +1,9 @@
 import type { Value } from "convex/values";
 
+import { Cells } from "../lib/cells";
 import { Rows } from "../lib/rows";
 import type { Touched as Row } from "./batch";
-import type { Hold, Inserted } from "../../../../docs/spec/fields/log.yaml";
+import type { Hold, Inserted, Contained } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Inserted as InsertedLaw } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Rooted, Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
@@ -40,6 +41,8 @@ export class Ledger {
   readonly #rows = new Map<string, Touched>();
   readonly #values = new Rows<Written>();
   readonly #unseated = new Rows<true>();
+  /** {@link Contained} */
+  readonly #authored = new Cells();
   #order = 0;
   #inserts = 0;
   #tables: Record<string, number> = {};
@@ -123,7 +126,14 @@ export class Ledger {
     const { fields } = this.#written(table, id);
     const order = fields.get(field)?.order ?? this.#order++;
     fields.set(field, { value, known: true, seated, order });
-    if (!seated) this.#unseated.set(table, id, true);
+    if (seated) return;
+    this.#unseated.set(table, id, true);
+    this.author(table, id, field);
+  }
+
+  /** {@link Contained} */
+  author(table: string, id: string, field: string): void {
+    this.#authored.add(table, id, field);
   }
 
   /** {@link Rooted} */
@@ -162,6 +172,17 @@ export class Ledger {
     const known: [string, unknown][] = [];
     for (const [field, entry] of fields) if (entry.known) known.push([field, entry.value]);
     return known;
+  }
+
+  /** {@link Contained} */
+  async authored(
+    table: string,
+    id: string,
+    field: string,
+  ): Promise<{ value: Value | undefined } | undefined> {
+    if (this.#rows.get(id)?.deleted === true || !this.#authored.has(table, id, field))
+      return undefined;
+    return await this.left(table, id, field);
   }
 
   has(table: string, id: string, field: string): boolean {
@@ -280,6 +301,7 @@ export class Ledger {
   get answer(): {
     rows: Row[];
     fields: Array<{ table: string; rowId: string; field: string; order: number }>;
+    authored: Array<{ table: string; rowId: string; field: string }>;
   } {
     return {
       rows: [...this.rows()].map(
@@ -297,6 +319,11 @@ export class Ledger {
       fields: [...this.#values.entries()].flatMap(([, , { table, id, fields }]) =>
         [...fields].map(([field, { order }]) => ({ table, rowId: id, field, order })),
       ),
+      authored: [...this.#authored.entries()].map(([table, rowId, field]) => ({
+        table,
+        rowId,
+        field,
+      })),
     };
   }
 

@@ -1042,8 +1042,9 @@ export class Recorder extends Capture implements HostedWriter {
   ): void {
     for (const field of declared.keys()) {
       const seeded = fieldValue(value, field);
-      if (seeded !== undefined && Veiled.decode(seeded) === undefined)
-        this.ledger.seed(table, id, field, seeded);
+      if (seeded === undefined || Veiled.decode(seeded) !== undefined) continue;
+      this.ledger.seed(table, id, field, seeded);
+      this.ledger.author(table, id, field);
     }
   }
 }

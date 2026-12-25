@@ -1040,6 +1040,8 @@ const priorValidator = () =>
   });
 export type Prior = Infer<ReturnType<typeof priorValidator>>;
 
+const mergedValidator = () => v.object({ ...rowValidator().fields, field: v.string() });
+
 /**
  * A nested call's answer to the run it joined ({@link SeatedLaw}): how far the run counted once it
  * returned, the rows it and its own calls wrote, each collaborative field they wrote, which its row
@@ -1051,13 +1053,11 @@ export const joinedValidator = () =>
     embeddedJoined: countersValidator(),
     named: v.array(namedValidator()),
     rows: v.array(touchedValidator()),
-    fields: v.array(
-      v.object({ table: v.string(), rowId: v.string(), field: v.string(), order: v.number() }),
-    ),
+    fields: v.array(v.object({ ...mergedValidator().fields, order: v.number() })),
+    /** {@link Contained} */
+    authored: v.optional(v.array(mergedValidator())),
     /** Those of `fields` a restore wrote last (docs/spec/mutations/revisions.yaml, Patch). */
-    restored: v.optional(
-      v.array(v.object({ table: v.string(), rowId: v.string(), field: v.string() })),
-    ),
+    restored: v.optional(v.array(mergedValidator())),
     held: v.array(
       v.object({
         table: v.string(),

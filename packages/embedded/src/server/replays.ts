@@ -48,6 +48,7 @@ import {
 } from "./batch";
 import type { HeldLeft } from "../component/chunked/heads";
 import { type Expected, Matched } from "./matched";
+import type { Refused } from "../component/sequenced/answers";
 import { Lineage } from "../component/sequenced/lineage";
 import { Nest } from "./nest";
 import { Bases } from "./bases";
@@ -70,6 +71,7 @@ import { Settles, disclosedOf } from "./settles";
 import { Transport } from "./transport";
 import { record as recordOf } from "../lib/record";
 import { Runs } from "./runs";
+import { decodeValue } from "../runtime/context/values";
 import { Unfiled } from "../component/unfiled";
 import type { RoomPush } from "../component/room";
 import { type Entry, type Hosted, type Verdict, Writes } from "./writes";
@@ -81,6 +83,7 @@ import type {
   Reads as Needed,
   Removed,
   Rendered,
+  Contained,
   Settled,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Bounded } from "../../../../docs/spec/runtime/kernel.yaml";
@@ -115,6 +118,14 @@ interface Unspelled {
   readonly spelled: ReadonlyMap<string, string>;
 }
 
+/** {@link Contained} */
+interface Moved {
+  readonly table: string;
+  readonly rowId: string;
+  readonly field: string;
+  readonly value: Value;
+}
+
 /** {@link Rendered}: a merge's row as its view's cuts render it, rendered once for its push and its store. */
 interface Merged {
   readonly value: Value | undefined;
@@ -132,6 +143,12 @@ export type LogEntry = Ran["push"];
  * ({@link ReplayTransport}).
  */
 export class Replays {
+  /** {@link Contained} */
+  static readonly #unwritten: Refused = {
+    code: "EMBEDDED_REJECTED",
+    reason: "The field changed since this call was made, and the call did not write its new value.",
+  };
+
   constructor(
     private readonly mutation: Mutation,
     private readonly replayable: boolean,
@@ -417,6 +434,74 @@ export class Replays {
     return argued;
   }
 
+  /** {@link Contained} */
+  static #rewritten(
+    this: void,
+    pushed: Step["pushed"],
+    authored: unknown,
+    values: readonly { argument: string; value: Value }[],
+  ): Moved[] {
+    const sent = recordOf(authored) ?? {};
+    const given = new Map(values.map(({ argument, value }) => [argument, value]));
+    const moved = (table: string, rowId: string, field: string, argument: string | undefined) => {
+      const value = argument === undefined ? undefined : given.get(argument);
+      return argument === undefined ||
+        value === undefined ||
+        digest(sent[argument]) === digest(value)
+        ? []
+        : [{ table, rowId, field, value }];
+    };
+    return [
+      ...(pushed.held ?? []).flatMap(({ table, rowId, name, argument }) =>
+        moved(table, rowId, name, argument),
+      ),
+      ...pushed.fields.flatMap(({ table, rowId, field, argument }) =>
+        moved(table, rowId, field, argument),
+      ),
+    ];
+  }
+
+  /** {@link Contained} {@link Respelled} */
+  static async #received(this: void, capture: Recorder, rewritten: readonly Moved[]) {
+    const received: Moved[] = [];
+    for (const moved of rewritten) {
+      const value = decodeValue((await capture.lineages.bind({ value: moved.value })).value);
+      if (value === undefined)
+        throw hostedError("EMBEDDED_INVARIANT", `${moved.table}.${moved.field} bound to no value`);
+      received.push({ ...moved, value });
+    }
+    return received;
+  }
+
+  /** {@link Contained} */
+  static async #kept(
+    this: void,
+    capture: Recorder,
+    rewritten: readonly Moved[],
+    taken: ReturnType<typeof Inserts.match>["taken"],
+  ): Promise<boolean> {
+    const names = Replays.#naming(taken);
+    const { spelling } = Replays.#unspelled(
+      new Map(taken.flatMap(({ id, localId }) => (localId === undefined ? [] : [[id, localId]]))),
+    );
+    for (const { table, rowId, field, value } of rewritten) {
+      const left = await capture.ledger.authored(table, names(table, rowId), field);
+      if (
+        left?.value === undefined ||
+        digest(spelling.written(left.value)) !== digest(spelling.written(value))
+      )
+        return false;
+    }
+    return true;
+  }
+
+  static #naming(this: void, taken: ReturnType<typeof Inserts.match>["taken"]) {
+    const hosted = new Rows<string>();
+    for (const { table, id, localId } of taken)
+      if (localId !== undefined) hosted.set(table, localId, id);
+    return (table: string, rowId: string): string => hosted.get(table, rowId) ?? rowId;
+  }
+
   /** {@link Rooted} */
   async #handled(
     ctx: Ctx,
@@ -426,14 +511,33 @@ export class Replays {
     authored: unknown,
   ) {
     await this.mutation.declaration.sealed.ensure(run.capture, authored);
-    const handed = this.handed(
-      authored,
-      prepared?.argued ?? [],
-      await Replays.#authored(run.source, pushed.fields),
-    );
-    validateJson(handed, this.mutation.args, worded.argument, run.capture);
-    run.opens.argue(this.mutation.declaration.sealed.envelopes(handed));
+    const argued = prepared?.argued ?? [];
+    const stated = await Replays.#authored(run.source, pushed.fields);
+    const handed = this.handed(authored, argued, stated);
+    const rewritten = Replays.#rewritten(pushed, authored, [...argued, ...stated]);
+    const unfiled = (error: Refused): unknown =>
+      Unfiled.encode({
+        kind: "thrown",
+        thrown: {
+          error,
+          audiences: rewritten.length > 0 ? [] : run.capture.cross(),
+          argued: [...Replays.#argued(pushed, handed)].map(([argument, digest]) => ({
+            argument,
+            digest,
+          })),
+          files: run.files.claims,
+        },
+      });
     try {
+      validateJson(handed, this.mutation.args, worded.argument, run.capture);
+    } catch (error) {
+      if (rewritten.length === 0) throw error;
+      throw unfiled(Replays.#unwritten);
+    }
+    run.opens.argue(this.mutation.declaration.sealed.envelopes(handed));
+    let received: readonly Moved[] = [];
+    try {
+      received = await Replays.#received(run.capture, rewritten);
       await new Tagged(pushed.randomSeed).run(async () => {
         try {
           await run.handle(this.mutation.handler, handed);
@@ -443,26 +547,16 @@ export class Replays {
         await run.settle(false);
       });
     } catch (error) {
-      const audiences = run.capture.cross();
-      const limit = await Runs.limit(new Meter(ctx), error);
-      throw Unfiled.encode({
-        kind: "thrown",
-        thrown: {
-          error: await Runs.refusal(ctx, error, limit),
-          audiences,
-          argued: [...Replays.#argued(pushed, handed)].map(([argument, digest]) => ({
-            argument,
-            digest,
-          })),
-          files: run.files.claims,
-        },
-      });
+      if (rewritten.length > 0) throw unfiled(Replays.#unwritten);
+      throw unfiled(await Runs.refusal(ctx, error, await Runs.limit(new Meter(ctx), error)));
     }
     const inserts = Inserts.match(
       new Inserts(pushed.inserts).entries(),
       run.capture.ledger.inserts(),
     );
     run.capture.lineages.took(inserts.taken);
+    if (!(await Replays.#kept(run.capture, received, inserts.taken)))
+      throw unfiled(Replays.#unwritten);
     await new Swaps(run.capture).apply(pushed.sealed ?? [], run.opens);
     await run.settle();
     return { inserts, handed };
@@ -531,16 +625,8 @@ export class Replays {
       minted.set(id, localId);
       placed.set(id, ordinal);
     }
-    let hosted: Rows<string> | undefined;
     const author = new Writes(capture, this.mutation.installation);
-    const names = (table: string, rowId: string): string => {
-      if (hosted === undefined) {
-        hosted = new Rows<string>();
-        for (const { table: owner, id, localId } of inserts.taken)
-          if (localId !== undefined) hosted.set(owner, localId, id);
-      }
-      return hosted.get(table, rowId) ?? rowId;
-    };
+    const names = Replays.#naming(inserts.taken);
     const filed = await Promise.all(
       pushed.fields.map(async (field) => (await run.source?.filed(field)) ?? field),
     );

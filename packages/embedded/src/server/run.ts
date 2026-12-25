@@ -246,7 +246,7 @@ export class Run {
     await this.capture.seat();
     await this.capture.flush();
     this.#refuse();
-    const { rows, fields } = this.capture.ledger.answer;
+    const { rows, fields, authored } = this.capture.ledger.answer;
     const { restores, admitted, deferrals, cancels, priors } = this.capture;
     const loaded = (await Loaded.decode(this.ctx)?.delta()) ?? "";
     const refiled = this.capture.refiled();
@@ -256,6 +256,7 @@ export class Run {
       named: this.capture.lineages.learned(this.#handed),
       rows,
       fields,
+      ...(authored.length === 0 ? {} : { authored }),
       ...(restores.length === 0 ? {} : { restored: restores }),
       held: this.capture.held,
       effects: [
@@ -718,6 +719,7 @@ export class Run {
       named,
       rows,
       fields,
+      authored,
       restored,
       held,
       effects,
@@ -754,6 +756,8 @@ export class Run {
     this.capture.clearMaterialized([...rows, ...fields]);
     this.capture.refiling(refiled ?? []);
     this.capture.ledger.absorb(rows, fields, embeddedJoined);
+    for (const { table, rowId, field } of authored ?? [])
+      this.capture.ledger.author(table, rowId, field);
     this.capture.took(fields, restored ?? []);
     this.capture.hold(held);
     this.schedules.absorb(effects.filter(({ kind }) => kind === "schedule"));

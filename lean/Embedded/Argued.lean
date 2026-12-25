@@ -67,6 +67,11 @@ So the head reaches a caller only as a value it holds (within the bound) or as o
 the named field as a member the application allows; a caller the application refuses, or one the
 deployment refuses for no cap, never observes it.
 
+The code takes the guarded path for every argument it hands a value other than the one sent, a
+caller within the bound included, and reads `wroteNamed` as: a handler wrote the named field and
+left it holding the handed value, in a row it kept (fields/log.yaml, Contained). Both are stricter
+than `before`, so `before_discloses_only_entitled` still holds of it.
+
 Two measurements the code must honour (E1):
 
 1. The digest compares against the head **without the record's own ops** — for a field-log row the

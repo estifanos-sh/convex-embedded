@@ -130,6 +130,21 @@ Entrusted:
     field holds a value, and nothing of the value.
   from: [Reads, Prepared, fields/disclosure.Capability, principles.Authorization]
 
+Contained:
+  rule: >-
+    A run handed, for an argument its record names a field by, another value than the one sent (the
+    field's head with the record's edit, Prepared) commits only where its handlers wrote every such
+    field and left it holding that value, in a row they kept, judged before the record's sealed
+    values are written. Otherwise its record is refused
+    `EMBEDDED_REJECTED`, committing nothing, and so is one whose handler throws or crosses a limit,
+    or whose validator refuses the handed value: one error for all, carrying no handler data and no
+    row the run read. Its caller was shown the field (Entrusted) and perhaps never this value, so
+    the value stays only in a field the application's handler let that caller write
+    (principles.yaml, Authorization); a handler that transforms what it stores is refused, and one
+    that also returns, logs (a refused run's `console` output still leaves), schedules or copies the
+    argument carries the value to that caller too.
+  from: [Prepared, Entrusted, principles.Authorization]
+
 Render:
   rule: >-
     A writer's render of a field is a document of its own, one for each writer and field, which only
