@@ -5972,7 +5972,8 @@ impl Rooms {
     /// second tab's account holds the session ([`Self::turned`]; kernel.yaml, Admitted), or whose
     /// own forward the deployment refused (docs/spec/mutations/revisions.yaml, Called) or is
     /// still filed under a partition its store has left, not yet run by the deployment
-    /// (docs/spec/sync/auth/partitions.yaml, Unpushed). [`Self::waiting`]'s calls are not counted again.
+    /// (docs/spec/sync/auth/partitions.yaml, Unpushed), or that waits behind a root its device
+    /// cannot finish ([`Self::trailing`]). [`Self::waiting`]'s calls are not counted again.
     fn standing(&mut self) -> Result<BTreeMap<String, u32>, String> {
         for at in 0..DEVICES {
             self.hand(at)?;
@@ -5985,6 +5986,10 @@ impl Rooms {
             .filter_map(|forward| forward["mutation"].as_str().map(str::to_owned))
             .collect();
         let ran = self.world.socket.forwarded()?;
+        let mut trailing = [false; DEVICES];
+        for (at, trails) in trailing.iter_mut().enumerate() {
+            *trails = self.trailing(at)?;
+        }
         let mut standing = BTreeMap::new();
         let unanswered = self.pending.iter().filter_map(|pending| {
             let (Then::Reacted { comment: of } | Then::Visited { page: of, .. }) = &pending.then
@@ -6016,7 +6021,7 @@ impl Rooms {
                     if !core.named_accounts().contains(&account)
                         || stands.is_some_and(|stands| account.1 != stands))
             };
-            if held {
+            if held || trailing.get(at).copied().unwrap_or(false) {
                 *standing.entry(of.clone()).or_default() += 1;
             }
         }
@@ -10145,8 +10150,13 @@ impl Rooms {
         // A call that never settles is a write lost to its caller (Principle 5), but one made as
         // another account's tab may wait for a provider naming that account, and one made as its
         // device's while such a tab holds the store waits for its own account's admission
-        // (docs/spec/runtime/kernel.yaml, Gated).
+        // (docs/spec/runtime/kernel.yaml, Gated); one behind a root whose `Key` its unreadable
+        // slot holds back waits too ([`Self::trailing`]).
         let ousted: [bool; DEVICES] = std::array::from_fn(|at| self.ousted(at));
+        let mut trailing = [false; DEVICES];
+        for (at, trails) in trailing.iter_mut().enumerate() {
+            *trails = self.trailing(at)?;
+        }
         let accounts: [Option<&str>; DEVICES] = std::array::from_fn(|at| self.account(at));
         for Unsettled { at, name, .. } in self.pending.iter().filter(|pending| {
             // A call bound to an account its device then left for another waits for a provider
@@ -10158,6 +10168,7 @@ impl Rooms {
                     .is_some_and(|(bound, now)| bound != now);
             !(matches!(pending.excuse, Excuse::Account | Excuse::Closed(_))
                 || ousted.get(pending.at).copied().unwrap_or(false)
+                || trailing.get(pending.at).copied().unwrap_or(false)
                 || left && laid(&pending.name))
         }) {
             self.failed.push((
@@ -11840,6 +11851,28 @@ impl Rooms {
         self.world
             .peer(at)
             .is_ok_and(|peer| peer.keychain == Keychain::Refused)
+    }
+
+    /// Whether device `at`, its slot unreadable, made a space whose first `Key` still trails its
+    /// root: a push sealed under it, and every call behind that push, waits until the app opens
+    /// again (docs/spec/sync/keys.yaml, Borne, Withheld).
+    fn trailing(&mut self, at: usize) -> Result<bool, String> {
+        if !self.unslotted(at) {
+            return Ok(false);
+        }
+        let rings = self.world.socket.rows("keyrings")?;
+        let spaces = self.world.socket.rows("spaces")?;
+        Ok(spaces.iter().any(|space| {
+            let ids = [space["_id"].as_str(), space["embedded"]["lineage"].as_str()];
+            ids.iter()
+                .flatten()
+                .any(|id| self.spaces.get(*id) == Some(&at))
+                && rings.iter().any(|ring| {
+                    ring["status"]["kind"] == "staged"
+                        && ring["succeeds"].is_null()
+                        && ids.contains(&ring["row"].as_str())
+                })
+        }))
     }
 
     /// Whether device `at`'s outbox holds a call `matching`.

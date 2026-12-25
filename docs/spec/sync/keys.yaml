@@ -1771,7 +1771,9 @@ Withheld:
     `kept`, `decided_ends`, `drains`, `other_goes`, `refusal_stands`, `crashed`). A store a reopen
     finds holding one unanswered pushes nothing until its append is answered: the record is signed
     and kept already, so a device whose keys are not loaded appends it again from the bytes its
-    store holds, and the answer ends the hold whether or not the keys ever load. So the
+    store holds, and the answer ends the hold whether or not the keys ever load, but for a record
+    whose generation's `Key` still trails its root: the deployment files a record only of a
+    generation it holds, so that record and the hold wait with the `Key` for the keys (Borne). So the
     deployment refuses an envelope whose sender handle names records, none of them of its row's
     audience, as `moved`, every sealed write's, whatever route carries it (sync/peers.yaml,
     Departed; fields/sealed.yaml, Audience). An honest seal's handle names no record only where a
