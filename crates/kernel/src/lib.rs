@@ -464,6 +464,12 @@ impl Default for ClientState {
 }
 
 impl ClientState {
+    /// docs/spec/mutations/online.yaml, Woken
+    fn unconfirmable(&self, reaches: bool) -> Option<&Client> {
+        self.active()
+            .filter(|client| reaches && client.unconfirmable())
+    }
+
     const fn active(&self) -> Option<&Client> {
         match self {
             Self::Idle(_) => None,

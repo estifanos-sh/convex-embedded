@@ -466,6 +466,10 @@ impl Core {
                 (store, &mut self.outbox, &mut self.watches, &mut self.broken),
             );
         }
+        // docs/spec/mutations/online.yaml, Woken
+        if client.woken_moved() {
+            self.calls.landed();
+        }
         let (report, looked) = (client.report(), client.looked());
         self.supervised(now, report, looked);
     }

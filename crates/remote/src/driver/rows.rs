@@ -15,8 +15,9 @@ use super::{
     ops::Waiter,
     pages::{self, Effect, Event, Names, Seen},
     scope::{Key, Scope},
-    session::{Session, read_failure},
+    session::Session,
     subscription::{PendingRemoteWrite, PullLane, RemoteWrite, Settle, WriteQueue},
+    woken::Woken,
 };
 use storage::Namer;
 
@@ -1084,6 +1085,8 @@ pub(crate) struct RowsLane {
     dormant: BTreeSet<Arc<str>>,
     /// docs/spec/sync/pages.yaml, `CatchUp`
     unprinted: BTreeSet<Arc<str>>,
+    /// docs/spec/mutations/online.yaml, Roused
+    pub(super) woken: Woken,
     /// docs/spec/sync/remote.yaml, Refusals
     refusals: BTreeMap<Key, Option<Refused>>,
     /// docs/spec/sync/pages.yaml, Owed
@@ -1294,6 +1297,7 @@ impl RowsLane {
         if dormant {
             page.pace = Pace::Current;
             self.dormant.insert(Arc::clone(&page_id));
+            self.woken.stir();
         }
         if woke {
             self.tails.relist(&page_id);
@@ -1542,6 +1546,7 @@ impl RowsLane {
         self.lapse(page_id);
         self.printed.remove(page_id);
         let (page_id, mut held) = self.pages.remove_entry(page_id)?;
+        self.woken.stir();
         let page_id = &page_id;
         for owed in [Obligation::Page, Obligation::Named] {
             self.ledger.end(&owed(Arc::clone(page_id)));
@@ -1724,6 +1729,57 @@ impl RowsLane {
         self.unanswered(key) && !self.dormant(key)
     }
 
+    /// docs/spec/mutations/online.yaml, Woken
+    pub(crate) fn page_stand(&self, name: &str) -> storage::PageStand {
+        use storage::PageStand;
+        let Some(page_id) = Self::page_id(name) else {
+            return PageStand::Other;
+        };
+        if !self.restored {
+            return PageStand::Dormant;
+        }
+        if !self.pages.contains_key(page_id) {
+            return PageStand::Other;
+        }
+        if self.counts(page_id) {
+            PageStand::Counted
+        } else if self.dormant.contains(page_id) {
+            PageStand::Dormant
+        } else {
+            PageStand::Asked
+        }
+    }
+
+    /// docs/spec/mutations/online.yaml, Woken
+    pub(crate) fn unconfirmable(&self) -> bool {
+        !self.restored
+            || !self.dormant.is_empty()
+            || !self.answered_order.is_empty()
+            || self.answered != self.pages.len()
+    }
+
+    /// docs/spec/mutations/online.yaml, Roused
+    pub(crate) fn wake(&mut self, pages: &[String], scope: &mut Scope) -> BTreeSet<Key> {
+        let mut held = BTreeSet::new();
+        for page in pages
+            .iter()
+            .filter_map(|name| self.pages.get(Self::page_id(name)?))
+        {
+            let app = scope.get(&page.scope).is_some();
+            if self.woken.rouse(&page.scope, app) {
+                if !app {
+                    let entry = (self.entries)
+                        .get(&(page.scope.clone(), Box::default()))
+                        .and_then(|entry| self.pages.get(entry))
+                        .unwrap_or(page);
+                    scope.insert(page.scope.clone(), Arc::clone(&entry.query));
+                }
+                held.insert(page.scope.clone());
+            }
+        }
+        held
+    }
+
     /// docs/spec/queries/watches.yaml, Upgraded
     pub(crate) fn current(&self, key: &str) -> bool {
         self.filed
@@ -1848,7 +1904,8 @@ impl RowsLane {
             }
             self.rejournal(session, key);
             self.rouse(session, names, key)?;
-            if self.pins.get(key) != Some(&Self::pin(subscription)) {
+            // docs/spec/mutations/online.yaml, Roused
+            if !self.woken.alone(key) && self.pins.get(key) != Some(&Self::pin(subscription)) {
                 self.repinning.insert(key.clone());
             }
             let rekeyed: Vec<Arc<str>> = self
@@ -2218,6 +2275,7 @@ impl RowsLane {
             self.owed = true;
         }
         self.restored = true;
+        self.woken.stir();
         Ok(())
     }
 
@@ -2465,6 +2523,9 @@ impl RowsLane {
         let before = page.currency;
         page.currency = step(before);
         let after = page.currency;
+        if !before.current() && after.current() {
+            self.woken.stir();
+        }
         let id = self.page_key(page_id);
         self.recount(&id, before, after);
         // docs/spec/sync/pages.yaml, `CatchUp`
@@ -3424,7 +3485,11 @@ impl RowsLane {
         (then, standing): (Then, Option<(SubscriberId, u64)>),
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
-        let (refused, code, refusal, data) = read_failure(result)?;
+        let scope = match &then {
+            Then::Rerun { page_id } => self.pages.get(page_id).map(|page| &page.scope),
+            Then::Open { open, .. } => Some(&open.scope),
+        };
+        let (refused, code, refusal, data) = self.woken.read_failure(scope, result)?;
         match then {
             Then::Rerun { page_id } => {
                 self.unstand(session, standing);
@@ -3531,7 +3596,8 @@ impl RowsLane {
                     self.stand(session, subscriber);
                 }
                 Some(result) => {
-                    let (refused, code, refusal, data) = read_failure(result)?;
+                    let (refused, code, refusal, data) =
+                        self.woken.read_failure(Some(&scope), result)?;
                     failing.stamp = stamp;
                     let why =
                         Refused::answered(&refused, (code, refusal, data), session.results_ts);
@@ -4833,7 +4899,8 @@ impl RowsLane {
         match session.base.latest_results().get(&subscriber_id) {
             Some(FunctionResult::Value(_)) => {}
             Some(result) => {
-                let (refused, code, refusal, data) = read_failure(result)?;
+                let scope = self.pages.get(page_id).map(|page| &page.scope);
+                let (refused, code, refusal, data) = self.woken.read_failure(scope, result)?;
                 return Ok(Some(PageAnswer::Refused {
                     page_id: page_id.to_owned(),
                     refused,

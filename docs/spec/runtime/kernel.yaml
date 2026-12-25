@@ -231,7 +231,8 @@ Gated:
 Loaded:
   rule: >-
     A mutation refused while the keys' state loads (sync/keys.yaml, Loaded), a row it names is
-    looked up (fields/sealed.yaml, Looked) or a sealed file's bytes are still to land
+    looked up (fields/sealed.yaml, Looked), a row its run read waits on a page
+    (mutations/online.yaml, Woken) or a sealed file's bytes are still to land
     (fields/sealed.yaml, Unkeyed), and every mutation after it, waits in arrival order and is
     judged again once what it waits on or the deployment's reachability may have moved
     (fields/disclosure.yaml, Behind); a replicated mutation the deployment answers waits unsent
@@ -259,6 +260,7 @@ Loaded:
       Slotted,
       fields/disclosure.Behind,
       mutations/online.Offline,
+      mutations/online.Woken,
       sync/reset.Carried,
       storage/outbox.Parked,
       principles.NoLoss,

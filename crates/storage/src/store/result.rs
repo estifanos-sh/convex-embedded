@@ -1,12 +1,44 @@
 use super::Txn;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::collections::hash_map::Entry;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::error::StorageError;
+use crate::keyspace::Keys;
 use crate::keyspace::record::Record;
 use crate::keyspace::results::{Confirmed, Stamp};
-use crate::types::{Membership, RemoteMember, ResultEntry, ResultSince};
+use crate::types::{Membership, PageStand, RemoteMember, ResultEntry, ResultSince};
+
+fn listed<'r>(
+    keys: &mut Keys<'_>,
+    identity: &str,
+    read: &[(&'r str, &'r str)],
+    each: &mut Listed<'_, 'r>,
+) -> Result<(), StorageError> {
+    let mut pages = Vec::new();
+    for &(table, local_id) in read {
+        // docs/spec/storage/ids.md, First
+        let server = match value::RowId::decode(local_id) {
+            Some(value::RowId::Hosted { .. }) => Cow::Borrowed(local_id),
+            Some(value::RowId::Minted { .. }) | None => {
+                let Some(hosted) = keys.projection_hosted(identity, table, local_id)? else {
+                    continue;
+                };
+                Cow::Owned(hosted)
+            }
+        };
+        keys.membership_row_pages(identity, table, &server, &mut pages)?;
+        if !each(keys, (table, local_id), &pages)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+type Listed<'a, 'r> =
+    dyn FnMut(&mut Keys<'_>, (&'r str, &'r str), &[u64]) -> Result<bool, StorageError> + 'a;
 
 impl Txn<'_> {
     pub(super) fn result_since(
@@ -217,24 +249,12 @@ impl Txn<'_> {
         };
         let identity = self.identity_key.read();
         let mut awake = FxHashMap::default();
-        let mut pages = Vec::new();
         let mut unlisted = Vec::new();
-        let dormant = self.driver.keys(&mut |keys| {
-            for &(table, local_id) in read {
-                // docs/spec/storage/ids.md, First
-                let server = match value::RowId::decode(local_id) {
-                    Some(value::RowId::Hosted { .. }) => Cow::Borrowed(local_id),
-                    Some(value::RowId::Minted { .. }) | None => {
-                        let Some(hosted) = keys.projection_hosted(&identity, table, local_id)?
-                        else {
-                            continue;
-                        };
-                        Cow::Owned(hosted)
-                    }
-                };
-                keys.membership_row_pages(&identity, table, &server, &mut pages)?;
+        let mut dormant = false;
+        self.driver.keys(&mut |keys| {
+            listed(keys, &identity, read, &mut |keys, row, pages| {
                 let mut shown = false;
-                for page in &pages {
+                for page in pages {
                     if let Some(&seen) = awake.get(page) {
                         shown = seen;
                     } else {
@@ -247,12 +267,12 @@ impl Txn<'_> {
                     }
                 }
                 if pages.is_empty() {
-                    unlisted.push((table, local_id));
-                } else if !shown {
-                    return Ok(true);
+                    unlisted.push(row);
+                } else {
+                    dormant = !shown;
                 }
-            }
-            Ok(false)
+                Ok(!dormant)
+            })
         })?;
         drop(identity);
         if dormant {
@@ -264,6 +284,66 @@ impl Txn<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// docs/spec/mutations/online.yaml, Woken
+    pub(crate) fn result_unconfirmed(
+        &self,
+        read: &[(&str, &str)],
+        stand: &dyn Fn(&str) -> PageStand,
+    ) -> Result<Option<Vec<String>>, StorageError> {
+        let identity = self.identity_key.read();
+        let mut standings: FxHashMap<u64, (PageStand, String)> = FxHashMap::default();
+        let mut unconfirmed = Vec::new();
+        self.driver.keys(&mut |keys| {
+            listed(
+                keys,
+                &identity,
+                read,
+                &mut |keys, (table, local_id), pages| {
+                    let (mut counted, mut asked, mut dormant) = (false, false, None);
+                    for &page in pages {
+                        let standing = match standings.entry(page) {
+                            Entry::Occupied(held) => held.get().0,
+                            Entry::Vacant(slot) => {
+                                let name = keys.membership_page_name(&identity, page)?;
+                                let name = name.unwrap_or_default();
+                                slot.insert((stand(&name), name)).0
+                            }
+                        };
+                        match standing {
+                            PageStand::Counted => {
+                                counted = true;
+                                break;
+                            }
+                            PageStand::Asked => asked = true,
+                            PageStand::Dormant => {
+                                dormant.get_or_insert(page);
+                            }
+                            PageStand::Other => {}
+                        }
+                    }
+                    if !counted && (asked || dormant.is_some()) {
+                        unconfirmed.push((table, local_id, dormant.filter(|_| !asked)));
+                    }
+                    Ok(true)
+                },
+            )
+        })?;
+        drop(identity);
+        let mut waits = false;
+        let mut wake = BTreeSet::new();
+        for (table, local_id, page) in unconfirmed {
+            if !self.remote_insert_waits(table, local_id)? {
+                waits = true;
+                wake.extend(page);
+            }
+        }
+        Ok(waits.then(|| {
+            wake.iter()
+                .filter_map(|page| Some(standings.get(page)?.1.clone()))
+                .collect()
+        }))
     }
 
     /// docs/spec/files/hosted.yaml, Leaves

@@ -95,6 +95,15 @@ pub struct AuthoritativeRow {
     pub received_time: i64,
 }
 
+/// docs/spec/mutations/online.yaml, Woken
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageStand {
+    Counted,
+    Asked,
+    Dormant,
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RemoteMember {
     pub table: String,

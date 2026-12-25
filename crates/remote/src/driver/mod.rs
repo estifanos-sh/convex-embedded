@@ -45,6 +45,7 @@ mod settle;
 mod subscription;
 mod tails;
 pub(crate) mod uploads;
+mod woken;
 
 use crate::sync::{Asked, Timestamp};
 pub use carried::{CarriedAnswer, Carry};
@@ -197,6 +198,8 @@ pub enum Command {
     Authenticate { provider: Option<u32> },
     /// docs/spec/sync/remote.yaml, Scoped
     Scope(RemoteScope),
+    /// docs/spec/mutations/online.yaml, Roused
+    Wake(Vec<String>),
     /// docs/spec/sync/remote.yaml, Called
     Action { path: String, args: ConvexArgs },
     /// docs/spec/sync/remote.yaml, Called, Numbered
@@ -526,6 +529,8 @@ impl Replay {
 enum Scoped {
     Write(RemoteScope),
     Apply(BTreeSet<scope::Key>, BTreeSet<scope::Key>),
+    /// docs/spec/mutations/online.yaml, Roused
+    Wake(Vec<String>),
     Reconcile,
 }
 
@@ -998,6 +1003,23 @@ impl RemoteDriver {
     /// docs/spec/sync/peers.yaml, Landed
     pub fn rooms(&mut self) -> Vec<(String, String, Vec<u8>)> {
         self.rows.rooms()
+    }
+
+    /// docs/spec/mutations/online.yaml, Woken
+    #[must_use]
+    pub fn page_stand(&self, page: &str) -> storage::PageStand {
+        self.rows.page_stand(page)
+    }
+
+    /// docs/spec/mutations/online.yaml, Woken
+    #[must_use]
+    pub fn unconfirmable(&self) -> bool {
+        self.rows.unconfirmable()
+    }
+
+    /// docs/spec/mutations/online.yaml, Woken
+    pub fn woken_moved(&mut self) -> bool {
+        self.rows.woken.take()
     }
 
     /// docs/spec/sync/pages.yaml, `CatchUp`
@@ -1718,10 +1740,8 @@ impl RemoteDriver {
                 self.authenticate(call, *provider)?;
                 return Ok(Next::Authenticate(call));
             }
-            Command::Scope(scope) => {
-                self.scopes.push_back(Scoped::Write(std::mem::take(scope)));
-                self.answer(call, Ok(Answered::Done));
-            }
+            Command::Scope(scope) => self.queue(call, Scoped::Write(std::mem::take(scope))),
+            Command::Wake(pages) => self.queue(call, Scoped::Wake(std::mem::take(pages))),
             Command::Action { path, args } => match path.parse::<UdfPath>() {
                 Ok(path) => {
                     let request = self.session.base.action(
@@ -1858,6 +1878,12 @@ impl RemoteDriver {
             self.session.identity_read(call)?;
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/remote.yaml, Turn
+    fn queue(&mut self, call: u64, scoped: Scoped) {
+        self.scopes.push_back(scoped);
+        self.answer(call, Ok(Answered::Done));
     }
 
     fn answer(&mut self, call: u64, answer: Result<Answered, RemoteError>) {
@@ -3247,6 +3273,10 @@ impl RemoteDriver {
             let (left, held) = match scope {
                 Scoped::Write(scope) => self.scope_write(scope),
                 Scoped::Apply(left, held) => (left, held),
+                Scoped::Wake(pages) => (
+                    BTreeSet::new(),
+                    self.rows.wake(&pages, &mut self.pulls.scope),
+                ),
                 Scoped::Reconcile => {
                     reconcile = true;
                     continue;
@@ -3276,8 +3306,10 @@ impl RemoteDriver {
         let mut left = BTreeSet::new();
         for subscription in &scope.leave {
             let key = scope::Key::of(subscription);
-            self.pulls.scope.remove(&key);
-            left.insert(key);
+            if self.rows.woken.leaves(&key) {
+                self.pulls.scope.remove(&key);
+                left.insert(key);
+            }
         }
         let mut held = BTreeSet::new();
         for subscription in scope.hold {
@@ -3286,6 +3318,7 @@ impl RemoteDriver {
             }
             let key = scope::Key::of(&subscription);
             left.remove(&key);
+            self.rows.woken.joined(&key);
             self.pulls.scope.insert(key.clone(), subscription);
             held.insert(key);
         }

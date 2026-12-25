@@ -132,6 +132,40 @@ Unheld:
     Unkeyed states.
   from: [Deployment, Offline, principles.Convex]
 
+Woken:
+  rule: >-
+    Online, a replicated mutation whose device run, returning or throwing, read a hosted row that
+    held pages list and no counted page returns (queries/watches.yaml, Upgraded; a page not yet
+    awake counting as dormant, sync/pages.yaml, CatchUp), one whose insert by this device is
+    unreleased aside, commits and records nothing and waits (runtime/kernel.yaml, Loaded) until
+    each such row is on a counted page or on no held page, then runs again. Out of reach, or once
+    replication ends, it runs on the store (`lean/Embedded/DormantRows.lean`, `today_acts`,
+    `waits_current`, `progress`).
+  from:
+    [
+      Deployment,
+      Offline,
+      queries/watches.Upgraded,
+      sync/pages.CatchUp,
+      principles.Convex,
+      principles.Events,
+    ]
+
+Roused:
+  rule: >-
+    Such a wait watches one dormant page that lists a waited row, never every lister, and the next
+    once that one no longer lists it; a query it wakes stays watched for the client's life, as one
+    the app subscribes does, and keeps its pagination.
+  from: [Woken, sync/pages.CatchUp, principles.Cost]
+
+Retired:
+  rule: >-
+    Of a query only such a wait watches, a missing function, or arguments or a result the
+    deployment's validators refuse, is that query's refusal, releasing its rows (sync/pages.yaml,
+    Release), never a protocol mismatch or an end of replication (sync/replication.yaml,
+    Answers).
+  from: [Roused, sync/pages.Release, principles.Events, principles.Typed]
+
 Crossed:
   rule: >-
     A store just emptied, or cleared (sync/auth/partitions.yaml, Clear), holds no evidence of

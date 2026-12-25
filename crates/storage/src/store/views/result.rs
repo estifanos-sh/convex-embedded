@@ -1,5 +1,6 @@
 use super::scoped;
 use crate::store::{ResultSince, StorageError};
+use crate::types::PageStand;
 
 scoped! { Results }
 
@@ -19,6 +20,15 @@ impl Results<'_> {
         live: Option<&dyn Fn(&str) -> bool>,
     ) -> Result<bool, StorageError> {
         self.store.read(|txn| txn.result_withheld(rows, live))
+    }
+
+    /// docs/spec/mutations/online.yaml, Woken
+    pub fn unconfirmed(
+        &self,
+        read: &[(&str, &str)],
+        stand: &dyn Fn(&str) -> PageStand,
+    ) -> Result<Option<Vec<String>>, StorageError> {
+        self.store.read(|txn| txn.result_unconfirmed(read, stand))
     }
 
     pub fn latest(&self, prefix: &str, except: &str) -> Result<Option<String>, StorageError> {

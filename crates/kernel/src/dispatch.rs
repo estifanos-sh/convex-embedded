@@ -215,8 +215,8 @@ impl Core {
                 self.outbox.waited(call).is_some() && self.terminal().is_none() && !self.reaches();
             let waits = handed == Handed::Waits;
             if parks || waits || waited && ran.is_some_and(unheld) {
-                if parks && matches!(loading, Some(crate::handlers::Unready::Unmapped(_))) {
-                    self.hosted.stir();
+                if let Some(loading) = loading.filter(|_| parks) {
+                    self.rouses(loading);
                 }
                 advanced
                     .settled
@@ -725,26 +725,20 @@ impl Core {
             (push, laid, crossed),
             (pins, base),
         );
-        let mut cx = Context {
-            store: &*self.store,
-            urls: &mut self.urls,
-            now,
-            standing: self.calls.partition(),
-            sealer: &mut self.outbox.sealer,
-            sealing: &mut self.sealing,
-            rooms: &mut self.peers.rooms,
-        };
-        handlers.call(
-            &mut cx,
-            runner,
-            &Call {
-                name: &request.name,
-                kind: kind_of(request.kind),
-                args: &request.args,
-                options,
-            },
-            given,
-        )
+        self.lent(now, |handlers, cx| {
+            handlers.call(
+                cx,
+                runner,
+                &Call {
+                    name: &request.name,
+                    kind: kind_of(request.kind),
+                    args: &request.args,
+                    options,
+                },
+                given,
+            )
+        })
+        .unwrap_or_else(|| unready(runner))
     }
 
     /// docs/spec/runtime/kernel.yaml, Dispatched
@@ -792,15 +786,28 @@ impl Core {
                 return self.handled(now, |handlers, cx| handlers.refuse(cx, parked));
             }
         };
-        if matches!(parked.loading, crate::handlers::Unready::Unmapped(_)) {
-            self.hosted.stir();
-        }
+        self.rouses(&parked.loading);
         let Some((call, request, arrival, account)) = ticket.or_else(|| self.laid(&parked)) else {
             return self.handled(now, |handlers, cx| handlers.refuse(cx, parked));
         };
         let replicated = self.replicated(&request);
         self.calls
             .load(call, request, arrival, Some(parked), (account, replicated));
+    }
+
+    /// docs/spec/fields/sealed.yaml, Looked; docs/spec/mutations/online.yaml, Roused
+    fn rouses(&mut self, loading: &crate::handlers::Unready) {
+        match loading {
+            crate::handlers::Unready::Unmapped(_) => self.hosted.stir(),
+            crate::handlers::Unready::Dormant(pages) if !pages.is_empty() => {
+                if let ClientState::Active(client) = &mut self.client {
+                    client.wake_pages(pages.clone());
+                }
+            }
+            crate::handlers::Unready::Dormant(_)
+            | crate::handlers::Unready::Unlanded
+            | crate::handlers::Unready::Unheld => {}
+        }
     }
 
     /// docs/spec/storage/outbox.md, Parked
@@ -860,6 +867,18 @@ impl Core {
         now: Time,
         work: impl FnOnce(&mut Handlers, &mut Context<'_, storage::EmbeddedStore>) -> (Advanced, T),
     ) -> Option<T> {
+        let (advanced, worked) = self.lent(now, work)?;
+        self.absorb(now, advanced);
+        Some(worked)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Owned; docs/spec/mutations/online.yaml, Woken
+    fn lent<T>(
+        &mut self,
+        now: Time,
+        work: impl FnOnce(&mut Handlers, &mut Context<'_, storage::EmbeddedStore>) -> T,
+    ) -> Option<T> {
+        let reaches = self.reaches();
         let handlers = self.handlers.as_mut()?;
         let mut cx = Context {
             store: &*self.store,
@@ -869,10 +888,9 @@ impl Core {
             sealer: &mut self.outbox.sealer,
             sealing: &mut self.sealing,
             rooms: &mut self.peers.rooms,
+            pages: self.client.unconfirmable(reaches),
         };
-        let (advanced, worked) = work(handlers, &mut cx);
-        self.absorb(now, advanced);
-        Some(worked)
+        Some(work(handlers, &mut cx))
     }
 
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took

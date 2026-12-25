@@ -25,12 +25,18 @@ pub(crate) struct ReadSet {
     pub(crate) shown: Vec<ReadShown>,
 }
 
+fn each<'a, Ids>(docs: &'a BTreeMap<String, Ids>) -> impl Iterator<Item = (&'a str, &'a str)>
+where
+    &'a Ids: IntoIterator<Item = &'a Arc<str>>,
+{
+    docs.iter()
+        .flat_map(|(table, ids)| ids.into_iter().map(move |id| (table.as_str(), &**id)))
+}
+
 impl ReadSet {
     /// docs/spec/queries/watches.yaml, Unreturned
     pub(crate) fn rows(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.docs
-            .iter()
-            .flat_map(|(table, ids)| ids.iter().map(move |id| (table.as_str(), &**id)))
+        each(&self.docs)
     }
 
     pub(crate) const fn empty() -> Self {
@@ -411,6 +417,11 @@ pub(crate) struct Tracker {
 impl Tracker {
     pub(crate) fn table(&mut self, table: &str) {
         self.whole.insert(table.to_owned());
+    }
+
+    /// docs/spec/mutations/online.yaml, Woken
+    pub(crate) fn seen(&self) -> Vec<(&str, &str)> {
+        each(&self.docs).collect()
     }
 
     /// docs/spec/runtime/dispatch.yaml, Tracked

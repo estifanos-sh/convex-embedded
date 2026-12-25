@@ -170,6 +170,8 @@ pub(crate) struct Context<'a, S = storage::Step<'a>> {
     pub(crate) sealing: &'a mut seal::Entropy,
     /// docs/spec/sync/peers.yaml, Effects
     pub(crate) rooms: &'a mut crate::rooms::Rooms,
+    /// docs/spec/mutations/online.yaml, Woken
+    pub(crate) pages: Option<&'a crate::client::Client>,
 }
 
 impl<S> Context<'_, S> {
@@ -183,6 +185,7 @@ impl<S> Context<'_, S> {
             sealer: self.sealer,
             sealing: self.sealing,
             rooms: self.rooms,
+            pages: self.pages,
         }
     }
 }
@@ -300,6 +303,8 @@ pub(crate) enum Unready {
     Unheld,
     /// docs/spec/mutations/online.yaml, Unheld; docs/spec/fields/sealed.yaml, Looked
     Unmapped(std::collections::BTreeSet<(String, String)>),
+    /// docs/spec/mutations/online.yaml, Woken
+    Dormant(Vec<String>),
 }
 
 /// docs/spec/runtime/kernel.yaml, Recorded
@@ -1980,6 +1985,34 @@ impl Handlers {
         let failure = |cx: &Context<'_>| {
             cx.store.run().finish(RunFinish::Threw).ok();
         };
+        // docs/spec/mutations/online.yaml, Woken
+        if let Some(pages) = cx.pages
+            && call.options.push.is_some()
+            && !state.forwarded
+            && state.unready.is_none()
+            && matches!(finished, Some(Finished::Returned(_) | Finished::Threw(_)))
+        {
+            let waits = cx
+                .store
+                .result()
+                .unconfirmed(&state.tracker.seen(), &|page| pages.page_stand(page));
+            match waits {
+                Ok(None) => {}
+                Ok(Some(dormant)) => {
+                    failure(cx);
+                    return Ran {
+                        unready: Some(Unready::Dormant(dormant)),
+                        ..Ran::done(Done::Failed(authored(StorageError::Unheld(
+                            name.to_owned(),
+                        ))))
+                    };
+                }
+                Err(error) => {
+                    failure(cx);
+                    return Ran::failed(authored(error));
+                }
+            }
+        }
         let bytes = match finished {
             Some(Finished::Returned(_) | Finished::Threw(_)) if state.forwarded => {
                 failure(cx);
@@ -2693,9 +2726,9 @@ impl Handlers {
             Done::Threw(failure) | Done::Failed(failure) | Done::Kept(failure) => match ran.unready
             {
                 // docs/spec/runtime/kernel.yaml, Loaded
-                Some(loading @ (Unready::Unlanded | Unready::Unmapped(_)))
-                    if let Some(mutation) = mutation =>
-                {
+                Some(
+                    loading @ (Unready::Unlanded | Unready::Unmapped(_) | Unready::Dormant(_)),
+                ) if let Some(mutation) = mutation => {
                     return Nested::Parked(Parked {
                         run,
                         request: request.clone(),

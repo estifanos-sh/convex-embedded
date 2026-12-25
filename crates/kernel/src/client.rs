@@ -385,6 +385,30 @@ impl Client {
         std::mem::take(&mut self.looked)
     }
 
+    /// docs/spec/mutations/online.yaml, Woken
+    pub(crate) fn page_stand(&self, page: &str) -> storage::PageStand {
+        self.driver.page_stand(page)
+    }
+
+    /// docs/spec/mutations/online.yaml, Woken
+    pub(crate) fn unconfirmable(&self) -> bool {
+        self.driver.unconfirmable()
+    }
+
+    /// docs/spec/mutations/online.yaml, Woken
+    pub(crate) fn woken_moved(&mut self) -> bool {
+        self.driver.woken_moved()
+    }
+
+    /// docs/spec/mutations/online.yaml, Roused
+    pub(crate) fn wake_pages(&mut self, pages: Vec<String>) {
+        self.wait(Input::Call {
+            call: Caller::Nobody.id(),
+            command: Command::Wake(pages),
+        });
+        self.pull(false);
+    }
+
     pub(crate) fn awake(&self, key: &str) -> bool {
         self.driver.awake(key)
     }
