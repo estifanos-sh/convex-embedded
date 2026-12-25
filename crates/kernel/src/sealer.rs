@@ -2535,8 +2535,8 @@ impl Sealer {
         match keys.signs_removal(&name, user, self.stance.online()) {
             Ok(()) => Ok(()),
             // docs/spec/sync/keys.yaml, Trusted
-            Err(Unopened::Unheld(_)) => Err(Unsealed::from(unheld(&format!(
-                "removing {user} needs this device to have verified who admitted it to {}.{}: an invite link alone removes no member",
+            Err(Unopened::Unheld(what)) => Err(Unsealed::from(unheld(&format!(
+                "removing {user} from {}.{} needs {what}",
                 name.0, name.1
             )))),
             Err(unopened) => Err(unsealed_of(&unopened, &name.0, &name.1)),

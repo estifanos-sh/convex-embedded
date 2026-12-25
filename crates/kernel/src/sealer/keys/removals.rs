@@ -34,7 +34,17 @@ impl Keys {
             return Ok(());
         };
         let (Some(log), Some(named)) = (&held.ring.log, held.ring.name()) else {
-            return Ok(());
+            // docs/spec/sync/keys.yaml, Trusted
+            let keyless = matches!(held.found, Found::Unrooted | Found::Refused)
+                && held.read()
+                && !self.rooting(name);
+            return if user == self.user || held.failed || keyless {
+                Ok(())
+            } else if asking {
+                Err(Unopened::Unloaded)
+            } else {
+                Err(Unopened::Unheld("this device to have read its keyring"))
+            };
         };
         if user == self.user
             || matches!(named, Name::Row { keyed: false, .. })
@@ -47,7 +57,9 @@ impl Keys {
         Err(if asking && self.admitter_asked(log, &own) {
             Unopened::Unloaded
         } else {
-            Unopened::Unheld("verification of who admitted it")
+            Unopened::Unheld(
+                "this device to have verified who admitted it: an invite link alone removes no member",
+            )
         })
     }
 

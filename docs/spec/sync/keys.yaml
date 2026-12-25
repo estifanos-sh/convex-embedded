@@ -133,7 +133,8 @@ Trusted:
     `EMBEDDED_UNHELD`, and adds or removes no member. A write that would remove another member the
     log names from a keyed keyring, by a device that has no direct or via pin fitting whoever
     admitted it, is refused `EMBEDDED_UNHELD` as it is made, writing nothing, after waiting while
-    that account is still looked up, so a device that joined by a link removes a member once it has
+    that account is still looked up, or the keyring is still unread (refused so where the
+    deployment is out of reach), so a device that joined by a link removes a member once it has
     verified in person the member who invited it: a fingerprint it scans or types pins that account
     directly. A user has one current root, a start-over's
     naming the root it replaced (Appended), and a device
