@@ -96,6 +96,7 @@ import { Runs } from "../server/runs";
 import type {
   Born,
   Collected,
+  Entrusted,
   Hold,
   Settled as SettledLaw,
   Snapshot,
@@ -720,6 +721,17 @@ export class Cross {
     let prepared: readonly Prepared[] = [];
     const heads = this.#heads;
     if (heads !== undefined && (pushed.held ?? []).length > 0) {
+      const unshown = await this.#unshown(heads, pushed);
+      if (unshown !== undefined)
+        return await this.#judge(
+          pushed,
+          {
+            kind: "refused",
+            error: unshown,
+            held: (pushed.held ?? []).map(() => ({ verdict: "refused", code: unshown.code })),
+          },
+          run?.kind === "ran",
+        );
       const preparing = this.#spent.now();
       const preparation = await heads.prepare(pushed, this.#hosted);
       this.#spent.add("prepare", preparing);
@@ -855,6 +867,23 @@ export class Cross {
       };
     const error = await this.#audited(audiences);
     return error === undefined ? undefined : { kind: "refused", error };
+  }
+
+  /** {@link Entrusted} */
+  async #unshown(heads: Heads, pushed: Sent): Promise<Refused | undefined> {
+    const argued = heads.argued(pushed);
+    if (argued.length === 0) return undefined;
+    const capabilities = await this.#admissions.capabilities();
+    const unshown = argued.find(
+      ({ table, rowId, name, cap, upTo }) =>
+        capabilities.refusal(this.#identity, { table, rowId, name }, upTo, cap) !== undefined,
+    );
+    return unshown === undefined
+      ? undefined
+      : {
+          code: "EMBEDDED_REJECTED",
+          reason: `${unshown.table}.${unshown.name} of ${unshown.rowId} was named as an argument its caller was never shown.`,
+        };
   }
 
   /** {@link Hold} */

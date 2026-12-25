@@ -173,6 +173,13 @@ pub struct Argued {
     pub form: Forged,
 }
 
+#[cfg(feature = "counters")]
+impl Argued {
+    fn marks(&self, args: &value::Value) -> bool {
+        args.get(&self.argument).and_then(value::Value::as_str) == Some(self.marked.as_str())
+    }
+}
+
 /// docs/spec/runtime/dispatch.yaml, Harness
 #[cfg(feature = "counters")]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -182,6 +189,17 @@ pub enum Forged {
     Twin,
     /// docs/spec/mutations/admission.yaml, Writer
     Foreign,
+    /// docs/spec/fields/log.yaml, Prepared
+    Held,
+    /// docs/spec/fields/lineage.yaml, Aliased
+    Astray,
+}
+
+#[cfg(feature = "counters")]
+impl Forged {
+    const fn held(self) -> bool {
+        matches!(self, Self::Held | Self::Astray)
+    }
 }
 
 #[cfg(feature = "counters")]
@@ -198,9 +216,6 @@ pub(crate) fn argued(
     (args, counter): (&value::Value, u64),
     mut rows: Vec<push::FieldRow>,
 ) -> RemoteResult<Vec<push::FieldRow>> {
-    let marked = |forged: &&Argued| {
-        args.get(&forged.argument).and_then(value::Value::as_str) == Some(forged.marked.as_str())
-    };
     let written = rows
         .first()
         .and_then(|row| sequence::fold::Row::decode(&row.row).ok());
@@ -220,7 +235,10 @@ pub(crate) fn argued(
     }
     .encode();
     ARGUED.with_borrow(|argued| {
-        for forged in argued.iter().filter(marked) {
+        for forged in argued
+            .iter()
+            .filter(|forged| !forged.form.held() && forged.marks(args))
+        {
             let grant = if forged.shown {
                 fields.grant(&forged.table, &forged.row_id, &forged.field)?
             } else {
@@ -251,6 +269,60 @@ pub(crate) fn argued(
             rows.push(named(Some(forged.argument.clone()), grant));
         }
         Ok(rows)
+    })
+}
+
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/log.yaml, Entrusted
+#[cfg(feature = "counters")]
+pub(crate) fn pried(
+    fields: &storage::Fields<'_>,
+    (args, counter): (&value::Value, u64),
+) -> RemoteResult<Vec<push::HeldEntry>> {
+    ARGUED.with_borrow(|argued| {
+        argued
+            .iter()
+            .filter(|forged| forged.form.held() && forged.marks(args))
+            .map(|forged| {
+                Ok(push::HeldEntry {
+                    grant: if forged.shown {
+                        fields.read_grant(&forged.table, &forged.row_id, &forged.field)?
+                    } else {
+                        None
+                    },
+                    table: forged.table.clone(),
+                    row_id: forged.row_id.clone(),
+                    name: forged.field.clone(),
+                    held: storage::reference(&forged.table, &forged.row_id, &forged.field),
+                    counter: i64::try_from(counter).unwrap_or(i64::MAX),
+                    argument: (forged.form == Forged::Held).then(|| forged.argument.clone()),
+                    minted: Some((Vec::new(), held::Pair::default())),
+                    emptied: false,
+                })
+            })
+            .collect()
+    })
+}
+
+/// docs/spec/runtime/dispatch.yaml, Harness
+#[cfg(feature = "counters")]
+pub(crate) fn prying(args: &value::Value) -> bool {
+    ARGUED.with_borrow(|argued| {
+        argued
+            .iter()
+            .any(|forged| forged.form.held() && forged.marks(args))
+    })
+}
+
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/lineage.yaml, Aliased
+#[cfg(feature = "counters")]
+pub(crate) fn astray(table: &str, name: &str, held: &str) -> bool {
+    ARGUED.with_borrow(|argued| {
+        argued.iter().any(|forged| {
+            forged.form == Forged::Astray
+                && forged.table == table
+                && forged.field == name
+                && storage::reference(&forged.table, &forged.row_id, &forged.field) == held
+        })
     })
 }
 

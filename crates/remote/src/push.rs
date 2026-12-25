@@ -153,17 +153,23 @@ impl PushEnvelope {
         let held = push
             .held
             .into_iter()
-            .map(|entry| HeldEntry {
-                table: entry.table,
-                row_id: entry.row_id,
-                name: entry.name,
-                held: entry.field,
-                counter: entry.counter,
-                argument: entry.argument,
-                minted: None,
-                emptied: false,
+            .map(|entry| {
+                Ok(HeldEntry {
+                    grant: match &entry.argument {
+                        Some(_) => fields.read_grant(&entry.table, &entry.row_id, &entry.name)?,
+                        None => None,
+                    },
+                    table: entry.table,
+                    row_id: entry.row_id,
+                    name: entry.name,
+                    held: entry.field,
+                    counter: entry.counter,
+                    argument: entry.argument,
+                    minted: None,
+                    emptied: false,
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<RemoteResult<Vec<_>>>()?;
         let unfolded = unnamed(queued.unfolded, &held);
         let uploads = usize::try_from(push.uploads)
             .map_err(|_| RemoteError::protocol("push names more uploads than it can hold"))?;
@@ -554,6 +560,33 @@ fn counted(entry: &mut Vec<(&'static str, Json<'_>)>, key: &'static str, count: 
     }
 }
 
+/// docs/spec/fields/log.yaml, Entrusted
+fn entrusted<'a>(
+    capacity: usize,
+    argument: Option<&'a str>,
+    grant: Option<&'a (String, i64)>,
+) -> Vec<(&'static str, Json<'a>)> {
+    let mut entry = Vec::with_capacity(capacity);
+    if let Some(argument) = argument {
+        entry.push(("argument", Json::Text(argument)));
+    }
+    if let Some((cap, _)) = grant {
+        entry.push(("cap", Json::Text(cap)));
+    }
+    entry
+}
+
+/// docs/spec/mutations/admission.yaml, Based
+fn bounded<'a>(
+    mut entry: Vec<(&'static str, Json<'a>)>,
+    grant: Option<&(String, i64)>,
+) -> Json<'a> {
+    if let Some((_, up_to)) = grant {
+        entry.push(("upTo", Json::Owned(Value::Int64(*up_to))));
+    }
+    Json::Object(entry)
+}
+
 /// docs/spec/fields/log.yaml, Faithful, Prepared, Stated
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldRow {
@@ -571,13 +604,7 @@ pub struct FieldRow {
 
 impl FieldRow {
     fn json(&self) -> Json<'_> {
-        let mut entry = Vec::with_capacity(8);
-        if let Some(argument) = &self.argument {
-            entry.push(("argument", Json::Text(argument)));
-        }
-        if let Some((cap, _)) = &self.grant {
-            entry.push(("cap", Json::Text(cap)));
-        }
+        let mut entry = entrusted(8, self.argument.as_deref(), self.grant.as_ref());
         if let Some(delta) = &self.delta {
             entry.push(("delta", Json::Owned(Value::Bytes(delta.clone()))));
         }
@@ -588,11 +615,7 @@ impl FieldRow {
             entry.push(("seed", Json::Text(seed)));
         }
         entry.push(("table", Json::Text(&self.table)));
-        // docs/spec/mutations/admission.yaml, Based
-        if let Some((_, up_to)) = &self.grant {
-            entry.push(("upTo", Json::Owned(Value::Int64(*up_to))));
-        }
-        Json::Object(entry)
+        bounded(entry, self.grant.as_ref())
     }
 }
 
@@ -608,6 +631,8 @@ pub struct HeldEntry {
     pub minted: Option<(Vec<Addressed>, crate::held::Pair)>,
     /// docs/spec/fields/log.yaml, Removed
     pub emptied: bool,
+    /// docs/spec/fields/log.yaml, Entrusted
+    pub grant: Option<(String, i64)>,
 }
 
 /// docs/spec/sync/push.yaml, Sent
@@ -615,20 +640,25 @@ pub type Addressed = (Vec<String>, Vec<u8>);
 
 impl HeldEntry {
     fn json(&self) -> Json<'_> {
-        let mut entry = Vec::with_capacity(12);
-        if let Some(argument) = &self.argument {
-            entry.push(("argument", Json::Text(argument)));
-        }
+        let mut entry = entrusted(14, self.argument.as_deref(), self.grant.as_ref());
         entry.push((
             "counter",
             Json::Owned(Value::Float64(Number::encode(self.counter))),
         ));
+        #[cfg(feature = "counters")]
+        let named = if crate::astray(&self.table, &self.name, &self.held) {
+            ""
+        } else {
+            self.name.as_str()
+        };
+        #[cfg(not(feature = "counters"))]
+        let named = self.name.as_str();
         entry.push((
             "field",
             Json::Owned(Value::String(storage::reference(
                 &self.table,
                 &self.row_id,
-                &self.name,
+                named,
             ))),
         ));
         entry.push(("name", Json::Text(&self.name)));
@@ -669,7 +699,7 @@ impl HeldEntry {
             ),
         ));
         entry.push(("table", Json::Text(&self.table)));
-        Json::Object(entry)
+        bounded(entry, self.grant.as_ref())
     }
 }
 

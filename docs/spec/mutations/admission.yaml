@@ -129,10 +129,11 @@ Unbound:
 
 Based:
   rule: >-
-    Each field a record writes carries the capability and bound `{cap, upTo}` its device holds of it.
-    A record is refused for them only where a row hands its argument the field's read
-    (fields/log.yaml, Entrusted): elsewhere the deployment reads them where a row's standing depends
-    on them (fields/log.yaml, Prepared) and to answer a head write's rows.
+    Each field row a record writes, and each held field's entry that names an argument, carries the
+    capability and bound `{cap, upTo}` its device holds of the field. A record is refused for them
+    only where a row or entry hands its argument the field's value (fields/log.yaml, Entrusted):
+    elsewhere the deployment reads them where a row's standing depends on them (fields/log.yaml,
+    Prepared) and to answer a head write's rows.
   from: [Verdict, fields/disclosure.Capability, fields/log.Entrusted, principles.Authorization]
 
 Counter:

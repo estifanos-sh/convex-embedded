@@ -680,9 +680,9 @@ pub(super) enum Act {
         block: usize,
     },
     /// `blocks:insert` at the top of `page` from a forging device: its record also carries a
-    /// field row naming, as the row of its `text` argument, the `text` of a sample's block on a
-    /// page its account is no member of, by the hosted id a stale link carries. The deployment
-    /// hands the head of no field its caller was never shown (**entrusted**;
+    /// row (`forge`) naming, as the field of its `text` argument, the `text` of a sample's block
+    /// on a page its account is no member of, by the hosted id a stale link carries. The
+    /// deployment hands the head of no field its caller was never shown (**entrusted**;
     /// docs/spec/fields/log.yaml, Entrusted; Principle 6). Where `shown`, the row names a block
     /// its device's view lists, under the capability the device holds of it: the deployment hands
     /// it. Only a planted row asks `shown`. `forge` is the row it carries.
@@ -1733,6 +1733,12 @@ pub(super) enum Forge {
     /// That row, written as a writer its device's replica is not: the deployment refuses it
     /// before it reads a field for its record (docs/spec/mutations/admission.yaml, Writer).
     Foreign,
+    /// A held field's entry naming the argument, of no ops (docs/spec/fields/log.yaml, Prepared).
+    Held,
+    /// A held field's entry of no ops and no argument, naming that block's `text` by a reference
+    /// that is not its cell's: the deployment refuses it before it reads a chunk for its record
+    /// (docs/spec/fields/lineage.yaml, Aliased).
+    Astray,
 }
 
 impl Forge {
@@ -2132,6 +2138,9 @@ const TYPED: &str = "blocks:type";
 /// How the deployment's refusal of an argument row whose caller was never shown its field ends
 /// (docs/spec/fields/log.yaml, Entrusted).
 const UNSHOWN: &str = "was named as an argument its caller was never shown.";
+/// How the deployment's refusal of a block's `text` named by a reference that is not its cell's
+/// ends (docs/spec/fields/lineage.yaml, Aliased).
+const ASTRAY: &str = "is not blocks.text";
 const ENDED: &[Refused] = &[
     Refused::Code("EMBEDDED_COMMIT_INDETERMINATE"),
     Refused::Code("EMBEDDED_HOSTED_INDETERMINATE"),
@@ -6843,6 +6852,8 @@ impl Rooms {
                                 Forge::Row => remote::Forged::Row,
                                 Forge::Twin => remote::Forged::Twin,
                                 Forge::Foreign => remote::Forged::Foreign,
+                                Forge::Held => remote::Forged::Held,
+                                Forge::Astray => remote::Forged::Astray,
                             },
                         });
                     });
@@ -8892,8 +8903,11 @@ impl Rooms {
             (false, Forge::Row, 1),
             (false, Forge::Twin, 1),
             (false, Forge::Foreign, 1),
+            (false, Forge::Held, 1),
+            (false, Forge::Astray, 1),
             (true, Forge::Row, 0),
             (true, Forge::Foreign, 0),
+            (true, Forge::Held, 0),
         ]
         .into_iter()
         .filter(|(shown, _, _)| (0..self.blocks.len()).any(|of| named(*shown, of)))
@@ -8915,7 +8929,9 @@ impl Rooms {
     /// never shown, its run handed nothing, and each inserted under its device's capability of a
     /// block it was shown holds that text (**entrusted**; docs/spec/fields/log.yaml, Entrusted;
     /// Principle 6). One whose row names a writer its replica is not inserted no block, and no
-    /// push that carried it read a field's log (docs/spec/mutations/admission.yaml, Writer).
+    /// push that carried it read a field's log (docs/spec/mutations/admission.yaml, Writer). One
+    /// whose held entry names a reference that is not its cell's inserted no block and was refused
+    /// as naming it (docs/spec/fields/lineage.yaml, Aliased).
     fn entrusted(&mut self) -> Result<(), String> {
         if self.pried.is_empty() {
             return Ok(());
@@ -8941,23 +8957,37 @@ impl Rooms {
         };
         for (key, of, text, shown, forge) in &self.pried {
             let written = texts(key);
-            if *forge == Forge::Foreign {
-                let viewed = refusal(key).map(|refused| refused["crossed"]["fields:view"].as_u64());
-                if written.is_some() {
-                    self.failed.push((
-                        "entrusted",
-                        format!(
-                            "block {key} stands, its field row written as a writer its device's replica is not"
-                        ),
-                    ));
-                } else if let Some(Some(views)) = viewed {
-                    self.failed.push((
-                        "entrusted",
-                        format!(
-                            "the deployment read a field's log {views} time(s) for block {key}'s row, written as a writer its device's replica is not, before it refused it"
-                        ),
-                    ));
+            if let Some(forged) = match forge {
+                Forge::Foreign => {
+                    Some("its field row written as a writer its device's replica is not")
                 }
+                Forge::Astray => {
+                    Some("its held entry naming a field by a reference that is not its cell's")
+                }
+                Forge::Row | Forge::Twin | Forge::Held => None,
+            } {
+                let found = match (written, refusal(key)) {
+                    (Some(_), _) => Some(format!("block {key} stands, {forged}")),
+                    (None, None) => Some(format!(
+                        "the deployment lists no refusal of block {key}'s record, {forged}"
+                    )),
+                    (None, Some(refused)) if *forge == Forge::Foreign => refused["crossed"]
+                        ["fields:view"]
+                        .as_u64()
+                        .map(|views| {
+                            format!(
+                                "the deployment read a field's log {views} time(s) for block {key}'s record, {forged}, before it refused it"
+                            )
+                        }),
+                    (None, Some(refused)) => Some(said(refused))
+                        .filter(|said| !said.ends_with(ASTRAY))
+                        .map(|said| {
+                            format!(
+                                "the deployment refused block {key}'s record, {forged}, as {said:?}"
+                            )
+                        }),
+                };
+                self.failed.extend(found.map(|found| ("entrusted", found)));
                 continue;
             }
             if *shown {
@@ -8974,12 +9004,7 @@ impl Rooms {
             let Some(written) = written else {
                 let said = refusal(key)
                     .filter(|_| texts(of).is_some())
-                    .map(|refused| {
-                        refused["message"]
-                            .as_str()
-                            .or_else(|| refused["reason"].as_str())
-                            .unwrap_or_default()
-                    })
+                    .map(said)
                     .filter(|said| !said.ends_with(UNSHOWN));
                 if let Some(said) = said {
                     self.failed.push((
@@ -12336,6 +12361,14 @@ fn archived(revision: &Value, row: &str, key: &str) -> bool {
             .and_then(|value| value.get("key"))
             .and_then(Value::as_str)
             == Some(key)
+}
+
+/// What a refusal the deployment lists says: its message, else its reason.
+fn said(refused: &serde_json::Value) -> &str {
+    refused["message"]
+        .as_str()
+        .or_else(|| refused["reason"].as_str())
+        .unwrap_or_default()
 }
 
 /// The id devices name a deployment row by: its lineage, the id its first device gave it

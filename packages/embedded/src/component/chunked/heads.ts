@@ -29,6 +29,7 @@ import { Paged, pagedValidator } from "../../server/paged";
 import { type Kind, emptyValue } from "../../sequence/schema";
 import type {
   Born,
+  Entrusted,
   Hold,
   Prepared as Carried,
   Settled,
@@ -152,6 +153,13 @@ export class Heads {
   /** {@link Behind} */
   async view(): Promise<Viewed> {
     return await this.#push.admission();
+  }
+
+  /** {@link Entrusted} */
+  argued(record: Held): NonNullable<Held["held"]> {
+    return (record.held ?? []).filter(
+      ({ field, argument }) => argument !== undefined && this.#rows.get(field)?.present === true,
+    );
   }
 
   /** {@link Carried} */

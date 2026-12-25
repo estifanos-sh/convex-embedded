@@ -118,16 +118,17 @@ Reads:
 
 Entrusted:
   rule: >-
-    A field row that names an argument (Prepared) has the field's read (Reads) handed into that
-    argument only where its caller was shown the field: its capability verifies for the caller's
-    identity, the row's table, the hosted id the run reads and the field's name
-    (fields/disclosure.yaml, Capability). Otherwise, where the row holds a value of the field, the
-    record is refused `EMBEDDED_REJECTED` before the
-    field's log is read or its handler runs, and its device keeps it as a `rejected` revision
-    (mutations/revisions.yaml, Called), as the second of two devices that fill one empty field from
-    an argument is. Where the row holds none the record runs as written, so a caller naming a
-    hosted id learns whether the field holds a value, and nothing of the value.
-  from: [Reads, fields/disclosure.Capability, principles.Authorization]
+    A field row, or a held field's entry, that names an argument (Prepared) has the field's value
+    (Reads; a held field's prepared head) handed into that argument only where its caller was shown
+    the field: its capability verifies for the caller's identity, the row's table, the hosted id
+    the run reads and the field's name (fields/disclosure.yaml, Capability). Otherwise, where the
+    row holds a value of the field, the record is refused `EMBEDDED_REJECTED` before the field's
+    log is read or its head prepared, so before its handler runs and before any answer of it rests
+    on the value, and its device keeps it as a `rejected` revision (mutations/revisions.yaml,
+    Called), as the second of two devices that fill one empty field from an argument is. Where the
+    row holds none the record runs as written, so a caller naming a hosted id learns whether the
+    field holds a value, and nothing of the value.
+  from: [Reads, Prepared, fields/disclosure.Capability, principles.Authorization]
 
 Render:
   rule: >-

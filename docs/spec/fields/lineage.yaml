@@ -13,6 +13,12 @@ FieldRef:
     them, so a follow or a write is checked against the capability as it was issued.
   from: [principles.OnePath]
 
+Aliased:
+  rule: >-
+    A follow or a push's held entry that names its field by a reference other than its cell's
+    (FieldRef) is refused `EMBEDDED_INVALID_ARGUMENT` before a chunk is read for it.
+  from: [FieldRef, principles.Authorization, principles.Typed]
+
 Row:
   rule: >-
     An id in a collaborative value (a `v.id` in a cell, list, set, nested object or tree node) is

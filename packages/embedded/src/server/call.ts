@@ -86,7 +86,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
-import type { FieldRef, Shared } from "../../../../docs/spec/fields/lineage.yaml";
+import type { Aliased, FieldRef, Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type {
@@ -504,11 +504,14 @@ export class Call {
     return { resent: pushed.roots.map((call) => ({ principal: principal.name, ...call })), stood };
   }
 
-  /** {@link FieldRef}, {@link Shared} */
+  /** {@link FieldRef}, {@link Aliased}, {@link Shared} */
   async #named(pushed: Pushed): Promise<Pushed> {
     const lineages = this.#lineages;
-    const fields = await lineages.bindFields(pushed.fields);
     const sent = pushed.held;
+    for (const { table, rowId, name, field } of sent ?? [])
+      if (Lineage.ref(table, rowId, name) !== field)
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field ${field} is not ${table}.${name}`);
+    const fields = await lineages.bindFields(pushed.fields);
     if (sent === undefined) return { ...pushed, fields };
     const held = (await lineages.bindFields(sent)).map((entry, at) =>
       entry.rowId === sent[at]?.rowId

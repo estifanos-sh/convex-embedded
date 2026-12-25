@@ -122,6 +122,9 @@ export const heldFieldValidator = () =>
     counter: v.number(),
     rows: v.array(v.object({ address: v.array(v.string()), row: v.bytes() })),
     argument: v.optional(v.string()),
+    /** docs/spec/fields/log.yaml, Entrusted */
+    cap: v.optional(v.string()),
+    upTo: v.optional(v.int64()),
     edit: v.optional(v.bytes()),
     pair: pairValidator(),
     /** Its call wrote the kind's empty value, a removal among them (fields/log.yaml, Removed). */

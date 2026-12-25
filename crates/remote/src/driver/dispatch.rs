@@ -2513,6 +2513,14 @@ impl PushLane {
                 }
                 unkeyed = Mints::unkeyed(store, &mut envelope)?;
                 oversized = minting.mint(&mut ids, held, &mut envelope)?;
+                #[cfg(feature = "counters")]
+                for mut forged in crate::pried(&store.fields(), (&envelope.args, envelope.counter))?
+                {
+                    if let Some(hosted) = ids.hosted(&forged.table, &forged.row_id)? {
+                        forged.row_id = hosted;
+                    }
+                    envelope.held.push(forged);
+                }
             }
             #[cfg(feature = "counters")]
             drop(resolving);
@@ -2584,7 +2592,12 @@ impl PushLane {
             asked
                 .iter()
                 .chain(&records)
-                .any(|ready| !ready.envelope.unfolded.is_empty())
+                .any(|ready| {
+                    let unfolded = !ready.envelope.unfolded.is_empty();
+                    #[cfg(feature = "counters")]
+                    let unfolded = unfolded || crate::prying(&ready.envelope.args);
+                    unfolded
+                })
                 .then(|| {
                     Member::Empty(HeldCall::new(
                         value::Hex::encode(&batch.0),
