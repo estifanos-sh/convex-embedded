@@ -34,10 +34,6 @@ export class Slots {
     return left.length - right.length;
   }
 
-  static opens(this: void, name: Uint8Array, prefix: Uint8Array): boolean {
-    return name.length >= prefix.length && prefix.every((byte, at) => name[at] === byte);
-  }
-
   write(out: Bytes): void {
     out.count(this.entries.length);
     let prev: Uint8Array = new Uint8Array();

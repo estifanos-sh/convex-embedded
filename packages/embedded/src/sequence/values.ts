@@ -57,22 +57,6 @@ export function valueObject(value: Value | undefined): Fields | undefined {
   return value;
 }
 
-export function pendingValue(value: Value): boolean {
-  if (!Array.isArray(value) && valueObject(value) === undefined)
-    return value instanceof CommitTsPlaceholder;
-  const stack: Value[] = [value];
-  for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
-    if (next instanceof CommitTsPlaceholder) return true;
-    if (Array.isArray(next)) stack.push(...next);
-    else {
-      const fields = valueObject(next);
-      if (fields !== undefined)
-        for (const field of Object.values(fields)) if (field !== undefined) stack.push(field);
-    }
-  }
-  return false;
-}
-
 export function valueField(value: Value | undefined, key: string): Value | undefined {
   return valueObject(value)?.[key];
 }
