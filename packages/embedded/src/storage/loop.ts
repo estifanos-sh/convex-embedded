@@ -139,6 +139,7 @@ export class Loop implements Transport {
     }
     if (input.kind === "slotted" && input.secret !== undefined) this.sealed.push(input);
     else this.write(input);
+    if (input.kind === "visibility" && input.visible) this.peer.visible();
     this.schedule();
   }
 

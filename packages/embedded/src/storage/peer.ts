@@ -4,6 +4,7 @@ import type { CoreInput, PeersHead, PeersPart, PeersReport } from "./call";
 import type { Admitted, Members, Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Linked } from "../../../../docs/spec/runtime/port.yaml";
 import type { Unwind } from "../../../../docs/spec/storage/end.md";
+import type { Relayed } from "../../../../docs/spec/runtime/browser.yaml";
 import type { Signal as Observable } from "../../../../docs/engineering/shape.yaml";
 
 /** {@link Linked} */
@@ -17,6 +18,8 @@ export interface NativeEndpoint {
   browse(add: Uint8Array, drop: Uint8Array): void;
   /** {@link Linked} */
   counts?(): EndpointCounts;
+  /** {@link Relayed} */
+  visible?(): void;
   close(): void;
 }
 
@@ -203,6 +206,11 @@ export class Peer {
 
   browse(add: Uint8Array, drop: Uint8Array): void {
     if (this.state.kind === "open") this.state.endpoint.browse(add, drop);
+  }
+
+  /** {@link Relayed} */
+  visible(): void {
+    if (this.state.kind === "open") this.state.endpoint.visible?.();
   }
 
   /** {@link Linked} */
