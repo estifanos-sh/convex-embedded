@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::quoted::{Recorded, Told};
-use binding::{CallRequest, CoreAnswer, CoreEffect, HostFailure, Stand, Writer};
+use binding::{CallRequest, CoreAnswer, CoreEffect, HostFailure, Reported, Stand, Writer};
 use storage::EmbeddedStore;
 use value::Value;
 
@@ -935,7 +935,10 @@ impl Outbox {
             }
             CoreEffect::Unlink { .. } => self.wait(effect),
             // docs/spec/runtime/kernel.yaml, Released
-            CoreEffect::Identity { provider, .. } => {
+            CoreEffect::Identity {
+                provider,
+                reported: Reported::Signed { .. },
+            } => {
                 self.deliver_found(Some(*provider));
                 self.hand(effect, Some(*provider), false);
             }
