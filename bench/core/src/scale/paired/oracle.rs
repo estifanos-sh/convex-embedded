@@ -12284,7 +12284,8 @@ impl Rooms {
                 let theirs = self.readable(&mut read, Some(other), name, args)?;
                 let found = shown.iter().find(|(said, _)| {
                     theirs.contains(*said)
-                        && !(laid.get(*said)).is_some_and(|row| self.retracted(&delivery, row))
+                        && !(laid.get(*said))
+                            .is_some_and(|row| self.retracted(&delivery, account, row))
                 });
                 if let Some((_, row)) = found {
                     return Ok(Some(format!(
@@ -12296,19 +12297,23 @@ impl Rooms {
         Ok(None)
     }
 
-    /// Whether `delivery`'s device last showed its watch `row` under this identity before the
-    /// step, and the watch's answers in the step hold it only until one takes it back, which none
-    /// after shows again: answers the outbox held, handed just ahead of the one that takes the row
-    /// back (docs/spec/runtime/kernel.yaml, Released).
-    fn retracted(&self, delivery: &Delivered, row: &Value) -> bool {
+    /// Whether `delivery`'s device showed its watch `row` under this identity only until an answer
+    /// took it back, which none after shows again: answers the outbox held, handed just ahead of
+    /// the one that takes the row back (docs/spec/runtime/kernel.yaml, Released). The watch must
+    /// have shown the row before the step, and is read to the step's end; a row `account` itself
+    /// last wrote may be its first answer of it, held past the step, and is read to the latest.
+    fn retracted(&self, delivery: &Delivered, account: Option<&str>, row: &Value) -> bool {
         let Some(published) =
             (self.world.peers.get(delivery.at)).and_then(|peer| peer.driven.published.as_deref())
         else {
             return false;
         };
+        let own = account
+            .is_some_and(|account| row.get("editedBy").and_then(Value::as_str) == Some(account));
+        let upto = if own { published.len() } else { delivery.upto };
         let (Some(before), Some(step)) = (
             published.get(..delivery.since),
-            published.get(delivery.since..delivery.upto),
+            published.get(delivery.since..upto),
         ) else {
             return false;
         };
@@ -12318,18 +12323,21 @@ impl Rooms {
                     *made == delivery.made && *name == delivery.name && *args == delivery.args
                 })
         };
+        // A row by what it says ([`rowed`]): its landed copy restamps `_creationTime`.
+        let mut said = BTreeMap::new();
+        rowed(row, &mut said);
         let holds = |publication: &Publication| {
             let Some(CoreAnswer::Returned { value }) = &publication.answer else {
                 return false;
             };
-            let mut rows = Vec::new();
+            let mut shown = BTreeMap::new();
             if let Ok(value) = Value::decode(value) {
-                held_rows(&value, &mut rows);
+                rowed(&value, &mut shown);
             }
-            rows.contains(row)
+            said.keys().any(|row| shown.contains_key(row))
         };
         let mut rest = (step.iter().filter(watched)).skip_while(|publication| holds(publication));
-        before.iter().rev().find(watched).is_some_and(holds)
+        (own || before.iter().rev().find(watched).is_some_and(holds))
             && rest.next().is_some()
             && rest.all(|publication| !holds(publication))
     }
