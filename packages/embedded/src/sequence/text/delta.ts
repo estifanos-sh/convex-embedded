@@ -1,7 +1,3 @@
-import type { Change } from "../op";
-
-export type Text = Extract<Change, { readonly kind: "insert" | "delete" }>;
-
 const HIGH = 0xd800;
 const LOW = 0xdc00;
 

@@ -1,18 +1,16 @@
 import type { Value } from "convex/values";
 
-import { textChanges } from "../../sequence/diff";
-import { richChanges } from "../../sequence/rich";
+import { Engine } from "../engine";
 import { Id } from "../../sequence/id";
 import { Writer } from "../../sequence/writer";
 import { keyText } from "../../sequence/key";
 import { type Form, type Op, Row, opMinted, opRun } from "../../sequence/fold/row";
 import { type Frontier } from "../../sequence/fold/frontier";
-import type { Path, Step } from "../../sequence/op";
+import type { Change, Path, Step } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { PRESENCE_PATH, emptyValue, fieldKind } from "../../sequence/schema";
 import { equalValues, valueObject } from "../../sequence/values";
 import { EmbeddedError, hostedFailure } from "../../lib/error";
-import type { Text } from "../../sequence/text/delta";
 import type { Field } from "./field";
 import { foldList } from "./lists";
 import type { Logged } from "./log";
@@ -23,8 +21,6 @@ import { View } from "./view";
 import type { Faithful, Removed } from "../../../../../docs/spec/fields/log.yaml";
 import type { Deployed } from "../../../../../docs/spec/fields/ids.yaml";
 import { scalars } from "../../sequence/text/delta";
-
-type Change = ReturnType<typeof richChanges>[number] | Text;
 
 /** {@link Faithful} */
 export class Compile {
@@ -102,9 +98,12 @@ export class Compile {
     if (equalValues(head ?? null, written ?? null)) return;
     switch (kind.kind) {
       case "text":
-        return await this.#text(path, textChanges(Compile.#string(head), Compile.#string(written)));
+        return await this.#text(
+          path,
+          Engine.changes(kind, Compile.#string(head), Compile.#string(written)),
+        );
       case "rich":
-        return await this.#text(path, richChanges(head, written));
+        return await this.#text(path, Engine.changes(kind, head, written));
       case "count": {
         const diff = Number(written ?? 0) - Number(head ?? 0);
         if (diff !== 0) this.#push(path, { kind: "count", diff });

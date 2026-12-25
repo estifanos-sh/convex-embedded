@@ -53,10 +53,6 @@ export function checkFits(kind: Kind, written: Value): void {
   fit(DocumentSize.refusal(DocumentSize.value(written) + rendered));
 }
 
-export function checkText(text: string): void {
-  fit(DocumentSize.refusal(DocumentSize.value(text)));
-}
-
 function fit(refusal: string | undefined): void {
   if (refusal !== undefined) refuse(refusal);
 }

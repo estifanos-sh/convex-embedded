@@ -1,6 +1,6 @@
 import type { Value } from "convex/values";
 
-import { richChanges } from "../../sequence/rich";
+import { Engine } from "../engine";
 import { keyText } from "../../sequence/key";
 import { type Kind, fieldKind } from "../../sequence/schema";
 import { equalValues, valueObject } from "../../sequence/values";
@@ -25,7 +25,7 @@ export function sameValue(kind: Kind, a: Value | undefined, b: Value | undefined
     case "text":
       return (a ?? "") === (b ?? "");
     case "rich":
-      return richChanges(a, b).length === 0;
+      return Engine.changes(kind, a, b).length === 0;
     case "count":
       return Number(a ?? 0) === Number(b ?? 0);
     case "cell":

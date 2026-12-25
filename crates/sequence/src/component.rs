@@ -6,9 +6,11 @@ use value::{Reader, Value, Writer as Bytes};
 
 use crate::chunk::fold::correct::correct;
 use crate::chunk::fold::stored;
+use crate::codec::Writers;
 use crate::fold::{Fold, Frontier, Row};
 use crate::id::{WRITER, Writer};
-use crate::{Error, Kind};
+use crate::windows::streamed;
+use crate::{Diff, Edit, Error, Kind};
 
 const OPEN: u8 = 0;
 const APPLY: u8 = 1;
@@ -20,11 +22,62 @@ const WRITE: u8 = 6;
 const SETTLE: u8 = 7;
 const CORRECT: u8 = 8;
 const CHUNKS: u8 = 9;
+const CHANGES: u8 = 10;
+const WINDOWS: u8 = 11;
 
 const ANSWERED: u8 = 0;
 const INVARIANT: u8 = 1;
 const LIMITED: u8 = 2;
 const INVALID: u8 = 3;
+
+/// docs/spec/principles.yaml, Typed
+#[cfg(target_family = "wasm")]
+mod heap {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static FULL: AtomicBool = AtomicBool::new(false);
+
+    struct Heap;
+
+    fn marked(at: *mut u8) -> *mut u8 {
+        if at.is_null() {
+            FULL.store(true, Ordering::Relaxed);
+        }
+        at
+    }
+
+    // SAFETY: docs/spec/principles.yaml, Typed
+    unsafe impl GlobalAlloc for Heap {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: docs/spec/principles.yaml, Typed
+            marked(unsafe { System.alloc(layout) })
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: docs/spec/principles.yaml, Typed
+            marked(unsafe { System.alloc_zeroed(layout) })
+        }
+
+        unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            // SAFETY: docs/spec/principles.yaml, Typed
+            marked(unsafe { System.realloc(at, layout, size) })
+        }
+
+        unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+            // SAFETY: docs/spec/principles.yaml, Typed
+            unsafe { System.dealloc(at, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static HEAP: Heap = Heap;
+
+    #[unsafe(no_mangle)]
+    pub(super) extern "C" fn full() -> u32 {
+        u32::from(FULL.load(Ordering::Relaxed))
+    }
+}
 
 #[derive(Default)]
 struct Instance {
@@ -51,7 +104,7 @@ pub extern "C" fn call() -> *const u8 {
         let input = std::mem::take(&mut instance.buffer);
         let mut answer = match answered(&mut instance.fold, &input) {
             Ok(answer) => answer,
-            Err(error) => failed(&error, input.first() == Some(&CORRECT)),
+            Err(error) => failed(&error, matches!(input.first(), Some(&(CORRECT | CHANGES)))),
         };
         let length = u32::try_from(answer.len()).unwrap_or(u32::MAX);
         answer.splice(0..0, length.to_le_bytes());
@@ -102,6 +155,34 @@ fn answered(held: &mut Option<Fold>, input: &[u8]) -> Result<Vec<u8>, Error> {
     }
     if verb == CHUNKS {
         stored::write(kind, &mut reader, &mut out)?;
+        return Ok(out.finish());
+    }
+    if verb == CHANGES {
+        let kind = kind(&mut reader)?;
+        let base = Value::read(&mut reader)?;
+        let written = Value::read(&mut reader)?;
+        let (mut ids, mut edits, mut count) = (Writers::default(), Bytes::new(), 0);
+        Diff::prose(&kind, &base, &written, &mut |change| {
+            count += 1;
+            Edit {
+                path: Vec::new(),
+                change,
+            }
+            .write(&mut edits, &mut ids);
+        })?;
+        out.count(count);
+        out.raw(&edits.finish());
+        return Ok(out.finish());
+    }
+    if verb == WINDOWS {
+        let (base, written) = (reader.str()?, reader.str()?);
+        let cuts = streamed(&|| Box::new(base.chars()), &written).0;
+        out.count(cuts.len());
+        for cut in cuts {
+            for at in [cut.from, cut.to, cut.at, cut.len] {
+                out.u32(u32::try_from(at).map_err(|_| unknown())?);
+            }
+        }
         return Ok(out.finish());
     }
     let fold = held.as_mut().ok_or_else(unknown)?;

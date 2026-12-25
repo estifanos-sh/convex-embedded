@@ -23,20 +23,21 @@ use crate::windows::{Piece, Window, Windows, streamed, texts};
 fn cut<'b>(
     base: &dyn Fn() -> Box<dyn Iterator<Item = char> + 'b>,
     written: &str,
-) -> (Windows<u64>, Vec<Change>) {
+    change: &mut dyn FnMut(Change),
+) -> Windows<u64> {
     let (windows, old, new) = streamed(base, written);
     let inserted = texts(written, &windows);
     let rank = |at: usize| u32::try_from(at).unwrap_or(u32::MAX);
-    let (mut changes, mut cuts, mut minted) = (Vec::new(), Vec::new(), 0);
+    let (mut cuts, mut minted) = (Vec::new(), 0);
     for (window, text) in windows.into_iter().zip(inserted) {
         if window.to > window.from {
-            changes.push(Change::Delete {
+            change(Change::Delete {
                 rank: rank(window.at),
                 len: rank(window.to - window.from),
             });
         }
         if window.len > 0 {
-            changes.push(Change::Insert {
+            change(Change::Insert {
                 rank: rank(window.at),
                 text: text.to_owned(),
             });
@@ -45,8 +46,7 @@ fn cut<'b>(
         minted += window.len as u64;
         cuts.push((window, first));
     }
-    let cut = Windows { old, new, cuts };
-    (cut, changes)
+    Windows { old, new, cuts }
 }
 
 type Marked<'v> = (usize, usize, &'v str, Option<Value>);
@@ -449,6 +449,44 @@ impl<'a> Diff<'a> {
     }
 
     /// docs/spec/fields/kinds.yaml, Diff
+    #[cfg(feature = "component")]
+    pub(crate) fn prose(
+        kind: &Kind,
+        base: &Value,
+        written: &Value,
+        change: &mut dyn FnMut(Change),
+    ) -> Result<(), Error> {
+        if matches!(kind, Kind::Text) {
+            let held = Values::text(base);
+            cut(&|| Box::new(held.chars()), Values::text(written), change);
+            return Ok(());
+        }
+        if !matches!(written, Value::Object(_)) {
+            return Err(unrich());
+        }
+        let old = text_of(base);
+        let cut = cut(&|| Box::new(old.chars()), text_of(written), change);
+        let mut held = Vec::new();
+        for mark in marks(base) {
+            let at = |key| index(Values::get(mark, key)).map(|at| at as u64);
+            let key = Values::text(Values::get(mark, "key").unwrap_or(&Value::Null)).to_owned();
+            let value = Values::get(mark, "value").cloned().unwrap_or(Value::Null);
+            held.push((at("from")?, at("to")?, key, value));
+        }
+        let rank = |at: usize| u32::try_from(at).unwrap_or(u32::MAX);
+        for (from, to, key, value) in Self::marked(&cut, &held, written)? {
+            change(Change::Mark {
+                from: rank(from),
+                to: rank(to),
+                key: key.to_owned(),
+                value,
+                covers: Vec::new(),
+            });
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/kinds.yaml, Diff
     pub fn text_windows<'b>(
         base: &dyn Fn() -> Box<dyn Iterator<Item = char> + 'b>,
         written: &str,
@@ -543,9 +581,7 @@ impl<'a> Diff<'a> {
                 let Value::String(text) = written else {
                     return Err(Error::invalid("a text field's value is a string"));
                 };
-                for change in Self::cut(held, text).1 {
-                    self.push(path, change);
-                }
+                Self::cut(held, text, &mut |change| self.push(path, change));
             }
             Kind::Rich => {
                 self.rich(path, held, written)?;
@@ -767,14 +803,18 @@ impl<'a> Diff<'a> {
         Ok(())
     }
 
-    fn cut(text: Option<&dyn Prose>, written: &str) -> (Windows<u64>, Vec<Change>) {
+    fn cut(
+        text: Option<&dyn Prose>,
+        written: &str,
+        change: &mut dyn FnMut(Change),
+    ) -> Windows<u64> {
         let base = || -> Box<dyn Iterator<Item = char> + '_> {
             match text {
                 Some(text) => text.ahead(),
                 None => Box::new(std::iter::empty()),
             }
         };
-        cut(&base, written)
+        cut(&base, written, change)
     }
 
     fn rich(
@@ -784,14 +824,11 @@ impl<'a> Diff<'a> {
         written: &Value,
     ) -> Result<(), Error> {
         if !matches!(written, Value::Object(_)) {
-            return Err(Error::invalid("a rich text's value is { text, marks }"));
+            return Err(unrich());
         }
         let typed = Values::text(Values::get(written, "text").unwrap_or(&Value::Null));
-        let (cut, changes) = Self::cut(text, typed);
         let first = self.clock;
-        for change in changes {
-            self.push(path, change);
-        }
+        let cut = Self::cut(text, typed, &mut |change| self.push(path, change));
         let held = match text {
             Some(text) => text.marks()?,
             None => Vec::new(),
@@ -1234,6 +1271,18 @@ impl Layouts {
         }
         self.by.insert(parent, slots);
     }
+}
+
+#[cfg(feature = "component")]
+fn text_of(value: &Value) -> &str {
+    Values::text(Values::get(value, "text").unwrap_or(&Value::Null))
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unrich() -> Error {
+    Error::invalid("a rich text's value is { text, marks }")
 }
 
 fn marks(value: &Value) -> &[Value] {

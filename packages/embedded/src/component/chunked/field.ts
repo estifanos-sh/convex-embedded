@@ -34,13 +34,13 @@ import { Draft, type Folded, type Write } from "./draft";
 import { BOUND, Container, type Payload } from "./container";
 import { Dictionary } from "./dictionary";
 import type { Id } from "../server";
+import { Engine } from "../engine";
 import { Part } from "./part";
 import { Parts } from "./parts";
 import { type Nested, State } from "./state";
 import { type Fields, type Reads, housed, stored } from "./store";
 import { writerTie } from "./records";
 import { type Hunk, Runs } from "./runs";
-import { windows as cuts } from "../../sequence/windows";
 import { Snapshot } from "./snapshot";
 import { Subtrees } from "./subtrees";
 import { FIRST, digest, reseeded } from "./version";
@@ -1198,7 +1198,7 @@ export class Field {
       Array.isArray(old) && Array.isArray(now)
         ? runs.changed(old.map(Field.#keyOf), now.map(Field.#keyOf))
         : typeof old === "string" && typeof now === "string"
-          ? cuts(Array.from(old), Array.from(now)).map((window) => ({
+          ? Engine.windows(old, now).map((window) => ({
               old: [window.from, window.to] as const,
               now: [window.at, window.at + window.len] as const,
             }))

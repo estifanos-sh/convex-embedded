@@ -12,8 +12,7 @@ import type { Tie } from "../../sequence/chunk/tie";
 import type { Vertex } from "../../sequence/chunk/tree";
 import { type Kind, emptyValue } from "../../sequence/schema";
 import { equalValues, valueField } from "../../sequence/values";
-import type { Window } from "../../sequence/windows";
-import { Engine, writeKind } from "../engine";
+import { Engine, type Window, writeKind } from "../engine";
 import type { Born } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Composed, Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 

@@ -1,7 +1,5 @@
 //! docs/spec/fields/kinds.yaml, Diff
 
-use rustc_hash::FxHashMap;
-
 /// docs/spec/fields/kinds.yaml, Diff
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Window {
@@ -113,7 +111,7 @@ pub fn windows(base: &[char], written: &[char]) -> Vec<Window> {
             len: now.len(),
         }];
     }
-    let phrases = Automaton::new(old).phrases(now);
+    let phrases = Suffixes::new(old).phrases(now);
     let mut out = Vec::new();
     let (mut was, mut is) = (0, 0);
     let ends = [Phrase {
@@ -219,89 +217,23 @@ struct Phrase {
     len: usize,
 }
 
-/// docs/spec/fields/kinds.yaml, Diff
-struct Automaton {
-    len: Vec<usize>,
-    link: Vec<Option<usize>>,
-    first: Vec<usize>,
-    next: Vec<FxHashMap<char, usize>>,
+/// docs/spec/fields/kinds.yaml, Diff; docs/spec/runtime/limits/fields.yaml, Fits
+struct Suffixes<'a> {
+    text: &'a [char],
+    least: Vec<u32>,
 }
 
-impl Automaton {
-    fn new(text: &[char]) -> Self {
-        let mut automaton = Self {
-            len: vec![0],
-            link: vec![None],
-            first: vec![0],
-            next: vec![FxHashMap::default()],
-        };
-        let mut last = 0;
-        for (at, &ch) in text.iter().enumerate() {
-            last = automaton.extend(last, ch, at);
-        }
-        automaton
-    }
-
-    fn state(&mut self, len: usize, link: Option<usize>, first: usize) -> usize {
-        self.len.push(len);
-        self.link.push(link);
-        self.first.push(first);
-        self.next.push(FxHashMap::default());
-        self.len.len() - 1
-    }
-
-    fn step(&self, state: usize, ch: char) -> Option<usize> {
-        self.next.get(state).and_then(|next| next.get(&ch)).copied()
-    }
-
-    fn extend(&mut self, last: usize, ch: char, at: usize) -> usize {
-        let len = self.len.get(last).copied().unwrap_or_default();
-        let cur = self.state(len + 1, None, at);
-        let mut walk = Some(last);
-        while let Some(p) = walk
-            && self.step(p, ch).is_none()
-        {
-            if let Some(next) = self.next.get_mut(p) {
-                next.insert(ch, cur);
+impl<'a> Suffixes<'a> {
+    fn new(text: &'a [char]) -> Self {
+        let mut least = vec![0; text.len()];
+        least.extend(sorted(text));
+        for at in (1..text.len()).rev() {
+            let under = least.get(2 * at).min(least.get(2 * at + 1)).copied();
+            if let Some(slot) = least.get_mut(at) {
+                *slot = under.unwrap_or_default();
             }
-            walk = self.link.get(p).copied().flatten();
         }
-        let link = match walk.map(|p| (p, self.step(p, ch))) {
-            Some((p, Some(q))) => {
-                let len = self.len.get(p).copied().unwrap_or_default() + 1;
-                if self.len.get(q) == Some(&len) {
-                    q
-                } else {
-                    let (link, first) = (
-                        self.link.get(q).copied().flatten(),
-                        self.first.get(q).copied().unwrap_or_default(),
-                    );
-                    let clone = self.state(len, link, first);
-                    let moves = self.next.get(q).cloned().unwrap_or_default();
-                    if let Some(next) = self.next.get_mut(clone) {
-                        *next = moves;
-                    }
-                    let mut walk = Some(p);
-                    while let Some(p) = walk
-                        && self.step(p, ch) == Some(q)
-                    {
-                        if let Some(next) = self.next.get_mut(p) {
-                            next.insert(ch, clone);
-                        }
-                        walk = self.link.get(p).copied().flatten();
-                    }
-                    if let Some(link) = self.link.get_mut(q) {
-                        *link = Some(clone);
-                    }
-                    clone
-                }
-            }
-            Some((_, None)) | None => 0,
-        };
-        if let Some(slot) = self.link.get_mut(cur) {
-            *slot = Some(link);
-        }
-        cur
+        Self { text, least }
     }
 
     /// docs/spec/fields/kinds.yaml, Diff
@@ -309,27 +241,110 @@ impl Automaton {
         let mut out = Vec::new();
         let mut at = 0;
         while at < written.len() {
-            let (mut state, mut len) = (0, 0);
-            while let Some(&ch) = written.get(at + len)
-                && let Some(next) = self.step(state, ch)
-            {
-                state = next;
-                len += 1;
-            }
-            if len == 0 {
+            let Some((len, base)) = self.longest(written.get(at..).unwrap_or_default()) else {
                 at += 1;
                 continue;
-            }
-            let end = self.first.get(state).copied().unwrap_or_default() + 1;
-            out.push(Phrase {
-                at,
-                base: end - len,
-                len,
-            });
+            };
+            out.push(Phrase { at, base, len });
             at += len;
         }
         out
     }
+
+    /// docs/spec/fields/kinds.yaml, Diff
+    fn longest(&self, written: &[char]) -> Option<(usize, usize)> {
+        let order = self.least.get(self.text.len()..).unwrap_or_default();
+        let (mut low, mut high, mut len) = (0, order.len(), 0);
+        while let Some(&ch) = written.get(len) {
+            let within = order.get(low..high).unwrap_or_default();
+            let held = |start: &u32| self.text.get(*start as usize + len).copied();
+            let from = within.partition_point(|start| held(start) < Some(ch));
+            let to = within.partition_point(|start| held(start) <= Some(ch));
+            if from == to {
+                break;
+            }
+            (low, high, len) = (low + from, low + to, len + 1);
+        }
+        (len > 0).then(|| (len, self.first(low, high)))
+    }
+
+    /// docs/spec/fields/kinds.yaml, Diff
+    fn first(&self, low: usize, high: usize) -> usize {
+        let (mut low, mut high) = (low + self.text.len(), high + self.text.len());
+        let mut first = u32::MAX;
+        let held = |at: usize| self.least.get(at).copied().unwrap_or(u32::MAX);
+        while low < high {
+            if low % 2 == 1 {
+                first = first.min(held(low));
+                low += 1;
+            }
+            if high % 2 == 1 {
+                high -= 1;
+                first = first.min(held(high));
+            }
+            (low, high) = (low / 2, high / 2);
+        }
+        first as usize
+    }
+}
+
+/// docs/spec/fields/kinds.yaml, Diff; docs/spec/principles.yaml, Cost
+fn sorted(text: &[char]) -> Vec<u32> {
+    let len = u32::try_from(text.len()).unwrap_or(u32::MAX);
+    let mut order: Vec<u32> = (0..len).collect();
+    order.sort_unstable_by_key(|&at| text.get(at as usize));
+    let mut rank = vec![0; text.len()];
+    let mut next = vec![0; text.len()];
+    let mut classes = ranked(&order, &mut rank, |at| text.get(at));
+    let mut tally = vec![0_u32; text.len()];
+    let mut span = 1;
+    while classes < len {
+        next.clear();
+        next.extend(len - span..len);
+        next.extend(order.iter().filter_map(|&at| at.checked_sub(span)));
+        tally.fill(0);
+        for &held in &rank {
+            if let Some(slot) = tally.get_mut(held as usize) {
+                *slot += 1;
+            }
+        }
+        let mut sum = 0;
+        for slot in &mut tally {
+            sum += *slot;
+            *slot = sum;
+        }
+        for &at in next.iter().rev() {
+            let held = rank.get(at as usize).copied().unwrap_or_default();
+            if let Some(slot) = tally.get_mut(held as usize) {
+                *slot -= 1;
+                if let Some(place) = order.get_mut(*slot as usize) {
+                    *place = at;
+                }
+            }
+        }
+        classes = ranked(&order, &mut next, |at| {
+            (rank.get(at), rank.get(at + span as usize))
+        });
+        std::mem::swap(&mut rank, &mut next);
+        span *= 2;
+    }
+    order
+}
+
+fn ranked<K: PartialEq>(order: &[u32], ranks: &mut [u32], key: impl Fn(usize) -> K) -> u32 {
+    let mut classes = 0;
+    let mut last = None;
+    for &at in order {
+        let key = Some(key(at as usize));
+        if last != key {
+            classes += 1;
+            last = key;
+        }
+        if let Some(rank) = ranks.get_mut(at as usize) {
+            *rank = classes - 1;
+        }
+    }
+    classes
 }
 
 /// docs/spec/fields/kinds.yaml, Diff
