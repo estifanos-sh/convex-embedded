@@ -213,25 +213,25 @@ thread_local! {
 #[cfg(feature = "counters")]
 pub(crate) fn argued(
     fields: &storage::Fields<'_>,
+    writer: sequence::Writer,
     (args, counter): (&value::Value, u64),
     mut rows: Vec<push::FieldRow>,
 ) -> RemoteResult<Vec<push::FieldRow>> {
     let written = rows
         .first()
         .and_then(|row| sequence::fold::Row::decode(&row.row).ok());
-    let row = match (written, fields.writer()?) {
-        (Some(written), _) => sequence::fold::Row {
+    let row = match written {
+        Some(written) => sequence::fold::Row {
             ops: Vec::new(),
             ..written
         },
-        (None, Some(writer)) => sequence::fold::Row {
+        None => sequence::fold::Row {
             writer,
             counter: counter + 1,
             stamp: sequence::fold::PENDING,
             frontier: sequence::fold::Frontier::default(),
             ops: Vec::new(),
         },
-        (None, None) => return Ok(rows),
     }
     .encode();
     ARGUED.with_borrow(|argued| {

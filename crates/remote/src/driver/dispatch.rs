@@ -2543,6 +2543,15 @@ impl PushLane {
             let bound = storage::Phase::enter("dispatch: envelope bound");
             let shown = std::mem::take(&mut item.shown);
             let mut envelope = PushEnvelope::decode(&fields, item)?;
+            #[cfg(feature = "counters")]
+            {
+                envelope.fields = crate::argued(
+                    &fields,
+                    batch,
+                    (&envelope.args, envelope.counter),
+                    std::mem::take(&mut envelope.fields),
+                )?;
+            }
             if envelope.runtime.contract_id != runtime.contract_id {
                 return Err(RemoteError::foreign(format!(
                     "queued mutation {} uses wire contract {} (this app uses {}); local data was preserved, so update the app before replaying it",
