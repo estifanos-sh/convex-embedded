@@ -30,15 +30,17 @@ impl Keys {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return Ok(());
         };
-        let Some(held) = self.audiences.get(name) else {
-            return Ok(());
-        };
-        let (Some(log), Some(named)) = (&held.ring.log, held.ring.name()) else {
+        let held = self.audiences.get(name);
+        let read = held.and_then(|held| Some((held.ring.log.as_ref()?, held.ring.name()?)));
+        let Some((log, named)) = read else {
             // docs/spec/sync/keys.yaml, Trusted
-            let keyless = matches!(held.found, Found::Unrooted | Found::Refused)
-                && held.read()
-                && !self.rooting(name);
-            return if user == self.user || held.failed || keyless {
+            let keyless = !self.rooting(name)
+                && held.is_some_and(|held| {
+                    // docs/spec/sync/keys.yaml, Rooted
+                    held.found == Found::Unrooted && value::Minted::decode(&name.1).is_some()
+                        || matches!(held.found, Found::Unrooted | Found::Refused) && held.read()
+                });
+            return if user == self.user || keyless || held.is_some_and(|held| held.failed) {
                 Ok(())
             } else if asking {
                 Err(Unopened::Unloaded)

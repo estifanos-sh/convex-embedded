@@ -2018,6 +2018,22 @@ impl Handlers {
                 };
             }
         };
+        // docs/spec/sync/keys.yaml, Trusted
+        let removals = (state.removed.iter())
+            .map(|(table, before)| (table, before))
+            .chain((state.moved.iter()).map(|(table, _, before)| (table, before)));
+        for (table, before) in removals {
+            if let Err(unsealed) = cx
+                .sealer
+                .signable(cx.store, (table, before), &state.unhoused)
+            {
+                failure(cx);
+                return Ran {
+                    unready: unsealed.unready,
+                    ..Ran::threw(unsealed.failure, state.members)
+                };
+            }
+        }
         let borne = state.meter.born().map_or(Ok(0), |(born, seats)| {
             let rows: Vec<_> = born.keys().collect();
             cx.sealer

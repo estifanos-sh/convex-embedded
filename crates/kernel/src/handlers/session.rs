@@ -860,19 +860,6 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Some(row))
     }
 
-    /// docs/spec/sync/keys.yaml, Trusted
-    fn removable(&mut self, table: &str, before: &Value) -> Result<(), Fault> {
-        self.env
-            .sealer
-            .removable(self.env.store, table, before)
-            .map_err(|unsealed| {
-                if let Some(unready) = unsealed.unready {
-                    self.state.waits(unready);
-                }
-                unsealed.failure
-            })
-    }
-
     /// docs/spec/sync/keys.yaml, Owed
     fn owing(&mut self, table: &str, write: &str) -> Result<(), Fault> {
         self.state.members = true;
@@ -925,7 +912,10 @@ impl<'a, 'e> Session<'a, 'e> {
             .iter()
             .any(|(table, row, _)| *table == def.name && row == id)
         {
-            self.removable(&def.name, &current)?;
+            self.env
+                .sealer
+                .removable(self.env.store, &def.name, &current)
+                .map_err(Box::new)?;
             self.state
                 .moved
                 .push((def.name.clone(), id.to_owned(), current));
@@ -1672,6 +1662,9 @@ impl<'a, 'e> Session<'a, 'e> {
             return Err(mismatch("delete", &table, row.table().unwrap_or_default()));
         }
         self.state.meter.point(&def.name, &id).map_err(authored)?;
+        if self.state.mutation && self.env.sealer.houses(&def.name) {
+            self.state.unhoused.push((def.name.clone(), id.clone()));
+        }
         if self.state.mutation && self.env.sealer.membership(&def.name) {
             self.owing(&table, "a delete from")?;
             let moved = self
@@ -1691,7 +1684,10 @@ impl<'a, 'e> Session<'a, 'e> {
             };
             if let Some(before) = before {
                 if unmoved {
-                    self.removable(&def.name, &before)?;
+                    self.env
+                        .sealer
+                        .removable(self.env.store, &def.name, &before)
+                        .map_err(Box::new)?;
                 }
                 self.state.removed.push((def.name.clone(), before));
             }

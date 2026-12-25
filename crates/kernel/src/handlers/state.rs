@@ -441,6 +441,8 @@ pub(crate) struct State {
     pub(crate) members: bool,
     /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) removed: Vec<(String, Value)>,
+    /// docs/spec/sync/keys.yaml, Gone
+    pub(crate) unhoused: Vec<(String, String)>,
     /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) moved: Vec<(String, String, Value)>,
     /// docs/spec/sync/peers.yaml, Departed
@@ -511,6 +513,7 @@ impl State {
             forwarded: false,
             members: false,
             removed: Vec::new(),
+            unhoused: Vec::new(),
             moved: Vec::new(),
             audienced: Vec::new(),
             kept: crate::sealer::Kept::default(),

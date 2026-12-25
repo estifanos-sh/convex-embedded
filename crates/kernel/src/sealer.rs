@@ -67,6 +67,13 @@ struct Readers {
 }
 
 impl Readers {
+    /// docs/spec/sync/sealer.yaml, Declared
+    fn member<'v>(&self, row: &'v Value) -> Option<(&'v str, &'v str)> {
+        let audience = row.get(&self.audience).and_then(Value::as_str)?;
+        let user = row.get(&self.field).and_then(Value::as_str)?;
+        Some((audience, user))
+    }
+
     /// docs/spec/sync/keys.yaml, Moved
     fn moves(&self, before: &Value, after: &Value) -> bool {
         [&self.field, &self.audience]
@@ -2512,34 +2519,59 @@ impl Sealer {
         Ok(swaps)
     }
 
+    /// docs/spec/sync/keys.yaml, Trusted
+    pub(crate) fn signable(
+        &mut self,
+        store: &storage::Step<'_>,
+        (table, before): (&str, &Value),
+        unhoused: &[(String, String)],
+    ) -> Result<(), Unsealed> {
+        let (Some(readers), Some(keys)) = (self.readers.get(table), self.held.keys_mut()) else {
+            return Ok(());
+        };
+        let Some((audience, user)) = readers.member(before) else {
+            return Ok(());
+        };
+        // docs/spec/sync/keys.yaml, Gone
+        if (unhoused.iter()).any(|(table, row)| *table == readers.table && row == audience) {
+            return Ok(());
+        }
+        let Some(row) = named(store, &readers.table, audience).map_err(Failure::from)? else {
+            return Ok(());
+        };
+        let name = (readers.table.clone(), row);
+        self.keyed |= keys.met(&name.0, &name.1);
+        match keys.signs_removal(&name, user, self.stance.online()) {
+            Ok(()) => Ok(()),
+            Err(Unopened::Unheld(what)) => Err(Unsealed::from(unheld(&format!(
+                "removing {user} from {}.{} needs {what}",
+                name.0, name.1
+            )))),
+            Err(unopened) => Err(unsealed_of(&unopened, &name.0, &name.1)),
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Gone
+    pub(crate) fn houses(&self, table: &str) -> bool {
+        self.readers.values().any(|readers| readers.table == table)
+    }
+
     /// docs/spec/sync/keys.yaml, Generation
     pub(crate) fn removable(
         &self,
         store: &storage::Step<'_>,
         table: &str,
         before: &Value,
-    ) -> Result<(), Unsealed> {
+    ) -> Result<(), Failure> {
         let (Some(readers), Some(keys)) = (self.readers.get(table), self.held.keys()) else {
             return Ok(());
         };
-        let audience = before.get(&readers.audience).and_then(Value::as_str);
-        let user = before.get(&readers.field).and_then(Value::as_str);
-        let (Some(audience), Some(user)) = (audience, user) else {
+        let Some((audience, user)) = readers.member(before) else {
             return Ok(());
         };
-        let Some(row) = named(store, &readers.table, audience).map_err(Failure::from)? else {
-            return Ok(());
-        };
-        rekeyable(keys, (&readers.table, &row), user)?;
-        let name = (readers.table.clone(), row);
-        match keys.signs_removal(&name, user, self.stance.online()) {
-            Ok(()) => Ok(()),
-            // docs/spec/sync/keys.yaml, Trusted
-            Err(Unopened::Unheld(what)) => Err(Unsealed::from(unheld(&format!(
-                "removing {user} from {}.{} needs {what}",
-                name.0, name.1
-            )))),
-            Err(unopened) => Err(unsealed_of(&unopened, &name.0, &name.1)),
+        match named(store, &readers.table, audience)? {
+            Some(row) => rekeyable(keys, (&readers.table, &row), user),
+            None => Ok(()),
         }
     }
 
