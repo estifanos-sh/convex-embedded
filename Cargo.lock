@@ -326,13 +326,11 @@ version = "0.0.0"
 dependencies = [
  "bench-trace",
  "heap",
- "libc",
  "lsm",
  "remote",
  "rustc-hash",
  "seal",
  "sequence",
- "serde_json",
  "storage",
  "value",
 ]
