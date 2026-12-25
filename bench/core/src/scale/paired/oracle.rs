@@ -10834,6 +10834,19 @@ impl Rooms {
                     wanted.is_empty()
                 })?;
             }
+            // docs/spec/mutations/revisions.yaml, Refused: a patch of a row whose own refused
+            // insert took it back carries no scope, so its place is its row, listed by the Not
+            // saved list alone.
+            if let Some(list) = lists.get(at).and_then(Option::as_ref) {
+                for revision in list.listed.iter().filter(|kept| place_of(kept) == *row) {
+                    if let Some(mutation) = revision.get("mutationId").and_then(Value::as_str)
+                        && let Some((landed, _)) = wanted.get(mutation)
+                        && patched(&decoded(revision), row, (key, *landed))
+                    {
+                        wanted.remove(mutation);
+                    }
+                }
+            }
             lost.extend(patches.wanted.into_values().flat_map(|(_, blocks)| blocks));
         }
         lost.sort_unstable();
@@ -11311,18 +11324,7 @@ impl Rooms {
                 revision.get("table").and_then(Value::as_str) == Some("blocks")
                     && revision.get("rowId") == Some(row)
             };
-            // The store keeps a revision's row value encoded; the app's list decodes it.
-            let read = |revision: &Value| {
-                let mut read = revision.clone();
-                if let (Value::Object(fields), Some(Value::Bytes(row))) =
-                    (&mut read, revision.get("value"))
-                    && let Ok(row) = Value::decode(row)
-                {
-                    fields.insert("value", row);
-                }
-                read
-            };
-            let mut newest: Vec<Value> = kept.iter().filter(of).map(read).collect();
+            let mut newest: Vec<Value> = kept.iter().filter(of).map(decoded).collect();
             newest.sort_by(|a, b| created(b).total_cmp(&created(a)));
             let _found = newest.iter().any(visit);
             return Ok(());
@@ -12785,6 +12787,17 @@ fn patched(revision: &Value, row: &str, (key, landed): (&str, Landed)) -> bool {
             (Some(kept), Landed::Maybe) => kept.as_str() == Some(key),
             (Some(_), Landed::Never) => false,
         }
+}
+
+/// A kept revision as the app's list reads it: the store keeps its row value encoded.
+fn decoded(revision: &Value) -> Value {
+    let mut read = revision.clone();
+    if let (Value::Object(fields), Some(Value::Bytes(row))) = (&mut read, revision.get("value"))
+        && let Ok(row) = Value::decode(row)
+    {
+        fields.insert("value", row);
+    }
+    read
 }
 
 fn created(revision: &Value) -> f64 {
