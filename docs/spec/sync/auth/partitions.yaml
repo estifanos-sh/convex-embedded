@@ -47,7 +47,7 @@ Clear:
     reset does (Partition): its rows, field copies and id mappings go, but for what its queue is
     sent and settled from (its queued pushes, the field replica their counters run in, the held
     state of each field a queued record writes, and the mappings of the minted ids the queue
-    names), and its unsent writes stay in the outbox, hidden until the deployment answers them
+    names), and its unsent writes stay in the outbox, hidden as a replayed write is
     (storage/outbox.md, Hidden), and land under their own principal
     (Unpushed). Its local rows, `rejected` revisions and every other kept item of it leave the outbox too, in
     its commit, which ends any restore the partition owes (storage/outbox.md, Kept, Restored), but

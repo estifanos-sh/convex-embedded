@@ -2,7 +2,7 @@
 
 use std::borrow::Borrow;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use binding::WatchChange;
@@ -428,18 +428,6 @@ impl View {
     }
 }
 
-/// docs/spec/storage/outbox.md, Hidden
-struct Hidden {
-    tables: BTreeSet<String>,
-    replay: Replay,
-}
-
-/// docs/spec/storage/outbox.md, Hidden
-enum Replay {
-    Queued,
-    Replied(Option<i64>),
-}
-
 /// docs/spec/runtime/dispatch.yaml, Scoped
 #[derive(Default)]
 pub(super) struct Hosts {
@@ -476,7 +464,9 @@ pub(super) struct Hosts {
     /// docs/spec/runtime/dispatch.yaml, Formed
     uploads: usize,
     /// docs/spec/storage/outbox.md, Hidden
-    hidden: BTreeMap<String, Hidden>,
+    hidden: BTreeMap<String, BTreeSet<String>>,
+    /// docs/spec/storage/outbox.md, Hidden
+    replied: VecDeque<(Option<i64>, BTreeSet<String>)>,
     /// docs/spec/storage/outbox.md, Hidden
     stalled: bool,
     #[cfg(feature = "counters")]
@@ -719,22 +709,10 @@ impl Watches {
 
     /// docs/spec/storage/outbox.md, Hidden
     pub(crate) fn hide(&mut self, writes: BTreeMap<String, BTreeSet<String>>, outbox: &mut Outbox) {
-        let before = std::mem::take(&mut self.hosts.hidden);
-        for (mutation, tables) in writes {
-            let replay = Replay::Queued;
-            self.hosts
-                .hidden
-                .insert(mutation, Hidden { tables, replay });
-        }
-        let mut shown = BTreeSet::new();
-        for (mutation, hidden) in before {
-            if matches!(hidden.replay, Replay::Replied(_)) {
-                self.hosts.hidden.insert(mutation, hidden);
-            } else if !self.hosts.hidden.contains_key(&mutation) {
-                shown.extend(hidden.tables);
-            }
-        }
-        self.show(shown, outbox);
+        let mut before = std::mem::replace(&mut self.hosts.hidden, writes);
+        before.retain(|mutation, _| !self.hosts.hidden.contains_key(mutation));
+        self.hosts.stalled = false;
+        self.show(before.into_values().flatten().collect(), outbox);
     }
 
     /// docs/spec/storage/outbox.md, Hidden
@@ -744,39 +722,35 @@ impl Watches {
         (refused, at): (bool, Option<i64>),
         outbox: &mut Outbox,
     ) {
+        let Some(tables) = self.hosts.hidden.remove(mutation) else {
+            return;
+        };
         if refused {
-            if let Some(hidden) = self.hosts.hidden.remove(mutation) {
-                self.show(hidden.tables, outbox);
-            }
-        } else if let Some(hidden) = self.hosts.hidden.get_mut(mutation) {
-            hidden.replay = Replay::Replied(at);
+            self.show(tables, outbox);
+        } else {
+            self.hosts.replied.push_back((at, tables));
         }
     }
 
     /// docs/spec/storage/outbox.md, Hidden
     pub(crate) fn hiding(&self) -> bool {
-        !self.hosts.hidden.is_empty()
+        !self.hosts.hidden.is_empty() || !self.hosts.replied.is_empty()
     }
 
     /// docs/spec/storage/outbox.md, Hidden
     pub(crate) fn paced(&mut self, (owed, through): (bool, Option<i64>), outbox: &mut Outbox) {
-        let moved = std::mem::replace(&mut self.hosts.stalled, !owed) == owed;
         let mut shown = BTreeSet::new();
-        self.hosts.hidden.retain(|_, hidden| match hidden.replay {
-            Replay::Queued => {
-                if moved {
-                    shown.extend(hidden.tables.iter().cloned());
-                }
-                true
-            }
-            Replay::Replied(at) => {
-                let landed = through.is_some_and(|through| at.is_none_or(|at| through >= at));
-                if landed {
-                    shown.append(&mut hidden.tables);
-                }
-                !landed
-            }
-        });
+        if std::mem::replace(&mut self.hosts.stalled, !owed) == owed {
+            shown.extend(self.hosts.hidden.values().flatten().cloned());
+        }
+        while let Some(through) = through
+            && let Some((_, tables)) = self
+                .hosts
+                .replied
+                .pop_front_if(|(at, _)| at.is_none_or(|at| through >= at))
+        {
+            shown.extend(tables);
+        }
         self.show(shown, outbox);
     }
 
@@ -795,14 +769,13 @@ impl Watches {
 
     /// docs/spec/storage/outbox.md, Hidden; docs/spec/queries/watches.yaml, Holds
     fn hides(&self, reads: &ReadSet) -> bool {
-        !self.hosts.hidden.is_empty()
+        let queued = (!self.hosts.stalled).then(|| self.hosts.hidden.values());
+        let replied = self.hosts.replied.iter().map(|(_, tables)| tables);
+        let hidden = queued.into_iter().flatten().chain(replied);
+        self.hiding()
             && self.online()
-            && super::readers::tables(reads).any(|table| {
-                self.hosts.hidden.values().any(|hidden| {
-                    (!self.hosts.stalled || matches!(hidden.replay, Replay::Replied(_)))
-                        && hidden.tables.contains(table)
-                })
-            })
+            && super::readers::tables(reads)
+                .any(|table| hidden.clone().any(|tables| tables.contains(table)))
     }
 
     /// docs/spec/mutations/online.yaml, Offline
