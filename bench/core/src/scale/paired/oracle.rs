@@ -10513,10 +10513,19 @@ impl Rooms {
                         .made
                         .as_ref()
                         .is_some_and(|by| self.departed(by.by) && credits.inserted(by.by, row));
+                // A block of a call its device holds unsent for want of a key waits there.
+                let withheld = !held
+                    && made.made.as_ref().is_some_and(|by| {
+                        self.withholding(by.by)
+                            && self.queued(by.by, &|_, args| {
+                                matches!(args, Value::Object(args) if matches!(args.get("key"), Some(Value::String(key)) if *key == made.key))
+                            })
+                    });
                 // A split of a block removed elsewhere is refused, and its device keeps the
                 // refusal of both rows it wrote (docs/spec/mutations/revisions.yaml, Archive).
                 !held
                     && !parted
+                    && !withheld
                     && !self.removed(*block)
                     && !self.trashed(made.page)
                     && !self.reverted((*block, made), &saved)
