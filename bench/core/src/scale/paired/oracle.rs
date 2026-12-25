@@ -11004,7 +11004,15 @@ impl Rooms {
                 .find(|row| row["token"].as_str() == Some(token.as_str()))
                 .and_then(|row| row["file"].as_str());
             let Some(file) = file else {
-                if !self.refused_attach(at, page, &key) {
+                // A second tab's account holds the store, so the call naming the file waits in the
+                // partition it left (docs/spec/sync/auth/partitions.yaml, Unpushed).
+                let parted = self.ousted(at)
+                    && self.queued(at, &|path, args| {
+                        path == "blocks:image"
+                            && matches!(args, Value::Object(args)
+                                if args.get("token") == Some(&Value::String(token.clone())))
+                    });
+                if !parted && !self.refused_attach(at, page, &key) {
                     self.failed.push((
                         "filed",
                         format!(
