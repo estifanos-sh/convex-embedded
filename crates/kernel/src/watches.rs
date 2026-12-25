@@ -500,7 +500,8 @@ impl Watches {
         entry.view.hear(watch, &mut self.readers.records);
         #[cfg(feature = "counters")]
         drop(hearing);
-        let holds = awaits && self.holds(watch, &shown);
+        // docs/spec/runtime/dispatch.yaml, Pinned
+        let holds = matches!(shown, hosted::Shown::Owed) || awaits && self.holds(watch, &shown);
         self.hold(watch, holds || matches!(shown, hosted::Shown::Kept));
         if !holds {
             if self.stalled(watch) {

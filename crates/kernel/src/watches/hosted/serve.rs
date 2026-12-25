@@ -299,7 +299,7 @@ impl Watches {
             .get(&watch)
             .and_then(|entry| entry.view.described.as_ref())
             .is_some_and(|described| described.held.is_some());
-        self.pin(watch, reads, &served, outbox);
+        let owed = self.pin(watch, reads, &served, outbox);
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Shown::Unloaded;
         };
@@ -309,6 +309,10 @@ impl Watches {
             (Writes::Unread | Writes::Owed, Cover::Uncovered | Cover::Sent) => Cover::Uncovered,
             (Writes::Unread | Writes::Owed, _) => Cover::Covered,
         };
+        // docs/spec/runtime/dispatch.yaml, Pinned
+        if owed {
+            return Shown::Owed;
+        }
         if online
             && (reads.waiting
                 || (!served.complete && held)

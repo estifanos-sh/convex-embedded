@@ -249,7 +249,9 @@ impl Watches {
             return None;
         }
         let (last, answer) = match shown {
-            Shown::Unloaded | Shown::Kept | Shown::Based(..) => (Last::Unloaded, None),
+            Shown::Unloaded | Shown::Kept | Shown::Owed | Shown::Based(..) => {
+                (Last::Unloaded, None)
+            }
             Shown::Value(bytes) => (
                 Last::Value {
                     digest: Domain::VALUE.hash(&bytes),

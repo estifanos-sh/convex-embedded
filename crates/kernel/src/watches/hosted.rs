@@ -653,6 +653,8 @@ pub(super) enum Shown {
     Error(binding::CoreAnswer),
     /// docs/spec/queries/watches.yaml, Holds
     Kept,
+    /// docs/spec/runtime/dispatch.yaml, Pinned
+    Owed,
     /// docs/spec/queries/watches.yaml, Rebuilt
     Based(Base, Box<(Done, Option<Value>)>),
 }

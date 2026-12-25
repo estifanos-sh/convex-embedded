@@ -245,7 +245,13 @@ impl Watches {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Pinned
-    pub(super) fn pin(&mut self, watch: Watch, reads: &Reads, served: &Run, outbox: &mut Outbox) {
+    pub(super) fn pin(
+        &mut self,
+        watch: Watch,
+        reads: &Reads,
+        served: &Run,
+        outbox: &mut Outbox,
+    ) -> bool {
         // docs/spec/queries/pagination.yaml, Journal
         let emptied = served
             .cache
@@ -261,7 +267,7 @@ impl Watches {
                 .get(&watch)
                 .map(|entry| (entry.view.ends.clone(), &entry.view.id))
             else {
-                return;
+                return false;
             };
             // docs/spec/runtime/dispatch.yaml, Copied
             match current {
@@ -300,7 +306,7 @@ impl Watches {
                 _ => BTreeSet::new(),
             };
             let Some(entry) = self.watched.get(&watch) else {
-                return;
+                return false;
             };
             let mut map = BTreeMap::new();
             for read in &reads.pages {
@@ -325,10 +331,10 @@ impl Watches {
             Ends::named(map)
         };
         let Some(entry) = self.watched.get_mut(&watch) else {
-            return;
+            return false;
         };
         if ends == entry.view.ends {
-            return;
+            return false;
         }
         // docs/spec/runtime/dispatch.yaml, Pinned
         let moved = reads.pages.iter().any(|read| moved(&ends, read));
@@ -338,9 +344,11 @@ impl Watches {
         }
         self.ended(watch, &before, outbox);
         // docs/spec/runtime/dispatch.yaml, Pinned
-        if served.writes == Writes::Owed || (moved && !self.online()) {
+        let owed = served.writes == Writes::Owed;
+        if owed || (moved && !self.online()) {
             self.again(watch);
         }
+        owed
     }
 
     /// docs/spec/runtime/dispatch.yaml, Pinned
