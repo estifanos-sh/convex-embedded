@@ -180,6 +180,13 @@ impl Default for Hold {
     }
 }
 
+/// docs/spec/sync/sealer.yaml, Withheld
+#[derive(Clone, Copy)]
+enum Wait {
+    Run,
+    Key,
+}
+
 #[derive(Default)]
 pub struct Outbox {
     released: Writer<'static>,
@@ -198,7 +205,7 @@ pub struct Outbox {
     /// docs/spec/principles.yaml, Cost, Explicit
     tracking: BTreeSet<CallId>,
     /// docs/spec/runtime/kernel.yaml, Released
-    owed: BTreeMap<u32, (u64, Vec<Client>)>,
+    owed: BTreeMap<u32, (u64, Vec<Client>, Wait)>,
     /// docs/spec/runtime/kernel.yaml, Released
     oldest: BTreeMap<u64, usize>,
     /// docs/spec/runtime/kernel.yaml, Released
@@ -1004,23 +1011,23 @@ impl Outbox {
     /// docs/spec/runtime/kernel.yaml, Released
     pub(crate) fn owe(&mut self, watch: u32, at: u64) {
         let clients = match self.owed.remove(&watch) {
-            Some((owed, clients)) if owed <= at => {
-                self.owed.insert(watch, (owed, clients));
+            Some((owed, clients, _)) if owed <= at => {
+                self.owed.insert(watch, (owed, clients, Wait::Run));
                 return;
             }
-            Some((owed, clients)) => {
+            Some((owed, clients, _)) => {
                 self.count(owed, &clients, false);
                 clients
             }
             None => self.reached(watch),
         };
         self.count(at, &clients, true);
-        self.owed.insert(watch, (at, clients));
+        self.owed.insert(watch, (at, clients, Wait::Run));
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
     pub(crate) fn reach(&mut self, watch: u32, client: Client) {
-        let Some((owed, clients)) = self.owed.get_mut(&watch) else {
+        let Some((owed, clients, _)) = self.owed.get_mut(&watch) else {
             return;
         };
         if clients.contains(&client) {
@@ -1037,7 +1044,7 @@ impl Outbox {
         (store, broken): (&EmbeddedStore, &mut Broken),
         client: Client,
     ) {
-        for (_, clients) in self.owed.values_mut() {
+        for (_, clients, _) in self.owed.values_mut() {
             clients.retain(|reached| *reached != client);
         }
         self.owing.remove(&client);
@@ -1087,8 +1094,11 @@ impl Outbox {
             self.publish((store, &mut *broken), watch, at, answer);
         }
         // docs/spec/mutations/settlement.yaml, Answered; docs/spec/sync/sealer.yaml, Withheld
-        if !owes && !self.sealer.waits(watch) {
-            self.pay((store, &mut *broken), watch);
+        if !owes {
+            match self.owed.get_mut(&watch) {
+                Some((.., wait)) if self.sealer.waits(watch) => *wait = Wait::Key,
+                _ => self.pay((store, &mut *broken), watch),
+            }
         }
     }
 
@@ -1216,7 +1226,9 @@ impl Outbox {
                 Withheld::Publish { watch, at, answer } => {
                     self.publish((store, &mut *broken), watch, at, Some(answer));
                     // docs/spec/sync/sealer.yaml, Withheld
-                    if !self.sealer.waits(watch) {
+                    if matches!(self.owed.get(&watch), Some((.., Wait::Key)))
+                        && !self.sealer.waits(watch)
+                    {
                         self.pay((store, &mut *broken), watch);
                     }
                 }
@@ -1322,7 +1334,7 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Released
     pub(crate) fn pay(&mut self, (store, broken): (&EmbeddedStore, &mut Broken), watch: u32) {
-        let Some((owed, clients)) = self.owed.remove(&watch) else {
+        let Some((owed, clients, _)) = self.owed.remove(&watch) else {
             return;
         };
         self.count(owed, &clients, false);
