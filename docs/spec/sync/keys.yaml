@@ -659,7 +659,8 @@ Invited:
     server receives, the invite's text (Texts), so the page's host learns only that an invite was
     opened and the joiner's device reads the text from its own location. The call answers
     `{ token, link }`, `link` the one its share carried, which the application may show on the
-    device's own screen as a code to scan, refused `EMBEDDED_UNHELD` offline and
+    device's own screen as a code to scan, refused `EMBEDDED_UNHELD` offline, unless a
+    deployment's refusal held for that audience's link answers it, and
     `EMBEDDED_INVALID_ARGUMENT` on a device its verified logs do not make a member, or make one
     trusting the audience under a link pin alone (Trusted), or for a `url` of another form, before anything is drawn, shared or appended; the link is a secret as a code is,
     which the application never sends to its server, so a link goes out of band. The call answers
