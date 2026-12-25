@@ -4,8 +4,8 @@ use crate::keyspace::record::{Record, Values};
 use crate::push::Image;
 use crate::store::{
     DocWrite, FxHashSet, MigrationStep, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
-    OriginCursor, OriginRecord, RowChangeOp, RowHead, StorageError, TablePlacement, Txn, millis,
-    origin_disposition_decode, push_decode, record_mutation,
+    OriginCursor, OriginRecord, REVISIONS, RowChangeOp, RowHead, StorageError, TablePlacement, Txn,
+    millis, origin_disposition_decode, push_decode, record_mutation,
 };
 use crate::types::{CommitSource, Origin, WriteBatch};
 use std::borrow::Cow;
@@ -303,7 +303,8 @@ impl Txn<'_> {
         let accepted = self
             .origin_projection(table, id)?
             .is_some_and(|projection| projection.head.is_some());
-        Ok(!accepted && self.remote_doc_read(table, id)?.is_some())
+        // docs/spec/mutations/revisions.yaml, Own
+        Ok(!accepted && (table == REVISIONS || self.remote_doc_read(table, id)?.is_some()))
     }
 
     fn materialize_push_envelope(
