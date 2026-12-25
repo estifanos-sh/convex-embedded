@@ -47,7 +47,11 @@ const scoped = { table: v.string(), scope: v.string() };
 // docs/spec/mutations/revisions.yaml, Refused
 const refused = { paginationOpts: paginationOptsValidator() };
 const noticed = { place: v.string() };
-const placed = { place: v.string(), paginationOpts: paginationOptsValidator() };
+const placed = {
+  place: v.string(),
+  lineage: v.optional(v.string()),
+  paginationOpts: paginationOptsValidator(),
+};
 /** docs/spec/mutations/revisions.yaml, Replicas */
 const disclose = { disclose: v.optional(v.boolean()) };
 const disclosed = v.object({
@@ -123,7 +127,7 @@ export const revisionFunctions = {
     args: placed,
     returns: revisionPlacedPageValidator,
     handler: (ctx: QueryCtx, args: ObjectType<typeof placed>) =>
-      new Revisions(ctx).placed(args.place, args.paginationOpts),
+      new Revisions(ctx).placed(args.place, args.paginationOpts, args.lineage),
   },
 
   /** docs/spec/mutations/revisions.yaml, Refused */

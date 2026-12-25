@@ -441,8 +441,9 @@ Validators:
 
 Bound:
   rule: >-
-    A page of a row's revisions binds its cursors to the row as every replica names it, by its
-    lineage id, since a device's cursor is carried to the deployment's run of the same page.
+    A page of a row's revisions, or of its place's refusals, binds its cursors to the row as every
+    replica names it, by its lineage id, since a device's cursor is carried to the deployment's run
+    of the same page.
   from: [Replicas, queries/pagination.Cursors]
 
 Parent:

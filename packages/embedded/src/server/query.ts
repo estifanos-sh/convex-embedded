@@ -625,17 +625,12 @@ export function replicatedRunQuery(
     if (component !== undefined) {
       /** {@link Bound} */
       const where = component.endsWith("/rev/list") ? record(args.where) : undefined;
-      const bound =
-        where === undefined
-          ? args
-          : {
-              ...args,
-              where: {
-                ...where,
-                lineage: (await lineages.row(String(where.table), String(where.rowId), undefined))
-                  .id,
-              },
-            };
+      let bound = args;
+      if (where !== undefined) {
+        const lineage = await lineages.bound(String(where.table), String(where.rowId));
+        bound = { ...args, where: { ...where, lineage } };
+      } else if (component.endsWith("/rev/placed"))
+        bound = { ...args, lineage: await lineages.refusal(String(args.place)) };
       return projectComponentQueryResult(
         replicated,
         component,

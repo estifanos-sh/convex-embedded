@@ -194,6 +194,24 @@ export class Lineages {
     Lineages.#add(this.#deleted, table, id);
   }
 
+  /** docs/spec/mutations/revisions.yaml, Bound */
+  async bound(table: string, id: string): Promise<string> {
+    const held = await this.lineage(table, id);
+    if (held !== id) return held;
+    const [recorded = id] = await this.ctx.runQuery(this.installation.component.rows.lineages, {
+      rows: [{ table, id }],
+    });
+    this.#lineage(table, id, recorded === id ? null : recorded);
+    return recorded;
+  }
+
+  /** docs/spec/mutations/revisions.yaml, Bound */
+  async refusal(place: string): Promise<string> {
+    for (const table of this.installation.replicated)
+      if (this.ctx.db.normalizeId(table, place) !== null) return await this.bound(table, place);
+    return place;
+  }
+
   /** {@link Inline} */
   async lineage(table: string, id: string): Promise<string> {
     const known = this.#known(table, id);

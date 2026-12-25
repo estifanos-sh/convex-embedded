@@ -252,9 +252,8 @@ impl Watches {
         } else if named.is_some() {
             row.clone()
         } else {
-            return Err(StorageError::InvalidArgument(
-                "Local pagination cursor boundary is not an Embedded document ID.".to_owned(),
-            ));
+            // docs/spec/runtime/dispatch.yaml, Formed
+            return Ok(Boundary::Sealed(cursor.encode()));
         };
         let mut values = Vec::with_capacity(position.len());
         for (field, col) in fields.iter().zip(key) {

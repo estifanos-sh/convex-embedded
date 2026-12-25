@@ -419,10 +419,11 @@ Formed:
     pinned. A row the device's own unsettled write inserts waits, filed under the rows whose mapping
     it read, for the settlement that maps it; any other minted id goes as it is, which the
     deployment maps as it maps a call's (storage/ids.md, Behind), and a pinned end whose row has no
-    hosted twin is left out until it does. A watch stays filed under those rows until it closes,
-    and a remote change to one of them,
-    or to its whole table, or a move of the partition forms it again; a change to collaborative
-    fields alone moves no id or cursor row. A failure to form is reported once per distinct message,
+    hosted twin is left out until it does. A position whose last key is no id, a component's own
+    list (a revision list's `revId`), names no row: it goes to the deployment as the cursor it is.
+    A watch stays filed under those rows until it closes, and a remote change to one of them, or to
+    its whole table, or a move of the partition forms it again; a change to collaborative fields
+    alone moves no id or cursor row. A failure to form is reported once per distinct message,
     the watch held unformed until the next write, and a function of the device alone forms none.
   from: [Scoped, storage/ids.Settled, storage/ids.Behind, principles.Events]
 

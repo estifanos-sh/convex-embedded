@@ -112,8 +112,9 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /** {@link Refused} */
-  async placed(place: string, paginationOpts: PaginationOptions) {
-    const page = await this.#page(JSON.stringify(["rejected", place]), paginationOpts, (position) =>
+  async placed(place: string, paginationOpts: PaginationOptions, lineage = place) {
+    const scope = JSON.stringify(["rejected", lineage]);
+    const page = await this.#page(scope, paginationOpts, (position) =>
       this.#descending(
         "by_origin_and_place_and_createdat_and_revid",
         position === undefined
