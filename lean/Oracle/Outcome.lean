@@ -51,6 +51,7 @@ def answerJson : Answer → Json
   | .unbound => "unbound"
   | .taken => "taken"
   | .stale => "stale"
+  | .filed => "filed"
 
 def entryJson : Entry → Json
   | .pushed => "pushed"
@@ -96,6 +97,7 @@ def effectJson : Effect → Json
   | .oversize => "oversize"
   | .prepare => "prepare"
   | .prepares => "prepares"
+  | .reask => "reask"
   | .push => "push"
   | .end_ => "end"
   | .replayed => "replay"

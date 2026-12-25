@@ -31,6 +31,8 @@ pub enum Answer {
     Stale,
     /// docs/spec/sync/keys.yaml, Resealed
     Reseal,
+    /// docs/spec/sync/push.yaml, Refused
+    Filed,
 }
 
 /// docs/spec/mutations/settlement.yaml, Outcomes
@@ -121,6 +123,8 @@ pub enum Effect {
     Prepare,
     /// docs/spec/fields/log.yaml, Hold
     Prepares,
+    /// docs/spec/sync/push.yaml, Refused
+    Reask,
     Push,
     End,
     Replayed,
@@ -266,6 +270,8 @@ const fn delivered(entry: Entry, answer: Answer, gap: bool) -> (State, Effects) 
         }
         // docs/spec/sync/push.yaml, Refused
         (_, Answer::Failed(refusal), _) => (State::Unfiled(refusal), Effects::one(Effect::File)),
+        // docs/spec/sync/push.yaml, Refused
+        (_, Answer::Filed, _) => (State::Queued, Effects::two(Effect::Reask, Effect::Resend)),
         (Entry::Asked, Answer::OutOfOrder | Answer::Clock | Answer::Unbound, _) => {
             (State::Queued, Effects::two(Effect::Unask, Effect::Resend))
         }

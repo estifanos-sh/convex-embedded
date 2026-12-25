@@ -99,6 +99,7 @@ fn answer_json(answer: Answer) -> Json {
         Answer::Taken => json!("taken"),
         Answer::Stale => json!("stale"),
         Answer::Reseal => json!("reseal"),
+        Answer::Filed => json!("filed"),
     }
 }
 
@@ -119,6 +120,7 @@ fn answer_of(json: &Json) -> Option<Answer> {
         "taken" => Some(Answer::Taken),
         "stale" => Some(Answer::Stale),
         "reseal" => Some(Answer::Reseal),
+        "filed" => Some(Answer::Filed),
         _ => None,
     }
 }
@@ -220,6 +222,7 @@ fn effect_json(effect: Effect) -> Json {
         Effect::Prepare => json!("prepare"),
         Effect::Prepares => json!("prepares"),
         Effect::Reseal => json!("reseal"),
+        Effect::Reask => json!("reask"),
     }
 }
 

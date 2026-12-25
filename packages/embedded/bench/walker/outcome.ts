@@ -118,6 +118,7 @@ const answerJson = (answer: Answer | Failed): Json => {
     case "unbound":
     case "taken":
     case "stale":
+    case "filed":
       return answer;
     case "out-of-order":
       return "outOfOrder";

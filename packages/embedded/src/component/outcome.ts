@@ -43,7 +43,8 @@ export type Answer =
   | "unbound"
   | "taken"
   | "stale"
-  | "reseal";
+  | "reseal"
+  | "filed";
 
 /** {@link RefusedLaw} */
 export interface Failed {
@@ -141,6 +142,7 @@ export type Effect<R extends Receipted = Receipted> =
         | "oversize"
         | "prepare"
         | "prepares"
+        | "reask"
         | "push"
         | "halve"
         | "end"
@@ -436,10 +438,13 @@ export class Outcome {
       case "taken":
         return Outcome.#told(entry, "taken");
       case "receipted":
-        return Outcome.#answered(entry, admit.receipt.outcome, {
-          kind: "receipted",
-          receipt: admit.receipt,
-        });
+        // docs/spec/sync/push.yaml, Refused
+        return entry.kind === "pushed" || entry.kind === "prepared"
+          ? Outcome.#told(entry, "filed")
+          : Outcome.#answered(entry, admit.receipt.outcome, {
+              kind: "receipted",
+              receipt: admit.receipt,
+            });
       default:
         switch (entry.kind) {
           case "asked":
@@ -557,6 +562,8 @@ export class Outcome {
         return { state: QUEUED, effects: [{ kind: "remint" }, { kind: "resend" }] };
       case "stale":
         return Outcome.#to({ kind: "prepared" }, "prepare");
+      case "filed":
+        return { state: QUEUED, effects: [{ kind: "reask" }, { kind: "resend" }] };
       case "reseal":
         return Outcome.#to({ kind: "unloaded" }, "reseal");
       default:

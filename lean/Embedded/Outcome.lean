@@ -75,6 +75,9 @@ inductive Answer where
   /-- An argument its crossing prepared is not the one its run was handed: it goes again prepared
   first, its counter unspent (fields/log.yaml, Prepared; sync/push.yaml, Resent). -/
   | stale
+  /-- Its counter is filed and its handler ran, so nothing of the call stands and the call answers
+  no receipt: it asks (sync/push.yaml, Refused). -/
+  | filed
 deriving DecidableEq, Repr
 
 /-- What a receipt holds as a settled record's outcome (`settledValidator`). -/
@@ -221,6 +224,8 @@ inductive Effect where
   | prepare
   /-- It goes prepared first. -/
   | prepares
+  /-- It goes as its ask, and every record after it in its call. -/
+  | reask
   | push
   /-- Replication ends with the stub's failure. -/
   | end_
@@ -239,12 +244,16 @@ def Receipt.answer : Receipt → Answer
 
 /-- docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend, Asked; sync/reclaim.yaml,
 Settled, Sealed; sync/push.yaml, Refused, Untyped: an ask runs nothing and is
-answered past the counters admitted; a stub is refused unrun, spending its counter. -/
+answered past the counters admitted; a stub is refused unrun, spending its counter. A record's
+handler runs before its admission, so a record sent whole or prepared first is never answered its
+receipt. -/
 def admitted : Entry → Admit → State × List Effect
   | e, .unbound => (.wire e (.answered .unbound), [.answer .unbound])
   | e, .after | e, .past => (.wire e (.answered .outOfOrder), [.answer .outOfOrder])
   | e, .retired => (.wire e (.answered .acked), [.answer .acked])
   | e, .taken => (.wire e (.answered .taken), [.answer .taken])
+  | .pushed, .receipted _ => (.wire .pushed (.answered .filed), [.answer .filed])
+  | .prepared, .receipted _ => (.wire .prepared (.answered .filed), [.answer .filed])
   | e, .receipted r => (.wire e (.answered r.answer), [.receipted])
   | .asked, .behind | .asked, .sealed | .asked, .next =>
     (.wire .asked (.answered .outOfOrder), [.answer .outOfOrder])
@@ -282,6 +291,7 @@ def delivered (gap : Bool) : Entry → Answer → State × List Effect
   | _, .unbound => (.queued, [.unbind, .resend])
   | _, .taken => (.queued, [.remint, .resend])
   | _, .stale => (.prepared, [.prepare])
+  | _, .filed => (.queued, [.reask, .resend])
 
 def step : State → Event → State × List Effect
   | .queued, .send => (.wire .pushed .sent, [.push])
@@ -398,12 +408,22 @@ theorem stale_once (gap : Bool) (entry : Entry) :
         (.wire .prepared (.answered (.failed .rejected)), [.fails]) :=
   ⟨rfl, by cases entry <;> rfl, rfl, rfl⟩
 
-/-- An applied run's answer, kept as its receipt, is the answer a resend of the same claim
-meets. -/
-theorem resend_answers_first (v : Verdict) (entry : Entry) :
+/-- An applied run's answer, kept as its receipt, is the answer a call that runs nothing meets at
+the same claim: an ask's, or a stub's. -/
+theorem resend_answers_first (v : Verdict) (entry : Entry) (whole : entry ≠ .pushed)
+    (first : entry ≠ .prepared) :
     admitted entry (.receipted (.applied v)) =
       (.wire entry (.answered (.applied v)), [.receipted]) := by
-  cases entry <;> rfl
+  cases entry <;> first | rfl | exact absurd rfl whole | exact absurd rfl first
+
+/-- A record sent whole at a filed counter is told so and nothing else, settles nothing, and its
+ask meets the receipt: one call more, and the answer it was first given. -/
+theorem resend_asks (r : Receipt) (gap : Bool) :
+    admitted .pushed (.receipted r) = (.wire .pushed (.answered .filed), [.answer .filed]) ∧
+      delivered gap .pushed .filed = (.queued, [.reask, .resend]) ∧
+      step .queued .ask = (.wire .asked .sent, [.asks]) ∧
+      admitted .asked (.receipted r) = (.wire .asked (.answered r.answer), [.receipted]) :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 /-- A refused run files nothing: its call fails with the refusal, and no receipt is written
 (sync/push.yaml, Refused). -/
