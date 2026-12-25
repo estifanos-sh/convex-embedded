@@ -4,9 +4,32 @@ use std::path::Path;
 
 use storage::{CHUNK_BYTES, EmbeddedStore, FileStoreInput, StorageError};
 
-use super::corrupt::{SLOT, slot};
 use super::kept::{Fault, operations};
 use crate::fixture::{fresh, minted};
+
+const SLOT: usize = 4096;
+
+fn slot(path: &str, name: &str) -> Result<(String, Vec<u8>), StorageError> {
+    for at in 0..48 {
+        let file = if at == 0 {
+            path.to_owned()
+        } else {
+            format!("{path}-{at}")
+        };
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue;
+        };
+        let named = bytes
+            .get(4..8)
+            .and_then(|len| <[u8; 4]>::try_from(len).ok())
+            .and_then(|len| usize::try_from(u32::from_le_bytes(len)).ok())
+            .and_then(|len| bytes.get(8..8 + len));
+        if named == Some(name.as_bytes()) {
+            return Ok((file, bytes));
+        }
+    }
+    Err(StorageError::Invariant(format!("no slot names {name}")))
+}
 
 /// docs/spec/storage/arenas.md, Bounded: what a cleaning came to once its idle loops owed nothing.
 pub struct Cleaned {

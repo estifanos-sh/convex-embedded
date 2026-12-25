@@ -127,7 +127,6 @@ export const { replicated, revisions } = new Module<typeof schema>({
       spent: "remote query",
       window: "remote query",
     },
-    ctxheavy: { write: "remote mutation" },
     deferred: {
       cancel: "mutation",
       defer: "mutation",
@@ -145,13 +144,6 @@ export const { replicated, revisions } = new Module<typeof schema>({
       post: "mutation",
       voided: "mutation",
     },
-    fieldlog: {
-      below: "remote query",
-      busy: "remote query",
-      control: "remote query",
-      kick: "remote mutation",
-    },
-    folders: { list: "query", nest: "mutation", nestLoose: "mutation", normalized: "mutation" },
     guarded: {
       create: "mutation",
       give: "mutation",
@@ -520,14 +512,6 @@ export const { replicated, revisions } = new Module<typeof schema>({
       wait: "remote action",
     },
     secrets: { default: "mutation", named: "mutation" },
-    sequencer: {
-      control: "remote query",
-      kept: "remote query",
-      lineages: "remote query",
-      mark: "remote mutation",
-      reset: "remote mutation",
-      standing: "remote query",
-    },
     settled: {
       adopt: "mutation",
       approve: "mutation",
@@ -567,14 +551,6 @@ export const { replicated, revisions } = new Module<typeof schema>({
       retitle: "mutation",
       snapshot: "query",
       type: "mutation",
-    },
-    ties: {
-      insert: "mutation",
-      page: "query",
-      remove: "mutation",
-      rows: "query",
-      search: "query",
-      touch: "mutation",
     },
     titles: {
       above: "query",
@@ -617,7 +593,6 @@ export const { replicated, revisions } = new Module<typeof schema>({
       twice: "mutation",
       window: "query",
     },
-    unlanded: { refuse: "mutation" },
     vaults: {
       addLine: "mutation",
       annotate: "mutation",

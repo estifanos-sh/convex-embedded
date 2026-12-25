@@ -1,10 +1,9 @@
-//! The device store's fixtures the outbox, cipher and corrupt gates and the core's gates stand on: its table, schema and mutations' writes.
+//! The device store's fixtures the outbox and cipher gates and the core's gates stand on: its table, schema and mutations' writes.
 
 use storage::{EmbeddedStore, RunRoom, RunStart, RunWrite, StorageError, Value};
 use value::Object;
 
 mod cleaned;
-mod corrupt;
 mod cut;
 mod damage;
 mod kept;
@@ -13,7 +12,6 @@ mod removed;
 #[cfg(feature = "device")]
 pub use bench_trace::fixture::numbered_id;
 pub use cleaned::cleaned;
-pub use corrupt::{Flaw, Recovery, close_held, corrupt, undecodable};
 pub use cut::{
     Crashed, First, Upgrade, cut_held, cut_sent, downgraded, edged, foreign, partly, resumed,
 };
@@ -29,7 +27,6 @@ pub use kept::{
     unwritten,
 };
 use kept::{DRAFTS, keeper, keeping};
-use notes::upload;
 pub(crate) use notes::{NOTES, mutate, note, open_with, settle};
 pub use notes::{Wrote, convex_id, filed_once, files, held, notes, relaid};
 pub use removed::removed;

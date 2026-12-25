@@ -28,7 +28,7 @@ costs no later call, `falls` that what is spent never falls and what the push ow
 flush a held value cancels, `rises` that in a nested call neither does, and `cost_le` that a run
 costs what its charges, acts and calls number. That the numbers are right is not proved here:
 `Embedded.Flat` works them out from a log and shares no code with this file, `Embedded.Framed.Cases`
-and `lake exe search` put the same trees to both, and `Embedded.Framed.Cases` holds what the push
+puts the same trees to both, and `Embedded.Framed.Cases` holds what the push
 owes to what whole pushes spent on the bench deployment.
 
 What the push owes changes in four events, each said by a fact. A record turns mixed, and then

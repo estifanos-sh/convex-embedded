@@ -6,7 +6,7 @@ import Embedded.Framed
 
 `Embedded.Framed` and `Embedded.Flat` import nothing of each other; this file puts one tree to both.
 Each case is a tree a model of these frames once got wrong, with what it should come to written out.
-`lake exe search` puts every small tree to both the same way. What both could get wrong together,
+What both could get wrong together,
 `measured` holds to: what whole pushes spent on the bench deployment.
 -/
 

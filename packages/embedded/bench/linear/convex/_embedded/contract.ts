@@ -119,9 +119,6 @@ const entries = {
     spent: { kind: "query", placement: "remote", visibility: "public" },
     window: { kind: "query", placement: "remote", visibility: "public" },
   },
-  ctxheavy: {
-    write: { kind: "mutation", placement: "remote", visibility: "internal" },
-  },
   deferred: {
     cancel: { kind: "mutation", placement: "replicated", visibility: "public" },
     defer: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -140,18 +137,6 @@ const entries = {
     named: { kind: "query", placement: "replicated", visibility: "public" },
     post: { kind: "mutation", placement: "replicated", visibility: "public" },
     voided: { kind: "mutation", placement: "replicated", visibility: "public" },
-  },
-  fieldlog: {
-    below: { kind: "query", placement: "remote", visibility: "public" },
-    busy: { kind: "query", placement: "remote", visibility: "public" },
-    control: { kind: "query", placement: "remote", visibility: "public" },
-    kick: { kind: "mutation", placement: "remote", visibility: "public" },
-  },
-  folders: {
-    list: { kind: "query", placement: "replicated", visibility: "public" },
-    nest: { kind: "mutation", placement: "replicated", visibility: "public" },
-    nestLoose: { kind: "mutation", placement: "replicated", visibility: "public" },
-    normalized: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   guarded: {
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -573,14 +558,6 @@ const entries = {
       audiences: { vault: "vaults" },
     },
   },
-  sequencer: {
-    control: { kind: "query", placement: "remote", visibility: "public" },
-    kept: { kind: "query", placement: "remote", visibility: "public" },
-    lineages: { kind: "query", placement: "remote", visibility: "public" },
-    mark: { kind: "mutation", placement: "remote", visibility: "public" },
-    reset: { kind: "mutation", placement: "remote", visibility: "public" },
-    standing: { kind: "query", placement: "remote", visibility: "public" },
-  },
   settled: {
     adopt: { kind: "mutation", placement: "replicated", visibility: "public" },
     approve: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -638,14 +615,6 @@ const entries = {
     snapshot: { kind: "query", placement: "replicated", visibility: "public" },
     type: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
-  ties: {
-    insert: { kind: "mutation", placement: "replicated", visibility: "public" },
-    page: { kind: "query", placement: "replicated", visibility: "public" },
-    remove: { kind: "mutation", placement: "replicated", visibility: "public" },
-    rows: { kind: "query", placement: "replicated", visibility: "public" },
-    search: { kind: "query", placement: "replicated", visibility: "public" },
-    touch: { kind: "mutation", placement: "replicated", visibility: "public" },
-  },
   titles: {
     above: { kind: "query", placement: "replicated", visibility: "public" },
     admitted: { kind: "query", placement: "replicated", visibility: "public" },
@@ -686,9 +655,6 @@ const entries = {
     titled: { kind: "query", placement: "replicated", visibility: "public" },
     twice: { kind: "mutation", placement: "replicated", visibility: "public" },
     window: { kind: "query", placement: "replicated", visibility: "public" },
-  },
-  unlanded: {
-    refuse: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   vaults: {
     addLine: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -942,7 +908,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "2bd77a343af347304262fb462631574d56502d13905ca48c4b779e4fa7dd1e59";
+export const moduleGraphHash = "fa67455612a9b5ba9bc260058a740b0403fb36602b6f9f5d38ab2726ef334c8f";
 
 export const schemaHash = "2d28d8736007c8b486d201b91dfaebae6f2bb55498b77b77e3c6897f31905950";
 

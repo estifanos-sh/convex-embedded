@@ -1,9 +1,8 @@
 //! The notes schema: settles, unions, rewrites, holdings, queues and uploads.
 
 use storage::{
-    EmbeddedStore, FileStoreInput, RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects,
-    RunFinish, RunPush, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
-    Value,
+    EmbeddedStore, RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects, RunFinish, RunPush,
+    RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement, Value,
 };
 use value::Object;
 
@@ -133,25 +132,6 @@ pub fn held(store: &EmbeddedStore) -> Result<u64, StorageError> {
         .iter()
         .map(|(_, _, keys, values)| keys + values)
         .sum())
-}
-
-pub(super) fn upload(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
-    let stage = store.stage().open()?;
-    store
-        .stage()
-        .append(stage.stage, format!("file {at}").as_bytes())?;
-    let time = i64::try_from(at).unwrap_or(i64::MAX);
-    store.file().write(
-        stage.stage,
-        FileStoreInput {
-            storage_id: crate::fixture::minted("_storage", at),
-            content_type: None,
-            sha256: None,
-            created_time: time,
-            updated_time: time,
-        },
-    )?;
-    Ok(())
 }
 
 /// The bytes the files of the store at `path` hold: its log, its segments and its outbox.

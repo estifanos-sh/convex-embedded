@@ -63,10 +63,6 @@ const BOUND: Bound = storage::held::BOUND;
 /// of more than `OUTSIDE` writers reaches.
 const OUTSIDE: u32 = 100;
 
-/// The dictionary indexes of the two members an ahead pair writes under, past every band a device's
-/// or an outside writer's is drawn from (docs/spec/sync/peers.yaml, Ahead).
-const AHEAD: u32 = 5_000;
-
 /// The dictionary index of the first re-seed's adoption, past every band another writer's index
 /// is drawn from (docs/spec/fields/log.yaml, Reseeded).
 const ADOPTED: u32 = 10_000;
@@ -715,53 +711,6 @@ impl Deployment {
             .map(|held| held.head.clone())
             .collect();
         self.value = self.render()?;
-        Ok(())
-    }
-
-    /// docs/spec/sync/peers.yaml, Ahead: a member deletes `text` another places at the text's end,
-    /// ahead of it, the delete folded first, with the insert in its fold or, `split`, the next.
-    pub(super) fn ahead(&mut self, text: &str, split: bool) -> Out<()> {
-        self.start()?;
-        let Value::String(shown) = &self.value else {
-            return Err("an ahead pair over a value that is no text".to_owned());
-        };
-        let next = Value::String(format!("{shown}{text}"));
-        let (striker, inserter) = (AHEAD, AHEAD + 1);
-        let writer = Writer::replica("twin ahead inserter");
-        self.writers
-            .insert(striker, Writer::replica("twin ahead striker"));
-        self.writers.insert(inserter, writer);
-        let mut offs = 1;
-        let author = (Author::deployment(Who::Index(inserter)), writer.tie());
-        let placed = self.correction(&next, author, &mut offs)?;
-        let deleted: Vec<Edited> = placed
-            .iter()
-            .map(|edited| Edited {
-                address: edited.address.clone(),
-                ops: edited
-                    .ops
-                    .iter()
-                    .filter_map(|op| match op {
-                        Op::Insert { spans, .. } => Some(Op::Ahead(Box::new(Op::Delete {
-                            spans: spans.clone(),
-                        }))),
-                        _ => None,
-                    })
-                    .collect(),
-            })
-            .collect();
-        let counter = i64::from(self.version);
-        let delete = (striker, counter, deleted, None);
-        let place = (inserter, counter, placed, None);
-        self.named.extend([striker, inserter]);
-        self.version += 1;
-        if split {
-            self.fold(&[delete], false)?;
-            self.version += 1;
-            self.fold(&[place], false)?;
-        } else {
-            self.fold(&[delete, place], false)?;
-        }
         Ok(())
     }
 

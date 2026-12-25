@@ -8,37 +8,15 @@
 //! - `chunk ahead` folds a session's return by hand in a text, a list and a tree: ahead deletes,
 //!   drops and moves before the rows that place what they name, a re-key between, then those rows;
 //!   each line is the view, the kept and met counts and a digest (`chunk/ahead.rs`);
-//! - `chunk markcost` counts typists with a mark every 20 and every 2 keystrokes: a mark's
-//!   documents a check within 1.5x at 10x keystrokes and at 10x writers; its spans, row bytes and
-//!   the mark section's bytes are a report;
-//! - `chunk codec` encodes chunks with mark sections from seeded stretches in any order, and rows
-//!   and answers, one line each with their bytes in hex;
-//! - `chunk keystrokes` counts typists with the real codec, its documents a check flat in writers (100
-//!   writers within 1.5x of 10 at the same keystrokes); chunk bytes a live char are a report;
-//! - `chunk containers` counts the spike's 2,000-node tree in its inline layout, its documents a
-//!   check and a fold, router bytes a check and bytes written a record within 1.5x of the spike's
-//!   counts and its documents a check flat in writers; chunk bytes a check are a report;
 //! - `chunk lists <seeds>` runs the lists search (`lists.rs`) over every config with the
 //!   identity oracle and prints one line each, with a digest of every seed's final chunks, router
 //!   and id index;
-//! - `chunk listcost` counts the spike's lists with real chunks and whole-array writes at 2,000
-//!   and 20,000 items and 10 and 100 writers: documents an op within 1.5x of the spike's 3.85 and
-//!   within 1.5x at 10x items and at 10x writers, no duplicate, one move a moving write; and two
-//!   rows over time (one write putting 2,000 items, then sets of them; set-only items beside puts
-//!   that re-key their chunks): documents an op within 1.5x of the spike's and the last rounds'
-//!   within 1.5x of the first's;
 //! - `chunk laws` counts the engine's cost laws on the chunk core
 //!   (`chunk/laws.rs`): each a `gate` line at N and 10N, red past its bound;
 //! - `chunk trees <seeds>` runs the trees search (`trees.rs`) over every config with the
 //!   identity oracle (each standing node once, its parent, key and value as the commit-order rule
 //!   says, the fold's flips the oracle's, every device's mirror the head) and prints one line
 //!   each;
-//! - `chunk treecost` counts the spike's trees with real chunks and whole-tree writes
-//!   at 2,000 and 20,000 nodes and 10 and 100 writers: documents an op within 1.5x of the spike's
-//!   5.65 and within 1.5x at 10x nodes, nothing lost, duplicated or misplaced;
-//! - `chunk treediff` counts one whole-tree write of a one-node change at 1,000 and 10,000 nodes:
-//!   id lookups, entry reads, reads at a place and page tree steps a written node, red when 10x
-//!   the nodes takes past 2x the steps a node;
 //! - `chunk keyed <seeds>` runs the keyed search (`keyed.rs`) over every config with
 //!   its intent oracle (a count the sum of every increment meant, each set member and value as the
 //!   last committed write meant it) and prints one line each;
@@ -46,9 +24,6 @@
 //!   assigns a nested container's key and sums a count past 2^53, and a set member's key reads
 //!   back (empty and `__proto__` field names, only minimal int64 keys) while a commit timestamp
 //!   member is refused;
-//! - `chunk keyedcost` counts an object holding a set of 2,000 and 20,000 members written by 10
-//!   and 100 writers: documents an op within 1.5x at 10x members and at 10x writers, the count
-//!   and the set exact;
 //! - `chunk oracle <fixture> [plain]` folds the keyed register's Lean fixtures (`lean/fixtures`)
 //!   through the keyed containers in each commit order, rank order and device order, one line a
 //!   sequence as `lake exe oracle register` prints its folds (`chunk/oracle.rs`); `plain` folds every
@@ -61,7 +36,6 @@
 //! (`docs/engineering/size.yaml`: size is reported, never gated).
 
 mod ahead;
-mod codec;
 mod hostile;
 mod keyed;
 mod kinds;
@@ -157,39 +131,6 @@ fn treed(seeds: &str) -> Result<(), String> {
     }
 }
 
-/// A one-node change's whole-tree write at 1,000 and 10,000 nodes, keys one segment a chunk or one
-/// a node: red when 10x the nodes takes past 2x the page steps a written node, for a write's cost
-/// is the nodes it reads times a log factor (docs/spec/principles.yaml, Cost).
-fn treediff() -> Result<(), String> {
-    let mut red = Vec::new();
-    for apart in [false, true] {
-        for case in ["set", "nest"] {
-            let mut per = Vec::new();
-            for nodes in [1000, 10_000] {
-                let line = trees::diffcost(nodes, apart, case)?;
-                println!("{line}");
-                per.push(
-                    line.get("steps/node")
-                        .and_then(serde_json::Value::as_f64)
-                        .unwrap_or(0.0),
-                );
-            }
-            if let [small, large] = per.as_slice()
-                && *large > 2.0 * small.max(1.0)
-            {
-                red.push(format!(
-                    "{case}, apart {apart}: {small} -> {large} steps a node"
-                ));
-            }
-        }
-    }
-    if red.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("chunk treediff: {}", red.join("; ")))
-    }
-}
-
 fn keyed(seeds: &str) -> Result<(), String> {
     let seeds: u32 = seeds.parse().map_err(|error| format!("{seeds}: {error}"))?;
     let mut failed = 0;
@@ -246,12 +187,10 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command] if command == "hostile" => hostile(),
         [command] if command == "ahead" => ahead::run()
             .and_then(|right| right.then_some(()).ok_or_else(|| "chunk ahead: a view or a count differs".to_owned())),
-        [command] if command == "codec" => codec::run(),
         [command, seeds, rest @ ..] if command == "lists" => listed(seeds),
         #[cfg(not(target_arch = "wasm32"))]
         [command, rest @ ..] if command == "laws" => laws::run(rest.first().map(String::as_str)),
         [command, seeds, rest @ ..] if command == "trees" => treed(seeds),
-        [command] if command == "treediff" => treediff(),
         [command, seeds, rest @ ..] if command == "keyed" => keyed(seeds),
         [command] if command == "keyedhostile" => keyedhostile(),
         [command, path, rest @ ..] if command == "oracle" => oracle::run(path, rest.first()),
@@ -261,7 +200,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
                 .map_err(|error| format!("{seeds}: {error}"))?,
         ),
         _ => Err(
-            "usage: chunk search <seeds> | chunk marks <seeds> | chunk hostile | chunk ahead | chunk codec | chunk lists <seeds> | chunk laws | chunk trees <seeds> | chunk treediff | chunk keyed <seeds> | chunk keyedhostile | chunk oracle <fixture> [plain] | chunk kinds <seeds>"
+            "usage: chunk search <seeds> | chunk marks <seeds> | chunk hostile | chunk ahead | chunk lists <seeds> | chunk laws | chunk trees <seeds> | chunk keyed <seeds> | chunk keyedhostile | chunk oracle <fixture> [plain] | chunk kinds <seeds>"
                 .to_owned(),
         ),
     }

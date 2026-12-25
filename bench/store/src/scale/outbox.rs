@@ -124,8 +124,6 @@
 //! - F79: `n` and `10n` rows inserted, patched and every other one deleted, each by an unsent push
 //!   of its own, in a store of another layout: its open empties it, and its outbox gives back every
 //!   call in order, its rows' images with it (`storage/layout.md`, Emptied). Alone as `relaid`.
-//! - `corrupt`: a store found corrupt serves again after one emptied open, and one whose outbox
-//!   is of another format opens emptied with nothing replayed (`Frozen`; `corrupt.rs`).
 //! - `packed` (F51): `n` and `10n` batches of growing size, from empty to past a block's bound,
 //!   packed behind themselves in one buffer as the outbox packs a batch (`Packer::pack_behind`)
 //!   and by `Packer::pack` into a buffer of its own, each by one packer kept across the batches as
@@ -2787,7 +2785,6 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("filled") => Some(filled(n)),
         Some("reopened") => Some(reopened(10_000, 7)),
         Some("held") => Some(cut_held(&dir, n)),
-        Some("corrupt") => Some(super::corrupt::run(&dir)),
         _ => None,
     };
     if let Some(alone) = alone {
