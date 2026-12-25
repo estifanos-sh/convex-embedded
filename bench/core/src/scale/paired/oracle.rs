@@ -6542,6 +6542,12 @@ impl Rooms {
                     .filter_map(|revision| Some(revision.get("revId")?.as_str()?.to_owned()))
                     .collect();
                 self.places[at].insert(place);
+                // docs/spec/runtime/kernel.yaml, Loaded: a keys call still waiting holds every
+                // later mutation in arrival order.
+                let held = self
+                    .pending
+                    .iter()
+                    .any(|pending| pending.at == at && pending.name.starts_with("_embedded/keys:"));
                 self.call(
                     at,
                     "rev:dismiss",
@@ -6554,9 +6560,10 @@ impl Rooms {
                 )?;
                 // A device's own write reads back at once, online and offline
                 // (docs/spec/queries/watches.yaml, OwnWrites).
-                if self
-                    .unsaved_shown(at)
-                    .is_none_or(|shown| shown.iter().any(|(id, _)| *id == rev))
+                if !held
+                    && self
+                        .unsaved_shown(at)
+                        .is_none_or(|shown| shown.iter().any(|(id, _)| *id == rev))
                 {
                     self.failed.push((
                         "called",
