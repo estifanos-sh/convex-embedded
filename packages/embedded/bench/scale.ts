@@ -1243,6 +1243,15 @@ const split = (event: Record<string, unknown>): Record<string, number> => {
 const pulled = (name: string | undefined): boolean =>
   name === "embedded:pull" || name?.startsWith("_embedded/read/") === true;
 
+/** docs/spec/mutations/replay.yaml, Transport: the function `event` logs, a module's transport
+ * named as the push it is. */
+const functionOf = (event: Record<string, unknown>): string => {
+  const name = text(event.identifier) ?? "";
+  return name.startsWith(`${WIRE_SURFACE.transport}/`) && name.endsWith(`:${WIRE_SURFACE.run}`)
+    ? "embedded:push"
+    : name;
+};
+
 /**
  * A read of a page the web demo's space list holds: one write reruns only the pages whose range it
  * falls in, as plain Convex invalidates them, whatever number of pages the list holds.
@@ -1252,7 +1261,7 @@ const LIST_READS = new Set(["_embedded/read/pages:list", "_embedded/read/pages:e
 /** The most reads of a page the list holds after any one push in `events`, a create pushing once. */
 const listRerunsMost = (events: readonly Record<string, unknown>[]): number => {
   const pushes = events
-    .filter((event) => event.identifier === "embedded:push")
+    .filter((event) => functionOf(event) === "embedded:push")
     .map((event) => Number(event.timestamp));
   const after = new Map<number, number>();
   for (const event of events) {
@@ -1443,7 +1452,7 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
         const found = windows.find((one) => one.name === `shapes ${size} ${name} ${arm}`);
         const tally = { runs: 0, unmetered: 0, reads: 0, writes: 0, all: 0, lost: 0, timed: 0 };
         for (const event of events) {
-          const named = text(event.identifier) ?? "";
+          const named = functionOf(event);
           if (unshaped(event) || typeof event.timestamp !== "number") continue;
           if (found === undefined || event.timestamp < found.first || event.timestamp >= found.last)
             continue;
@@ -1580,7 +1589,7 @@ const stampedRows = (events: readonly Record<string, unknown>[]): void => {
     );
     const named = new Map<string, Record<string, unknown>[]>();
     for (const event of inside) {
-      const name = text(event.identifier) ?? "";
+      const name = functionOf(event);
       const bucket = named.get(name);
       if (bucket === undefined) named.set(name, [event]);
       else bucket.push(event);
@@ -3533,7 +3542,7 @@ const pushedRows = (events: readonly Record<string, unknown>[]): void => {
     const ms = events
       .filter(
         (event) =>
-          text(event.identifier) === "embedded:push" &&
+          functionOf(event) === "embedded:push" &&
           !event.occInfo &&
           typeof event.timestamp === "number" &&
           window.first <= event.timestamp &&
