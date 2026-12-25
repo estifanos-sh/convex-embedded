@@ -35,9 +35,10 @@
  * reason}`); to another client's mutation its response alone, with the documents its transaction
  * read and wrote (`spent`). `{"rows": table}` is answered the documents the table holds, and
  * `{"pushes": true}`, `{"chains": true}`, `{"refused": true}`, `{"rejected": true}`,
- * `{"regranted": true}`, `{"decided": true}`, `{"applied": true}` and `{"pulls": true}` what the
- * deployment did so far ({@link Socket.pushes}, {@link Socket.refused}, {@link Socket.rejected},
- * {@link Socket.regranted}, {@link Socket.decided}, {@link Socket.applied}). As Convex's sync worker
+ * `{"regranted": true}`, `{"decided": true}`, `{"forwarded": true}`, `{"applied": true}` and
+ * `{"pulls": true}` what the deployment did so far ({@link Socket.pushes}, {@link Socket.refused},
+ * {@link Socket.rejected}, {@link Socket.regranted}, {@link Socket.decided},
+ * {@link Socket.applied}). As Convex's sync worker
  * does, every transition the core's session is handed starts at the version the one before it
  * ended at: another client's commit reaches that session in its next transition, never by moving
  * the version it stands at unseen. Each `embedded:pull` run is counted by its request's kind, with
@@ -414,6 +415,8 @@ class Socket {
    * sends its next push once the last is answered; a job its push scheduled runs beside it), with
    * the records it carried and those it answered. */
   readonly #pushes: (Counted & { device: string; at: number; since: number | undefined })[] = [];
+  /** The mutation id of each forward a device core's session sent that the deployment ran. */
+  readonly forwarded: string[] = [];
   /** Each forward a device core's session sent that the deployment refused, in order: the seat
    * that sent it, its mutation id, function and arguments, the refusal's code, and the errors its run
    * logged, whole where its caller hears them redacted (docs/spec/errors/redaction.yaml, Redacted). */
@@ -909,6 +912,7 @@ class Socket {
         this.#answered(request, value);
         const refused: unknown = Reflect.get(Object(value), "refused");
         if (refused !== undefined) this.#refuse(request, Reflect.get(Object(refused), "data"));
+        else this.#forwarded(request, value);
       }
       response = {
         success: true,
@@ -1176,6 +1180,13 @@ class Socket {
     "reclaimed",
     "acked",
   ]);
+
+  /** Files a forward the deployment ran ({@link forwarded}); no other request. */
+  #forwarded(request: unknown, value: unknown): void {
+    if (Reflect.get(Object(request), "kind") !== "forward") return;
+    if (Reflect.get(Object(value), "unbound") !== undefined) return;
+    this.forwarded.push(String(Reflect.get(Object(request), "mutationId")));
+  }
 
   /** Files a forward the deployment refused with `data` ({@link refused}); no other request. */
   #refuse(request: unknown, data: unknown): void {
@@ -1644,6 +1655,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "uncarried") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], uncarried: socket.uncarried })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "forwarded") === true) {
+    process.stdout.write(`${JSON.stringify({ frames: [], forwarded: socket.forwarded })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "rejected") === true) {

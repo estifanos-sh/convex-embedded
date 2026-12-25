@@ -192,6 +192,14 @@ impl Socket {
         Ok(answer["uncarried"].as_array().cloned().unwrap_or_default())
     }
 
+    /// The mutation id of each forward a device core sent that the deployment ran so far.
+    pub(super) fn forwarded(&mut self) -> Result<Vec<String>, String> {
+        let answer = self.line(r#"{"forwarded":true}"#)?;
+        Ok((answer["forwarded"].as_array().into_iter().flatten())
+            .filter_map(|each| each.as_str().map(str::to_owned))
+            .collect())
+    }
+
     /// Each record a device core pushed that the deployment refused so far, in order: its seat,
     /// mutation id, function, the ids it minted for the rows it inserted, the refusal's code,
     /// reason and message, the id a `NOT_FOUND` refusal names, and the application's calls of the

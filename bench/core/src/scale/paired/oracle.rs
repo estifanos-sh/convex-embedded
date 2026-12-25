@@ -2226,11 +2226,13 @@ enum Bin {
 }
 
 /// A device's second tab: its provider, whether it signed in to another account than its
-/// device's, and the first of the three watches its view of the page made as its provider.
+/// device's, the account its provider read as it opened, and the first of the three watches its
+/// view of the page made as its provider.
 #[derive(Clone, Copy)]
 struct Tab {
     provider: u32,
     other: bool,
+    account: Option<&'static str>,
     watches: u32,
 }
 
@@ -6593,6 +6595,7 @@ impl Rooms {
                     return Ok(());
                 };
                 let co = self.world.peer(self.co(at))?.user;
+                let account = if other { Some(co) } else { self.account(at) };
                 let token = other.then(|| super::token(co));
                 let peer = self.world.peer_mut(at)?;
                 let arrive = peer.driven.next_call();
@@ -6651,6 +6654,7 @@ impl Rooms {
                 self.tabs[at] = Some(Tab {
                     provider,
                     other,
+                    account,
                     watches,
                 });
             }
@@ -7243,11 +7247,22 @@ impl Rooms {
                 // A tab of the device's own account reads the token the signout empties.
                 let tab = self.tabs[at]
                     .is_some_and(|tab| !tab.other && self.world.unread(at, Some(tab.provider)));
+                // Read already, a tab naming the account signing out names it on, so the signout
+                // ends no call waiting as it, which runs on the tab unless the tab reads the
+                // emptied token too (docs/spec/runtime/kernel.yaml, Gated).
+                let shared = self.tabs[at].is_some_and(|tab| {
+                    tab.account.is_some()
+                        && tab.account == stood
+                        && tab.account == self.account(at)
+                        && !self.world.unread(at, Some(tab.provider))
+                });
                 // A call whose run ended before the move, only its answer held, answers its run's
                 // verdict, whatever the signout ends (docs/spec/runtime/kernel.yaml, Gated,
                 // Released).
                 let held = self.world.peer(at)?.driven.core.held_answers();
                 let saved = self.snapshots()?;
+                self.hand(at)?;
+                let forwarded = self.world.socket.forwarded()?;
                 let mut ran: BTreeMap<u32, Expect> = self
                     .pending
                     .iter()
@@ -7269,12 +7284,20 @@ impl Rooms {
                     excuse,
                     then,
                     bind,
+                    mutation,
                     ..
                 } in self
                     .pending
                     .iter_mut()
                     .filter(|pending| pending.at == at && !held.contains(&pending.call))
                 {
+                    // Its forward run by the deployment already, only the answer on the wire:
+                    // the signout may hear that run's verdict (docs/spec/runtime/kernel.yaml,
+                    // Gated).
+                    let answering = mutation
+                        .as_ref()
+                        .and_then(|laid| self.forwards.get(laid))
+                        .is_some_and(|forward| forwarded.contains(forward));
                     let laid_unread = matches!(bind, Bind::Unread(_));
                     let unnamed = (unread || tab) && laid_unread;
                     // A laid call named as the account signing out ends with it, no other live
@@ -7288,7 +7311,7 @@ impl Rooms {
                                 | Then::Approved { .. }
                                 | Then::Recovered
                         );
-                    if named && matches!(excuse, Excuse::None) {
+                    if named && !shared && !answering && matches!(excuse, Excuse::None) {
                         *excuse = Excuse::Ended;
                         continue;
                     }
