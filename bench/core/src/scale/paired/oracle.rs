@@ -3159,10 +3159,10 @@ impl Rooms {
         then: Then,
     ) -> Result<Option<Value>, String> {
         self.calls += 1;
-        // Made as its device's provider while a tab signed in to another account holds the
-        // store, a replicated mutation waits for its device's account
+        // Made as its device's own account while a tab signed in to another holds the store,
+        // a replicated mutation waits for its device's account
         // (docs/spec/runtime/kernel.yaml, Gated, Admitted).
-        let waits = (self.ousted(at) && laid(name))
+        let waits = (self.ousted(at) && self.own(at) && laid(name))
             .then(|| self.user(at))
             .flatten();
         self.world.foreground(at)?;
