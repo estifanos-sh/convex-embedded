@@ -921,24 +921,38 @@ impl Txn<'_> {
     #[cold]
     #[optimize(size)]
     #[inline(never)]
-    pub(super) fn rev_cut(&self, cut: &Push, now_ms: i64) -> Result<Vec<RowKey>, StorageError> {
+    pub(super) fn rev_cut(&self, cut: &[Push], now_ms: i64) -> Result<Vec<RowKey>, StorageError> {
         let identity = self.identity_key.read();
-        let commit_seq = cut.commit_seq;
-        let rows = self
-            .driver
-            .keys(&mut |keys| keys.dirty_revisions_at(&identity, commit_seq))?;
-        let whole = OnceCell::new();
-        let settling = Subject::new(&cut.mutation_id, None, &whole);
-        let unmade = cut.revision_checkpoints.iter();
-        let unmade = unmade.filter_map(|checkpoint| checkpoint.rev_id.as_deref());
-        self.rev_unmake(unmade, (commit_seq, now_ms), &settling)?;
+        let mut rows = Vec::new();
+        for push in cut {
+            let at = push.commit_seq;
+            rows.extend(
+                self.driver
+                    .keys(&mut |keys| keys.dirty_revisions_at(&identity, at))?,
+            );
+        }
+        let seqs: FxHashSet<i64> = cut.iter().map(|push| push.commit_seq).collect();
+        for push in cut {
+            let whole = OnceCell::new();
+            let settling = Subject::new(&push.mutation_id, None, &whole);
+            let made = push.revision_checkpoints.iter();
+            for rev_id in made.filter_map(|checkpoint| checkpoint.rev_id.as_deref()) {
+                let id = self.rev_local_id(rev_id)?;
+                let moved = self.dirty_updated(REVISIONS, &id)?;
+                let at = moved.filter(|at| seqs.contains(at));
+                let at = at.unwrap_or(push.commit_seq);
+                self.rev_unmake(std::iter::once(rev_id), (at, now_ms), &settling)?;
+            }
+        }
         let refused = crate::types::RemoteSettlementOutcome::Rejected {
             rejection: crate::types::Rejection::Rejected,
             schedules: Vec::new(),
             targets: Vec::new(),
             projections: Vec::new(),
         };
-        self.rev_settle(commit_seq, &refused, now_ms)?;
+        for push in cut {
+            self.rev_settle(push.commit_seq, &refused, now_ms)?;
+        }
         Ok(rows)
     }
 

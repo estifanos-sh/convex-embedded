@@ -660,18 +660,17 @@ impl Txn<'_> {
         &self,
         cut: Vec<(String, crate::store::OriginRecord)>,
     ) -> Result<Vec<crate::types::RowKey>, StorageError> {
-        let mut undone = Vec::new();
         if cut.is_empty() {
-            return Ok(undone);
+            return Ok(Vec::new());
         }
         let (ids, records): (Vec<String>, Vec<_>) = cut.into_iter().unzip();
         self.held_cut(&ids)?;
         let now_ms = crate::clock::millis(self.store().clock.lock().next());
+        let mut pushes = Vec::with_capacity(records.len());
         for record in &records {
-            if let Some(push) = crate::store::cut_push(record)? {
-                undone.extend(self.rev_cut(&push, now_ms)?);
-            }
+            pushes.extend(crate::store::cut_push(record)?);
         }
+        let undone = self.rev_cut(&pushes, now_ms)?;
         for id in ids {
             self.driver.outbox_stage(Frame::Settled(id))?;
         }
