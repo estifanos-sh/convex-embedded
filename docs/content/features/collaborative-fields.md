@@ -6,9 +6,10 @@ description: Collaborative fields are columns you read and write like any other;
 A collaborative field is a column. A query returns it like any other field, and a mutation writes
 it with `ctx.db.insert`, `ctx.db.patch` or `ctx.db.replace`. The schema kind decides only how two
 writers' changes merge: the engine works out what a mutation changed and merges that change with
-everyone else's, so concurrent edits merge instead of overwriting. A value the handler built is
-compared with the field as the handler read it; an argument written whole, as `title` is below, is
-compared with the field as the page last showed it when it made the call.
+everyone else's, so concurrent edits merge instead of overwriting. An argument typed `e.text()` or
+`e.rich()` and written whole, as `title` is below, is compared with the field as the page last
+showed it when it made the call. Every other value, one the handler built or a `v.string()`
+argument written whole, is compared with the field as the handler read it.
 
 ```ts
 const schema = defineEmbeddedSchema({
@@ -25,7 +26,7 @@ const schema = defineEmbeddedSchema({
 });
 
 export const rename = replicated.mutation({
-  args: { id: v.id("documents"), title: v.string() },
+  args: { id: v.id("documents"), title: e.text() },
   handler: async (ctx, { id, title }) => {
     await ctx.db.patch(id, { title });
   },
@@ -86,10 +87,11 @@ from the device's run, the deployment's write stands and the device keeps what i
 
 ### A save that waits must send the text it started from
 
-A mutation called as the user types can send the whole text. When the device runs the call, it
-keeps any change the page has not been shown yet. A call the device cannot run, such as one that
-reads a row it does not hold, runs on the deployment instead. Today that run compares the whole
-text with the deployment's newest text, so it can delete such a change. This is a known fault, and
+A mutation called as the user types can send the whole text in an `e.text()` or `e.rich()`
+argument. When the device runs the call, it keeps any change the page has not been shown yet. A
+call the device cannot run, such as one that reads a row it does not hold, runs on the deployment
+instead. Today that run compares the whole text with the deployment's newest text, so it can delete
+such a change. This is a known fault, and
 sending two texts, as below, avoids it.
 
 A save that waits is different: a debounced save, or one made after an `await`. Say Ana types, and
