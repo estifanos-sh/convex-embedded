@@ -626,7 +626,7 @@ pub(super) enum Act {
     /// passes: each job then due runs (`pages.expire` among them).
     Elapse,
     /// The deployment's scheduler lags its commits, as Convex's does: each job a mutation
-    /// schedules waits until the next quiet runs it.
+    /// schedules waits until the next quiet or launch runs it.
     Lag,
     /// The deployment's stamp moves to a contract no device of the release holds, as a release
     /// whose wire rotates does: each device's next round trip is refused, and it resets its
@@ -10301,6 +10301,7 @@ impl Rooms {
         // docs/spec/runtime/kernel.yaml, Gated).
         let mut landing = 0;
         for at in 0..DEVICES {
+            self.hand(at)?;
             let orphans: Vec<_> = self
                 .orphaned
                 .iter()
@@ -10356,7 +10357,10 @@ impl Rooms {
             landing += orphans
                 .iter()
                 .filter(|(mutation, unread)| {
-                    mutation.is_none_or(|mutation| {
+                    mutation.is_none_or(|laid| {
+                        // A create the deployment decides is kept under the id it was forwarded
+                        // under (docs/spec/storage/outbox.md, Forwarded).
+                        let mutation = self.forwards.get(laid).map_or(laid, String::as_str);
                         !(self.withdrew(at, &Refusal::Call(mutation.to_owned()))
                             || if *unread {
                                 signed_out(mutation)
