@@ -84,16 +84,24 @@ export class Abreast {
     const asked = [...listed.flatMap((text) => (text === undefined ? [] : [text])), ...rest];
     const brought = new Map<QueryRow, Text[]>();
     if (asked.length === 0) return brought;
-    let argued = 0;
-    const answers = await this.bounds.abreast(this.installation.component.chunks.abreast, {
-      ...(writer === undefined ? {} : { writer }),
-      members,
-      texts: asked.slice(0, LIMITS.arrayItems).map(({ asked: { row, ...text } }) => {
-        const bytes = row === undefined ? 0 : DocumentSize.value(row.value);
-        if (argued + bytes > ARGUED) return text;
+    const writers = { ...(writer === undefined ? {} : { writer }), members };
+    let argued = DocumentSize.value(writers);
+    const sent: Asked[] = [];
+    for (const {
+      asked: { row, ...text },
+    } of asked.slice(0, LIMITS.arrayItems)) {
+      argued += DocumentSize.value(text);
+      if (argued > ARGUED) break;
+      const bytes = DocumentSize.value(row);
+      if (row === undefined || argued + bytes > ARGUED) sent.push(text);
+      else {
         argued += bytes;
-        return { ...text, row };
-      }),
+        sent.push({ ...text, row });
+      }
+    }
+    const answers = await this.bounds.abreast(this.installation.component.chunks.abreast, {
+      ...writers,
+      texts: sent,
     });
     for (const [at, { row, name }] of asked.entries()) {
       const read = answers[at] ?? ({ kind: "left", room: "passed" } as const);

@@ -459,12 +459,13 @@ Abreast:
     or the re-seed named is not the one the text stands at, and the index and last folded record
     of each writer named, and it reads no fold of the text's past. A text is read only where the
     bytes the component stores of it and a document's fit what the transaction may still read, and
-    its value fits, a document's bytes kept free, what the crossing may be handed; its answer goes
-    only where it fits what the crossing may still return, kept free alike. A text that does not
-    fit, one the engine refuses for a limit of its own (runtime/limits/transactions.yaml, Memory),
-    and each past the items one array holds (runtime/limits/documents.yaml, Bounds) is answered
-    `left`: `passed` where it was never asked or the crossing brought a text before it, `limit`
-    where it brought none. So a read never fails for a text
+    its value fits, beside what the crossing names of every text it asks and a document's bytes
+    kept free, what the crossing may be handed; its answer goes only where it fits what the
+    crossing may still return, kept free alike. A text that does not fit, one the engine refuses
+    for a limit of its own (runtime/limits/transactions.yaml, Memory), and each the crossing
+    cannot name, past the items one array holds (runtime/limits/documents.yaml, Bounds) or what
+    it may be handed, is answered `left`: `passed` where it was never asked or the crossing
+    brought a text before it, `limit` where it brought none. So a read never fails for a text
     (`lean/Embedded/Abreast.lean`, `fold_serves`, `seed_passes`, `counted_through`,
     `passed_took`, `limit_only`, `skip_free`).
   from: [Sealed, Known, Reduced, principles.Convex, principles.Cost, principles.Authorization]
