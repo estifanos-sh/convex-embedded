@@ -36,7 +36,7 @@ impl Keys {
         let Some((log, named)) = read else {
             // docs/spec/sync/keys.yaml, Trusted, Rooted
             let keyless = !self.rooting(name)
-                && (unfiled
+                && (unfiled && held.is_none_or(|held| !matches!(held.found, Found::Rooted(_)))
                     || held.is_some_and(|held| {
                         matches!(held.found, Found::Unrooted | Found::Refused) && held.read()
                     }));
