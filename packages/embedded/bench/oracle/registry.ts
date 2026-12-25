@@ -814,6 +814,13 @@ export class Registry {
       return answered;
     }, at);
     this.#took(name, false);
+    // docs/spec/mutations/replay.yaml, Transport
+    if (name.endsWith(`:${Transport.RUN}`))
+      this.#cross(
+        name,
+        convexToJson(Registry.value(given)),
+        convexToJson(Registry.value(answered)),
+      );
     return answered;
   }
 

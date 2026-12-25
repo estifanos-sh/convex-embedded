@@ -529,7 +529,7 @@ export class Replay {
    * where the last is one. */
   #cost(records?: readonly Sent[]): void {
     for (const op of this.#registry.costs()) {
-      const push = op.name === App.PUSH;
+      const push = op.name === App.PUSH || op.name === App.RUN;
       for (const line of this.#costs.judge(
         op,
         this.#step,
@@ -1541,38 +1541,34 @@ export class Replay {
           readonly moved?: { readonly from: number; readonly succeeds: string };
         },
       ): Promise<string> => {
-        const answer = await this.#registry
-          .mutation(App.PUSH, {
-            request: {
-              kind: "push",
-              contract: CURRENT_WIRE_CONTRACT_ID,
-              replicaId,
-              replicaRoot: sent.root ?? replicaId,
-              partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-              ...(sent.acked === undefined ? {} : { acked: sent.acked }),
-              ...(epoch === undefined ? {} : { epoch }),
-              ...sent.moved,
-              records: [
-                {
-                  n: `notes:${sent.name ?? "insert"}`,
-                  a: sent.args ?? { key: this.#key() },
-                  c: counter,
-                  k: counter * MINTING * MINTING,
-                  s: "0".repeat(32),
-                  t: EPOCH + counter,
-                  p: new ArrayBuffer(8),
-                  ...(sent.ids === undefined ? {} : { i: sent.ids.join(","), m: MINTING }),
-                },
-              ],
+        const answer = await this.#pushed({
+          kind: "push",
+          contract: CURRENT_WIRE_CONTRACT_ID,
+          replicaId,
+          replicaRoot: sent.root ?? replicaId,
+          partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+          ...(sent.acked === undefined ? {} : { acked: sent.acked }),
+          ...(epoch === undefined ? {} : { epoch }),
+          ...sent.moved,
+          records: [
+            {
+              n: `notes:${sent.name ?? "insert"}`,
+              a: sent.args ?? { key: this.#key() },
+              c: counter,
+              k: counter * MINTING * MINTING,
+              s: "0".repeat(32),
+              t: EPOCH + counter,
+              p: new ArrayBuffer(8),
+              ...(sent.ids === undefined ? {} : { i: sent.ids.join(","), m: MINTING }),
             },
-          })
-          .then(
-            (value) => valueItems(valueField(Registry.value(value), "answers"))[0] ?? null,
-            (error: unknown) => {
-              if (!(error instanceof ConvexError)) throw error;
-              return { outcome: "rejected", error: error.data } satisfies Value;
-            },
-          );
+          ],
+        }).then(
+          (value) => valueItems(valueField(Registry.value(value), "answers"))[0] ?? null,
+          (error: unknown) => {
+            if (!(error instanceof ConvexError)) throw error;
+            return { outcome: "rejected", error: error.data } satisfies Value;
+          },
+        );
         return ["outcome", "code"]
           .map((name) =>
             valueText(
@@ -1710,27 +1706,23 @@ export class Replay {
         p: new ArrayBuffer(8),
       });
       const call = async (records: readonly ReturnType<typeof record>[]): Promise<string> =>
-        await this.#registry
-          .mutation(App.PUSH, {
-            request: {
-              kind: "push",
-              contract: CURRENT_WIRE_CONTRACT_ID,
-              replicaId,
-              replicaRoot: replicaId,
-              partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-              records: [...records],
-            },
-          })
-          .then(
-            (value) =>
-              valueItems(valueField(Registry.value(value), "answers"))
-                .map((answer) => valueText(valueField(answer, "outcome")))
-                .join(" "),
-            (error: unknown) => {
-              if (!(error instanceof ConvexError)) throw error;
-              return `refused ${valueText(valueField(error.data, "code"))}`;
-            },
-          );
+        await this.#pushed({
+          kind: "push",
+          contract: CURRENT_WIRE_CONTRACT_ID,
+          replicaId,
+          replicaRoot: replicaId,
+          partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+          records: [...records],
+        }).then(
+          (value) =>
+            valueItems(valueField(Registry.value(value), "answers"))
+              .map((answer) => valueText(valueField(answer, "outcome")))
+              .join(" "),
+          (error: unknown) => {
+            if (!(error instanceof ConvexError)) throw error;
+            return `refused ${valueText(valueField(error.data, "code"))}`;
+          },
+        );
       const rows = async (): Promise<number> =>
         await this.#store.read(
           this.#store.now,
@@ -1776,28 +1768,24 @@ export class Replay {
       });
       type Sent = ReturnType<typeof record>;
       const call = async (sent: Sent, replayed: boolean): Promise<string> =>
-        await this.#registry
-          .mutation(App.PUSH, {
-            request: {
-              kind: "push",
-              contract: CURRENT_WIRE_CONTRACT_ID,
-              replicaId,
-              replicaRoot: replicaId,
-              partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-              ...(replayed ? { replayed: true as const } : {}),
-              records: [sent],
-            },
-          })
-          .then(
-            (value) =>
-              valueItems(valueField(Registry.value(value), "answers"))
-                .map((answer) => valueText(valueField(answer, "outcome")))
-                .join(" "),
-            (error: unknown) => {
-              if (!(error instanceof ConvexError)) throw error;
-              return `refused ${valueText(valueField(error.data, "code"))}`;
-            },
-          );
+        await this.#pushed({
+          kind: "push",
+          contract: CURRENT_WIRE_CONTRACT_ID,
+          replicaId,
+          replicaRoot: replicaId,
+          partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+          ...(replayed ? { replayed: true as const } : {}),
+          records: [sent],
+        }).then(
+          (value) =>
+            valueItems(valueField(Registry.value(value), "answers"))
+              .map((answer) => valueText(valueField(answer, "outcome")))
+              .join(" "),
+          (error: unknown) => {
+            if (!(error instanceof ConvexError)) throw error;
+            return `refused ${valueText(valueField(error.data, "code"))}`;
+          },
+        );
       const rows = async (): Promise<number> =>
         await this.#store.read(
           this.#store.now,
@@ -2307,7 +2295,47 @@ export class Replay {
     return { answered: queued.length, unstarted };
   }
 
-  /** One `embedded:push` call carrying `record`: each field its answer named unstarted, with the digest of what its row holds. */
+  /** docs/spec/mutations/replay.yaml, Transport: `request` as the device sends it, its record to
+   * the module's transport, answered as the device hears it: a failed call's answer
+   * (sync/push.yaml, Answered), a refused record's from its stub (Resent) and a filed one's from
+   * its ask (mutations/admission.yaml, Asked). */
+  async #pushed(
+    request: {
+      readonly records: readonly Readonly<Record<string, unknown>>[];
+      readonly held?: unknown;
+      readonly [field: string]: unknown;
+    },
+    at?: number,
+  ): Promise<unknown> {
+    const [sent] = request.records;
+    if (sent === undefined) return await this.#registry.mutation(App.PUSH, { request }, at);
+    try {
+      return await this.#registry.mutation(App.RUN, { request }, at);
+    } catch (error) {
+      if (!(error instanceof ConvexError)) throw error;
+      const { embeddedAnswered, embeddedFailed } = record(error.data) ?? {};
+      const { n, c, k, m, s, t, z } = sent;
+      if (embeddedFailed !== undefined) {
+        const stub = { a: {}, n, c, k, m, s, t, z, x: { error: Registry.value(embeddedFailed) } };
+        return await this.#registry.mutation(
+          App.PUSH,
+          { request: { ...request, records: [stub] } },
+          at,
+        );
+      }
+      if (embeddedAnswered === undefined) throw error;
+      const [answer] = valueItems(valueField(Registry.value(embeddedAnswered), "answers"));
+      if (valueText(valueField(answer ?? null, "outcome")) !== "filed") return embeddedAnswered;
+      const { held: _held, records: _records, ...rest } = request;
+      return await this.#registry.mutation(
+        App.PUSH,
+        { request: { ...rest, records: [], asked: [{ counter: c, seed: s }] } },
+        at,
+      );
+    }
+  }
+
+  /** One push call carrying `record`: each field its answer named unstarted, with the digest of what its row holds. */
   async #send(
     record: Sent,
     replica: string,
@@ -2354,7 +2382,7 @@ export class Replay {
         },
       ],
     };
-    const pushed = await this.#registry.mutation(App.PUSH, { request }, at).then(
+    const pushed = await this.#pushed(request, at).then(
       (answer) => ({ answer }),
       (error: unknown) => {
         if (!whole && Push.unread(error)) return { unread: true as const };
