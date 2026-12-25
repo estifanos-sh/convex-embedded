@@ -37,13 +37,6 @@ export class Router {
     return rank;
   }
 
-  entry(inc: Inc): Entry {
-    const entry = this.#entries[this.rank(inc)];
-    if (entry === undefined)
-      throw new EmbeddedInvariantError(`sequence: the router holds no incarnation ${inc}`);
-    return entry;
-  }
-
   cmp(a: Key, b: Key): number {
     const x = a.inc;
     const y = b.inc;

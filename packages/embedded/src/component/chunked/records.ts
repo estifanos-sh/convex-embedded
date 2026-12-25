@@ -33,14 +33,6 @@ export interface Logged {
 export class Records {
   constructor(readonly records: readonly Logged[]) {}
 
-  get first(): number {
-    return this.records[0]?.counter ?? 0;
-  }
-
-  get last(): number {
-    return this.records[this.records.length - 1]?.counter ?? 0;
-  }
-
   static folded(this: void, record: Logged): readonly Edited[] {
     return record.retracted === true ? [] : Records.joined(record.ops, record.correction ?? []);
   }

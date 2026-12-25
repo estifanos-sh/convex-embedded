@@ -13,11 +13,6 @@ export class TableNumber {
   constructor(readonly number: number) {}
 
   /** {@link Spelled} */
-  get length(): number {
-    return Math.ceil(((Writer.width(this.number) + 18) * 8) / 5);
-  }
-
-  /** {@link Spelled} */
   static decode(id: string): number | undefined {
     return TableNumber.parts(id)?.number;
   }

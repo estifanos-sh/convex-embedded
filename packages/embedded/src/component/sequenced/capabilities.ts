@@ -44,10 +44,6 @@ export class Capabilities {
     return new Capabilities(secret);
   }
 
-  get key(): ArrayBuffer | undefined {
-    return this.secret?.caps.slice().buffer;
-  }
-
   get #secret(): Secret {
     if (this.secret === undefined)
       throw new EmbeddedInvariantError("sequencer: no secret before a field");

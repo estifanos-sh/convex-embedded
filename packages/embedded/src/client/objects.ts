@@ -37,10 +37,6 @@ export class Objects {
     return await minting;
   }
 
-  named(url: string): string | undefined {
-    return this.locals.get(url);
-  }
-
   /** {@link Minted} */
   hold(locals: Iterable<string>): void {
     for (const local of locals) this.holders.set(local, (this.holders.get(local) ?? 0) + 1);

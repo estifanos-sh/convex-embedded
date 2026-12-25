@@ -160,11 +160,6 @@ export class Walk {
   }
 
   /** {@link Walked} */
-  declares(name: string): boolean {
-    return this.#fields.has(name);
-  }
-
-  /** {@link Walked} */
   references(value: unknown, kept: (id: string) => boolean = () => true): IdReference[] {
     const found: IdReference[] = [];
     this.#visit(value, [], found, kept);

@@ -105,12 +105,6 @@ export class Reader {
     return this.at === this.message.length;
   }
 
-  /** {@link Encoded} */
-  part(): number {
-    const length = this.count();
-    return this.at + length;
-  }
-
   byte(): number {
     if (this.at >= this.message.length) this.fault("truncated", "a byte");
     return this.message[this.at++];
@@ -314,24 +308,6 @@ export class Reader {
     return values;
   }
 
-  map<T>(read: () => T): Record<string, T> {
-    const count = this.count();
-    const values: Record<string, T> = {};
-    let last: Uint8Array | undefined;
-    for (let index = 0; index < count; index++) {
-      const start = this.at;
-      const key = this.bytes();
-      if (last !== undefined && compareBytes(last, key) >= 0) {
-        this.at = start;
-        this.fault("nonCanonical", "map keys in ascending order");
-      }
-      last = key;
-      this.at = start;
-      put(values, this.str(), read());
-    }
-    return values;
-  }
-
   /** {@link Encoded} */
   value(): ConvexValue {
     return this.nested(0);
@@ -488,13 +464,4 @@ export function put<T>(target: Record<string, T>, key: string, value: T): void {
   } else {
     target[key] = value;
   }
-}
-
-function compareBytes(left: Uint8Array, right: Uint8Array): number {
-  const length = Math.min(left.length, right.length);
-  for (let index = 0; index < length; index++) {
-    const difference = left[index] - right[index];
-    if (difference !== 0) return difference;
-  }
-  return left.length - right.length;
 }

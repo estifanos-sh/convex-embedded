@@ -196,22 +196,6 @@ export class Meter {
     bytesRead: 2 * LIMITS.documentBytes + 4 * LIMITS.componentRowBytes,
   };
 
-  /** {@link Born} */
-  static born(this: void, rows: number, containers: number, bytes: number): Partial<Usage> {
-    return {
-      databaseQueries:
-        rows === 0
-          ? 0
-          : LIMITS.foldIndexRanges +
-            rows * LIMITS.bornIndexRanges +
-            containers * LIMITS.bornContainerIndexRanges,
-      documentsRead: rows * LIMITS.fieldDocumentsRead,
-      bytesRead: bytes + rows * LIMITS.fieldBytesRead,
-      documentsWritten: rows * LIMITS.fieldDocumentsWritten,
-      bytesWritten: 2 * bytes + rows * LIMITS.fieldBytesWritten,
-    };
-  }
-
   /** {@link Replay}, {@link Begun} */
   static readonly START = 2;
 
@@ -435,23 +419,6 @@ export class Meter {
     };
   }
 
-  /** {@link Hold} */
-  static validator(this: void) {
-    return v.object({
-      documentsRead: v.number(),
-      bytesRead: v.number(),
-      databaseQueries: v.number(),
-      documentsWritten: v.number(),
-      bytesWritten: v.number(),
-      functionsScheduled: v.number(),
-      scheduledFunctionArgsBytes: v.number(),
-      filesWritten: v.number(),
-      fileWriteBytes: v.number(),
-      filesRead: v.number(),
-      fileReadBytes: v.number(),
-    });
-  }
-
   static plus(this: void, a: Partial<Usage>, b: Partial<Usage>): Partial<Usage> {
     const sum = { ...a };
     for (const metric of Limit.METRICS) sum[metric] = (a[metric] ?? 0) + (b[metric] ?? 0);
@@ -643,11 +610,6 @@ export class Meter {
         Math.floor(left.bytesWritten / LIMITS.documentBytes),
       ),
     );
-  }
-
-  /** {@link Ranged} */
-  async parts(each: Partial<Usage>): Promise<number> {
-    return this.count(each, Meter.plus(Meter.STEP, this.held));
   }
 
   async count(each: Partial<Usage>, reserve: Partial<Usage>): Promise<number> {

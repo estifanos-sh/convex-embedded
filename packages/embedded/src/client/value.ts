@@ -258,10 +258,6 @@ export class Value {
     return Object.values(value).some((entry) => Value.pending(entry));
   }
 
-  static settled(value: unknown, surface: string): void {
-    if (Value.pending(value)) Value.unsettled(surface);
-  }
-
   private static unsettled(surface: string): never {
     throw new EmbeddedInvalidArgumentError(
       `${surface} cannot contain db.vars.commitTs: Convex takes it only in a mutation's writes, ` +

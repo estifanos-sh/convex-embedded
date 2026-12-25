@@ -53,21 +53,6 @@ export class Stamp {
     return await (await Contract.open(this.db)).stance();
   }
 
-  /** {@link Adopted} */
-  async since(stamp: string): Promise<boolean> {
-    const { row } = await Contract.open(this.db);
-    const version = Stamp.#version(row);
-    return version === stamp || (stamp === Stamp.#version(null) && Stamp.#first(row));
-  }
-
-  static #version(this: void, row: Stood): string {
-    return [
-      row?.wire ?? "",
-      row?.status.kind === "reset" ? "reset" : "",
-      Stamp.#epoch(row) ?? "",
-    ].join("\u0000");
-  }
-
   /** {@link Epoch} */
   static #epoch(this: void, row: Stood): string | undefined {
     return row === null || row.status.kind === "unbegun" ? undefined : row.status.epoch;

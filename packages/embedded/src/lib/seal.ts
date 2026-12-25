@@ -1,6 +1,4 @@
 import { u64 } from "../component/sequenced/bytes";
-import { digest } from "../component/chunked/version";
-import type { Value } from "convex/values";
 import { Hasher, Hex } from "./digest";
 import { Keyed } from "./domain";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
@@ -42,11 +40,6 @@ export class Seal {
   /** {@link Capability} */
   field(name: string, upTo: bigint, disclosed: string): string {
     return `${this.tag(name, upTo, disclosed)}${disclosed}`;
-  }
-
-  /** {@link Capability} */
-  static held(this: void, tag: string, handed: Value): string {
-    return `${tag}${digest(handed)}`;
   }
 
   /** {@link Capability} */

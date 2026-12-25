@@ -112,11 +112,6 @@ export class Embedded {
   }
 
   /** {@link Sourced} */
-  get sourced(): ReadonlySet<string> {
-    return Embedded.cells(this.named);
-  }
-
-  /** {@link Sourced} */
   get named(): Uint8Array {
     return this.held === undefined ? new Uint8Array(0) : Embedded.#decoded(this.held, false).named;
   }

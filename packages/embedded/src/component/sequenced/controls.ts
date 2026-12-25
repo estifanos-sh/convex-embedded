@@ -31,14 +31,6 @@ export class Controls {
     return { code, message, digest };
   }
 
-  /** {@link Wedged}, {@link Control} */
-  static narrowed(this: void, control: Doc<"rowControls"> | null): boolean {
-    return (
-      control?.link.kind === "wedged" ||
-      (control?.link.kind === "linked" && control.link.narrowed !== undefined)
-    );
-  }
-
   async row(table: string, rowId: string): Promise<Doc<"rowControls"> | null> {
     return await this.db
       .query("rowControls")
