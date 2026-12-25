@@ -2275,13 +2275,15 @@ enum Maker {
     Kept,
     /// The refused insert of a split, kept once `from`, the block it split, holds a `rejected`
     /// revision under `mutation` too on page `page`, found by its lineage; `absent`, the id the
-    /// deployment's `NOT_FOUND` refusal named.
+    /// deployment's `NOT_FOUND` refusal named; `emptied`, whether its device's store was emptied
+    /// since the split.
     Split {
         at: usize,
         page: Value,
         from: usize,
         mutation: String,
         absent: Option<String>,
+        emptied: bool,
     },
 }
 
@@ -2303,6 +2305,7 @@ struct Patches {
     page: Value,
     key: String,
     row: String,
+    emptied: bool,
     wanted: BTreeMap<String, (Landed, Vec<usize>)>,
 }
 
@@ -10482,6 +10485,7 @@ impl Rooms {
                     from,
                     mutation,
                     absent,
+                    emptied,
                 } => {
                     let source = self.blocks.get(from).and_then(|from| {
                         let row = lineages
@@ -10509,14 +10513,17 @@ impl Rooms {
                     } else {
                         Landed::Maybe
                     };
-                    sources
+                    let patches = sources
                         .entry((at, named.to_owned(), row.clone()))
                         .or_insert_with(|| Patches {
                             page: page.clone(),
                             key,
                             row,
+                            emptied: false,
                             wanted: BTreeMap::new(),
-                        })
+                        });
+                    patches.emptied |= emptied;
+                    patches
                         .wanted
                         .entry(mutation)
                         .or_insert_with(|| (landed, Vec::new()))
@@ -10530,6 +10537,7 @@ impl Rooms {
                 page,
                 key,
                 row,
+                emptied,
                 wanted,
             } = &mut patches;
             let source = Value::String(row.clone());
@@ -10542,6 +10550,21 @@ impl Rooms {
                 }
                 wanted.is_empty()
             })?;
+            // docs/spec/storage/outbox.md, Rejected: an emptied store may file the source's
+            // refusal under its hosted id, so the page's refusals name it by its key.
+            if *emptied && !wanted.is_empty() {
+                let page = [("id", page.clone())];
+                self.history(at, ("rev:refused", &page), &mut |revision| {
+                    let named = revision.get("value").and_then(|value| value.get("key"));
+                    if let Some(mutation) = revision.get("mutationId").and_then(Value::as_str)
+                        && matches!(wanted.get(mutation), Some((Landed::Maybe, _)))
+                        && named.and_then(Value::as_str) == Some(key.as_str())
+                    {
+                        wanted.remove(mutation);
+                    }
+                    wanted.is_empty()
+                })?;
+            }
             lost.extend(patches.wanted.into_values().flat_map(|(_, blocks)| blocks));
         }
         lost.sort_unstable();
@@ -10973,6 +10996,7 @@ impl Rooms {
                 from,
                 mutation,
                 absent,
+                emptied,
             },
         })
     }
