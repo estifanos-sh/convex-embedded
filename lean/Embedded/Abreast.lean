@@ -71,8 +71,8 @@ first answer.
   once the queue is empty, which a refusal settling last never follows (`late_refusal`); edits
   still recorded (`recording_extends`).
 - A queued edit the deployment answers must be keyed again, or whose writer is retired, on a text
-  the limit holds or a row no page returns, is refused and kept, at that answer or the one that
-  leaves its text out, whichever is later (`refused_kept`). Refused, waiting for chunks to key it
+  the limit holds or a row no page returns, is refused and kept once every held query has answered
+  since without the chunks that key it (`refused_kept`). Refused, waiting for chunks to key it
   against, which never come and hold the push lane (`keyless_strands`).
 - A row at the pair named costs its text no read (`skip_free`); a keystroke costs the chunk state
   and one chunk, and chunks changed since the page subscribed are brought again (`keystrokes`).
@@ -82,11 +82,14 @@ place in the deployment's one history, so of two snapshots the earlier reaches t
 (`Head.run`). A record's index is its writer's counter. Convex sends a transition at or past every
 commit.
 
-Not modelled: a snapshot restore, after which a fold can take a counter a device holds under
-another nonce (docs/spec/fields/merge.yaml, Versioned), as a re-seed's is taken here, and which
-resets no device that only read (docs/spec/sync/drift.yaml, Diverged); the sizes of
-several texts' chunks beyond their order; chunk maps of a re-key; marks; kinds other than text; the
-push, whose fold is an event here.
+Not modelled: two texts both typed whose changes fit one at a time, where every run passes one
+and the page's watch waits for a run that brings both (`passed_advances` is of one text); the
+held queries' answers a refusal waits for (`Tick.unkeyed` is the refusal); a snapshot restore,
+after which a fold can take a counter a device holds under another nonce
+(docs/spec/fields/merge.yaml, Versioned), as a re-seed's is taken here, and which resets no device
+that only read (docs/spec/sync/drift.yaml, Diverged); the sizes of several texts' chunks beyond
+their order; chunk maps of a re-key; marks; kinds other than text; the push, whose fold is an event
+here.
 -/
 
 namespace Embedded.Abreast
@@ -1523,9 +1526,10 @@ inductive Tick where
   | transition (time : Nat)
   /-- The deployment answers one of those edits that it must be keyed again, a re-key having
   deleted the maps its keys name (`embeddedRekey`, docs/spec/fields/merge.yaml, Floor), or its
-  writer is retired. The chunks that would key it are the ones that never fit, so it leaves the
-  queue refused `EMBEDDED_REJECTED`, kept as a rejected revision (`refused_kept`), and each later
-  unsent edit of the row with it, a tick of its own (docs/spec/fields/log.yaml, Unshown). -/
+  writer is retired, and every held query has answered since. The chunks that would key it are
+  the ones that never fit, so it leaves the queue refused `EMBEDDED_REJECTED`, kept as a rejected
+  revision (`refused_kept`), and each later unsent edit of the row with it, a tick of its own
+  (docs/spec/fields/log.yaml, Unshown). -/
   | unkeyed
   /-- The session stops pushing. -/
   | stopped
