@@ -1426,8 +1426,10 @@ class Socket {
     const issuer: unknown = Reflect.get(Object(claims), "iss");
     const subject: unknown = Reflect.get(Object(claims), "sub");
     const expires: unknown = Reflect.get(Object(claims), "exp");
-    // Convex's sync worker refuses a token past its `exp`, the session's identity unmoved.
-    if (typeof expires === "number" && expires * 1000 <= this.#registry.clock)
+    // Convex's sync worker refuses a token past its `exp`, the session's identity unmoved, and
+    // closes the socket after the `AuthError`.
+    if (typeof expires === "number" && expires * 1000 <= this.#registry.clock) {
+      this.closed = { code: Socket.INTERNAL, reason: "AuthError" };
       return [
         JSON.stringify({
           type: "AuthError",
@@ -1436,6 +1438,7 @@ class Socket {
           authUpdateAttempted: true,
         }),
       ];
+    }
     const from = this.#session.identity;
     this.#session.identity = from + 1;
     this.#session.user =
@@ -1523,6 +1526,7 @@ class Socket {
    * mid-session: an `AuthError` at the session's identity version that no token update attempted
    * (docs/spec/sync/auth/switch.yaml, Stale). */
   lapse(): string[] {
+    this.closed = { code: Socket.INTERNAL, reason: "AuthError" };
     return [
       JSON.stringify({
         type: "AuthError",
