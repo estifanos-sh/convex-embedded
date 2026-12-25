@@ -1261,6 +1261,9 @@ impl Txn<'_> {
                         last.insert(record.mutation.id.clone(), record.counter);
                     }
                 }
+                if let Some(&first) = counters.iter().min() {
+                    field.freeze(first);
+                }
                 for (mutation_id, counter) in last {
                     let at = (place.table.clone(), place.row.clone(), place.name.clone());
                     let image = field.image(counter)?;

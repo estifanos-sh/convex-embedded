@@ -921,6 +921,13 @@ impl Field {
     }
 
     /// docs/spec/mutations/revisions.yaml, Shown
+    pub(crate) fn freeze(&mut self, counter: i64) {
+        if let Self::Text(chars) = self {
+            chars.freeze(counter);
+        }
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Shown
     // docs/spec/mutations/revisions.yaml, AfterImage
     pub fn image(&mut self, counter: i64) -> Result<Value, StorageError> {
         if let Some(raw) = self.raw() {
