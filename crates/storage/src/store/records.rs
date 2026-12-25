@@ -30,12 +30,11 @@ use crate::keyspace::revisions::Base;
 use crate::keyspace::table::{Entry, Table};
 use crate::types::{
     ColValue, ColumnDef, FileMetadata, FileSeal, FileState, HostedFile, IdMap, IdMappingContent,
-    IndexDef, Lease, MergeFieldDef, MergeFieldKind, MutationStatus, ORIGIN_FLAG_DISCARDED,
-    ORIGIN_FLAG_QUARANTINED, Origin, OriginCursor, OriginDisposition, OriginKind, OriginRecord,
-    PendingUpload, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePrint, ResultEntry,
-    ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
-    ScheduledJob, ScheduledState, ServedFile, StoreContract, StoreSchema, TableDef, TablePlacement,
-    Unreturned, UploadReceipt,
+    IndexDef, Lease, MergeFieldDef, MergeFieldKind, MutationStatus, Origin, OriginCursor,
+    OriginKind, OriginRecord, PendingUpload, RemoteHeldPage, RemoteMember, RemotePageAttempt,
+    RemotePrint, ResultEntry, ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp, RowHead,
+    RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, ServedFile, StoreContract,
+    StoreSchema, TableDef, TablePlacement, Unreturned, UploadReceipt,
 };
 
 pub(super) const IDENTITY: &str = "identity";
@@ -556,6 +555,7 @@ const QUOTES: [Quotes; 2] = [Quotes::Whole, Quotes::Coded];
 fn origin(kind: OriginKind) -> Vec<Origin> {
     match kind {
         OriginKind::PushEnvelope => vec![Origin::PushEnvelope(queued())],
+        OriginKind::PushCut => vec![Origin::PushCut(queued())],
         OriginKind::CandidatePolicy => vec![Origin::Threshold(7), Origin::Marker],
         OriginKind::RemoteProjection => BRANCHES
             .map(|full| Origin::RemoteProjection {
@@ -642,17 +642,6 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
             contract_id: "contract".to_owned(),
         }])],
     }
-}
-
-fn dispositions() -> [(i64, Vec<u8>); 2] {
-    [ORIGIN_FLAG_QUARANTINED, ORIGIN_FLAG_DISCARDED].map(|flags| {
-        let disposition = OriginDisposition {
-            migration_id: "migration".to_owned(),
-            reason: "reason".to_owned(),
-            prior_payload: (flags == ORIGIN_FLAG_QUARANTINED).then(|| vec![1, 2, 3]),
-        };
-        (flags, disposition.encode())
-    })
 }
 
 fn migration() -> Vec<(String, Vec<u8>)> {
@@ -1355,7 +1344,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         }
         Table::Origin => {
             let mut at = 0_u8;
-            let mut origin_write = |kind: OriginKind, flags: i64, payload: Vec<u8>| {
+            let mut origin_write = |kind: OriginKind, payload: Vec<u8>| {
                 at = at.wrapping_add(1);
                 keys.origin_write(
                     1,
@@ -1367,18 +1356,14 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         } else {
                             super::codec::origin_key(&[TABLE.as_bytes(), &[at]])
                         },
-                        flags,
                         payload,
                     },
                 )
             };
             for kind in OriginKind::ALL {
                 for payload in origin(kind) {
-                    origin_write(kind, 0, payload.encode())?;
+                    origin_write(kind, payload.encode())?;
                 }
-            }
-            for (flags, payload) in dispositions() {
-                origin_write(OriginKind::PushEnvelope, flags, payload)?;
             }
             let push = pushed();
             keys.origin_put(

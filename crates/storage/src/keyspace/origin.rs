@@ -14,13 +14,11 @@ fn record_decode(
     record_key: Vec<u8>,
     bytes: &[u8],
 ) -> Result<OriginRecord, StorageError> {
-    let mut values = Values::new(bytes);
     Ok(OriginRecord {
         identity_key,
         kind,
         record_key,
-        flags: values.int()?,
-        payload: values.bytes()?.to_vec(),
+        payload: Values::new(bytes).bytes()?.to_vec(),
     })
 }
 
@@ -183,9 +181,7 @@ impl Keys<'_> {
             usize::MAX,
             &mut |mut fields, value| {
                 let kind = fields.ordinal()?.cast_signed();
-                let mut values = Values::new(value);
-                values.int()?;
-                visit(kind, values.bytes()?)?;
+                visit(kind, Values::new(value).bytes()?)?;
                 Ok(true)
             },
         )
@@ -199,7 +195,7 @@ impl Keys<'_> {
         self.origin_put(
             generation,
             (&record.identity_key, record.kind, &record.record_key),
-            &|value| value.int(record.flags).bytes(&record.payload),
+            &|value| value.bytes(&record.payload),
         )
     }
 
@@ -274,11 +270,7 @@ impl Keys<'_> {
         crate::Walked::read();
         let kind = OriginKind::RemoteProjection as i64;
         let key = self.origin_key(self.generation, identity, kind, record_key)?;
-        self.decoded(key, |record| {
-            let mut values = Values::new(record);
-            values.int()?;
-            Residue::leading(values.bytes()?)
-        })
+        self.decoded(key, |record| Residue::leading(Values::new(record).bytes()?))
     }
 
     /// docs/spec/storage/lsm.yaml, Point
@@ -334,9 +326,7 @@ impl Keys<'_> {
         let key = self.origin_key(generation, identity, kind, record_key)?;
         let mut decoded = None;
         self.recorded(super::recorded::Slot::Origin, key, &mut |bytes| {
-            let mut values = Values::new(bytes);
-            values.int()?;
-            decoded = Some(decode(values.bytes()?)?);
+            decoded = Some(decode(Values::new(bytes).bytes()?)?);
             Ok(())
         })?;
         Ok(decoded)
@@ -368,10 +358,8 @@ impl Keys<'_> {
         let key = self.origin_key(self.generation, identity, kind, record_key);
         let mut visited = Ok(false);
         self.read_with(key?, &mut |bytes| {
-            let mut values = Values::new(bytes);
-            visited = values
-                .int()
-                .and_then(|_| values.bytes())
+            visited = Values::new(bytes)
+                .bytes()
                 .and_then(|payload| Values::new(payload).bytes())
                 .and_then(|payload| visit(payload).map(|()| true));
         })?;
@@ -398,9 +386,7 @@ impl Keys<'_> {
                 #[cfg(feature = "counters")]
                 crate::FRAMED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mutation_id = record_key(&mut fields)?;
-                let mut values = Values::new(value);
-                values.int()?;
-                visit(mutation_id, values.bytes()?)?;
+                visit(mutation_id, Values::new(value).bytes()?)?;
                 Ok(true)
             },
         )

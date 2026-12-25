@@ -15,8 +15,9 @@ use crate::store::id::Alias;
 use crate::store::revision::{Left, REVISIONS, Subject};
 use crate::store::{
     CommitMutation, CommitOptions, CommitSource, DocWrite, FileMetadata, IdMap, IdMappingContent,
-    ORIGIN_FLAGS_NONE, StorageError, Txn, WriteBatch,
+    StorageError, Txn, WriteBatch,
 };
+use crate::types::Origin;
 use crate::types::{CommitChanges, CommitPush, Forwarded, OriginKind, TablePlacement, Under};
 use value::Value;
 
@@ -369,7 +370,6 @@ impl Outbox<'_> {
                     .collect();
                 txn.queued_laid(&queued)?;
                 let held: FxHashSet<&str> = queued.iter().map(String::as_str).collect();
-                let generation = txn.driver.generation();
                 let (mut cut, mut replays, mut waiting) = (Vec::new(), Vec::new(), Vec::new());
                 let answering = txn.queued_hidden(&queued)?;
                 let skipped = |id: &str| held.contains(id) || carrying.contains(&id);
@@ -382,15 +382,9 @@ impl Outbox<'_> {
                         waiting.push((id, forwarded));
                         continue;
                     }
-                    let record = txn.origin_record_read(
-                        generation,
-                        &identity,
-                        OriginKind::PushEnvelope as i64,
-                        id.as_bytes(),
-                    )?;
-                    match record.filter(|record| record.flags != ORIGIN_FLAGS_NONE) {
-                        Some(record) => cut.push((id, record)),
-                        None => replays.push(id),
+                    match txn.queued_origin(OriginKind::PushCut, id.as_bytes())? {
+                        Some(Origin::PushCut(envelope)) => cut.push((id, envelope)),
+                        _ => replays.push(id),
                     }
                 }
                 let undone = txn.cut_settle(cut)?;
@@ -658,18 +652,16 @@ impl Txn<'_> {
     /// docs/spec/storage/migration.md, Policy
     fn cut_settle(
         &self,
-        cut: Vec<(String, crate::store::OriginRecord)>,
+        cut: Vec<(String, Vec<u8>)>,
     ) -> Result<Vec<crate::types::RowKey>, StorageError> {
         if cut.is_empty() {
             return Ok(Vec::new());
         }
         let mut ids = Vec::with_capacity(cut.len());
         let (mut pushes, mut envelopes) = (Vec::new(), Vec::new());
-        for (id, record) in cut {
-            if let Some(envelope) = crate::store::cut_envelope(&record)? {
-                pushes.push(self.queued_pushed(&id, &envelope)?);
-                envelopes.push(envelope);
-            }
+        for (id, envelope) in cut {
+            pushes.push(self.queued_pushed(&id, &envelope)?);
+            envelopes.push(envelope);
             ids.push(id);
         }
         let mut shows = self.held_cut(&ids)?;

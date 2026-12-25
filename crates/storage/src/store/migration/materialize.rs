@@ -3,9 +3,8 @@ use crate::keyspace::documents::Stored;
 use crate::keyspace::record::{Record, Values};
 use crate::push::Image;
 use crate::store::{
-    DocWrite, FxHashSet, MigrationStep, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
-    OriginCursor, OriginRecord, REVISIONS, RowChangeOp, RowHead, StorageError, TablePlacement, Txn,
-    devices_own, millis, origin_disposition_decode, push_decode, record_mutation,
+    DocWrite, FxHashSet, MigrationStep, OriginCursor, OriginRecord, REVISIONS, RowChangeOp,
+    RowHead, StorageError, TablePlacement, Txn, devices_own, millis, push_decode, record_mutation,
 };
 use crate::types::{CommitSource, Origin, WriteBatch};
 use std::borrow::Cow;
@@ -107,10 +106,6 @@ impl Txn<'_> {
         generation: i64,
         record: &OriginRecord,
     ) -> Result<(), StorageError> {
-        if record.flags & (ORIGIN_FLAG_QUARANTINED | ORIGIN_FLAG_DISCARDED) != 0 {
-            origin_disposition_decode(record)?;
-            return Ok(());
-        }
         let origin = Origin::decode(record.kind, &record.payload)?;
         let previous_identity = self.identity_key.read();
         self.identity_key.write(record.identity_key.as_str().into());
@@ -129,7 +124,8 @@ impl Txn<'_> {
             Origin::PushEnvelope(envelope) => {
                 self.materialize_push_envelope(generation, record, &envelope)
             }
-            Origin::QueuedBase(_)
+            Origin::PushCut(_)
+            | Origin::QueuedBase(_)
             | Origin::Removed { .. }
             | Origin::Unmade
             | Origin::QueuedRuntimes(_)

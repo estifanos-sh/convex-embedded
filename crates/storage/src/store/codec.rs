@@ -1,8 +1,4 @@
-use super::{
-    CommitMutation, CommitOptions, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
-    ORIGIN_FLAGS_NONE, OriginKind, OriginRecord, StorageError, WriteBatch,
-};
-use crate::types::{Origin, OriginDisposition};
+use super::{CommitMutation, CommitOptions, OriginRecord, StorageError, WriteBatch};
 
 pub(super) fn resolve_pending_commit_ts(
     batch: &mut WriteBatch<'_>,
@@ -47,63 +43,6 @@ pub(super) fn resolve_pending_commit_ts(
     Ok(())
 }
 
-pub(super) fn origin_disposition_decode(
-    record: &OriginRecord,
-) -> Result<OriginDisposition, StorageError> {
-    if !matches!(
-        record.flags,
-        ORIGIN_FLAG_QUARANTINED | ORIGIN_FLAG_DISCARDED
-    ) {
-        return Err(StorageError::corrupt(
-            "an origin record",
-            "originated disposition has unsupported flags".to_owned(),
-        ));
-    }
-    let disposition = OriginDisposition::decode(&record.payload)?;
-    if record.flags == ORIGIN_FLAG_QUARANTINED {
-        if disposition.prior_payload.is_none() {
-            return Err(StorageError::corrupt(
-                "an origin record",
-                "quarantine disposition has no retained payload".to_owned(),
-            ));
-        }
-    } else if disposition.prior_payload.is_some() {
-        return Err(StorageError::corrupt(
-            "an origin record",
-            "discarded originated record unexpectedly retained its payload".to_owned(),
-        ));
-    }
-    Ok(disposition)
-}
-
-/// docs/spec/storage/migration.md, Policy
-pub(super) fn cut_envelope(record: &OriginRecord) -> Result<Option<Vec<u8>>, StorageError> {
-    let Some(prior) = origin_disposition_decode(record)?.prior_payload else {
-        return Ok(None);
-    };
-    match Origin::decode(record.kind, &prior)? {
-        Origin::PushEnvelope(envelope) => Ok(Some(envelope)),
-        _ => Ok(None),
-    }
-}
-
-pub(super) fn origin_record_check(record: &OriginRecord) -> Result<(), StorageError> {
-    match record.flags {
-        ORIGIN_FLAGS_NONE => Origin::decode(record.kind, &record.payload).map(|_| ()),
-        ORIGIN_FLAG_QUARANTINED | ORIGIN_FLAG_DISCARDED => {
-            let disposition = origin_disposition_decode(record)?;
-            OriginKind::decode(record.kind)?;
-            disposition.prior_payload.map_or(Ok(()), |prior| {
-                Origin::decode(record.kind, &prior).map(|_| ())
-            })
-        }
-        flags => Err(StorageError::corrupt(
-            "an origin record",
-            format!("unknown originated record flags {flags}; candidate copy stopped"),
-        )),
-    }
-}
-
 pub(super) fn origin_key(parts: &[&[u8]]) -> Vec<u8> {
     origin_spelled(Vec::new(), parts)
 }
@@ -128,7 +67,6 @@ pub(super) fn push_record(
     let inner = measured.size();
     let outer = value::Writer::width(inner as u64) + inner;
     record.written(&|out| {
-        out.i64(ORIGIN_FLAGS_NONE);
         out.count(outer);
         out.count(inner);
         push.encode(out);

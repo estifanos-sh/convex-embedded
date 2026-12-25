@@ -139,6 +139,8 @@ fn pushed_rows(values: &mut Values<'_>) -> Result<Vec<(String, String)>, Storage
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Origin {
     PushEnvelope(Vec<u8>),
+    /// docs/spec/storage/migration.md, Policy
+    PushCut(Vec<u8>),
     Threshold(i64),
     Marker,
     /// docs/spec/sync/pages.yaml, Rejected; docs/spec/sync/peers.yaml, Overlaid
@@ -184,6 +186,7 @@ impl Origin {
     pub(crate) const fn kind(&self) -> OriginKind {
         match self {
             Self::PushEnvelope(_) => OriginKind::PushEnvelope,
+            Self::PushCut(_) => OriginKind::PushCut,
             Self::Threshold(_) | Self::Marker => OriginKind::CandidatePolicy,
             Self::RemoteProjection { .. } => OriginKind::RemoteProjection,
             Self::QueuedBase(_) => OriginKind::QueuedBase,
@@ -228,7 +231,7 @@ impl Origin {
     #[must_use]
     pub(crate) fn columns(&self, record: Record) -> Record {
         match self {
-            Self::PushEnvelope(envelope) => record.bytes(envelope),
+            Self::PushEnvelope(envelope) | Self::PushCut(envelope) => record.bytes(envelope),
             Self::Threshold(commit_seq) => record.flag(true).int(*commit_seq),
             Self::Marker | Self::Unmade => record.flag(false),
             Self::QueuedBase(image) => record.value(image),
@@ -398,6 +401,7 @@ impl Origin {
         let mut values = Values::new(bytes);
         let origin = match OriginKind::decode(kind)? {
             OriginKind::PushEnvelope => Self::PushEnvelope(values.bytes()?.to_vec()),
+            OriginKind::PushCut => Self::PushCut(values.bytes()?.to_vec()),
             OriginKind::CandidatePolicy => {
                 if values.flag()? {
                     Self::Threshold(values.int()?)
@@ -513,35 +517,6 @@ impl Origin {
             standing,
             units: units_read(values)?,
         })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OriginDisposition {
-    pub migration_id: String,
-    pub reason: String,
-    pub prior_payload: Option<Vec<u8>>,
-}
-
-impl OriginDisposition {
-    #[must_use]
-    pub(crate) fn encode(&self) -> Vec<u8> {
-        Record::default()
-            .text(&self.migration_id)
-            .text(&self.reason)
-            .opt_bytes(self.prior_payload.as_deref())
-            .into_bytes()
-    }
-
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
-        let mut values = Values::new(bytes);
-        let disposition = Self {
-            migration_id: values.text()?,
-            reason: values.text()?,
-            prior_payload: values.opt_bytes()?.map(<[u8]>::to_vec),
-        };
-        values.end()?;
-        Ok(disposition)
     }
 }
 

@@ -1288,9 +1288,12 @@ impl Txn<'_> {
         mutation_id: &str,
     ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
-        let kind = OriginKind::PushEnvelope as i64;
         self.driver.keys(&mut |keys| {
-            keys.origin_payload(&identity, kind, mutation_id.as_bytes(), &mut |_| Ok(()))
+            let mut stands = |kind: OriginKind| {
+                let kind = kind as i64;
+                keys.origin_payload(&identity, kind, mutation_id.as_bytes(), &mut |_| Ok(()))
+            };
+            Ok(stands(OriginKind::PushEnvelope)? || stands(OriginKind::PushCut)?)
         })
     }
 

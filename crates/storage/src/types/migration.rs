@@ -36,10 +36,12 @@ pub(crate) enum OriginKind {
     PushShown = 29,
     /// docs/spec/storage/outbox.md, Rejected
     PushReplayed = 30,
+    /// docs/spec/storage/migration.md, Policy
+    PushCut = 31,
 }
 
 impl OriginKind {
-    pub(crate) const ALL: [Self; 18] = [
+    pub(crate) const ALL: [Self; 19] = [
         Self::PushEnvelope,
         Self::CandidatePolicy,
         Self::RemoteProjection,
@@ -58,6 +60,7 @@ impl OriginKind {
         Self::PushLaid,
         Self::PushShown,
         Self::PushReplayed,
+        Self::PushCut,
     ];
 
     /// docs/spec/storage/layout.md, `OriginLog`
@@ -76,6 +79,7 @@ impl OriginKind {
                 | Self::PushLaid
                 | Self::PushShown
                 | Self::PushReplayed
+                | Self::PushCut
         )
     }
 
@@ -109,6 +113,7 @@ impl OriginKind {
             28 => Ok(Self::PushLaid),
             29 => Ok(Self::PushShown),
             30 => Ok(Self::PushReplayed),
+            31 => Ok(Self::PushCut),
             _ => Err(StorageError::corrupt(
                 "an origin record",
                 format!("unknown kind {value}"),
@@ -117,15 +122,11 @@ impl OriginKind {
     }
 }
 
-pub(crate) const ORIGIN_FLAG_QUARANTINED: i64 = 1;
-pub(crate) const ORIGIN_FLAG_DISCARDED: i64 = 2;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OriginRecord {
     pub identity_key: String,
     pub kind: i64,
     pub record_key: Vec<u8>,
-    pub flags: i64,
     pub payload: Vec<u8>,
 }
 
@@ -290,6 +291,7 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
         OriginKind::PushSeals => "push-seals-record",
         OriginKind::PushLaid => "push-waited-record",
         OriginKind::PushReplayed => "push-replayed-record",
+        OriginKind::PushCut => "push-cut-record",
     }
 }
 

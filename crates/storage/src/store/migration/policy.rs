@@ -5,10 +5,10 @@ use crate::keyspace::bootstrap::{CANDIDATE_QUEUE_POLICY_STATE_KEY, DeleteState, 
 use crate::keyspace::record::{Record, Values};
 use crate::push::{Image, Push};
 use crate::store::{
-    MigrationStep, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED, ORIGIN_FLAGS_NONE, OriginCursor,
-    OriginKind, OriginRecord, StorageError, Txn, origin_key, push_decode, record_mutation,
+    MigrationStep, OriginCursor, OriginKind, OriginRecord, StorageError, Txn, origin_key,
+    push_decode, record_mutation,
 };
-use crate::types::{Origin, OriginDisposition};
+use crate::types::Origin;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct QueuePolicyCursor {
@@ -54,56 +54,24 @@ pub(crate) const QUEUE_POLICY_PAGE_SIZE: usize = 256;
 const SCHEDULE: &[u8] = b"schedule";
 const LOCAL: &[u8] = b"local";
 
-#[derive(Clone, Copy)]
-pub(crate) struct Disposition<'a> {
-    pub(crate) migration_id: &'a str,
-    pub(crate) reason: &'a str,
-    pub(crate) discard: bool,
-}
-
 impl Txn<'_> {
-    pub(crate) fn migration_record_disposition_write(
+    /// docs/spec/storage/migration.md, Policy
+    fn queue_policy_cut(
         &self,
         generation: i64,
-        identity_key: &str,
-        kind: i64,
-        record_key: &[u8],
-        disposition: Disposition<'_>,
+        (identity, mutation_id): (&str, &[u8]),
+        envelope: Vec<u8>,
     ) -> Result<(), StorageError> {
-        let Disposition {
-            migration_id,
-            reason,
-            discard,
-        } = disposition;
-        let record = self
-            .origin_record_read(generation, identity_key, kind, record_key)?
-            .ok_or_else(|| StorageError::Invariant("originated record is missing".to_owned()))?;
-        if record.flags != ORIGIN_FLAGS_NONE {
-            return Err(StorageError::Invariant(
-                "originated record already has a disposition".to_owned(),
-            ));
-        }
-        let flags = if discard {
-            ORIGIN_FLAG_DISCARDED
-        } else {
-            ORIGIN_FLAG_QUARANTINED
-        };
-        OriginKind::decode(kind)?;
-        let payload = OriginDisposition {
-            migration_id: migration_id.to_owned(),
-            reason: reason.to_owned(),
-            prior_payload: (!discard).then_some(record.payload),
-        }
-        .encode();
-        self.origin_record_write(
+        self.driver.keys(&mut |keys| {
+            let kind = OriginKind::PushEnvelope as i64;
+            keys.origin_delete(generation, identity, kind, mutation_id)
+        })?;
+        self.origin_write_for_generation_identity(
             generation,
-            &OriginRecord {
-                identity_key: identity_key.to_owned(),
-                kind,
-                record_key: record_key.to_vec(),
-                flags,
-                payload,
-            },
+            identity,
+            OriginKind::PushCut,
+            mutation_id,
+            &Origin::PushCut(envelope).encode(),
         )
     }
 
@@ -252,9 +220,7 @@ impl Txn<'_> {
         let page = self.origin_page_read(generation, &cursor.origin, QUEUE_POLICY_PAGE_SIZE)?;
         let mut thresholds = BTreeMap::new();
         for record in &page {
-            if record.kind != OriginKind::PushEnvelope as i64
-                || record.flags & (ORIGIN_FLAG_QUARANTINED | ORIGIN_FLAG_DISCARDED) != 0
-            {
+            if record.kind != OriginKind::PushEnvelope as i64 {
                 continue;
             }
             let mut push = envelope_decode(record)?;
@@ -323,9 +289,10 @@ impl Txn<'_> {
             self.queue_policy_phase_write(PolicyState::Apply)?;
             return Ok(false);
         };
-        for record in page.iter().filter(|record| {
-            record.flags == ORIGIN_FLAGS_NONE && record.kind == OriginKind::PushEnvelope as i64
-        }) {
+        for record in page
+            .iter()
+            .filter(|record| record.kind == OriginKind::PushEnvelope as i64)
+        {
             let Some(threshold) =
                 self.queue_policy_threshold_read(generation, &record.identity_key)?
             else {
@@ -393,18 +360,22 @@ impl Txn<'_> {
             return Ok(false);
         };
         self.atomic(|| {
-            for record in page
-                .iter()
-                .filter(|record| record.flags == ORIGIN_FLAGS_NONE)
-            {
+            for record in &page {
                 let Some(threshold) =
                     self.queue_policy_threshold_read(generation, &record.identity_key)?
                 else {
                     continue;
                 };
-                let selected = match Origin::decode(record.kind, &record.payload)? {
-                    Origin::PushEnvelope(envelope) => {
-                        push_decode(record_mutation(record)?, &envelope)?.commit_seq >= threshold
+                match Origin::decode(record.kind, &record.payload)? {
+                    Origin::PushEnvelope(envelope)
+                        if push_decode(record_mutation(record)?, &envelope)?.commit_seq
+                            >= threshold =>
+                    {
+                        self.queue_policy_cut(
+                            generation,
+                            (&record.identity_key, &record.record_key),
+                            envelope,
+                        )?;
                     }
                     Origin::Marker => {
                         self.queue_policy_forget(
@@ -412,23 +383,8 @@ impl Txn<'_> {
                             &record.identity_key,
                             &record.record_key,
                         )?;
-                        false
                     }
-                    _ => false,
-                };
-                if selected {
-                    self.migration_record_disposition_write(
-                        generation,
-                        &record.identity_key,
-                        record.kind,
-                        &record.record_key,
-                        Disposition {
-                            migration_id: "__embedded_queue_contract__",
-                            reason:
-                                "queued mutation depends on state rejected by the target contract",
-                            discard: false,
-                        },
-                    )?;
+                    _ => {}
                 }
             }
             self.queue_policy_cursor_write(&next, None)

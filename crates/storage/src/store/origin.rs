@@ -1,4 +1,4 @@
-use super::{ORIGIN_FLAGS_NONE, OriginKind, RowHead, StorageError, Txn, origin_key};
+use super::{OriginKind, RowHead, StorageError, Txn, origin_key};
 use crate::keyspace::counts::Count;
 use crate::keyspace::record::Record;
 use crate::push::{Image, Insert, Push, Runtime, Unset};
@@ -38,7 +38,7 @@ impl Txn<'_> {
         payload: &[u8],
     ) -> Result<(), StorageError> {
         self.origin_put_for(generation, (identity_key, kind, record_key), &|value| {
-            value.int(ORIGIN_FLAGS_NONE).bytes(payload)
+            value.bytes(payload)
         })
     }
 
@@ -108,9 +108,7 @@ impl Txn<'_> {
         origin: &Origin,
     ) -> Result<(), StorageError> {
         self.origin_put(origin.kind(), record_key, &|value| {
-            value
-                .int(ORIGIN_FLAGS_NONE)
-                .nested(&|payload| origin.columns(payload))
+            value.nested(&|payload| origin.columns(payload))
         })
     }
 

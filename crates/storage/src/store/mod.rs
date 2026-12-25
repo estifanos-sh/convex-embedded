@@ -15,14 +15,14 @@ use crate::types::{
     AuthoritativeApplyResult, AuthoritativeRow, ColValue, CommitMutation, CommitOptions,
     CommitResult, CommitSource, DeleteIn, DocWrite, FileMetadata, FileSeal, FileState,
     FileStoreInput, HostedFile, IdMap, IdMappingContent, Lease, MigrationCandidate, MigrationStep,
-    MutationRecord, MutationStatus, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED, OriginCursor,
-    OriginKind, OriginRecord, Page, PendingDownload, PendingUpload, Queued, ReadSpec, RemoteFile,
-    RemoteFileState, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
-    RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, RemoteWork, ResultEntry, ResultSince,
-    RevKey, RevState, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob,
-    ScheduledState, ServedFile, StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim,
-    UploadClaims, UploadLeaseWrite, UploadPlace, UploadReceipt, WriteBatch,
+    MutationRecord, MutationStatus, OriginCursor, OriginKind, OriginRecord, Page, PendingDownload,
+    PendingUpload, Queued, ReadSpec, RemoteFile, RemoteFileState, RemoteHeldPage, RemoteMember,
+    RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
+    RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
+    RemoteSettlementWriteResult, RemoteWork, ResultEntry, ResultSince, RevKey, RevState,
+    RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, ServedFile,
+    StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim, UploadClaims,
+    UploadLeaseWrite, UploadPlace, UploadReceipt, WriteBatch,
 };
 
 mod batch;
@@ -89,7 +89,6 @@ const SCHEMA_SIGNATURE_KEY: &str = "schema_signature";
 const SCHEMA_MANIFEST_KEY: &str = "schema_manifest";
 const STORE_META_IDENTITY: &str = "";
 const IDENTITY_STATE_META: &str = "identity_state";
-const ORIGIN_FLAGS_NONE: i64 = 0;
 fn contract_matches_current_layout(contract: &StoreContract) -> bool {
     contract.has_exact_current_layout()
 }
@@ -238,9 +237,6 @@ fn durable_doc_data(table: &TableDef, data: value::Value) -> value::Value {
 pub(crate) mod codec;
 mod migration;
 
-use codec::{
-    cut_envelope, origin_disposition_decode, origin_key, origin_record_check, push_decode,
-    push_record, record_mutation, resolve_pending_commit_ts,
-};
+use codec::{origin_key, push_decode, push_record, record_mutation, resolve_pending_commit_ts};
 
 use crate::types::Ident;

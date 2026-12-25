@@ -13,8 +13,8 @@ use crate::keyspace::replicas::ReplicaRecord;
 use crate::keyspace::table::Table;
 use crate::store::{
     IDENTITY_STATE_META, MigrationStep, OriginCursor, REVISIONS, StorageError, TablePlacement, Txn,
-    origin_record_check,
 };
+use crate::types::Origin;
 
 const COPY_PAGE: usize = 64;
 
@@ -81,7 +81,7 @@ impl Txn<'_> {
             });
         }
         for record in &page {
-            origin_record_check(record)?;
+            Origin::decode(record.kind, &record.payload)?;
         }
         let Some(last) = page.last() else {
             return Ok(MigrationStep {
