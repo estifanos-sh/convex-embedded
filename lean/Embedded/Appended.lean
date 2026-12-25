@@ -38,8 +38,8 @@ carries its record's seed, so a counter already filed answers its receipt.
 - `receipts_next`, `filed_order`: the deployment files counters in order, each once.
 - `queue_bound`: a session's queue never holds more than Convex's 1,000 mutations, so no reconnect
   meets a 1013 for its backlog.
-- `stub_isolated`, `stub_head`: a stub goes only for the first unanswered record after an untyped
-  failure met it alone on its session.
+- `stub_isolated`, `stub_head`: an untyped failure's stub goes only for the first unanswered
+  record after that failure met it alone on its session.
 - `mode_resent`: each step's move of the device's mode is the step of `Resent` its event names.
 - `held_rejoins`: after a reset's refusal the device is in no mode whose session holds no query
   subscription, so the identity read that ends the refusal is asked.
@@ -200,12 +200,20 @@ def adv : Resent.State → Resent.Input → Resent.State
   | .Stubbed, .Untyped => .Ended
   | .Prepared, .Untyped => .Isolated
   | .Isolated, .Untyped => .Stubbed
+  | .Unfiled, .Untyped => .Stubbed
+  | .Reasked, .Untyped => .Alone
   | .Unloaded m g, .Untyped => .Unloaded m g
   | .Named _, .Untyped => .Alone
+  | .Piped, .Failed | .Alone, .Failed | .Prepared, .Failed | .Isolated, .Failed
+  | .Named _, .Failed => .Unfiled
+  | m, .Failed => m
+  | .Piped, .Filed | .Alone, .Filed | .Prepared, .Filed | .Isolated, .Filed
+  | .Named _, .Filed => .Reasked
+  | m, .Filed => m
   | .Piped, .Stale | .Alone, .Stale | .Named _, .Stale => .Prepared
   | m, .Stale => m
   | m, .Again => m
-  | .Alone, .Held | .Stubbed, .Held => .Piped
+  | .Alone, .Held | .Stubbed, .Held | .Unfiled, .Held | .Reasked, .Held => .Piped
   | .Isolated, .Held => .Prepared
   | m, .Held => m
   | .Piped, .Reseal g | .Alone, .Reseal g | .Prepared, .Reseal g | .Isolated, .Reseal g
@@ -297,7 +305,9 @@ inductive Step : Sys → Label → Sys → Prop where
   | done (c : Call) : c ∈ s.inbox → c.load = .other → Step s .answer (take s c .done)
   | stubbed (j x : Nat) : ⟨s.next, .stub, j, x⟩ ∈ s.inbox →
       Step s .refuse (take (file s .stubbed) ⟨s.next, .stub, j, x⟩ (.filed .stubbed))
-  /-- The handler throws, a Convex limit among it: its writes roll back and the refusal is filed. -/
+  /-- The handler throws, a Convex limit among it: its writes roll back and the refusal is filed.
+  The push fails that call and the record's stub files it (`Line.lean`); here the two are one
+  step. -/
   | thrown (j x : Nat) : ⟨s.next, .record, j, x⟩ ∈ s.inbox →
       Step s .refuse (take (file s .refused) ⟨s.next, .record, j, x⟩ (.filed .refused))
   /-- A pure record appends its log row, reading on its stale snapshot. -/
@@ -913,7 +923,7 @@ theorem held_rejoins (m : Resent.State) (h : m ≠ .Ended) :
   cases m <;> first | exact absurd rfl h | simp [adv]
 
 theorem adv_stub (h : adv m i = .Stubbed) (hn : m ≠ .Stubbed) :
-    (m = .Alone ∨ m = .Isolated) ∧ i = .Untyped := by
+    (m = .Alone ∨ m = .Isolated ∨ m = .Unfiled) ∧ i = .Untyped := by
   cases m <;> cases i <;> simp only [adv] at h <;> (try split at h) <;> simp_all
 
 theorem label_reseal (hs : Step B kind growth s l t) (g : Nat) :
@@ -931,6 +941,20 @@ theorem label_stale (hs : Step B kind growth s l t) : l ≠ .device (some .Stale
     rcases blame_is s with k | k | k <;> rw [k] at e <;> cases e
   | _ => intro e; cases e
 
+theorem label_failed (hs : Step B kind growth s l t) : l ≠ .device (some .Failed) := by
+  cases hs with
+  | closed _ =>
+    intro e; simp only [Label.device.injEq, Option.some.injEq] at e
+    rcases blame_is s with k | k | k <;> rw [k] at e <;> cases e
+  | _ => intro e; cases e
+
+theorem label_filed (hs : Step B kind growth s l t) : l ≠ .device (some .Filed) := by
+  cases hs with
+  | closed _ =>
+    intro e; simp only [Label.device.injEq, Option.some.injEq] at e
+    rcases blame_is s with k | k | k <;> rw [k] at e <;> cases e
+  | _ => intro e; cases e
+
 theorem resent_prepared (h : Resent.Step m i .Prepared) (hm : m ≠ .Prepared) (hi : m ≠ .Isolated) :
     i = .Stale := by
   cases h <;> first | rfl | exact absurd rfl hm | exact absurd rfl hi
@@ -938,29 +962,43 @@ theorem resent_prepared (h : Resent.Step m i .Prepared) (hm : m ≠ .Prepared) (
 theorem resent_isolated (h : Resent.Step m i .Isolated) (hm : m ≠ .Isolated) : m = .Prepared := by
   cases h <;> first | rfl | exact absurd rfl hm
 
+theorem resent_unfiled (h : Resent.Step m i .Unfiled) (hm : m ≠ .Unfiled) : i = .Failed := by
+  cases h <;> first | rfl | exact absurd rfl hm
+
+theorem resent_reasked (h : Resent.Step m i .Reasked) (hm : m ≠ .Reasked) : i = .Filed := by
+  cases h <;> first | rfl | exact absurd rfl hm
+
 theorem resent_unloaded (h : Resent.Step m i (.Unloaded a g)) (hm : ∀ a g, m ≠ .Unloaded a g) :
     ∃ g, i = .Reseal g := by
   cases h <;> first | exact ⟨_, rfl⟩ | exact absurd rfl (hm _ _)
 
 theorem step_unprepared (hs : Step B kind growth s l t)
-    (hm : s.mode ≠ .Prepared ∧ s.mode ≠ .Isolated ∧ ∀ a g, s.mode ≠ .Unloaded a g) :
-    t.mode ≠ .Prepared ∧ t.mode ≠ .Isolated ∧ ∀ a g, t.mode ≠ .Unloaded a g := by
-  obtain ⟨hd, hn⟩ := mode_resent B kind growth hs hm.2.2
+    (hm : s.mode ≠ .Prepared ∧ s.mode ≠ .Isolated ∧ s.mode ≠ .Unfiled ∧ s.mode ≠ .Reasked ∧
+      ∀ a g, s.mode ≠ .Unloaded a g) :
+    t.mode ≠ .Prepared ∧ t.mode ≠ .Isolated ∧ t.mode ≠ .Unfiled ∧ t.mode ≠ .Reasked ∧
+      ∀ a g, t.mode ≠ .Unloaded a g := by
+  obtain ⟨hp, hi, hu, hr, hl⟩ := hm
+  obtain ⟨hd, hn⟩ := mode_resent B kind growth hs hl
   by_cases e : ∃ i, l = .device (some i)
   · obtain ⟨i, rfl⟩ := e
     have k := hd i rfl
-    refine ⟨fun ht => ?_, fun ht => ?_, fun a g ht => ?_⟩ <;> rw [ht] at k
-    · exact label_stale B kind growth hs (by rw [resent_prepared k hm.1 hm.2.1])
-    · exact hm.1 (resent_isolated k hm.2.1)
-    · obtain ⟨g, rfl⟩ := resent_unloaded k hm.2.2
+    refine ⟨fun ht => ?_, fun ht => ?_, fun ht => ?_, fun ht => ?_, fun a g ht => ?_⟩ <;>
+      rw [ht] at k
+    · exact label_stale B kind growth hs (by rw [resent_prepared k hp hi])
+    · exact hp (resent_isolated k hi)
+    · exact label_failed B kind growth hs (by rw [resent_unfiled k hu])
+    · exact label_filed B kind growth hs (by rw [resent_reasked k hr])
+    · obtain ⟨g, rfl⟩ := resent_unloaded k hl
       exact label_reseal B kind growth hs g rfl
-  · rw [hn (fun i e' => e ⟨i, e'⟩)]; exact hm
+  · rw [hn (fun i e' => e ⟨i, e'⟩)]; exact ⟨hp, hi, hu, hr, hl⟩
 
-/-- `docs/spec/sync/push.yaml, Resent`: no step of this model answers stale or reseal, so its device
-never prepares a record first, sends one so prepared alone, nor waits to seal one again
-(`Resealed.lean` models that wait). -/
+/-- `docs/spec/sync/push.yaml, Resent`: no step of this model answers stale, reseal, failed or
+filed, so its device never prepares a record first, sends one so prepared alone, waits to seal one
+again (`Resealed.lean` models that wait), nor holds a refusal to stub or a filed counter to ask
+(`Line.lean` models those). -/
 theorem reach_unprepared (h : Reach B kind growth s) :
-    s.mode ≠ .Prepared ∧ s.mode ≠ .Isolated ∧ ∀ a g, s.mode ≠ .Unloaded a g := by
+    s.mode ≠ .Prepared ∧ s.mode ≠ .Isolated ∧ s.mode ≠ .Unfiled ∧ s.mode ≠ .Reasked ∧
+      ∀ a g, s.mode ≠ .Unloaded a g := by
   induction h with
   | init => simp [init]
   | step _ hs ih => exact step_unprepared B kind growth hs ih
@@ -983,12 +1021,14 @@ theorem stub_isolated (h : Reach B kind growth s) (hs : Step B kind growth s l t
   | answered r o =>
     rw [answered_mode] at ht; cases ht
   | failed r _ hr he hl hf =>
-    have am := (adv_stub ht hn).1.resolve_right (reach_unprepared B kind growth h).2.1
+    have u := reach_unprepared B kind growth h
+    have am := (adv_stub ht hn).1.resolve_right (not_or.mpr ⟨u.2.1, u.2.2.1⟩)
     obtain ⟨l1, l2, l3⟩ := i.lone (Or.inl am)
     rw [alone am] at l1 l2 l3
     exact ⟨am, rfl, Or.inr ⟨r, hr, l3 r hr (by simp [cur, he]), hf⟩, l1, l2, l3⟩
   | closed _ =>
-    have am := (adv_stub ht hn).1.resolve_right (reach_unprepared B kind growth h).2.1
+    have u := reach_unprepared B kind growth h
+    have am := (adv_stub ht hn).1.resolve_right (not_or.mpr ⟨u.2.1, u.2.2.1⟩)
     have ai := (adv_stub ht hn).2
     obtain ⟨l1, l2, l3⟩ := i.lone (Or.inl am)
     rw [alone am] at l1 l2 l3

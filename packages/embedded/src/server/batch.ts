@@ -8,7 +8,6 @@ import { Inserts } from "./inserts";
 import { Packed } from "./packed";
 import { Paged, pagedValidator } from "./paged";
 import { Crossed } from "./crossed";
-import { sessionValidator } from "./session";
 import {
   answeredEffectsValidator,
   answerValidator,
@@ -577,21 +576,6 @@ export const pushAnswerValidator = () =>
     }),
   });
 export type PushAnswer = Infer<ReturnType<typeof pushAnswerValidator>>;
-/** {@link Hold} */
-export const routedAnswerCrossing = new Crossed(pushAnswerValidator);
-/** {@link Hold} */
-export const routedValidator = () =>
-  v.object({
-    push: pushValidator().omit("records"),
-    /** {@link Batch} */
-    record: crossedValidator(),
-    session: v.optional(sessionValidator()),
-    /** docs/spec/errors/codes.yaml, Forged */
-    token: v.string(),
-  });
-export type Routed = Infer<ReturnType<typeof routedValidator>>;
-/** {@link Hold} */
-export const routedCrossing = new Crossed(routedValidator);
 
 /**
  * What a device's record of a replicated mutation carries to the mutation's transport, the key of

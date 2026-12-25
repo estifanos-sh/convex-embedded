@@ -6,6 +6,8 @@ inductive State where
   | Piped
   | Alone
   | Stubbed
+  | Unfiled
+  | Reasked
   | Ended
   | Prepared
   | Isolated
@@ -16,6 +18,8 @@ inductive State where
 inductive Input where
   | Answered
   | Untyped
+  | Failed
+  | Filed
   | Again
   | Held
   | Stale
@@ -28,6 +32,10 @@ inductive Step : State → Input → State → Prop where
       Step .Piped .Answered .Piped
   | Piped_Untyped_Alone :
       Step .Piped .Untyped .Alone
+  | Piped_Failed_Unfiled :
+      Step .Piped .Failed .Unfiled
+  | Piped_Filed_Reasked :
+      Step .Piped .Filed .Reasked
   | Piped_Again_Piped :
       Step .Piped .Again .Piped
   | Piped_Held_Piped :
@@ -40,6 +48,10 @@ inductive Step : State → Input → State → Prop where
       Step .Alone .Answered .Piped
   | Alone_Untyped_Stubbed :
       Step .Alone .Untyped .Stubbed
+  | Alone_Failed_Unfiled :
+      Step .Alone .Failed .Unfiled
+  | Alone_Filed_Reasked :
+      Step .Alone .Filed .Reasked
   | Alone_Again_Alone :
       Step .Alone .Again .Alone
   | Alone_Held_Piped :
@@ -52,6 +64,10 @@ inductive Step : State → Input → State → Prop where
       Step .Prepared .Answered .Piped
   | Prepared_Untyped_Isolated :
       Step .Prepared .Untyped .Isolated
+  | Prepared_Failed_Unfiled :
+      Step .Prepared .Failed .Unfiled
+  | Prepared_Filed_Reasked :
+      Step .Prepared .Filed .Reasked
   | Prepared_Again_Prepared :
       Step .Prepared .Again .Prepared
   | Prepared_Held_Prepared :
@@ -62,6 +78,10 @@ inductive Step : State → Input → State → Prop where
       Step .Isolated .Answered .Piped
   | Isolated_Untyped_Stubbed :
       Step .Isolated .Untyped .Stubbed
+  | Isolated_Failed_Unfiled :
+      Step .Isolated .Failed .Unfiled
+  | Isolated_Filed_Reasked :
+      Step .Isolated .Filed .Reasked
   | Isolated_Again_Isolated :
       Step .Isolated .Again .Isolated
   | Isolated_Held_Prepared :
@@ -76,6 +96,22 @@ inductive Step : State → Input → State → Prop where
       Step .Stubbed .Again .Stubbed
   | Stubbed_Held_Piped :
       Step .Stubbed .Held .Piped
+  | Unfiled_Answered_Piped :
+      Step .Unfiled .Answered .Piped
+  | Unfiled_Untyped_Stubbed :
+      Step .Unfiled .Untyped .Stubbed
+  | Unfiled_Again_Unfiled :
+      Step .Unfiled .Again .Unfiled
+  | Unfiled_Held_Piped :
+      Step .Unfiled .Held .Piped
+  | Reasked_Answered_Piped :
+      Step .Reasked .Answered .Piped
+  | Reasked_Untyped_Alone :
+      Step .Reasked .Untyped .Alone
+  | Reasked_Again_Reasked :
+      Step .Reasked .Again .Reasked
+  | Reasked_Held_Piped :
+      Step .Reasked .Held .Piped
   | Unloaded_Untyped_Unloaded {s_mutation : Nat} {s_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
       Step (.Unloaded s_mutation s_generation) .Untyped (.Unloaded t_mutation t_generation)
   | Unloaded_Again_Unloaded {s_mutation : Nat} {s_generation : Nat} {t_mutation : Nat} {t_generation : Nat} :
@@ -88,6 +124,10 @@ inductive Step : State → Input → State → Prop where
       Step (.Named s_mutation) .Answered .Piped
   | Named_Untyped_Alone {s_mutation : Nat} :
       Step (.Named s_mutation) .Untyped .Alone
+  | Named_Failed_Unfiled {s_mutation : Nat} :
+      Step (.Named s_mutation) .Failed .Unfiled
+  | Named_Filed_Reasked {s_mutation : Nat} :
+      Step (.Named s_mutation) .Filed .Reasked
   | Named_Again_Named {s_mutation : Nat} {t_mutation : Nat} :
       Step (.Named s_mutation) .Again (.Named t_mutation)
   | Named_Held_Named {s_mutation : Nat} {t_mutation : Nat} :

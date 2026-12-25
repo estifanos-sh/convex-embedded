@@ -10,7 +10,6 @@ import {
   type GenericQueryCtx,
   type UserIdentity,
 } from "convex/server";
-import { type Infer, v } from "convex/values";
 
 import { Value } from "../client/value";
 import { applicationName, componentPath, installedPath, referencePath } from "./hosted";
@@ -24,8 +23,10 @@ export const GET_SESSION: FunctionReference<"query", "internal"> =
   componentsGeneric().auth.public.getSession;
 
 /** {@link Hold} */
-export const sessionValidator = () => v.object({ session: v.string(), answer: v.any() });
-export type Read = Infer<ReturnType<typeof sessionValidator>>;
+interface Read {
+  readonly session: string;
+  readonly answer: FunctionReturnType<typeof GET_SESSION>;
+}
 
 /** {@link Principal} */
 export class Session {
@@ -37,11 +38,6 @@ export class Session {
 
   constructor(read: Read | undefined) {
     this.#read = read;
-  }
-
-  /** {@link Hold} */
-  get read(): Read | undefined {
-    return this.#read;
   }
 
   /** {@link Bound} */
