@@ -2173,6 +2173,14 @@ const STOPPED: &[Refused] = &[
     Refused::Code("EMBEDDED_OFFLINE"),
 ];
 
+/// Whether a queued push of `path` can go only once its device holds a key: a `spaces:create`,
+/// whose root it signs, or a call carrying a sealed value (docs/spec/sync/keys.yaml, Borne).
+fn wants_key(path: &str, args: &Value) -> bool {
+    path == "spaces:create"
+        || matches!(args, Value::Object(args)
+            if args.values().any(|value| matches!(value, Value::Bytes(_))))
+}
+
 /// Whether a call of `name` waiting for its provider's admission is laid in the outbox: a
 /// replicated mutation, never one of the runtime's own (docs/spec/runtime/kernel.yaml, Gated).
 fn laid(name: &str) -> bool {
@@ -10515,12 +10523,10 @@ impl Rooms {
                         .is_some_and(|by| self.departed(by.by) && credits.inserted(by.by, row));
                 // A block of a call its device holds unsent for want of a key waits there.
                 let withheld = !held
-                    && made.made.as_ref().is_some_and(|by| {
-                        self.withholding(by.by)
-                            && self.queued(by.by, &|_, args| {
-                                matches!(args, Value::Object(args) if matches!(args.get("key"), Some(Value::String(key)) if *key == made.key))
-                            })
-                    });
+                    && made
+                        .made
+                        .as_ref()
+                        .is_some_and(|by| self.held_back(by.by, &made.key));
                 // A split of a block removed elsewhere is refused, and its device keeps the
                 // refusal of both rows it wrote (docs/spec/mutations/revisions.yaml, Archive).
                 !held
@@ -11540,12 +11546,26 @@ impl Rooms {
     /// trail until its keys load (docs/spec/sync/keys.yaml, Borne, Withheld). Every watch reading
     /// a table a replayed one writes loads until they go (docs/spec/storage/outbox.md, Hidden).
     fn withholding(&self, at: usize) -> bool {
-        (self.unslotted(at) || self.lock(at) != Lock::Open)
-            && self.queued(at, &|path, args| {
-                path == "spaces:create"
-                    || matches!(args, Value::Object(args)
-                        if args.values().any(|value| matches!(value, Value::Bytes(_))))
+        (self.unslotted(at) || self.lock(at) != Lock::Open) && self.queued(at, &wants_key)
+    }
+
+    /// Whether device `at`'s outbox holds the call of block `key` at or behind a push it holds
+    /// unsent for want of a key ([`Self::withholding`]); one queued ahead of it nothing holds.
+    fn held_back(&self, at: usize, key: &str) -> bool {
+        let (mut wanting, mut held) = (false, false);
+        self.withholding(at)
+            && self.world.peer(at).is_ok_and(|peer| {
+                peer.driven
+                    .core
+                    .outbox_calls(&mut |call| {
+                        wanting |= wants_key(&call.path, &call.args);
+                        held |= wanting
+                            && matches!(&call.args, Value::Object(args)
+                                if matches!(args.get("key"), Some(Value::String(queued)) if queued == key));
+                    })
+                    .is_ok()
             })
+            && held
     }
 
     /// The savepoints block `block`'s page took so far.
