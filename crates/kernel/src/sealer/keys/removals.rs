@@ -55,9 +55,18 @@ impl Keys {
                 return false;
             }
             let (Some(log), Some(named)) = (&held.ring.log, held.ring.name()) else {
-                return !matches!(held.found, Found::Unrooted | Found::Refused) || !held.read();
+                return self.rooting(&name)
+                    || !matches!(held.found, Found::Unrooted | Found::Refused)
+                    || !held.read();
             };
             if held.ring.settled(log.length()) && log.rooted(named, &own).is_err() {
+                return false;
+            }
+            // docs/spec/sync/keys.yaml, Trusted
+            if *user != self.user
+                && !matches!(named, Name::Row { keyed: false, .. })
+                && self.owed.trusting(&name)
+            {
                 return false;
             }
             self.names(&name, user) != Some(false)

@@ -959,6 +959,11 @@ impl Ledger {
     }
 
     /// docs/spec/sync/keys.yaml, Trusted
+    pub(super) fn trusting(&self, name: &(String, String)) -> bool {
+        self.trusting.contains(name)
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
     pub(super) fn trust(&mut self, name: &(String, String)) {
         self.trusting.insert(name.clone());
     }
