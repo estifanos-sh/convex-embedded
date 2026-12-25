@@ -236,7 +236,7 @@ impl Watches {
         &mut self,
         watch: Watch,
         at: i64,
-        shown: Shown,
+        (shown, ran): (Shown, bool),
     ) -> Option<(i64, Option<binding::CoreAnswer>)> {
         let online = self.online();
         let entry = self.watched.get_mut(&watch)?;
@@ -244,7 +244,8 @@ impl Watches {
         if matches!(shown, Shown::Kept) {
             return None;
         }
-        if online && entry.view.offline() && matches!(shown, Shown::Unloaded) {
+        // docs/spec/queries/watches.yaml, Reconnected
+        if ran && online && entry.view.offline() && matches!(shown, Shown::Unloaded) {
             return None;
         }
         let (last, answer) = match shown {

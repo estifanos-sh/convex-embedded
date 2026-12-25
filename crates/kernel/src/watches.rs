@@ -425,6 +425,7 @@ impl Watches {
         {
             return None;
         }
+        let ran = outcome.is_some();
         let awaits = outcome.as_ref().is_some_and(|(_, _, reads)| !reads.waiting);
         let (shown, reads, kept) = match outcome {
             Some((done, value, reads)) => {
@@ -505,7 +506,7 @@ impl Watches {
             if self.stalled(watch) {
                 self.late.insert(watch);
             } else {
-                let publication = self.publication(watch, signed(self.version), shown);
+                let publication = self.publication(watch, signed(self.version), (shown, ran));
                 outbox.answer((&self.store, &mut *broken), watch, publication);
             }
         }
