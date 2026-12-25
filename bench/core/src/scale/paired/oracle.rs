@@ -1332,6 +1332,9 @@ enum Then {
     /// A visit to the room page the deployment names `page`, held by **lost** and **twice** alone.
     Visited {
         page: String,
+        /// Whether its page's visits still count it: one ended unread no longer does, so the
+        /// refusal its caller hears takes none away again.
+        counted: bool,
     },
     /// The co-member's room role asked to be `role`.
     Role {
@@ -3257,7 +3260,7 @@ impl Rooms {
             false
         };
         if matches!(answer, CoreAnswer::Left) {
-            if let Then::Reacted { comment: id } | Then::Visited { page: id } = then {
+            if let Then::Reacted { comment: id } | Then::Visited { page: id, .. } = then {
                 *self.unrun.entry(id).or_default() += 1;
             } else if !refused {
                 self.failed
@@ -3447,7 +3450,7 @@ impl Rooms {
             }
         }
         self.heard_ended(at, &then, ended);
-        if let Then::Reacted { comment: ref id } | Then::Visited { page: ref id } = then
+        if let Then::Reacted { comment: ref id } | Then::Visited { page: ref id, .. } = then
             && laid
         {
             *self.unrun.entry(id.clone()).or_default() += 1;
@@ -3465,10 +3468,15 @@ impl Rooms {
             && let Some((_, made)) = self.reacted.get_mut(id)
         {
             *made = made.saturating_sub(1);
-        } else if let Then::Visited { page: ref id } = then
+        } else if let Then::Visited {
+            page: ref id,
+            counted,
+        } = then
             && let Some(made) = self.visited.get_mut(id)
         {
-            *made = made.saturating_sub(1);
+            if counted {
+                *made = made.saturating_sub(1);
+            }
             *self
                 .heard
                 .entry((at, id.clone(), code.unwrap_or_default().to_owned()))
@@ -3720,7 +3728,10 @@ impl Rooms {
             "pages:visit",
             &object(&[("page", named)]),
             true,
-            Then::Visited { page: id },
+            Then::Visited {
+                page: id,
+                counted: true,
+            },
         )
     }
 
@@ -3791,9 +3802,10 @@ impl Rooms {
                     Left::Unread(pending.mutation.clone()),
                 ))
                 .or_default() += 1;
-            if let Then::Visited { page } = &pending.then
+            if let Then::Visited { page, counted } = &mut pending.then
                 && let Some(made) = self.visited.get_mut(page)
             {
+                *counted = false;
                 *made = made.saturating_sub(1);
             }
         }
@@ -5845,7 +5857,7 @@ impl Rooms {
     fn waiting(&self, id: &str) -> u32 {
         let waits = self.pending.iter().filter(|pending| {
             matches!(pending.excuse, Excuse::Account | Excuse::Closed(_))
-                && matches!(&pending.then, Then::Reacted { comment: of } | Then::Visited { page: of } if of == id)
+                && matches!(&pending.then, Then::Reacted { comment: of } | Then::Visited { page: of, .. } if of == id)
         });
         u32::try_from(waits.count()).unwrap_or(u32::MAX)
     }
@@ -7136,7 +7148,7 @@ impl Rooms {
                         {
                             pending.excuse = Excuse::Closed(left);
                         }
-                        if let Then::Reacted { comment: id } | Then::Visited { page: id } =
+                        if let Then::Reacted { comment: id } | Then::Visited { page: id, .. } =
                             &pending.then
                             && !(signing && matches!(pending.signed, Signed::Bound(..)))
                         {
@@ -7839,7 +7851,7 @@ impl Rooms {
                     match then {
                         _ if *device != at => {}
                         Then::Reacted { .. } | Then::Visited { .. } if unnamed.contains(call) => {}
-                        Then::Reacted { comment: id } | Then::Visited { page: id } => {
+                        Then::Reacted { comment: id } | Then::Visited { page: id, .. } => {
                             if behind {
                                 *self.unrun.entry(id.clone()).or_default() += 1;
                             } else if let Some(laid) = mutation {
