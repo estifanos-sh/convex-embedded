@@ -642,13 +642,15 @@ export class System {
     }
   }
 
-  /** Whether every chunk `held`'s ops and correction name stands in the landed head's router. */
+  /** Whether every chunk `held`'s ops and correction name stands in the landed head's router: one
+   * whose map a fold collected (docs/spec/fields/merge.yaml, Floor) stands in none. */
   static async #placed(this: void, opened: Field, held: Kept, own: number): Promise<boolean> {
     try {
       for (const ops of [held.ops, held.correction ?? []])
         if (ops.length > 0 && !(await opened.knows(ops, own))) return false;
       return true;
     } catch (error) {
+      if (Push.rekeyed(error)) return false;
       if (invariant(error) && message(error).includes("holds no incarnation")) return false;
       throw error;
     }
