@@ -1228,14 +1228,6 @@ impl Field {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Dropped
-    pub fn unplace(&mut self, writer: Writer, counter: i64) -> bool {
-        match self {
-            Self::Kinds(containers) => containers.unplace(writer, counter),
-            Self::Text(_) => false,
-        }
-    }
-
     /// docs/spec/sync/peers.yaml, Indexed
     pub fn index(&mut self, place: u32, writer: Writer, index: u32) -> Result<(), StorageError> {
         match self {

@@ -65,10 +65,6 @@ impl Orders {
             Seat::Seated(room) | Seat::Dropped(room) => Some(room.me()),
         }
     }
-
-    pub(crate) fn len(&self) -> usize {
-        self.held.len()
-    }
 }
 
 pub struct Order<'o, 't> {
@@ -386,11 +382,6 @@ impl Facts<'_, '_> {
         self.reads.set(self.reads.get().saturating_add(1));
         self.landings.borrow_mut().insert(key, entry.clone());
         entry
-    }
-
-    /// docs/spec/sync/peers.yaml, Landed; docs/spec/storage/ids.md, First
-    pub fn land(&self, (table, row, unit): (&str, &str, &str), entry: Vec<u8>) {
-        self.land_of((table, &self.document(table, row), unit), entry);
     }
 
     /// docs/spec/sync/peers.yaml, Landed; docs/spec/storage/ids.md, First

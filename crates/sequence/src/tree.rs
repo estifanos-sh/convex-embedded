@@ -615,12 +615,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    pub fn reshape(&mut self, at: At, change: &mut dyn FnMut(&mut U)) {
-        self.unfold(at.leaf);
-        change(&mut self.leaves[wide(at.leaf)].units[wide(at.span)]);
-        self.refresh(at.leaf);
-    }
-
     pub fn insert(&mut self, at: At, unit: U) -> At {
         let at = if self.bare(at.leaf) {
             at
@@ -1474,16 +1468,5 @@ impl<U: Unit> Tree<U> {
             Slot::Leaf(leaf) => self.leaves[wide(leaf)].dirty,
             Slot::Node(node) => self.nodes[wide(node)].dirty,
         }
-    }
-
-    pub fn clean(&mut self, slot: Slot) {
-        match slot {
-            Slot::Leaf(leaf) => self.leaves[wide(leaf)].dirty = false,
-            Slot::Node(node) => self.nodes[wide(node)].dirty = false,
-        }
-    }
-
-    pub fn freed(&mut self) -> Vec<Slot> {
-        std::mem::take(&mut self.freed)
     }
 }

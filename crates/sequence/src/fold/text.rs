@@ -286,68 +286,6 @@ impl Text {
         Ok(())
     }
 
-    #[cfg(feature = "counters")]
-    pub(super) fn encode_plain(
-        &self,
-        rows: &Rows,
-        holds: &Holds<'_>,
-        out: &mut Bytes,
-        ids: &mut Writers,
-    ) {
-        self.pos.encode(out, ids);
-        let mut live = String::new();
-        let mut marks: BTreeMap<&str, Vec<(u64, u64, &Value)>> = BTreeMap::new();
-        let mut open: BTreeMap<&str, (u64, &Value)> = BTreeMap::new();
-        let mut changed = Vec::new();
-        let mut ordinal = 0;
-        let spans: Vec<Span> = self.pos.spans().collect();
-        let mut scalars = self.scalars.reader();
-        Over::walk(rows, &self.marks, &spans, &mut |over, node, shown| {
-            if !shown {
-                return true;
-            }
-            live.push(scalars.get(node));
-            changed.clear();
-            over.changed(&mut changed);
-            for key in changed.iter().copied() {
-                let won = over.top(key).and_then(|(dot, mark)| mark.value(dot, holds));
-                if let (Some((_, held)), Some(value)) = (open.get(key), won)
-                    && Values::same(held, value)
-                {
-                    continue;
-                }
-                if let Some((start, held)) = open.remove(key) {
-                    marks
-                        .entry(key)
-                        .or_default()
-                        .push((start, ordinal - start, held));
-                }
-                if let Some(value) = won {
-                    open.insert(key, (ordinal, value));
-                }
-            }
-            ordinal += 1;
-            true
-        });
-        for (key, (start, held)) in open {
-            marks
-                .entry(key)
-                .or_default()
-                .push((start, ordinal - start, held));
-        }
-        out.str(&live);
-        out.count(marks.len());
-        for (key, runs) in marks {
-            out.str(key);
-            out.count(runs.len());
-            for (start, len, value) in runs {
-                out.u64(start);
-                out.u64(len);
-                value.write(out);
-            }
-        }
-    }
-
     fn read(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<(Self, usize), Refusal> {
         let mut out = Self::with(Positions::decode(reader, ids)?);
         let handles = out.pos.handles();
@@ -407,18 +345,6 @@ impl Text {
             at += 1;
         }
         true
-    }
-
-    #[cfg(feature = "counters")]
-    pub(super) fn decode_plain(
-        _: &mut Rows,
-        reader: &mut Reader<'_>,
-        ids: &mut Writers,
-    ) -> Result<Self, Error> {
-        let (mut out, _) = Self::read(reader, ids)?;
-        let lives = out.lives();
-        out.marks_plain(reader, &lives)?;
-        Ok(out)
     }
 
     pub(super) fn decode(
@@ -559,36 +485,6 @@ impl Text {
         }
         sown.sort_unstable();
         self.sown = sown;
-        Ok(())
-    }
-
-    #[cfg(feature = "counters")]
-    fn marks_plain(
-        &mut self,
-        reader: &mut Reader<'_>,
-        lives: &[(u64, u32, u32)],
-    ) -> Result<(), Refusal> {
-        let mut index = 0;
-        for _ in 0..reader.count()? {
-            let key: Arc<str> = Arc::from(reader.text()?);
-            for _ in 0..reader.count()? {
-                let (start, len) = (reader.u64()?, reader.u64()?);
-                let value = Value::read(reader)?;
-                let mut nodes = Runs::default();
-                let stop = start.checked_add(len);
-                if !stop.is_some_and(|stop| Self::ordinals(lives, (start, stop), &mut nodes)) {
-                    return Err(reader.refusal_at(reader.at(), "a mark over live text"));
-                }
-                let mark = Mark {
-                    key: Arc::clone(&key),
-                    value: Kept::Own(Some(value)),
-                    nodes,
-                };
-                self.marks.insert((FLOOR, index), mark);
-                self.fresh.insert((0, 0, FLOOR, index));
-                index += 1;
-            }
-        }
         Ok(())
     }
 
@@ -1505,25 +1401,6 @@ impl Text {
 impl Text {
     pub(super) fn marks(&self) -> usize {
         self.marks.len()
-    }
-
-    pub(super) fn shed(&mut self, each: &mut dyn FnMut(&'static str)) {
-        drop(std::mem::take(&mut self.scalars));
-        each("scalars");
-        drop(std::mem::take(&mut self.deleters));
-        each("deleters");
-        drop(std::mem::take(&mut self.marks));
-        drop(std::mem::take(&mut self.fresh));
-        drop(std::mem::take(&mut self.sown));
-        drop(std::mem::take(&mut self.trimmed));
-        each("marks");
-        drop(std::mem::take(&mut self.touched));
-        each("touched");
-        drop(std::mem::take(&mut self.covers));
-        drop(std::mem::take(&mut self.ranges));
-        drop(std::mem::take(&mut self.lensed));
-        each("covers");
-        self.pos.shed(each);
     }
 
     pub(super) fn shape(&self, rows: &Rows, holds: &Holds<'_>, out: &mut value::Writer) {

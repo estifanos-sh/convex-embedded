@@ -202,19 +202,6 @@ impl Fold {
         self.spell(|text, (rows, holds), out, ids| text.encode(rows, holds, out, ids))
     }
 
-    #[cfg(feature = "counters")]
-    pub fn encode_plain(&self) -> Result<Vec<u8>, Error> {
-        self.spell(|text, (rows, holds), out, ids| {
-            text.encode_plain(rows, holds, out, ids);
-            Ok(())
-        })
-    }
-
-    #[cfg(feature = "counters")]
-    pub fn decode_plain(kind: Kind, level: usize, bytes: &[u8]) -> Result<Self, Error> {
-        Self::load(kind, level, bytes, Text::decode_plain)
-    }
-
     fn spell(&self, spelled: Spelled) -> Result<Vec<u8>, Error> {
         if !self.held.is_empty() {
             return Err(Error::mismatch("a snapshot of a pending row"));

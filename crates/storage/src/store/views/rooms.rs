@@ -27,11 +27,6 @@ impl Rooms<'_> {
         self.store.rooms.lock().me(handle)
     }
 
-    #[must_use]
-    pub fn orders(&self) -> usize {
-        self.store.rooms.lock().len()
-    }
-
     /// docs/spec/storage/durability.md, Savepoint
     pub fn event<T>(
         &self,
@@ -95,12 +90,6 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.room_rowing(table, id))
     }
 
-    /// docs/spec/storage/layout.md, `RoomKeys`
-    #[cfg(feature = "counters")]
-    pub fn links(&self, room: &str, table: &str, id: &str) -> Result<bool, StorageError> {
-        self.store.read(|txn| txn.room_links(room, table, id))
-    }
-
     /// docs/spec/sync/peers.yaml, Walked
     #[cfg(feature = "counters")]
     pub fn units(&self, table: &str, row: &str) -> Result<bool, StorageError> {
@@ -128,14 +117,6 @@ impl Rooms<'_> {
         rows: Option<&[(String, String)]>,
     ) -> Result<(Vec<(String, String)>, crate::store::Rendered), StorageError> {
         self.store.read(|txn| txn.atomic(|| txn.room_unseat(rows)))
-    }
-
-    /// docs/spec/sync/peers.yaml, Overlaid
-    pub fn states(
-        &self,
-        rows: &[(String, String)],
-    ) -> Result<Vec<Option<crate::room::RowState>>, StorageError> {
-        self.store.snapshot(|txn| txn.room_states(rows))
     }
 }
 

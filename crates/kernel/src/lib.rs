@@ -54,8 +54,6 @@ use crate::calls::{Calls, Tenure};
 use crate::client::Client;
 use crate::files::Urls;
 use crate::handlers::Handlers;
-#[cfg(feature = "counters")]
-pub use crate::hosted::Abandoned;
 use crate::hosted::Hosted;
 #[cfg(feature = "counters")]
 pub use crate::hosted::Kept;
@@ -96,7 +94,7 @@ use crate::slot::Slot;
 #[cfg(feature = "counters")]
 pub use crate::watches::Queued;
 #[cfg(feature = "counters")]
-pub use crate::watches::{Fields, Pinned, Pointed, Refiled, Sparse, Unpinned, Windowed};
+pub use crate::watches::{Pinned, Pointed, Sparse, Unpinned, Windowed};
 /// docs/spec/runtime/dispatch.yaml, Readers
 #[cfg(feature = "counters")]
 pub static SHAPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -176,32 +174,6 @@ pub fn edits(previous: &[u8], next: &[u8]) -> Option<usize> {
 #[must_use]
 pub fn diff_scanned(previous: &[u8], next: &[u8]) -> Option<(usize, usize)> {
     edits::walked(previous, next)
-}
-
-/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/limits/transactions.yaml, Predicted
-#[cfg(feature = "counters")]
-pub fn meter_predicted() -> Result<Predicted, String> {
-    handlers::meter_predicted().map_err(|error| error.to_string())
-}
-
-/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/limits/transactions.yaml, Predicted
-#[cfg(feature = "counters")]
-pub fn meter_nested(calls: usize, size: usize, context: usize) -> Result<u64, String> {
-    handlers::meter_nested(calls, size, context).map_err(|error| error.to_string())
-}
-
-/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/fields/lineage.yaml, Filed
-#[cfg(feature = "counters")]
-pub fn meter_thrown() -> Result<[u64; 2], String> {
-    handlers::meter_thrown().map_err(|error| error.to_string())
-}
-
-/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/limits/transactions.yaml, Predicted
-#[cfg(feature = "counters")]
-#[derive(Debug, Clone, Copy)]
-pub struct Predicted {
-    pub replay: [u64; 4],
-    pub page: [u64; 3],
 }
 
 /// docs/spec/storage/durability.md, Asked

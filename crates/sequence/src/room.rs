@@ -8,8 +8,6 @@ pub const BOUND: u64 = 1 << 62;
 /// docs/spec/sync/peers.yaml, Headed
 pub const REFERENCES: usize = 2;
 
-pub const REFERENCE: usize = 60;
-
 /// docs/spec/sync/peers.yaml, Room, Ranked
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Author {
@@ -18,11 +16,6 @@ pub struct Author {
 }
 
 impl Author {
-    pub const SYNTHESIZED: Self = Self {
-        account: 0,
-        device: 0,
-    };
-
     #[must_use]
     pub const fn packed(self) -> u64 {
         ((self.account as u64) << 32) | self.device as u64

@@ -123,29 +123,6 @@ impl Fold {
         self.rows.frontier()
     }
 
-    #[cfg(feature = "counters")]
-    pub fn shed(&mut self, each: &mut dyn FnMut(&'static str)) {
-        drop(std::mem::take(&mut self.held));
-        drop(std::mem::take(&mut self.named));
-        drop(std::mem::take(&mut self.knowers));
-        drop(std::mem::take(&mut self.out));
-        drop(std::mem::take(&mut self.liable));
-        drop(std::mem::take(&mut self.loose));
-        each("held");
-        drop(std::mem::take(&mut self.reach));
-        each("reach");
-        drop(std::mem::take(&mut self.lenses));
-        each("lenses");
-        self.rows.shed(each);
-        for container in self.containers.values_mut() {
-            if let Container::Text(text) = container {
-                text.shed(each);
-            }
-        }
-        drop(std::mem::take(&mut self.containers));
-        each("containers");
-    }
-
     /// docs/spec/fields/merge.yaml, Purged
     pub fn purge(&mut self, floor: &Frontier) {
         self.lenses.clear();

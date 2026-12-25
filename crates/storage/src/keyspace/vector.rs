@@ -976,16 +976,6 @@ impl Residents {
         self.groups = rustc_hash::FxHashMap::default();
     }
 
-    /// docs/spec/search/vector.yaml, Resident
-    #[cfg(feature = "counters")]
-    pub(crate) fn bytes(&self) -> usize {
-        self.groups
-            .values()
-            .flat_map(|held| &held.chunks)
-            .map(|chunk| chunk.len())
-            .sum()
-    }
-
     /// docs/spec/search/vector.yaml, Resident; docs/spec/storage/layout.md, Vectors
     pub(crate) fn committing(&mut self, txn: &lsm::Transaction) {
         let mut upper = Vec::new();

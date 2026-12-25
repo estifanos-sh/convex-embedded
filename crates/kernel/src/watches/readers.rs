@@ -866,52 +866,6 @@ fn leave<K: std::borrow::Borrow<str> + Ord>(
 
 /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/dispatch.yaml, Readers
 #[cfg(feature = "counters")]
-pub struct Refiled {
-    readers: Readers,
-    old: ReadSet,
-    new: ReadSet,
-}
-
-#[cfg(feature = "counters")]
-impl Refiled {
-    #[must_use]
-    pub fn new(rows: usize) -> Self {
-        let read = |fields: &[&str]| ReadSet {
-            docs: BTreeMap::from([
-                (
-                    "rows".to_owned(),
-                    (0..rows)
-                        .map(|at| Arc::from(at.to_string()))
-                        .collect::<BTreeSet<Arc<str>>>()
-                        .into_iter()
-                        .collect(),
-                ),
-                ("notes".to_owned(), Box::from([Arc::from("held")])),
-            ]),
-            disclosed: vec![crate::handlers::tracker::ReadFields {
-                table: "notes".to_owned(),
-                fields: fields.iter().map(|field| (*field).to_owned()).collect(),
-            }],
-            ..ReadSet::empty()
-        };
-        let old = read(&["body"]);
-        let mut readers = Readers::default();
-        readers.refile(1, &ReadSet::empty(), &old, false);
-        Self {
-            readers,
-            old,
-            new: read(&["body", "title"]),
-        }
-    }
-
-    pub fn refile(&mut self) {
-        self.readers.refile(1, &self.old, &self.new, false);
-        self.readers.refile(1, &self.new, &self.old, false);
-    }
-}
-
-/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/dispatch.yaml, Readers
-#[cfg(feature = "counters")]
 pub struct Pointed {
     points: u32,
 }
@@ -1150,81 +1104,6 @@ impl Windowed {
             _reads: reads,
             _readers: readers,
         }
-    }
-}
-
-/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/dispatch.yaml, Readers
-#[cfg(feature = "counters")]
-pub struct Fields {
-    fields: u32,
-}
-
-#[cfg(feature = "counters")]
-impl Fields {
-    #[must_use]
-    pub const fn new(fields: u32) -> Self {
-        Self { fields }
-    }
-
-    fn read(&self, prefix: &str) -> ReadSet {
-        ReadSet {
-            docs: BTreeMap::from([("notes".to_owned(), Box::from([Arc::from("held")]))]),
-            disclosed: vec![crate::handlers::tracker::ReadFields {
-                table: "notes".to_owned(),
-                fields: (0..self.fields).map(|at| format!("{prefix}{at}")).collect(),
-            }],
-            ..ReadSet::empty()
-        }
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Readers
-    #[must_use]
-    pub fn narrow(&self) -> u64 {
-        let read = |at: u32| ReadSet {
-            docs: BTreeMap::from([("notes".to_owned(), Box::from([Arc::from("held")]))]),
-            disclosed: vec![crate::handlers::tracker::ReadFields {
-                table: "notes".to_owned(),
-                fields: vec![format!("a{at}")],
-            }],
-            shown: vec![ReadShown {
-                table: Arc::from("notes"),
-                fields: Box::from([format!("s{at}")]),
-                ids: Box::from([Arc::from("held")]),
-            }],
-            ..ReadSet::empty()
-        };
-        let reads: Vec<ReadSet> = (0..self.fields).map(read).collect();
-        let mut readers = Readers::default();
-        let before = crate::FIELDED.load(std::sync::atomic::Ordering::Relaxed);
-        for (at, reads) in (0..self.fields).zip(&reads) {
-            readers.refile(at, &ReadSet::empty(), reads, true);
-        }
-        for (at, reads) in (0..self.fields).zip(&reads) {
-            readers.delete(at, reads);
-        }
-        crate::FIELDED.load(std::sync::atomic::Ordering::Relaxed) - before
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Readers
-    #[must_use]
-    pub fn touched(&self) -> u64 {
-        let (first, second) = (self.read("a"), self.read("b"));
-        let change = WatchChange {
-            tables: Vec::new(),
-            rows: vec![binding::WatchedDoc {
-                table: "notes".to_owned(),
-                id: "held".to_owned(),
-                doc: None,
-                fields: Some((0..self.fields).map(|at| format!("b{at}")).collect()),
-            }],
-        };
-        let mut readers = Readers::default();
-        let before = crate::FIELDED.load(std::sync::atomic::Ordering::Relaxed);
-        readers.refile(1, &ReadSet::empty(), &first, false);
-        readers.refile(1, &first, &second, false);
-        readers.reach(&change, &mut Set::new());
-        readers.refile(1, &second, &ReadSet::empty(), false);
-        crate::FIELDED.load(std::sync::atomic::Ordering::Relaxed) - before
     }
 }
 

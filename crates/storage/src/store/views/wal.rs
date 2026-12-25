@@ -26,11 +26,6 @@ impl Wal<'_> {
         })
     }
 
-    /// docs/spec/storage/durability.md, Asked
-    pub fn fence_ask(&self) -> Result<(), StorageError> {
-        self.store.read(|txn| txn.driver.fence_ask())
-    }
-
     /// docs/spec/storage/durability.md, Asked, Marker
     pub fn fence_after(&self) -> Result<u64, StorageError> {
         self.store.read(|txn| {

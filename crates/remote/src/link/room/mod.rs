@@ -527,12 +527,6 @@ impl Stream {
     ) -> Result<(T, Moved), StorageError> {
         self.lend_by(covers, |_, order| work(order.room, &mut &order.facts))
     }
-
-    /// docs/spec/sync/peers.yaml, Forked
-    #[must_use]
-    pub fn silenced(&self) -> bool {
-        self.room(Room::silenced).unwrap_or(true)
-    }
 }
 
 impl Stream {
@@ -683,31 +677,9 @@ impl Draft<'_> {
 }
 
 impl Stream {
-    /// docs/spec/sync/peers.yaml, Switched, Departed
-    pub fn row_shown(
-        &mut self,
-        table: &str,
-        row: &str,
-        switched: bool,
-    ) -> Result<Vec<(String, storage::room::Shown)>, StorageError> {
-        Ok(self
-            .lend(|stream, order| {
-                let mut walked = 0;
-                let (shown, _) = order.showing((table, row), switched, &mut walked);
-                stream.counts.rendered += walked;
-                shown
-            })?
-            .0)
-    }
-
     /// docs/spec/sync/peers.yaml, Frame; docs/spec/sync/pages.yaml, Applied
     pub fn released(&mut self, table: &str, row: &str) -> Result<Moved, StorageError> {
         Ok(self.lend(|_, order| order.released(table, row))?.1)
-    }
-
-    /// docs/spec/sync/peers.yaml, Switched
-    pub fn unshown(&mut self, table: &str, row: &str) -> Result<Moved, StorageError> {
-        Ok(self.lend(|_, order| order.unshowing(table, row))?.1)
     }
 
     #[must_use]
@@ -829,21 +801,6 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Superseded
-    pub fn reclaim(
-        &mut self,
-        push: &str,
-        claims: &[(&[u8], &[Place])],
-    ) -> Result<Moved, StorageError> {
-        Ok(self
-            .lend(|_, order| {
-                for (header, cells) in claims {
-                    order.reclaim(push, header, cells);
-                }
-            })?
-            .1)
-    }
-
-    /// docs/spec/sync/peers.yaml, Superseded
     #[must_use]
     pub fn claimants(&self) -> usize {
         self.room(|room| room.claims().len()).unwrap_or(0)
@@ -867,12 +824,6 @@ impl Draft<'_> {
 }
 
 impl Stream {
-    /// docs/spec/sync/peers.yaml, Departed
-    #[must_use]
-    pub fn moves(&self) -> usize {
-        self.room(Room::moves).unwrap_or(0)
-    }
-
     /// docs/spec/storage/durability.md, Savepoint
     pub fn restore(
         &mut self,

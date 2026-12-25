@@ -298,43 +298,6 @@ impl Rows {
     }
 }
 
-/// docs/spec/runtime/kernel.yaml, Gauged, Mapped
-#[cfg(feature = "counters")]
-pub struct Abandoned {
-    rows: Rows,
-    calls: u32,
-}
-
-#[cfg(feature = "counters")]
-impl Abandoned {
-    #[must_use]
-    pub fn new(calls: u32) -> Self {
-        Self {
-            rows: Rows::default(),
-            calls,
-        }
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged, Mapped
-    pub fn abandon(&mut self) -> u64 {
-        let row = ("notes".to_owned(), "minted".to_owned());
-        for call in 1..=self.calls {
-            let asked = Asked::new(
-                CallId::Made(call),
-                "actions:echo".to_owned(),
-                Value::Null,
-                None,
-            );
-            self.rows.park(row.clone(), Parked::Action(asked));
-            self.rows.park(row.clone(), Parked::Watch(call));
-        }
-        for call in 1..=self.calls {
-            self.rows.abandon(CallId::Made(call));
-        }
-        self.rows.visits
-    }
-}
-
 /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/storage/end.md, Corrupt
 #[cfg(feature = "counters")]
 pub struct Kept {

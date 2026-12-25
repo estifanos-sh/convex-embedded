@@ -239,24 +239,6 @@ impl Value {
     }
 
     /// docs/spec/runtime/value.yaml, Unbuilt
-    #[must_use]
-    pub fn spliced(value: &[u8], parts: &mut [(&[u8], &[u8])]) -> Option<Vec<u8>> {
-        let base = value.as_ptr().addr();
-        parts.sort_unstable_by_key(|(at, _)| at.as_ptr().addr());
-        let grown = parts.iter().map(|(_, with)| with.len()).sum::<usize>();
-        let mut out = Vec::with_capacity(value.len() + grown);
-        let mut done = 0;
-        for (at, with) in parts.iter() {
-            let start = at.as_ptr().addr().checked_sub(base)?;
-            out.extend_from_slice(value.get(done..start)?);
-            out.extend_from_slice(with);
-            done = start.checked_add(at.len())?;
-        }
-        out.extend_from_slice(value.get(done..)?);
-        Some(out)
-    }
-
-    /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn sized<'a>(input: &mut Reader<'a>) -> Result<(&'a [u8], usize), Refusal> {
         let start = input.at();
         let size = Self::walk(input, 0, false)?;

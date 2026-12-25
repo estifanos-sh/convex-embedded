@@ -432,16 +432,7 @@ impl Draft<'_> {
     }
 }
 
-impl Stream {
-    /// docs/spec/sync/peers.yaml, Departed
-    pub fn departure(
-        &mut self,
-        table: &str,
-        row: &str,
-    ) -> Result<Option<Named>, storage::StorageError> {
-        Ok(self.lend(|_, order| Draft::departing(order, table, row))?.0)
-    }
-}
+impl Stream {}
 
 impl Draft<'_> {
     fn departing(order: &Order<'_, '_>, table: &str, row: &str) -> Option<Named> {
@@ -496,21 +487,7 @@ impl Draft<'_> {
     }
 }
 
-impl Stream {
-    /// docs/spec/sync/peers.yaml, Landed
-    #[cfg(feature = "counters")]
-    pub fn land(
-        &mut self,
-        rows: &[(&str, &str, &[super::wired::Unit])],
-    ) -> Result<Moved, storage::StorageError> {
-        let store = std::sync::Arc::clone(&self.store);
-        let mut reading = self.reading();
-        let moved = store.rooms().event(|event| reading.land_in(event, rows))?;
-        let landing = reading.finish();
-        self.publish(landing);
-        Ok(moved)
-    }
-}
+impl Stream {}
 
 impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Landed; docs/spec/sync/pages.yaml, Echo

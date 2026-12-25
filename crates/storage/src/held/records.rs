@@ -385,10 +385,6 @@ impl Records {
         self.iter().map(|(_, record)| record)
     }
 
-    pub fn values_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut Record> {
-        self.iter_mut().map(|(_, record)| record)
-    }
-
     /// docs/spec/sync/peers.yaml, Indexed
     pub fn naming(&mut self, ties: &FxHashMap<Tie, u32>, renamed: &[(Handle, u32)]) -> Vec<i64> {
         let touched = std::mem::take(&mut self.tied.touched);

@@ -413,14 +413,6 @@ impl Containers {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Dropped, Left
-    pub fn unplace(&mut self, writer: Writer, counter: i64) -> bool {
-        match self.members.find((session::ROOMED, writer.tie())) {
-            Some(slot) => self.forget(Dot::member(slot, counter)),
-            None => false,
-        }
-    }
-
     /// docs/spec/sync/peers.yaml, Placed; docs/spec/fields/conflicts.yaml, Framed
     pub(super) fn enter(&mut self, dot: Dot, record: Draft) -> Result<bool, StorageError> {
         self.hold_edits(&record)?;

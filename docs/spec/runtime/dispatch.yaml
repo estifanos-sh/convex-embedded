@@ -535,8 +535,8 @@ Reported:
 
 Harness:
   rule: >-
-    What the bench reaches of the core (the rooms' `Bench` handle, the meter's predictions of a
-    fresh replay for the scale gates, the count of report builds, the count of job runs owed again)
+    What the bench reaches of the core (the rooms' `Bench` handle, the count of report builds, the count
+    of job runs owed again)
     drives the core's own code the way the core does and decodes what it answers, never a second
     implementation; each id the harness names stands for its hosted id and the rows it reads are
     the store's.

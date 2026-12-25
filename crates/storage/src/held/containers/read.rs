@@ -5,18 +5,10 @@ use crate::held::fine::Lookup;
 use crate::held::record::{Dot, Mutation, Place};
 use crate::held::session;
 use crate::held::view::lost;
-#[cfg(feature = "counters")]
-use rustc_hash::FxHashMap;
-#[cfg(feature = "counters")]
-use sequence::chunk::fold::Content;
 use sequence::chunk::fold::{self, Edited};
 use sequence::chunk::items::Index;
-#[cfg(feature = "counters")]
-use sequence::chunk::items::{Ids, ItemId};
 use sequence::chunk::key::Who;
 use sequence::chunk::keyed::Directory;
-#[cfg(feature = "counters")]
-use sequence::chunk::keyed::{Slot, Slots};
 use sequence::chunk::op::Op;
 use sequence::chunk::router::Router;
 use std::sync::Arc;
@@ -506,65 +498,6 @@ impl Containers {
             }
         }
         Ok(edits)
-    }
-
-    #[cfg(feature = "counters")]
-    pub fn refolded(&self) -> Result<(Value, usize), StorageError> {
-        let mut over = Layer::new();
-        self.fold_into(
-            &Layer::new(),
-            &Layer::new(),
-            &mut over,
-            &self.ranked(),
-            &mut Traces::default(),
-        )?;
-        let (shown, again) = (self.shown(&self.view), self.shown(&over));
-        let mut apart = 0;
-        for (at, held) in &self.containers {
-            let content = &held.content;
-            if *content == Content::Keyed {
-                let slots = |docs: Option<&Vec<&Slots>>| -> FxHashMap<Arc<[u8]>, Slot> {
-                    docs.into_iter()
-                        .flatten()
-                        .flat_map(|slots| slots.entries.iter())
-                        .map(|slot| (Arc::clone(&slot.name), slot.clone()))
-                        .collect()
-                };
-                let (held, folded) = (
-                    slots(shown.views.get(at).map(|viewed| &viewed.slots)),
-                    slots(again.views.get(at).map(|viewed| &viewed.slots)),
-                );
-                apart += held
-                    .iter()
-                    .filter(|(name, slot)| folded.get(*name) != Some(*slot))
-                    .count();
-                apart += folded
-                    .keys()
-                    .filter(|name| !held.contains_key(*name))
-                    .count();
-            }
-            if *content != Content::Tree {
-                continue;
-            }
-            let nodes = |ids: Option<&Vec<&Ids>>| -> FxHashMap<ItemId, Option<sequence::chunk::items::Node>> {
-                ids.into_iter()
-                    .flatten()
-                    .flat_map(|ids| ids.entries.iter())
-                    .map(|placed| (placed.id, placed.node.clone()))
-                    .collect()
-            };
-            let (held, folded) = (
-                nodes(shown.views.get(at).map(|viewed| &viewed.ids)),
-                nodes(again.views.get(at).map(|viewed| &viewed.ids)),
-            );
-            apart += held
-                .iter()
-                .filter(|(id, node)| folded.get(*id) != Some(*node))
-                .count();
-            apart += folded.keys().filter(|id| !held.contains_key(*id)).count();
-        }
-        let value = fold::render(&self.kind, &again).map_err(crate::fields::engine)?;
-        Ok((value, apart))
     }
 
     #[cfg(feature = "counters")]

@@ -328,12 +328,6 @@ impl EmbeddedStore {
         self.driver.vectors().lock().release();
     }
 
-    /// docs/spec/search/vector.yaml, Resident
-    #[cfg(feature = "counters")]
-    pub fn resident_vectors(&self) -> usize {
-        self.driver.vectors().lock().bytes()
-    }
-
     /// docs/spec/storage/end.md, Reopen
     #[cfg(not(target_arch = "wasm32"))]
     pub fn resume(&self) -> Result<(), StorageError> {
@@ -1172,11 +1166,6 @@ impl Txn<'_> {
         })
     }
 
-    #[cfg(feature = "counters")]
-    pub(super) fn creation_time_floor_read(&self) -> Result<Option<f64>, StorageError> {
-        self.creation_floor(&self.identity_key.read())
-    }
-
     fn creation_floor(&self, identity: &str) -> Result<Option<f64>, StorageError> {
         Ok(self
             .driver
@@ -1219,11 +1208,6 @@ impl Txn<'_> {
         let scanned = self.max_creation_time(identity)?;
         self.raise_floor(identity, scanned)?;
         Ok(scanned)
-    }
-
-    #[cfg(feature = "counters")]
-    pub(super) fn commit_seq_high_read(&self) -> Result<Option<i64>, StorageError> {
-        self.commit_mark(&self.identity_key.read())
     }
 
     fn commit_mark(&self, identity: &str) -> Result<Option<i64>, StorageError> {

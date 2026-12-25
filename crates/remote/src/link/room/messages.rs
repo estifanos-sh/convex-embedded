@@ -4,26 +4,9 @@ use storage::room::{Departed, Keep, Order, Room, Taken, Verdict};
 
 use super::reading::{Draft, Effect};
 use super::types::{Message, Principal, statement};
-use super::{Author, BTreeMap, Frame, Greeted, Header, Moved, Out, Stream};
+use super::{Author, BTreeMap, Frame, Greeted, Header, Out, Stream};
 
-impl Stream {
-    /// docs/spec/sync/peers.yaml, Forked
-    pub fn received(
-        &mut self,
-        link: u32,
-        message: Message,
-    ) -> Result<Moved, storage::StorageError> {
-        if !self.links.contains_key(&link) {
-            return Ok(Moved::default());
-        }
-        Ok(self
-            .lend(|stream, order| {
-                stream.message(order, link, message);
-                stream.proving(order);
-            })?
-            .1)
-    }
-}
+impl Stream {}
 
 impl Draft<'_> {
     pub(super) fn message(&mut self, order: &mut Order<'_, '_>, link: u32, message: Message) {

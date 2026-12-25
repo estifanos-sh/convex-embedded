@@ -7,7 +7,7 @@ use sequence::chunk::key::Run;
 use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::Router;
-use sequence::chunk::text::{Seg, Span, Text};
+use sequence::chunk::text::{Seg, Span};
 use value::{Reader, Refusal, Writer as Bytes};
 
 use super::base::{continues, grow};
@@ -15,7 +15,7 @@ use super::owners::Owners;
 use super::record::{
     Anchor, Delete, Emptied, Insert, Mutation, Pair, Phase, Record, Stage, Target, Version,
 };
-use super::view::{Cell, Handle, State, inc_of, lost};
+use super::view::{Cell, Handle, State, lost};
 use super::{Arrived, Chars, Shows};
 use crate::error::StorageError;
 
@@ -292,46 +292,6 @@ impl Chars {
             self.arrived.insert(landing.sequence, arrived);
         }
         Ok(())
-    }
-
-    pub fn save(&self) -> Result<Saved, StorageError> {
-        let mut chunks: Vec<Chunk> = Vec::new();
-        for piece in self.view.pieces() {
-            let (Some((run, off)), State::Head) = (self.view.key(piece), piece.state()) else {
-                continue;
-            };
-            let inc = inc_of(run)?;
-            let seg = Seg::new(Run::clone(run), off, piece.text().to_owned());
-            match chunks.last_mut() {
-                Some(chunk) if chunk.inc == inc => chunk.text.segs.push(seg),
-                _ => chunks.push(Chunk::new(inc, Text::new(vec![seg]))),
-            }
-        }
-        let mut records = Vec::with_capacity(self.records.len());
-        for (counter, record) in self.records.iter() {
-            records.push(self.kept(counter, record)?);
-        }
-        Ok(Saved {
-            router: self.view.router.clone(),
-            chunks,
-            maps: self.maps.clone(),
-            records,
-            offs: self.offs,
-            counter: self.counter,
-            own: self.own,
-            owners: self.owners.clone(),
-            raw: self.raw.as_deref().cloned(),
-            origin: self.origin,
-            control: self.control,
-            sequence: self.sequence,
-            token: self.token,
-            shown: self.stands,
-            landings: self
-                .arrived
-                .iter()
-                .map(|(sequence, arrived)| self.landing(*sequence, arrived))
-                .collect(),
-        })
     }
 
     fn current_of(&self, span: &Span) -> Result<Vec<Span>, StorageError> {

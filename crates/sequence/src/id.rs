@@ -107,14 +107,6 @@ impl Writer {
             .fixed(&counter.to_be_bytes());
         Self::digested(DEPLOYMENT, &hasher.finish())
     }
-
-    /// docs/spec/fields/conflicts.yaml, Cycle
-    #[must_use]
-    pub fn revert(key: &Id) -> Self {
-        let mut hasher = Hasher::new(Domain::AUTHOR);
-        hasher.bytes(b"revert").bytes(&key.bytes());
-        Self::digested(DEPLOYMENT, &hasher.finish())
-    }
 }
 
 /// docs/spec/fields/ids.yaml, Counter

@@ -607,19 +607,6 @@ impl Txn<'_> {
     }
 
     /// docs/spec/storage/layout.md, `RoomKeys`
-    #[cfg(feature = "counters")]
-    pub(super) fn room_links(
-        &self,
-        room: &str,
-        table: &str,
-        id: &str,
-    ) -> Result<bool, StorageError> {
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.room_links(&identity, room, (table, id)))
-    }
-
-    /// docs/spec/storage/layout.md, `RoomKeys`
     pub(super) fn room_kept(&self, table: &str, id: &str) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         self.driver

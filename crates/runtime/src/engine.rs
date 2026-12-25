@@ -853,13 +853,6 @@ impl Engine {
         state(self.ctx()).visits
     }
 
-    /// docs/spec/runtime/engine.yaml, Settled
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn examined(&self) -> u64 {
-        state(self.ctx()).examined
-    }
-
     /// docs/spec/runtime/engine.yaml, Registered
     #[cfg(feature = "compile")]
     pub(crate) fn functions(&mut self) -> Result<Vec<u8>, ScriptError> {

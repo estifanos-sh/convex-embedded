@@ -17,28 +17,6 @@ pub(crate) mod meter;
 pub(crate) use meter::{Appended, Proves, Walked};
 pub(crate) use tracker::Base;
 
-/// docs/spec/runtime/kernel.yaml, Gauged
-#[cfg(feature = "counters")]
-pub(crate) fn meter_predicted() -> Result<crate::Predicted, storage::StorageError> {
-    meter::Meter::predicted()
-}
-
-/// docs/spec/runtime/kernel.yaml, Gauged
-#[cfg(feature = "counters")]
-pub(crate) fn meter_nested(
-    calls: usize,
-    size: usize,
-    context: usize,
-) -> Result<u64, storage::StorageError> {
-    meter::Meter::nesting(calls, size, context)
-}
-
-/// docs/spec/runtime/kernel.yaml, Gauged
-#[cfg(feature = "counters")]
-pub(crate) fn meter_thrown() -> Result<[u64; 2], storage::StorageError> {
-    meter::Meter::thrown()
-}
-
 mod nest;
 mod open;
 mod query;
@@ -1145,12 +1123,6 @@ impl Handlers {
     #[cfg(feature = "counters")]
     pub(crate) fn memory(&self) -> runtime::Memory {
         self.script.engine().map_or_default(runtime::Engine::memory)
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    pub(crate) fn visits(&self) -> u64 {
-        self.sleeping.visits()
     }
 
     /// docs/spec/queries/watches.yaml, Rebuilt

@@ -31,13 +31,6 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     #[must_use]
-    pub fn sleeping_visits(&self) -> u64 {
-        self.handlers.as_ref().map_or_default(Handlers::visits)
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
     pub fn script_memory(&self) -> Option<runtime::Memory> {
         self.handlers.as_ref().map(Handlers::memory)
     }
@@ -139,13 +132,6 @@ impl Core {
     #[must_use]
     pub fn store_steps(&self) -> u64 {
         self.store.maintenance().steps()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn outbox_span(&self) -> (u64, u64) {
-        self.store.maintenance().outbox_span()
     }
 
     /// docs/spec/runtime/kernel.yaml, Gauged
@@ -260,13 +246,6 @@ impl Core {
         self.outbox.durable_of(crate::calls::CallId::Made(call))
     }
 
-    /// docs/spec/runtime/kernel.yaml, Gauged, Released
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn recorded_calls(&self) -> usize {
-        self.outbox.recorded_calls()
-    }
-
     /// docs/spec/runtime/kernel.yaml, Released, Gated
     #[cfg(feature = "counters")]
     #[must_use]
@@ -278,22 +257,6 @@ impl Core {
                 crate::calls::CallId::Relaunched(_) => None,
             })
             .collect()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/fields/log.yaml, Prepared
-    #[cfg(feature = "counters")]
-    pub fn held_answered(&self) -> Result<(usize, usize), storage::StorageError> {
-        let (counts, _) = self.store.fields().held(&[], |holds| {
-            let mut counts = (0, 0);
-            for record in holds.fields.values().flat_map(|field| field.recorded()) {
-                if record.stage.answered() {
-                    counts.0 += 1;
-                    counts.1 += usize::from(record.stage.retracted());
-                }
-            }
-            Ok(counts)
-        })?;
-        Ok(counts)
     }
 
     /// docs/spec/runtime/kernel.yaml, Gauged

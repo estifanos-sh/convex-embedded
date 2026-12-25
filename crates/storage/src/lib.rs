@@ -285,16 +285,6 @@ pub(crate) fn unread() -> bool {
 }
 #[cfg(feature = "counters")]
 pub use lsm::counted::{Hooks, PHASES, Phase};
-#[cfg(feature = "counters")]
-pub fn touched(
-    work: &mut dyn FnMut() -> Result<(), StorageError>,
-) -> Result<std::collections::BTreeMap<String, [u64; 2]>, StorageError> {
-    Ok(operated(work)?
-        .into_iter()
-        .map(|(label, [reads, writes, _])| (label, [reads, writes]))
-        .filter(|(_, counts)| *counts != [0, 0])
-        .collect())
-}
 /// docs/spec/storage/lsm.yaml, Counted
 #[cfg(feature = "counters")]
 pub fn label(key: &[u8]) -> Result<String, StorageError> {

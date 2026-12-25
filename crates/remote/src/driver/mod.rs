@@ -922,13 +922,6 @@ impl RemoteDriver {
     /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     #[must_use]
-    pub fn transitions(&self) -> u64 {
-        self.pushes.transitions()
-    }
-
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    #[must_use]
     pub const fn paged(&self) -> u64 {
         self.pulls.paged.taken
     }

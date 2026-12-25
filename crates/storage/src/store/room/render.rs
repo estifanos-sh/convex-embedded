@@ -305,16 +305,6 @@ impl Room {
         count(WALKED, walked);
         found.map(|rank| (rank.author, rank.turn, rank.op))
     }
-
-    #[must_use]
-    pub fn resets(&self, cell: &CellKey) -> Vec<(Rank, bool)> {
-        self.cells
-            .get(cell)
-            .into_iter()
-            .flat_map(|held| held.resets.iter().rev())
-            .map(|rank| (*rank, self.absorbed(rank.author, rank.turn)))
-            .collect()
-    }
 }
 
 /// docs/spec/sync/peers.yaml, Overlaid

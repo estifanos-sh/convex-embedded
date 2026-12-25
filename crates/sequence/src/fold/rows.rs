@@ -332,21 +332,6 @@ impl Rows {
     }
 
     #[cfg(feature = "counters")]
-    pub(super) fn shed(&mut self, each: &mut dyn FnMut(&'static str)) {
-        drop(std::mem::take(&mut self.metas));
-        each("metas");
-        drop(std::mem::take(&mut self.counters));
-        each("counters");
-        drop(std::mem::take(&mut self.sown));
-        drop(std::mem::take(&mut self.writers));
-        drop(std::mem::take(&mut self.slots));
-        drop(std::mem::take(&mut self.spent));
-        drop(std::mem::take(&mut self.answered));
-        drop(std::mem::take(&mut self.free));
-        each("rows");
-    }
-
-    #[cfg(feature = "counters")]
     pub(super) fn slots(&self) -> (usize, usize) {
         (self.metas.len(), self.metas.len() - self.free.len())
     }

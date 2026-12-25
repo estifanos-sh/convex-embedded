@@ -412,26 +412,6 @@ impl Keys<'_> {
     }
 
     /// docs/spec/storage/layout.md, `RoomKeys`
-    #[cfg(feature = "counters")]
-    pub(crate) fn room_links(
-        &self,
-        identity: &str,
-        room: &str,
-        (table, row): (&str, &str),
-    ) -> Result<bool, StorageError> {
-        let Some(ordinal) = self.name(Kind::Room, room)? else {
-            return Ok(false);
-        };
-        let key = self
-            .scoped(Table::RoomRowed, identity)?
-            .tag(BY_ROW)
-            .text(table)
-            .text(row)
-            .ordinal(ordinal);
-        Ok(self.read(&key)?.is_some())
-    }
-
-    /// docs/spec/storage/layout.md, `RoomKeys`
     pub(crate) fn room_kept(
         &self,
         identity: &str,

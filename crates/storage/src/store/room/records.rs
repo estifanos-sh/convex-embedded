@@ -67,18 +67,7 @@ pub struct Kept {
     pub answer: Answer,
 }
 
-impl Kept {
-    /// docs/spec/sync/peers.yaml, Forked
-    #[cfg(feature = "counters")]
-    pub fn undecided(&self, room: &str) -> Result<Vec<String>, StorageError> {
-        let Some(frame) = self.frame.as_deref() else {
-            return Ok(Vec::new());
-        };
-        let (_, _, writes) = body_decode(frame, room).map_err(unread)?;
-        let writes = writes.unwrap_or_default();
-        Ok(writes.iter().map(|write| write.row.clone()).collect())
-    }
-}
+impl Kept {}
 
 /// docs/spec/storage/durability.md, Marker
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

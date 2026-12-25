@@ -27,7 +27,7 @@ use self::scope::Watch;
 
 pub(crate) use self::hosted::{Lens, Reach, Uploaded};
 #[cfg(feature = "counters")]
-pub use self::readers::{Fields, Pointed, Refiled, Sparse, Windowed};
+pub use self::readers::{Pointed, Sparse, Windowed};
 #[cfg(feature = "counters")]
 pub use self::scope::{Pinned, Unpinned};
 

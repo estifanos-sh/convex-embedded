@@ -1092,23 +1092,6 @@ impl Positions {
     }
 
     #[cfg(feature = "counters")]
-    pub(super) fn shed(&mut self, each: &mut dyn FnMut(&'static str)) {
-        drop(std::mem::take(&mut self.rows));
-        each("positions");
-        drop(std::mem::take(&mut self.chains));
-        each("chains");
-        drop(std::mem::take(&mut self.kids));
-        each("kids");
-        drop(std::mem::take(&mut self.minted));
-        drop(std::mem::take(&mut self.slots));
-        each("minted");
-        drop(std::mem::take(&mut self.order));
-        each("order");
-        drop(std::mem::take(&mut self.free));
-        each("free");
-    }
-
-    #[cfg(feature = "counters")]
     pub(super) fn ordered(&self) -> Vec<u32> {
         self.order
             .spans()

@@ -1918,14 +1918,6 @@ impl Log {
             .map(|held| &held.by)
     }
 
-    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted
-    pub fn minted_by<'a>(&'a self, by: &'a Digest) -> impl Iterator<Item = &'a Digest> + 'a {
-        self.invites
-            .iter()
-            .filter(move |(invite, held)| held.entry == **invite && held.by == *by)
-            .map(|(invite, _)| invite)
-    }
-
     /// docs/spec/sync/seal.yaml, Verifier
     #[must_use]
     pub fn ordinal(&self, id: &[u8; KEY_ID]) -> Option<u32> {

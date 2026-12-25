@@ -460,11 +460,6 @@ impl Routes {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Fingers
-    pub fn lied(&mut self, link: u32) {
-        self.ignored.insert(link);
-    }
-
     #[must_use]
     pub fn route(&self, author: u64) -> Option<Route> {
         self.authors.get(&author).copied()

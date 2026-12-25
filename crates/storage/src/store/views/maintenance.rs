@@ -125,22 +125,6 @@ impl Maintenance<'_> {
     }
 
     #[cfg(feature = "counters")]
-    pub fn refused_begin(&self) -> Result<(bool, Option<f64>, Option<i64>), StorageError> {
-        self.store.read(|txn| {
-            txn.transaction_begin()?;
-            txn.creation_time_note(5.0);
-            txn.commit_seq_note(7);
-            let refused = txn.transaction_begin().is_err();
-            txn.transaction_commit()?;
-            Ok((
-                refused,
-                txn.creation_time_floor_read()?,
-                txn.commit_seq_high_read()?,
-            ))
-        })
-    }
-
-    #[cfg(feature = "counters")]
     pub fn spared(&self) -> (u64, u64) {
         self.store.driver.spared()
     }
