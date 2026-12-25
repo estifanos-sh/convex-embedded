@@ -9,6 +9,7 @@ import { Replicas } from "../sequenced/replicas";
 import type { Chunked, Reads } from "./store";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Snapshot } from "../../../../../docs/spec/fields/log.yaml";
+import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Ranged } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -24,6 +25,8 @@ export class ConvexReads implements Reads {
   readonly snapshot: bigint;
   readonly #heads: Ranges<Doc<"chunkHeads">> = new Rows();
   readonly #names: Ranges<Doc<"chunkNames">> = new Rows();
+  /** {@link Composed} */
+  readonly #items = new Map<string, Promise<Map<string, Doc<"chunkBodies">[]>>>();
   readonly #fields = new Map<string, { table: Chunked; field: string; key: string }>();
   readonly #written = new Cells();
 
@@ -139,6 +142,13 @@ export class ConvexReads implements Reads {
     address?: Address,
   ): Promise<Doc<"chunkBodies">[][]> {
     const at = address === undefined ? undefined : [...address];
+    if (
+      at?.some((key) => key.startsWith("$")) === true &&
+      !this.#written.has("chunkBodies", field, "")
+    )
+      return this.#itemised(field).then((held) =>
+        incs.map((inc) => held.get(JSON.stringify([at, inc])) ?? []),
+      );
     return Promise.all(
       incs.map((inc) =>
         this.ctx.db
@@ -147,6 +157,30 @@ export class ConvexReads implements Reads {
           .collect(),
       ),
     );
+  }
+
+  /** {@link Composed} */
+  #itemised(field: string): Promise<Map<string, Doc<"chunkBodies">[]>> {
+    let held = this.#items.get(field);
+    if (held === undefined) {
+      held = this.ctx.db
+        .query("chunkBodies")
+        .withIndex("by_inc", (q) => q.eq("field", field).gte("address", []))
+        .collect()
+        .then((docs) => {
+          const out = new Map<string, Doc<"chunkBodies">[]>();
+          for (const doc of docs) {
+            this.#fields.set(doc._id, { table: "chunkBodies", field, key: "" });
+            const key = JSON.stringify([doc.address, doc.inc]);
+            const each = out.get(key);
+            if (each === undefined) out.set(key, [doc]);
+            else each.push(doc);
+          }
+          return out;
+        });
+      this.#items.set(field, held);
+    }
+    return held;
   }
 
   map(field: string, inc: number, address?: Address): Promise<Doc<"chunkMaps"> | null> {
