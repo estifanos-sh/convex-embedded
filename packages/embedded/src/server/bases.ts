@@ -313,6 +313,11 @@ export class Bases {
   }
 
   /** {@link Snapshot} */
+  async keep(table: string, rowId: string): Promise<void> {
+    await this.snapped.keep(table, rowId);
+  }
+
+  /** {@link Snapshot} */
   learn(table: string, rowId: string, row: GenericDocument | null): void {
     if (!this.#written.has(table, rowId)) this.snapped.learn(table, rowId, row);
   }

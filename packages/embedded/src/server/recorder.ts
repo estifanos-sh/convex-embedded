@@ -645,6 +645,7 @@ export class Recorder extends Capture implements HostedWriter {
     const audience = this.installation.audienced.has(table)
       ? await this.lineages.lineage(table, id)
       : undefined;
+    await this.source?.keep(table, id);
     await this.writes.delete(table, id);
     this.ledger.track(table, id, true);
     this.ledger.drop(table, id);

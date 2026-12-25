@@ -11,11 +11,14 @@ type Named = { readonly table: string; readonly rowId: string };
 /** {@link Snapshot} */
 export class Snapped {
   readonly #rows = new Rows<GenericDocument | null>();
+  readonly #named = new Rows<Named>();
 
   constructor(
     private readonly ctx: Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery">,
-    private named: readonly Named[],
-  ) {}
+    named: readonly Named[],
+  ) {
+    this.name(named);
+  }
 
   get(table: string, rowId: string): GenericDocument | null | undefined {
     return this.#rows.get(table, rowId);
@@ -26,15 +29,24 @@ export class Snapped {
     if (!this.#rows.has(table, rowId)) this.#rows.set(table, rowId, row);
   }
 
+  /** {@link Snapshot}: rows `stand` and `row` read with what they are asked for. */
+  name(rows: readonly Named[]): void {
+    for (const row of rows) this.#named.set(row.table, row.rowId, row);
+  }
+
   /** {@link Snapshot} */
-  async stand(rows: readonly Named[] = []): Promise<void> {
-    this.named = [...this.named, ...rows];
-    await this.read(this.named);
+  async stand(): Promise<void> {
+    await this.read(this.#every);
+  }
+
+  /** {@link Snapshot}: before a delete, the one write of a row that does not read it. */
+  async keep(table: string, rowId: string): Promise<void> {
+    if (this.#named.has(table, rowId) && !this.#rows.has(table, rowId)) await this.stand();
   }
 
   /** {@link Snapshot} */
   async row(table: string, rowId: string): Promise<GenericDocument | null> {
-    if (!this.#rows.has(table, rowId)) await this.read([{ table, rowId }, ...this.named]);
+    if (!this.#rows.has(table, rowId)) await this.read([{ table, rowId }, ...this.#every]);
     return this.#rows.get(table, rowId) ?? null;
   }
 
@@ -61,12 +73,14 @@ export class Snapped {
   /** docs/spec/fields/log.yaml, Inserted; docs/spec/mutations/nested.yaml, Seated */
   async written(rows: readonly Named[]): Promise<void> {
     const { db } = this.ctx;
-    const named = new Rows<true>();
-    for (const { table, rowId } of this.named) named.set(table, rowId, true);
     for (const { table, rowId } of rows) {
-      if (named.has(table, rowId) && this.#rows.has(table, rowId)) continue;
+      if (this.#named.has(table, rowId) && this.#rows.has(table, rowId)) continue;
       const id = db.normalizeId(table, rowId);
       this.#rows.set(table, rowId, id === null ? null : await db.get(table, id));
     }
+  }
+
+  get #every(): Named[] {
+    return [...this.#named.entries()].map(([, , row]) => row);
   }
 }

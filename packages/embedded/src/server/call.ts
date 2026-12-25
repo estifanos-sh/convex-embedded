@@ -245,13 +245,12 @@ export class Call {
   async #pass(record: Crossable, runs: Runs): Promise<PushAnswer> {
     const { pushed } = record;
     const asked = await this.#crossing();
+    this.#snapped.name(this.#existing([pushed]));
     try {
-      // docs/spec/fields/log.yaml, Snapshot
-      const image = await this.#imaged(asked, [pushed]);
       const fielded = this.#framings(this.#fields(pushed));
-      const stepped = await this.#step(asked, image, record, runs);
+      const stepped = await this.#step(asked, record, runs);
       if (stepped.kind === "prepared") return await this.#filed(stepped.crossed);
-      const handed = this.#take(image, [pushed]);
+      const handed = await this.#handed(asked, pushed);
       const run: Run =
         stepped.kind === "thrown"
           ? { kind: "thrown", thrown: stepped.thrown }
@@ -325,7 +324,6 @@ export class Call {
   /** {@link Hold}, {@link ResentLaw} */
   async #step(
     crossing: CrossingArgs,
-    image: Handed,
     record: Crossable,
     runs: Runs,
   ): Promise<
@@ -339,7 +337,7 @@ export class Call {
     }
     let prepared: Step["prepared"];
     try {
-      const { args } = this.#take(image, [pushed]);
+      const { args } = await this.#handed(crossing, pushed);
       // docs/spec/sync/push.yaml, Refused
       return {
         kind: "prepared",
@@ -488,17 +486,16 @@ export class Call {
     return [...places.values()].map((place) => ({ ...place, row: this.#row(place, framed) }));
   }
 
-  /** {@link Snapshot} */
-  async #imaged(crossing: CrossingArgs, pushes: readonly Pushed[]): Promise<Handed> {
-    if (pushes.length === 0) return new Handed(crossing);
-    const existing = this.#existing(pushes);
-    await this.#snapped.stand(existing);
+  /** {@link Snapshot}: after the handler, so only a row it neither read nor wrote is read here. */
+  async #handed(crossing: CrossingArgs, pushed: Pushed): Promise<Handed> {
+    const existing = this.#existing([pushed]);
+    await this.#snapped.read(existing);
     const rows: HandedRow[] = existing.map(({ table, rowId }) => ({
       table,
       rowId,
       row: this.#snapped.get(table, rowId) ?? null,
     }));
-    return new Handed(crossing, this.#places(pushes), rows);
+    return this.#take(new Handed(crossing, this.#places([pushed]), rows), [pushed]);
   }
 
   /** {@link Snapshot} */
