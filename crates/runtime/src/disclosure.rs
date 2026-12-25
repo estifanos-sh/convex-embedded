@@ -663,13 +663,11 @@ fn built(
     out.byte(Tag::ARRAY);
     out.count(ids.len());
     for id in ids {
-        out.byte(Tag::STRING);
-        out.str(id);
+        value::Value::string(&mut out, id);
     }
     if let Some(reader) = reader {
         out.str("read");
-        out.byte(Tag::STRING);
-        out.str(reader);
+        value::Value::string(&mut out, reader);
     }
     out.str("table");
     out.byte(Tag::STRING);
