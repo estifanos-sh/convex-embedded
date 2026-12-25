@@ -355,16 +355,12 @@ impl Session<'_, '_> {
     }
 
     fn staged(&self) -> Staged {
-        self.state.replay.as_ref().map_or(
-            Staged {
-                checkpoints: 0,
-                files: 0,
-            },
-            |replay| Staged {
-                checkpoints: replay.checkpoints.len(),
-                files: replay.files.len(),
-            },
-        )
+        let replay = self.state.replay.as_ref();
+        Staged {
+            checkpoints: replay.map_or_default(|replay| replay.checkpoints.len()),
+            files: replay.map_or_default(|replay| replay.files.len()),
+            audienced: self.state.audienced.len(),
+        }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Nested
@@ -375,6 +371,7 @@ impl Session<'_, '_> {
 
     /// docs/spec/runtime/dispatch.yaml, Nested
     fn forget(&mut self, kept: Staged) {
+        self.state.audienced.truncate(kept.audienced);
         if let Some(replay) = &mut self.state.replay {
             replay.checkpoints.truncate(kept.checkpoints);
             replay.files.truncate(kept.files);

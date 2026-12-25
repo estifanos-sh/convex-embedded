@@ -179,7 +179,7 @@ export class Capture implements HostedReader {
   /** {@link Forwarded} */
   readonly #moved = new Rows<true>();
   /** {@link Audience} */
-  readonly #priors = new Cells<Pick<Prior, "held" | "named">>();
+  readonly #priors = new Cells<Pick<Prior, "seen" | "named">>();
   /** {@link Accessors} */
   readonly #returned = new Returned();
   readonly #tops = new Map<string, ReadonlySet<string>>();
@@ -620,7 +620,8 @@ export class Capture implements HostedReader {
 
   /** {@link Audience}, {@link File} */
   async attached(): Promise<void> {
-    for (const { table, rowId, field, held } of this.priors) {
+    for (const { table, rowId, field, seen } of this.priors) {
+      const held = seen?.held;
       const declared = this.installation.sealed.get(table)?.get(field);
       if (held === undefined || declared === undefined || !Capture.filed(declared.validator))
         continue;
@@ -652,19 +653,12 @@ export class Capture implements HostedReader {
       if (!named && Object.is(from, next[audience]) && Value.equal(value, next[field])) continue;
       const bytes =
         typeof value === "string" ? Capture.filed(validator) : value instanceof ArrayBuffer;
-      const held =
+      const observed =
         typeof from === "string" && bytes
-          ? { audience: from, digest: this.#hasher.digest(value) }
-          : undefined;
-      if (held === undefined && !named) continue;
+          ? { held: { audience: from, digest: this.#hasher.digest(value) } }
+          : {};
       this.precede([
-        {
-          table,
-          rowId: id,
-          field,
-          ...(held === undefined ? {} : { held }),
-          ...(named ? { named: held === undefined ? {} : { moving: held.digest } } : {}),
-        },
+        { table, rowId: id, field, seen: observed, ...(named ? { named: observed } : {}) },
       ]);
     }
   }
@@ -1196,8 +1190,10 @@ export class Capture implements HostedReader {
   }
 
   /** docs/spec/sync/keys.yaml, Resealed */
-  #found(table: string, rowId: string, field: string): Prior["held"] {
-    return this.ledger.inserted(rowId) ? undefined : this.#priors.get(table, rowId, field)?.held;
+  #found(table: string, rowId: string, field: string): NonNullable<Prior["seen"]>["held"] {
+    return this.ledger.inserted(rowId)
+      ? undefined
+      : this.#priors.get(table, rowId, field)?.seen?.held;
   }
 
   /** {@link Audience} */
@@ -1243,13 +1239,13 @@ export class Capture implements HostedReader {
   /** {@link Image} */
   moved(table: string, rowId: string, field: string): boolean {
     const audience = this.installation.sealed.get(table)?.get(field)?.audience;
-    const prior = this.#priors.get(table, rowId, field);
+    const moving = this.#priors.get(table, rowId, field)?.named?.held;
     const row = this.left(table, rowId);
     return (
       audience !== undefined &&
-      prior?.named?.moving !== undefined &&
-      row?.[audience] !== prior.held?.audience &&
-      this.#hasher.digest(row?.[field]) === prior.named.moving
+      moving !== undefined &&
+      row?.[audience] !== moving.audience &&
+      this.#hasher.digest(row?.[field]) === moving.digest
     );
   }
 

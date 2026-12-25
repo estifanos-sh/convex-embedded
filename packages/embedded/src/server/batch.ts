@@ -1028,14 +1028,17 @@ export const deferralValidator = () =>
   });
 export type Deferral = Infer<ReturnType<typeof deferralValidator>>;
 
+const observedValidator = () =>
+  v.object({ held: v.optional(v.object({ audience: v.string(), digest: v.string() })) });
+
 /** {@link Audience} */
 const priorValidator = () =>
   v.object({
     table: v.string(),
     rowId: v.string(),
     field: v.string(),
-    held: v.optional(v.object({ audience: v.string(), digest: v.string() })),
-    named: v.optional(v.object({ moving: v.optional(v.string()) })),
+    seen: v.optional(observedValidator()),
+    named: v.optional(observedValidator()),
   });
 export type Prior = Infer<ReturnType<typeof priorValidator>>;
 

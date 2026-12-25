@@ -49,6 +49,7 @@ pub(crate) struct Replay {
 pub(crate) struct Staged {
     pub(crate) checkpoints: usize,
     pub(crate) files: usize,
+    pub(crate) audienced: usize,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Run
