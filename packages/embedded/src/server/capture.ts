@@ -179,7 +179,7 @@ export class Capture implements HostedReader {
   /** {@link Forwarded} */
   readonly #moved = new Rows<true>();
   /** {@link Audience} */
-  readonly #priors = new Cells<Pick<Prior, "audience" | "digest">>();
+  readonly #priors = new Cells<Pick<Prior, "audience" | "digest" | "moving">>();
   /** {@link Accessors} */
   readonly #returned = new Returned();
   readonly #tops = new Map<string, ReadonlySet<string>>();
@@ -643,9 +643,9 @@ export class Capture implements HostedReader {
       if (Object.is(from, next[audience]) && Value.equal(held, next[field])) continue;
       if (!(typeof held === "string" ? Capture.filed(validator) : held instanceof ArrayBuffer))
         continue;
-      this.precede([
-        { table, rowId: id, field, audience: from, digest: this.#hasher.digest(held) },
-      ]);
+      const digest = this.#hasher.digest(held);
+      const moving = Object.is(from, next[audience]) ? {} : { moving: digest };
+      this.precede([{ table, rowId: id, field, audience: from, digest, ...moving }]);
     }
   }
 
@@ -661,9 +661,12 @@ export class Capture implements HostedReader {
 
   /** {@link Audience} */
   precede(priors: readonly Prior[]): void {
-    for (const { table, rowId, field, audience, digest } of priors)
-      if (!this.#priors.has(table, rowId, field))
-        this.#priors.set(table, rowId, field, { audience, digest });
+    for (const { table, rowId, field, ...prior } of priors) {
+      const kept = this.#priors.get(table, rowId, field);
+      if (kept === undefined) this.#priors.set(table, rowId, field, prior);
+      else if (kept.moving === undefined && prior.moving !== undefined)
+        this.#priors.set(table, rowId, field, { ...kept, moving: prior.moving });
+    }
   }
 
   /** {@link Seated} */
@@ -1229,10 +1232,12 @@ export class Capture implements HostedReader {
   moved(table: string, rowId: string, field: string): boolean {
     const audience = this.installation.sealed.get(table)?.get(field)?.audience;
     const prior = this.#priors.get(table, rowId, field);
+    const row = this.left(table, rowId);
     return (
       audience !== undefined &&
-      prior !== undefined &&
-      this.left(table, rowId)?.[audience] !== prior.audience
+      prior?.moving !== undefined &&
+      row?.[audience] !== prior.audience &&
+      this.#hasher.digest(row?.[field]) === prior.moving
     );
   }
 

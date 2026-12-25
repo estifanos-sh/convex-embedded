@@ -1036,6 +1036,7 @@ const priorValidator = () =>
     field: v.string(),
     audience: v.string(),
     digest: v.string(),
+    moving: v.optional(v.string()),
   });
 export type Prior = Infer<ReturnType<typeof priorValidator>>;
 
