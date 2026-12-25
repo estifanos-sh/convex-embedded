@@ -111,7 +111,9 @@ Owes:
     What a device owes an audience is derived from its queue: each queued push's membership rows
     inserted, from their after-images, and deleted, from the row as it stood before (the image an
     earlier queued push left, or the deployment's copy), so a debt lasts exactly while its record
-    does (storage/outbox.md); an open rebuilds them so, and a commit adds its own. One owe is its
+    does (storage/outbox.md); an open rebuilds them so, and a commit adds its own. A replay into a
+    store that holds no copy of a deleted row puts back the removal its call kept (storage/outbox.md,
+    Seals), owed whether or not its push is answered before the keys load. One owe is its
     audience, user, membership row and owing push, a removal or not, removals ordered first, so a
     row deleted and another inserted in one push leaves the user a member. A row whose entry the
     deployment ordered stays settled while a queued push names it and is swept once none does;

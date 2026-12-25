@@ -427,7 +427,12 @@ impl Keys {
         owed.sort_by_key(|each| (!each.removed, each.user != user));
         let mut hosts: BTreeMap<(String, String), String> = BTreeMap::new();
         for each in &owed {
-            let named = crate::sealer::named(store, &each.table, &each.row)?;
+            // docs/spec/sync/keys.yaml, Removed; docs/spec/storage/outbox.md, Seals
+            let named = if each.removed {
+                crate::sealer::room(store, &each.table, &each.row)?
+            } else {
+                crate::sealer::named(store, &each.table, &each.row)?
+            };
             self.host(each, named.clone());
             if let Some(row) = named {
                 hosts.insert((each.table.clone(), each.row.clone()), row);

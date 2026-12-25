@@ -496,6 +496,7 @@ impl Outbox<'_> {
                     .keys(&mut |keys| keys.keyrings_unseal(&principal, &call.seals.entries))?;
                 txn.replica_claims(&claim)?;
                 let under = Under::Claimed(claim);
+                let owed = call.seals.owed.clone();
                 let sealed = txn.replayed_sealed(call.sealed_images()?)?;
                 let inserts: Vec<(String, String)> = call
                     .inserts
@@ -573,6 +574,7 @@ impl Outbox<'_> {
                     replayed.id.as_bytes(),
                     &crate::types::Origin::PushReplayed(replayed.quotes),
                 )?;
+                txn.replayed_owed(&owed, committed.commit_seq)?;
                 txn.replica_replayed(&claim, committed.commit_seq)
             })
         })
@@ -675,6 +677,25 @@ impl Txn<'_> {
             }
         }
         Ok(out)
+    }
+
+    /// docs/spec/storage/outbox.md, Seals
+    fn replayed_owed(&self, owed: &[crate::KeyringOwed], seq: i64) -> Result<(), StorageError> {
+        if owed.is_empty() {
+            return Ok(());
+        }
+        let push = u64::try_from(seq).unwrap_or_default();
+        let principal = self.store().identity_key.read();
+        self.driver.keys(&mut |keys| {
+            for owed in owed {
+                let owed = crate::KeyringOwed {
+                    push,
+                    ..owed.clone()
+                };
+                keys.keyrings_owe(&principal, &owed);
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn replayed_written(

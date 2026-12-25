@@ -31,7 +31,7 @@ use crate::push::Image;
 use crate::types::SealedImage;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 27;
+const VERSION: u8 = 28;
 /// docs/spec/storage/outbox.md, Records
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
@@ -989,6 +989,8 @@ pub struct Seals {
     pub entries: Vec<SealEntry>,
     /// docs/spec/fields/sealed.yaml, Call
     pub secrets: Vec<Secret>,
+    /// docs/spec/storage/outbox.md, Seals
+    pub owed: Vec<crate::KeyringOwed>,
 }
 
 /// docs/spec/sync/keys.yaml, Borne, Sender
@@ -1019,7 +1021,7 @@ impl std::fmt::Debug for Secret {
 impl Seals {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.secrets.is_empty()
+        self.entries.is_empty() && self.secrets.is_empty() && self.owed.is_empty()
     }
 
     pub(crate) fn write(&self, out: &mut value::Writer) {
@@ -1033,6 +1035,16 @@ impl Seals {
             out.raw(&secret.root);
             out.raw(&secret.key);
             out.bytes(&secret.wrapped);
+        }
+        out.count(self.owed.len());
+        for owed in &self.owed {
+            out.str(&owed.table);
+            out.str(&owed.row);
+            out.str(&owed.user);
+            out.bool(owed.verified);
+            out.str(&owed.members);
+            out.str(&owed.member);
+            out.u64(owed.at);
         }
     }
 
@@ -1054,7 +1066,27 @@ impl Seals {
                 wrapped: input.bytes()?,
             });
         }
-        Ok(Self { entries, secrets })
+        let count = input.count()?;
+        let mut owed = Vec::with_capacity(count.min(input.rest().len()));
+        for _ in 0..count {
+            owed.push(crate::KeyringOwed {
+                table: input.str()?,
+                row: input.str()?,
+                user: input.str()?,
+                verified: input.bool()?,
+                removed: true,
+                members: input.str()?,
+                member: input.str()?,
+                at: input.u64()?,
+                push: 0,
+                settled: false,
+            });
+        }
+        Ok(Self {
+            entries,
+            secrets,
+            owed,
+        })
     }
 }
 

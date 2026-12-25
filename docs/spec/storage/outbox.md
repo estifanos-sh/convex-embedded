@@ -80,6 +80,12 @@ are not loaded, the root rides that insert as the call keeps it, its log unread.
 them exactly when it keeps the call, and a corrupt end keeps them with the outbox, so a replay
 carries the root its run signed, never another, whether or not the device's keys are loaded.
 
+A call whose run deleted or moved a membership row keeps each removal it owes for it
+(sync/keys.yaml, Removed), from the commit that keeps the owe: the audience's table and row, the
+user, whether the audience verifies its members, the membership table and row, and the length of
+the audience's log then. The replay puts each back in its store as owed, since a store that no
+longer holds the row cannot derive it from the queued delete (sync/sealer.yaml, Owes).
+
 An entry's bytes are, for a root's own call, one call as the device sends it, a value in its
 canonical encoding, a root's staged pages first and its own call last, and for a sender record an
 object of that encoding holding its generation's id (`key`), its sender key's id (`sender`) and
@@ -199,7 +205,7 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 27 alone (the formats of betas before it are not read: Frozen): big-endian
+This version writes and reads format 28 alone (the formats of betas before it are not read: Frozen): big-endian
 integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
 the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
@@ -209,7 +215,7 @@ the flash or of a 16 KiB kernel's cache holds both.
 | Bytes | Header field                                                                                                          |
 | ----- | --------------------------------------------------------------------------------------------------------------------- |
 | 0–7   | `CEOUTBOX`                                                                                                            |
-| 8     | the format, `0x1B`                                                                                                    |
+| 8     | the format, `0x1C`                                                                                                    |
 | 9     | `0x01` when the other file of calls is left (Left), `0x00` otherwise                                                  |
 | 10    | `0x01` when the outbox was shut (closed with its last sync landed), `0x00` otherwise                                  |
 | 11    | zero                                                                                                                  |
@@ -224,11 +230,11 @@ the flash or of a 16 KiB kernel's cache holds both.
 
 Each payload is sealed (Frame), so no two lays of one epoch mix and the region's checksum confirms
 no guess of a payload without the key. A header copy is valid when its magic and the checksum of
-its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x1B` and its tag holds. A file
-of calls is of another format when a copy of its header is valid and its byte 8 is not `0x1B`,
+its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x1C` and its tag holds. A file
+of calls is of another format when a copy of its header is valid and its byte 8 is not `0x1C`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 27's whole layout: it holds no kept file's name in
+This section, Frame, Records and Items are format 28's whole layout: it holds no kept file's name in
 a header, no kept index's counts of the items a copy and the moves since it laid and of the
 partitions cleared since, and no chunk sealed apart from an item (Kept, Compact).
 
@@ -299,7 +305,9 @@ times, each a zigzag varint; then what only its device holds that its replay nee
 then each entry's root's 32 bytes and its bytes, a length and bytes, then the secrets, a count, then
 each one's root's 32 bytes, its generation's 16-byte id and the secret sealed to its author's
 account key (Seals), a length and bytes, one per audience and generation its values are sealed
-under; then its outcome, one tag: `0` for a call its device ran, or `1` for one whose receipt it keeps,
+under, then the removals owed, a count, then each one's audience table and row and user, each a
+length and UTF-8 bytes, one byte `1` where the audience verifies its members and `0` otherwise, the
+membership table and row, and the log's length, `u64` (Seals); then its outcome, one tag: `0` for a call its device ran, or `1` for one whose receipt it keeps,
 each followed by its claim (Claim), the root's 16 bytes, the writer's 16 bytes, its key as an
 option of 32 bytes, the counter, and
 the clock, the minted count and the run's time in milliseconds, each a zigzag varint, and

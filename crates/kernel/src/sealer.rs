@@ -863,8 +863,27 @@ impl Sealer {
         (broken, budget): (&mut crate::broken::Broken, &mut storage::Owed<()>),
     ) {
         if self.held.keys().is_some() {
-            broken.read(store, budget, |step| self.queued(step).map(|()| true));
+            broken.read(store, budget, |step| {
+                self.replayed_owes(step)?;
+                self.queued(step).map(|()| true)
+            });
         }
+    }
+
+    /// docs/spec/storage/outbox.md, Seals
+    fn replayed_owes(&mut self, store: &storage::Step<'_>) -> Result<(), storage::StorageError> {
+        let Some(keys) = self.held.keys_mut() else {
+            return Ok(());
+        };
+        for owed in store.keyrings().owed(keys.partition())? {
+            if owed.removed
+                && !owed.settled
+                && !keys.settles(true, &owed.member, &owed.user, owed.push)
+            {
+                keys.owe(owed);
+            }
+        }
+        Ok(())
     }
 
     /// docs/spec/sync/sealer.yaml, Owes, Needed; docs/spec/sync/keys.yaml, Owed

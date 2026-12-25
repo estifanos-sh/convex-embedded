@@ -359,6 +359,18 @@ fn seals() -> crate::outbox::Seals {
             key: [6; 16],
             wrapped: vec![7; 48],
         }],
+        owed: vec![crate::KeyringOwed {
+            table: "spaces".to_owned(),
+            row: "spaces|s1".to_owned(),
+            user: "user".to_owned(),
+            verified: true,
+            removed: true,
+            members: "members".to_owned(),
+            member: "members|m1".to_owned(),
+            push: 0,
+            at: 2,
+            settled: false,
+        }],
     }
 }
 

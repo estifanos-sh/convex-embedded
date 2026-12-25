@@ -464,6 +464,35 @@ impl Keys<'_> {
             .ordinal(owed.push)
     }
 
+    /// docs/spec/sync/sealer.yaml, Owes
+    pub(crate) fn keyrings_owed(&self, principal: &str) -> Result<Vec<KeyringOwed>, StorageError> {
+        let mut owed = Vec::new();
+        self.keyrings_visit(OWED, principal, &mut |mut fields, bytes| {
+            let removed = fields.ordinal()? != 0;
+            let table = fields.text()?;
+            let row = fields.text()?;
+            let user = fields.text()?;
+            let members = fields.text()?;
+            let member = fields.text()?;
+            let push = fields.ordinal()?;
+            let mut values = Values::new(bytes);
+            owed.push(KeyringOwed {
+                table,
+                row,
+                user,
+                verified: values.int()? != 0,
+                removed,
+                members,
+                member,
+                push,
+                at: u64::try_from(values.int()?).map_err(|_| malformed())?,
+                settled: values.int()? != 0,
+            });
+            Ok(())
+        })?;
+        Ok(owed)
+    }
+
     /// docs/spec/storage/outbox.md, Seals
     pub(crate) fn keyrings_seals(
         &self,
@@ -1032,29 +1061,7 @@ impl Keys<'_> {
             let root = root_of(fields.fixed(32)?)?;
             sender_into(&mut held, root, fields, bytes)
         })?;
-        self.keyrings_visit(OWED, principal, &mut |mut fields, bytes| {
-            let removed = fields.ordinal()? != 0;
-            let table = fields.text()?;
-            let row = fields.text()?;
-            let user = fields.text()?;
-            let members = fields.text()?;
-            let member = fields.text()?;
-            let push = fields.ordinal()?;
-            let mut values = Values::new(bytes);
-            held.owed.push(KeyringOwed {
-                table,
-                row,
-                user,
-                verified: values.int()? != 0,
-                removed,
-                members,
-                member,
-                push,
-                at: u64::try_from(values.int()?).map_err(|_| malformed())?,
-                settled: values.int()? != 0,
-            });
-            Ok(())
-        })?;
+        held.owed = self.keyrings_owed(principal)?;
         self.keyrings_visit(UNSENT, principal, &mut |mut fields, bytes| {
             fields.fixed(HANDLE_DIGITS)?;
             let root = root_of(fields.fixed(32)?)?;

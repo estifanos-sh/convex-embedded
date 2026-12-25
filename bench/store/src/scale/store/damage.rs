@@ -1314,6 +1314,20 @@ pub fn sealed(dir: &Path, n: usize) -> Result<u64, StorageError> {
                 wrapped: vec![byte(at).wrapping_add(1); 48],
             })
             .collect(),
+        owed: (0..at % 2)
+            .map(|_| storage::KeyringOwed {
+                table: "spaces".to_owned(),
+                row: format!("spaces|{at}"),
+                user: format!("user{at}"),
+                verified: false,
+                removed: true,
+                members: "members".to_owned(),
+                member: format!("members|{at}"),
+                push: 0,
+                at: 0,
+                settled: false,
+            })
+            .collect(),
     };
     let id = |at: usize| format!("sealed{at}");
     let (path, store, _) = unanswered(dir, &format!("scale-sealed-{n}"), 0)?;

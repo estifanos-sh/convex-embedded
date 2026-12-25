@@ -209,17 +209,47 @@ impl Txn<'_> {
                 return Ok(());
             };
             for seq in owing(proposed, user) {
-                self.queued_carry(seq, proposed)?;
+                self.queued_keep(seq, |seals| carry(seals, proposed))?;
             }
         }
         Ok(())
     }
 
     /// docs/spec/storage/outbox.md, Seals
-    fn queued_carry(
+    pub(in super::super) fn queued_owe(
+        &self,
+        owed: &[crate::KeyringOwed],
+    ) -> Result<(), StorageError> {
+        let mut pushes: std::collections::BTreeMap<i64, Vec<crate::KeyringOwed>> =
+            std::collections::BTreeMap::new();
+        for owed in owed.iter().filter(|owed| owed.removed && !owed.settled) {
+            if let Ok(seq) = i64::try_from(owed.push) {
+                let kept = crate::KeyringOwed {
+                    push: 0,
+                    ..owed.clone()
+                };
+                pushes.entry(seq).or_default().push(kept);
+            }
+        }
+        for (seq, owed) in pushes {
+            self.queued_keep(seq, |seals| {
+                let kept = seals.owed.len();
+                for owed in owed {
+                    if !seals.owed.contains(&owed) {
+                        seals.owed.push(owed);
+                    }
+                }
+                seals.owed.len() != kept
+            })?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/storage/outbox.md, Seals
+    fn queued_keep(
         &self,
         seq: i64,
-        proposed: &crate::KeyringProposed,
+        add: impl FnOnce(&mut crate::outbox::Seals) -> bool,
     ) -> Result<(), StorageError> {
         let Some(id) = self.push_after(std::ops::Bound::Excluded(seq - 1))? else {
             return Ok(());
@@ -228,7 +258,7 @@ impl Txn<'_> {
             return Ok(());
         }
         let mut seals = self.queued_seals(&id)?;
-        if !carry(&mut seals, proposed) {
+        if !add(&mut seals) {
             return Ok(());
         }
         let origin = crate::types::Origin::PushSeals(seals.clone());
@@ -291,9 +321,10 @@ impl Txn<'_> {
         }
         self.queued_push_held_write(mutation_id, &push)?;
         // docs/spec/storage/outbox.md, Seals
-        let secrets = self.queued_seals(mutation_id)?.secrets;
-        let entries = Vec::new();
-        let handed = crate::outbox::Seals { entries, secrets };
+        let handed = crate::outbox::Seals {
+            entries: Vec::new(),
+            ..self.queued_seals(mutation_id)?
+        };
         let mut seals = self.pushed_seals(&push, &self.queued_sealed(mutation_id)?, handed)?;
         if let Some(user) = crate::store::views::identity::principal(self)? {
             let mut held = crate::KeyringsHeld::default();

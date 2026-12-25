@@ -13,6 +13,12 @@ impl Keyrings<'_> {
             .read(|txn| txn.driver.keys(&mut |keys| keys.keyrings_held(principal)))
     }
 
+    /// docs/spec/sync/sealer.yaml, Owes
+    pub fn owed(&self, principal: &str) -> Result<Vec<crate::KeyringOwed>, StorageError> {
+        self.store
+            .read(|txn| txn.driver.keys(&mut |keys| keys.keyrings_owed(principal)))
+    }
+
     /// docs/spec/sync/peers.yaml, Keyrings
     pub fn rooted(&self, principal: &str, root: &[u8; 32]) -> Result<KeyringsHeld, StorageError> {
         self.store.read(|txn| {
@@ -160,7 +166,8 @@ impl Keyrings<'_> {
                     keys.keyrings_conditions(principal, kept)
                 })?;
                 // docs/spec/storage/outbox.md, Seals
-                txn.queued_bore(kept.proposed.values())
+                txn.queued_bore(kept.proposed.values())?;
+                txn.queued_owe(&kept.owed)
             })
         })
     }
