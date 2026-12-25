@@ -5963,8 +5963,8 @@ impl Rooms {
     /// account no live provider of that device names, or one its store does not stand in while a
     /// second tab's account holds the session ([`Self::turned`]; kernel.yaml, Admitted), or whose
     /// own forward the deployment refused (docs/spec/mutations/revisions.yaml, Called) or is
-    /// still filed under a partition its store has left (docs/spec/sync/auth/partitions.yaml,
-    /// Unpushed). [`Self::waiting`]'s calls are not counted again.
+    /// still filed under a partition its store has left, not yet run by the deployment
+    /// (docs/spec/sync/auth/partitions.yaml, Unpushed). [`Self::waiting`]'s calls are not counted again.
     fn standing(&mut self) -> Result<BTreeMap<String, u32>, String> {
         for at in 0..DEVICES {
             self.hand(at)?;
@@ -5976,6 +5976,7 @@ impl Rooms {
             .iter()
             .filter_map(|forward| forward["mutation"].as_str().map(str::to_owned))
             .collect();
+        let ran = self.world.socket.forwarded()?;
         let mut standing = BTreeMap::new();
         let unanswered = self.pending.iter().filter_map(|pending| {
             let (Then::Reacted { comment: of } | Then::Visited { page: of, .. }) = &pending.then
@@ -5999,6 +6000,7 @@ impl Rooms {
                     .map_err(|error| error.to_string())?;
                 refused.contains(forward)
                     || queued.is_some_and(|queued| queued.partition != core.store_partition())
+                        && !ran.iter().any(|ran| ran == forward)
             } else {
                 let core = &self.world.peer(at)?.driven.core;
                 let laid = core.outbox_call(laid).map_err(|error| error.to_string())?;
