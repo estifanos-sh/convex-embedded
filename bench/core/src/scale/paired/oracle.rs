@@ -2608,6 +2608,9 @@ pub(super) struct Rooms {
     /// Those of [`Self::spaces`] made private, which seal a block's text
     /// (docs/spec/fields/sealed.yaml, Audience).
     private: BTreeSet<String>,
+    /// The calls that answered `left`, by device and name and the id its outbox keeps each under
+    /// ([`Self::returned`]).
+    left_kept: Vec<(usize, String, String)>,
     /// Where each device's sync thread turned slow ([`Act::Slow`]): the pages made until then.
     slowed: [Option<usize>; DEVICES],
     /// The pages made while a disk that then lost frames held them unsynced: each lost with them
@@ -2832,6 +2835,7 @@ impl Rooms {
             binned: 0,
             trashed: BTreeMap::new(),
             private: BTreeSet::new(),
+            left_kept: Vec::new(),
             slowed: [None; DEVICES],
             unkept: Vec::new(),
             foreigners: Vec::new(),
@@ -3346,10 +3350,11 @@ impl Rooms {
     fn unanswered(
         &mut self,
         (at, name): (usize, &str),
+        mutation: Option<&str>,
         answer: &CoreAnswer,
         expect: &Expect,
         then: Then,
-    ) {
+    ) -> Result<(), String> {
         let ran = matches!(answer, CoreAnswer::Left)
             && matches!(expect, Expect::Refuses { codes, .. } if *codes == ACCOUNT_ENDED);
         let rule = expect.refuses();
@@ -3368,10 +3373,31 @@ impl Rooms {
             if let Then::Reacted { comment: id } | Then::Visited { page: id, .. } = then {
                 *self.unrun.entry(id).or_default() += 1;
             } else if !refused {
-                self.failed
-                    .push(("left", format!("device {at} {name} answered Left")));
+                self.hand(at)?;
+                let kept = match mutation {
+                    Some(mutation) => self.kept_left(at, mutation)?,
+                    None => None,
+                };
+                if let Some(filed) = kept {
+                    self.left_kept.push((at, name.to_owned(), filed));
+                } else {
+                    self.failed
+                        .push(("left", format!("device {at} {name} answered Left")));
+                }
             }
         }
+        Ok(())
+    }
+
+    /// The id device `at`'s outbox keeps the call made as `mutation` under, where it keeps it in a
+    /// partition its store has left (docs/spec/sync/auth/partitions.yaml, Unpushed).
+    fn kept_left(&self, at: usize, mutation: &str) -> Result<Option<String>, String> {
+        let filed = self.forwards.get(mutation).map_or(mutation, String::as_str);
+        let core = &self.world.peer(at)?.driven.core;
+        let queued = core.outbox_call(filed).map_err(|error| error.to_string())?;
+        Ok(queued
+            .is_some_and(|queued| queued.partition != core.store_partition())
+            .then(|| filed.to_owned()))
     }
 
     /// The emptyings device `at`'s store has met, counting those its core reopened emptied since
@@ -3541,7 +3567,7 @@ impl Rooms {
             CoreAnswer::Threw { failure } => (failure, true),
             CoreAnswer::Failed { failure } => (failure, false),
             answer => {
-                self.unanswered((at, name), &answer, &expect, then);
+                self.unanswered((at, name), mutation.as_deref(), &answer, &expect, then)?;
                 return Ok(None);
             }
         };
@@ -6143,13 +6169,8 @@ impl Rooms {
                 .flatten()
                 .map(|user| format!("session-{user}"));
             let held = if let Some(forward) = self.forwards.get(laid) {
-                let core = &self.world.peer(at)?.driven.core;
-                let queued = core
-                    .outbox_call(forward)
-                    .map_err(|error| error.to_string())?;
                 refused.contains(forward)
-                    || queued.is_some_and(|queued| queued.partition != core.store_partition())
-                        && !ran.iter().any(|ran| ran == forward)
+                    || self.kept_left(at, laid)?.is_some() && !ran.iter().any(|ran| ran == forward)
             } else {
                 let core = &self.world.peer(at)?.driven.core;
                 let laid = core.outbox_call(laid).map_err(|error| error.to_string())?;
@@ -7795,6 +7816,7 @@ impl Rooms {
                 }
             }
             Act::Corrupt { at } | Act::Unsync { at } | Act::Rot { at, .. } => {
+                self.hand(at)?;
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 if let Act::Rot { block, .. } = *act {
                     if !peer.driven.rotted()? {
@@ -8821,6 +8843,29 @@ impl Rooms {
         Ok(())
     }
 
+    /// No call of device `at` that answered `left` still waits in the partition its store stands
+    /// in, once it replicates and the world is quiet (**left**;
+    /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`). One its outbox no longer holds was
+    /// sent, or went with a store that lost it.
+    fn returned(&mut self, at: usize) -> Result<(), String> {
+        if self.replication.get(at) != Some(&Replication::Started) {
+            return Ok(());
+        }
+        let core = &self.world.peer(at)?.driven.core;
+        for (_, name, filed) in self.left_kept.iter().filter(|(of, ..)| *of == at) {
+            let queued = core.outbox_call(filed).map_err(|error| error.to_string())?;
+            if queued.is_some_and(|queued| queued.partition == core.store_partition()) {
+                self.failed.push((
+                    "left",
+                    format!(
+                        "device {at} {name} answered Left and was not sent once its store came back"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Each call revision a device holds names a forward of its own, or a push that its outbox
     /// replayed or that keeps no row revision, that the deployment refused, by mutation id, with
     /// that refusal's path and code, each once; and each such replay, and each visit the deployment
@@ -8840,6 +8885,7 @@ impl Rooms {
             if self.lock(at) != Lock::Open || self.turned(at) {
                 continue;
             }
+            self.returned(at)?;
             let seat = u64::from(self.world.peer(at)?.session);
             let mut forwards: BTreeMap<String, &serde_json::Value> = BTreeMap::new();
             for forward in refused
