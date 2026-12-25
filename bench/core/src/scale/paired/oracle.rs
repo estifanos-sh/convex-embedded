@@ -2573,6 +2573,9 @@ pub(super) struct Rooms {
     /// space and no app rule refuses its own user's create, so once quiet the deployment holds
     /// each (**lost**, principles.NoLoss).
     spaces: BTreeMap<String, usize>,
+    /// Those of [`Self::spaces`] the deployment held when their maker's store was emptied, whose
+    /// first Key may never land (docs/spec/sync/keys.yaml, Borne).
+    stranded: BTreeSet<String>,
     /// Those of [`Self::spaces`] made private, which seal a block's text
     /// (docs/spec/fields/sealed.yaml, Audience).
     private: BTreeSet<String>,
@@ -2795,6 +2798,7 @@ impl Rooms {
             orphaned: Vec::new(),
             bindable: BTreeMap::new(),
             spaces: BTreeMap::new(),
+            stranded: BTreeSet::new(),
             private: BTreeSet::new(),
             slowed: [None; DEVICES],
             unkept: Vec::new(),
@@ -3660,6 +3664,26 @@ impl Rooms {
         Ok(false)
     }
 
+    /// Whether device `at` made space `id` and it is stranded ([`Self::stranded`]).
+    fn lost(&self, at: usize, id: Option<&str>) -> bool {
+        id.is_some_and(|id| self.stranded.contains(id) && self.spaces.get(id) == Some(&at))
+    }
+
+    /// Strands the spaces device `at` made that the deployment holds, as its store is about to
+    /// empty.
+    fn strand(&mut self, at: usize) -> Result<(), String> {
+        for row in self.world.socket.rows("spaces")? {
+            for id in [&row["_id"], &row["embedded"]["lineage"]] {
+                if let Some(id) = id.as_str()
+                    && self.spaces.get(id) == Some(&at)
+                {
+                    self.stranded.insert(id.to_owned());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// What the rules make of device `at`'s call settling now, its target taken away since it was
     /// made when `taken`.
     fn expect(&self, at: usize, then: &Then, taken: bool) -> Expect {
@@ -3723,7 +3747,9 @@ impl Rooms {
                 codes: SIGNED_OUT,
                 rule: "docs/spec/fields/sealed.yaml, Call; docs/spec/sync/keys.yaml, Unlocked",
             },
-            Then::Invited { .. } if !self.own(at) => {
+            // A store emptied since it made the space lost its first Key, and unread also the id
+            // it made the row under (docs/spec/sync/keys.yaml, Borne; storage/ids.md, Reset).
+            Then::Invited { ref space } if !self.own(at) || self.lost(at, space.as_str()) => {
                 Expect::Either(vec![(UNINVITED, "docs/spec/sync/keys.yaml, Invited")])
             }
             // A call made after an in-place sign-in runs as the account it admits, whose access
@@ -6130,6 +6156,9 @@ impl Rooms {
             _ => None,
         };
         if let Some((at, event)) = met {
+            if matches!(event, "emptied" | "corrupt") {
+                self.strand(at)?;
+            }
             self.met(at, event);
             if event != "withheld"
                 && let Some(peer) = self.world.peers.get_mut(at)
@@ -10664,8 +10693,10 @@ impl Rooms {
                 && staged.iter().all(|ring| ring["succeeds"].is_null())
                 && [text(&space["_id"]), text(&space["embedded"]["lineage"])]
                     .iter()
-                    .find_map(|id| self.spaces.get(id))
-                    .is_some_and(|at| self.unslotted(*at) || self.departed(*at));
+                    .find_map(|id| self.spaces.get_key_value(id.as_str()))
+                    .is_some_and(|(id, &at)| {
+                        self.unslotted(at) || self.departed(at) || self.stranded.contains(id)
+                    });
             if let Some(held) = unkeyed(&found).filter(|_| !waiting) {
                 self.failed.push((
                     "keyed",
