@@ -7089,6 +7089,10 @@ impl Rooms {
                 // A source installed again before its token named anyone ends each call it made
                 // unread `signedOut` (docs/spec/runtime/kernel.yaml, Gated).
                 self.end_unread(at, (true, false));
+                let account = self.account(at);
+                if let Some(tab) = self.tabs[at].as_mut().filter(|tab| !tab.other) {
+                    tab.account = account;
+                }
                 let peer = self.world.peer_mut(at)?;
                 signin(&mut peer.driven, provider, Vec::new(), true)?;
             }
