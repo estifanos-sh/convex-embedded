@@ -28,6 +28,8 @@
 //!   rejected revision of a block its page showed newest unless a newer stands over it, and every
 //!   pin its store alone held at the last quiet, whatever emptied the store between
 //!   (docs/spec/storage/outbox.md, Kept);
+//! - **ran**: no device's core ends in a turn of its host, where only an act that ends a store
+//!   ends one (docs/spec/runtime/calls.yaml, Ended, Terminal);
 //! - **marked**: no host finds two writes of one slot's marker asked at once, each a write the
 //!   core asked before the last was answered, and no frame leaves a device while its host's last
 //!   marker write was refused (docs/spec/storage/durability.md, Marker);
@@ -12097,9 +12099,21 @@ impl Rooms {
     }
 
     /// The step `act` taken and checked: the check that failed, if one did.
+    /// No device's core ended in a turn of its host (**ran**; docs/spec/runtime/calls.yaml, Ended,
+    /// Terminal).
+    fn ran(&self) -> Option<String> {
+        self.world.peers.iter().find_map(|peer| {
+            let failure = peer.ended.first()?;
+            Some(format!("{}'s core ended: {failure}", peer.user))
+        })
+    }
+
     pub(super) fn step(&mut self, act: &Act) -> Result<Option<(&'static str, String)>, String> {
         self.act(act)?;
         self.account_stood();
+        if let Some(found) = self.ran() {
+            return Ok(Some(("ran", found)));
+        }
         for at in 0..DEVICES {
             if !self.online(at) {
                 self.searched(at)?;

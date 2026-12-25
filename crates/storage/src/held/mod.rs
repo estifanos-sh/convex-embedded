@@ -1442,7 +1442,8 @@ impl Chars {
             return Ok(());
         }
         for inc in self.maps.below(floor) {
-            if self.view.of(inc)?.is_empty() {
+            // docs/spec/fields/log.yaml, Repointed
+            if !self.view.router.holds(inc) || self.view.of(inc)?.is_empty() {
                 self.maps.remove(inc);
                 self.unsaved.unmapped(inc);
             }
