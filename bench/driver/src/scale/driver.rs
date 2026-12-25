@@ -89,7 +89,7 @@ use remote::{
 };
 use storage::{
     AuthoritativeRow, EmbeddedStore, Epoch, RunEffects, RunFinish, RunPush, RunRoom, RunStart,
-    RunWrite, StoreSchema, Value,
+    RunWrite, StoreSchema, Value, WIRE_ENDPOINT_PUSH, WIRE_TRANSPORT_MODULE, WIRE_TRANSPORT_RUN,
 };
 use value::Object;
 
@@ -1358,6 +1358,15 @@ impl Deployment {
             .count()
     }
 
+    /// Whether `path` takes a push: the endpoint, or a module's transport running a record
+    /// (docs/spec/mutations/replay.yaml, Transport).
+    fn pushing(path: &serde_json::Value) -> bool {
+        path.as_str().is_some_and(|path| {
+            path == WIRE_ENDPOINT_PUSH
+                || (path.starts_with(WIRE_TRANSPORT_MODULE) && path.ends_with(WIRE_TRANSPORT_RUN))
+        })
+    }
+
     fn pushed(&mut self, frame: &serde_json::Value) {
         let request = &frame["args"][0]["request"];
         if request["kind"] == "open" {
@@ -1476,7 +1485,7 @@ impl Deployment {
                 self.transition(new, &updates);
                 self.failed(&failed);
             }
-            Some("Mutation") if frame["udfPath"] == "embedded:push" => self.pushed(frame),
+            Some("Mutation") if Self::pushing(&frame["udfPath"]) => self.pushed(frame),
             Some("Mutation") => {
                 let request = &frame["args"][0]["request"];
                 let id = frame["requestId"].as_u64().unwrap_or(0);
