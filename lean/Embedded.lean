@@ -98,6 +98,7 @@ import Embedded.Shared
 import Embedded.Overdue
 import Embedded.Decided
 import Embedded.DormantRows
+import Embedded.RoomUnseated
 import Embedded.Marked
 import Embedded.Plain
 import Embedded.Told

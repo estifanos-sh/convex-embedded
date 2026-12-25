@@ -115,6 +115,8 @@ enum RoomWork {
         Vec<(String, Vec<u32>)>,
     ),
     Refused(remote::link::room::Principal),
+    /// docs/spec/sync/peers.yaml, Unseated
+    Unseated(Option<Vec<(String, String)>>),
 }
 
 impl RoomWork {
@@ -127,6 +129,16 @@ impl RoomWork {
                 rooms.settled(store, *principal, (mutation, *rejected), Some(framed))
             }
             Self::Refused(principal) => rooms.refused(store, *principal),
+            Self::Unseated(rows) => {
+                store
+                    .rooms()
+                    .unseat(rows.as_deref())
+                    .map(|(rows, rendered)| Moved {
+                        rows,
+                        unprinted: rendered.unprinted,
+                        ..Moved::default()
+                    })
+            }
         }
     }
 }
@@ -345,16 +357,36 @@ impl Peers {
         self.drive(store, None, broken)
     }
 
-    /// docs/spec/sync/peers.yaml, Switched
-    pub(crate) fn landed(&mut self, store: &EmbeddedStore, table: &str, row: &str) {
+    /// docs/spec/sync/peers.yaml, Switched, Unseated
+    pub(crate) fn landed(
+        &mut self,
+        store: &EmbeddedStore,
+        (table, row): (&str, &str),
+        unseated: bool,
+    ) {
         let row = (table.to_owned(), row.to_owned());
         let key = store.standing().key();
         match self.work.back_mut() {
-            Some((at, Owed::Fresh(RoomWork::Landed(rows)))) if *at == key => rows.push(row),
-            _ => self
-                .work
-                .push_back((key, Owed::Fresh(RoomWork::Landed(vec![row])))),
+            Some((at, Owed::Fresh(RoomWork::Landed(rows)))) if *at == key && !unseated => {
+                rows.push(row);
+            }
+            Some((at, Owed::Fresh(RoomWork::Unseated(Some(rows))))) if *at == key && unseated => {
+                rows.push(row);
+            }
+            _ => {
+                let work = if unseated {
+                    RoomWork::Unseated(Some(vec![row]))
+                } else {
+                    RoomWork::Landed(vec![row])
+                };
+                self.work.push_back((key, Owed::Fresh(work)));
+            }
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Unseated
+    pub(crate) fn unseated(&mut self, store: &EmbeddedStore) {
+        self.room_work(store, RoomWork::Unseated(None));
     }
 
     fn room_work(&mut self, store: &EmbeddedStore, work: RoomWork) {

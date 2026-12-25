@@ -1,6 +1,7 @@
 //! docs/spec/sync/peers.yaml, Overlaid, Ranked, Departed
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use value::{Object, Value};
 
@@ -11,7 +12,8 @@ use super::{
     WriteBatch,
 };
 use crate::keyspace::counts::Count;
-use crate::room::{Shown, Unswitched, Whose};
+use crate::push::Image;
+use crate::room::{Shown, Unswitched, Whose, Wrote};
 use crate::types::{BoundIds, Locus, MergeFieldKind, Residue, Rowed};
 
 const CREATED: &str = "_creationTime";
@@ -50,16 +52,155 @@ impl Txn<'_> {
                 moved.push((row.table.clone(), row.id.clone()));
             }
         }
-        if !written.is_empty() {
-            self.write_commit(
-                written,
-                &CommitOptions {
-                    source: CommitSource::Remote,
-                    ..CommitOptions::default()
-                },
-            )?;
-        }
+        self.room_committed(written)?;
         Ok((moved, rendered))
+    }
+
+    /// docs/spec/sync/peers.yaml, Committed, Unseated
+    fn room_committed(&self, written: Vec<RowKey>) -> Result<(), StorageError> {
+        if written.is_empty() {
+            return Ok(());
+        }
+        self.write_commit(
+            written,
+            &CommitOptions {
+                source: CommitSource::Remote,
+                ..CommitOptions::default()
+            },
+        )
+        .map(drop)
+    }
+
+    /// docs/spec/sync/peers.yaml, Unseated
+    pub(super) fn room_unseat(
+        &self,
+        named: Option<&[(String, String)]>,
+    ) -> Result<(Vec<(String, String)>, Rendered), StorageError> {
+        let mut moved = Vec::new();
+        let mut rendered = Rendered::default();
+        if !self.rooms_rowed()? {
+            return Ok((moved, rendered));
+        }
+        let mut under = self.room_under(named)?;
+        if under.is_empty() {
+            return Ok((moved, rendered));
+        }
+        self.room_queued(&mut under)?;
+        let mut written = Vec::new();
+        for ((table, id), queued) in &under {
+            let row = (table.as_str(), id.as_str());
+            if self.room_lifted(row, queued, &mut written)? {
+                self.remote_row_unprint(table, id, &mut rendered.unprinted)?;
+                moved.push((table.clone(), id.clone()));
+            }
+        }
+        self.room_committed(written)?;
+        Ok((moved, rendered))
+    }
+
+    /// docs/spec/sync/peers.yaml, Unseated
+    fn room_under(
+        &self,
+        named: Option<&[(String, String)]>,
+    ) -> Result<BTreeMap<(String, String), Queued>, StorageError> {
+        let held;
+        let rows = if let Some(rows) = named {
+            rows
+        } else {
+            let identity = self.identity_key.read();
+            held = self
+                .driver
+                .keys(&mut |keys| keys.room_rowed_rows(&identity))?;
+            &held
+        };
+        let mut under = BTreeMap::new();
+        for (table, row) in rows {
+            if self.store().replicated_def(table).is_err() {
+                continue;
+            }
+            let id = match value::RowId::decode(row)
+                .map(|id| self.id_resolve(table, id))
+                .transpose()?
+            {
+                Some(filing) => filing.id().to_owned(),
+                None => row.clone(),
+            };
+            if matches!(
+                self.origin_standing(table, &id)?.rowed,
+                Some(Rowed::Shown(_) | Rowed::Deleted(_))
+            ) {
+                under.insert((table.clone(), id), Queued::default());
+            }
+        }
+        Ok(under)
+    }
+
+    /// docs/spec/sync/peers.yaml, Unseated; docs/spec/storage/outbox.md, Rejected
+    fn room_queued(
+        &self,
+        under: &mut BTreeMap<(String, String), Queued>,
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        let queued = self.driver.keys(&mut |keys| {
+            keys.remote_queued(&identity, std::ops::Bound::Unbounded, usize::MAX)
+        })?;
+        drop(identity);
+        for (_, mutation_id) in queued {
+            let Some(record) = self.queued_record(&mutation_id)? else {
+                continue;
+            };
+            let mut written = self.queued_written(&mutation_id)?.unwrap_or_default();
+            if !written.0.is_empty() && self.queued_replayed(&mutation_id)?.is_some() {
+                written = self.replayed_written(written)?;
+            }
+            for (image, wrote) in self.queued_pushed(&mutation_id, &record)?.wrote(&written) {
+                let (table, row) = image.row();
+                if let Some(queued) = under.get_mut(&(table.to_owned(), row.to_owned())) {
+                    queued.then(image, wrote);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Unseated
+    fn room_lifted(
+        &self,
+        (table, id): (&str, &str),
+        queued: &Queued,
+        written: &mut Vec<RowKey>,
+    ) -> Result<bool, StorageError> {
+        let projection = self.origin_projection(table, id)?;
+        if matches!(queued, Queued::Patched(cells) if !cells.is_empty())
+            && projection
+                .as_ref()
+                .is_none_or(|projection| projection.head.is_none())
+            && self.remote_doc_read(table, id)?.is_none()
+        {
+            return Ok(false);
+        }
+        let own = match queued {
+            Queued::Patched(_) => Shown::Landed,
+            Queued::Inserted(image) => Shown::Value(Some(Value::Object(image.clone()))),
+            Queued::Deleted => Shown::Deleted,
+        };
+        let cells: Vec<(&str, Shown)> = match queued {
+            Queued::Patched(cells) => cells
+                .iter()
+                .map(|(field, value)| (field.as_str(), Shown::Value(value.clone())))
+                .collect(),
+            Queued::Inserted(_) | Queued::Deleted => Vec::new(),
+        };
+        let plain: Vec<(&str, &Shown)> =
+            cells.iter().map(|(field, shown)| (*field, shown)).collect();
+        let landing = self.room_row(
+            (table, id),
+            &own,
+            &plain,
+            (None, projection.as_ref()),
+            written,
+        )?;
+        Ok(matches!(landing, Lodged::Rowed { moved: true, .. }))
     }
 
     pub(super) fn room_states(
@@ -606,6 +747,47 @@ impl Txn<'_> {
             )?;
         }
         Ok(unswitched)
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Unseated
+enum Queued {
+    Patched(BTreeMap<String, Option<Value>>),
+    Inserted(Object),
+    Deleted,
+}
+
+impl Default for Queued {
+    fn default() -> Self {
+        Self::Patched(BTreeMap::new())
+    }
+}
+
+impl Queued {
+    fn then(&mut self, image: &Image, wrote: Wrote<'_>) {
+        match wrote {
+            Wrote::Deleted => *self = Self::Deleted,
+            Wrote::Inserted => *self = Self::Inserted(image.plain()),
+            Wrote::Patched { set, unset } => match self {
+                Self::Patched(cells) => {
+                    for (field, value) in set.iter() {
+                        cells.insert(field.to_owned(), Some(value.clone()));
+                    }
+                    for field in unset {
+                        cells.insert(field.clone(), None);
+                    }
+                }
+                Self::Inserted(row) => {
+                    for (field, value) in set.iter() {
+                        row.insert(field, value.clone());
+                    }
+                    for field in unset {
+                        row.remove(field);
+                    }
+                }
+                Self::Deleted => {}
+            },
+        }
     }
 }
 

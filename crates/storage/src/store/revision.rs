@@ -237,11 +237,7 @@ impl<'a> Subject<'a> {
         let Some(record) = self.record else {
             return Ok(None);
         };
-        let mut push = txn.queued_push_whole(self.mutation_id, record)?;
-        // docs/spec/storage/outbox.md, Rejected
-        if txn.queued_replayed(self.mutation_id)?.is_some() {
-            push.after_images = txn.replayed_images(push.after_images)?;
-        }
+        let push = txn.queued_pushed(self.mutation_id, record)?;
         Ok(Some(self.whole.get_or_init(|| push)))
     }
 

@@ -363,6 +363,23 @@ impl Keys<'_> {
             .text(table)
             .text(row);
         let mut ordinals = Vec::new();
+        self.room_entries(prefix, &mut |fields| {
+            ordinals.push(fields.ordinal()?);
+            Ok(())
+        })?;
+        ordinals
+            .into_iter()
+            .map(|ordinal| self.named(Kind::Room, ordinal))
+            .collect()
+    }
+
+    /// docs/spec/storage/layout.md, `RoomKeys`
+    /// docs/spec/storage/layout.md, `RoomKeys`
+    fn room_entries(
+        &self,
+        prefix: Key,
+        visit: &mut dyn FnMut(&mut super::key::Fields<'_>) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
         self.range(
             prefix,
             None,
@@ -371,14 +388,27 @@ impl Keys<'_> {
             &mut |mut fields, _| {
                 #[cfg(feature = "counters")]
                 crate::ROWED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                ordinals.push(fields.ordinal()?);
+                visit(&mut fields)?;
                 Ok(true)
             },
-        )?;
-        ordinals
-            .into_iter()
-            .map(|ordinal| self.named(Kind::Room, ordinal))
-            .collect()
+        )
+    }
+
+    /// docs/spec/storage/layout.md, `RoomKeys`
+    pub(crate) fn room_rowed_rows(
+        &self,
+        identity: &str,
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        let prefix = self.scoped(Table::RoomRowed, identity)?.tag(BY_ROW);
+        let mut rows: Vec<(String, String)> = Vec::new();
+        self.room_entries(prefix, &mut |fields| {
+            let row = (fields.text()?, fields.text()?);
+            if rows.last() != Some(&row) {
+                rows.push(row);
+            }
+            Ok(())
+        })?;
+        Ok(rows)
     }
 
     /// docs/spec/storage/layout.md, `RoomKeys`

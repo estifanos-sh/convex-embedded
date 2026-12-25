@@ -579,6 +579,18 @@ Overlaid:
     standing reset (Floored; fields/conflicts.yaml, Exact).
   from: [Released, queries/watches.OwnWrites, sync/pages.Applied]
 
+Unseated:
+  rule: >-
+    A device whose key slot read failed (runtime/kernel.yaml, Slotted) seats no room, so at the
+    failure, and at each later landing that names it, a row under a room's render shows its landed
+    copy under this device's queued plain writes and carries no render; a withheld row, and a row
+    with no landed copy under a queued patch, keep theirs, and the room's stored state stays for the
+    next seating.
+  from: [Overlaid, principles.NoLoss]
+  lean:
+    - Embedded.RoomUnseated.lifts_shows
+    - Embedded.RoomUnseated.lifts_withheld
+
 Committed:
   rule: >-
     A taken frame's record is kept in the commit that takes it, for an open places it again and

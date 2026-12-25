@@ -122,6 +122,14 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.room_stands(table, row))
     }
 
+    /// docs/spec/sync/peers.yaml, Unseated
+    pub fn unseat(
+        &self,
+        rows: Option<&[(String, String)]>,
+    ) -> Result<(Vec<(String, String)>, crate::store::Rendered), StorageError> {
+        self.store.read(|txn| txn.atomic(|| txn.room_unseat(rows)))
+    }
+
     /// docs/spec/sync/peers.yaml, Overlaid
     pub fn states(
         &self,

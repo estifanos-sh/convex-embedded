@@ -667,7 +667,9 @@ impl Core {
         if !row.fields.is_empty() {
             return;
         }
-        self.peers.landed(&self.store, &row.table, &row.id);
+        let unseated = self.slot.refused(&self.store);
+        self.peers
+            .landed(&self.store, (&row.table, &row.id), unseated);
     }
 
     /// docs/spec/sync/peers.yaml, Switched
@@ -682,7 +684,9 @@ impl Core {
 
     /// docs/spec/sync/peers.yaml, Switched, Frame
     fn roomed(&mut self, row: &storage::RowKey) {
-        self.peers.landed(&self.store, &row.table, &row.document_id);
+        let unseated = self.slot.refused(&self.store);
+        self.peers
+            .landed(&self.store, (&row.table, &row.document_id), unseated);
     }
 
     pub(crate) fn reported(&mut self, now: Time, report: Report) {

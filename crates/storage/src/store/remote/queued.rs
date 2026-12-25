@@ -891,6 +891,19 @@ impl Txn<'_> {
         Ok(push)
     }
 
+    /// docs/spec/storage/outbox.md, Rejected
+    pub(in super::super) fn queued_pushed(
+        &self,
+        mutation_id: &str,
+        record: &[u8],
+    ) -> Result<Push, StorageError> {
+        let mut push = self.queued_push_whole(mutation_id, record)?;
+        if self.queued_replayed(mutation_id)?.is_some() {
+            push.after_images = self.replayed_images(push.after_images)?;
+        }
+        Ok(push)
+    }
+
     pub(in super::super) fn queued_record(
         &self,
         mutation_id: &str,
