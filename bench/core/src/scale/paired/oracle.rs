@@ -1638,14 +1638,15 @@ impl Excuse {
 enum Admission {
     Admitted(Stands),
     /// Since a sign-in moved it to another account, or its store was emptied, corrupted or signed
-    /// out, until a settle runs with the deployment in reach.
-    Unadmitted(Stands),
+    /// out, until a settle runs with the deployment in reach, or its core reports an admission
+    /// beyond the count it had reported then.
+    Unadmitted(Stands, usize),
 }
 
 impl Admission {
     const fn stands(self) -> Stands {
         match self {
-            Self::Admitted(stands) | Self::Unadmitted(stands) => stands,
+            Self::Admitted(stands) | Self::Unadmitted(stands, _) => stands,
         }
     }
 }
@@ -2821,6 +2822,16 @@ impl Rooms {
                 }
             }
         }
+        // A turn of the world's outside `settle` may have admitted the store already.
+        if let Admission::Unadmitted(_, reported) = self.admissions[at]
+            && peer.driven.identified() > reported
+        {
+            self.admissions[at] = Admission::Admitted(if peer.token.is_empty() {
+                Stands::SignedOut
+            } else {
+                Stands::Account
+            });
+        }
         peer.driven.replicate(false)?;
         if let Some(replication) = self.replication.get_mut(at) {
             *replication = Replication::Asked;
@@ -3612,7 +3623,7 @@ impl Rooms {
             )]),
             // A store whose host stopped replication before it accepted its provider's identity
             // has no deployment to accept it, and refuses every call as offline work.
-            _ if matches!(self.admissions[at], Admission::Unadmitted(_))
+            _ if matches!(self.admissions[at], Admission::Unadmitted(..))
                 && self.replication[at] != Replication::Started =>
             {
                 Expect::Refuses {
@@ -7081,7 +7092,7 @@ impl Rooms {
                 // the store admits it again, and waits for it; one awaiting a sign-in settles as
                 // the admission that ends that wait, this one included (docs/spec/runtime/kernel.yaml,
                 // Gated; docs/spec/sync/reset.md, Carried).
-                let unadmitted = matches!(self.admissions[at], Admission::Unadmitted(_));
+                let unadmitted = matches!(self.admissions[at], Admission::Unadmitted(..));
                 let signing = self.signing[at].map(|signing| signing.0)
                     == Some(self.world.peer(at)?.driven.identified());
                 let named = self
@@ -7170,7 +7181,8 @@ impl Rooms {
                     // A role it asked and has not pushed stays queued in the partition it left
                     // (docs/spec/sync/auth/partitions.yaml, Unpushed).
                     self.asked[at] = None;
-                    self.admissions[at] = Admission::Unadmitted(self.admissions[at].stands());
+                    self.admissions[at] =
+                        Admission::Unadmitted(self.admissions[at].stands(), before);
                     // A call made as the account the store left settles as the one it stands in,
                     // which holds none of the first's keys, or offline once a stop precedes that
                     // account's admission; one bound to the account it left waits for it.
@@ -7207,9 +7219,10 @@ impl Rooms {
                 signin(&mut peer.driven, peer.provider, Vec::new(), true)?;
             }
             Act::Signout { at, answered } => {
-                self.admissions[at] = Admission::Unadmitted(self.admissions[at].stands());
                 // docs/spec/runtime/kernel.yaml, Gated
                 let identified = self.world.peer(at)?.driven.identified();
+                self.admissions[at] =
+                    Admission::Unadmitted(self.admissions[at].stands(), identified);
                 let superseded = self.signing[at].map(|signing| signing.0) == Some(identified);
                 let stood = self.signing[at].map_or_else(|| self.account(at), |signing| signing.1);
                 let unread = self.world.unread(at, None);
@@ -7510,7 +7523,8 @@ impl Rooms {
                     peer.driven.unsynced();
                 } else {
                     peer.driven.corrupted();
-                    self.admissions[at] = Admission::Unadmitted(Stands::SignedOut);
+                    self.admissions[at] =
+                        Admission::Unadmitted(Stands::SignedOut, peer.driven.identified());
                 }
                 peer.driven.drive(Vec::new())?;
                 let ended = peer.driven.ended;
@@ -7678,7 +7692,8 @@ impl Rooms {
                 let crash = matches!(act, Act::Crash { .. });
                 let empty = matches!(act, Act::Empty { .. });
                 if empty {
-                    self.admissions[at] = Admission::Unadmitted(Stands::SignedOut);
+                    let reported = self.world.peer(at)?.driven.identified();
+                    self.admissions[at] = Admission::Unadmitted(Stands::SignedOut, reported);
                 }
                 let backed = matches!(act, Act::Backup { .. });
                 let rewound = matches!(act, Act::Rewind { .. });
@@ -7701,6 +7716,10 @@ impl Rooms {
                         Ok(driven)
                     }
                 })?;
+                // The fresh core has reported no admission yet.
+                if let Admission::Unadmitted(stands, _) = self.admissions[at] {
+                    self.admissions[at] = Admission::Unadmitted(stands, 0);
+                }
                 self.backed[at] |= backed;
                 if backed {
                     let signed = self.signed_off.iter().filter(|(of, ..)| *of == at).cloned();
