@@ -2880,11 +2880,6 @@ impl RowsLane {
     pub(crate) fn unobserved(&self, session: &Session) -> bool {
         let results = session.base.latest_results();
         !self.backlog.is_empty()
-            // docs/spec/sync/pages.yaml, Quiet
-            || self
-                .restated
-                .iter()
-                .any(|page_id| self.unanswered_again(session, page_id))
             || results
                 .since(self.seen)
                 .chain(results.stood().iter().copied())
@@ -3028,11 +3023,25 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/pages.yaml, Applied
+    fn kept_through(&self, session: &Session, latest: Timestamp) -> Timestamp {
+        self.restated
+            .iter()
+            .filter(|page_id| self.unanswered_again(session, page_id))
+            .filter_map(|page_id| self.pages.get(&**page_id)?.currency.read())
+            .fold(latest, Timestamp::min)
+    }
+
+    /// docs/spec/sync/pages.yaml, Applied
     #[must_use]
-    pub(crate) fn answered_through(&self, latest: Timestamp) -> Option<Timestamp> {
+    pub(crate) fn answered_through(
+        &self,
+        session: &Session,
+        latest: Timestamp,
+    ) -> Option<Timestamp> {
         if self.pages.is_empty() {
             return Some(latest);
         }
+        let latest = self.kept_through(session, latest);
         if self.answered + self.dormant.len() != self.pages.len() {
             return None;
         }
@@ -3050,7 +3059,7 @@ impl RowsLane {
 
     /// docs/spec/sync/pages.yaml, Quiet
     #[must_use]
-    pub(crate) fn quiet(&self, session: &Session) -> bool {
+    pub(crate) fn releasable(&self, session: &Session) -> bool {
         self.idle()
             && self.ahead.is_empty()
             && !self.owed
@@ -3062,6 +3071,19 @@ impl RowsLane {
             && self.repinning.is_empty()
             && self.landed == self.pages.len()
             && !self.unobserved(session)
+    }
+
+    /// docs/spec/queries/pagination.yaml, Complete
+    #[must_use]
+    pub(crate) fn quiet(&self, session: &Session) -> bool {
+        self.releasable(session) && !self.asking_again(session)
+    }
+
+    /// docs/spec/sync/pages.yaml, Restated
+    fn asking_again(&self, session: &Session) -> bool {
+        self.restated
+            .iter()
+            .any(|page_id| self.unanswered_again(session, page_id))
     }
 
     /// docs/spec/sync/pages.yaml, Swap
@@ -5582,6 +5604,7 @@ impl RowsLane {
     pub(crate) fn confirm(&mut self, session: &Session, through: Timestamp) -> RemoteResult<()> {
         if (self.valid >= Some(through) && self.entering.is_empty() && self.parted.is_empty())
             || !self.stalled.is_empty()
+            || self.asking_again(session)
             || self.unobserved(session)
         {
             return Ok(());

@@ -54,13 +54,15 @@ first answer.
 - The wait on a new subscription ends with its answer, its error or its page's removal, follows a
   subscription that replaces it, passes to a later transition, which lands or waits in its place,
   and outlasts a closed socket, which discards the held transition and asks the subscription again
-  (`hold_ends`). Refused, ended by the answer alone (`one_end_strands`). An applied write's release
-  waits with it, so a page shows its device's write through every turn (`release_waits`,
-  `release_follows`); refused, the release once the transition reached the write, which leaves a
-  page subscribed again without the row (`released_ahead`), a wait the socket's close ends while
-  what it held back stays read (`closed_ahead`), and the push's answer held in the release's
-  place, which a record sent alone never passes (`alone_strands`, `alone_passes`). A device that
-  stops holding a text keeps its records (`bare_keeps`).
+  (`hold_ends`). Refused, ended by the answer alone (`one_end_strands`).
+- An applied write is released once the page's landed answer was read at or after it, whether or
+  not a subscription made again is unanswered, so a page shows its device's write through every
+  turn (`release_waits`) and each round trip releases (`release_follows`). Refused: released once
+  the transition reached the write, which leaves a page subscribed again without the row
+  (`released_ahead`); released only while nothing is unanswered, which a device whose every write
+  brings a new text never is (`release_starves`); and the push's answer held until then, which a
+  record sent alone never passes (`alone_strands`, `alone_passes`). A device that stops holding a
+  text keeps its records (`bare_keeps`).
 - A run brings the texts in the order the names list them, the one landed longest ago first,
   passing over one that does not fit (`fare_fill`). A text that fits by itself is left out only
   when one listed before it took room (`left_behind`, `passed_took`). Its transition lands, the row
@@ -1405,11 +1407,25 @@ inductive Turn where
   | release
 deriving DecidableEq, Repr
 
-/-- `held` is the rule: an applied write is released only while no subscription made again is
-unanswered. Without it the write is released once the transition reached it, as it is where every
-answer lands as it arrives. A closed socket discards the held transition, and the next session's
-starts from what landed. -/
-def Cover.step (held : Bool) (written : Nat) (c : Cover) : Turn → Cover
+/-- When an applied write is released. -/
+inductive Releases where
+  /-- The rule: once the page's landed answer was read at or after it, whether or not a
+  subscription made again is unanswered. -/
+  | landed
+  /-- Refused: once the transition reached it, as where every answer lands as it arrives. -/
+  | reached
+  /-- Refused: once the transition reached it and no subscription made again is unanswered. -/
+  | idle
+deriving DecidableEq, Repr
+
+def Releases.may (written : Nat) (c : Cover) : Releases → Bool
+  | .landed => decide (written ≤ c.landed)
+  | .reached => decide (written ≤ c.reached)
+  | .idle => decide (written ≤ c.reached ∧ c.wait = .idle)
+
+/-- A closed socket discards the held transition, and the next session's starts from what
+landed. -/
+def Cover.step (rule : Releases) (written : Nat) (c : Cover) : Turn → Cover
   | .restate sub => { c with wait := .holds sub }
   | .transit version =>
     if c.reached ≤ version then
@@ -1422,9 +1438,7 @@ def Cover.step (held : Bool) (written : Nat) (c : Cover) : Turn → Cover
     | (wait, some .discarded) => { c with wait := wait, reached := c.landed }
     | (wait, some _) => { c with wait := wait, landed := c.reached }
     | (wait, none) => { c with wait := wait }
-  | .release =>
-    if written ≤ c.reached ∧ (held = false ∨ c.wait = .idle) then { c with covered := false }
-    else c
+  | .release => if rule.may written c then { c with covered := false } else c
 
 /-- The page shows the write: it stands over the page, or the landed answer was read at or after
 it. -/
@@ -1438,87 +1452,80 @@ theorem Wait.step_holds (sub : Nat) (s : Signal) :
   cases s <;> simp only [Wait.step] <;> (try split) <;> simp
 
 def Cover.Kept (written : Nat) (c : Cover) : Prop :=
-  c.landed ≤ c.reached ∧ (c.wait = .idle → c.landed = c.reached) ∧
-    (c.covered = false → written ≤ c.landed)
+  c.landed ≤ c.reached ∧ (c.covered = false → written ≤ c.landed)
 
 theorem Cover.kept_step (written : Nat) (c : Cover) (kept : c.Kept written) (turn : Turn) :
-    (c.step true written turn).Kept written := by
-  obtain ⟨under, level, released⟩ := kept
+    (c.step .landed written turn).Kept written := by
+  obtain ⟨under, released⟩ := kept
   cases turn with
-  | restate sub => exact ⟨under, fun idle => by simp [Cover.step] at idle, released⟩
+  | restate sub => exact ⟨under, released⟩
   | transit version =>
     simp only [Cover.step]
     split
     · next ahead =>
       cases wait : c.wait with
       | idle =>
-        exact ⟨Nat.le_refl _, fun _ => rfl, fun bare => by
+        exact ⟨Nat.le_refl _, fun bare => by
           have := released bare
           simp only
           omega⟩
-      | holds sub =>
-        exact ⟨by simp only; omega, fun idle => by simp at idle, released⟩
-    · exact ⟨under, level, released⟩
+      | holds sub => exact ⟨by simp only; omega, released⟩
+    · exact ⟨under, released⟩
   | signal s =>
     cases wait : c.wait with
     | idle =>
       have stays : c.wait.step s = (.idle, none) := by rw [wait]; cases s <;> rfl
       simp only [Cover.step, stays]
-      exact ⟨under, fun _ => level wait, released⟩
+      exact ⟨under, released⟩
     | holds sub =>
       rcases Wait.step_holds sub s with ⟨next, stays⟩ | closes | ⟨ended, ends⟩
-      · have same : c.step true written (.signal s) = { c with wait := .holds next } := by
+      · have same : c.step .landed written (.signal s) = { c with wait := .holds next } := by
           simp [Cover.step, wait, stays]
         rw [same]
-        exact ⟨under, fun idle => by simp at idle, released⟩
-      · have same : c.step true written (.signal s) =
+        exact ⟨under, released⟩
+      · have same : c.step .landed written (.signal s) =
             { c with wait := .holds sub, reached := c.landed } := by
           simp [Cover.step, wait, closes]
         rw [same]
-        exact ⟨Nat.le_refl _, fun idle => by simp at idle, released⟩
+        exact ⟨Nat.le_refl _, released⟩
       · cases ended with
         | discarded =>
-          have same : c.step true written (.signal s) =
+          have same : c.step .landed written (.signal s) =
               { c with wait := .idle, reached := c.landed } := by
             simp [Cover.step, wait, ends]
           rw [same]
-          exact ⟨Nat.le_refl _, fun _ => rfl, released⟩
+          exact ⟨Nat.le_refl _, released⟩
         | landed =>
-          have same : c.step true written (.signal s) =
+          have same : c.step .landed written (.signal s) =
               { c with wait := .idle, landed := c.reached } := by
             simp [Cover.step, wait, ends]
           rw [same]
-          exact ⟨Nat.le_refl _, fun _ => rfl, fun bare => Nat.le_trans (released bare) under⟩
+          exact ⟨Nat.le_refl _, fun bare => Nat.le_trans (released bare) under⟩
         | bare =>
-          have same : c.step true written (.signal s) =
+          have same : c.step .landed written (.signal s) =
               { c with wait := .idle, landed := c.reached } := by
             simp [Cover.step, wait, ends]
           rw [same]
-          exact ⟨Nat.le_refl _, fun _ => rfl, fun bare => Nat.le_trans (released bare) under⟩
+          exact ⟨Nat.le_refl _, fun bare => Nat.le_trans (released bare) under⟩
   | release =>
     simp only [Cover.step]
     split
-    · next may =>
-      refine ⟨under, level, fun _ => ?_⟩
-      have idle : c.wait = .idle := by simpa using may.2
-      have := level idle
-      simp only
-      omega
-    · exact ⟨under, level, released⟩
+    · next may => exact ⟨under, fun _ => by simpa [Releases.may] using may⟩
+    · exact ⟨under, released⟩
 
 /-- Under the rule a page shows its device's write through every turn: the write is released only
 once the page's own answer, read at or after it, landed. -/
 theorem release_waits (written base : Nat) (turns : List Turn) :
-    ((turns.foldl (Cover.step true written) ⟨base, base, .idle, true⟩).shows written) = true := by
+    ((turns.foldl (Cover.step .landed written) ⟨base, base, .idle, true⟩).shows written) = true := by
   have kept : ∀ (turns : List Turn) (c : Cover), c.Kept written →
-      (turns.foldl (Cover.step true written) c).Kept written := by
+      (turns.foldl (Cover.step .landed written) c).Kept written := by
     intro turns
     induction turns with
     | nil => exact fun _ kept => kept
     | cons turn rest ih => exact fun c kept => ih _ (c.kept_step written kept turn)
-  have ⟨_, _, released⟩ :=
-    kept turns ⟨base, base, .idle, true⟩ ⟨Nat.le_refl _, fun _ => rfl, fun bare => by simp at bare⟩
-  cases covered : (turns.foldl (Cover.step true written) ⟨base, base, .idle, true⟩).covered with
+  have ⟨_, released⟩ :=
+    kept turns ⟨base, base, .idle, true⟩ ⟨Nat.le_refl _, fun bare => by simp at bare⟩
+  cases covered : (turns.foldl (Cover.step .landed written) ⟨base, base, .idle, true⟩).covered with
   | true => simp [Cover.shows, covered]
   | false => simp [Cover.shows, covered, released covered]
 
@@ -1526,30 +1533,37 @@ theorem release_waits (written base : Nat) (turns : List Turn) :
 that transition, its landed answer is from before the write, and until its answer lands the page
 shows a list without the row its device wrote. -/
 theorem released_ahead :
-    (([Turn.restate 1, .transit 1, .release].foldl (Cover.step false 1) ⟨0, 0, .idle, true⟩).shows 1)
-      = false := by
-  decide
-
-/-- The hold ends with the wait: the answer of the subscription made again lands the held
-transition, and the write is released in the same turn. -/
-theorem release_follows (written sub : Nat) (c : Cover) (waits : c.wait = .holds sub)
-    (reached : written ≤ c.reached) :
-    let after := (c.step true written (.signal (.answered sub))).step true written .release
-    after.covered = false ∧ after.shows written = true := by
-  simp [Cover.step, Cover.shows, waits, Wait.step, reached]
-
-/-- Refused: a wait the socket's close ends while what it held back stays read, as a push's answer
-read before the close does. -/
-def Cover.shut (written : Nat) (c : Cover) : Turn → Cover
-  | .signal .closed => { c with wait := .idle }
-  | turn => c.step true written turn
-
-/-- The first turn of the next socket then passes it ahead of the page asked again, and the page
-shows a list without the row its device wrote. -/
-theorem closed_ahead :
-    (([Turn.restate 1, .transit 1, .signal .closed, .release].foldl (Cover.shut 1)
+    (([Turn.restate 1, .transit 1, .release].foldl (Cover.step .reached 1)
       ⟨0, 0, .idle, true⟩).shows 1) = false := by
   decide
+
+/-- A round trip of a device whose every write brings its page a new text: the subscription made
+before answers, its transition lands, the page is subscribed again, and the release is asked. -/
+def round (rule : Releases) (written : Nat) (c : Cover) (sub : Nat) : Cover :=
+  [Turn.signal (.answered sub), .restate (sub + 1), .release].foldl (Cover.step rule written) c
+
+/-- Refused, released only while no subscription made again is unanswered: where each answer is
+followed by another subscription in its turn, however many round trips land, none releases. -/
+theorem release_starves (written : Nat) : ∀ (count sub : Nat) (c : Cover),
+    c.wait = .holds sub → c.covered = true →
+      ((List.range' sub count).foldl (round .idle written) c).covered = true := by
+  intro count
+  induction count with
+  | zero => exact fun _ _ _ covered => by simpa
+  | succ count ih =>
+    intro sub c waits covered
+    simp only [List.range'_succ, List.foldl_cons]
+    refine ih (sub + 1) _ ?_ ?_
+    · simp [round, Cover.step, Releases.may, waits, Wait.step]
+    · simp [round, Cover.step, Releases.may, waits, Wait.step, covered]
+
+/-- Under the rule the first round trip whose transition reached the write releases it, the page
+subscribed again in the same turn. -/
+theorem release_follows (written sub : Nat) (c : Cover) (waits : c.wait = .holds sub)
+    (reached : written ≤ c.reached) :
+    (round .landed written c sub).covered = false ∧
+      (round .landed written c sub).shows written = true := by
+  simp [round, Cover.step, Cover.shows, Releases.may, waits, Wait.step, reached]
 
 /-- A record sent alone (sync/push.yaml, Resent): whether its answer is taken up, and the wait on
 a subscription made again before it left the session. -/

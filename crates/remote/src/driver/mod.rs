@@ -3040,10 +3040,10 @@ impl RemoteDriver {
     /// docs/spec/sync/pages.yaml, Quiet; docs/spec/fields/log.yaml, Prepared; docs/spec/sync/remote.yaml, Released
     fn through(&self) -> Option<Timestamp> {
         let latest = self.session.results_ts?;
-        if !self.pulls.writes.pending.is_empty() || !self.rows.quiet(&self.session) {
+        if !self.pulls.writes.pending.is_empty() || !self.rows.releasable(&self.session) {
             return None;
         }
-        self.rows.answered_through(latest)
+        self.rows.answered_through(&self.session, latest)
     }
 
     /// docs/spec/sync/hosted.yaml, Resolved; docs/spec/sync/remote.yaml, Released

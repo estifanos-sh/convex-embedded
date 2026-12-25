@@ -517,12 +517,11 @@ Restated:
     the room renders it, after the subscription is made, and an answer naming that row alone
     would be read again (Known). No other read of the row is marked for it, so a read already
     asked answers as it was asked. Until it answers, is
-    replaced in turn or its page leaves, the device takes up no page answer and releases no
-    applied write (Quiet), so no row lands beside chunks an older subscription named and no write
-    stops standing over a page that has not answered it (`lean/Embedded/Abreast.lean`, `Wait`,
-    `hold_ends`, `one_end_strands`, `release_waits`); a closed socket ends no such wait, the next
-    asking the subscription again (`closed_ahead`), and a push's answer waits on none
-    (`alone_strands`). A stranded page (Brought) whose names changed at all is subscribed
+    replaced in turn or its page leaves, the device takes up no page answer, so no row lands
+    beside chunks an older subscription named (`lean/Embedded/Abreast.lean`, `Wait`,
+    `hold_ends`, `one_end_strands`); a closed socket ends no such wait, the next asking the
+    subscription again, and a push's answer waits on none (`alone_strands`). Releases go on,
+    bounded by the answer the page keeps (Applied). A stranded page (Brought) whose names changed at all is subscribed
     again, and it stands behind (queries/watches.yaml, Late) until that subscription, or one it
     already holds unanswered, answers.
   from: [Abreast, Watch, Rewritten, Known, principles.Events, principles.Cost]
@@ -670,8 +669,8 @@ Dropped:
 
 Quiet:
   rule: >-
-    A release runs only once every held page has landed and nothing is opening or untaken, the
-    first answer of a page subscribed again (Restated) among what is untaken.
+    A release runs only once every held page has landed and nothing is opening or untaken. The
+    first answer of a page subscribed again (Restated) is not waited for (Applied).
   from: [Release, principles.Deterministic]
 
 Swap:
@@ -685,7 +684,10 @@ Applied:
   rule: >-
     An applied write's rows, collaborative-only writes included, are released once every held page
     a scope of this session names has answered at or after its commit, both the deployment's
-    nanosecond timestamps compared exactly, the row taking the
+    nanosecond timestamps compared exactly, a page subscribed again (Restated) through the answer
+    it keeps, so no write stops standing over a page that has not answered it and a device whose
+    every write brings its page a new text still releases (`lean/Embedded/Abreast.lean`,
+    `release_waits`, `release_starves`), the row taking the
     deployment's last answer: as those pages hold it, a row an applied record wrote that its answer
     did not carry (Rejected) included, so a page that answered it unchanged past that commit
     releases it as the deployment holds it, never as that record wrote it; every such row in the
