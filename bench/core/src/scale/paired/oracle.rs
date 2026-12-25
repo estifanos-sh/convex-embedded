@@ -1833,8 +1833,12 @@ enum Lock {
     Open,
     /// Locked since its rewind, a device its account's log does not name: its synced slot holds
     /// the recovery code its locked screen shows ([`Act::Recover`]), or its account's other device
-    /// approves it ([`Act::Approve`]).
-    Rewound,
+    /// approves it ([`Act::Approve`]). `rolled`, its keychain's count of dropped keys before the
+    /// rewind: one no later kept the key its account's log may name (docs/spec/sync/reclaim.yaml,
+    /// Copies).
+    Rewound {
+        rolled: u32,
+    },
     /// A new device its account's log does not name, its slot holding no recovery code: its
     /// account's other device approves it ([`Act::Approve`]).
     New,
@@ -4884,8 +4888,14 @@ impl Rooms {
                             );
                             continue;
                         }
+                        // docs/spec/storage/ids.md, Unnamed
+                        let read: BTreeSet<String> = (list.listed.iter())
+                            .filter_map(|row| text(row, "revId"))
+                            .collect();
                         self.history(at, ("rev:refused", &[("id", place)]), &mut |revision| {
-                            list.listed.push(revision.clone());
+                            if text(revision, "revId").is_none_or(|rev| !read.contains(&rev)) {
+                                list.listed.push(revision.clone());
+                            }
                             false
                         })?;
                     }
@@ -7809,6 +7819,7 @@ impl Rooms {
                 }
                 let backed = matches!(act, Act::Backup { .. });
                 let rewound = matches!(act, Act::Rewind { .. });
+                let rolled = self.world.peer(at)?.rolled;
                 self.emptied(at)?;
                 // The fresh core starts replicating as a host's open starts it, whatever the
                 // network; the network reaches it as its own input.
@@ -7878,7 +7889,7 @@ impl Rooms {
                 // code (docs/spec/sync/keys.yaml, Slot): its other device approves it.
                 if rewound && self.lock(at) == Lock::Open {
                     *self.lock_mut(at) = if self.own(at) {
-                        Lock::Rewound
+                        Lock::Rewound { rolled }
                     } else {
                         Lock::New
                     };
@@ -9301,7 +9312,7 @@ impl Rooms {
     /// account's other device.
     fn locked(&self, at: usize) -> Vec<(Act, u32)> {
         let mut offered = Vec::new();
-        if self.lock(at) == Lock::Rewound
+        if matches!(self.lock(at), Lock::Rewound { .. })
             && self.screen(at, "recovery").is_some()
             && self
                 .world
@@ -9786,9 +9797,9 @@ impl Rooms {
         // A device locked since its rewind shows the recovery code its synced slot holds once
         // the world is quiet (docs/spec/sync/keys.yaml, Recovery, Unlocked).
         for at in 0..DEVICES {
-            if self.lock(at) != Lock::Rewound {
+            let Lock::Rewound { rolled } = self.lock(at) else {
                 continue;
-            }
+            };
             let state = self
                 .world
                 .call(at, CallKind::Query, "_embedded/keys:state", &object(&[]));
@@ -9807,6 +9818,12 @@ impl Rooms {
                 continue;
             }
             let state = state?;
+            if state.get("kind").and_then(Value::as_str) == Some("unlocked")
+                && self.world.peer(at)?.rolled == rolled
+            {
+                *self.lock_mut(at) = Lock::Open;
+                continue;
+            }
             if state.get("recovery").and_then(Value::as_str).is_none() {
                 self.failed.push((
                     "locked",
