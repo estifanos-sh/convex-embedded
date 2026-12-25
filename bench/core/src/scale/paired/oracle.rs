@@ -9696,7 +9696,7 @@ impl Rooms {
                 .collect()
         };
         for (page, by, id, space) in unheld {
-            if !self.own(by) && credits.inserted(by, id.as_str()) {
+            if (!self.own(by) || self.ousted(by)) && credits.inserted(by, id.as_str()) {
                 parted.insert(page);
                 continue;
             }
