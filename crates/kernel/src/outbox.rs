@@ -136,6 +136,8 @@ pub(crate) struct Call {
     witness: storage::Witness,
     /// docs/spec/fields/sealed.yaml, Quoted
     sealed: bool,
+    /// docs/spec/runtime/kernel.yaml, Found
+    first: Option<u32>,
 }
 
 /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
@@ -1257,6 +1259,7 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Found
     pub(crate) fn first(&mut self, watch: u32, call: CallId) {
+        self.record(call).first = Some(watch);
         self.firsts.insert(watch, call);
     }
 
@@ -1267,10 +1270,10 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Found
     pub(crate) fn abandon(&mut self, call: CallId) -> Option<u32> {
-        let watch = self
-            .firsts
-            .iter()
-            .find_map(|(watch, waiting)| (*waiting == call).then_some(*watch))?;
+        let watch = self.calls.get(&call)?.first?;
+        if self.firsts.get(&watch) != Some(&call) {
+            return None;
+        }
         self.firsts.remove(&watch);
         self.found.remove(&watch);
         self.forget(call);

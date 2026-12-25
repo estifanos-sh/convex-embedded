@@ -166,6 +166,8 @@ impl Core {
         let emptied = fresh.store.emptied();
         if emptied {
             self.rejoin();
+            // docs/spec/runtime/kernel.yaml, Barred
+            self.hosted.unnamed();
         }
         // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Watches
         std::mem::swap(&mut fresh.outbox, &mut self.outbox);
@@ -190,6 +192,8 @@ impl Core {
             fresh.landings = std::mem::take(&mut self.landings);
         }
         fresh.hosted.carry(&mut self.hosted);
+        // docs/spec/runtime/kernel.yaml, Barred
+        fresh.store.barrier().hold(fresh.hosted.barrier());
         fresh.unread = self.unread.take();
         #[cfg(feature = "counters")]
         fresh.store.carry_fault(&self.store);

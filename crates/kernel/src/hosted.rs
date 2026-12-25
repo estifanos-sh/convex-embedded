@@ -1,12 +1,13 @@
 //! docs/spec/runtime/kernel.yaml, Sessioned, Mapped; docs/spec/sync/hosted.yaml, Action
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use binding::{CallRequest, CoreAnswer, Failure, Stand};
 use remote::{ActionEnd, RemoteError};
 use storage::{Carried, EmbeddedStore, Locus, StorageError};
 use value::{Time, Value};
 
+use crate::barriers::Barriers;
 use crate::calls::{CallId, Origin};
 use crate::{ClientState, Core};
 
@@ -430,8 +431,7 @@ pub(crate) struct Hosted {
     /// docs/spec/runtime/kernel.yaml, Barred
     deferred: Vec<(Asked, i64)>,
     /// docs/spec/runtime/kernel.yaml, Barred
-    barriers: VecDeque<(CallId, i64, Origin)>,
-    barred: BTreeSet<CallId>,
+    barriers: Barriers,
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
     placing: Vec<(Option<String>, Anchored)>,
     /// docs/spec/storage/end.md, Corrupt
@@ -572,22 +572,13 @@ impl Hosted {
             placed.push((Asked { request, ..asked }, forwarded.barrier));
         }
         // docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Reconcile
-        let ahead = self
-            .barriers
+        for (asked, _) in &placed {
+            self.barriers.owe(asked.call);
+        }
+        let relaunched = placed
             .iter()
-            .take_while(|(_, _, origin)| *origin == Origin::Relaunched)
-            .count();
-        let since = self.barriers.split_off(ahead);
-        let mut barriers: Vec<(CallId, i64, Origin)> = self.barriers.drain(..).collect();
-        barriers.extend(
-            placed
-                .iter()
-                .map(|(asked, barrier)| (asked.call, *barrier, Origin::Relaunched)),
-        );
-        barriers.sort_by_key(|(_, barrier, _)| *barrier);
-        self.barred
-            .extend(placed.iter().map(|(asked, _)| asked.call));
-        self.barriers = barriers.into_iter().chain(since).collect();
+            .map(|(asked, barrier)| (asked.call, *barrier, Origin::Relaunched));
+        self.barriers.place(relaunched);
         let ahead = self
             .deferred
             .iter()
@@ -656,22 +647,40 @@ impl Hosted {
 
     /// docs/spec/runtime/kernel.yaml, Barred
     pub(crate) fn answered(&mut self, calls: &[CallId]) -> bool {
-        let mut held = false;
-        for call in calls {
-            held |= self.barred.remove(call);
+        self.barriers.answered(calls)
+    }
+
+    /// docs/spec/sync/reset.md, Carried
+    fn unplace(&mut self, named: Vec<(CallId, Option<String>, Origin)>) {
+        self.barriers.unplace();
+        let calls: BTreeSet<CallId> = named.iter().map(|(call, _, _)| *call).collect();
+        let (anchored, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred)
+            .into_iter()
+            .partition(|(asked, _)| calls.contains(&asked.call));
+        self.deferred = kept;
+        let mut anchored: BTreeMap<CallId, Asked> = anchored
+            .into_iter()
+            .map(|(asked, _)| (asked.call, asked))
+            .collect();
+        for (call, anchor, origin) in named {
+            let placing = anchored
+                .remove(&call)
+                .map_or(Anchored::Sent { call, origin }, Anchored::Deferred);
+            self.placing.push((anchor, placing));
         }
-        while let Some((call, _, _)) = self.barriers.front() {
-            if self.barred.contains(call) {
-                break;
-            }
-            self.barriers.pop_front();
-        }
-        held
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Barred
+    pub(crate) fn unnamed(&mut self) {
+        let queued = self.barriers.queued();
+        let named = queued.map(|(call, _, origin)| (call, None, origin));
+        let named = named.collect();
+        self.unplace(named);
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred
     pub(crate) fn barrier(&self) -> Option<i64> {
-        self.barriers.front().map(|first| first.1)
+        self.barriers.first()
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred
@@ -778,8 +787,7 @@ impl Hosted {
 
     /// docs/spec/runtime/kernel.yaml, Sessioned, Barred; docs/spec/mutations/online.yaml, Offline
     pub(crate) fn mutate(&mut self, asked: Asked, barrier: i64) {
-        self.barriers.push_back((asked.call, barrier, asked.origin));
-        self.barred.insert(asked.call);
+        self.barriers.push(asked.call, barrier, asked.origin);
         self.deferred.push((asked, barrier));
         self.stirred = true;
     }
@@ -855,8 +863,7 @@ impl Hosted {
 
     /// docs/spec/runtime/kernel.yaml, Sessioned; docs/spec/sync/reset.md, Carried
     pub(crate) fn carry(&mut self, ended: &mut Self) {
-        self.barred
-            .extend(ended.placing.iter().map(|(_, placing)| placing.call()));
+        self.barriers.carry(&mut ended.barriers);
         // docs/spec/storage/durability.md, Sent
         let placing = ended.placing.drain(..);
         self.placing
@@ -1233,29 +1240,19 @@ impl Core {
                 .collect::<Result<Vec<i64>, StorageError>>()
         })?;
         // docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
-        let relaunched = |origin: Origin| origin == Origin::Relaunched;
-        let ahead = hosted.barriers.iter();
-        let ahead = ahead.take_while(|each| relaunched(each.2)).count();
-        let since = hosted.barriers.split_off(ahead);
-        let mut barriers = Vec::from(std::mem::replace(&mut hosted.barriers, since));
         let ahead = hosted.deferred.iter();
-        let ahead = ahead.take_while(|(asked, _)| relaunched(asked.origin));
+        let ahead = ahead.take_while(|(asked, _)| asked.origin == Origin::Relaunched);
         let since = hosted.deferred.split_off(ahead.count());
         let mut deferred = std::mem::replace(&mut hosted.deferred, since);
+        let mut barriers = Vec::with_capacity(placed.len());
         for ((_, placing), barrier) in std::mem::take(&mut hosted.placing).into_iter().zip(placed) {
-            let call = placing.call();
-            if hosted.barred.contains(&call) {
-                barriers.push((call, barrier, placing.origin()));
-            }
+            barriers.push((placing.call(), barrier, placing.origin()));
             if let Anchored::Deferred(asked) = placing {
                 deferred.push((asked, barrier));
             }
         }
-        barriers.sort_by_key(|(call, barrier, _)| (*barrier, *call));
+        hosted.barriers.place(barriers.into_iter());
         deferred.sort_by_key(|(asked, barrier)| (*barrier, asked.call));
-        let mut barriers = VecDeque::from(barriers);
-        barriers.append(&mut hosted.barriers);
-        hosted.barriers = barriers;
         deferred.append(&mut hosted.deferred);
         hosted.deferred = deferred;
         store.barrier().hold(hosted.barrier());
@@ -1266,32 +1263,16 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
     pub(super) fn anchor(&mut self, step: &storage::Step<'_>) -> Result<(), StorageError> {
         let envelope = step.remote().envelope();
-        let barred = &self.hosted.barred;
         let named = self
             .hosted
             .barriers
-            .iter()
-            .filter(|(call, _, _)| barred.contains(call))
+            .queued()
             .map(|(call, barrier, origin)| {
-                let anchor = envelope.past(*barrier)?.map(|(_, mutation)| mutation);
-                Ok((*call, anchor, *origin))
+                let anchor = envelope.past(barrier)?.map(|(_, mutation)| mutation);
+                Ok((call, anchor, origin))
             })
             .collect::<Result<Vec<_>, StorageError>>()?;
-        self.hosted.barriers.clear();
-        let (anchored, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.hosted.deferred)
-            .into_iter()
-            .partition(|(asked, _)| named.iter().any(|(call, _, _)| *call == asked.call));
-        self.hosted.deferred = kept;
-        let mut anchored: BTreeMap<CallId, Asked> = anchored
-            .into_iter()
-            .map(|(asked, _)| (asked.call, asked))
-            .collect();
-        for (call, anchor, origin) in named {
-            let placing = anchored
-                .remove(&call)
-                .map_or(Anchored::Sent { call, origin }, Anchored::Deferred);
-            self.hosted.placing.push((anchor, placing));
-        }
+        self.hosted.unplace(named);
         Ok(())
     }
 

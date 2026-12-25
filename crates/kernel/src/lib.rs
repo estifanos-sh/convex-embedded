@@ -4,6 +4,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod acks;
+mod barriers;
 mod broken;
 mod calls;
 mod client;
