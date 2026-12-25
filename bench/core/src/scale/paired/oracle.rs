@@ -2592,6 +2592,8 @@ pub(super) struct Rooms {
     formatted: BTreeMap<usize, Formatted>,
     /// How many of the deployment's refused records an earlier quiet judged (**marked**).
     judged: usize,
+    /// Whether the deployment has reset its state.
+    rotated: bool,
     /// Each refusal a device removed, by its device and what it names (**called**).
     withdrawn: BTreeSet<(usize, Refusal)>,
     /// Each card a device's app cleared, by the refusal it showed.
@@ -2757,6 +2759,7 @@ impl Rooms {
             trashes: Default::default(),
             formatted: BTreeMap::new(),
             judged: 0,
+            rotated: false,
             withdrawn: BTreeSet::new(),
             cleared: BTreeMap::new(),
             places: Default::default(),
@@ -6321,6 +6324,7 @@ impl Rooms {
             Act::Elapse => self.world.socket.elapse()?,
             Act::Rotate => {
                 self.world.socket.rotate()?;
+                self.rotated = true;
                 for made in self
                     .blocks
                     .iter_mut()
@@ -8807,9 +8811,16 @@ impl Rooms {
                 .map(|(_, cells)| cells.iter().collect())
                 .collect();
             for at in 0..DEVICES {
+                let unnamed = self.rotated;
                 let Some(listed) = self
                     .listed(at, block)
                     .and_then(|row| row.get("table").map(rows))
+                    .map(|mut listed| {
+                        // A reset leaves a row's items naming no `_id` until their field starts
+                        // again (docs/spec/sync/reset.md, Ids).
+                        listed.retain(|(id, _)| unnamed || !id.is_empty());
+                        listed
+                    })
                 else {
                     continue;
                 };
