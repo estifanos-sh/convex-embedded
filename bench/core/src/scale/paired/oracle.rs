@@ -7742,6 +7742,34 @@ impl Rooms {
                     }
                 }
                 self.hand(at)?;
+                // A title call the outbox holds as the process goes lands once though no caller
+                // hears it, unless a power cut or a restored backup drops it
+                // (docs/spec/storage/outbox.md, Live).
+                let mut laid = Vec::new();
+                for pending in (self.pending.iter())
+                    .filter(|pending| pending.at == at && !unnamed.contains(&pending.call))
+                {
+                    let (Then::Title { page, .. }, Some(mutation)) =
+                        (&pending.then, &pending.mutation)
+                    else {
+                        continue;
+                    };
+                    let core = &self.world.peer(at)?.driven.core;
+                    if core
+                        .outbox_call(mutation)
+                        .map_err(|error| error.to_string())?
+                        .is_some()
+                    {
+                        laid.push(*page);
+                    }
+                }
+                let dropped = matches!(act, Act::Crash { .. } | Act::Rewind { .. });
+                for page in laid {
+                    let unknown = dropped || self.trashed(page);
+                    if let Some(made) = self.pages.get_mut(page) {
+                        made.titled = made.titled.filter(|_| !unknown).map(|titled| titled + 1);
+                    }
+                }
                 let online = self.online(at);
                 let crash = matches!(act, Act::Crash { .. });
                 let empty = matches!(act, Act::Empty { .. });
