@@ -886,20 +886,30 @@ impl Txn<'_> {
             .iter()
             .map(|made| (made.ordinal, made.rev_id.as_str()))
             .collect();
+        let unmade = (envelope.revision_checkpoints.iter().enumerate()).filter_map(
+            |(ordinal, checkpoint)| {
+                let rev_id = checkpoint.rev_id?;
+                (made.get(&ordinal) != Some(&rev_id)).then_some(rev_id)
+            },
+        );
+        let at = (settlement.expected_commit_seq, settlement.now_ms);
+        self.rev_unmake(unmade, at, settling)
+    }
+
+    fn rev_unmake<'r>(
+        &self,
+        unmade: impl Iterator<Item = &'r str>,
+        (commit_seq, now_ms): (i64, i64),
+        settling: &Subject<'_>,
+    ) -> Result<Vec<CommitResult>, StorageError> {
         let mut committed = Vec::new();
-        for (ordinal, checkpoint) in envelope.revision_checkpoints.iter().enumerate() {
-            let Some(rev_id) = checkpoint.rev_id else {
-                continue;
-            };
-            if made.get(&ordinal) == Some(&rev_id) {
-                continue;
-            }
+        for rev_id in unmade {
             let local_id = self.rev_local_id(rev_id)?;
             let (_, removed) = self.remote_settle_rejected_dirty(
-                settlement.mutation_id,
+                settling.mutation_id,
                 (REVISIONS, &local_id, false),
-                settlement.expected_commit_seq,
-                settlement.now_ms,
+                commit_seq,
+                now_ms,
                 settling,
             )?;
             committed.extend(removed);
@@ -911,15 +921,17 @@ impl Txn<'_> {
     #[cold]
     #[optimize(size)]
     #[inline(never)]
-    pub(super) fn rev_cut(
-        &self,
-        commit_seq: i64,
-        now_ms: i64,
-    ) -> Result<Vec<RowKey>, StorageError> {
+    pub(super) fn rev_cut(&self, cut: &Push, now_ms: i64) -> Result<Vec<RowKey>, StorageError> {
         let identity = self.identity_key.read();
+        let commit_seq = cut.commit_seq;
         let rows = self
             .driver
             .keys(&mut |keys| keys.dirty_revisions_at(&identity, commit_seq))?;
+        let whole = OnceCell::new();
+        let settling = Subject::new(&cut.mutation_id, None, &whole);
+        let unmade = cut.revision_checkpoints.iter();
+        let unmade = unmade.filter_map(|checkpoint| checkpoint.rev_id.as_deref());
+        self.rev_unmake(unmade, (commit_seq, now_ms), &settling)?;
         let refused = crate::types::RemoteSettlementOutcome::Rejected {
             rejection: crate::types::Rejection::Rejected,
             schedules: Vec::new(),

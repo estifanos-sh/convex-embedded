@@ -668,8 +668,8 @@ impl Txn<'_> {
         self.held_cut(&ids)?;
         let now_ms = crate::clock::millis(self.store().clock.lock().next());
         for record in &records {
-            if let Some(commit_seq) = crate::store::cut_commit_seq(record)? {
-                undone.extend(self.rev_cut(commit_seq, now_ms)?);
+            if let Some(push) = crate::store::cut_push(record)? {
+                undone.extend(self.rev_cut(&push, now_ms)?);
             }
         }
         for id in ids {

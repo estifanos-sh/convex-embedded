@@ -239,8 +239,8 @@ pub(crate) mod codec;
 mod migration;
 
 use codec::{
-    cut_commit_seq, origin_disposition_decode, origin_key, origin_record_check, push_decode,
-    push_record, record_mutation, resolve_pending_commit_ts,
+    cut_push, origin_disposition_decode, origin_key, origin_record_check, push_decode, push_record,
+    record_mutation, resolve_pending_commit_ts,
 };
 
 use crate::types::Ident;
