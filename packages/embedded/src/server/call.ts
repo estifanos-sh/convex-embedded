@@ -494,8 +494,9 @@ export class Call {
   /** {@link Snapshot} */
   async #imaged(crossing: CrossingArgs, pushes: readonly Pushed[]): Promise<Handed> {
     if (pushes.length === 0) return new Handed(crossing);
-    await this.#snapped.stand();
-    const rows: HandedRow[] = this.#existing(pushes).map(({ table, rowId }) => ({
+    const existing = this.#existing(pushes);
+    await this.#snapped.stand(existing);
+    const rows: HandedRow[] = existing.map(({ table, rowId }) => ({
       table,
       rowId,
       row: this.#snapped.get(table, rowId) ?? null,

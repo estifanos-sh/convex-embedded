@@ -14,7 +14,7 @@ export class Snapped {
 
   constructor(
     private readonly ctx: Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery">,
-    private readonly named: readonly Named[],
+    private named: readonly Named[],
   ) {}
 
   get(table: string, rowId: string): GenericDocument | null | undefined {
@@ -27,7 +27,8 @@ export class Snapped {
   }
 
   /** {@link Snapshot} */
-  async stand(): Promise<void> {
+  async stand(rows: readonly Named[] = []): Promise<void> {
+    this.named = [...this.named, ...rows];
     await this.read(this.named);
   }
 
