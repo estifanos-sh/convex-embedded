@@ -1908,6 +1908,23 @@ impl Expect {
         }
     }
 
+    /// docs/spec/runtime/kernel.yaml, Mapped
+    fn unmapped(self) -> Self {
+        let unmapped = (UNMAPPED, "docs/spec/runtime/kernel.yaml, Mapped");
+        match self {
+            Self::Returns => Self::Either(vec![unmapped]),
+            Self::Refuses { codes, rule } => Self::RefusesAny(vec![unmapped, (codes, rule)]),
+            Self::RefusesAny(mut allowed) => {
+                allowed.push(unmapped);
+                Self::RefusesAny(allowed)
+            }
+            Self::Either(mut allowed) => {
+                allowed.push(unmapped);
+                Self::Either(allowed)
+            }
+        }
+    }
+
     /// docs/spec/storage/end.md, Sync
     /// docs/spec/mutations/online.yaml, Crossed
     fn crossed(self) -> Self {
@@ -2161,6 +2178,8 @@ const UNHELD: &[Refused] = &[Refused::Code("EMBEDDED_UNHELD")];
 const THROWN: &[Refused] = &[Refused::Thrown];
 /// The app's refusal of a role below the one a write needs (`lib/access.ts`, `member`).
 const FORBIDDEN: &[Refused] = &[Refused::Data("FORBIDDEN")];
+/// A call naming a row whose own insert was refused, which no write will map.
+const UNMAPPED: &[Refused] = &[Refused::Code("EMBEDDED_DEPENDENCY_FAILED")];
 /// The mutation [`Act::Fail`] fails.
 const TYPED: &str = "blocks:type";
 
@@ -3452,6 +3471,19 @@ impl Rooms {
             && self.written(&then).as_ref() == Some(&self.space)
         {
             expect = expect.forbidden();
+            // A viewer's insert is refused, so a call naming the page it made maps no id
+            // (docs/spec/runtime/kernel.yaml, Mapped).
+            if let Then::Title { page, .. } | Then::Trash { page } = then
+                && let Some(made) = self.pages.get(page).and_then(|made| made.id.as_str())
+                && self.world.socket.rejected()?.iter().any(|record| {
+                    record["path"] == "pages:create"
+                        && record["inserts"]
+                            .as_array()
+                            .is_some_and(|rows| rows.iter().any(|row| row.as_str() == Some(made)))
+                })
+            {
+                expect = expect.unmapped();
+            }
         }
         let (failure, threw) = match answer {
             CoreAnswer::Returned { value } => {
