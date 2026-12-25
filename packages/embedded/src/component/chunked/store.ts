@@ -4,10 +4,13 @@ import type { CommitTsPlaceholder } from "convex/values";
 
 import type { DataModel, Doc, Id, MutationCtx } from "../server";
 import { Receipts } from "../sequenced/receipts";
+import { Pass } from "../pass";
+import type { Version } from "./version";
 import { ConvexReads, type Span } from "./reads";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Usage } from "../../lib/limit";
 import type { Parted, Slice } from "../../../../../docs/spec/fields/log.yaml";
+import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 
 export type Chunked =
   | "chunkHeads"
@@ -53,6 +56,8 @@ export interface Store extends Reads, Writes {
   room(owed: Partial<Usage>): Promise<number>;
   /** docs/spec/sync/reset.md, Ids */
   floor(): Promise<number>;
+  /** {@link Composed} */
+  free(field: string, seeded: Version | undefined, items: readonly Address[]): Promise<void>;
 }
 
 /** docs/spec/fields/log.yaml, Hold */
@@ -96,6 +101,21 @@ export class ConvexStore extends ConvexReads implements Store {
   delete<T extends Chunked>(table: T, id: Id<T>): Promise<void> {
     this.wrote(table, undefined, "", id);
     return this.writer.db.delete(table, id);
+  }
+
+  async free(field: string, seeded: Version | undefined, items: readonly Address[]): Promise<void> {
+    const head = await this.head(field);
+    if (head === null) return;
+    const pass = new Pass(this.writer);
+    for (const page of Pass.pages(items.map((item) => [...item])))
+      await pass.start({
+        pass: "free",
+        field,
+        head: head._id,
+        ...(seeded === undefined ? {} : { seeded }),
+        items: page,
+        done: 0,
+      });
   }
 
   nonce(): string {

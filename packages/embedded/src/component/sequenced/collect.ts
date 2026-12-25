@@ -8,10 +8,9 @@ import { type Infer, type Value, v } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
 
-import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import { Meter } from "../meter";
-import type { Pass, Work } from "../pass";
+import { type Collection, Pass } from "../pass";
 import { Controls } from "./controls";
 import { Resumed } from "./resumed";
 import type { Id, MutationCtx } from "../server";
@@ -101,21 +100,8 @@ export class Collect {
 
   /** {@link Collected} */
   async start(pass: Pass, rows: readonly Dropped[]): Promise<void> {
-    const room = LIMITS.documentBytes - LIMITS.componentRowBytes;
-    let chunk: Dropped[] = [];
-    let bytes = 0;
-    for (const { table, rowId, fields } of rows) {
-      const row = { table, rowId, fields: [...fields] };
-      const size = DocumentSize.value(row);
-      if (chunk.length > 0 && (bytes + size > room || chunk.length >= LIMITS.arrayItems)) {
-        await pass.start({ pass: "collect", rows: chunk });
-        chunk = [];
-        bytes = 0;
-      }
-      chunk.push(row);
-      bytes += size;
-    }
-    if (chunk.length > 0) await pass.start({ pass: "collect", rows: chunk });
+    const copied = rows.map(({ table, rowId, fields }) => ({ table, rowId, fields: [...fields] }));
+    for (const page of Pass.pages(copied)) await pass.start({ pass: "collect", rows: page });
   }
 
   async #held({ table, rowId, fields }: Dropped): Promise<boolean> {
@@ -140,7 +126,7 @@ export class Collect {
   }
 
   /** {@link Collected} */
-  async step(work: Work): Promise<Work | null> {
+  async step(work: Collection): Promise<Collection | null> {
     let documents = 0;
     let bytes = 0;
     const spent = (): boolean => documents >= STEP_DOCUMENTS || bytes >= STEP_BYTES;

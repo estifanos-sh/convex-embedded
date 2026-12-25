@@ -4,7 +4,7 @@ import type { internal } from "./_generated/api";
 import { Reference } from "../lib/reference";
 import { Roots } from "./roots";
 import { Standings } from "./standings";
-import type { Work } from "./pass";
+import type { Collection } from "./pass";
 import type { Doc, Id, MutationCtx } from "./server";
 import { Walk } from "./walk";
 import type { Gone, Retained, Staged } from "../../../../docs/spec/sync/keys.yaml";
@@ -107,8 +107,7 @@ export class Reaper {
   }
 
   /** {@link Gone} */
-  async pass(work: Work): Promise<Work> {
-    if (work.pass !== "collect") return work;
+  async pass(work: Collection): Promise<Collection> {
     for (let at = work.gone ?? 0; at < work.rows.length; at += 1) {
       if (await this.#walk.spent()) return { ...work, gone: at };
       const row = work.rows[at];

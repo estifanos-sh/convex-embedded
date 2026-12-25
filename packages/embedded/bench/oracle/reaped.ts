@@ -18,7 +18,7 @@ import { writeWrap } from "../../src/lib/sealed";
 import { Writer } from "../../src/lib/writer";
 import { reap } from "../../src/component/keyrings";
 import { Named } from "../../src/component/named";
-import type { Work } from "../../src/component/pass";
+import type { Collection } from "../../src/component/pass";
 import { Reaper } from "../../src/component/reaper";
 import { Staged } from "../../src/component/staged";
 import { Standings } from "../../src/component/standings";
@@ -208,7 +208,7 @@ class Keyring {
   }
 
   /** {@link Gone}: the pass over the dropped rows `work` names, and the reaps it started. */
-  async gone(work: Work): Promise<Ran> {
+  async gone(work: Collection): Promise<Ran> {
     return await this.#counted(async () => {
       let left = work;
       for (let step = 1; step <= STEPS; step++) {

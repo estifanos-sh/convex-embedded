@@ -18,6 +18,8 @@ interface Due {
   readonly address: Address | undefined;
   readonly pieces: readonly Uint8Array[];
   readonly from: number;
+  /** {@link Composed} */
+  readonly left?: true;
 }
 
 interface Part {
@@ -59,6 +61,11 @@ export class Bodies {
     this.#due.set(keyed(inc, address), { inc, address, pieces: [], from: 0 });
   }
 
+  /** {@link Composed} */
+  leave(inc: number, address: Address): void {
+    this.#due.set(keyed(inc, address), { inc, address, pieces: [], from: 0, left: true });
+  }
+
   state(bytes: Uint8Array, held: number | undefined): Held {
     const [first = new Uint8Array(), ...rest] = Parts.encode(bytes);
     if (rest.length > 0 || held !== undefined)
@@ -74,8 +81,9 @@ export class Bodies {
     return grown;
   }
 
-  async #parts({ inc, address, pieces, from }: Due): Promise<number> {
+  async #parts({ inc, address, pieces, from, left }: Due): Promise<number> {
     const held = await this.#read(inc, address);
+    if (left === true) return held.reduce((grown, { bytes }) => grown - bytes, 0);
     const written: Part[] = [];
     let grown = 0;
     for (const [at, piece] of pieces.entries()) {

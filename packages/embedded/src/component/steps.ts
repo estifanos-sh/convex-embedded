@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 
 import { Reference } from "../lib/reference";
+import { Free } from "./chunked/free";
 import type { internal } from "./_generated/api";
 import { Pass } from "./pass";
 import { Reaper } from "./reaper";
@@ -31,14 +32,12 @@ export const pass = step({
     // docs/spec/sync/reset.md, Passes
     if (!reset.folds) return;
     await new Pass(ctx).run(marker, async (taken) => {
+      if (taken.pass === "free") return await new Free(ctx).step(taken);
       const work = await new Reaper(ctx).pass(taken);
-      if (work.pass === "collect" && (work.gone ?? 0) < work.rows.length) return work;
+      if ((work.gone ?? 0) < work.rows.length) return work;
       const left = await new Collect(ctx).step(work);
       const field = reset.waits?.field;
-      if (
-        work.pass === "collect" &&
-        work.rows.some(({ fields }) => field !== undefined && fields.includes(field))
-      )
+      if (work.rows.some(({ fields }) => field !== undefined && fields.includes(field)))
         await Reset.wake(ctx, reset.waits);
       return left;
     });

@@ -8,7 +8,7 @@ import { DocumentSize } from "../../lib/size";
 import { Meter } from "../meter";
 import { Hex } from "../../lib/hex";
 import { Writer as Bytes } from "../../lib/writer";
-import type { Edited } from "../../sequence/chunk/fold";
+import type { Address, Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
 import { type Kind, unnamedValue } from "../../sequence/schema";
@@ -29,7 +29,7 @@ import { type Logged, Records, writerTie } from "./records";
 import { Imprint } from "./imprint";
 import { Bodies } from "./bodies";
 import { Folds, type Applied } from "./folds";
-import { type Fields, type Patch, type Store, sameAddress, stored } from "./store";
+import { type Fields, type Patch, type Store, stored } from "./store";
 import { FIRST, type Pair, type Version, sameVersion, unseeded } from "./version";
 import type {
   Collected,
@@ -447,16 +447,15 @@ export class Folder {
 
   /** {@link Reseeded} */
   async #replace(field: string, control: Stored): Promise<number> {
-    let dropped = 0;
     for (const doc of await this.store.bodies(field))
-      if (doc.address !== undefined || (doc.inc !== 0 && doc.inc <= control.next)) {
+      if (doc.address !== undefined || (doc.inc !== 0 && doc.inc <= control.next))
         await this.store.delete("chunkBodies", doc._id);
-        dropped += doc.chunk.byteLength;
-      }
     for (const doc of await this.store.maps(field, ALL))
       if (doc.address !== undefined || doc.inc <= control.next)
         await this.store.delete("chunkMaps", doc._id);
-    return dropped;
+    if (control.parts === undefined) return 0;
+    const [parts = []] = await this.store.parts(field, [0]);
+    return parts.reduce((bytes, { chunk }) => bytes + chunk.byteLength, 0);
   }
 
   /** {@link Settled} */
@@ -515,7 +514,7 @@ export class Folder {
     const first = stored === null ? undefined : field.first;
     let weight = stored === null ? 0 : stored.weight - stored.state.byteLength;
     if (stored !== null && first !== undefined) {
-      weight -= await this.#replace(asked.field, stored);
+      weight = await this.#replace(asked.field, stored);
       await this.#lay(first, asked.field);
     }
     const chain = field.chain;
@@ -808,16 +807,20 @@ export class Folder {
   async #gone(field: Field, bodies: Bodies): Promise<void> {
     const gone = field.gone();
     if (gone.length === 0) return;
+    const freed: Address[] = [];
     for (const { container } of gone) {
       const item = container.housed;
-      for (const entry of container.router.entries)
-        if (entry.version > 0) bodies.delete(entry.inc, item);
-      for (const shelf of [...container.index.shelves, ...container.valued.shelves])
-        if (shelf.version > 0) bodies.delete(shelf.number, item);
+      if (item === undefined) throw new EmbeddedInvariantError("chunked: a root container dropped");
+      const laid = [
+        ...container.router.entries.filter(({ version }) => version > 0).map(({ inc }) => inc),
+        ...[...container.index.shelves, ...container.valued.shelves]
+          .filter(({ version }) => version > 0)
+          .map(({ number }) => number),
+      ];
+      for (const inc of laid) bodies.leave(inc, item);
+      if (laid.length > 0) freed.push(item);
     }
-    for (const doc of await this.store.maps(field.field, ALL))
-      if (gone.some(({ container }) => sameAddress(doc.address, container.housed)))
-        await this.store.delete("chunkMaps", doc._id);
+    if (freed.length > 0) await this.store.free(field.field, field.control.seeded, freed);
   }
 
   /** {@link Parted} {@link Repointed} */

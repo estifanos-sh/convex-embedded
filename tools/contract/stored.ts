@@ -675,7 +675,14 @@ const PLAIN: Record<string, readonly string[]> = {
   ],
   insertions: ["table", "rowId", "owner", "lineage"],
   mints: ["table", "prefix", "ids"],
-  passes: ["work.rows.table", "work.rows.rowId", "work.rows.fields"],
+  passes: [
+    "work.rows.table",
+    "work.rows.rowId",
+    "work.rows.fields",
+    "work.field",
+    "work.seeded.nonce",
+    "work.items",
+  ],
   revisions: [
     "revId",
     "mutationId",

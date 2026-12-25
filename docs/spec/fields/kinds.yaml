@@ -94,8 +94,10 @@ Composed:
     side that folds the put derives it from the address alone and never from a fold's count; a
     write of a new item diffs its containers from that empty one, of a held item from its view;
     the item renders each as its value, its kind's empty value included; and a dropped item takes
-    its containers with it. A transaction reads a field's item containers as one range of the
-    index, for Convex bounds the ranges one reads. The `_id` in an address names its writer as the record's ops do, a
+    its containers with it, the drop's fold uncounting their documents and a pass scheduled in its
+    transaction deleting them, which ends where a re-seed or a collected row has taken them first. A
+    transaction reads a field's item containers as one range of the index, for Convex bounds the
+    ranges one reads. The `_id` in an address names its writer as the record's ops do, a
     name read through the record's table, so a writer the dictionary has not indexed names an item
     one way in every record, and a device holds the container where the deployment does once it is
     indexed. A device holds an item's container from the first record, placement or answer naming

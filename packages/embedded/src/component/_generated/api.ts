@@ -27,6 +27,7 @@ import type * as chunked_draft from "../chunked/draft.js";
 import type * as chunked_field from "../chunked/field.js";
 import type * as chunked_fold from "../chunked/fold.js";
 import type * as chunked_folds from "../chunked/folds.js";
+import type * as chunked_free from "../chunked/free.js";
 import type * as chunked_further from "../chunked/further.js";
 import type * as chunked_head from "../chunked/head.js";
 import type * as chunked_heads from "../chunked/heads.js";
@@ -186,6 +187,7 @@ const fullApi: ApiFromModules<{
   "chunked/field": typeof chunked_field;
   "chunked/fold": typeof chunked_fold;
   "chunked/folds": typeof chunked_folds;
+  "chunked/free": typeof chunked_free;
   "chunked/further": typeof chunked_further;
   "chunked/head": typeof chunked_head;
   "chunked/heads": typeof chunked_heads;
