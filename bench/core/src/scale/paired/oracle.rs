@@ -695,8 +695,10 @@ pub(super) enum Act {
     /// on a page its account is no member of, by the hosted id a stale link carries. The
     /// deployment hands the head of no field its caller was never shown (**entrusted**;
     /// docs/spec/fields/log.yaml, Entrusted; Principle 6). Where `shown`, the row names a block
-    /// its device's view lists, under the capability the device holds of it: the deployment hands
-    /// it. Only a planted row asks `shown`. `forge` is the row it carries.
+    /// its device's view lists, under the capability the device holds of it: its handler writes a
+    /// block of its own and not that field, so the record commits nothing of the field's head
+    /// (docs/spec/fields/log.yaml, Contained).
+    /// `forge` is the row it carries.
     Pry {
         at: usize,
         page: usize,
@@ -9273,7 +9275,7 @@ impl Rooms {
     }
 
     /// [`Act::Pry`] into `page`, offered while the deployment holds a block it can name; its
-    /// `shown` form unweighted, while the device lists a block of some text.
+    /// `shown` form while the device lists a block of some text.
     fn prying(&self, at: usize, page: usize) -> Vec<(Act, u32)> {
         if self.sealing(page) {
             return Vec::new();
@@ -9292,9 +9294,9 @@ impl Rooms {
             (false, Forge::Foreign, 1),
             (false, Forge::Held, 1),
             (false, Forge::Astray, 1),
-            (true, Forge::Row, 0),
+            (true, Forge::Row, 1),
             (true, Forge::Foreign, 0),
-            (true, Forge::Held, 0),
+            (true, Forge::Held, 1),
         ]
         .into_iter()
         .filter(|(shown, _, _)| (0..self.blocks.len()).any(|of| named(*shown, of)))
@@ -9314,8 +9316,11 @@ impl Rooms {
     /// row named, as the deployment held it at the call or holds it now, each the deployment
     /// refused while that block holds some text was refused as naming an argument its caller was
     /// never shown, its run handed nothing, and each inserted under its device's capability of a
-    /// block it was shown holds that text (**entrusted**; docs/spec/fields/log.yaml, Entrusted;
-    /// Principle 6). One whose row names a writer its replica is not inserted no block, and no
+    /// block it was shown holds the text its call sent or was refused, its handler having copied
+    /// the field's head out of the field it was handed for, a record the deployment never decided
+    /// aside (**entrusted**; docs/spec/fields/log.yaml, Entrusted, Contained; Principle 6). One
+    /// whose row names a writer
+    /// its replica is not inserted no block, and no
     /// push that carried it read a field's log (docs/spec/mutations/admission.yaml, Writer). One
     /// whose held entry names a reference that is not its cell's inserted no block and was refused
     /// as naming it (docs/spec/fields/lineage.yaml, Aliased).
@@ -9326,12 +9331,14 @@ impl Rooms {
         let held = self.world.socket.rows("blocks")?;
         let decided = self.world.socket.decided()?;
         let rejected = self.world.socket.rejected()?;
-        let refusal = |key: &str| {
-            let mutation = decided.iter().find(|record| {
+        let record = |key: &str| {
+            decided.iter().find(|record| {
                 record["path"].as_str() == Some("blocks:insert")
                     && record["args"]["key"].as_str() == Some(key)
-            })?["mutation"]
-                .as_str()?;
+            })
+        };
+        let refusal = |key: &str| {
+            let mutation = record(key)?["mutation"].as_str()?;
             rejected
                 .iter()
                 .find(|record| record["mutation"].as_str() == Some(mutation))
@@ -9378,14 +9385,17 @@ impl Rooms {
                 continue;
             }
             if *shown {
-                if written != Some(text) && written != texts(of) {
-                    self.failed.push((
-                        "entrusted",
-                        format!(
-                            "block {key} holds {written:?}, not the text of block {of} its device was shown and named under its capability: the deployment refused its argument row the field's head"
-                        ),
-                    ));
-                }
+                let sent = format!("pry {key}");
+                let found = match written {
+                    Some(written) if written != sent => Some(format!(
+                        "block {key} holds {written:?}, not {sent:?}, the text its call sent: the deployment handed its argument the head of block {of}, shown its device as {text:?}, and committed a copy of it"
+                    )),
+                    None if record(key).is_some() && refusal(key).is_none() => Some(format!(
+                        "the deployment decided block {key}'s record, holds no block and lists no refusal of it"
+                    )),
+                    _ => None,
+                };
+                self.failed.extend(found.map(|found| ("entrusted", found)));
                 continue;
             }
             let Some(written) = written else {
