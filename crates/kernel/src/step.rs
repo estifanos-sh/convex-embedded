@@ -382,8 +382,11 @@ impl Core {
         self.peers.moved(client.listed());
         // docs/spec/sync/keys.yaml, Held
         let (sealer, sealing) = (&mut self.outbox.sealer, &mut self.sealing);
+        let mut answered = false;
         let turned = (self.broken).read(&self.store, &mut self.budgets.turned, |step| {
-            sealer.turn(step, sealing, client.keyring_answers())
+            let answers = client.keyring_answers();
+            answered |= !answers.is_empty();
+            sealer.turn(step, sealing, answers)
         });
         // docs/spec/storage/end.md, Reopen; docs/spec/sync/remote.yaml, Ended
         if self.store.ended() {
@@ -407,6 +410,13 @@ impl Core {
                     (store, &mut self.outbox, &mut self.watches, &mut self.broken),
                 );
             }
+        }
+        // docs/spec/storage/outbox.md, Hidden
+        if answered && self.watches.hiding() {
+            client.relist(
+                now,
+                (store, &mut self.outbox, &mut self.watches, &mut self.broken),
+            );
         }
         self.online_landed(now, turned == Some(true));
         self.paced();

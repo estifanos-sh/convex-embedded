@@ -731,6 +731,12 @@ impl RemoteDriver {
     }
 
     /// docs/spec/storage/outbox.md, Hidden
+    pub fn relist(&mut self, turn: Turn<'_>) {
+        let Turn { now, names } = turn;
+        self.event(names, now, Event::Listed);
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden
     #[must_use]
     pub fn paced(&self, liftable: bool) -> (bool, Option<i64>) {
         let through = (!self.authenticating())

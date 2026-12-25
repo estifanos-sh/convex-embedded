@@ -237,6 +237,12 @@ impl Unsent {
         &self.partition
     }
 
+    /// docs/spec/sync/keys.yaml, Withheld, Borne
+    #[must_use]
+    pub(crate) fn sends(&self) -> bool {
+        !self.sending.is_empty() || !self.again.is_empty()
+    }
+
     /// docs/spec/sync/keys.yaml, Withheld
     #[must_use]
     pub(crate) fn holds(&self) -> bool {

@@ -499,7 +499,7 @@ enum Stall {
     #[default]
     Owed,
     Upload,
-    Floor,
+    Keys,
 }
 
 /// docs/spec/sync/remote.yaml, Batched
@@ -2127,7 +2127,7 @@ impl PushLane {
             && match self.stall {
                 Stall::Owed => true,
                 Stall::Upload => uploading,
-                Stall::Floor => liftable,
+                Stall::Keys => liftable,
             }
     }
 
@@ -2269,10 +2269,13 @@ impl PushLane {
         if self.syncing()
             || self.lane == Lane::Stopped
             || session.refused()
-            || self.resealing().is_some()
             || matches!(self.keys, Keys::Keyless { .. })
             || self.awaits(session, rows)?
         {
+            return Ok(());
+        }
+        if self.resealing().is_some() {
+            self.stall = Stall::Keys;
             return Ok(());
         }
         // docs/spec/sync/reset.md, Pushed
@@ -2606,12 +2609,13 @@ impl PushLane {
                 break;
             }
             if limit.below.is_some_and(|below| envelope.counter >= below) {
-                stall = Stall::Floor;
+                stall = Stall::Keys;
                 break;
             }
             // docs/spec/sync/keys.yaml, Withheld
             let order = Order::read(store, borne, &envelope, &files)?;
             if order == Order::Held {
+                stall = Stall::Keys;
                 break;
             }
             let asks = limit.asked.is_some_and(|asked| envelope.counter < asked)

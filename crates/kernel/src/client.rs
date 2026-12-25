@@ -309,6 +309,18 @@ impl Client {
     }
 
     /// docs/spec/storage/outbox.md, Hidden
+    pub(crate) fn relist(
+        &mut self,
+        now: Time,
+        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
+    ) {
+        self.driver.relist(watches.turn(now));
+        for effect in self.driver.effects() {
+            self.release(effect, store, outbox, watches, broken);
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden
     pub(crate) fn paced(&self, liftable: bool) -> (bool, Option<i64>) {
         self.driver.paced(liftable)
     }

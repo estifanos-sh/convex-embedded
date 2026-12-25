@@ -590,6 +590,12 @@ impl Keys {
         })
     }
 
+    /// docs/spec/sync/keys.yaml, Unfiled, Withheld
+    #[must_use]
+    pub(crate) fn sends(&self) -> bool {
+        !self.unsent.is_empty()
+    }
+
     /// docs/spec/sync/keys.yaml, Borne
     #[must_use]
     pub(crate) fn signs(&self) -> bool {
