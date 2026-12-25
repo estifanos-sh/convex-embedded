@@ -407,6 +407,11 @@ impl Outbox {
         if let Some(settled) = self.settling.remove(&client) {
             self.settled.extend(settled);
         }
+        self.deliver_found(client);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Found, Released
+    fn deliver_found(&mut self, client: Option<Client>) {
         let found: Vec<u32> = self
             .found
             .iter()
@@ -929,6 +934,11 @@ impl Outbox {
                 self.wait(effect);
             }
             CoreEffect::Unlink { .. } => self.wait(effect),
+            // docs/spec/runtime/kernel.yaml, Released
+            CoreEffect::Identity { provider, .. } => {
+                self.deliver_found(Some(*provider));
+                self.hand(effect, Some(*provider), false);
+            }
             _ => sized(effect, &mut self.released),
         }
     }

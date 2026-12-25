@@ -115,8 +115,10 @@ Released:
   rule: >-
     The outbox is the one queue of what the core hands its host, in the order it released it, and
     alone builds a `settle` and a `publish`, so no answer overtakes what was released before it
-    (queries/watches.yaml, Landed); it is not the store's outbox of unsent writes. A client is the
-    provider its host numbered, 0 for one that stands as none, and the settlements of calls no
+    (queries/watches.yaml, Landed); it is not the store's outbox of unsent writes. A provider's
+    identity report is queued in the gate behind the answers released to its client and the first
+    answers already found for it. A
+    client is the provider its host numbered, 0 for one that stands as none, and the settlements of calls no
     client made leave once nothing of any client's waits, but the store's own (Stored) and the
     number an arrival is given (Admitted), which leave as they settle: each answers an event of the
     store or its host no client's release orders, so a client's wait never holds an edge's flush or
