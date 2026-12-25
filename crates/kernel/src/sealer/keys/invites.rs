@@ -1325,6 +1325,17 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Invited
+    pub(crate) fn share_held(&self) -> bool {
+        matches!(
+            *self.act,
+            Some(Act::Invite {
+                minted: Some(_),
+                ..
+            })
+        )
+    }
+
+    /// docs/spec/sync/keys.yaml, Invited
     pub(crate) fn sharing(&self) -> bool {
         !self.shares.is_empty()
     }

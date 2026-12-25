@@ -411,7 +411,7 @@ Seed:
 Both:
   rule: >-
     Two writers rewriting the same stretch of a field concurrently keep both where their handler
-    takes the field as its declared argument (`e.text()`, `e.list()`): each record's ops are applied
+    takes the field as its declared argument (`e.text()`, `e.rich()`): each record's ops are applied
     at head as authored, its argument rewritten to `render(S + edit)`, so a handler that rewrites
     the whole value it takes (`body.toUpperCase()`), run by several writers together, leaves each
     writer's rewrite beside the others' rather than one of them. This is a place a held field

@@ -3256,6 +3256,11 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Invited
+    pub(crate) fn share_held(&self) -> bool {
+        self.held.keys().is_some_and(Keys::share_held)
+    }
+
+    /// docs/spec/sync/keys.yaml, Invited
     pub(crate) fn present(
         &mut self,
         step: &storage::Step<'_>,

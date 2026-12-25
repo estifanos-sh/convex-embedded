@@ -836,7 +836,7 @@ impl Calls {
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/fields/sealed.yaml, Looked
     pub(crate) fn parks(&mut self, loading: &Unready) -> Parks {
         let rows = match loading {
-            Unready::Unlanded | Unready::Dormant(_) => return Parks::Parked,
+            Unready::Unlanded | Unready::Dormant(_) | Unready::Shared => return Parks::Parked,
             Unready::Unheld => return Parks::Refused,
             Unready::Unmapped(rows) => rows,
         };
