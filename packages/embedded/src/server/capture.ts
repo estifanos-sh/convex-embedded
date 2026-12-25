@@ -77,6 +77,7 @@ import type {
 import type {
   Audience,
   File,
+  Image,
   Rooted,
   Stated,
   Unindexed,
@@ -1204,6 +1205,11 @@ export class Capture implements HostedReader {
       const held = this.#envelopes(table, rowId);
       if (!held.has(field)) held.set(field, undefined);
     }
+  }
+
+  /** {@link Image}: whether this run wrote the sealed `field` of the row, or moved its audience. */
+  seals(table: string, rowId: string, field: string): boolean {
+    return this.#enveloped.get(table, rowId)?.has(field) === true;
   }
 
   #envelopes(table: string, rowId: string): Map<string, AudienceHandle | undefined> {
