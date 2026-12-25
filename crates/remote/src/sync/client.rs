@@ -782,7 +782,15 @@ impl SyncClient {
             self.older_auth = true;
             match &mut self.hold {
                 Hold::Paused(_) => self.hold = Hold::Open,
-                Hold::Alone { paused, .. } => *paused = None,
+                // docs/spec/sync/auth/switch.yaml, Stale
+                Hold::Alone {
+                    paused,
+                    token: held,
+                    ..
+                } => {
+                    *paused = None;
+                    *held = None;
+                }
                 Hold::Open => {}
             }
         }
