@@ -3708,13 +3708,6 @@ impl Rooms {
                 codes: UNSLOTTED,
                 rule: "docs/spec/runtime/kernel.yaml, Slotted",
             },
-            // Saving a sample page with no key runs at the deployment, which copies the plain
-            // text it seeded into the keyed space, and refuses that unless a member sealed it.
-            Then::Saved { page }
-                if self.unslotted(at) && self.pages.get(page).is_some_and(|made| made.sample) =>
-            {
-                Expect::Either(vec![(PLAIN, "docs/spec/fields/sealed.yaml, Redacted")])
-            }
             // A keyed space the deployment's code inserted is rooted by the device's own seat,
             // whose order it has not read before the deployment went out of reach: a sealed write
             // into it waits on that log, refused once the device is unreachable. A keyless one is
@@ -3748,6 +3741,13 @@ impl Rooms {
             }
             _ if self.stopping(at) => {
                 Expect::Either(vec![(STOPPED, "docs/spec/runtime/kernel.yaml, Loaded")])
+            }
+            // Saving a sample page with no key runs at the deployment, which copies the plain
+            // text it seeded into the keyed space, and refuses that unless a member sealed it.
+            Then::Saved { page }
+                if self.unslotted(at) && self.pages.get(page).is_some_and(|made| made.sample) =>
+            {
+                Expect::Either(vec![(PLAIN, "docs/spec/fields/sealed.yaml, Redacted")])
             }
             // A write into a space the device left is refused as a non-member's, by the
             // application's throw, or `sealed` where its forward finds the device admitted to no
