@@ -10626,7 +10626,7 @@ impl Rooms {
                 }
             }
         }
-        self.marked(&blocks);
+        self.marked(&blocks)?;
         for (block, made) in self.blocks.iter().enumerate() {
             let Some(row) = blocks
                 .iter()
@@ -10742,7 +10742,30 @@ impl Rooms {
     /// text they painted, holds what the oracle computes from the acts alone (**marked**): bold
     /// over every scalar a set mark painted, or none left once cleared (docs/spec/fields/log.yaml,
     /// Valued, Rendered; docs/spec/fields/conflicts.yaml, Marks).
-    fn marked(&mut self, blocks: &[serde_json::Value]) {
+    fn marked(&mut self, blocks: &[serde_json::Value]) -> Result<(), String> {
+        // A mark refused FORBIDDEN, its painter a viewer by the time it was pushed, painted
+        // nothing (docs/spec/principles.yaml, Authorization).
+        let forbidden: BTreeSet<String> = self
+            .world
+            .socket
+            .rejected()?
+            .iter()
+            .filter(|record| record["code"].as_str() == Some("FORBIDDEN"))
+            .filter_map(|record| record["mutation"].as_str().map(str::to_owned))
+            .collect();
+        let refused: BTreeSet<String> = self
+            .world
+            .socket
+            .decided()?
+            .iter()
+            .filter(|record| {
+                record["path"].as_str() == Some("blocks:mark")
+                    && record["mutation"]
+                        .as_str()
+                        .is_some_and(|mutation| forbidden.contains(mutation))
+            })
+            .filter_map(|record| record["args"]["block"].as_str().map(str::to_owned))
+            .collect();
         for (block, formatted) in std::mem::take(&mut self.formatted) {
             let (base, paints) = match formatted {
                 Formatted::Painted { base, paint, .. } => (base, vec![paint]),
@@ -10756,7 +10779,10 @@ impl Rooms {
             }) else {
                 continue;
             };
-            if row["text"].as_str() != Some(base.as_str()) {
+            let painted = row["key"]
+                .as_str()
+                .is_some_and(|key| !refused.contains(key));
+            if !painted || row["text"].as_str() != Some(base.as_str()) {
                 continue;
             }
             let bold: Vec<(u64, u64)> = row["content"]["marks"]
@@ -10785,6 +10811,7 @@ impl Rooms {
                 ));
             }
         }
+        Ok(())
     }
 
     /// Each file a device attached to a page that stands, the deployment holds as the device
