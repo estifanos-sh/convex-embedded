@@ -150,31 +150,17 @@ function encodeField(field: MergeFieldDef): Call.MergeFieldDef {
 }
 
 export function encodeSchema(schema: StoreSchema): Call.Schema {
-  const encoded: Call.Schema = {
+  return {
     hash: schema.hash,
-    tables: schema.tables.map((table): Call.TableDef => {
-      const encodedTable: Call.TableDef = {
-        name: table.name,
-        placement: table.placement,
-        columns: table.columns,
-        // docs/spec/runtime/port.yaml, Crossed
-        indexes: [...table.indexes, ...(table.searchIndexes ?? [])],
-      };
-      if (table.searchIndexes !== undefined && table.searchIndexes.length > 0)
-        encodedTable.searchIndexes = table.searchIndexes.map(({ name }) => name);
-      if (table.vectorIndexes !== undefined) encodedTable.vectorIndexes = table.vectorIndexes;
-      if (table.mergeFields !== undefined)
-        encodedTable.mergeFields = table.mergeFields.map((field) => encodeField(field));
-      if (table.sealedFields !== undefined) encodedTable.sealedFields = table.sealedFields;
-      if (table.readers !== undefined) encodedTable.readers = table.readers;
-      if (table.keyed !== undefined) encodedTable.keyed = table.keyed;
-      if (table.audience !== undefined) encodedTable.audience = table.audience;
-      if (table.scope !== undefined) encodedTable.scope = table.scope;
-      if (table.document !== undefined) encodedTable.document = JSON.stringify(table.document);
-      return encodedTable;
-    }),
+    tables: schema.tables.map(({ mergeFields, searchIndexes, document, ...table }) => ({
+      ...table,
+      // docs/spec/runtime/port.yaml, Crossed
+      indexes: [...table.indexes, ...(searchIndexes ?? [])],
+      ...(searchIndexes?.length ? { searchIndexes: searchIndexes.map(({ name }) => name) } : {}),
+      ...(mergeFields === undefined ? {} : { mergeFields: mergeFields.map(encodeField) }),
+      ...(document === undefined ? {} : { document: JSON.stringify(document) }),
+    })),
   };
-  return encoded;
 }
 
 function settlement(value: Call.Settlement): RemoteMutationSettlement {

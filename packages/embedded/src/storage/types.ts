@@ -5,19 +5,37 @@ import type { AdmissionCode } from "../lib/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
 import type {
   CallRequest,
+  ColumnDef,
   CoreAnswer,
   Failure,
+  FileMetadata,
+  FileStoreInput,
+  IndexDef,
   Logged,
   PackFile,
+  PendingUpload,
   ReadCounts,
   Reported,
+  ScheduledJob,
+  SealedFieldDef,
   Span,
   Stand,
   Status,
   Transfer,
+  Walk,
   WatchChange,
   WatchEdit,
 } from "./call";
+export type {
+  ColumnDef,
+  FileMetadata,
+  FileStoreInput,
+  IndexDef,
+  PendingUpload,
+  ScheduledJob,
+  SealedFieldDef,
+  Walk,
+};
 import type { Transition } from "../lib/transition";
 import type { Signed } from "../../../../docs/spec/runtime/client.yaml";
 import type {
@@ -81,26 +99,7 @@ export function pendingColumn(value: unknown): PendingCommitTs | undefined {
 
 export type ColValue = ConvexValue | undefined | PendingCommitTs;
 
-export interface ColumnDef {
-  name: string;
-  field?: string;
-}
-
-export interface IndexDef {
-  name: string;
-  fields: string[];
-  columns?: string[];
-}
-
 export type MergeFieldDef = EmbeddedMergeMeta & { field: string; optional?: true };
-
-/** {@link Audiences} */
-export interface SealedFieldDef {
-  field: string;
-  audience: string;
-  table: string;
-  validator: string;
-}
 
 /** {@link Audiences} */
 export interface ReadersDef {
@@ -185,60 +184,6 @@ export type IdMap = IdMappingBase &
     | { mapping: "mapped"; convexId: string }
     | { mapping: "deleted"; convexId?: string }
   );
-
-export interface FileMetadata {
-  storageId: string;
-  sha256: string;
-  size: number;
-  contentType?: string;
-  createdTime?: number;
-  updatedTime: number;
-}
-
-/** {@link Files} */
-export interface FileStoreInput {
-  storageId: string;
-  contentType?: string;
-  sha256?: string;
-  createdTime: number;
-  updatedTime: number;
-}
-
-export interface PendingUpload {
-  localStorageId: string;
-  sha256: string;
-  size: number;
-  contentType?: string;
-  state: "unclaimed" | "claimed";
-  createdTime: number;
-  updatedTime: number;
-}
-
-export type ScheduledState = "pending" | "inProgress" | "complete" | "canceled" | "failed";
-
-export type ScheduledFunctionKind = "mutation" | "action";
-
-export interface ScheduledJob {
-  jobId: string;
-  kind: ScheduledFunctionKind;
-  name: string;
-  args: ConvexValue;
-  dueTime: number;
-  state: ScheduledState;
-  createdTime: number;
-  updatedTime: number;
-  /** {@link Scheduler} */
-  error?: string;
-}
-
-/** {@link Reads} */
-export interface Walk {
-  created: boolean;
-  order: "asc" | "desc";
-  time?: number;
-  id?: string;
-  limit: number;
-}
 
 export interface DocSurface {
   /** {@link Reads} */

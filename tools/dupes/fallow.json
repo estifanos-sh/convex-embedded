@@ -81,7 +81,7 @@
     "crates/runtime/gate/convex/intl.ts:293-304|crates/runtime/gate/convex/intl_date.ts:405-416",
     "demos/notes/tui/src/app.tsx:12-21|demos/notes/web/src/app.tsx:47-56",
     "demos/notes/web/src/theme.css:17-24|demos/notes/web/src/theme.css:5-12",
-    "packages/embedded/src/browser/instance.ts:14-29|packages/embedded/src/storage/types.ts:445-463",
+    "packages/embedded/src/browser/instance.ts:14-29|packages/embedded/src/storage/types.ts:390-408",
     "tools/contract/kotlin.ts:88-102|tools/contract/swift.ts:112-126",
     "packages/embedded/src/runtime/globals/intl/datetime.ts:604-609|packages/embedded/src/runtime/globals/intl/number.ts:283-288",
     "packages/embedded/src/runtime/globals/intl/duration.ts:78-83|packages/embedded/src/runtime/globals/intl/number.ts:74-79",
