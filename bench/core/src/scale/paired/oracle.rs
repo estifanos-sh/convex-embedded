@@ -8660,11 +8660,11 @@ impl Rooms {
         Ok(())
     }
 
-    /// Each call revision a device holds names a forward of its own, or a call its outbox replayed,
-    /// that the deployment refused, by mutation id, with that refusal's path and code, each once;
-    /// and each such replay, and each visit the deployment refused that no caller heard, is one of
-    /// them (**called**; docs/spec/mutations/revisions.yaml,
-    /// Called).
+    /// Each call revision a device holds names a forward of its own, or a push that its outbox
+    /// replayed or that keeps no row revision, that the deployment refused, by mutation id, with
+    /// that refusal's path and code, each once; and each such replay, and each visit the deployment
+    /// refused that no caller heard, is one of them (**called**;
+    /// docs/spec/mutations/revisions.yaml, Called).
     #[expect(
         clippy::too_many_lines,
         reason = "one pass over each device's list judges every kind of revision it holds"
@@ -8689,12 +8689,17 @@ impl Rooms {
                     forwards.entry(mutation.to_owned()).or_insert(forward);
                 }
             }
-            // A push an emptied store's outbox replayed keeps its call too, and one no emptying
-            // replayed never does (docs/spec/storage/outbox.md, Rejected).
-            let replays: BTreeMap<&str, &serde_json::Value> = rejected
+            let pushes: BTreeMap<&str, &serde_json::Value> = rejected
                 .iter()
                 .filter(|record| record["seat"].as_u64() == Some(seat))
                 .filter_map(|record| Some((record["mutation"].as_str()?, record)))
+                .collect();
+            // A push an emptied store's outbox replayed keeps its call too, and one no emptying
+            // replayed only where it keeps no row (docs/spec/storage/outbox.md, Rejected;
+            // docs/spec/mutations/revisions.yaml, Called).
+            let replays: BTreeMap<&str, &serde_json::Value> = pushes
+                .iter()
+                .map(|(mutation, record)| (*mutation, *record))
                 .filter(|(mutation, _)| self.replayed.contains(&(at, (*mutation).to_owned())))
                 .collect();
             let Some(Some(listed)) = lists.get_mut(at).map(Option::take) else {
@@ -8706,6 +8711,12 @@ impl Rooms {
             self.noticed(at, &listed);
             let signed_out = self.admissions[at].stands() == Stands::SignedOut;
             let (mut kept, mut left) = (BTreeSet::<String>::new(), self.left.clone());
+            let rowed: BTreeSet<&str> = listed
+                .listed
+                .iter()
+                .filter(|revision| revision.get("subject").and_then(Value::as_str) == Some("row"))
+                .filter_map(|revision| revision.get("mutationId").and_then(Value::as_str))
+                .collect();
             for revision in &listed.calls {
                 let text = |field: &str| {
                     revision
@@ -8717,7 +8728,12 @@ impl Rooms {
                 // docs/spec/mutations/revisions.yaml, Called
                 let refusal = forwards
                     .get(&mutation)
-                    .or_else(|| replays.get(mutation.as_str()));
+                    .or_else(|| replays.get(mutation.as_str()))
+                    .or_else(|| {
+                        pushes
+                            .get(mutation.as_str())
+                            .filter(|_| !rowed.contains(mutation.as_str()))
+                    });
                 // A revision keeps the code its answer carried: a device lifts none out of the
                 // refusal's data (docs/spec/errors/codes.yaml, Typed). A forwarded call's error
                 // carries none beside its data.
