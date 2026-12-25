@@ -128,13 +128,71 @@ impl Account {
     }
 }
 
+/// docs/spec/runtime/kernel.yaml, Loaded
+pub(crate) enum Until {
+    Turn,
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/mutations/online.yaml, Unheld, Woken
+    #[cfg_attr(
+        not(feature = "counters"),
+        expect(dead_code, reason = "docs/spec/runtime/kernel.yaml, Gauged")
+    )]
+    Met(Unready),
+    /// docs/spec/runtime/kernel.yaml, Loaded
+    Unheld,
+    /// docs/spec/storage/end.md, Failed
+    Store,
+    /// docs/spec/runtime/kernel.yaml, Awaited
+    Parked(Parked),
+}
+
+impl Until {
+    pub(crate) fn parked(waiter: Option<Parked>) -> Self {
+        waiter.map_or(Self::Turn, Self::Parked)
+    }
+
+    fn waiter(self) -> Option<Parked> {
+        match self {
+            Self::Parked(parked) => Some(parked),
+            Self::Turn | Self::Met(_) | Self::Unheld | Self::Store => None,
+        }
+    }
+}
+
+/// docs/spec/runtime/kernel.yaml, Loaded, Gauged
+#[cfg(feature = "counters")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blocker {
+    Turn,
+    Slot,
+    Rows,
+    Pages,
+    Bytes,
+    Unheld,
+    Store,
+    Account,
+    Deployment,
+}
+
+/// docs/spec/runtime/kernel.yaml, Loaded, Gauged
+#[cfg(feature = "counters")]
+impl From<&Unready> for Blocker {
+    fn from(unready: &Unready) -> Self {
+        match unready {
+            Unready::Unlanded => Self::Bytes,
+            Unready::Unheld => Self::Unheld,
+            Unready::Unmapped(_) => Self::Rows,
+            Unready::Dormant(_) => Self::Pages,
+        }
+    }
+}
+
 /// docs/spec/runtime/kernel.yaml, Gated, Awaited
 struct Ticket {
     call: CallId,
     request: CallRequest,
     arrival: Arrival,
-    /// docs/spec/runtime/kernel.yaml, Awaited, Loaded
-    waiter: Option<Parked>,
+    /// docs/spec/runtime/kernel.yaml, Loaded
+    until: Until,
     account: Option<Account>,
     /// docs/spec/runtime/kernel.yaml, Gated
     replicated: bool,
@@ -458,7 +516,7 @@ impl From<Ready> for Ticket {
             call: ready.call,
             request: ready.request,
             arrival: ready.arrival,
-            waiter: ready.waiter,
+            until: Until::parked(ready.waiter),
             account: ready.account,
             replicated: ready.replicated,
         }
@@ -588,7 +646,7 @@ impl Calls {
                             call: CallId::Made(call),
                             request,
                             arrival,
-                            waiter: None,
+                            until: Until::Turn,
                             account,
                             replicated,
                         },
@@ -629,7 +687,7 @@ impl Calls {
                 .chain(std::mem::take(&mut self.deferred).into_values())
             {
                 outbox.settle((store, &mut *broken), waiting.call, refused.clone());
-                waiters.extend(waiting.waiter);
+                waiters.extend(waiting.until.waiter());
             }
         }
         if std::mem::take(&mut self.landed) && !self.loading.is_empty() {
@@ -674,7 +732,7 @@ impl Calls {
             calls: calls
                 .into_iter()
                 .map(|waiting| {
-                    waiters.extend(waiting.waiter);
+                    waiters.extend(waiting.until.waiter());
                     (waiting.call, waiting.request, waiting.account)
                 })
                 .collect(),
@@ -727,14 +785,14 @@ impl Calls {
         call: CallId,
         request: CallRequest,
         arrival: Arrival,
-        waiter: Option<Parked>,
+        until: Until,
         (account, replicated): (Option<Account>, bool),
     ) {
         self.wait_loading(Ticket {
             call,
             request,
             arrival,
-            waiter,
+            until,
             account,
             replicated,
         });
@@ -751,6 +809,33 @@ impl Calls {
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
     fn unload(&mut self) {
         self.waited.retain(|(_, wait)| *wait != Wait::Loaded);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Loaded, Gauged
+    #[cfg(feature = "counters")]
+    pub(crate) fn waits_on(&self, named: &dyn Fn(CallId) -> bool, slot: bool) -> Option<Blocker> {
+        if let Some(ticket) = self.loading.iter().find(|ticket| named(ticket.call)) {
+            let held = match ticket.until {
+                Until::Turn => self.loading.iter().next()?,
+                Until::Met(_) | Until::Unheld | Until::Store | Until::Parked(_) => ticket,
+            };
+            return Some(match &held.until {
+                Until::Turn if slot => Blocker::Slot,
+                Until::Turn => Blocker::Turn,
+                Until::Met(unready) => unready.into(),
+                Until::Parked(parked) => (&parked.loading).into(),
+                Until::Unheld => Blocker::Unheld,
+                Until::Store => Blocker::Store,
+            });
+        }
+        if (self.blocked.by_provider.values().chain(self.unbound.iter()))
+            .any(|ticket| named(ticket.call))
+        {
+            return Some(Blocker::Account);
+        }
+        (self.deferred.values())
+            .any(|ticket| named(ticket.call))
+            .then_some(Blocker::Deployment)
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded
@@ -772,7 +857,7 @@ impl Calls {
                 call,
                 request,
                 arrival,
-                waiter: None,
+                until: Until::Turn,
                 account,
                 replicated,
             },
@@ -923,7 +1008,7 @@ impl Calls {
                 call,
                 request,
                 arrival,
-                waiter: None,
+                until: Until::Turn,
                 account: None,
                 replicated: true,
             });
@@ -957,7 +1042,7 @@ impl Calls {
                 request,
                 arrival,
                 account: Some(account),
-                waiter: None,
+                until: Until::Turn,
                 replicated: true,
             };
             match named {
@@ -1624,7 +1709,7 @@ impl Calls {
                     identity,
                     partition: self.stands.key.clone(),
                     arrival: waiting.arrival,
-                    waiter: waiting.waiter,
+                    waiter: waiting.until.waiter(),
                     account: waiting.account,
                     replicated: waiting.replicated,
                 });

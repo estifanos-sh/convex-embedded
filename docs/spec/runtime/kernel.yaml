@@ -236,7 +236,7 @@ Loaded:
     looked up (fields/sealed.yaml, Looked), a row its run read waits on a page
     (mutations/online.yaml, Woken) or a sealed file's bytes are still to land
     (fields/sealed.yaml, Unkeyed), and every mutation after it, waits in arrival order and is
-    judged again once what it waits on or the deployment's reachability may have moved
+    judged again once what it waits on or the deployment's reachability may have moved, each keeping what it waits on: its turn, what its own run met, or the account or deployment it is filed under
     (fields/disclosure.yaml, Behind); a replicated mutation the deployment answers waits unsent
     apart from them, nothing behind it, and runs on the device again only once no deployment can
     answer it (mutations/online.yaml, Offline). A mutation

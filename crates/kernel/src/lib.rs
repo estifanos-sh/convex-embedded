@@ -50,6 +50,8 @@ pub use value::Time;
 #[cfg(unix)]
 pub use crate::handlers::{Placed, mapped, place};
 
+#[cfg(feature = "counters")]
+pub use crate::calls::Blocker;
 use crate::calls::{Calls, Tenure};
 use crate::client::Client;
 use crate::files::Urls;

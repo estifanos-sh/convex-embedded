@@ -8,7 +8,7 @@ use runtime::Kind;
 use value::{Time, Value};
 
 use crate::broken::Took;
-use crate::calls::{Account, Arrival, CallId, Calls, Parks, Ready};
+use crate::calls::{Account, Arrival, CallId, Calls, Parks, Ready, Until};
 use crate::client::Client;
 use crate::fan::FIRST;
 use crate::handlers::{
@@ -121,7 +121,7 @@ impl Core {
                     ready.call,
                     ready.request,
                     ready.arrival,
-                    ready.waiter,
+                    Until::parked(ready.waiter),
                     ready.account,
                 );
                 continue;
@@ -218,10 +218,11 @@ impl Core {
                 if let Some(loading) = loading.filter(|_| parks) {
                     self.rouses(loading);
                 }
+                let until = until(&mut advanced, call, waits);
                 advanced
                     .settled
                     .retain(|settled| settled.runner != Runner::Call(call));
-                self.load(call, request, arrival, None, account);
+                self.load(call, request, arrival, until, account);
                 // docs/spec/storage/end.md, Failed
                 if waits && matches!(self.budgets.handed, Owed::Again { .. }) {
                     self.calls.landed();
@@ -257,7 +258,7 @@ impl Core {
         call: CallId,
         request: CallRequest,
         arrival: crate::calls::Arrival,
-        waiter: Option<Parked>,
+        until: Until,
         account: Option<crate::calls::Account>,
     ) {
         let made = account.as_ref().and_then(crate::calls::Account::record);
@@ -274,7 +275,7 @@ impl Core {
         }
         let replicated = self.replicated(&request);
         self.calls
-            .load(call, request, arrival, waiter, (account, replicated));
+            .load(call, request, arrival, until, (account, replicated));
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
@@ -791,8 +792,13 @@ impl Core {
             return self.handled(now, |handlers, cx| handlers.refuse(cx, parked));
         };
         let replicated = self.replicated(&request);
-        self.calls
-            .load(call, request, arrival, Some(parked), (account, replicated));
+        self.calls.load(
+            call,
+            request,
+            arrival,
+            Until::Parked(parked),
+            (account, replicated),
+        );
     }
 
     /// docs/spec/fields/sealed.yaml, Looked; docs/spec/mutations/online.yaml, Roused
@@ -1481,6 +1487,15 @@ fn fetch_reply(reply: FetchReply) -> Value {
     out.insert("body", Value::Bytes(reply.body));
     out.insert("url", Value::String(reply.url));
     Value::Object(out)
+}
+
+/// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/end.md, Failed
+fn until(advanced: &mut Advanced, call: CallId, store: bool) -> Until {
+    let settled =
+        (advanced.settled.iter_mut()).find(|settled| settled.runner == Runner::Call(call));
+    settled
+        .and_then(|settled| settled.ran.unready.take())
+        .map_or(if store { Until::Store } else { Until::Unheld }, Until::Met)
 }
 
 /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked

@@ -109,6 +109,16 @@ impl Core {
         std::mem::take(&mut self.handed)
     }
 
+    /// docs/spec/runtime/kernel.yaml, Loaded, Gauged
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn waits_on(&self, mutation: &str) -> Option<crate::calls::Blocker> {
+        self.calls.waits_on(
+            &|call| self.outbox.waited(call) == Some(mutation),
+            self.slot.unanswered(&self.store),
+        )
+    }
+
     /// docs/spec/storage/outbox.md, Live, Renames
     #[cfg(feature = "counters")]
     pub fn outbox_call(
