@@ -334,8 +334,14 @@ impl Txn<'_> {
                 }
             }
             let order = record.order(existing.as_ref());
+            // docs/spec/storage/layout.md, Documents
+            let stored = if unmapped && local_id == record.server_document_id {
+                Stored::Never
+            } else {
+                Stored::Maybe
+            };
             // docs/spec/sync/pages.yaml, Echo
-            if self.row_has_pending_edit(&record.table, &local_id)? {
+            if stored == Stored::Maybe && self.row_has_pending_edit(&record.table, &local_id)? {
                 self.id_filed(unfiled)?;
                 if !matches!(order, RecordOrder::Stale) {
                     let head = self.remote_doc_base_write(
@@ -401,12 +407,6 @@ impl Txn<'_> {
                     let mut row = record.row.clone();
                     let bound = match row.as_mut() {
                         Some(row) => {
-                            // docs/spec/storage/layout.md, Documents
-                            let stored = if unmapped && local_id == record.server_document_id {
-                                Stored::Never
-                            } else {
-                                Stored::Maybe
-                            };
                             self.fields_overlay(&record.table, &local_id, row, (kept, stored))?
                         }
                         None => BoundIds::default(),
@@ -417,6 +417,9 @@ impl Txn<'_> {
                     let mut batch =
                         adopt_batch(&table, &record, row, &local_id, &stale_document_ids, filed)?;
                     batch.bound = bound;
+                    for write in &mut batch.doc_writes {
+                        write.insert = stored == Stored::Never;
+                    }
                     committed.push(self.commit(
                         &mut batch,
                         &CommitOptions {

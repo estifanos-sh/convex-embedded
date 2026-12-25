@@ -487,15 +487,16 @@ that table's runtime minted is its sixteen bytes there too, and any other text s
 its text does. The row keeps no copy of its index keys or search terms: an update or delete
 derives the old ones from the stored data, so an entry the write leaves unchanged is not
 rewritten, and a write of the bytes the row holds, as a collaborative field's edit is, changes no
-entry. An insert names an id the runtime minted in this transaction, which no row holds, so it
-reads nothing. A partition's rows are one range in id order, and a scan of them skips its order
-and index entries with one seek past the partition.
+entry. An insert names an id no row holds, so it reads nothing. A partition's rows are one range
+in id order, and a scan of them skips its order and index entries with one seek past the
+partition.
 
 A document is stored under a hosted id only while that id has a mapping: a page's or a push
 answer's landing files the mapping before the row, every other write rewrites a stored row or
 stores one under a minted id, and no write deletes a hosted id's mapping without filing another for
-it. So a page landing a row with no mapping writes its held fields without reading for a value they
-replace (docs/spec/fields/base.yaml, Unwritten).
+it. So a page landing a row with no mapping under its hosted id inserts it, reading for no pending
+edit (docs/spec/sync/pages.yaml, Echo) and no value its held fields replace
+(docs/spec/fields/base.yaml, Unwritten).
 
 ## Vectors
 
