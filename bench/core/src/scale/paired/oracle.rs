@@ -82,6 +82,7 @@ use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
 use serde::{Deserialize, Serialize};
 use value::Value;
 
+use super::super::device::Publication;
 use super::{Driven, Keychain, Peer, Socket, World, object, request};
 
 mod tape;
@@ -12190,7 +12191,8 @@ impl Rooms {
             };
             let driven = &mut peer.driven;
             let published = driven.published.as_deref().unwrap_or_default();
-            for publication in published.get(driven.read..).unwrap_or_default() {
+            let (since, upto) = (driven.read, published.len());
+            for publication in published.get(since..upto).unwrap_or_default() {
                 let Some(CoreAnswer::Returned { value }) = &publication.answer else {
                     continue;
                 };
@@ -12210,7 +12212,11 @@ impl Rooms {
                         .and_then(|(_, token)| token.clone());
                     delivered.push(Delivered {
                         at,
+                        since,
+                        upto,
+                        identity: publication.identity,
                         token,
+                        made: *made,
                         name: name.clone(),
                         args: args.clone(),
                         rows: rows.clone(),
@@ -12221,33 +12227,36 @@ impl Rooms {
         }
         delivered.append(&mut self.delivered);
         let (mut read, mut lineages) = (BTreeMap::new(), BTreeMap::new());
-        for Delivered {
-            at,
-            token,
-            name,
-            args,
-            rows,
-        } in delivered
-        {
+        for delivery in delivered {
             let (mut shown, mut unresolved) = (BTreeMap::new(), Vec::new());
-            for row in rows {
-                match self.hosting(&row, &mut lineages, quiet)? {
-                    Some(hosted) => rowed(&hosted, &mut shown),
-                    None => unresolved.push(row),
+            let mut laid = BTreeMap::new();
+            for row in &delivery.rows {
+                match self.hosting(row, &mut lineages, quiet)? {
+                    Some(hosted) => {
+                        let mut one = BTreeMap::new();
+                        rowed(&hosted, &mut one);
+                        laid.extend(one.keys().map(|said| (said.clone(), row.clone())));
+                        shown.append(&mut one);
+                    }
+                    None => unresolved.push(row.clone()),
                 }
             }
             if !unresolved.is_empty() {
                 self.delivered.push(Delivered {
-                    at,
-                    token: token.clone(),
-                    name: name.clone(),
-                    args: args.clone(),
                     rows: unresolved,
+                    ..delivery.clone()
                 });
             }
             if shown.is_empty() {
                 continue;
             }
+            let Delivered {
+                at,
+                ref token,
+                ref name,
+                ref args,
+                ..
+            } = delivery;
             let account = token.as_ref().and_then(|token| {
                 let held = self.world.renewed(token);
                 users
@@ -12255,11 +12264,15 @@ impl Rooms {
                     .copied()
                     .find(|user| super::token(user) == held)
             });
-            let readable = self.readable(&mut read, account, &name, &args)?;
+            let readable = self.readable(&mut read, account, name, args)?;
             shown.retain(|said, _| !readable.contains(said));
             for other in users.iter().filter(|user| Some(**user) != account) {
-                let theirs = self.readable(&mut read, Some(other), &name, &args)?;
-                if let Some((_, row)) = shown.iter().find(|(said, _)| theirs.contains(*said)) {
+                let theirs = self.readable(&mut read, Some(other), name, args)?;
+                let found = shown.iter().find(|(said, _)| {
+                    theirs.contains(*said)
+                        && !(laid.get(*said)).is_some_and(|row| self.retracted(&delivery, row))
+                });
+                if let Some((_, row)) = found {
                     return Ok(Some(format!(
                         "device {at}'s {name} answered, standing in {account:?}, a row the deployment answers {other}\n  row {row}"
                     )));
@@ -12267,6 +12280,44 @@ impl Rooms {
             }
         }
         Ok(None)
+    }
+
+    /// Whether `delivery`'s device last showed its watch `row` under this identity before the
+    /// step, and the watch's answers in the step hold it only until one takes it back, which none
+    /// after shows again: answers the outbox held, handed just ahead of the one that takes the row
+    /// back (docs/spec/runtime/kernel.yaml, Released).
+    fn retracted(&self, delivery: &Delivered, row: &Value) -> bool {
+        let Some(published) =
+            (self.world.peers.get(delivery.at)).and_then(|peer| peer.driven.published.as_deref())
+        else {
+            return false;
+        };
+        let (Some(before), Some(step)) = (
+            published.get(..delivery.since),
+            published.get(delivery.since..delivery.upto),
+        ) else {
+            return false;
+        };
+        let watched = |publication: &&Publication| {
+            publication.identity == delivery.identity
+                && publication.recipients.iter().any(|(made, name, args)| {
+                    *made == delivery.made && *name == delivery.name && *args == delivery.args
+                })
+        };
+        let holds = |publication: &Publication| {
+            let Some(CoreAnswer::Returned { value }) = &publication.answer else {
+                return false;
+            };
+            let mut rows = Vec::new();
+            if let Ok(value) = Value::decode(value) {
+                held_rows(&value, &mut rows);
+            }
+            rows.contains(row)
+        };
+        let mut rest = (step.iter().filter(watched)).skip_while(|publication| holds(publication));
+        before.iter().rev().find(watched).is_some_and(holds)
+            && rest.next().is_some()
+            && rest.all(|publication| !holds(publication))
     }
 
     /// `value` with each id a device minted spelled as the deployment's id of the row carrying it
@@ -12903,9 +12954,15 @@ type Rowed = BTreeMap<Vec<u8>, String>;
 
 /// The rows an answer a device's core published to a watch made as one of its providers showed,
 /// with the token that provider's last admission before it came from (**disclosed**).
+#[derive(Clone)]
 struct Delivered {
     at: usize,
+    /// The publications its device had out before the step that read it, and with it.
+    since: usize,
+    upto: usize,
+    identity: usize,
     token: Option<String>,
+    made: u32,
     name: String,
     args: Vec<u8>,
     rows: Vec<Value>,
