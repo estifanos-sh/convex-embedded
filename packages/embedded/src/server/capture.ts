@@ -112,27 +112,18 @@ export interface Celled {
 }
 
 /** {@link Unreturned} */
-export type Held =
+type Held =
   | {
       readonly kind: "read";
       readonly table: string;
       readonly rowId: string;
-      readonly embedded: Embedded;
-      readonly merged: readonly string[];
-      readonly shown: Shown;
+      /** The row as read, with its `embedded`. */
+      readonly stored: GenericDocument;
+      /** What the handler was lent. */
+      readonly fields: GenericDocument;
       readonly ranged: Ranged | undefined;
     }
   | { readonly kind: "handed"; readonly row: QueryRow; readonly ranged: Ranged | undefined };
-
-/** {@link Accessors} */
-type Shown =
-  | { readonly kind: "whole"; readonly fields: GenericDocument }
-  | {
-      readonly kind: "split";
-      readonly whole: GenericDocument;
-      readonly kept: GenericDocument;
-      readonly lazy: readonly [string, ...string[]];
-    };
 
 /** docs/spec/fields/sealed.yaml, Rooted */
 type Cancelled =
@@ -192,6 +183,7 @@ export class Capture implements HostedReader {
   readonly #priors = new Cells<Pick<Prior, "audience" | "digest">>();
   /** {@link Accessors} */
   readonly #returned = new Returned();
+  readonly #tops = new Map<string, ReadonlySet<string>>();
   /** {@link Unreturned} */
   readonly #objects = new WeakMap<
     object,
@@ -936,11 +928,6 @@ export class Capture implements HostedReader {
     if (this.reads !== undefined) await this.projected(table, values, "scan", []);
   }
 
-  /** {@link Unreturned} */
-  static ranged(this: void, held: readonly Held[]): Ranged | undefined {
-    return held.reduce<Ranged | undefined>((all, { ranged }) => joined(all, ranged), undefined);
-  }
-
   indexed(table: string, index: string): readonly string[] {
     return this.installation.indexes.get(table)?.get(index) ?? [];
   }
@@ -966,23 +953,17 @@ export class Capture implements HostedReader {
         ),
       );
     const out: GenericDocument[] = [];
-    const mergeFields = declared === undefined ? [] : [...declared.keys()];
     for (const value of values) {
       const { rowId, row: laid, viewing } = await this.overlaid(table, value, declared);
-      const row = laid === value ? { ...value } : laid;
+      const row = laid === value && this.views !== undefined ? { ...value } : laid;
       this.#view(row, table, value, viewing);
       const fields = Capture.bare(row);
       this.#members.set(rowId, {
         kind: "read",
         table,
         rowId,
-        embedded: Embedded.decode(row),
-        /** {@link Capability} */
-        merged: mergeFields.filter(
-          (field) =>
-            fieldValue(fields, field) !== undefined && Veiled.decode(fields[field]) === undefined,
-        ),
-        shown: { kind: "whole", fields },
+        stored: row,
+        fields,
         ranged: joined(this.#members.get(rowId)?.ranged, ranged),
       });
       /** {@link Owned} */
@@ -1453,7 +1434,9 @@ export class Capture implements HostedReader {
     fields: GenericDocument,
   ): GenericDocument {
     if (this.#sealed) return new Lent(undefined, table, fields, new Map(), fields).row;
-    const tops = new Set([...(declared?.keys() ?? [])].map(root));
+    let tops = this.#tops.get(table);
+    if (tops === undefined)
+      this.#tops.set(table, (tops = new Set([...(declared?.keys() ?? [])].map(root))));
     const noted = { tops, note: (top: string) => this.#note(key, top) };
     const lent = new Lent(
       undefined,
@@ -1484,134 +1467,136 @@ export class Capture implements HostedReader {
         tops,
         lent,
         intact:
-          held?.kind === "read" && Capture.#fields(held.shown) === fields
+          held?.kind === "read" && held.fields === fields
             ? new Intact(held.table, key, fields)
             : undefined,
       };
     });
   }
 
-  /** {@link Accessors}, {@link Capability} */
-  read(result?: unknown): Held[] {
+  /** {@link Accessors}, {@link Capability}: every row the run read or was handed, as it crosses
+   * to a caller. */
+  crossing(result: unknown): QueryRow[] {
+    this.#seal();
+    return Array.from(this.#members, ([key, held]) => this.#crossed(key, held, result));
+  }
+
+  /** {@link Unreturned}: the rows the result returns, as they cross, and how the run came by the
+   * rest. */
+  sent({ value, intact }: Walked): { rows: QueryRow[]; withheld: Ranged | undefined } {
+    this.#seal();
+    const unsettled: (Handed & { readonly key: string })[] = [];
+    for (const [key, held] of this.#members)
+      if (!intact.has(key)) unsettled.push(this.#matched(key, held));
+    const matched = new Set<string>();
+    for (const { key } of this.#returned.returned(value, unsettled)) matched.add(key);
+    const rows: QueryRow[] = [];
+    let withheld: Ranged | undefined;
+    for (const [key, held] of this.#members)
+      if (intact.has(key) || matched.has(key)) rows.push(this.#crossed(key, held, value));
+      else withheld = joined(withheld, held.ranged);
+    return { rows, withheld };
+  }
+
+  #seal(): void {
     this.#sealed = true;
     this.#watched?.seal();
-    const out: Held[] = [];
-    for (const [key, held] of this.#members) {
-      const merged = Capture.#merged(held);
-      if (
-        result === undefined ||
-        merged.length === 0 ||
-        (held.kind === "handed" && this.nested.get(key) === held.row)
-      ) {
-        out.push(held);
-        continue;
-      }
-      const fields = held.kind === "handed" ? held.row.fields : Capture.#fields(held.shown);
-      const [first, ...rest] = merged.filter(
-        (field) => !this.#returned.has(key, root(field)) && fieldValue(fields, field) !== undefined,
-      );
-      if (first === undefined) {
-        out.push(held);
-        continue;
-      }
-      const lazy: readonly [string, ...string[]] = [first, ...rest];
-      const kept: GenericDocument = { ...fields };
-      const lazied = new Set(lazy);
-      for (const top of new Set(lazy.map(root))) delete kept[top];
-      out.push(
-        held.kind === "handed"
-          ? {
-              ...held,
-              row: {
-                ...held.row,
-                fields: kept,
-                merged: held.row.merged.filter(({ field }) => !lazied.has(field)),
-                lazy: [...lazy],
-              },
-            }
-          : {
-              ...held,
-              merged: held.merged.filter((field) => !lazied.has(field)),
-              shown: { kind: "split", whole: fields, kept, lazy },
-            },
-      );
-    }
-    return out;
   }
 
   /** {@link Unreturned}, {@link Capability} */
-  derived(held: readonly Held[]): QueryRow[] {
-    return held.map((each) => {
-      const { ranged } = each;
-      if (each.kind === "handed") return ranged === undefined ? each.row : { ...each.row, ranged };
-      const { table, rowId, embedded, shown } = each;
-      const whole = shown.kind === "whole" ? shown.fields : shown.whole;
-      const row: QueryRow = {
-        table,
-        rowId,
-        fields: Capture.#fields(shown),
-        merged: each.merged.map((field) => ({
-          field,
-          digest: this.#hasher.digest(fieldValue(whole, field)),
-        })),
-      };
-      if (shown.kind === "split") row.lazy = [...shown.lazy];
-      if (ranged !== undefined) row.ranged = ranged;
-      const versions = embedded.shown;
-      if (versions !== undefined) row.embedded = versions;
-      const units = embedded.held;
-      if (units !== undefined && this.#stands(table, rowId, whole, embedded)) row.units = units;
-      return Object.assign(
-        row,
-        Embedded.inline({
-          lineage: embedded.lineage,
-          refs: this.installation.refs(table, whole, embedded.pairs).packed.bytes,
-        }),
-      );
-    });
+  #crossed(key: string, held: Held, result: unknown): QueryRow {
+    const { ranged } = held;
+    if (held.kind === "handed") {
+      const { row } = held;
+      const split =
+        result === undefined || this.nested.get(key) === row
+          ? undefined
+          : this.#lazy(
+              key,
+              row.merged.map(({ field }) => field),
+              row.fields,
+            );
+      const crossed =
+        split === undefined
+          ? row
+          : {
+              ...row,
+              fields: split.kept,
+              merged: row.merged.filter(({ field }) => !split.lazy.includes(field)),
+              lazy: split.lazy,
+            };
+      return ranged === undefined ? crossed : { ...crossed, ranged };
+    }
+    const { table, rowId, stored, fields } = held;
+    const merged = this.#merged(table, fields);
+    const split = result === undefined ? undefined : this.#lazy(key, merged, fields);
+    const row: QueryRow = {
+      table,
+      rowId,
+      fields: split?.kept ?? fields,
+      merged: (split === undefined
+        ? merged
+        : merged.filter((field) => !split.lazy.includes(field))
+      ).map((field) => ({ field, digest: this.#hasher.digest(fieldValue(fields, field)) })),
+    };
+    if (split !== undefined) row.lazy = split.lazy;
+    if (ranged !== undefined) row.ranged = ranged;
+    const embedded = Embedded.decode(stored);
+    const versions = embedded.shown;
+    if (versions !== undefined) row.embedded = versions;
+    const units = embedded.held;
+    if (units !== undefined && this.#stands(table, rowId, fields, embedded)) row.units = units;
+    return Object.assign(
+      row,
+      Embedded.inline({
+        lineage: embedded.lineage,
+        refs: this.installation.refs(table, fields, embedded.pairs).packed.bytes,
+      }),
+    );
   }
 
-  /** {@link Unreturned} */
-  returned({ value, intact }: Walked, rows: readonly Held[]): ReadonlySet<Held> {
-    const returned = new Set<Held>();
-    const handed = [];
-    for (const held of rows)
-      if (intact.has(Capture.#rowId(held))) returned.add(held);
-      else handed.push(Capture.#handed(held));
-    for (const { row } of this.#returned.returned(value, handed)) returned.add(row);
-    return returned;
+  /** {@link Capability} */
+  #merged(table: string, fields: GenericDocument): string[] {
+    const declared = this.installation.mergeFields.get(table);
+    if (declared === undefined) return [];
+    return [...declared.keys()].filter(
+      (field) =>
+        fieldValue(fields, field) !== undefined && Veiled.decode(fields[field]) === undefined,
+    );
   }
 
-  static #rowId(this: void, held: Held): string {
-    return held.kind === "handed" ? held.row.rowId : held.rowId;
+  /** {@link Accessors}: the collaborative fields the run never read, which no answer carries. */
+  #lazy(
+    key: string,
+    merged: readonly string[],
+    fields: GenericDocument,
+  ): { lazy: string[]; kept: GenericDocument } | undefined {
+    const lazy = merged.filter(
+      (field) => !this.#returned.has(key, root(field)) && fieldValue(fields, field) !== undefined,
+    );
+    if (lazy.length === 0) return undefined;
+    const kept: GenericDocument = { ...fields };
+    for (const top of new Set(lazy.map(root))) delete kept[top];
+    return { lazy, kept };
   }
 
-  /** {@link Unreturned} */
-  static #handed(this: void, held: Held): Handed & { readonly row: Held } {
-    const merged = [...Capture.#merged(held)];
+  /** {@link Unreturned}: the row as a result object is matched against it. */
+  #matched(key: string, held: Held): Handed & { readonly key: string } {
     if (held.kind === "read")
       return {
+        key,
         name: held.rowId,
-        fields: record(Capture.#fields(held.shown)),
-        merged: [...merged, ...(held.shown.kind === "split" ? held.shown.lazy : [])].map(root),
-        row: held,
+        fields: record(held.fields),
+        merged: this.#merged(held.table, held.fields).map(root),
       };
     const { row } = held;
     const revId = record(row.handed)?.revId;
     return {
+      key,
       name: typeof revId === "string" ? revId : row.rowId,
       fields: record(row.handed ?? row.fields),
-      merged: [...merged, ...(row.lazy ?? [])].map(root),
-      row: held,
+      merged: [...row.merged.map(({ field }) => field), ...(row.lazy ?? [])].map(root),
     };
-  }
-
-  static #fields(this: void, shown: Shown): GenericDocument {
-    return shown.kind === "whole" ? shown.fields : shown.kept;
-  }
-
-  static #merged(this: void, held: Held): readonly string[] {
-    return held.kind === "handed" ? held.row.merged.map(({ field }) => field) : held.merged;
   }
 
   /** {@link Seated} */

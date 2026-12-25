@@ -30,7 +30,7 @@ export class Lent implements ProxyHandler<GenericDocument> {
   /** {@link Returned} */
   #reached = false;
   /** {@link Unreturned} */
-  readonly #noting: Loans | undefined;
+  #noting: Loans | undefined;
   #embedded: Embedded | undefined;
   readonly #target: GenericDocument;
 
@@ -52,16 +52,14 @@ export class Lent implements ProxyHandler<GenericDocument> {
         if (!Object.hasOwn(rest, name) && this.#viewed(name))
           Value.put((absent ??= {}), name, undefined);
     const copy: GenericDocument = absent === undefined ? rest : { ...rest, ...absent };
-    if (noted !== undefined) {
-      const noting = {
-        noted,
-        lending: new Map(),
-        unread: new Set<string>(),
-        handed: new Set<string>(),
-      };
-      this.#noting = noting;
-      for (const top of noted.tops) if (Object.hasOwn(copy, top)) this.#lend(copy, top, noting);
-    }
+    if (noted !== undefined)
+      for (const top of noted.tops)
+        if (Object.hasOwn(copy, top))
+          this.#lend(
+            copy,
+            top,
+            (this.#noting ??= { noted, lending: new Map(), unread: new Set(), handed: new Set() }),
+          );
     this.#target = copy;
     this.row = new Proxy(copy, this);
   }

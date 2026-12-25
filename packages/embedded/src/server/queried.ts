@@ -11,7 +11,6 @@ import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { Answer, askValidator, type Answered } from "./answer";
 import type { Bounds } from "./bounds";
-import { Capture } from "./capture";
 import type { Evaluation } from "./evaluation";
 import {
   componentIdentity,
@@ -106,12 +105,11 @@ export class Queried {
     let answered: Answered | undefined;
     if (ran.kind === "returned" && transport.ask !== undefined) {
       try {
-        const held = ran.capture.read(ran.walked.value);
-        const returned = ran.capture.returned(ran.walked, held);
+        const { rows, withheld } = ran.capture.sent(ran.walked);
         answered = await new Answer(ctx, installation, bounds).read(
           ran.walked,
-          ran.capture.derived(held.filter((row) => returned.has(row))),
-          Capture.ranged(held.filter((row) => !returned.has(row))),
+          rows,
+          withheld,
           ran.capture.minted,
           ran.capture.asked,
           transport.ask,
