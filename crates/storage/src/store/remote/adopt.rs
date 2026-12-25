@@ -163,7 +163,9 @@ impl Txn<'_> {
                 "rejected push envelope is missing".to_owned(),
             ));
         }
-        let roomed = if self.room_rowed(table, local_id)? {
+        let roomed = if self.room_rowed(table, local_id)?
+            || settling.written(self)?.framed(table, local_id)
+        {
             let accepted = self.origin_accepted_row(table, local_id)?;
             Some(self.room_archive(
                 settling.written(self)?,

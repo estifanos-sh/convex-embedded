@@ -25,10 +25,10 @@ pub use self::order::{
 };
 pub use self::own::{Claimed, Pushed};
 pub use self::own::{Ours, Record, Wrote};
-pub(crate) use self::records::listed;
 pub use self::records::{
     Answer, DELETED, Fact, Keep, Kept, PROVED, Place, Restored, Stored, Unswitched, Verdict, digest,
 };
+pub(crate) use self::records::{fielded, listed};
 #[cfg(feature = "counters")]
 pub(crate) use self::records::{framed, proved};
 pub use self::render::{

@@ -175,7 +175,14 @@ pub(super) enum Wrote {
 }
 
 #[derive(Default)]
-pub(super) struct Written(FxHashMap<(String, String), Wrote>);
+pub(super) struct Written {
+    rows: FxHashMap<(String, String), Wrote>,
+    /// docs/spec/mutations/revisions.yaml, Archive
+    framed: FxHashSet<(String, String)>,
+}
+
+/// docs/spec/mutations/revisions.yaml, Archive
+pub(super) type Framed = FxHashMap<(String, String), FxHashSet<String>>;
 
 impl Written {
     pub(super) fn new(push: Option<&Push>, written: &crate::types::Writes) -> Self {
@@ -195,11 +202,33 @@ impl Written {
             };
             rows.insert((table.to_owned(), row.to_owned()), wrote);
         }
-        Self(rows)
+        Self {
+            rows,
+            framed: FxHashSet::default(),
+        }
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Archive
+    fn cut(&mut self, framed: Framed) {
+        for (row, fields) in framed {
+            if let Some(Wrote::Set { set, .. }) = self.rows.get_mut(&row) {
+                let held = std::mem::take(set);
+                for (field, value) in held.iter() {
+                    if fields.contains(field) {
+                        set.insert(field, value.clone());
+                    }
+                }
+            }
+            self.framed.insert(row);
+        }
+    }
+
+    pub(super) fn framed(&self, table: &str, row: &str) -> bool {
+        self.framed.contains(&(table.to_owned(), row.to_owned()))
     }
 
     pub(super) fn get(&self, table: &str, row: &str) -> Option<&Wrote> {
-        self.0.get(&(table.to_owned(), row.to_owned()))
+        self.rows.get(&(table.to_owned(), row.to_owned()))
     }
 }
 
@@ -258,10 +287,14 @@ impl<'a> Subject<'a> {
         }
         let mut written = txn.queued_written(self.mutation_id)?.unwrap_or_default();
         // docs/spec/storage/outbox.md, Rejected
-        if !written.0.is_empty() && txn.queued_replayed(self.mutation_id)?.is_some() {
+        let replayed = txn.queued_replayed(self.mutation_id)?.is_some();
+        if replayed && !written.0.is_empty() {
             written = txn.replayed_written(written)?;
         }
-        let written = Written::new(self.push(txn)?, &written);
+        let mut written = Written::new(self.push(txn)?, &written);
+        if replayed {
+            written.cut(txn.push_framed(self.mutation_id)?);
+        }
         Ok(self.written.get_or_init(|| written))
     }
 
@@ -1120,7 +1153,9 @@ impl Txn<'_> {
         if let Some(refused) = archive.refused {
             refused.write(&mut row);
         }
-        let roomed = if !archive.whole && self.room_rowed(table, local_id)? {
+        let roomed = if !archive.whole
+            && (self.room_rowed(table, local_id)? || archive.written.framed(table, local_id))
+        {
             let accepted = self.origin_accepted_row(table, local_id)?;
             Some(self.room_archive(
                 archive.written,

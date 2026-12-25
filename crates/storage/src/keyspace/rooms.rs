@@ -193,6 +193,25 @@ impl Keys<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Kept
+    pub(crate) fn room_frame(
+        &self,
+        identity: &str,
+        room: &str,
+        (author, turn): (u64, u32),
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let Some(prefix) = self.room_held(Table::RoomFrames, identity, room)? else {
+            return Ok(None);
+        };
+        let Some(bytes) = self.read(prefix.ordinal(author).ordinal(u64::from(turn)))? else {
+            return Ok(None);
+        };
+        let mut values = Values::new(&bytes);
+        let flags = values.int()?;
+        let frame = values.bytes()?;
+        Ok((flags & FRAMED != 0).then(|| frame.to_vec()))
+    }
+
+    /// docs/spec/sync/peers.yaml, Kept
     pub(crate) fn room_verdicts(
         &self,
         identity: &str,

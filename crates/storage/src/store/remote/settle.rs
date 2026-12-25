@@ -20,6 +20,14 @@ enum Owes<'a> {
 /// docs/spec/mutations/settlement.yaml, Written
 type Carried<'a> = rustc_hash::FxHashMap<(&'a str, &'a str), &'a str>;
 
+/// docs/spec/storage/layout.md, `RoomKeys`
+fn placed(pushed: &crate::room::Pushed) -> Result<(u64, u32), StorageError> {
+    let header = sequence::room::Header::decode(&pushed.header, [0; 32])
+        .map_err(|refusal| StorageError::unread("a pushed frame's header", &refusal))?;
+    let author = (u64::from(header.author.account) << 32) | u64::from(header.author.device);
+    Ok((author, header.turn))
+}
+
 /// docs/spec/sync/pages.yaml, Release
 fn inserted((table, local_id): (&str, &str), hosted: String, (at, now_ms): (i64, i64)) -> RowHead {
     RowHead {
@@ -742,6 +750,31 @@ impl Txn<'_> {
         Ok(framed)
     }
 
+    /// docs/spec/mutations/revisions.yaml, Archive
+    pub(in super::super) fn push_framed(
+        &self,
+        op_id: &str,
+    ) -> Result<super::super::revision::Framed, StorageError> {
+        let frames = self.queued_frames(op_id)?;
+        let mut fields = super::super::revision::Framed::default();
+        if frames.is_empty() {
+            return Ok(fields);
+        }
+        let identity = self.identity_key.read();
+        for pushed in &frames {
+            let (at, mut frame) = (placed(pushed)?, None);
+            self.driver.keys(&mut |keys| {
+                frame = keys.room_frame(&identity, &pushed.room, at)?;
+                Ok(())
+            })?;
+            let Some(frame) = frame else { continue };
+            for (row, field) in crate::room::fielded(&frame, &pushed.room)? {
+                fields.entry(row).or_default().insert(field);
+            }
+        }
+        Ok(fields)
+    }
+
     /// docs/spec/sync/peers.yaml, Own, Unsigned, Unmade
     fn push_frames_settle(
         &self,
@@ -759,27 +792,22 @@ impl Txn<'_> {
             settled.clear();
             answered.clear();
             for pushed in &frames {
-                let header = sequence::room::Header::decode(&pushed.header, [0; 32])
-                    .map_err(|refusal| StorageError::unread("a pushed frame's header", &refusal))?;
-                let author =
-                    (u64::from(header.author.account) << 32) | u64::from(header.author.device);
-                let (units, record) = keys.room_answered(
-                    &identity,
-                    &pushed.room,
-                    (author, header.turn),
-                    &mut |frame| match owes {
-                        Owes::Rows(rows) if rows.is_empty() => Ok(Vec::new()),
-                        Owes::Rows(rows) => {
-                            crate::room::listed(frame, &pushed.room, &|table, row| {
-                                rows.contains(&(table, row))
-                            })
+                let (author, turn) = placed(pushed)?;
+                let (units, record) =
+                    keys.room_answered(&identity, &pushed.room, (author, turn), &mut |frame| {
+                        match owes {
+                            Owes::Rows(rows) if rows.is_empty() => Ok(Vec::new()),
+                            Owes::Rows(rows) => {
+                                crate::room::listed(frame, &pushed.room, &|table, row| {
+                                    rows.contains(&(table, row))
+                                })
+                            }
+                            Owes::Whole => crate::room::listed(frame, &pushed.room, &|_, _| true),
                         }
-                        Owes::Whole => crate::room::listed(frame, &pushed.room, &|_, _| true),
-                    },
-                )?;
+                    })?;
                 settled.push((pushed.room.clone(), units));
                 if let Some(record) = record {
-                    let turn = u64::from(header.turn);
+                    let turn = u64::from(turn);
                     answered.push(((pushed.room.as_str(), author, turn), record));
                 }
             }

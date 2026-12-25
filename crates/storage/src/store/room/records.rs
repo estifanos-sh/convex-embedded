@@ -192,6 +192,16 @@ fn body_decode(bytes: &[u8], room: &str) -> Result<Body, Refusal> {
     Ok((header, signature, writes))
 }
 
+/// docs/spec/sync/peers.yaml, Effects
+pub(crate) fn fielded(
+    frame: &[u8],
+    room: &str,
+) -> Result<impl Iterator<Item = ((String, String), String)>, StorageError> {
+    let (_, _, writes) = body_decode(frame, room).map_err(unread)?;
+    let writes = writes.unwrap_or_default().into_iter();
+    Ok(writes.map(|write| ((write.table, write.row), write.field)))
+}
+
 /// docs/spec/sync/peers.yaml, Listed, Unsigned, Unmade
 pub(crate) fn listed(
     frame: &[u8],
