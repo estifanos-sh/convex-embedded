@@ -12263,13 +12263,10 @@ impl Rooms {
                     continue;
                 }
                 for (made, name, args) in &publication.recipients {
-                    let token = driven.identities[..publication.identity]
-                        .iter()
-                        .rev()
-                        .find(|(provider, _)| provider == made || shared == Some(*made))
-                        .and_then(|(_, token)| token.clone());
+                    let token = publication.token(&driven.identities, *made, shared);
                     delivered.push(Delivered {
                         at,
+                        cleared: publication.cleared.contains(made),
                         since,
                         upto,
                         identity: publication.identity,
@@ -12328,8 +12325,9 @@ impl Rooms {
                 let theirs = self.readable(&mut read, Some(other), name, args)?;
                 let found = shown.iter().find(|(said, _)| {
                     theirs.contains(*said)
-                        && !(laid.get(*said))
-                            .is_some_and(|row| self.retracted(&delivery, account, row))
+                        && (delivery.cleared
+                            || !(laid.get(*said))
+                                .is_some_and(|row| self.retracted(&delivery, account, row)))
                 });
                 if let Some((_, row)) = found {
                     return Ok(Some(format!(
@@ -13034,6 +13032,8 @@ type Rowed = BTreeMap<Vec<u8>, String>;
 #[derive(Clone)]
 struct Delivered {
     at: usize,
+    /// Its provider's `clear` had settled, so no answer it held from before can remain.
+    cleared: bool,
     /// The publications its device had out before the step that read it, and with it.
     since: usize,
     upto: usize,

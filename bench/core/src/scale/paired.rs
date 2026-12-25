@@ -298,7 +298,7 @@ impl Peer {
         renewed: Option<&str>,
     ) -> CoreInput<'static> {
         let token = match &self.tab {
-            _ if self.driven.sourceless.contains(&provider) => String::new(),
+            _ if self.driven.sourceless.contains_key(&provider) => String::new(),
             Some((tab, token)) if *tab == provider => token.clone(),
             _ => {
                 if let Some(renewed) = renewed {

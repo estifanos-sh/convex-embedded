@@ -156,7 +156,7 @@ pub(super) struct Driven {
     tokens: BTreeMap<u32, String>,
     /// The providers whose source the host last set to none: signed out, so the host answers each
     /// of their token reads with no token (docs/spec/runtime/kernel.yaml, Admitted).
-    pub(super) sourceless: BTreeSet<u32>,
+    pub(super) sourceless: BTreeMap<u32, Cleared>,
     /// The sources the core reported signed out and the host has not set or cleared since.
     given: BTreeSet<u32>,
     /// Whether the core said its store ended for good (docs/spec/runtime/calls.yaml, Ended).
@@ -224,6 +224,35 @@ pub(super) struct Publication {
     /// Each subscriber's watch made as a provider, as it stood when this was published: that
     /// provider, the watch's function and its arguments.
     pub(super) recipients: Vec<(u32, String, Vec<u8>)>,
+    /// The recipients' providers whose `clear` had settled as this was published.
+    pub(super) cleared: BTreeSet<u32>,
+}
+
+impl Publication {
+    /// The token of the last report before this of the provider `made`, or of any provider where
+    /// `made` is the tab `shared` with its device's source: none once `made`'s `clear` settled
+    /// (docs/spec/runtime/kernel.yaml, Admitted).
+    pub(super) fn token(
+        &self,
+        identities: &[(u32, Option<String>)],
+        made: u32,
+        shared: Option<u32>,
+    ) -> Option<String> {
+        identities[..self.identity]
+            .iter()
+            .rev()
+            .find(|(provider, _)| *provider == made || shared == Some(made))
+            .and_then(|(_, token)| token.clone())
+            .filter(|_| !self.cleared.contains(&made))
+    }
+}
+
+/// A provider's `clear` under the host's call: the core releases that call's settlement behind
+/// every answer it had for the source it replaced (docs/spec/runtime/kernel.yaml, Released).
+#[derive(Clone, Copy)]
+pub(super) enum Cleared {
+    Asked { call: u32 },
+    Settled,
 }
 
 impl Driven {
@@ -552,7 +581,7 @@ impl Driven {
             published: None,
             read: 0,
             watched: BTreeMap::new(),
-            sourceless: BTreeSet::new(),
+            sourceless: BTreeMap::new(),
             given: BTreeSet::new(),
             heard: None,
             staged: 0,
@@ -693,13 +722,17 @@ impl Driven {
             for input in &inputs {
                 match input {
                     CoreInput::Auth {
-                        provider, source, ..
+                        call,
+                        provider,
+                        source,
+                        ..
                     } => {
                         self.given.remove(provider);
                         if *source {
                             self.sourceless.remove(provider);
                         } else {
-                            self.sourceless.insert(*provider);
+                            self.sourceless
+                                .insert(*provider, Cleared::Asked { call: *call });
                         }
                     }
                     CoreInput::Watch {
@@ -790,6 +823,7 @@ impl Driven {
         let identities = &mut self.identities;
         let accounts = &mut self.accounts;
         let given = &mut self.given;
+        let sourceless = &mut self.sourceless;
         let watched = &self.watched;
         let (asked, tokens) = (&mut self.asked, &self.tokens);
         let ended = &mut self.ended;
@@ -812,6 +846,11 @@ impl Driven {
             while !input.rest().is_empty() {
                 match CoreEffect::decode(input)? {
                     CoreEffect::Settle { call, answer } => {
+                        for cleared in sourceless.values_mut() {
+                            if matches!(cleared, Cleared::Asked { call: asked } if *asked == call) {
+                                *cleared = Cleared::Settled;
+                            }
+                        }
                         if let Some(settles) = settles.as_mut() {
                             settles.push(Settlement {
                                 call,
@@ -933,14 +972,22 @@ impl Driven {
                             _ => {}
                         }
                         if let Some(published) = published.as_mut() {
-                            let recipients = subscribers
+                            let recipients: Vec<(u32, String, Vec<u8>)> = subscribers
                                 .iter()
                                 .filter_map(|subscriber| {
                                     let (made, name, args) = watched.get(subscriber)?;
                                     Some(((*made)?, name.clone(), args.clone()))
                                 })
                                 .collect();
+                            let cleared = recipients
+                                .iter()
+                                .map(|(made, ..)| *made)
+                                .filter(|made| {
+                                    matches!(sourceless.get(made), Some(Cleared::Settled))
+                                })
+                                .collect();
                             published.push(Publication {
+                                cleared,
                                 subscribers,
                                 recipients,
                                 answer,
