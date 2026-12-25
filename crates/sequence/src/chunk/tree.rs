@@ -636,14 +636,16 @@ impl<'a> Standings<'a> for Viewed<'a> {
             nodes.get(from..to).unwrap_or_default()
         };
         let mut stack: Vec<usize> = under(0).iter().rev().map(|node| node.2).collect();
+        let mut gone = Vec::with_capacity(dropped.len());
         while let Some(entry) = stack.pop() {
             if dropped.contains(&entry)
                 && let Some(placed) = self.entries.get(entry)
             {
-                ops.push(Op::Drop { id: placed.id });
+                gone.push(placed.id);
             }
             stack.extend(under(entry + 1).iter().rev().map(|node| node.2));
         }
+        ops.extend(Op::drops(&gone));
     }
 }
 

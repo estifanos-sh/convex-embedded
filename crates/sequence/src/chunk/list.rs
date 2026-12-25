@@ -280,11 +280,13 @@ fn drops(view: &[(Span, &Item)], matched: &[Option<usize>]) -> Vec<Op> {
             *slot = true;
         }
     }
-    view.iter()
+    let gone: Vec<ItemId> = view
+        .iter()
         .zip(&held)
         .filter(|(_, held)| !**held)
-        .map(|((_, item), _)| Op::Drop { id: item.id })
-        .collect()
+        .map(|((_, item), _)| item.id)
+        .collect();
+    Op::drops(&gone).collect()
 }
 
 struct Ends {

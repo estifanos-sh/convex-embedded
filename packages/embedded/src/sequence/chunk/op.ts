@@ -5,6 +5,7 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { readOptValue, writeOptValue } from "../codec";
 import { nameTable, readSpans, writeSpans } from "./codec";
+import { Dropped } from "./dropped";
 import type { Names } from "./names";
 import type { Tie } from "./tie";
 import { type Item, ItemId, readItem, writeItem } from "./items";
@@ -25,7 +26,7 @@ export type Op =
       readonly spans: readonly Span[];
     }
   | { readonly kind: "put"; readonly spans: readonly Span[]; readonly items: readonly Item[] }
-  | { readonly kind: "drop"; readonly id: ItemId; readonly spans: readonly Span[] }
+  | { readonly kind: "drop"; readonly items: Dropped; readonly spans: readonly Span[] }
   | { readonly kind: "move"; readonly id: ItemId; readonly spans: readonly Span[] }
   // docs/spec/fields/kinds.yaml, Diff
   | {
@@ -110,7 +111,7 @@ const writeOp = (out: Bytes, op: Op, names: Names): void => {
       break;
     case "drop":
       out.u32(4);
-      op.id.write(out, names);
+      op.items.write(out, names);
       break;
     case "move":
       out.u32(5);
@@ -176,7 +177,7 @@ const readOp = (reader: Reader, names: Names): Op => {
     const [spans, items] = readPut(reader, names);
     return { kind: "put", spans, items };
   }
-  if (tag === 4) return { kind: "drop", id: ItemId.read(reader, names), spans: [] };
+  if (tag === 4) return { kind: "drop", items: Dropped.decode(reader, names), spans: [] };
   if (tag === 5) {
     const id = ItemId.read(reader, names);
     return { kind: "move", id, spans: [readOne(reader, names)] };

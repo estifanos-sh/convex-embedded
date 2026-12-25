@@ -8,7 +8,8 @@
 //!   each line is the view, the kept and met counts and a digest (`chunk/ahead.rs`);
 //! - `chunk lists <seeds>` runs the lists search (`lists.rs`) over every config with the
 //!   identity oracle and prints one line each, with a digest of every seed's final chunks, router
-//!   and id index;
+//!   and id index, after one write clearing 300 items, past the commands a record holds were each
+//!   drop one;
 //! - `chunk trees <seeds>` runs the trees search (`trees.rs`) over every config with the
 //!   identity oracle (each standing node once, its parent, key and value as the commit-order rule
 //!   says, the fold's flips the oracle's, every device's mirror the head) and prints one line
@@ -64,7 +65,12 @@ fn searched(command: &str, seeds: &str) -> Result<(), String> {
 
 fn listed(seeds: &str) -> Result<(), String> {
     let seeds: u32 = seeds.parse().map_err(|error| format!("{seeds}: {error}"))?;
-    let mut failed = 0;
+    let line = lists::cleared(300)?;
+    let mut failed = line
+        .get("failures")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(1);
+    println!("{line}");
     for config in &lists::CONFIGS {
         let line = lists::search(config, seeds)?;
         failed += line

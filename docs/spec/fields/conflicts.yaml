@@ -90,7 +90,9 @@ Pass:
   from: [Positions, principles.Cost]
 
 Tombstone:
-  rule: A deleted scalar or item renders nothing and anchors its neighbours until collection drops it.
+  rule: >-
+    A deleted scalar or item renders nothing and anchors its neighbours until collection drops it;
+    deleting it again does nothing.
   from: [principles.Deterministic]
 
 Expiry:

@@ -402,7 +402,8 @@ pub(super) fn rename(op: &mut Op, who: &mut dyn FnMut(Who) -> Who) {
                 id(&mut item.id);
             }
         }
-        Op::Drop { id: item } | Op::Set { id: item, .. } => id(item),
+        Op::Drop { items } => items.each(&mut id),
+        Op::Set { id: item, .. } => id(item),
         Op::Move { id: item, span } => {
             id(item);
             run(span, &mut id);

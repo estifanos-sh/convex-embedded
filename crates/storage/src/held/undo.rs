@@ -251,7 +251,7 @@ fn items<'a>(
         .copied()
         .collect();
     added.sort_by(ItemId::order);
-    ops.extend(added.into_iter().map(|id| Op::Drop { id }));
+    ops.extend(Op::drops(&added));
     Ok(ops)
 }
 

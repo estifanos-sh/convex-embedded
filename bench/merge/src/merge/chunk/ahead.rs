@@ -371,7 +371,9 @@ fn items(content: Content, again: bool) -> Out<bool> {
     let tree = content == Content::Tree;
     let mut field = Field::new(content, 3)?;
     let moved = under(2, 9, (0, OWN));
-    let mut ahead = vec![Op::Ahead(Box::new(Op::Drop { id: member(1, 0) }))];
+    let mut ahead: Vec<Op> = Op::drops(&[member(1, 0)])
+        .map(|op| Op::Ahead(Box::new(op)))
+        .collect();
     ahead.push(Op::Ahead(Box::new(if tree {
         Op::Hang {
             id: member(1, 1),
@@ -469,7 +471,7 @@ fn partial(content: Content) -> Out<bool> {
         edit,
     };
     let dropped = |counter: i64| Op::Drop {
-        id: member(0, counter),
+        items: std::iter::once(member(0, counter)).collect(),
     };
     let tag = || Edit::Add(Value::Float64(7.0));
     let (low, high) = (Some(ranked(1, 1)), Some(ranked(1, 2)));

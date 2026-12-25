@@ -172,14 +172,19 @@ impl<'a> Standings<'a> for Reduced<'a> {
     }
 
     fn drops(&self, marked: &Bits, ops: &mut Vec<Op>) {
-        for (entry, node) in self.nodes.iter().enumerate() {
-            let under_kept = node
-                .parent
-                .is_none_or(|parent| self.find(&parent).is_some_and(|at| marked.get(at)));
-            if !marked.get(entry) && under_kept {
-                ops.push(Op::Drop { id: node.item.id });
-            }
-        }
+        let gone: Vec<ItemId> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(entry, node)| {
+                !marked.get(*entry)
+                    && node
+                        .parent
+                        .is_none_or(|parent| self.find(&parent).is_some_and(|at| marked.get(at)))
+            })
+            .map(|(_, node)| node.item.id)
+            .collect();
+        ops.extend(Op::drops(&gone));
     }
 }
 

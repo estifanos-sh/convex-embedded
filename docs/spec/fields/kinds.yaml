@@ -48,13 +48,14 @@ Diff:
     - `map` (an object): `Assign` per changed plain key, `Unset` per dropped key; a plain value
       replaced whole, a nested-kind key diffed by its kind.
     - `list` (an array of objects): identity by reserved `_id`: a new item placed after its
-      predecessor (else first), a dropped one retracted, only items outside the base's longest
-      ordered run moved (O(n log n)); other keys as a map.
+      predecessor (else first), the dropped ones retracted by one `Drop` (one per 8,192) naming
+      exactly their ids, as runs of one writer's consecutive counters, only items outside the
+      base's longest ordered run moved (O(n log n)); other keys as a map.
     - `tree` (an array of objects, read in pre-order and written in any order, each naming its
       `parent` by `_id`, or by its index in the write for a parent new in it, a root naming none,
       siblings in the write's order; a `parent` naming no node of the write, the node itself, or a
       cycle is refused as an invalid argument): the list law per sibling array; a changed parent is
-      a move, a dropped `_id` retracts its subtree.
+      a move, the dropped subtrees' top nodes named by one `Drop`.
   from: [Plain]
 
 Values:
@@ -151,8 +152,8 @@ Normalized:
 
 Commands:
   rule: >-
-    A record holds at most 256 commands on both sides, its nested calls' writes counted; past that it
-    is `EMBEDDED_INADMISSIBLE` `limitExceeded` and writes nothing.
+    A record holds at most 256 commands on both sides, its nested calls' writes counted, a `Drop`
+    one whatever it names; past that it is `EMBEDDED_INADMISSIBLE` `limitExceeded`, writing nothing.
   from: [principles.OnePath]
 
 Schema:

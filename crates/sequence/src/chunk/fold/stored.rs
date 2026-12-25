@@ -1,5 +1,6 @@
 //! docs/engineering/shape.yaml, Engines
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -275,7 +276,6 @@ impl Container {
 }
 
 struct Taken {
-    id: ItemId,
     value: Value,
     dropped: bool,
     keys: BTreeSet<String>,
@@ -404,7 +404,7 @@ impl Fold<'_> {
         let mut held = false;
         let mut bytes = 0;
         let mut pieces: Vec<Span> = Vec::new();
-        let mut taken: Vec<Taken> = Vec::new();
+        let mut taken: Chosen<ItemId, Taken> = Chosen::default();
         for op in ops {
             let (spans, places) = match op {
                 Op::Insert { spans, .. } | Op::Put { spans, .. } | Op::Nest { spans, .. } => {
@@ -431,7 +431,11 @@ impl Fold<'_> {
                 }
             }
             match op {
-                Op::Drop { id } => self.taking(id.resolved(names)?, None, &mut taken)?,
+                Op::Drop { items } => {
+                    for id in items.ids() {
+                        self.taking(id.resolved(names)?, None, &mut taken)?;
+                    }
+                }
                 Op::Set { id, key, .. } => {
                     self.taking(id.resolved(names)?, Some(key), &mut taken)?;
                 }
@@ -439,7 +443,7 @@ impl Fold<'_> {
             }
             bytes += added(op);
         }
-        for each in taken {
+        for each in taken.into_values() {
             if each.dropped {
                 bytes -= sized(&each.value);
                 continue;
@@ -458,23 +462,21 @@ impl Fold<'_> {
         &mut self,
         id: ItemId,
         key: Option<&String>,
-        taken: &mut Vec<Taken>,
+        taken: &mut Chosen<ItemId, Taken>,
     ) -> Result<(), Error> {
-        let at = if let Some(at) = taken.iter().position(|each| each.id == id) {
-            at
-        } else {
-            let Some(value) = self.item(id)? else {
-                return Ok(());
-            };
-            taken.push(Taken {
-                id,
-                value,
-                dropped: false,
-                keys: BTreeSet::new(),
-            });
-            taken.len() - 1
+        let noted = match taken.entry(id) {
+            Entry::Occupied(held) => held.into_mut(),
+            Entry::Vacant(free) => {
+                let Some(value) = self.item(id)? else {
+                    return Ok(());
+                };
+                free.insert(Taken {
+                    value,
+                    dropped: false,
+                    keys: BTreeSet::new(),
+                })
+            }
         };
-        let noted = taken.get_mut(at).ok_or_else(absent)?;
         match key {
             None => noted.dropped = true,
             Some(key) => {

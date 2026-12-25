@@ -6,6 +6,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import type { Chunk } from "../../sequence/chunk/codec";
 import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
+import { Dropped } from "../../sequence/chunk/dropped";
 import { Rank } from "../../sequence/chunk/rank";
 import type { Router } from "../../sequence/chunk/router";
 import type { Kind } from "../../sequence/schema";
@@ -228,7 +229,11 @@ export class Folds {
               break;
             case "put":
             case "nest":
-              for (const item of op.items) back.push({ kind: "drop", id: item.id, spans: [] });
+              back.push({
+                kind: "drop",
+                items: new Dropped(op.items.map((item) => item.id)),
+                spans: [],
+              });
               break;
             case "delete":
             case "drop":

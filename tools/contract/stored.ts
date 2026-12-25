@@ -42,6 +42,7 @@ import { Embedded, embeddedValidator } from "../../packages/embedded/src/schema/
 import { Pairs } from "../../packages/embedded/src/schema/pairs.ts";
 import { Author } from "../../packages/embedded/src/sequence/chunk/author.ts";
 import { Chunk } from "../../packages/embedded/src/sequence/chunk/codec.ts";
+import { Dropped } from "../../packages/embedded/src/sequence/chunk/dropped.ts";
 import type { Edit } from "../../packages/embedded/src/sequence/chunk/edits.ts";
 import { Ids } from "../../packages/embedded/src/sequence/chunk/ids.ts";
 import { Index } from "../../packages/embedded/src/sequence/chunk/index.ts";
@@ -224,7 +225,7 @@ class Chunks {
       delete: { kind: "delete", spans },
       mark: { kind: "mark", key: "bold", value: true, spans },
       put: { kind: "put", spans: one, items },
-      drop: { kind: "drop", id, spans: [] },
+      drop: { kind: "drop", items: new Dropped([id, parent, own]), spans: [] },
       move: { kind: "move", id, spans: one },
       set: { kind: "set", id, key: "k", value: undefined, spans: [] },
       nest: { kind: "nest", parent, spans: one, items },

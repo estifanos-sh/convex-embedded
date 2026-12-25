@@ -404,8 +404,10 @@ export class Draft {
         }
       const inner = op.kind === "ahead" ? op.op : op;
       if (!listed) continue;
-      if (inner.kind === "drop" || inner.kind === "set" || inner.kind === "move")
+      if (inner.kind === "set" || inner.kind === "move")
         loan.lend("ids", this.#indexed.find(inner.id.resolved([own])));
+      if (inner.kind === "drop")
+        for (const id of inner.items.ids) loan.lend("ids", this.#indexed.find(id.resolved([own])));
       if (inner.kind === "put" || inner.kind === "nest")
         for (const { id } of inner.items) loan.lend("ids", this.#indexed.find(id.resolved([own])));
     }

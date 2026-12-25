@@ -1,6 +1,7 @@
 pub mod bits;
 pub mod codec;
 pub mod directory;
+pub mod dropped;
 pub mod fold;
 pub mod items;
 pub mod key;

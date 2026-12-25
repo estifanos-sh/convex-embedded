@@ -2662,7 +2662,9 @@ fn chunk_ops() -> Vec<sequence::chunk::op::Op> {
             spans: vec![span(El::inc(4), 0)],
             items: vec![Item::new(id(2), value())],
         },
-        Op::Drop { id: id(2) },
+        Op::Drop {
+            items: [id(2), id(3), id(7)].into_iter().collect(),
+        },
         Op::Move {
             id: id(1),
             span: span(El::inc(5), 0),

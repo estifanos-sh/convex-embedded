@@ -443,13 +443,15 @@ impl Oracle {
                     }
                 }
             }
-            Op::Drop { id } => {
-                if self
-                    .alive
-                    .remove(&id.resolved(&[own]).map_err(fault)?)
-                    .is_none()
-                {
-                    self.absent += 1;
+            Op::Drop { items } => {
+                for id in items.ids() {
+                    if self
+                        .alive
+                        .remove(&id.resolved(&[own]).map_err(fault)?)
+                        .is_none()
+                    {
+                        self.absent += 1;
+                    }
                 }
             }
             Op::Move { id, span } => match self.alive.get_mut(&id.resolved(&[own]).map_err(fault)?)
@@ -714,7 +716,7 @@ impl World {
             let rec = Rec {
                 id: self.next_rec,
                 writer: seeder(),
-                ops: vec![Op::Drop { id }],
+                ops: Op::drops(&[id]).collect(),
                 written: Vec::new(),
                 intent: Vec::new(),
                 sent: true,
@@ -817,9 +819,11 @@ fn apply(
                 }
             }
         }
-        Op::Drop { id } => {
-            if let Some(key) = find(view, id_of(id)?) {
-                view.take(router, &key).map_err(fault)?;
+        Op::Drop { items } => {
+            for id in items.ids() {
+                if let Some(key) = find(view, id_of(&id)?) {
+                    view.take(router, &key).map_err(fault)?;
+                }
             }
         }
         Op::Move { id, span } => {
@@ -1310,6 +1314,52 @@ fn fuzz(seed: u32, o: &Config) -> Out<Ran> {
         converged,
         faults,
     })
+}
+
+/// docs/spec/fields/kinds.yaml, Commands: one write clears a list of `n` items, its ops as many as
+/// a record holds, and the fold leaves nothing, folded once or twice.
+pub(super) fn cleared(n: usize) -> Out<serde_json::Value> {
+    let values: Vec<Value> = (0..n)
+        .map(|at| valued(u64::try_from(at).unwrap_or(0), 0))
+        .collect();
+    let bound = Bound {
+        bytes: NONE,
+        chars: 64,
+        runs: NONE,
+    };
+    let mut list = List::new(&values, 64, bound)?;
+    let head = list.head();
+    let mut counter = 1;
+    let ops = diffed(
+        &[&head],
+        &[],
+        Identity::Id,
+        (Author::device(Who::OWN), writer(1).tie()),
+        &mut counter,
+        &list.router,
+    )
+    .map_err(fault)?;
+    let commands = ops.len();
+    let rec = Rec {
+        id: 0,
+        writer: writer(1),
+        ops,
+        written: Vec::new(),
+        intent: Vec::new(),
+        sent: true,
+    };
+    list.fold(&[(1, &rec)])?;
+    list.fold(&[(1, &rec)])?;
+    list.reread()?;
+    let left = list::render(&[&list.head()]).len();
+    let failures = usize::from(commands > value::Limits::RECORD_COMMANDS || left > 0);
+    Ok(json!({
+        "lists": "cleared in one write",
+        "items": n,
+        "commands": commands,
+        "left": left,
+        "failures": failures,
+    }))
 }
 
 /// One line a config: its failures by kind, what it folded, re-keyed and split, and a digest of

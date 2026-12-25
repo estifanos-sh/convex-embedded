@@ -883,7 +883,15 @@ impl Lane {
                 spans: place(self, spans)?,
                 items: items.clone(),
             }),
-            Op::Drop { id } => self.id(id)?.map(|id| Op::Drop { id }),
+            Op::Drop { items } => {
+                let mut kept = Vec::new();
+                for id in items.ids() {
+                    kept.extend(self.id(&id)?);
+                }
+                (!kept.is_empty()).then(|| Op::Drop {
+                    items: kept.into_iter().collect(),
+                })
+            }
             Op::Move { id, span } => match self.id(id)? {
                 Some(id) => {
                     let span = place(self, std::slice::from_ref(span))?

@@ -105,7 +105,13 @@ impl<'a> Later<'a> {
             Op::Move { id, .. } | Op::Hang { id, .. } => {
                 self.touch(under(item(id)?, seat()), Way::Writes)
             }
-            Op::Drop { id } => self.touch(item(id)?, Way::Clears),
+            Op::Drop { items } => {
+                let mut apart = true;
+                for id in items.ids() {
+                    apart &= self.touch(item(&id)?, Way::Clears);
+                }
+                apart
+            }
             Op::Set { id, key, .. } => self.touch(under(item(id)?, key.clone()), Way::Writes),
             Op::Keyed {
                 item: id,

@@ -37,8 +37,7 @@ Held:
     view names each row, never by lineage: an id the write names that the view does not hold,
     where the view holds the other id of its pair (Pair), is written as that one, and every other
     as the application wrote it, a settled row's by its hosted id. A value written back as it was
-    read authors nothing, and a write that drops k items holds k commands (fields/kinds.yaml,
-    Commands), whichever id each row's insert left in the view.
+    read authors nothing, whichever id each row's insert left in the view.
   from: [Row, Pair, principles.Convex, principles.Cost]
 
 Respelled:

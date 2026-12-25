@@ -5,6 +5,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 use crate::codec::{opt_value, read_opt_value};
 
 use super::codec::{self, Names};
+use super::dropped::Dropped;
 use super::fold::Edited;
 use super::items::{Item, ItemId};
 use super::key::Tie;
@@ -32,7 +33,7 @@ pub enum Op {
         items: Vec<Item>,
     },
     Drop {
-        id: ItemId,
+        items: Dropped,
     },
     Move {
         id: ItemId,
@@ -65,6 +66,14 @@ pub enum Op {
 }
 
 impl Op {
+    /// docs/spec/fields/kinds.yaml, Diff
+    pub fn drops(ids: &[ItemId]) -> impl Iterator<Item = Self> + '_ {
+        ids.chunks(value::Limits::ARRAY_ITEMS)
+            .map(|ids| Self::Drop {
+                items: ids.iter().copied().collect(),
+            })
+    }
+
     /// docs/spec/fields/held.yaml, Reranked
     #[must_use]
     pub fn unranked(&self) -> bool {
@@ -155,9 +164,9 @@ impl Op {
                     item.write(out, names)?;
                 }
             }
-            Self::Drop { id } => {
+            Self::Drop { items } => {
                 out.u32(4);
-                id.write(out, names)?;
+                items.write(out, names)?;
             }
             Self::Move { id, span } => {
                 out.u32(5);
@@ -237,7 +246,7 @@ impl Op {
                 Ok(Self::Put { spans, items })
             }
             4 => Ok(Self::Drop {
-                id: ItemId::read(reader, names)?,
+                items: Dropped::read(reader, names)?,
             }),
             5 => {
                 let id = ItemId::read(reader, names)?;

@@ -533,13 +533,15 @@ impl Oracle {
                     },
                 );
             }
-            Op::Drop { id } => {
-                let id = id.resolved(&[own]).map_err(fault)?;
-                if self.level(&id).is_none() {
-                    self.absent += 1;
-                    return Ok(());
+            Op::Drop { items } => {
+                for id in items.ids() {
+                    let id = id.resolved(&[own]).map_err(fault)?;
+                    if self.level(&id).is_none() {
+                        self.absent += 1;
+                        continue;
+                    }
+                    self.remove(&id);
                 }
-                self.remove(&id);
             }
             Op::Set { id, key, value } => {
                 let id = id.resolved(&[own]).map_err(fault)?;

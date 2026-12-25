@@ -1094,8 +1094,12 @@ pub(super) fn spelled(id: ItemId, (from, index): (u32, u32)) -> Option<ItemId> {
 
 pub(super) fn expected(op: &mut Op, id: &mut dyn FnMut(&mut ItemId) -> bool) -> bool {
     match op {
-        Op::Drop { id: item }
-        | Op::Set { id: item, .. }
+        Op::Drop { items } => {
+            let mut any = false;
+            items.each(&mut |item| any |= id(item));
+            any
+        }
+        Op::Set { id: item, .. }
         | Op::Move { id: item, .. }
         | Op::Keyed {
             item: Some(item), ..

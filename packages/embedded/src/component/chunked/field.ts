@@ -980,8 +980,10 @@ export class Field {
     for (const each of ops) {
       const op = each.kind === "ahead" ? each.op : each;
       if (op.kind !== "drop") continue;
-      const segment = Fold.segment(op.id.resolved([own]));
-      for (const path of paths) this.#named.add(named([...part.address, segment, ...path]));
+      for (const id of op.items.ids) {
+        const segment = Fold.segment(id.resolved([own]));
+        for (const path of paths) this.#named.add(named([...part.address, segment, ...path]));
+      }
     }
   }
 
@@ -1440,6 +1442,7 @@ export class Field {
             items: items(op.items),
           };
         case "drop":
+          return { ...op, items: op.items.map(id), spans: spans(op.spans) };
         case "move":
         case "set":
           return { ...op, id: id(op.id), spans: spans(op.spans) };

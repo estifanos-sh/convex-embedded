@@ -351,8 +351,8 @@ pub(super) fn ids(op: &mut Op, id: &mut dyn FnMut(&mut ItemId)) {
                 id(&mut item.id);
             }
         }
-        Op::Drop { id: item }
-        | Op::Set { id: item, .. }
+        Op::Drop { items } => items.each(id),
+        Op::Set { id: item, .. }
         | Op::Move { id: item, .. }
         | Op::Keyed {
             item: Some(item), ..

@@ -33,7 +33,13 @@ impl Fold<'_> {
             Op::Hang { id, parent, span } => {
                 self.hang(&id.resolved(names)?, resolved(parent)?, span, names, docs)
             }
-            Op::Drop { id } => self.prune(&id.resolved(names)?, docs),
+            Op::Drop { items } => {
+                let mut whole = true;
+                for id in items.ids() {
+                    whole &= self.prune(&id.resolved(names)?, docs)?;
+                }
+                Ok(whole)
+            }
             Op::Ahead(inner) => {
                 let Op::Hang { id, parent, span } = &**inner else {
                     return Err(unkinded(self.content));

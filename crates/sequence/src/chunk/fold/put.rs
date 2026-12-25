@@ -1,5 +1,6 @@
 use super::super::Chosen;
 use super::super::codec::Chunk;
+use super::super::dropped::Dropped;
 use super::super::items::{Hung, Item, ItemId, Kept, Node, Placed, Then};
 use super::super::key::{Inc, Run};
 use super::super::keyed::{Edit, plan};
@@ -189,7 +190,7 @@ impl Fold<'_> {
         let mut docs = std::mem::take(&mut self.docs);
         let ran = match op {
             Op::Ahead(inner) => match &**inner {
-                Op::Drop { id } | Op::Move { id, .. } | Op::Hang { id, .. } => {
+                Op::Move { id, .. } | Op::Hang { id, .. } => {
                     let id = id.resolved(names)?;
                     match self.shelf(&id, &mut docs)?.get(&id) {
                         Some(_) => inner,
@@ -200,11 +201,15 @@ impl Fold<'_> {
             },
             _ => op,
         };
+        if let Op::Ahead(inner) = ran
+            && let Op::Drop { items } = &**inner
+        {
+            self.drop_ahead(items, names, &mut docs)?;
+            self.tally(&mut docs);
+            self.docs = docs;
+            return Ok(());
+        }
         let whole = match ran {
-            Op::Ahead(inner) if let Op::Drop { id } = &**inner => {
-                self.keep(&id.resolved(names)?, Then::Drop, &mut docs)?;
-                false
-            }
             _ if self.content == Content::Tree => self.noded(ran, names, &mut docs)?,
             _ => self.listed(ran, names, &mut docs)?,
         };
@@ -214,10 +219,55 @@ impl Fold<'_> {
         Ok(())
     }
 
+    /// docs/spec/sync/peers.yaml, Ahead
+    fn drop_ahead(
+        &mut self,
+        items: &Dropped,
+        names: &[u32],
+        docs: &mut Touched,
+    ) -> Result<(), Error> {
+        let (mut placed, mut unplaced) = (Vec::new(), Vec::new());
+        for id in items.ids() {
+            let at = id.resolved(names)?;
+            if self.shelf(&at, docs)?.get(&at).is_some() {
+                placed.push(id);
+            } else {
+                unplaced.push(id);
+            }
+        }
+        if !placed.is_empty() {
+            let op = Op::Drop {
+                items: placed.into_iter().collect(),
+            };
+            let whole = if self.content == Content::Tree {
+                self.noded(&op, names, docs)?
+            } else {
+                self.listed(&op, names, docs)?
+            };
+            self.ran(&op, whole);
+        }
+        if !unplaced.is_empty() {
+            for id in &unplaced {
+                self.keep(&id.resolved(names)?, Then::Drop, docs)?;
+            }
+            let op = Op::Ahead(Box::new(Op::Drop {
+                items: unplaced.into_iter().collect(),
+            }));
+            self.ran(&op, false);
+        }
+        Ok(())
+    }
+
     fn listed(&mut self, op: &Op, names: &[u32], docs: &mut Touched) -> Result<bool, Error> {
         match op {
             Op::Put { spans, items } => self.put(spans, items, names, None, docs),
-            Op::Drop { id } => self.dropped(&id.resolved(names)?, docs),
+            Op::Drop { items } => {
+                let mut whole = true;
+                for id in items.ids() {
+                    whole &= self.dropped(&id.resolved(names)?, docs)?;
+                }
+                Ok(whole)
+            }
             Op::Move { id, span } => self.moved(&id.resolved(names)?, span, names, docs),
             Op::Set { id, key, value } => {
                 self.assign(&id.resolved(names)?, key, value.as_ref(), docs)

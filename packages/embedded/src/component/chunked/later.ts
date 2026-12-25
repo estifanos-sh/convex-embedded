@@ -78,7 +78,7 @@ export class Later {
       case "hang":
         return this.#writes([...item(op.id), SEAT]);
       case "drop":
-        return this.#clears(item(op.id));
+        return op.items.ids.every((id) => this.#clears(item(id)));
       case "set":
         return this.#writes([...item(op.id), op.key]);
       case "keyed": {
