@@ -9981,9 +9981,11 @@ impl Rooms {
                     .and_then(|card| card.get("revision"))
                     .and_then(rejected);
                 // A role asked before a second tab's sign-in moved the store waits in the partition
-                // it left (docs/spec/sync/auth/partitions.yaml, Unpushed).
+                // it left (docs/spec/sync/auth/partitions.yaml, Unpushed), and one behind a push its
+                // keyless device holds unsent waits there (docs/spec/sync/keys.yaml, Borne).
+                let asking = |path: &str, _: &Value| path == "members:update";
                 let parted =
-                    self.ousted(at) && self.queued(at, &|path, _| path == "members:update");
+                    self.ousted(at) && self.queued(at, &asking) || self.held_back(at, &asking);
                 if held.as_deref() != Some(asked) && kept.is_none() && !parted {
                     self.failed.push((
                         "refused",
@@ -10528,7 +10530,12 @@ impl Rooms {
                     && made
                         .made
                         .as_ref()
-                        .is_some_and(|by| self.held_back(by.by, &made.key));
+                        .is_some_and(|by| {
+                            self.held_back(by.by, &|_, args| {
+                                matches!(args, Value::Object(args)
+                                    if matches!(args.get("key"), Some(Value::String(queued)) if *queued == made.key))
+                            })
+                        });
                 // A split of a block removed elsewhere is refused, and its device keeps the
                 // refusal of both rows it wrote (docs/spec/mutations/revisions.yaml, Archive).
                 !held
@@ -11551,9 +11558,9 @@ impl Rooms {
         (self.unslotted(at) || self.lock(at) != Lock::Open) && self.queued(at, &wants_key)
     }
 
-    /// Whether device `at`'s outbox holds the call of block `key` at or behind a push it holds
+    /// Whether device `at`'s outbox holds a call `matching` names at or behind a push it holds
     /// unsent for want of a key ([`Self::withholding`]); one queued ahead of it nothing holds.
-    fn held_back(&self, at: usize, key: &str) -> bool {
+    fn held_back(&self, at: usize, matching: &dyn Fn(&str, &Value) -> bool) -> bool {
         let (mut wanting, mut held) = (false, false);
         self.withholding(at)
             && self.world.peer(at).is_ok_and(|peer| {
@@ -11561,9 +11568,7 @@ impl Rooms {
                     .core
                     .outbox_calls(&mut |call| {
                         wanting |= wants_key(&call.path, &call.args);
-                        held |= wanting
-                            && matches!(&call.args, Value::Object(args)
-                                if matches!(args.get("key"), Some(Value::String(queued)) if queued == key));
+                        held |= wanting && matching(&call.path, &call.args);
                     })
                     .is_ok()
             })
