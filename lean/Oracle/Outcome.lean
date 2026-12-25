@@ -47,6 +47,7 @@ def answerJson : Answer → Json
   | .refused c => Json.arr #["refused", codeJson c]
   | .acked => "acked"
   | .outOfOrder => "outOfOrder"
+  | .failed r => Json.arr #["failed", refusalJson r]
   | .clock => "clock"
   | .unbound => "unbound"
   | .taken => "taken"
@@ -78,6 +79,7 @@ def effectJson : Effect → Json
   | .admitted => "admitted"
   | .refuse c => Json.arr #["refuse", codeJson c]
   | .receipt => "receipt"
+  | .fails => "fails"
   | .apply v => Json.arr #["apply", verdictJson v]
   | .archive c => Json.arr #["archive", codeJson c]
   | .reclaim => "reclaim"

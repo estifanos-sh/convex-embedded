@@ -20,8 +20,10 @@ driver's table of operations drops.
 The theorems are what `docs/spec/principles.yaml, NoLoss` asks of it: a settled record stays
 settled (`final_absorbing`), every settle is kept, an applied record's writes applied and a
 refused one archived with its typed code (`kept_applied`, `kept_refused`); no answer leaves a
-record neither settled nor held to go again (`delivered_held`), and a resend is answered as the
-record was first answered, whatever path its answer took (`resend_answers_first`); a record fails
+record neither settled nor held to go again (`delivered_held`), and a resend of an applied record
+is answered as it first was (`resend_answers_first`). A refused run files nothing and its call
+fails with the refusal (`refused_fails`), on which nothing settles: the record goes as its stub,
+and is told refused only on the answer that files it (`failed_pends`). A record fails
 alone at most twice before its replication ends typed, and an ended record goes again only from
 the store's replay or a rotation (`fail_bounded`, `ended_rests`). `step` is a function, so the
 outcome is deterministic: one state and one event name one next state and one list of effects.
@@ -61,6 +63,9 @@ inductive Answer where
   | refused (c : Code)
   | acked
   | outOfOrder
+  /-- Its call failed with this refusal in its error's data, filing nothing (sync/push.yaml,
+  Refused). -/
+  | failed (r : Refusal)
   | clock
   | unbound
   /-- Its counter holds another record, of another seed (sync/reclaim.yaml, Taken). -/
@@ -181,6 +186,8 @@ inductive Effect where
   | refuse (c : Code)
   /-- The deployment writes the receipt of its run. -/
   | receipt
+  /-- The deployment fails its call with its run's refusal, filing nothing. -/
+  | fails
   | apply (v : Verdict)
   /-- Kept as a `rejected` revision with its code (mutations/revisions.yaml, Archive). -/
   | archive (c : Code)
@@ -243,8 +250,8 @@ def admitted : Entry → Admit → State × List Effect
 /-- docs/spec/mutations/admission.yaml, Verdict; mutations/settlement.yaml, Oversized. -/
 def Ran.answer : Ran → Answer
   | .wrote v => .applied v
-  | .threw => .refused .rejected
-  | .oversized | .limit => .refused .inadmissible
+  | .threw => .failed .rejected
+  | .oversized | .limit => .failed .limitExceeded
 
 /-- docs/spec/sync/push.yaml, Settles; mutations/admission.yaml, Unbound, Asked;
 sync/reset.md, Forgotten; sync/reclaim.yaml, Reclaimed, Taken: an answer that does not admit an
@@ -255,6 +262,8 @@ def delivered (gap : Bool) : Entry → Answer → State × List Effect
   | _, .applied v => (.applied v, [.apply v])
   | _, .refused .reclaimed | _, .acked => (.refused .reclaimed, [.archive .reclaimed, .reclaim])
   | _, .refused c => (.refused c, [.archive c])
+  -- Nothing is filed yet, so nothing is told: the record goes as its stub, which files it.
+  | _, .failed r => (.stub r, [.stubbed])
   | .asked, .outOfOrder | .asked, .clock | .asked, .unbound => (.queued, [.unask, .resend])
   | _, .outOfOrder => match gap with
     | true => (.forgotten, [.forget])
@@ -271,8 +280,9 @@ def step : State → Event → State × List Effect
   | .prepared, .send | .prepared, .ask => (.wire .prepared .sent, [.prepares])
   | .wire .pushed .sent, .past => (.wire .oversize .sent, [.oversize])
   | .wire entry .sent, .admit a => admitted entry a
-  | .wire entry .live, .ran r => (.wire entry (.answered r.answer), [.receipt])
-  | .wire .prepared .live, .stale => (.wire .prepared (.answered (.refused .rejected)), [.receipt])
+  | .wire entry .live, .ran (.wrote v) => (.wire entry (.answered (.applied v)), [.receipt])
+  | .wire entry .live, .ran r => (.wire entry (.answered r.answer), [.fails])
+  | .wire .prepared .live, .stale => (.wire .prepared (.answered (.failed .rejected)), [.fails])
   | .wire entry .live, .stale => (.wire entry (.answered .stale), [.answer .stale])
   | .wire entry (.answered a), .deliver gap => delivered gap entry a
   | .wire entry (.answered _), .lose => (.wire entry .sent, [])
@@ -328,6 +338,7 @@ theorem settles_by_delivery (s : State) (e : Event) (h : s.final = false)
       | fail => cases entry <;> simp_all [step, State.final]
       | close => cases entry <;> simp_all [step, State.final]
       | stale => cases entry <;> simp_all [step, State.final]
+      | ran r => cases r <;> simp_all [step, State.final]
       | _ => simp_all [step, State.final]
     | answered a =>
       cases e with
@@ -352,7 +363,8 @@ theorem kept_refused (s : State) (e : Event) (c : Code) (h : s.final = false)
 waits on its store's replay, or goes again prepared first. -/
 theorem delivered_held (gap : Bool) (entry : Entry) (a : Answer) :
     (delivered gap entry a).1.final = true ∨ (delivered gap entry a).1 = .queued ∨
-      (delivered gap entry a).1 = .forgotten ∨ (delivered gap entry a).1 = .prepared := by
+      (delivered gap entry a).1 = .forgotten ∨ (delivered gap entry a).1 = .prepared ∨
+      ∃ r, (delivered gap entry a).1 = .stub r := by
   cases entry <;> cases a <;> (try rename_i c; cases c) <;> cases gap <;>
     simp [delivered, State.final]
 
@@ -370,18 +382,32 @@ theorem stale_once (gap : Bool) (entry : Entry) :
       delivered gap entry .stale = (.prepared, [.prepare]) ∧
       step .prepared .send = (.wire .prepared .sent, [.prepares]) ∧
       step (.wire .prepared .live) .stale =
-        (.wire .prepared (.answered (.refused .rejected)), [.receipt]) :=
+        (.wire .prepared (.answered (.failed .rejected)), [.fails]) :=
   ⟨rfl, by cases entry <;> rfl, rfl, rfl⟩
 
-/-- A run's answer, kept as its receipt, is the answer a resend of the same claim meets. -/
-def Ran.receipt : Ran → Receipt
-  | .wrote v => .applied v
-  | .threw => .rejected
-  | .oversized | .limit => .limitExceeded
+/-- An applied run's answer, kept as its receipt, is the answer a resend of the same claim
+meets. -/
+theorem resend_answers_first (v : Verdict) (entry : Entry) :
+    admitted entry (.receipted (.applied v)) =
+      (.wire entry (.answered (.applied v)), [.receipted]) := by
+  cases entry <;> rfl
 
-theorem resend_answers_first (r : Ran) (entry : Entry) :
-    admitted entry (.receipted r.receipt) = (.wire entry (.answered r.answer), [.receipted]) := by
-  cases entry <;> cases r <;> rfl
+/-- A refused run files nothing: its call fails with the refusal, and no receipt is written
+(sync/push.yaml, Refused). -/
+theorem refused_fails (r : Ran) (h : ∀ v, r ≠ .wrote v) :
+    ∃ refusal, step (.wire .pushed .live) (.ran r) =
+      (.wire .pushed (.answered (.failed refusal)), [.fails]) := by
+  cases r with
+  | wrote v => exact absurd rfl (h v)
+  | _ => exact ⟨_, rfl⟩
+
+/-- A call's failure settles nothing and archives nothing: the record is told refused only when
+its stub is answered, so a store that restarts before then has told nothing, runs the record
+again, and meets no state of its own to keep. -/
+theorem failed_pends (gap : Bool) (entry : Entry) (r : Refusal) :
+    delivered gap entry (.failed r) = (.stub r, [.stubbed]) ∧
+      step (.stub r) .replay = (.queued, [.replayed]) := by
+  cases entry <;> exact ⟨rfl, rfl⟩
 
 /-- A record fails alone at most twice before its replication ends typed: once as itself, its
 stub taking its place, once as its stub. -/
