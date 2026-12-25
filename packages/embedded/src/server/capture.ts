@@ -625,8 +625,7 @@ export class Capture implements HostedReader {
       const to = row?.[declared.audience];
       if (typeof to !== "string" || to === from) continue;
       if (this.#hasher.digest(row?.[field]) !== digest) continue;
-      const id = this.normalized(declared.table, to);
-      if (id !== null && (await this.keyless(declared.table, id))) continue;
+      if (await this.#plain(declared.table, to)) continue;
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         `${table}.${field} of ${rowId} names a file sealed to the audience the row leaves: name one sealed to the audience it enters.`,
@@ -1207,15 +1206,27 @@ export class Capture implements HostedReader {
     }
   }
 
-  /** {@link Image}: whether this run wrote the sealed `field` of the row, or moved its audience. */
+  /** {@link Image} */
   seals(table: string, rowId: string, field: string): boolean {
     return this.#enveloped.get(table, rowId)?.has(field) === true;
   }
 
-  /** {@link Image}: whether the run inserted the row, or moved the audience of its sealed
-   * `field`. */
+  /** {@link Image} */
+  async keylessly(table: string, field: string, row: GenericDocument): Promise<boolean> {
+    const declared = this.installation.sealed.get(table)?.get(field);
+    const audience = declared && row[declared.audience];
+    if (declared === undefined || typeof audience !== "string") return false;
+    return await this.#plain(declared.table, audience);
+  }
+
+  /** {@link Audience} */
+  async #plain(table: string, audience: string): Promise<boolean> {
+    const id = this.normalized(table, audience);
+    return id !== null && (await this.keyless(table, id));
+  }
+
+  /** {@link Image} */
   moved(table: string, rowId: string, field: string): boolean {
-    if (this.ledger.inserted(rowId)) return true;
     const audience = this.installation.sealed.get(table)?.get(field)?.audience;
     const prior = this.#priors.get(table, rowId, field);
     return (

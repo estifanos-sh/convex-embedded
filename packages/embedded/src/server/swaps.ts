@@ -25,13 +25,17 @@ export class Swaps {
       images,
     )) {
       const id = this.capture.normalized(table, rowId);
-      if (id === null || !this.capture.seals(table, id, field))
+      const row =
+        id === null || !this.capture.seals(table, id, field)
+          ? undefined
+          : await this.capture.row(table, id);
+      if (id === null || !row || (await this.capture.keylessly(table, field, row)))
         throw new ConvexError({
           code: "EMBEDDED_REJECTED",
           reason: "superseded",
-          message: "A sealed value names a field its run did not write.",
+          message: "A sealed value names a field its run did not seal.",
         });
-      const held = (await this.capture.row(table, id))?.[field];
+      const held = row[field];
       const computed = opens.reads(held);
       const met =
         computed ??

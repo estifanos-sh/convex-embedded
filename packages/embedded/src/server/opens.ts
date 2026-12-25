@@ -26,7 +26,7 @@ export class Opens {
       );
   }
 
-  /** {@link Call}: whether `envelope` is one of the call's sealed arguments. */
+  /** {@link Call} */
   argued(envelope: ArrayBuffer): boolean {
     const hasher = new Hasher(Domain.VALUE);
     return this.#argued.has(Hex.encode(hasher.fixed(new Uint8Array(envelope)).finish()));
