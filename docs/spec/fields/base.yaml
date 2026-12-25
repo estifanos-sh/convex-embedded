@@ -177,7 +177,8 @@ Restart:
     refused by its device where the store holds the row and by the deployment where its forward
     names the call crossed, save one it already ran, whose receipt answers (storage/outbox.md,
     Twice); a crossed call that writes no held field, or writes one a value it made, runs as any
-    call does. A version is
+    call does. Neither refuses a count: its write is the difference from what the run read, and a
+    first increment equals the argument it was built from. A version is
     read from a token, or from the field in the transaction that uses it, and no caller keeps one
     across a reopen. One fact of a held field's view survives it too: while the view waits filed
     unrendered, the sequence its document shows, kept beside the field's state in an entry of its
