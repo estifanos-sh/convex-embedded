@@ -640,12 +640,16 @@ impl Resent {
     fn entry<'a>(&'a self, envelope: &'a PushEnvelope, went: Entry) -> Json<'a> {
         match (self, went) {
             (_, Entry::Asked) => envelope.asked(),
-            (Self::Stubbed { failed, .. }, Entry::Stub(_)) => envelope.failed(Json::Value(failed)),
+            (Self::Stubbed { failed, .. }, Entry::Stub(_) | Entry::Unfiled(_)) => {
+                envelope.failed(Json::Value(failed))
+            }
             (_, Entry::Prepared) => envelope.prepared(),
             (Self::Named { counter, named }, Entry::Pushed) if *counter == envelope.counter => {
                 envelope.resealed(named)
             }
-            (_, Entry::Pushed | Entry::Stub(_) | Entry::Oversize) => envelope.pushed(),
+            (_, Entry::Pushed | Entry::Stub(_) | Entry::Unfiled(_) | Entry::Oversize) => {
+                envelope.pushed()
+            }
         }
     }
 

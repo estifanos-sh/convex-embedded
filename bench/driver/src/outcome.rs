@@ -128,6 +128,7 @@ fn entry_json(entry: Entry) -> Json {
         Entry::Pushed => json!("pushed"),
         Entry::Asked => json!("asked"),
         Entry::Stub(refusal) => json!(["stub", refusal_json(refusal)]),
+        Entry::Unfiled(refusal) => json!(["unfiled", refusal_json(refusal)]),
         Entry::Oversize => json!("oversize"),
         Entry::Prepared => json!("prepared"),
     }
@@ -135,9 +136,12 @@ fn entry_json(entry: Entry) -> Json {
 
 fn entry_of(json: &Json) -> Option<Entry> {
     if let Some([kind, refusal]) = json.as_array().map(Vec::as_slice) {
-        return (kind.as_str()? == "stub")
-            .then(|| refusal_of(refusal).map(Entry::Stub))
-            .flatten();
+        let refusal = refusal_of(refusal)?;
+        return match kind.as_str()? {
+            "stub" => Some(Entry::Stub(refusal)),
+            "unfiled" => Some(Entry::Unfiled(refusal)),
+            _ => None,
+        };
     }
     match json.as_str()? {
         "pushed" => Some(Entry::Pushed),
@@ -152,6 +156,7 @@ fn state_json(state: State) -> Json {
     match state {
         State::Queued => json!("queued"),
         State::Stub(refusal) => json!(["stub", refusal_json(refusal)]),
+        State::Unfiled(refusal) => json!(["unfiled", refusal_json(refusal)]),
         State::Wire(entry, Wire::Sent) => json!(["sent", entry_json(entry)]),
         State::Wire(entry, Wire::Answered(answer)) => {
             json!(["answered", entry_json(entry), answer_json(answer)])
@@ -171,6 +176,7 @@ fn held_of(json: &Json) -> Option<Held> {
         let at = |index: usize| parts.get(index).unwrap_or(&Json::Null);
         return match at(0).as_str()? {
             "stub" => device(State::Stub(refusal_of(at(1))?)),
+            "unfiled" => device(State::Unfiled(refusal_of(at(1))?)),
             "sent" => device(State::Wire(entry_of(at(1))?, Wire::Sent)),
             "live" => entry_of(at(1)).map(|_| Held::Live),
             "answered" => device(State::Wire(
@@ -204,6 +210,7 @@ fn effect_json(effect: Effect) -> Json {
         Effect::Unask => json!("unask"),
         Effect::Forget => json!("forget"),
         Effect::Stubbed => json!("stub"),
+        Effect::File => json!("file"),
         Effect::Asks => json!("ask"),
         Effect::Oversize => json!("oversize"),
         Effect::Push => json!("push"),

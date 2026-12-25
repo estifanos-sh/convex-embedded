@@ -67,6 +67,7 @@ pub enum Entry {
     Pushed,
     Asked,
     Stub(Refusal),
+    Unfiled(Refusal),
     Oversize,
     /// docs/spec/fields/log.yaml, Hold
     Prepared,
@@ -82,6 +83,8 @@ pub enum Wire {
 pub enum State {
     Queued,
     Stub(Refusal),
+    /// docs/spec/sync/push.yaml, Refused
+    Unfiled(Refusal),
     Wire(Entry, Wire),
     Applied(Verdict),
     Refused(RejectionCode),
@@ -111,6 +114,7 @@ pub enum Effect {
     /// docs/spec/sync/reset.md, Forgotten
     Forget,
     Stubbed,
+    File,
     Asks,
     Oversize,
     /// docs/spec/sync/push.yaml, Resent
@@ -151,6 +155,7 @@ impl State {
             Self::Wire(entry, _) => Some(entry),
             Self::Queued
             | Self::Stub(_)
+            | Self::Unfiled(_)
             | Self::Applied(_)
             | Self::Refused(_)
             | Self::Forgotten
@@ -175,6 +180,10 @@ impl State {
                 Self::Wire(Entry::Stub(refusal), Wire::Sent),
                 Effects::one(Effect::Stubbed),
             ),
+            (Self::Unfiled(refusal), Event::Send | Event::Ask) => (
+                Self::Wire(Entry::Unfiled(refusal), Wire::Sent),
+                Effects::one(Effect::File),
+            ),
             (Self::Prepared, Event::Send | Event::Ask) => (
                 Self::Wire(Entry::Prepared, Wire::Sent),
                 Effects::one(Effect::Prepares),
@@ -189,6 +198,9 @@ impl State {
             (Self::Wire(Entry::Stub(_), _), Event::Fail) => {
                 (Self::Ended, Effects::one(Effect::End))
             }
+            (Self::Wire(Entry::Unfiled(refusal), _), Event::Fail) => {
+                (Self::Stub(refusal), Effects::one(Effect::Stubbed))
+            }
             (Self::Wire(_, _), Event::Fail) => {
                 (Self::Stub(Refusal::Rejected), Effects::one(Effect::Stubbed))
             }
@@ -196,6 +208,7 @@ impl State {
             (
                 Self::Queued
                 | Self::Stub(_)
+                | Self::Unfiled(_)
                 | Self::Wire(..)
                 | Self::Forgotten
                 | Self::Ended
@@ -204,12 +217,18 @@ impl State {
                 Event::Replay,
             ) => (Self::Queued, Effects::one(Effect::Replayed)),
             (
-                Self::Queued | Self::Stub(_) | Self::Ended | Self::Prepared | Self::Unloaded,
+                Self::Queued
+                | Self::Stub(_)
+                | Self::Unfiled(_)
+                | Self::Ended
+                | Self::Prepared
+                | Self::Unloaded,
                 Event::Rotate,
             ) => (Self::Queued, Effects::one(Effect::Renamed)),
             (
                 Self::Queued
                 | Self::Stub(_)
+                | Self::Unfiled(_)
                 | Self::Wire(..)
                 | Self::Applied(_)
                 | Self::Refused(_)
@@ -246,7 +265,7 @@ const fn delivered(entry: Entry, answer: Answer, gap: bool) -> (State, Effects) 
             (State::Refused(code), Effects::one(Effect::Archive(code)))
         }
         // docs/spec/sync/push.yaml, Refused
-        (_, Answer::Failed(refusal), _) => (State::Stub(refusal), Effects::one(Effect::Stubbed)),
+        (_, Answer::Failed(refusal), _) => (State::Unfiled(refusal), Effects::one(Effect::File)),
         (Entry::Asked, Answer::OutOfOrder | Answer::Clock | Answer::Unbound, _) => {
             (State::Queued, Effects::two(Effect::Unask, Effect::Resend))
         }

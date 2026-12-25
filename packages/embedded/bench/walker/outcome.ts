@@ -127,7 +127,7 @@ const answerJson = (answer: Answer | Failed): Json => {
 };
 
 const entryJson = (entry: Entry): Json =>
-  entry.kind === "stub" ? ["stub", entry.refusal] : entry.kind;
+  entry.kind === "stub" || entry.kind === "unfiled" ? [entry.kind, entry.refusal] : entry.kind;
 
 const stateJson = (state: State): Json => {
   switch (state.kind) {
@@ -137,7 +137,8 @@ const stateJson = (state: State): Json => {
     case "prepared":
       return state.kind;
     case "stub":
-      return ["stub", state.refusal];
+    case "unfiled":
+      return [state.kind, state.refusal];
     case "wire":
       return state.wire.kind === "answered"
         ? ["answered", entryJson(state.entry), answerJson(state.wire.answer)]

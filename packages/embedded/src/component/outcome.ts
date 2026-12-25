@@ -99,7 +99,7 @@ export type Entry =
   | { readonly kind: "asked" }
   | { readonly kind: "oversize" }
   | { readonly kind: "prepared" }
-  | { readonly kind: "stub"; readonly refusal: Refusal };
+  | { readonly kind: "stub" | "unfiled"; readonly refusal: Refusal };
 
 export type Wire =
   | { readonly kind: "sent" | "live" }
@@ -108,7 +108,7 @@ export type Wire =
 /** {@link Hold} */
 export type State =
   | { readonly kind: "queued" | "forgotten" | "ended" | "prepared" | "unloaded" }
-  | { readonly kind: "stub"; readonly refusal: Refusal }
+  | { readonly kind: "stub" | "unfiled"; readonly refusal: Refusal }
   | { readonly kind: "wire"; readonly entry: Entry; readonly wire: Wire }
   | { readonly kind: "applied"; readonly verdict: Verdict }
   | { readonly kind: "refused"; readonly code: Code };
@@ -136,6 +136,7 @@ export type Effect<R extends Receipted = Receipted> =
         | "unask"
         | "forget"
         | "stub"
+        | "file"
         | "ask"
         | "oversize"
         | "prepare"
@@ -254,6 +255,21 @@ export class Outcome {
                 wire: { kind: "sent" },
               },
               "stub",
+            );
+          default:
+            return this.#rest(event);
+        }
+      case "unfiled":
+        switch (event.kind) {
+          case "send":
+          case "ask":
+            return Outcome.#to(
+              {
+                kind: "wire",
+                entry: { kind: "unfiled", refusal: state.refusal },
+                wire: { kind: "sent" },
+              },
+              "file",
             );
           default:
             return this.#rest(event);
@@ -379,6 +395,10 @@ export class Outcome {
     switch (entry.kind) {
       case "stub":
         return Outcome.#to({ kind: "ended" }, "end");
+      case "unfiled":
+        return alone
+          ? Outcome.#to({ kind: "stub", refusal: entry.refusal }, "stub")
+          : Outcome.#to({ kind: "unfiled", refusal: entry.refusal }, "halve");
       default:
         return alone
           ? Outcome.#to({ kind: "stub", refusal: "rejected" }, "stub")
@@ -390,7 +410,8 @@ export class Outcome {
   static #closed<R extends Receipted>(this: void, entry: Entry, alone: boolean): Stepped<R> {
     switch (entry.kind) {
       case "stub":
-        return { state: { kind: "stub", refusal: entry.refusal }, effects: [] };
+      case "unfiled":
+        return { state: { kind: entry.kind, refusal: entry.refusal }, effects: [] };
       case "prepared":
         return { state: { kind: "prepared" }, effects: [] };
       default:
@@ -448,6 +469,7 @@ export class Outcome {
               effect: { kind: "admitted" },
             };
           case "stub":
+          case "unfiled":
             return Outcome.#answered(entry, entry.refusal, {
               kind: "refuse",
               outcome: entry.refusal,
@@ -491,7 +513,7 @@ export class Outcome {
   ): Stepped<R> {
     // docs/spec/sync/push.yaml, Refused
     if (typeof answer !== "string")
-      return Outcome.#to({ kind: "stub", refusal: answer.failed }, "stub");
+      return Outcome.#to({ kind: "unfiled", refusal: answer.failed }, "file");
     const asked = entry.kind === "asked";
     const again = (kind: "reclock" | "unbind"): Stepped<R> => ({
       state: QUEUED,
