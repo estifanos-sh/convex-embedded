@@ -232,6 +232,11 @@ each (`Keys::subscription_carried`). A page's part of its query's result holds n
 its members are its page's membership. A row a page read and does not return is held nowhere,
 for no answer names it (docs/spec/sync/pages.yaml, Unreturned).
 
+A row a subscription holds has an id mapping for as long as it is held: a page's write refuses one
+without (docs/spec/sync/pages.yaml, Adopt), and no write deletes a hosted id's mapping without
+filing another for it. So no subscription holds a row with no mapping, and a page landing such a
+row asks for no print to mark.
+
 ## Keyspaces
 
 The store's typed keyspaces over the log-structured engine: each subsystem keeps its records

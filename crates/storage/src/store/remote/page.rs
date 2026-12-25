@@ -119,8 +119,12 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| {
             let own = keys.membership_page(&identity, subscription)?;
             let mut names = PageNames::default();
-            for (record, _) in fresh {
+            for (record, found) in fresh {
                 let row = (record.table.as_str(), record.server_document_id.as_str());
+                // docs/spec/storage/layout.md, Memberships
+                if found.mapping.is_none() {
+                    continue;
+                }
                 let told = (&mut names, &mut unprinted);
                 keys.membership_row_unprint(&identity, row, (own, &|_| true), told)?;
             }
