@@ -612,9 +612,18 @@ impl Keys {
         }
         if self.account.is_none() {
             // docs/spec/storage/outbox.md, Seals
-            return Ok((self.replayed.roots.keys())
-                .filter_map(|root| queue.inserting(self.borne.get(root)?))
-                .min()
+            let mut carriers = BTreeSet::new();
+            for root in self.replayed.roots.keys() {
+                if let Some(carrier) = self.borne.get(root)
+                    && unfiled_row(store, &carrier.0, &carrier.1)?
+                {
+                    carriers.insert(carrier);
+                }
+            }
+            if carriers.is_empty() {
+                return Ok(None);
+            }
+            return Ok((queue.inserting(&carriers))
                 .and_then(|seq| u64::try_from(seq).ok())
                 .map(Barred::From));
         }

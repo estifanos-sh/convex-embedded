@@ -102,8 +102,12 @@ impl Queue {
     }
 
     /// docs/spec/sync/keys.yaml, Borne
-    pub(crate) fn inserting(&self, carrier: &Carrier) -> Option<i64> {
-        (self.pushes.iter()).find_map(|(seq, rows)| rows.contains(carrier).then_some(*seq))
+    pub(crate) fn inserting(&self, carriers: &BTreeSet<&Carrier>) -> Option<i64> {
+        (self.pushes.iter()).find_map(|(seq, rows)| {
+            rows.iter()
+                .any(|row| carriers.contains(row))
+                .then_some(*seq)
+        })
     }
 
     /// docs/spec/sync/keys.yaml, Borne
