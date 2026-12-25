@@ -3,8 +3,6 @@ import { Block } from "../../src/lib/block";
 import { Reader } from "../../src/lib/reader";
 import { record } from "../../src/lib/record";
 import { Writer } from "../../src/lib/writer";
-import { Row } from "../../src/sequence/fold/row";
-import { atPresence } from "../../src/sequence/schema";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 import type { Lost } from "../../../../docs/spec/sync/push.yaml";
 
@@ -16,13 +14,10 @@ import type { Lost } from "../../../../docs/spec/sync/push.yaml";
  * - `prints`: each `rows` answer's first fingerprint inverted, as a deployment fingerprinting a
  *   row other than the device does, naming a row the device does not hold (`EMBEDDED_DESYNC`,
  *   `PullPage::listed` in `crates/remote/src/pull.rs`); opens and re-runs carry no fingerprints.
- * - `pushes`: each `embedded:push` the device sends never leaves it, as one a socket took and died
- *   with does: the device's session sends it again on its next connection (the `epochs` check).
- * - `unnamed`: nothing is broken; each `embedded:push` that writes and names no epoch is counted
- *   (the `epochs` check).
  * - `{ mutation }`: each call of the deployment's mutation `mutation` never leaves the device, as
- *   `pushes`, and each identity answer the device has taken in is counted beside them (the
- *   `epochs` check).
+ *   one a socket took and died with does: the device's session sends it again on its next
+ *   connection. Each identity answer the device has taken in is counted beside them (the `epochs`
+ *   check).
  * - `answer`: the first answer of an `embedded:push` that settles a record never reaches the
  *   device, its socket dying with it: the device sends the push again on its next connection, which
  *   the deployment answers from the record's receipt ({@link Lost}), a stamp and no row, a held
@@ -36,19 +31,14 @@ import type { Lost } from "../../../../docs/spec/sync/push.yaml";
  * - `named`: each feed answer and opened snapshot arrives without the lineage pairs it carries
  *   beside its bytes, so the ids its entries introduce stay unnamed until a later entry naming
  *   them carries their pairs (the `minted` check).
- * - `presence`: each field row an `embedded:push` carries leaves without its ops on the field's
- *   presence register, as a modified client sends them (the `removed` check).
  */
 export type Breaks =
   | "rows"
   | "prints"
-  | "pushes"
-  | "unnamed"
   | "answer"
   | "answers"
   | "binds"
   | "named"
-  | "presence"
   | { mutation: string };
 
 /**
@@ -176,18 +166,6 @@ export class Tamper {
   sent(text: string): string | undefined {
     this.identity = identified(text) ?? this.identity;
     if (this.poison !== null) return this.poisoned(text, this.poison);
-    if (this.breaks === "pushes" && pushes(text)) {
-      this.tampered += 1;
-      return undefined;
-    }
-    if (this.breaks === "unnamed" && unnamed(text)) this.tampered += 1;
-    if (this.breaks === "presence" && pushes(text)) {
-      const frame: unknown = JSON.parse(text);
-      if (unpresent(frame)) {
-        this.tampered += 1;
-        return JSON.stringify(frame);
-      }
-    }
     if (this.breaks === "binds" && !this.refusedBind) {
       const frame = record(JSON.parse(text));
       const args = Array.isArray(frame?.args) ? record(frame.args[0]) : undefined;
@@ -600,40 +578,10 @@ function identified(text: string): number | undefined {
   return found;
 }
 
-/** Drops each op on a field's presence register from the field rows `value` holds; whether one held any. */
-function unpresent(value: unknown): boolean {
-  if (Array.isArray(value)) return value.map(unpresent).some(Boolean);
-  const fields = record(value);
-  if (fields === undefined) return false;
-  const encoded = record(fields.row)?.$bytes;
-  if (typeof fields.field === "string" && typeof encoded === "string") {
-    const row = Row.decode(Uint8Array.from(Buffer.from(encoded, "base64")));
-    const ops = row.ops.filter(({ path }) => !atPresence(path));
-    if (ops.length === row.ops.length) return false;
-    const kept = new Row(row.writer, row.counter, row.stamp, row.frontier, ops);
-    fields.row = { $bytes: Buffer.from(kept.encode()).toString("base64") };
-    return true;
-  }
-  return Object.values(fields).map(unpresent).some(Boolean);
-}
-
 /** Whether `text` is a call of `embedded:push`. */
 function pushes(text: string): boolean {
   const frame = record(JSON.parse(text));
   return frame?.type === "Mutation" && frame.udfPath === "embedded:push";
-}
-
-/** Whether `text` is a call of `embedded:push` that writes and names no epoch. */
-function unnamed(text: string): boolean {
-  const frame = record(JSON.parse(text));
-  const args = Array.isArray(frame?.args) ? record(frame.args[0]) : undefined;
-  const request = record(args?.request);
-  return (
-    pushes(text) &&
-    typeof request?.kind === "string" &&
-    ["push", "upload", "uploaded", "open", "close"].includes(request.kind) &&
-    !("epoch" in request)
-  );
 }
 
 /** Names `FOREIGN` for every contract id `value` holds; whether it held one. */
