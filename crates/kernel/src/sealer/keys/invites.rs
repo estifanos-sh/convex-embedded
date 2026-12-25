@@ -340,22 +340,29 @@ impl Keys {
             );
         }
         if minted.is_none() {
-            let (url, drawn) = match self.resumed.remove(name) {
-                Some(resumed) => resumed,
-                None if !online => return Moved::Waits,
-                None => {
-                    let Ok(drawn) = Minted::drawn(entropy) else {
-                        return refused("EMBEDDED_INVARIANT", "an invite's token");
-                    };
-                    self.unkept.minted.push(KeyringMint {
-                        token: drawn.token.clone(),
-                        table: name.0.clone(),
-                        row: name.1.clone(),
-                        url: url.to_owned(),
-                        seed: *drawn.invitation.seed(),
-                    });
-                    (url.to_owned(), drawn)
-                }
+            // docs/spec/sync/keys.yaml, Invited
+            if !online
+                && !self
+                    .resumed
+                    .get(name)
+                    .is_some_and(|(_, held)| matches!(held.append, Append::Refused { .. }))
+            {
+                return Moved::Waits;
+            }
+            let (url, drawn) = if let Some(resumed) = self.resumed.remove(name) {
+                resumed
+            } else {
+                let Ok(drawn) = Minted::drawn(entropy) else {
+                    return refused("EMBEDDED_INVARIANT", "an invite's token");
+                };
+                self.unkept.minted.push(KeyringMint {
+                    token: drawn.token.clone(),
+                    table: name.0.clone(),
+                    row: name.1.clone(),
+                    url: url.to_owned(),
+                    seed: *drawn.invitation.seed(),
+                });
+                (url.to_owned(), drawn)
             };
             let link = format!("{url}#{}", drawn.invitation.text(&own));
             if !matches!(drawn.append, Append::Refused { .. }) {

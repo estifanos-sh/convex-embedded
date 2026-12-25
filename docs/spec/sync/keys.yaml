@@ -661,7 +661,7 @@ Invited:
     `{ token, link }`, `link` the one its share carried, which the application may show on the
     device's own screen as a code to scan, refused `EMBEDDED_UNHELD` offline and
     `EMBEDDED_INVALID_ARGUMENT` on a device its verified logs do not make a member, or make one
-    trusting the audience under a link pin alone (Trusted), or for a `url` of another form, before anything is drawn or appended; the link is a secret as a code is,
+    trusting the audience under a link pin alone (Trusted), or for a `url` of another form, before anything is drawn, shared or appended; the link is a secret as a code is,
     which the application never sends to its server, so a link goes out of band. The call answers
     its token and link once the log orders and this device verifies
     the `Invite`; until then every append of it signs the one seed it drew, so an `Invite` another
@@ -675,8 +675,8 @@ Invited:
     answered, so a restart registers the link already shared under that seed with no call waiting,
     signing it again on a tip another append moved to, and lets it go once ordered; one the
     deployment refused there is answered, typed, to the next `keys.invite` on that audience, which
-    shares nothing for it, and a later call on that audience shares again a link still
-    registering. Every `Key` of
+    shares nothing for it, and a later call on that audience made within reach shares again a link
+    still registering. Every `Key` of
     the audience wraps its generation to each live invite's `recipient` as to a member, but one
     whose signer its account's log no longer holds a device, which that `Key` voids (Anchored), so
     an escrow never falls behind and a removed device's invite is never escrowed. The log holds public halves alone and the token and every key derive from
