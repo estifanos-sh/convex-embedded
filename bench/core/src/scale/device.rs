@@ -1012,11 +1012,14 @@ impl Driven {
             call,
             url: Some(token),
         }])?;
-        let Some(CoreAnswer::Transfer {
-            transfer: Some(binding::Transfer { op, chunk, .. }),
-        }) = self.settled(call)
-        else {
-            return Err("the core lent no stage for the upload".to_owned());
+        let (op, chunk) = match self.settled(call) {
+            Some(CoreAnswer::Transfer {
+                transfer: Some(binding::Transfer { op, chunk, .. }),
+            }) => (op, chunk),
+            Some(CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }) => {
+                return Err(failure.message);
+            }
+            _ => return Err("the core lent no stage for the upload".to_owned()),
         };
         let piece = usize::try_from(chunk).unwrap_or(usize::MAX).max(1);
         for part in bytes.chunks(piece) {

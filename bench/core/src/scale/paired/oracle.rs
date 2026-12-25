@@ -4318,6 +4318,15 @@ impl Rooms {
                 };
                 let file = match file {
                     Ok(file) => file,
+                    // The URL was answered before a second tab's account took the session, and
+                    // the move spends it (docs/spec/files/storage.yaml, Url).
+                    Err(error)
+                        if self.ousted(at)
+                            && error
+                                .ends_with("Embedded upload URL is expired or already used.") =>
+                    {
+                        return Ok(());
+                    }
                     Err(error) => {
                         self.failed.push((
                             "written",
