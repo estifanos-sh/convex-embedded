@@ -83,6 +83,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
+use kernel::Blocker;
 use serde::{Deserialize, Serialize};
 use value::Value;
 
@@ -3327,7 +3328,7 @@ impl Rooms {
                 if signed {
                     allowed.push((UNHELD, "docs/spec/fields/sealed.yaml, Unkeyed"));
                 }
-                // Waiting holds no key: an unslotted device's keyed write is refused when it runs
+                // Cause holds no key: an unslotted device's keyed write is refused when it runs
                 // as one made unousted is (docs/spec/runtime/kernel.yaml, Slotted).
                 if self.unslotted(at) && then.keyed() {
                     allowed.push((UNSLOTTED, "docs/spec/runtime/kernel.yaml, Slotted"));
@@ -8317,6 +8318,7 @@ impl Rooms {
                 )?;
             }
             Act::Quiet => {
+                self.offline()?;
                 for at in 0..DEVICES {
                     let reached = self.reached(at);
                     self.world.foreground(at)?;
@@ -10057,6 +10059,64 @@ impl Rooms {
             offered.push((Act::Remove { at, block }, 1));
         }
         offered
+    }
+
+    /// Before the world comes back, each write a device out of reach ran itself has finished, or
+    /// waits on what its store does not hold, as has every call ahead of it: none is left waiting
+    /// its turn behind nothing, or waiting on nothing (**offline**; docs/spec/runtime/kernel.yaml,
+    /// Loaded; docs/spec/mutations/online.yaml, Offline).
+    fn offline(&mut self) -> Result<(), String> {
+        if (0..DEVICES).all(|at| self.online(at)) {
+            return Ok(());
+        }
+        self.settle()?;
+        self.collect()?;
+        for at in 0..DEVICES {
+            // One whose store admits no identity, as an emptied one, waits for it
+            // (docs/spec/runtime/kernel.yaml, Admitted).
+            if self.online(at)
+                || self.ousted(at)
+                || self.lock(at) != Lock::Open
+                || !matches!(self.admissions[at], Admission::Admitted(_))
+            {
+                continue;
+            }
+            self.hand(at)?;
+            let core = &self.world.peer(at)?.driven.core;
+            for pending in self.pending.iter().filter(|pending| {
+                pending.at == at && laid(&pending.name) && matches!(pending.excuse, Excuse::None)
+            }) {
+                let mutation =
+                    (pending.mutation.as_deref()).or_else(|| core.durable_of(pending.call));
+                if mutation.is_some_and(|mutation| self.forwards.contains_key(mutation)) {
+                    continue;
+                }
+                let waits = mutation.and_then(|mutation| core.waits_on(mutation));
+                let held = match waits {
+                    Some(
+                        Blocker::Slot
+                        | Blocker::Rows
+                        | Blocker::Pages
+                        | Blocker::Bytes
+                        | Blocker::Unheld
+                        | Blocker::Store
+                        | Blocker::Account
+                        | Blocker::Deployment,
+                    ) => true,
+                    Some(Blocker::Turn) | None => false,
+                };
+                if !held {
+                    self.failed.push((
+                        "offline",
+                        format!(
+                            "device {at} {} is still pending out of reach, waiting on {waits:?}",
+                            pending.name
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// What a quiet world must show: the deployment holds every page and block made and not
