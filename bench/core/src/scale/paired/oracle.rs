@@ -2601,6 +2601,10 @@ pub(super) struct Rooms {
     /// Those of [`Self::spaces`] the deployment held when their maker's store was emptied, whose
     /// first Key may never land (docs/spec/sync/keys.yaml, Borne).
     stranded: BTreeSet<String>,
+    /// How many of the deployment's decisions an earlier quiet judged pages' bins by.
+    binned: usize,
+    /// The trashes each page's devices saw return since the last quiet.
+    trashed: BTreeMap<usize, usize>,
     /// Those of [`Self::spaces`] made private, which seal a block's text
     /// (docs/spec/fields/sealed.yaml, Audience).
     private: BTreeSet<String>,
@@ -2825,6 +2829,8 @@ impl Rooms {
             read: BTreeMap::new(),
             spaces: BTreeMap::new(),
             stranded: BTreeSet::new(),
+            binned: 0,
+            trashed: BTreeMap::new(),
             private: BTreeSet::new(),
             slowed: [None; DEVICES],
             unkept: Vec::new(),
@@ -4404,6 +4410,7 @@ impl Rooms {
                 }
             }
             Then::Trash { page } => {
+                *self.trashed.entry(page).or_default() += 1;
                 if let Some(made) = self.pages.get_mut(page)
                     && made.bin == Bin::Out
                 {
@@ -10100,7 +10107,12 @@ impl Rooms {
             }
         }
         // A page a call trashed stands where the deployment holds it, whichever commit landed
-        // last: an expiry or a purge deleted it, or a restore took it out of the trash.
+        // last: an expiry or a purge deleted it, a restore took it out of the trash, or the
+        // deployment refused the trash, which its device keeps (**called**).
+        let decided = self.world.socket.decided()?;
+        let binned = std::mem::replace(&mut self.binned, decided.len());
+        let decided = decided.get(binned..).unwrap_or_default();
+        let trashed = std::mem::take(&mut self.trashed);
         for page in 0..self.pages.len() {
             let Some((id, at)) = self
                 .pages
@@ -10121,7 +10133,20 @@ impl Rooms {
                 _ => Bin::Gone,
             };
             // docs/spec/storage/outbox.md, Replay; docs/spec/mutations/scheduler.yaml, Allocated
-            if bin == Bin::Out && self.pages.get(page).is_some_and(|made| made.bin == Bin::In) {
+            let refused = || {
+                let row = held.as_ref().and_then(|held| held.get("page")?.get("_id"));
+                let refusals = decided.iter().filter(|record| {
+                    record["path"] == "pages:trash"
+                        && record["outcome"] == "rejected"
+                        && record["args"]["id"].as_str() == row.and_then(Value::as_str)
+                });
+                let returned = trashed.get(&page).copied().unwrap_or(1);
+                refusals.count() >= returned
+            };
+            if bin == Bin::Out
+                && self.pages.get(page).is_some_and(|made| made.bin == Bin::In)
+                && !refused()
+            {
                 self.failed.push((
                     "lost",
                     format!("the deployment holds page {page} out of the trash a call put it in"),
