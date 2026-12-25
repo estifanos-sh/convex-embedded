@@ -108,8 +108,8 @@ Placements:
 
 Retracted:
   rule: >-
-    At the head, a retracted item leaves every placement for good, a node with its subtree and any
-    later move; a move under a retracted node moves nothing.
+    At the head, a retracted item leaves every placement for good, a node with every node under it,
+    so no later move or edit reaches them; a move under one moves nothing.
     A move whose live fold met a node dropped above it wrote nothing there, and in rank order it
     moves the node, which a move under that node ranked above it reads. A pending record ranked
     above a placed one that reads an item's entry the placed fold wrote, or writes one it reads, the

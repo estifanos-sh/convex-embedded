@@ -106,7 +106,7 @@ export class Part {
   }
 
   /** {@link Named} */
-  spliced(old: Value): Value | undefined {
+  spliced(old: Value): Value {
     switch (this.container.content) {
       case "text":
         return this.#text(old);
@@ -250,7 +250,7 @@ export class Part {
   }
 
   /** {@link Retracted} */
-  #tree(old: Value): Value | undefined {
+  #tree(old: Value): Value {
     const root: Branch = { id: "", shown: {}, children: [] };
     const branches = new Map<string, Branch>();
     const parents = new Map<string, Branch>();
@@ -281,11 +281,11 @@ export class Part {
       for (const [key, item] of keyedSpans([was])) before.set(item.id.text, { key, item });
       for (const [key, item] of keyedSpans([now])) after.set(item.id.text, { key, item });
     }
+    const thinned = new Set<Branch>();
     const detach = (id: string): void => {
-      const branch = branches.get(id);
       const parent = parents.get(id);
-      if (branch === undefined || parent === undefined) return;
-      parent.children.splice(parent.children.indexOf(branch), 1);
+      if (parent === undefined) return;
+      thinned.add(parent);
       parents.delete(id);
     };
     const kind = this.container.kind;
@@ -311,6 +311,8 @@ export class Part {
         if (branch !== undefined) branch.shown = shown(now.item);
       }
     }
+    for (const parent of thinned)
+      parent.children = parent.children.filter((child) => parents.has(child.id));
     for (const [id, now] of after) {
       const was = before.get(id);
       if (was === undefined || !sameKey(now.key, was.key)) placing.push(now);
@@ -332,7 +334,6 @@ export class Part {
         }
         let branch = branches.get(id);
         if (branch === undefined) {
-          if (before.has(id)) return undefined;
           branch = { id, shown: {}, children: [] };
           branches.set(id, branch);
         }

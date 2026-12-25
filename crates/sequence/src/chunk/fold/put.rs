@@ -15,7 +15,7 @@ use value::Value;
 use super::keyed::{apply, changed};
 use super::{
     Bound, Content, Doc, Fold, Folded, Scratch, Split, Touched, Unchanged, inc_of, rekey, shelve,
-    unkinded, unread,
+    sized, unkinded, unread,
 };
 
 impl Fold<'_> {
@@ -133,6 +133,7 @@ impl Fold<'_> {
                     node: node.cloned(),
                     floor: None,
                 });
+                self.hung(node.and_then(|node| node.parent), *id);
             }
         }
         items.clear();
@@ -264,7 +265,7 @@ impl Fold<'_> {
             Op::Drop { items } => {
                 let mut whole = true;
                 for id in items.ids() {
-                    whole &= self.dropped(&id.resolved(names)?, docs)?;
+                    whole &= self.dropped(&id.resolved(names)?, docs)?.is_some();
                 }
                 Ok(whole)
             }
@@ -293,14 +294,20 @@ impl Fold<'_> {
         }
     }
 
-    pub(super) fn dropped(&mut self, id: &ItemId, docs: &mut Touched) -> Result<bool, Error> {
+    pub(super) fn dropped(
+        &mut self,
+        id: &ItemId,
+        docs: &mut Touched,
+    ) -> Result<Option<i64>, Error> {
         let Some(key) = self.locate(id, docs)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let chunk = self.held.get_mut(inc_of(&key.run)?).ok_or_else(unread)?;
-        chunk.take(&self.router, &key)?;
+        let bytes = chunk
+            .take(&self.router, &key)?
+            .map_or_default(|item| sized(&item.value));
         self.entry(id, docs)?.remove(id);
-        Ok(true)
+        Ok(Some(bytes))
     }
 
     /// docs/spec/fields/merge.yaml, Last

@@ -521,6 +521,17 @@ pub struct Applied {
     pub ops: Vec<Op>,
     pub whole: bool,
     pub floored: bool,
+    /// docs/spec/fields/conflicts.yaml, Retracted
+    pub under: Vec<(ItemId, i64)>,
+}
+
+fn length(bytes: usize) -> i64 {
+    i64::try_from(bytes).unwrap_or(i64::MAX)
+}
+
+/// docs/spec/runtime/limits/documents.yaml, Measured
+fn sized(value: &Value) -> i64 {
+    length(value.size()) - length(Value::String(String::new()).size())
 }
 
 pub struct Fold<'a> {
@@ -541,6 +552,8 @@ pub struct Fold<'a> {
     climbed: usize,
     owned: ChosenSet<ItemId>,
     path: Vec<ItemId>,
+    /// docs/spec/fields/conflicts.yaml, Retracted
+    under: Option<Chosen<ItemId, Vec<ItemId>>>,
     kind: &'a Kind,
     directory: Directory,
     slots: Hold<Slots>,
@@ -596,6 +609,7 @@ impl<'a> Fold<'a> {
             climbed: 0,
             owned: ChosenSet::default(),
             path: Vec::new(),
+            under: None,
             kind: &CELL,
             directory: Directory::default(),
             slots: Hold::default(),

@@ -728,31 +728,15 @@ export class Field {
     if (this.#adopted) return yield* this.#loading(() => new Fold(this.kind).render(this.#views));
     if (this.#composed) return yield* this.#rendering();
     const value = yield* Field.#naming(this.kind, opened, this.control.adopted);
-    const wholes = new Set<string>();
-    for (;;) {
-      const rendered = yield* this.#loading(() => {
-        this.#presence();
-        const each = new Map<string, Value>();
-        for (const part of this.#parts.values()) {
-          const name = named(part.address);
-          const kind = part.container.kind;
-          const held = wholes.has(name)
-            ? new Fold(kind).value(part.view)
-            : part.spliced(Fold.reached(value, part.address) ?? emptyValue(kind) ?? null);
-          if (held === undefined) return { whole: part };
-          each.set(name, held);
-        }
-        return { value: new Fold(this.kind).placed((address) => each.get(named(address)) ?? null) };
-      });
-      const { whole } = rendered;
-      if (whole === undefined) return rendered.value;
-      const container = whole.container;
-      wholes.add(named(whole.address));
-      const wanted = new Map<Inc, Payload>();
-      for (const entry of container.router.entries) wanted.set(entry.inc, "chunk");
-      for (const shelf of container.index.shelves) wanted.set(shelf.number, "ids");
-      yield* this.#reading(whole, wanted);
-    }
+    return yield* this.#loading(() => {
+      this.#presence();
+      const each = new Map<string, Value>();
+      for (const part of this.#parts.values()) {
+        const empty = emptyValue(part.container.kind) ?? null;
+        each.set(named(part.address), part.spliced(Fold.reached(value, part.address) ?? empty));
+      }
+      return new Fold(this.kind).placed((address) => each.get(named(address)) ?? null);
+    });
   }
 
   #presence(): void {
@@ -972,18 +956,13 @@ export class Field {
   }
 
   /** {@link Composed} */
-  #dropping(part: Part, ops: readonly Op[], own: number): void {
+  #dropping(part: Part, ids: readonly ItemId[]): void {
     const kind = part.container.kind;
     if (kind.kind !== "list" && kind.kind !== "tree") return;
     const paths = new Fold(kind.item).contained;
-    if (paths.length === 0) return;
-    for (const each of ops) {
-      const op = each.kind === "ahead" ? each.op : each;
-      if (op.kind !== "drop") continue;
-      for (const id of op.items.ids) {
-        const segment = Fold.segment(id.resolved([own]));
-        for (const path of paths) this.#named.add(named([...part.address, segment, ...path]));
-      }
+    for (const id of ids) {
+      const segment = Fold.segment(id);
+      for (const path of paths) this.#named.add(named([...part.address, segment, ...path]));
     }
   }
 
@@ -1005,7 +984,13 @@ export class Field {
       limit,
       changes: this.#ordered(edits.map((edited) => ({ edited, part: this.#at(edited, own) }))).map(
         ({ edited: { address, ops }, part }) => {
-          this.#dropping(part, ops, own);
+          this.#dropping(
+            part,
+            ops.flatMap((each) => {
+              const op = each.kind === "ahead" ? each.op : each;
+              return op.kind === "drop" ? op.items.ids.map((id) => id.resolved([own])) : [];
+            }),
+          );
           const holder = this.#within(part);
           if (ops.length > 0) reached.add(part);
           if (holder !== undefined) reached.add(holder.part);
@@ -1044,6 +1029,8 @@ export class Field {
     return writes.map(({ changes }, at): Recorded => {
       const ran = outcome?.ran[at];
       if (ran !== undefined && ran.refused === undefined) this.bytes = ran.bytes;
+      for (const { change, under } of ran?.applied ?? [])
+        this.#dropping((changes[change] as (typeof changes)[number]).part, under);
       return {
         ops:
           outcome === undefined

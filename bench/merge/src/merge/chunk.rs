@@ -13,7 +13,8 @@
 //! - `chunk trees <seeds>` runs the trees search (`trees.rs`) over every config with the
 //!   identity oracle (each standing node once, its parent, key and value as the commit-order rule
 //!   says, the fold's flips the oracle's, every device's mirror the head) and prints one line
-//!   each;
+//!   each, after one command dropping 4,096 leaves at the bottom of a chain of 4,096, which climbs
+//!   the chain once;
 //! - `chunk keyed <seeds>` runs the keyed search (`keyed.rs`) over every config with
 //!   its intent oracle (a count the sum of every increment meant, each set member and value as the
 //!   last committed write meant it) and prints one line each;
@@ -88,7 +89,12 @@ fn listed(seeds: &str) -> Result<(), String> {
 
 fn treed(seeds: &str) -> Result<(), String> {
     let seeds: u32 = seeds.parse().map_err(|error| format!("{seeds}: {error}"))?;
-    let mut failed = 0;
+    let line = trees::cleared(4096)?;
+    let mut failed = line
+        .get("failures")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(1);
+    println!("{line}");
     for config in &trees::CONFIGS {
         let line = trees::search(config, seeds)?;
         failed += line

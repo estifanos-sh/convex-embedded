@@ -2,10 +2,12 @@
 
 use crate::error::Error;
 
+use super::super::Chosen;
+use super::super::dropped::Dropped;
 use super::super::items::{Hung, ItemId, Node};
 use super::super::op::Op;
 use super::super::text::Span;
-use super::{Fold, Touched, unkinded};
+use super::{Doc, Fold, Touched, unkinded};
 
 impl Fold<'_> {
     pub(super) fn noded(
@@ -33,13 +35,7 @@ impl Fold<'_> {
             Op::Hang { id, parent, span } => {
                 self.hang(&id.resolved(names)?, resolved(parent)?, span, names, docs)
             }
-            Op::Drop { items } => {
-                let mut whole = true;
-                for id in items.ids() {
-                    whole &= self.prune(&id.resolved(names)?, docs)?;
-                }
-                Ok(whole)
-            }
+            Op::Drop { items } => self.prune(items, names, docs),
             Op::Ahead(inner) => {
                 let Op::Hang { id, parent, span } = &**inner else {
                     return Err(unkinded(self.content));
@@ -144,21 +140,94 @@ impl Fold<'_> {
                 moved.parent = parent;
             }
         });
+        self.hung(parent, *id);
         Ok(true)
     }
 
-    fn prune(&mut self, id: &ItemId, docs: &mut Touched) -> Result<bool, Error> {
-        let shared = self.owned.contains(id);
-        let stands = self.climb(id, None, docs)?.is_some();
-        if shared {
-            self.owned.clear();
-        } else {
+    pub(super) fn hung(&mut self, parent: Option<ItemId>, id: ItemId) {
+        if let (Some(under), Some(parent)) = (&mut self.under, parent) {
+            under.entry(parent).or_default().push(id);
+        }
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Retracted
+    fn prune(&mut self, items: &Dropped, names: &[u32], docs: &mut Touched) -> Result<bool, Error> {
+        let mut gone = Vec::new();
+        let mut whole = true;
+        for id in items.ids() {
+            let id = id.resolved(names)?;
+            if self.climb(&id, None, docs)?.is_some() {
+                gone.push(id);
+            } else {
+                whole = false;
+            }
+        }
+        if gone.is_empty() {
+            return Ok(whole);
+        }
+        let tops = gone.len();
+        self.below(&mut gone, docs)?;
+        for id in &gone {
             self.owned.remove(id);
         }
-        if !stands {
-            return Ok(false);
+        let mut lacking = None;
+        for (at, id) in gone.iter().enumerate() {
+            match self.dropped(id, docs) {
+                Err(error @ Error::Absent(_)) => drop(lacking.get_or_insert(error)),
+                freed => {
+                    if let (Some(bytes), Some(applied)) = (freed?, &mut self.applied)
+                        && at >= tops
+                    {
+                        applied.under.push((*id, bytes));
+                    }
+                }
+            }
         }
-        self.dropped(id, docs)
+        lacking.map_or(Ok(whole), Err)
+    }
+
+    fn below(&mut self, gone: &mut Vec<ItemId>, docs: &mut Touched) -> Result<(), Error> {
+        if self.under.is_none() {
+            let mut under: Chosen<ItemId, Vec<ItemId>> = Chosen::default();
+            let mut lacking = None;
+            for shelf in self.index.shelves() {
+                let number = shelf.number;
+                docs.insert(Doc::Ids(number));
+                match self
+                    .ids
+                    .peek(number, &mut self.reads, &mut || self.reader.ids(number))
+                {
+                    Err(error @ Error::Absent(_)) => drop(lacking.get_or_insert(error)),
+                    ids => {
+                        for entry in &ids?.entries {
+                            if let Some(parent) = entry.node.as_ref().and_then(|node| node.parent) {
+                                under.entry(parent).or_default().push(entry.id);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = lacking {
+                return Err(error);
+            }
+            self.under = Some(under);
+        }
+        let mut next = 0;
+        while let Some(parent) = gone.get(next).copied() {
+            next += 1;
+            let listed = self.under.as_mut().and_then(|under| under.remove(&parent));
+            for id in listed.into_iter().flatten() {
+                let stands = self
+                    .shelf(&id, docs)?
+                    .get(&id)
+                    .and_then(|placed| placed.node.as_ref())
+                    .is_some_and(|node| node.parent == Some(parent));
+                if stands {
+                    gone.push(id);
+                }
+            }
+        }
+        Ok(())
     }
 }
 

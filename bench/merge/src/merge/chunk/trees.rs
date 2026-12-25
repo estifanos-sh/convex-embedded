@@ -3,8 +3,8 @@
 //! the same fold, run over the head they last received and their own pending records, so a device
 //! mirrors every revert and flip. Every node's value carries a unique identity. The oracle applies
 //! each record in commit order by the rules alone, over plain maps: the last committed move
-//! stands, a move under the node's own subtree is no work, a drop retracts the subtree, an op on a
-//! retracted node is no work, and no record is undone for its depth
+//! stands, a move under the node's own subtree is no work, a drop takes the subtree out of the
+//! store, an op on a retracted node is no work, and no record is undone for its depth
 //! (docs/spec/runtime/limits/fields.yaml, Depth). At every fold: each standing node once, none lost or extra, its parent, key and
 //! value as the oracle's, and the fold's flips the oracle's.
 //!
@@ -117,6 +117,12 @@ impl Tree {
             level.push(parent.and_then(|p| level.get(p)).map_or(1, |l| l + 1));
             parents.push(parent);
         }
+        Self::laid(&parents, per, bound, apart)
+    }
+
+    /// A node for each of `parents`, under the node at that index.
+    fn laid(parents: &[Option<usize>], per: usize, bound: Bound, apart: bool) -> Out<Self> {
+        let n = parents.len();
         let id = |at: usize| ItemId {
             author: DEPLOYMENT,
             counter: i64::try_from(at).unwrap_or(i64::MAX),
@@ -425,11 +431,16 @@ impl Oracle {
         self.nodes.insert(id, held);
     }
 
+    /// `id` and every node under it.
     fn remove(&mut self, id: &ItemId) {
-        if let Some(old) = self.nodes.remove(id)
-            && let Some(siblings) = self.children.get_mut(&old.parent)
-        {
-            siblings.remove(id);
+        let mut gone = vec![*id];
+        while let Some(id) = gone.pop() {
+            if let Some(old) = self.nodes.remove(&id)
+                && let Some(siblings) = self.children.get_mut(&old.parent)
+            {
+                siblings.remove(&id);
+            }
+            gone.extend(self.children.remove(&Some(id)).into_iter().flatten());
         }
     }
 
@@ -599,6 +610,17 @@ impl Oracle {
                 faults.wrong += 1;
             }
         }
+        let entered = tree.shelves().into_iter().flat_map(|ids| &ids.entries);
+        let held = tree
+            .chunks()
+            .into_iter()
+            .filter_map(|chunk| chunk.items.as_ref())
+            .flat_map(|items| items.list.iter());
+        faults.extra += entered
+            .map(|entry| entry.id)
+            .chain(held.map(|item| item.id))
+            .filter(|id| !self.nodes.contains_key(id))
+            .count();
         for id in self.nodes.keys() {
             if self.level(id).is_some() && !seen.contains(id) {
                 faults.lost += 1;
@@ -1186,6 +1208,38 @@ fn fuzz(seed: u32, o: &Config) -> Out<Ran> {
         converged,
         faults,
     })
+}
+
+/// docs/spec/principles.yaml, Cost: one command drops the `d` leaves at the bottom of a chain of
+/// `d` nodes, red past four steps climbed a level.
+pub(super) fn cleared(d: usize) -> Out<serde_json::Value> {
+    let parents: Vec<Option<usize>> = (0..d)
+        .map(|at| at.checked_sub(1))
+        .chain(std::iter::repeat_n(d.checked_sub(1), d))
+        .collect();
+    let bound = Bound {
+        bytes: 16384,
+        chars: NONE,
+        runs: 256,
+    };
+    let mut tree = Tree::laid(&parents, 256, bound, false)?;
+    let leaves: Vec<ItemId> = (d..parents.len())
+        .map(|at| ItemId {
+            author: DEPLOYMENT,
+            counter: i64::try_from(at).unwrap_or(i64::MAX),
+        })
+        .collect();
+    let ops: Vec<Op> = Op::drops(&leaves).collect();
+    tree.fold(&[(0, &ops)], Some(bound))?;
+    let left = tree.render()?.len();
+    let failures = usize::from(ops.len() != 1 || left != d || tree.climbed > 4 * d);
+    Ok(json!({
+        "trees": "leaves under a chain cleared in one command",
+        "levels": d,
+        "climbed": tree.climbed,
+        "left": left,
+        "failures": failures,
+    }))
 }
 
 /// One line a config: its failures by kind, what it folded, reverted, flipped, re-keyed and

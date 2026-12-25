@@ -9,7 +9,7 @@ import { Counts } from "../../sequence/chunk/counts";
 import { type Bound, type Chunks, type Content, Fold, type View } from "../../sequence/chunk/fold";
 import { Ids } from "../../sequence/chunk/ids";
 import { Index } from "../../sequence/chunk/index";
-import type { ItemId } from "../../sequence/chunk/items";
+import { ItemId } from "../../sequence/chunk/items";
 import { resolveRun, type Inc } from "../../sequence/chunk/key";
 import type { KeyMaps } from "../../sequence/chunk/keymaps";
 import { KeyMap } from "../../sequence/chunk/map";
@@ -97,7 +97,11 @@ export interface Ran {
   readonly whole: boolean;
   /** {@link Follow} */
   readonly floored: boolean;
-  readonly applied: readonly { readonly change: number; readonly ops: readonly Op[] }[];
+  readonly applied: readonly {
+    readonly change: number;
+    readonly ops: readonly Op[];
+    readonly under: readonly ItemId[];
+  }[];
 }
 
 export interface Call {
@@ -380,6 +384,12 @@ export class Draft {
       const applied = Array.from({ length: reader.count() }, () => ({
         change: reader.u32(),
         ops: Reader.whole(reader.bytes(), (inner) => readOps(inner, new Names(1, 1))),
+        under: Array.from({ length: reader.count() }, () => {
+          const id = ItemId.decode(reader.str());
+          if (id === undefined)
+            throw new EmbeddedInvariantError("chunked: the engine named no node");
+          return id;
+        }),
       }));
       return { refused, bytes, whole, floored, applied };
     });

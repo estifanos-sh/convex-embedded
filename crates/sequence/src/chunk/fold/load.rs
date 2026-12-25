@@ -168,6 +168,7 @@ impl Fold<'_> {
             applied.ops.clear();
             applied.whole = true;
             applied.floored = false;
+            applied.under.clear();
         }
         let mut lacking = None;
         for (at, op) in ops.iter().enumerate() {

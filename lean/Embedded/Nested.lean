@@ -25,9 +25,9 @@ a drop takes everything below it, and what a push reads is counted.
   (`runs_apart`). A re-key maps each id and builds the runs again (`rekey_exact`), never a run by its
   ends (`ends_lose`). A drop owes what it removed, so a second clear owes nothing (`cleared_twice`).
 - **A dropped node takes the nodes under it**, out of the tree's index in the drop's own fold, so no
-  later move or edit reaches them (`taken_stays`). Only containers are ever owed. Today a child
-  another writer put under the node stays stored, hidden, and no page shows it. Taking it out instead
-  shows the same field after every history in which no put names an id already stored
+  later move or edit reaches them (`taken_stays`). Only containers are ever owed. Left in the
+  index, a child another writer put under the node would stay stored, hidden, and no page would show
+  it. Taking it out instead shows the same field after every history in which no put names an id already stored
   (`taken_shows`), and stores nothing that is not shown (`taken_whole`). A put that names a dropped id again is the one place the two differ
   (`reput_differs`), and a device does that to take a landing back. It leaves the tree the landing
   replaced where it puts back or hangs every node after its parent (`back_restores`), and loses a
@@ -587,7 +587,7 @@ noncomputable def other (t : Tree) : Op → Tree
   | .drop _ => t
 
 open Classical in
-/-- Today: the dropped node alone leaves the store. -/
+/-- The dropped node alone leaves the store. -/
 noncomputable def hides (t : Tree) : Op → Tree
   | .drop x => if Stands t x then set t x none else t
   | op => other t op
@@ -878,7 +878,7 @@ theorem taken_whole (l : List Op) (t : Tree) (f : Fair t l) : Whole (taken (show
 /-- Node 1, a root, and node 2 under it. -/
 def pair : Tree := fun x => if x = 1 then some (none, 0) else if x = 2 then some (some 1, 0) else none
 
-/-- **What today keeps**: node 1 dropped, node 2 stays stored and no page shows it. -/
+/-- **What `hides` keeps**: node 1 dropped, node 2 stays stored and no page shows it. -/
 theorem hides_keeps : hidden pair [.drop 1] 2 = some (some 1, 0) ∧
     shown (hidden pair [.drop 1]) 2 = none := by
   have one : Stands pair 1 := .root (c := 0) (by simp [pair])
@@ -887,7 +887,8 @@ theorem hides_keeps : hidden pair [.drop 1] 2 = some (some 1, 0) ∧
   · simp [hidden, hides, one, set, pair]
   · simp [hidden, hides, one, shown, stands_drop, b]
 
-/-- **A put that names a dropped id again** brings node 2 back today, and not once it was taken. -/
+/-- **A put that names a dropped id again** brings node 2 back under `hides`, and not once it was
+taken. -/
 theorem reput_differs : shown (hidden pair [.drop 1, .nest 1 none 5]) 2 = some (some 1, 0) ∧
     taken pair [.drop 1, .nest 1 none 5] 2 = none := by
   have one : Stands pair 1 := .root (c := 0) (by simp [pair])

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::correct::Documents;
-use super::{Bound, Chunks, Content, Fold, Folded, Split, inc_of};
+use super::{Bound, Chunks, Content, Fold, Folded, Split, inc_of, length, sized};
 use crate::chunk::codec::Chunk;
 use crate::chunk::items::{Ids, Index, ItemId, Placed};
 use crate::chunk::key::Inc;
@@ -281,15 +281,6 @@ struct Taken {
     keys: BTreeSet<String>,
 }
 
-fn length(bytes: usize) -> i64 {
-    i64::try_from(bytes).unwrap_or(i64::MAX)
-}
-
-/// docs/spec/runtime/limits/documents.yaml, Measured
-fn sized(value: &Value) -> i64 {
-    length(value.size()) - length(Value::String(String::new()).size())
-}
-
 fn added(op: &Op) -> i64 {
     match op {
         Op::Insert { text, .. } => length(text.len()),
@@ -518,14 +509,7 @@ impl Fold<'_> {
 
     /// docs/spec/fields/log.yaml, Follow
     fn stands(&mut self, id: ItemId) -> Result<bool, Error> {
-        let mut at = Some(id);
-        while let Some(id) = at {
-            let Some(placed) = self.indexed_entry(id)? else {
-                return Ok(false);
-            };
-            at = placed.node.and_then(|node| node.parent);
-        }
-        Ok(true)
+        Ok(self.indexed_entry(id)?.is_some())
     }
 }
 
@@ -574,7 +558,13 @@ struct Ran {
     bytes: i64,
     whole: bool,
     floored: bool,
-    applied: Vec<(usize, Vec<Op>)>,
+    applied: Vec<Outcome>,
+}
+
+struct Outcome {
+    change: usize,
+    ops: Vec<Op>,
+    under: Vec<(ItemId, i64)>,
 }
 
 struct Finish {
@@ -699,7 +689,11 @@ impl Write {
                     }
                 }
                 let Some(part) = change.part else {
-                    ran.applied.push((at, Vec::new()));
+                    ran.applied.push(Outcome {
+                        change: at,
+                        ops: Vec::new(),
+                        under: Vec::new(),
+                    });
                     continue;
                 };
                 if left.get(part) != Some(&false) {
@@ -712,10 +706,18 @@ impl Write {
                         let applied = fold.applied().ok_or_else(absent)?;
                         ran.whole &= applied.whole;
                         ran.floored |= applied.floored;
-                        ran.applied.push((at, applied.ops.clone()));
+                        ran.applied.push(Outcome {
+                            change: at,
+                            ops: applied.ops.clone(),
+                            under: applied.under.clone(),
+                        });
                     }
                     Ok(Some(error)) | Err(error) => leave(&mut left, part, &mut failed, error),
                 }
+            }
+            if record.judged != UNJUDGED {
+                ran.bytes -= record.unjudged(&ran.applied)?;
+                bytes = ran.bytes;
             }
             out.push(ran);
         }
@@ -724,6 +726,27 @@ impl Write {
 }
 
 impl Record {
+    /// docs/spec/fields/log.yaml, Bounded
+    fn unjudged(&self, applied: &[Outcome]) -> Result<i64, Error> {
+        if applied.iter().all(|each| each.under.is_empty()) {
+            return Ok(0);
+        }
+        let mut named = ChosenSet::default();
+        for op in self.changes.iter().flat_map(|change| &change.ops) {
+            if let Op::Drop { items } = op {
+                for id in items.ids() {
+                    named.insert(id.resolved(&self.names)?);
+                }
+            }
+        }
+        Ok(applied
+            .iter()
+            .flat_map(|each| &each.under)
+            .filter(|(id, _)| !named.contains(id))
+            .map(|(_, bytes)| bytes)
+            .sum())
+    }
+
     fn read(reader: &mut Reader<'_>, parts: usize) -> Result<Self, Error> {
         let names = [reader.u32()?];
         let rank = reader.bool()?.then(|| Rank::read(reader)).transpose()?;
@@ -987,9 +1010,13 @@ pub(crate) fn write(kinds: Kinds, reader: &mut Reader<'_>, out: &mut Bytes) -> R
         out.bool(ran.whole);
         out.bool(ran.floored);
         out.count(ran.applied.len());
-        for (change, ops) in ran.applied {
+        for Outcome { change, ops, under } in ran.applied {
             out.u32(u32::try_from(change).unwrap_or(u32::MAX));
             out.bytes(&Row { ops }.encode(Row::OWN, None)?);
+            out.count(under.len());
+            for (id, _) in under {
+                out.str(&id.text());
+            }
         }
     }
     out.bool(passed.finished.is_some());
