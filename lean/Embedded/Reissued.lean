@@ -29,10 +29,17 @@ Sealing at the receipt's commit over the row as it stands at the asking, which n
 kept, is no rule: a write no fold made moves the value and leaves the bound, so it discloses that
 value (`current_newer`).
 
+The theorems cover the follow. A logged field's tail is read under the capability's bound alone,
+no digest (fields/feeds.yaml, Tail), so the receipt's commit adds to it only rows of the insert's
+own transaction, and a birth logs none (fields/log.yaml, Born); a write to the minted id before
+the insert commits reads it missing (storage/ids.md, Behind). Only the record's settle stamps the
+receipt's commit, so the bound never moves.
+
 What the model leaves out: a capability's seal names its caller, and a receipt answers only the
-writer bound to it (mutations/admission.yaml, Bound); the argument hand-off needs only a
-capability that verifies, at any bound (fields/log.yaml, Entrusted), so it is the same for the
-first answer's and this one's.
+writer bound to it (mutations/admission.yaml, Bound). The argument hand-off needs only a
+capability that verifies, at any bound (fields/log.yaml, Entrusted): it hands the field's head as
+it stands to a removed inserter who asks again, as to one who kept the first answer, and the
+application's own check in the mutation is what refuses it (principles.yaml, Authorization).
 -/
 
 namespace Embedded.Reissued
