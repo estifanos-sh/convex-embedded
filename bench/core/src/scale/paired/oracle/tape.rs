@@ -11,7 +11,7 @@
 
 use std::process::ExitCode;
 
-use super::{Act, Notes, STEPS};
+use super::{Act, Notes, SECOND, STEPS};
 
 /// A history's steps and the check that failed it, if one did.
 type Ran = (Vec<Act>, Option<(&'static str, String)>);
@@ -109,9 +109,15 @@ impl Plan {
 /// The salt of a seed's reset tape, which draws apart from its history's own tape.
 const RESET: u64 = 0x5245_5345_545F_5441;
 
+/// docs/spec/sync/peers.yaml, Carried
+const PAIRED: u64 = 0x5041_4952_4544_5441;
+
 /// One history drawn from `seed`, checked after every step; one in four seeds, drawn from the reset
-/// tape, then resets its store (`Act::Rotate`, docs/spec/sync/reset.md), takes up to `STEPS / 4`
-/// steps more and ends quiet, so every history the seed drew before stands as its prefix.
+/// tape, then resets its store (`Act::Rotate`, docs/spec/sync/reset.md), and one in two of the rest,
+/// drawn from the paired tape, approves Alice's second device and has one of her two hand the other
+/// a page it drafts out of the deployment's reach (docs/spec/sync/peers.yaml, Carried). Either then
+/// takes up to `STEPS / 4` steps more and ends quiet, so every history the seed drew before stands
+/// as its prefix.
 fn drawn(notes: &Notes, seed: u64) -> Result<Ran, String> {
     let mut rooms = notes.open(seed)?;
     let mut tape = Tape(seed);
@@ -134,26 +140,38 @@ fn drawn(notes: &Notes, seed: u64) -> Result<Ran, String> {
             return Ok((steps, failed));
         }
     }
-    let mut reset = Tape(seed ^ RESET);
-    if reset.next() % 4 != 0 {
-        return Ok((steps, None));
-    }
-    let after = reset.next() % u64::from(STEPS / 4);
-    for index in 0..after + 2 {
-        let act = if index == 0 {
-            Act::Rotate
-        } else if index == after + 1 {
-            Act::Quiet
-        } else {
-            let choices = rooms.choices();
-            let weights: Vec<u32> = choices
-                .iter()
-                .map(|(act, weight)| plan.weight(last, act.kind(), *weight))
-                .collect();
-            let Some((act, _)) = choices.into_iter().nth(reset.draw(&weights)) else {
-                break;
-            };
-            act
+    let mut tail = Tape(seed ^ RESET);
+    let opening = if tail.next() % 4 == 0 {
+        vec![Act::Rotate]
+    } else {
+        tail = Tape(seed ^ PAIRED);
+        if tail.next() % 2 != 0 {
+            return Ok((steps, None));
+        }
+        carrying(if tail.next() % 2 == 0 { 0 } else { SECOND })
+    };
+    let after = tail.next() % u64::from(STEPS / 4);
+    let random = (0..after).map(|_| None);
+    for fixed in opening
+        .into_iter()
+        .map(Some)
+        .chain(random)
+        .chain([Some(Act::Quiet)])
+    {
+        let choices = rooms.choices();
+        let act = match fixed {
+            Some(act) if choices.iter().any(|(offered, _)| *offered == act) => act,
+            Some(_) => continue,
+            None => {
+                let weights: Vec<u32> = choices
+                    .iter()
+                    .map(|(act, weight)| plan.weight(last, act.kind(), *weight))
+                    .collect();
+                let Some((act, _)) = choices.into_iter().nth(tail.draw(&weights)) else {
+                    break;
+                };
+                act
+            }
         };
         last = act.kind();
         let failed = stepped(&mut rooms, &act);
@@ -163,6 +181,21 @@ fn drawn(notes: &Notes, seed: u64) -> Result<Ran, String> {
         }
     }
     Ok((steps, None))
+}
+
+/// docs/spec/sync/peers.yaml, Carried
+fn carrying(at: usize) -> Vec<Act> {
+    let other = SECOND - at;
+    vec![
+        Act::Quiet,
+        Act::Approve { at: SECOND },
+        Act::Quiet,
+        Act::Refuse { at, refused: true },
+        Act::Draft { at },
+        Act::Serve { at },
+        Act::Take { at: other },
+        Act::Serve { at: other },
+    ]
 }
 
 /// `act` taken, its check's failure, or the act's own error as the `act` check.

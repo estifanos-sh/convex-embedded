@@ -186,6 +186,12 @@ impl Socket {
         Ok(answer["refused"].as_array().cloned().unwrap_or_default())
     }
 
+    /// docs/spec/mutations/admission.yaml, Carried
+    pub(super) fn uncarried(&mut self) -> Result<Vec<serde_json::Value>, String> {
+        let answer = self.line(r#"{"uncarried":true}"#)?;
+        Ok(answer["uncarried"].as_array().cloned().unwrap_or_default())
+    }
+
     /// Each record a device core pushed that the deployment refused so far, in order: its seat,
     /// mutation id, function, the ids it minted for the rows it inserted, the refusal's code,
     /// reason and message, the id a `NOT_FOUND` refusal names, and the application's calls of the

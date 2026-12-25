@@ -34,6 +34,8 @@
 //! - **launched**: Carol's first call, a space created in the turn her fresh device signs in while
 //!   its keys load, returns and the deployment holds her membership (docs/spec/sync/keys.yaml,
 //!   Added);
+//! - **carried**: the deployment fails no carried push, one the world's own failed mutation or
+//!   reset refuses aside (docs/spec/mutations/admission.yaml, Carried);
 //! - **stopped**: once a device's host stops replication and the world settles, every call it
 //!   made has settled but a replicated mutation it laid, which waits on unanswered
 //!   (docs/spec/runtime/kernel.yaml, Loaded, Admitted);
@@ -11894,6 +11896,13 @@ impl Rooms {
         }
         if let Some(found) = self.disclosed(matches!(act, Act::Quiet))? {
             return Ok(Some(("disclosed", found)));
+        }
+        if let Some(failed) = self.world.socket.uncarried()?.first() {
+            let found = format!(
+                "the deployment failed a carried push of seat {}: {}",
+                failed["seat"], failed["error"]
+            );
+            return Ok(Some(("carried", found)));
         }
         Ok(self.check())
     }

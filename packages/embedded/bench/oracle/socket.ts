@@ -55,6 +55,7 @@ import { Contexts } from "../../src/bundler/contexts";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { Transport } from "../../src/server/transport";
+import { EMBEDDED_PROTOCOL_MISMATCH } from "../../src/contract/wire";
 import { EntropyStream } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { record } from "../../src/lib/record";
@@ -392,6 +393,8 @@ class Socket {
   #key = 0;
   /** The ids whose point read every later lookup run refuses. */
   #unlooked = new Set<string>();
+  /** docs/spec/mutations/admission.yaml, Carried */
+  readonly uncarried: { seat: number; error: string }[] = [];
   /** Every push a device core's session ran and every job, in commit order, with its session and
    * footprint; and each session's last push there. */
   readonly #commits: {
@@ -831,9 +834,9 @@ class Socket {
     }
     let response: Record<string, JSONValue>;
     const crossing = new Map(this.#registry.entered);
+    const planted = name === this.#failing || Socket.#failed(args, this.#failing);
     try {
-      if (name === this.#failing || Socket.#failed(args, this.#failing))
-        throw new Error(Socket.#limit);
+      if (planted) throw new Error(Socket.#limit);
       const calls = this.#registry.calls;
       const called = new Map(this.#registry.called);
       const reading = new Map(this.#registry.read);
@@ -931,6 +934,14 @@ class Socket {
             accounted: Socket.#accounted(request, run.counter),
           });
         }
+        // docs/spec/sync/reset.md, Pushed
+        const reset = Reflect.get(Object(data), "code") === EMBEDDED_PROTOCOL_MISMATCH;
+        // docs/spec/sync/push.yaml, Refused, Answered
+        const told =
+          Reflect.get(Object(data), "embeddedFailed") !== undefined ||
+          Reflect.get(Object(data), "embeddedAnswered") !== undefined;
+        if (Reflect.get(Object(request), "carried") === true && !planted && !reset && !told)
+          this.uncarried.push({ seat: this.#seat, error: String(error) });
       }
       response = {
         success: false,
@@ -1215,16 +1226,18 @@ class Socket {
   #recorded(request: unknown): void {
     for (const record of Socket.#carried(request)) {
       const at = `${String(Reflect.get(Object(request), "replicaId"))} ${String(Reflect.get(Object(record), "c"))}`;
+      // docs/spec/sync/push.yaml, Refused
+      const stubbed =
+        Reflect.get(Object(record), "x") === undefined ? undefined : this.#records.get(at);
       this.#records.set(at, {
         mutation: String(Reflect.get(Object(record), "s")),
         path: String(Reflect.get(Object(record), "n")),
-        args:
-          Reflect.get(Object(record), "x") === undefined
-            ? (Reflect.get(Object(record), "a") ?? null)
-            : (this.#records.get(at)?.args ?? null),
-        inserts: String(Reflect.get(Object(record), "i") ?? "")
-          .split(",")
-          .filter((id) => id !== ""),
+        args: stubbed?.args ?? Reflect.get(Object(record), "a") ?? null,
+        inserts:
+          stubbed?.inserts ??
+          String(Reflect.get(Object(record), "i") ?? "")
+            .split(",")
+            .filter((id) => id !== ""),
         crossed: this.#records.get(at)?.crossed ?? {},
       });
     }
@@ -1551,6 +1564,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "refused") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], refused: socket.refused })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "uncarried") === true) {
+    process.stdout.write(`${JSON.stringify({ frames: [], uncarried: socket.uncarried })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "rejected") === true) {
