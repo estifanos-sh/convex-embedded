@@ -7,6 +7,7 @@ use storage::{Member, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
 use value::{Digest, Hex};
 
 use crate::codec::Object;
+use crate::envelope::PushRequest;
 use crate::sync::{FunctionResult, QueryId, SubscriberId, Value};
 use crate::tick::RemoteTick;
 use crate::{RemoteError, RemoteResult, protocol};
@@ -203,17 +204,16 @@ impl Directory {
         if listed.is_some_and(|member| member.relay.as_ref() == home) {
             return Ok(());
         }
-        let mut row = Object::default()
-            .text("kind", "directory")
-            .text("contract", &session.config.runtime.contract_id)
-            .text("replicaId", session.replica()?.as_str())
-            .value("key", Value::Bytes(listing.key.to_vec()))
-            .value("proof", Value::Bytes(listing.proof.to_vec()))
-            .value("published", Value::Bytes(listing.published.to_vec()));
-        if let Some(relay) = home {
-            row = row.text("relay", relay);
+        let row = PushRequest::Directory {
+            contract: &session.config.runtime.contract_id,
+            replica_id: session.replica()?.as_str(),
+            key: &listing.key,
+            relay: home.map(AsRef::as_ref),
+            proof: &listing.proof,
+            published: &listing.published,
         }
-        session.mutation(Waiter::Directory, protocol::push_function()?, row.request())?;
+        .args();
+        session.mutation(Waiter::Directory, protocol::push_function()?, row)?;
         self.publish = Publish::Sent {
             card: listing.clone(),
             home: home.cloned(),

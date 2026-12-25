@@ -7,6 +7,7 @@
     "**/.build/**",
     "packages/swift/Bench/**",
     "crates/binding/src/call.rs",
+    "crates/remote/src/envelope.rs",
     "crates/remote/src/release.rs",
     "crates/runtime/src/contract.rs",
     "crates/seal/src/layout.rs",

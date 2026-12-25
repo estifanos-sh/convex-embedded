@@ -2,7 +2,7 @@
 // every declared type with its encoder and decoder; the receiver table as `NativePort` and its
 // receivers, answered over a `Transport` by `CallPort`.
 import type { Exchange, Expression, Fields, Operation, Shape } from "./model.ts";
-import { pascal } from "./rust.ts";
+import { camel, pascal } from "./rust.ts";
 
 const TYPES: Record<string, string> = {
   bool: "boolean",
@@ -66,6 +66,17 @@ const READ: Record<string, string> = {
   b48: "input.take(48)",
   b64: "input.take(64)",
   b112: "input.take(112)",
+};
+const VALIDATORS: Record<string, string> = {
+  str: "v.string()",
+  bytes: "v.bytes()",
+  bool: "v.boolean()",
+  true: "v.literal(true)",
+  strOrNull: "v.union(v.string(), v.null())",
+  strOrFalse: "v.union(v.literal(false), v.string())",
+  u64: "v.number()",
+  i64: "v.int64()",
+  value: "v.any()",
 };
 /** The writers the bundler calls itself: the schema a native host installs, written as the core reads it. */
 const PUBLISHED = new Set(["Schema"]);
@@ -156,6 +167,47 @@ export class TypeScript {
       default:
         return `export type ${shape.name} = ${shape.values.map(quote).join(" | ")};\n`;
     }
+  }
+
+  validator(expression: Expression): string {
+    switch (expression.kind) {
+      case "scalar":
+        return VALIDATORS[expression.name];
+      case "named":
+        return `${camel(expression.name)}Validator()`;
+      case "list":
+        return `v.array(${this.validator(expression.wrapped)})`;
+      default:
+        return `v.optional(${this.validator(expression.wrapped)})`;
+    }
+  }
+
+  /** Each declared type's Convex validator, and the type of each of `roots`. */
+  validators(roots: readonly string[]): string {
+    const object = (fields: Fields, head = ""): string =>
+      `v.object({${head}${fields.map(([name, e]) => `${name}: ${this.validator(e)},`).join("")}})`;
+    const spelled = (shape: Shape): string => {
+      switch (shape.kind) {
+        case "struct":
+          return object(shape.fields);
+        case "union":
+          return `v.union(${shape.variants
+            .map(([name, fields]) =>
+              object(fields, shape.tag === "" ? "" : `${shape.tag}: v.literal(${quote(name)}),`),
+            )
+            .join(",")})`;
+        default:
+          return `v.union(${shape.values.map((value) => `v.literal(${quote(value)})`).join(",")})`;
+      }
+    };
+    const declared = this.binding.shapes.map(({ name }, at) => {
+      const validator = `${camel(name)}Validator`;
+      const type = roots.includes(name)
+        ? `export type ${name} = Infer<ReturnType<typeof ${validator}>>;\n`
+        : "";
+      return `export const ${validator} = () => ${spelled(this.binding.shapes[at])};\n${type}`;
+    });
+    return `${this.header}import { type Infer, v } from "convex/values";\n\n${declared.join("\n")}`;
   }
 
   /** The statements encoding `value`, an expression of the expression's type. */

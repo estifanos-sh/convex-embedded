@@ -8,6 +8,7 @@ use crate::{
     RemoteError, RemoteResult,
     codec::{Number, Object},
     driver::outcome::{Answer, Verdict},
+    envelope::{Barred, Grant, PushRequest},
     fields::Spans,
     json::Json,
     sync::{Returned, SerializedArgs, Timestamp, Value},
@@ -763,52 +764,50 @@ pub(crate) enum Sent<'a> {
 
 impl Forward<'_> {
     pub(crate) fn args(self) -> crate::ConvexArgs {
-        let forward = match self.sends {
+        let (replica_id, mutation_id, next) = (self.replica.as_str(), self.mutation, self.next);
+        let (partition, contract) = (self.partition, self.runtime.contract_id.as_str());
+        let replica_root = (self.root != self.replica).then(|| self.root.as_str());
+        match self.sends {
             Sent::Call {
                 crossed,
                 epoch: named,
                 function,
                 args,
-            } => Object::default()
-                .text("kind", "forward")
-                .value("crossed", Value::Boolean(crossed))
-                .value("epoch", epoch(named))
-                .text("functionName", function)
-                .value("args", Value::Object(args)),
-            Sent::Refusal(refusal) => {
-                let refusal = match refusal {
-                    crate::Refusal::Sealed => "sealed",
-                    crate::Refusal::Unheld => "unheld",
-                    crate::Refusal::Limit => "limit",
-                };
-                Object::default()
-                    .text("kind", "refuse")
-                    .text("refusal", refusal)
-            }
-        };
-        let forward = forward
-            .text("replicaId", self.replica.as_str())
-            .text("contract", &self.runtime.contract_id)
-            .text("mutationId", self.mutation)
-            .text("partition", self.partition);
-        let forward = match self.next {
-            Some(next) => forward.value("next", count(next)),
-            None => forward,
-        };
-        if self.root == self.replica {
-            forward
-        } else {
-            forward.text("replicaRoot", self.root.as_str())
+            } => PushRequest::Forward {
+                replica_id,
+                mutation_id,
+                next,
+                partition,
+                replica_root,
+                contract,
+                crossed,
+                epoch: epoch(named),
+                function_name: function,
+                args: Value::Object(args),
+            },
+            Sent::Refusal(refusal) => PushRequest::Refuse {
+                replica_id,
+                mutation_id,
+                next,
+                partition,
+                replica_root,
+                contract,
+                refusal: match refusal {
+                    crate::Refusal::Sealed => Barred::Sealed,
+                    crate::Refusal::Unheld => Barred::Unheld,
+                    crate::Refusal::Limit => Barred::Limit,
+                },
+            },
         }
-        .request()
+        .args()
     }
 }
 
 /// docs/spec/sync/reset.md, Pushed
-pub(crate) fn epoch(epoch: &Epoch) -> Value {
+pub(crate) fn epoch(epoch: &Epoch) -> Option<&str> {
     match epoch {
-        Epoch::Before => Value::Null,
-        Epoch::Named(id) => Value::String(id.clone()),
+        Epoch::Before => None,
+        Epoch::Named(id) => Some(id),
     }
 }
 
@@ -1276,7 +1275,7 @@ impl RecordAnswer {
             let each = Spans::exact(each, "birth grant", &["table", "rowId", "caps"])?;
             let caps = each
                 .array("caps")?
-                .map(crate::pull::decode_grant)
+                .map(|cap| Grant::decode(cap).map(|cap| (cap.field, cap.cap, cap.up_to)))
                 .collect::<RemoteResult<Vec<_>>>()?;
             grants.push((each.string("table")?, each.string("rowId")?, caps));
         }

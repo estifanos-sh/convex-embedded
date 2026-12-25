@@ -12,11 +12,9 @@ use super::{
 };
 use crate::{
     RemoteMutationCause, RemoteResult, RemoteTick,
-    codec::Object,
-    fields::Spans,
+    envelope::{Grant, OpenAnswer, PushRequest, Seeded},
     protocol,
-    pull::decode_grant,
-    sync::{FunctionResult, Value},
+    sync::FunctionResult,
 };
 
 /// docs/spec/sync/driver.yaml, Seed; docs/spec/fields/feeds.yaml, Unrevoked
@@ -442,20 +440,20 @@ impl Feeds {
         let row = session.store.step(Partition, |store| {
             Ok(store.fields().hosted(&follow.table, &follow.row)?)
         })?;
-        let mut field = Object::default()
-            .text("table", &follow.table)
-            .text("rowId", &row)
-            .text("field", &follow.field)
-            .text("digest", &digest);
-        if let (Some(cap), Some(up_to)) = (&follow.cap, follow.up_to) {
-            field = field.text("cap", cap).value("upTo", Value::Int64(up_to));
+        let (cap, up_to) = follow.cap.as_deref().zip(follow.up_to).unzip();
+        let args = PushRequest::Open {
+            contract: &session.config.runtime.contract_id,
+            epoch: crate::push::epoch(&epoch),
+            fields: vec![Seeded {
+                table: &follow.table,
+                row_id: &row,
+                field: &follow.field,
+                digest: &digest,
+                cap,
+                up_to,
+            }],
         }
-        let args = Object::default()
-            .text("kind", "open")
-            .text("contract", &session.config.runtime.contract_id)
-            .value("epoch", crate::push::epoch(&epoch))
-            .value("fields", Value::Array(vec![field.finish()]))
-            .request();
+        .args();
         let number = self.next;
         self.next = self.next.wrapping_add(1);
         held.seed = Seed::Wire {
@@ -535,11 +533,14 @@ impl Feeds {
             self.spent(&name, grant.as_ref(), ungranted);
             return self.ungrant(session, &name, grant);
         };
-        let answer = Spans::exact(value.bytes(), "open answer", &["fields"])?;
         let mut grants = Vec::new();
         let mut answered = false;
-        for grant in answer.array("fields")? {
-            let (granted, cap, up_to) = decode_grant(grant)?;
+        for Grant {
+            field: granted,
+            cap,
+            up_to,
+        } in OpenAnswer::decode(value.bytes())?.fields
+        {
             answered |= granted == name;
             if let Some(held) = self.held.get(&granted) {
                 grants.push((

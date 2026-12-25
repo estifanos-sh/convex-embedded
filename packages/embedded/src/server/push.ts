@@ -1,4 +1,4 @@
-import { v, type Infer } from "convex/values";
+import { v } from "convex/values";
 import {
   mutationGeneric,
   type GenericDataModel,
@@ -8,7 +8,6 @@ import {
 
 import { ReplicaId } from "../component/replicaid";
 import { ReplicaName } from "../component/replicaname";
-import { epochValidator } from "../component/sequenced/answers";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, wireContractId } from "../contract/wire";
 import { unbase64 } from "../lib/base64";
 import { Hasher, Hex } from "../lib/digest";
@@ -24,11 +23,9 @@ import {
   unmade,
 } from "../lib/error";
 import {
-  contractValidator,
   decodeSentPush,
   type Barred,
   type Kept,
-  barredValidator,
   keptCrossing,
   keptValidator,
   type Push as Pushing,
@@ -37,6 +34,14 @@ import {
   type SentPush,
   sentPushValidator,
 } from "./batch";
+import {
+  type OpenAnswer,
+  openAnswerValidator,
+  type PushRequest,
+  pushRequestValidator,
+  type UploadAnswer,
+  uploadAnswerValidator,
+} from "./envelopes";
 import type { Installation } from "./installation";
 import type { Replays } from "./replays";
 import { Lineages } from "./lineage";
@@ -65,103 +70,8 @@ import type {
   Provenance,
 } from "../../../../docs/spec/files/upload.yaml";
 
-/** {@link Forward}, {@link Barrier} */
-const waitingFields = () => ({
-  replicaId: v.string(),
-  /** docs/spec/storage/outbox.md, Twice */
-  mutationId: v.string(),
-  /** docs/spec/storage/outbox.md, Late */
-  next: v.optional(v.number()),
-  /** {@link PartitionedLane} */
-  partition: v.string(),
-  replicaRoot: v.optional(v.string()),
-  contract: contractValidator(),
-});
-
-/** {@link Seeded}, {@link Begin}, {@link Forward} */
-const pushRequestValidator = () =>
-  v.union(
-    sentPushValidator(),
-    v.object({
-      kind: v.literal("upload"),
-      replicaId: v.string(),
-      localStorageId: v.string(),
-      partition: v.string(),
-      sha256: v.string(),
-      size: v.number(),
-      sealed: v.union(v.literal(false), v.string()),
-      contract: contractValidator(),
-      epoch: epochValidator(),
-    }),
-    v.object({
-      kind: v.literal("uploaded"),
-      replicaId: v.string(),
-      localStorageId: v.string(),
-      partition: v.string(),
-      storageId: v.string(),
-      contract: contractValidator(),
-      epoch: epochValidator(),
-    }),
-    /** {@link Seeded} */
-    v.object({
-      kind: v.literal("open"),
-      contract: contractValidator(),
-      epoch: epochValidator(),
-      fields: v.array(
-        v.object({
-          table: v.string(),
-          rowId: v.string(),
-          field: v.string(),
-          digest: v.string(),
-          cap: v.optional(v.string()),
-          upTo: v.optional(v.int64()),
-        }),
-      ),
-    }),
-    v.object({ kind: v.literal("reset"), contract: contractValidator() }),
-    /** {@link Members} */
-    v.object({
-      kind: v.literal("directory"),
-      contract: contractValidator(),
-      replicaId: v.string(),
-      key: v.bytes(),
-      relay: v.optional(v.string()),
-      proof: v.bytes(),
-      published: v.bytes(),
-    }),
-    /** {@link Barrier} */
-    v.object({
-      kind: v.literal("refuse"),
-      ...waitingFields(),
-      refusal: barredValidator(),
-    }),
-    /** {@link Forward} */
-    v.object({
-      kind: v.literal("forward"),
-      ...waitingFields(),
-      /** docs/spec/fields/base.yaml, Restart */
-      crossed: v.boolean(),
-      /** docs/spec/sync/reset.md, Pushed */
-      epoch: v.union(v.string(), v.null()),
-      functionName: v.string(),
-      args: v.any(),
-    }),
-  );
-
-/** {@link Seeded} */
-const openAnswerValidator = () =>
-  v.object({
-    fields: v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() })),
-  });
-type OpenAnswer = Infer<ReturnType<typeof openAnswerValidator>>;
-
-const uploadAnswerValidator = () =>
-  v.union(
-    v.object({ uploadUrl: v.string() }),
-    v.object({ storageId: v.string() }),
-    v.object({ unbound: v.literal(true) }),
-  );
-type UploadAnswer = Infer<ReturnType<typeof uploadAnswerValidator>>;
+/** {@link Seeded}, {@link Begin}, {@link Forward}, {@link Members}, {@link Barrier} */
+const requestValidator = () => v.union(sentPushValidator(), ...pushRequestValidator().members);
 
 /** {@link Wire} */
 export const pushReturnsValidator = () =>
@@ -173,7 +83,7 @@ export const pushReturnsValidator = () =>
     v.null(),
   );
 
-type Request = Infer<ReturnType<typeof pushRequestValidator>>;
+type Request = SentPush | PushRequest;
 type ForwardKey = Pick<Extract<Request, { kind: "forward" }>, "replicaId" | "mutationId" | "next">;
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -191,7 +101,7 @@ export class Push {
   ) {
     this.mutation = mutationGeneric({
       get args() {
-        return { request: pushRequestValidator() };
+        return { request: requestValidator() };
       },
       handler: async (ctx, { request }) => {
         switch (request.kind) {

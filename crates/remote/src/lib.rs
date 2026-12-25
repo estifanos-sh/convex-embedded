@@ -5,6 +5,7 @@ mod claims;
 mod codec;
 mod config;
 pub mod driver;
+mod envelope;
 mod error;
 mod fields;
 pub mod held;

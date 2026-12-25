@@ -26,6 +26,8 @@ const PENDING = `sha256:${"0".repeat(64)}`;
 export const FILES = {
   "call.rs": "crates/binding/src/call.rs",
   "host.h": "crates/host/include/convex_embedded_host.h",
+  "envelope.rs": "crates/remote/src/envelope.rs",
+  "envelopes.ts": "packages/embedded/src/server/envelopes.ts",
   "call.ts": "packages/embedded/src/storage/call.ts",
   "sealed.ts": "packages/embedded/src/lib/sealed.ts",
   "wire.ts": "packages/embedded/src/contract/generated.ts",
@@ -92,8 +94,13 @@ const formatted = (root: string, written: string[]): void => {
 
 /** Each generated Rust module by its path, as rustfmt writes it. */
 const format = (declaration: Declaration): Record<string, string> => {
+  const { envelopes } = declaration;
   const sources: Record<string, string> = {
     [FILES["call.rs"]]: new Rust(declaration.binding, HEADER).source(),
+    [FILES["envelope.rs"]]: new Rust(envelopes.exchange, HEADER).envelopes(
+      envelopes.requests,
+      envelopes.answers,
+    ),
     [FILES["domain.rs"]]: declaration.digests.rust(HEADER),
     [FILES["codes.rs"]]: Rust.codes(HEADER, declaration.data.codes, declaration.data.refusals),
     [FILES["reach.rs"]]: Rust.reach(HEADER, declaration.data.reach),
@@ -185,6 +192,11 @@ const render = (
   const outputs: Record<string, string> = {};
   for (const [path, text] of Object.entries(rust)) outputs[join(root, path)] = text;
   outputs[join(root, FILES["call.ts"])] = new TypeScript(declaration.binding, HEADER).source();
+  const { envelopes } = declaration;
+  outputs[join(root, FILES["envelopes.ts"])] = new TypeScript(
+    envelopes.exchange,
+    HEADER,
+  ).validators([...envelopes.requests, ...envelopes.answers]);
   for (const [name, record] of declaration.records)
     if (name === "seal")
       outputs[join(root, FILES["sealed.ts"])] = new TypeScript(record, HEADER).record();

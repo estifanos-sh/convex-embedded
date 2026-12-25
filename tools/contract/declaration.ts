@@ -36,6 +36,18 @@ const codec = (record: Json): Exchange | undefined => {
   return binding;
 };
 
+const envelopes = (data: Json) => {
+  const exchange = Exchange.decode({ types: data.types, operations: {} });
+  const { requests, answers } = data;
+  if (exchange === undefined || !Array.isArray(requests) || !Array.isArray(answers)) {
+    return undefined;
+  }
+  const declared = new Set(exchange.shapes.map((shape) => shape.name));
+  const roots = [requests.map(String), answers.map(String)];
+  if (!roots.flat().every((name) => declared.has(name))) return undefined;
+  return { exchange, requests: roots[0], answers: roots[1] };
+};
+
 const surface = (surface: Json): boolean => {
   if (Object.entries(ENDPOINTS).some(([name, value]) => surface.endpoints[name] !== value)) {
     return false;
@@ -81,6 +93,7 @@ export class Declaration {
         codes: await load("EMBEDDED_ERROR_CODES", "./codes.ts"),
         refusals: await load("ADMISSION_CODES", "../lib/refusal.ts"),
         reach: await load("REACH", "./reach.ts"),
+        envelope: await load("ENVELOPE_DECLARATION", "./envelopes.ts"),
       }),
     );
     if (typeof data.surface === "object" && data.surface !== null) {
@@ -122,7 +135,8 @@ export class Declaration {
         ) &&
         Digests.decode(data.digest) !== undefined &&
         Exchange.decode(data.binding) !== undefined &&
-        Object.keys(RECORDS).every((name) => codec(data[name]) !== undefined);
+        Object.keys(RECORDS).every((name) => codec(data[name]) !== undefined) &&
+        envelopes(data.envelope) !== undefined;
       return valid ? new Declaration(data) : undefined;
     } catch {
       return undefined;
@@ -166,6 +180,13 @@ export class Declaration {
       if (binding === undefined) throw new Error(`${PATH}: not a valid ${name} declaration`);
       return [name, binding];
     });
+  }
+
+  /** The declared envelopes: their types, and those a device writes and reads. */
+  get envelopes() {
+    const declared = envelopes(this.data.envelope);
+    if (declared === undefined) throw new Error(`${PATH}: not a valid envelope declaration`);
+    return declared;
   }
 
   get digests(): Digests {

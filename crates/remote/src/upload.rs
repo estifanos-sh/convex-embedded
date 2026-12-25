@@ -2,10 +2,9 @@ use storage::{Epoch, PendingUpload};
 
 use crate::{
     RemoteError, RemoteResult,
-    codec::Object,
+    envelope::PushRequest,
     fields::Spans,
     push::{ReplicaId, RuntimeWireIdentity, epoch},
-    sync::Returned,
 };
 
 /// docs/spec/files/upload.yaml, Reserve, Bind
@@ -79,68 +78,36 @@ pub(crate) struct Upload<'a> {
 
 impl Upload<'_> {
     /// docs/spec/fields/sealed.yaml, Stated
-    pub(crate) fn reserve(&self, handle: Option<String>) -> RemoteResult<crate::ConvexArgs> {
-        const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
-        if !(0..=MAX_SAFE_INTEGER).contains(&self.pending.size) {
-            return Err(RemoteError::protocol(
-                "pending upload size must be a nonnegative safe integer",
-            ));
+    pub(crate) fn reserve(&self, handle: Option<&str>) -> RemoteResult<crate::ConvexArgs> {
+        const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+        let size = u64::try_from(self.pending.size)
+            .ok()
+            .filter(|size| *size <= MAX_SAFE_INTEGER)
+            .ok_or_else(|| {
+                RemoteError::protocol("pending upload size must be a nonnegative safe integer")
+            })?;
+        Ok(PushRequest::Upload {
+            replica_id: self.replica.as_str(),
+            local_storage_id: &self.pending.local_storage_id,
+            partition: self.partition,
+            sha256: &self.pending.sha256,
+            size,
+            sealed: handle,
+            contract: &self.runtime.contract_id,
+            epoch: epoch(self.epoch),
         }
-        Ok(self
-            .object("upload")
-            .text("sha256", &self.pending.sha256)
-            .number("size", self.pending.size)
-            .value(
-                "sealed",
-                handle.map_or(::value::Value::Boolean(false), ::value::Value::String),
-            )
-            .request())
+        .args())
     }
 
     pub(crate) fn bind(&self, storage_id: &str) -> crate::ConvexArgs {
-        self.object("uploaded")
-            .text("storageId", storage_id)
-            .request()
-    }
-
-    fn object(&self, kind: &str) -> Object {
-        Object::default()
-            .text("kind", kind)
-            .text("replicaId", self.replica.as_str())
-            .text("localStorageId", &self.pending.local_storage_id)
-            .text("partition", self.partition)
-            .text("contract", &self.runtime.contract_id)
-            .value("epoch", epoch(self.epoch))
-    }
-}
-
-/// docs/spec/files/upload.yaml, Reserve, Answer, Partitioned
-pub(crate) enum Reservation {
-    Url(String),
-    /// docs/spec/files/upload.yaml, Bind
-    Bound(String),
-    /// docs/spec/files/upload.yaml, Partitioned
-    Unbound,
-}
-
-impl Reservation {
-    pub(crate) fn decode(value: &Returned) -> RemoteResult<Self> {
-        let fields = Spans::exact(
-            value.bytes(),
-            "upload reservation",
-            &["uploadUrl", "storageId", "unbound"],
-        )?;
-        match (
-            fields.present_string("uploadUrl")?,
-            fields.present_string("storageId")?,
-            fields.optional_boolean("unbound")?,
-        ) {
-            (Some(url), None, None) => Ok(Self::Url(url)),
-            (None, Some(storage_id), None) => Ok(Self::Bound(storage_id)),
-            (None, None, Some(true)) => Ok(Self::Unbound),
-            _ => Err(RemoteError::protocol(
-                "upload reservation must answer one of uploadUrl, storageId, or unbound",
-            )),
+        PushRequest::Uploaded {
+            replica_id: self.replica.as_str(),
+            local_storage_id: &self.pending.local_storage_id,
+            partition: self.partition,
+            storage_id,
+            contract: &self.runtime.contract_id,
+            epoch: epoch(self.epoch),
         }
+        .args()
     }
 }

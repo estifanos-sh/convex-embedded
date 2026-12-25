@@ -1,0 +1,92 @@
+import type { Wire } from "../../../../docs/spec/sync/contracts.yaml";
+import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
+import type { Begin } from "../../../../docs/spec/sync/reset.md";
+import type { Forward } from "../../../../docs/spec/sync/push.yaml";
+import type { Barrier } from "../../../../docs/spec/mutations/online.yaml";
+import type { Members } from "../../../../docs/spec/sync/peers.yaml";
+import type { Reserve, Bind, Partitioned } from "../../../../docs/spec/files/upload.yaml";
+
+/** {@link Wire}, {@link Seeded}, {@link Begin}, {@link Forward}, {@link Barrier}, {@link Members}, {@link Reserve}, {@link Bind}, {@link Partitioned} */
+export const ENVELOPE_DECLARATION = {
+  requests: ["PushRequest"],
+  answers: ["UploadAnswer", "OpenAnswer"],
+  types: {
+    Barred: { values: ["sealed", "unheld", "limit"] },
+    Seeded: {
+      fields: {
+        table: "str",
+        rowId: "str",
+        field: "str",
+        digest: "str",
+        cap: "str?",
+        upTo: "i64?",
+      },
+    },
+    PushRequest: {
+      tag: "kind",
+      variants: {
+        upload: {
+          replicaId: "str",
+          localStorageId: "str",
+          partition: "str",
+          sha256: "str",
+          size: "u64",
+          sealed: "strOrFalse",
+          contract: "str",
+          epoch: "strOrNull",
+        },
+        uploaded: {
+          replicaId: "str",
+          localStorageId: "str",
+          partition: "str",
+          storageId: "str",
+          contract: "str",
+          epoch: "strOrNull",
+        },
+        open: { contract: "str", epoch: "strOrNull", fields: "Seeded[]" },
+        reset: { contract: "str" },
+        directory: {
+          contract: "str",
+          replicaId: "str",
+          key: "bytes",
+          relay: "str?",
+          proof: "bytes",
+          published: "bytes",
+        },
+        // docs/spec/storage/outbox.md, Twice
+        refuse: {
+          replicaId: "str",
+          mutationId: "str",
+          next: "u64?",
+          partition: "str",
+          replicaRoot: "str?",
+          contract: "str",
+          refusal: "Barred",
+        },
+        forward: {
+          replicaId: "str",
+          mutationId: "str",
+          next: "u64?",
+          partition: "str",
+          replicaRoot: "str?",
+          contract: "str",
+          // docs/spec/fields/base.yaml, Restart
+          crossed: "bool",
+          // docs/spec/sync/reset.md, Pushed
+          epoch: "strOrNull",
+          functionName: "str",
+          args: "value",
+        },
+      },
+    },
+    UploadAnswer: {
+      variants: {
+        url: { uploadUrl: "str" },
+        stored: { storageId: "str" },
+        unbound: { unbound: "true" },
+      },
+    },
+    Grant: { fields: { field: "str", cap: "str", upTo: "i64" } },
+    OpenAnswer: { fields: { fields: "Grant[]" } },
+  },
+} as const;

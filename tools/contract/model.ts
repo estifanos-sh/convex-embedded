@@ -25,6 +25,9 @@ const SCALARS = new Set([
   "b48",
   "b64",
   "b112",
+  "true",
+  "strOrNull",
+  "strOrFalse",
 ]);
 const SUFFIXES: Array<[string, "list" | "map" | "option"]> = [
   ["[]", "list"],
@@ -40,6 +43,8 @@ const SUFFIXES: Array<[string, "list" | "map" | "option"]> = [
  * is a `str` holding a document id, one a device minted encoded as its table and sixteen bytes.
  * `encoded` is a `value` on the wire that Rust holds as its encoding (`value::Encoded`) rather than
  * a tree.
+ * `true`, `strOrNull` and `strOrFalse` are an envelope's literal and its strings that may be
+ * `null` or `false`; no binary codec writes them.
  * `b8` to `b112` are that many bytes with no length before them: a key, digest, nonce or
  * signature of a frozen layout, which Rust holds as an array.
  */
@@ -127,7 +132,9 @@ export class Shape {
         if (fields === undefined) return undefined;
         variants.push([variant, fields]);
       }
-      return variants.length > 0 ? new Shape(name, { tag: String(data.tag), variants }) : undefined;
+      return variants.length > 0
+        ? new Shape(name, { tag: typeof data.tag === "string" ? data.tag : "", variants })
+        : undefined;
     }
     const fields = members(data.fields);
     return fields !== undefined && fields.length > 0 ? new Shape(name, { fields }) : undefined;

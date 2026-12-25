@@ -730,6 +730,154 @@ export class Rust {
     );
   }
 
+  /** The type of an envelope's field: borrowed where the device writes it, owned where it reads. */
+  enveloped(expression: Expression, written: boolean): string {
+    const { kind, name } = expression;
+    if (kind === "list") return `Vec<${this.enveloped(expression.wrapped, written)}>`;
+    if (kind === "option") return `Option<${this.enveloped(expression.wrapped, written)}>`;
+    if (kind === "named") return `${name}${written && this.#borrowing(name) ? "<'a>" : ""}`;
+    if (name === "str") return written ? "&'a str" : "String";
+    if (name === "bytes") return written ? "&'a [u8]" : "Vec<u8>";
+    return name === "strOrNull" || name === "strOrFalse" ? "Option<&'a str>" : TYPES[name];
+  }
+
+  #borrowing(name: string): boolean {
+    const roots = [new Expression("named", name)];
+    const reached = this.binding.reached(roots);
+    return this.binding.shapes.some(
+      (shape) =>
+        reached.has(shape.name) &&
+        shape.expressions.some((e) => [...e.scalars].some((scalar) => /^(str|bytes)/.test(scalar))),
+    );
+  }
+
+  /** The writers of each envelope the device sends, in Convex values. */
+  #written(shape: Shape): string {
+    const lifetime = this.#borrowing(shape.name) ? "<'a>" : "";
+    const anonymous = lifetime && "<'_>";
+    const wire = (body: string): string =>
+      `impl Wire for ${shape.name}${anonymous} {\nfn wire(self) -> Value {\n${body}\n}\n}\n`;
+    const inserted = (fields: Fields, of: string): string =>
+      fields
+        .map(([name, e]) => {
+          const held = `${of}${this.field(name)}`;
+          const method = e.kind === "option" ? "optional" : "field";
+          const value =
+            e.name === "strOrFalse" ? `${held}.map_or(Value::Boolean(false), Wire::wire)` : held;
+          return `.${method}("${name}", ${value})`;
+        })
+        .join("");
+    const members = (fields: Fields, prefix: string): string =>
+      fields
+        .map(([name, e]) => `${prefix}${this.field(name)}: ${this.enveloped(e, true)},`)
+        .join("");
+    if (shape.kind === "enum") {
+      const declared = this.enum(shape, false, false).replace(/pub (enum|fn)/g, "pub(crate) $1");
+      return declared + wire("self.text().wire()");
+    }
+    if (shape.kind === "struct") {
+      return (
+        `pub(crate) struct ${shape.name}${lifetime} {${members(shape.fields, "pub(crate) ")}}\n` +
+        wire(`Object::default()${inserted(shape.fields, "self.")}.finish()`)
+      );
+    }
+    const variants = shape.variants
+      .map(([name, fields]) => `${pascal(name)} {${members(fields, "")}},`)
+      .join("");
+    const arms = shape.variants
+      .map(
+        ([name, fields]) =>
+          `Self::${pascal(name)}${this.bind(fields)} => Object::default()` +
+          `.text("${shape.tag}", "${name}")${inserted(fields, "")}.request(),`,
+      )
+      .join("\n");
+    return (
+      `pub(crate) enum ${shape.name}${lifetime} {${variants}}\n` +
+      `impl ${shape.name}${anonymous} {\n` +
+      "/// The mutation's arguments, the envelope as their `request`.\n" +
+      `pub(crate) fn args(self) -> ConvexArgs {\nmatch self {\n${arms}\n}\n}\n}\n`
+    );
+  }
+
+  /** The reader of each envelope the device is answered; an untagged union's variant is told by
+   * its first field. */
+  #answered(shape: Shape): string {
+    const spoken = snake(camel(shape.name)).replaceAll("_", " ");
+    const methods: Record<string, string> = { str: "string", i64: "integer" };
+    const kept = (fields: Fields): Fields => fields.filter(([, e]) => e.name !== "true");
+    const built = (fields: Fields, named: string): [string, string] => {
+      const checks = fields
+        .filter(([, e]) => e.name === "true")
+        .map(([name]) => `fields.truth("${name}")?;\n`);
+      const values = kept(fields).map(([name, e]) => {
+        const method = methods[e.name];
+        if (e.kind === "scalar" && method !== undefined) {
+          return `${this.field(name)}: fields.${method}("${name}")?,`;
+        }
+        if (e.kind !== "list") throw new Error(`${shape.name}.${name}: no envelope reader`);
+        return (
+          `${this.field(name)}: fields.array("${name}")?.map(${e.wrapped.name}::decode)` +
+          ".collect::<RemoteResult<_>>()?,"
+        );
+      });
+      const literal = values.length > 0 ? ` { ${values.join("")} }` : "";
+      return [checks.join(""), `Ok(Self${named}${literal})`];
+    };
+    const only = (fields: Fields): string =>
+      `fields.only(&[${fields.map(([name]) => `"${name}"`).join(",")}])?;\n`;
+    const decode = (body: string): string =>
+      `impl ${shape.name} {\npub(crate) fn decode(bytes: &[u8]) -> RemoteResult<Self> {\n` +
+      `let fields = Spans::open(bytes, "${spoken}")?;\n${body}\n}\n}\n`;
+    const members = (fields: Fields, prefix: string): string =>
+      kept(fields)
+        .map(([name, e]) => `${prefix}${this.field(name)}: ${this.enveloped(e, false)},`)
+        .join("");
+    if (shape.kind === "struct") {
+      return (
+        `pub(crate) struct ${shape.name} {${members(shape.fields, "pub(crate) ")}}\n` +
+        decode(only(shape.fields) + built(shape.fields, "").join(""))
+      );
+    }
+    if (shape.kind !== "union") throw new Error(`${shape.name}: no envelope reader`);
+    const variants = shape.variants.map(([name, fields]) => {
+      const held = members(fields, "");
+      return `${pascal(name)}${held && ` {${held}}`},`;
+    });
+    const arms = shape.variants.map(([name, fields]) => {
+      const [checks, value] = built(fields, `::${pascal(name)}`);
+      return (
+        `if fields.present("${fields[0]?.[0]}").is_some() {\n${only(fields)}` +
+        `${checks}return ${value};\n}\n`
+      );
+    });
+    return (
+      `pub(crate) enum ${shape.name} {${variants.join("")}}\n` +
+      decode(`${arms.join("")}Err(RemoteError::protocol("${spoken} is none of its shapes"))`)
+    );
+  }
+
+  /** The envelopes' module: a writer of each of `requests`, a reader of each of `answers`. */
+  envelopes(requests: readonly string[], answers: readonly string[]): string {
+    const reached = (roots: readonly string[]): Set<string> =>
+      this.binding.reached(roots.map((name) => new Expression("named", name)));
+    const written = reached(requests);
+    const read = reached(answers);
+    const body = this.binding.shapes.flatMap((shape) => {
+      if (written.has(shape.name) && read.has(shape.name)) {
+        throw new Error(`${shape.name} is both written and read`);
+      }
+      if (written.has(shape.name)) return [this.#written(shape)];
+      return read.has(shape.name) ? [this.#answered(shape)] : [];
+    });
+    return (
+      this.header +
+      '#![allow(clippy::too_many_lines, reason = "one arm per declared variant")]\n\n' +
+      "use crate::{\n    ConvexArgs, RemoteError, RemoteResult,\n" +
+      "    codec::{Object, Wire},\n    fields::Spans,\n    sync::Value,\n};\n\n" +
+      body.join("\n")
+    );
+  }
+
   /**
    * Whether a store operation answers bytes or nothing. Its handler writes its whole reply into
    * the buffer it is handed, the head (`Reply::head`) and then the bytes, read in place where they

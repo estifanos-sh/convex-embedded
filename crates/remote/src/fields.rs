@@ -288,6 +288,15 @@ impl<'a> Spans<'a> {
     }
 
     /// docs/spec/sync/link.yaml, Decoded
+    pub(crate) fn truth(&self, name: &str) -> RemoteResult<()> {
+        if self.boolean(name)? {
+            Ok(())
+        } else {
+            Err(self.invalid(name, "true"))
+        }
+    }
+
+    /// docs/spec/sync/link.yaml, Decoded
     pub(crate) fn optional_boolean(&self, name: &str) -> RemoteResult<Option<bool>> {
         match self.optional(name).map(<[u8]>::first) {
             None => Ok(None),

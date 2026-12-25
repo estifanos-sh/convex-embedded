@@ -1,6 +1,7 @@
 import { type Infer, type Value, v } from "convex/values";
 import { budgetValidator } from "./nest";
 import { cellValidator } from "./watched";
+import { barredValidator } from "./envelopes";
 
 import { hostedError } from "../lib/error";
 import { Minted } from "../lib/minted";
@@ -1080,8 +1081,6 @@ export const forwardedValidator = () => v.object({ value: v.any() });
 export type Forwarded = Infer<ReturnType<typeof forwardedValidator>>;
 
 /** docs/spec/mutations/online.yaml, Barrier */
-export const barredValidator = () =>
-  v.union(v.literal("sealed"), v.literal("unheld"), v.literal("limit"));
 export type Barred = Infer<ReturnType<typeof barredValidator>>;
 
 /** docs/spec/storage/outbox.md, Twice; docs/spec/mutations/online.yaml, Barrier */

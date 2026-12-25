@@ -14,10 +14,12 @@ use super::{
     session::{Session, function_result_error},
 };
 use crate::{
-    RemoteError, RemoteResult, RemoteTick, protocol,
+    RemoteError, RemoteResult, RemoteTick,
+    envelope::UploadAnswer,
+    protocol,
     push::ReplicaId,
     sync::{FunctionResult, Returned, Value},
-    upload::{RemoteUploadReceipt, RemoteUploadReply, RemoteUploadRequest, Reservation, Upload},
+    upload::{RemoteUploadReceipt, RemoteUploadReply, RemoteUploadRequest, Upload},
 };
 
 /// docs/spec/files/upload.yaml, Orphan
@@ -233,7 +235,7 @@ impl Uploads {
                 let upload = upload.clone();
                 let (content, pass) = (*content, *pass);
                 let reserved = match Self::classify(result) {
-                    Ok(Answer::Value(reserved)) => Reservation::decode(&reserved).map(Some),
+                    Ok(Answer::Value(reserved)) => UploadAnswer::decode(reserved.bytes()).map(Some),
                     Ok(Answer::Refused(error) | Answer::Rejected(error)) => {
                         tick.diagnostic(error.cause());
                         Ok(None)
@@ -241,14 +243,14 @@ impl Uploads {
                     Err(error) => Err(error),
                 };
                 match reserved {
-                    Ok(Some(Reservation::Bound(storage_id))) => {
+                    Ok(Some(UploadAnswer::Stored { storage_id })) => {
                         self.complete(session, tick, &upload, storage_id, "reserved")?;
                     }
-                    Ok(Some(Reservation::Unbound)) => {
+                    Ok(Some(UploadAnswer::Unbound)) => {
                         self.unbind(session, &upload, pass)?;
                         return Ok(());
                     }
-                    Ok(Some(Reservation::Url(upload_url))) => {
+                    Ok(Some(UploadAnswer::Url { upload_url })) => {
                         if let Some(claim) = Self::claimed(session, &upload)? {
                             self.post(session, upload, content, upload_url, claim, pass)?;
                             return Ok(());
@@ -455,7 +457,7 @@ impl Uploads {
                         runtime: &session.config.runtime,
                         epoch: &session.read_epoch()?,
                     }
-                    .reserve(handle);
+                    .reserve(handle.as_deref());
                     match request {
                         Ok(request) => {
                             session.mutation(
@@ -748,13 +750,13 @@ impl Uploads {
         result: FunctionResult,
     ) -> RemoteResult<Bind> {
         match Self::classify(result)? {
-            Answer::Value(bound) => match Reservation::decode(&bound)? {
-                Reservation::Bound(storage_id) => {
+            Answer::Value(bound) => match UploadAnswer::decode(bound.bytes())? {
+                UploadAnswer::Stored { storage_id } => {
                     self.complete(session, tick, upload, storage_id, "posted")?;
                     Ok(Bind::Ended)
                 }
-                Reservation::Unbound => Ok(Bind::Unbound),
-                Reservation::Url(_) => Err(RemoteError::protocol(
+                UploadAnswer::Unbound => Ok(Bind::Unbound),
+                UploadAnswer::Url { .. } => Err(RemoteError::protocol(
                     "upload binding must answer storageId or unbound",
                 )),
             },

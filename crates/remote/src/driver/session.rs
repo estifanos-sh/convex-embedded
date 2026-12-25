@@ -18,8 +18,8 @@ use super::{
 use crate::{
     ConvexArgs, RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
     chunk::TransitionChunkDecoder,
-    codec::Object,
     config::{EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, RemoteConfig, RemoteFunction},
+    envelope::PushRequest,
     held::Code,
     protocol,
     push::{CAPABILITY_REFUSALS, ReplicaId},
@@ -1667,10 +1667,10 @@ impl Session {
 
     /// docs/spec/sync/remote.yaml, Resets
     pub(crate) fn reset(&mut self) -> RemoteResult<()> {
-        let args = Object::default()
-            .text("kind", "reset")
-            .text("contract", &self.config.runtime.contract_id)
-            .request();
+        let args = PushRequest::Reset {
+            contract: &self.config.runtime.contract_id,
+        }
+        .args();
         self.mutation(Waiter::Reset, protocol::push_function()?, args)?;
         Ok(())
     }

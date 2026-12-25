@@ -195,16 +195,6 @@ fn held<'a>(
         .collect())
 }
 
-/// docs/spec/fields/log.yaml, Feed
-pub(crate) fn decode_grant(value: &[u8]) -> RemoteResult<(String, String, i64)> {
-    let grant = Spans::exact(value, "field capability", &["field", "cap", "upTo"])?;
-    Ok((
-        grant.string("field")?,
-        grant.string("cap")?,
-        grant.integer("upTo")?,
-    ))
-}
-
 /// docs/spec/sync/link.yaml, Decoded
 fn text(item: &[u8], what: &'static str) -> RemoteResult<String> {
     match Value::decode(item) {

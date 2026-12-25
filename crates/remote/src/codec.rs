@@ -29,6 +29,60 @@ impl Number {
 }
 
 /// docs/spec/sync/link.yaml, Written
+pub(crate) trait Wire {
+    fn wire(self) -> Value;
+}
+
+impl Wire for Value {
+    fn wire(self) -> Value {
+        self
+    }
+}
+
+impl Wire for &str {
+    fn wire(self) -> Value {
+        Value::String(self.to_owned())
+    }
+}
+
+/// docs/spec/sync/link.yaml, Written
+impl Wire for Option<&str> {
+    fn wire(self) -> Value {
+        self.map_or(Value::Null, Wire::wire)
+    }
+}
+
+impl Wire for &[u8] {
+    fn wire(self) -> Value {
+        Value::Bytes(self.to_vec())
+    }
+}
+
+impl Wire for bool {
+    fn wire(self) -> Value {
+        Value::Boolean(self)
+    }
+}
+
+impl Wire for u64 {
+    fn wire(self) -> Value {
+        crate::push::count(self)
+    }
+}
+
+impl Wire for i64 {
+    fn wire(self) -> Value {
+        Value::Int64(self)
+    }
+}
+
+impl<T: Wire> Wire for Vec<T> {
+    fn wire(self) -> Value {
+        Value::Array(self.into_iter().map(Wire::wire).collect())
+    }
+}
+
+/// docs/spec/sync/link.yaml, Written
 #[derive(Clone, Default)]
 pub(crate) struct Object(::value::Object);
 
@@ -37,6 +91,20 @@ impl Object {
     pub(crate) fn value(mut self, name: &str, value: Value) -> Self {
         self.0.insert(name.to_owned(), value);
         self
+    }
+
+    #[must_use]
+    pub(crate) fn field(self, name: &str, field: impl Wire) -> Self {
+        self.value(name, field.wire())
+    }
+
+    /// docs/spec/sync/link.yaml, Written
+    #[must_use]
+    pub(crate) fn optional(self, name: &str, field: Option<impl Wire>) -> Self {
+        match field {
+            Some(field) => self.field(name, field),
+            None => self,
+        }
     }
 
     #[must_use]
