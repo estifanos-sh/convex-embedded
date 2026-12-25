@@ -625,6 +625,64 @@ impl Txn<'_> {
         Ok(retained)
     }
 
+    /// docs/spec/storage/outbox.md, Rejected; docs/spec/mutations/revisions.yaml, Called
+    fn rejected_file(
+        &self,
+        settling: &super::super::revision::Subject<'_>,
+        (refused, cut): (Option<super::super::revision::Refused<'_>>, bool),
+        retained: &[crate::types::RetainedRevision],
+        now_ms: i64,
+    ) -> Result<Option<CommitResult>, StorageError> {
+        let quotes = self.queued_replayed(settling.mutation_id)?;
+        let called = match refused {
+            Some(refused) if cut || quotes.is_some() || retained.is_empty() => self
+                .replay_called(settling.mutation_id)?
+                .map(|call| (call, refused, quotes.unwrap_or(crate::Quotes::Coded))),
+            _ => None,
+        };
+        if retained.is_empty() {
+            let Some((call, refused, quotes)) = called else {
+                return Ok(None);
+            };
+            return self.called_bound(
+                (settling.mutation_id, call),
+                (refused.code(), &refused.failure(quotes)),
+            );
+        }
+        let called = called.map(|(call, ..)| (call.path, call.args));
+        self.rev_list_retained(settling, refused, (retained, called), now_ms)
+    }
+
+    /// docs/spec/storage/migration.md, Policy
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    pub(in super::super) fn cut_file(
+        &self,
+        settling: &super::super::revision::Subject<'_>,
+        now_ms: i64,
+    ) -> Result<Option<CommitResult>, StorageError> {
+        let Some(push) = settling.push(self)? else {
+            return Ok(None);
+        };
+        let rows: std::collections::BTreeSet<_> =
+            push.after_images.iter().map(Image::row).collect();
+        let mut retained = Vec::new();
+        for (table, row_id) in rows {
+            if self.store().replicated_def(table).is_ok() {
+                retained.extend(self.archive_after_image(
+                    settling.mutation_id,
+                    table,
+                    row_id,
+                    now_ms,
+                    settling,
+                )?);
+            }
+        }
+        let refused = super::super::revision::Refused::of(crate::types::Rejection::Rejected, None);
+        self.rejected_file(settling, (Some(refused), true), &retained, now_ms)
+    }
+
     #[inline(never)]
     pub(in super::super) fn remote_push_reject(
         &self,
@@ -666,30 +724,12 @@ impl Txn<'_> {
             self.origin_unmade_keep(insert.table, &insert.local_id)?;
         }
         self.held_stood(targets)?;
-        // docs/spec/storage/outbox.md, Rejected; docs/spec/mutations/revisions.yaml, Called
-        let quotes = self.queued_replayed(settlement.mutation_id)?;
-        let called = match refused {
-            Some(refused) if quotes.is_some() || reroots.is_empty() => self
-                .replay_called(settlement.mutation_id)?
-                .map(|call| (call, refused, quotes.unwrap_or(crate::Quotes::Coded))),
-            _ => None,
-        };
-        if reroots.is_empty() {
-            if let Some((call, refused, quotes)) = called {
-                committed.extend(self.called_bound(
-                    (settlement.mutation_id, call),
-                    (refused.code(), &refused.failure(quotes)),
-                )?);
-            }
-        } else {
-            let called = called.map(|(call, ..)| (call.path, call.args));
-            committed.extend(self.rev_list_retained(
-                settling,
-                refused,
-                (&reroots, called),
-                settlement.now_ms,
-            )?);
-        }
+        committed.extend(self.rejected_file(
+            settling,
+            (refused, false),
+            &reroots,
+            settlement.now_ms,
+        )?);
         for target in targets {
             self.fields_row_settled(target.table, &target.local_document_id)?;
         }

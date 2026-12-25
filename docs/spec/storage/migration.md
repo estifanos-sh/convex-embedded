@@ -43,12 +43,13 @@ store finds the rows it held.
 ## Policy
 
 Each identity's queue is cut at the first mutation the schema refuses (by placement, and after-images
-against the validator with collaborative fields optional), with what depends on it; each cut call
-stays a rejected revision, its `rejected` item carried by the cutover's commit (storage/outbox.md,
-Kept), and is settled in the outbox by the first reconcile of its partition after
-the cutover (storage/outbox.md, Reconcile), its revision writes undone there as its refusal would
-undo them, its held records leaving there each field the target
-still holds as chunks, so no such row shows its write (one the cut placed on the device
+against the validator with collaborative fields optional), with what depends on it. Each cut call
+is settled in the outbox by the first reconcile of its partition after the cutover
+(storage/outbox.md, Reconcile), whose commit keeps it as a refusal would (storage/outbox.md,
+Rejected): a `rejected` revision of each row it wrote in a table the target replicates, and the
+call with its arguments. That commit undoes its revision writes and takes its held records out of
+each field the target still holds as chunks, the row's revision holding what the write showed
+there, so no such row shows its write (one the cut placed on the device
 keeps it, the device's own row). The copy carries no held state of a field the target holds no
 more as chunks, so no record a call sent waits on a field nobody holds; its row keeps the
 view it showed. A migration that fails leaves every call live.

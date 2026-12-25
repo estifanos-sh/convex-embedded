@@ -778,9 +778,8 @@ carries a kept index naming no run of its partition, and the `gone` or `retracte
 it that no compaction has moved, so a power cut keeps the clear whole or none of it. A schema change that drops a
 table carries none, its rows staying kept as a restore keeps a row the schema no longer declares
 (Restored); a cutover carries, in its commit, the `row` item of each row the candidate holds of a
-table it declares local that the schema before replicated, and the `rejected` item of each
-revision its queue policy left `rejected` (storage/migration.md, Policy), since no commit of the
-active generation carried one; nor do a migration's copy into its candidate generation and its deletion of the replaced
+table it declares local that the schema before replicated (storage/migration.md, Policy), since no
+commit of the active generation carried one; nor do a migration's copy into its candidate generation and its deletion of the replaced
 one (storage/migration.md, Candidate, Replaced), whose rows are otherwise the rows kept, nor a restore's writes,
 since what they write is what its items hold. A key's newest item stands and every older one is
 dead, as is every item of a partition before its newest clear, of any kind, items ordering as

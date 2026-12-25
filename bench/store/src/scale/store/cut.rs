@@ -17,27 +17,31 @@ use super::{
 
 /// `notes` with a text field `body`, which the held store holds.
 pub(super) fn bodied() -> StoreSchema {
+    let notes = TableDef {
+        name: NOTES.to_owned(),
+        placement: TablePlacement::Replicated,
+        columns: Vec::new(),
+        merge_fields: vec![MergeFieldDef {
+            field: "body".to_owned(),
+            kind: MergeFieldKind::Text,
+            optional: false,
+            validator: None,
+            shape: None,
+            member: None,
+        }],
+        document: None,
+        indexes: Vec::new(),
+        search_indexes: Vec::new(),
+        vector_indexes: Vec::new(),
+        staged_vectors: Vec::new(),
+        scope: None,
+    };
     StoreSchema {
         hash: "0".repeat(64),
-        tables: vec![std::sync::Arc::new(TableDef {
-            name: NOTES.to_owned(),
-            placement: TablePlacement::Replicated,
-            columns: Vec::new(),
-            merge_fields: vec![MergeFieldDef {
-                field: "body".to_owned(),
-                kind: MergeFieldKind::Text,
-                optional: false,
-                validator: None,
-                shape: None,
-                member: None,
-            }],
-            document: None,
-            indexes: Vec::new(),
-            search_indexes: Vec::new(),
-            vector_indexes: Vec::new(),
-            staged_vectors: Vec::new(),
-            scope: None,
-        })],
+        tables: vec![
+            std::sync::Arc::new(notes),
+            crate::fixture::device::revisions(),
+        ],
     }
 }
 
@@ -68,7 +72,7 @@ pub(super) fn cutting(placed: bool) -> StoreSchema {
     ]));
     let mut notes = (*schema.tables[0]).clone();
     notes.document = Some(storage::json::text(&document));
-    schema.tables = vec![std::sync::Arc::new(notes)];
+    schema.tables[0] = std::sync::Arc::new(notes);
     schema
 }
 
@@ -129,7 +133,7 @@ pub fn cut_sent(dir: &Path, held: usize, placed: bool) -> Result<u64, StorageErr
         let mut schema = cutting(false);
         let mut notes = (*schema.tables[0]).clone();
         notes.merge_fields.clear();
-        schema.tables = vec![std::sync::Arc::new(notes)];
+        schema.tables[0] = std::sync::Arc::new(notes);
         schema
     };
     cut_over(&store, &schema)?;

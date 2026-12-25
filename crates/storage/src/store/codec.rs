@@ -77,14 +77,14 @@ pub(super) fn origin_disposition_decode(
 }
 
 /// docs/spec/storage/migration.md, Policy
-pub(super) fn cut_push(record: &OriginRecord) -> Result<Option<crate::push::Push>, StorageError> {
+pub(super) fn cut_envelope(record: &OriginRecord) -> Result<Option<Vec<u8>>, StorageError> {
     let Some(prior) = origin_disposition_decode(record)?.prior_payload else {
         return Ok(None);
     };
-    let Origin::PushEnvelope(envelope) = Origin::decode(record.kind, &prior)? else {
-        return Ok(None);
-    };
-    push_decode(record_mutation(record)?, &envelope).map(Some)
+    match Origin::decode(record.kind, &prior)? {
+        Origin::PushEnvelope(envelope) => Ok(Some(envelope)),
+        _ => Ok(None),
+    }
 }
 
 pub(super) fn origin_record_check(record: &OriginRecord) -> Result<(), StorageError> {

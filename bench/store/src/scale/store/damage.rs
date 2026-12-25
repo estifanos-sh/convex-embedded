@@ -710,7 +710,7 @@ pub(super) fn reopen(path: &str, emptied: bool) -> Result<EmbeddedStore, Storage
 pub(super) fn local() -> StoreSchema {
     let mut schema = notes();
     schema.hash = "1".repeat(64);
-    schema.tables = vec![std::sync::Arc::new(TableDef {
+    let notes = TableDef {
         name: NOTES.to_owned(),
         placement: TablePlacement::Device,
         columns: Vec::new(),
@@ -721,7 +721,11 @@ pub(super) fn local() -> StoreSchema {
         vector_indexes: Vec::new(),
         staged_vectors: Vec::new(),
         scope: None,
-    })];
+    };
+    schema.tables = vec![
+        std::sync::Arc::new(notes),
+        crate::fixture::device::revisions(),
+    ];
     schema
 }
 

@@ -12,7 +12,7 @@ use crate::outbox::{
 };
 use crate::push::Image;
 use crate::store::id::Alias;
-use crate::store::revision::REVISIONS;
+use crate::store::revision::{Left, REVISIONS, Subject};
 use crate::store::{
     CommitMutation, CommitOptions, CommitSource, DocWrite, FileMetadata, IdMap, IdMappingContent,
     ORIGIN_FLAGS_NONE, StorageError, Txn, WriteBatch,
@@ -663,14 +663,28 @@ impl Txn<'_> {
         if cut.is_empty() {
             return Ok(Vec::new());
         }
-        let (ids, records): (Vec<String>, Vec<_>) = cut.into_iter().unzip();
-        self.held_cut(&ids)?;
-        let now_ms = crate::clock::millis(self.store().clock.lock().next());
-        let mut pushes = Vec::with_capacity(records.len());
-        for record in &records {
-            pushes.extend(crate::store::cut_push(record)?);
+        let mut ids = Vec::with_capacity(cut.len());
+        let (mut pushes, mut envelopes) = (Vec::new(), Vec::new());
+        for (id, record) in cut {
+            if let Some(envelope) = crate::store::cut_envelope(&record)? {
+                pushes.push(self.queued_pushed(&id, &envelope)?);
+                envelopes.push(envelope);
+            }
+            ids.push(id);
         }
-        let undone = self.rev_cut(&pushes, now_ms)?;
+        let mut shows = self.held_cut(&ids)?;
+        let now_ms = crate::clock::millis(self.store().clock.lock().next());
+        let mut undone = self.rev_cut(&pushes, now_ms)?;
+        for (push, envelope) in pushes.into_iter().zip(envelopes) {
+            let mutation_id = push.mutation_id.clone();
+            let view = crate::store::codec::push_view(&envelope)?;
+            let whole = std::cell::OnceCell::from(push);
+            let mut settling = Subject::new(&mutation_id, Some((&envelope, &view)), &whole);
+            settling.left = Left::new(shows.remove(&mutation_id).unwrap_or_default());
+            if let Some(filed) = self.cut_file(&settling, now_ms)? {
+                undone.extend(filed.rows);
+            }
+        }
         for id in ids {
             self.driver.outbox_stage(Frame::Settled(id))?;
         }

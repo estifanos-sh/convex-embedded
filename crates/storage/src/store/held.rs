@@ -97,6 +97,9 @@ pub struct Rejected {
     pub archived: Archived,
 }
 
+// docs/spec/mutations/revisions.yaml, AfterImage
+pub(crate) type CutImages = rustc_hash::FxHashMap<String, Vec<((String, String, String), Value)>>;
+
 /// docs/spec/fields/held.yaml, Unborn
 #[derive(Debug, Default)]
 pub struct Passed {
@@ -1215,7 +1218,8 @@ impl Txn<'_> {
 
 impl Txn<'_> {
     /// docs/spec/storage/migration.md, Policy
-    pub(crate) fn held_cut(&self, cut: &[String]) -> Result<Written, StorageError> {
+    // docs/spec/mutations/revisions.yaml, AfterImage
+    pub(crate) fn held_cut(&self, cut: &[String]) -> Result<CutImages, StorageError> {
         let cut: rustc_hash::FxHashSet<&str> = cut.iter().map(String::as_str).collect();
         let holding: Vec<(String, HeldPlace)> = {
             let holds = self.holds()?;
@@ -1239,23 +1243,34 @@ impl Txn<'_> {
                 names.push(name);
             }
         }
+        let mut shows = CutImages::default();
         if names.is_empty() {
-            return Ok(Written::default());
+            return Ok(shows);
         }
         self.held_with(&names, &mut |holds| {
             for name in &names {
-                let Some(field) = holds.fields.get_mut(name) else {
+                let Some((field, place)) = holds.fields.get_mut(name).zip(holds.places.get(name))
+                else {
                     continue;
                 };
-                let counters: Vec<i64> = field
-                    .recorded()
-                    .filter(|record| cut.contains(record.mutation.id.as_str()))
-                    .map(|record| record.counter)
-                    .collect();
+                let mut counters = Vec::new();
+                let mut last = BTreeMap::new();
+                for record in field.recorded() {
+                    if cut.contains(record.mutation.id.as_str()) {
+                        counters.push(record.counter);
+                        last.insert(record.mutation.id.clone(), record.counter);
+                    }
+                }
+                for (mutation_id, counter) in last {
+                    let at = (place.table.clone(), place.row.clone(), place.name.clone());
+                    let image = field.image(counter)?;
+                    shows.entry(mutation_id).or_default().push((at, image));
+                }
                 field.refuse(&counters)?;
             }
             Ok(())
-        })
+        })?;
+        Ok(shows)
     }
 
     /// docs/spec/fields/sequencer.yaml, Lag
