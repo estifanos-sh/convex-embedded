@@ -61,6 +61,7 @@ import type * as directory from "../directory.js";
 import type * as engine from "../engine.js";
 import type * as fields from "../fields.js";
 import type * as filings from "../filings.js";
+import type * as first from "../first.js";
 import type * as frames from "../frames.js";
 import type * as handles from "../handles.js";
 import type * as joined from "../joined.js";
@@ -219,6 +220,7 @@ const fullApi: ApiFromModules<{
   engine: typeof engine;
   fields: typeof fields;
   filings: typeof filings;
+  first: typeof first;
   frames: typeof frames;
   handles: typeof handles;
   joined: typeof joined;

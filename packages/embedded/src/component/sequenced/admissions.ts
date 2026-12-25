@@ -142,6 +142,12 @@ export class Admissions implements Admitted<Logged> {
     return row;
   }
 
+  /** docs/spec/fields/log.yaml, Snapshot */
+  async deployed(writer: string): Promise<number> {
+    const row = this.viewed === undefined ? await this.#merged(writer) : this.viewed.admission;
+    return row?.deployed ?? 0;
+  }
+
   capabilities(): Promise<Capabilities> {
     const stood = this.#stood;
     this.#capabilities ??= (

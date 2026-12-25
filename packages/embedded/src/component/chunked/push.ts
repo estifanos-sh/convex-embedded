@@ -18,7 +18,7 @@ import { Folds as Chunked } from "./folds";
 import { Rows } from "../../lib/rows";
 import { Head } from "./head";
 import { Judged } from "../sequenced/judged";
-import type { Admitted, Logged as Deployed } from "./log";
+import type { Admissions } from "../sequenced/admissions";
 import { type Logged, Records, writerTie } from "./records";
 import { Imprint } from "./imprint";
 import { type Snap, Snapshot, spelled } from "./snapshot";
@@ -281,7 +281,7 @@ export class Push {
   }
 
   /** {@link Born} */
-  async #open(held: Place, kind: Kind, admitted: Admitted<Deployed>): Promise<Held> {
+  async #open(held: Place, kind: Kind, admissions: Pick<Admissions, "deployed">): Promise<Held> {
     const place = { field: held.field, table: held.table, rowId: held.rowId, name: held.name };
     const checked = this.#born(place)
       ? this.#bare(held.field)
@@ -293,7 +293,7 @@ export class Push {
       writer: this.call.writer,
       digest: checked.digest,
       ops: this.#ops.get(held.field) ?? [],
-      deployed: (await admitted.admitted(this.call.writer))?.deployed ?? 0,
+      deployed: await admissions.deployed(this.call.writer),
       ...(await this.#floored(place)),
     };
     const head = await Head.open(checked.snap, asked, kind, checked.value, this.#further);
@@ -461,7 +461,7 @@ export class Push {
   async prepare(
     record: Pushed,
     hosted: (id: string) => string | undefined,
-    admitted: Admitted<Deployed>,
+    admissions: Pick<Admissions, "deployed">,
   ): Promise<Preparation> {
     const spelling = new Names(hosted);
     const prep: Prep =
@@ -485,7 +485,7 @@ export class Push {
       }
       let holding = this.#fields.get(held.field);
       if (holding === undefined) {
-        holding = await this.#open(held, kind, admitted);
+        holding = await this.#open(held, kind, admissions);
         this.#hold(holding);
       }
       // docs/spec/fields/log.yaml, Reseeded

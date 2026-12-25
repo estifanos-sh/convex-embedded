@@ -59,11 +59,12 @@ export class Stale implements Source {
   /** docs/spec/mutations/admission.yaml, Bound; {@link Ranged} */
   async begin(fields: readonly string[], metrics: TransactionMetrics): Promise<void> {
     const meter = new Meter(this.ctx);
-    let [at, room] = [0, Meter.many(metrics, Meter.READ, Meter.times(Meter.READ, 2))];
+    const reserve = Meter.times(Meter.READ, 2);
+    let [at, room] = [0, Meter.many(metrics, Meter.READ, reserve)];
     while (at < fields.length && room > 0) {
       await Promise.allSettled(fields.slice(at, at + room).map((field) => this.#store.head(field)));
       at += room;
-      if (at < fields.length) room = await meter.count(Meter.READ, {});
+      if (at < fields.length) room = await meter.count(Meter.READ, reserve);
     }
   }
 
