@@ -18,6 +18,8 @@ import { Log } from "../../src/component/chunked/log";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { Amends } from "../../src/component/sequenced/amends";
 import { Admissions } from "../../src/component/sequenced/admissions";
+import { Capabilities } from "../../src/component/sequenced/capabilities";
+import { Secret } from "../../src/component/sequenced/secret";
 import type { Frame } from "../../src/component/viewed";
 import { writerTie } from "../../src/component/chunked/records";
 import { digest } from "../../src/component/chunked/version";
@@ -376,6 +378,9 @@ interface HeldSent {
   readonly counter: number;
   readonly rows: { address: string[]; row: ArrayBuffer }[];
   readonly argument?: string;
+  /** docs/spec/fields/log.yaml, Entrusted */
+  readonly cap?: string;
+  readonly upTo?: bigint;
   readonly pair: Record<string, unknown>;
   /** docs/spec/fields/log.yaml, Removed */
   readonly emptied?: true;
@@ -2647,6 +2652,19 @@ export class Replay {
     return kind;
   }
 
+  /** The grant the deployment's page of `viewed`'s row would have handed the pushing device
+   * (docs/spec/fields/log.yaml, Entrusted; fields/disclosure.yaml, Capability). */
+  async #granted(viewed: Viewed, name: string): Promise<{ cap: string; upTo: bigint }> {
+    const seen = await viewed.field.render();
+    return await this.#store.read(this.#store.now, async (ctx) => {
+      const secret: Secret | undefined = await Reflect.apply(Secret.find, undefined, [ctx.db]);
+      if (secret === undefined) this.#fail("threw", "the deployment holds no secret to grant by");
+      const upTo = BigInt(this.#store.now);
+      const row = { table: viewed.table, rowId: viewed.rowId, name };
+      return { cap: new Capabilities(secret).cap(undefined, row, upTo, digest(seen)), upTo };
+    });
+  }
+
   /** The held field a record writing `value` over `viewed` sends, its ops then applied to the view
    * as the device applies its own pending records. */
   async #held(
@@ -2662,6 +2680,7 @@ export class Replay {
     );
     const tie = writerTie(viewed.writer);
     const { field: opened, own } = viewed;
+    const granted = bare ? {} : await this.#granted(viewed, field);
     const pair = viewed.stored
       ? { control: opened.control.version }
       : { seed: digest(viewed.seed) };
@@ -2681,6 +2700,7 @@ export class Replay {
         row: buffer(new Chunk(edited.ops).encode(Chunk.OWN, tie)),
       })),
       ...(bare ? {} : { argument: "value" }),
+      ...granted,
       pair,
       ...(equalValues(value, emptyValue(opened.kind) ?? null) ? { emptied: true as const } : {}),
     };
