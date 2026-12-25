@@ -421,8 +421,8 @@ impl Txn<'_> {
             }
             // docs/spec/mutations/revisions.yaml, Refused
             if archive.refused.is_some() {
-                let place = match row.get("scope") {
-                    Some(value::Value::String(scope)) => scope.clone(),
+                let place = match row.get("scope").or_else(|| row.get("rowId")) {
+                    Some(value::Value::String(place)) => place.clone(),
                     _ => revision.local_document_id.clone(),
                 };
                 row.insert("place".to_owned(), value::Value::String(place.clone()));
@@ -1109,7 +1109,11 @@ impl Txn<'_> {
         // docs/spec/mutations/revisions.yaml, Called
         row.insert("subject".to_owned(), text("row"));
         row.insert("table".to_owned(), text(table));
-        row.insert("rowId".to_owned(), text(local_id));
+        // docs/spec/storage/outbox.md, Rejected
+        row.insert(
+            "rowId".to_owned(),
+            text(&self.rowed(table, local_id)?.filed),
+        );
         row.insert("origin".to_owned(), text(origin));
         row.insert("status".to_owned(), text("retained"));
         row.insert("createdAt".to_owned(), value::Value::Float64(archive.time));
