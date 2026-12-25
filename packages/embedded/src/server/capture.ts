@@ -620,8 +620,8 @@ export class Capture implements HostedReader {
 
   /** {@link Audience}, {@link File} */
   async attached(): Promise<void> {
-    for (const { table, rowId, field, seen } of this.priors) {
-      const held = seen?.held;
+    for (const { table, rowId, field, named } of this.priors) {
+      const held = named?.held;
       const declared = this.installation.sealed.get(table)?.get(field);
       if (held === undefined || declared === undefined || !Capture.filed(declared.validator))
         continue;
