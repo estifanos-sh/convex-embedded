@@ -3805,8 +3805,10 @@ impl Rooms {
     fn unbindable(&self, at: usize, (tab, own): (bool, bool)) -> BTreeSet<u32> {
         self.pending
             .iter()
+            // docs/spec/runtime/kernel.yaml, Gated
             .filter(|pending| {
                 pending.at == at
+                    && laid(&pending.name)
                     && matches!(pending.bind, Bind::Unread(_))
                     && if pending.tabbed { tab } else { own }
             })
