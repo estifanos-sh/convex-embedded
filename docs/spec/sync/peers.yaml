@@ -582,10 +582,10 @@ Overlaid:
 Unseated:
   rule: >-
     A device whose key slot read failed (runtime/kernel.yaml, Slotted) seats no room, so at the
-    failure, and at each later landing that names it, a row under a room's render shows its landed
-    copy under this device's queued plain writes and carries no render; a withheld row, and a row
-    with no landed copy under a queued patch, keep theirs, and the room's stored state stays for the
-    next seating.
+    failure, and at each later landing that names it, a row under a room's render leaves it: its
+    plain fields show the landed copy under this device's queued writes, and a collaborative field
+    keeps what the store holds; a withheld row, and a row with no landed copy under a queued patch,
+    stay under it, and the room's stored state stays for the next seating.
   from: [Overlaid, principles.NoLoss]
   lean:
     - Embedded.RoomUnseated.lifts_shows
