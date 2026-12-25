@@ -3488,19 +3488,25 @@ impl Rooms {
             && self.written(&then).as_ref() == Some(&self.space)
         {
             expect = expect.forbidden();
-            // A viewer's insert is refused, so a call naming the page it made maps no id
-            // (docs/spec/runtime/kernel.yaml, Mapped).
-            if let Then::Title { page, .. } | Then::Trash { page } = then
-                && let Some(made) = self.pages.get(page).and_then(|made| made.id.as_str())
-                && self.world.socket.rejected()?.iter().any(|record| {
-                    record["path"] == "pages:create"
-                        && record["inserts"]
-                            .as_array()
-                            .is_some_and(|rows| rows.iter().any(|row| row.as_str() == Some(made)))
-                })
-            {
-                expect = expect.unmapped();
+        }
+        // A refused insert maps no id, so a call naming the page it would have made fails
+        // (docs/spec/runtime/kernel.yaml, Mapped).
+        let named = match &then {
+            Then::Title { page, .. } | Then::Trash { page } => {
+                self.pages.get(*page).and_then(|made| made.id.as_str())
             }
+            Then::Visited { page, .. } => Some(page.as_str()),
+            _ => None,
+        };
+        if let Some(made) = named
+            && self.world.socket.rejected()?.iter().any(|record| {
+                record["path"] == "pages:create"
+                    && record["inserts"]
+                        .as_array()
+                        .is_some_and(|rows| rows.iter().any(|row| row.as_str() == Some(made)))
+            })
+        {
+            expect = expect.unmapped();
         }
         let (failure, threw) = match answer {
             CoreAnswer::Returned { value } => {
