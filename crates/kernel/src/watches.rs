@@ -506,8 +506,8 @@ impl Watches {
         // docs/spec/runtime/dispatch.yaml, Pinned
         let holds = matches!(shown, hosted::Shown::Owed) || awaits && self.holds(watch, &shown);
         // docs/spec/mutations/settlement.yaml, Answered
-        let owes = holds || awaits && !barred && self.answers_later(watch, &shown);
-        self.hold(watch, owes || matches!(shown, hosted::Shown::Kept));
+        let owes = self.owes(watch, &shown, (holds, awaits && !barred));
+        self.hold(watch, holds || owes || matches!(shown, hosted::Shown::Kept));
         if !holds {
             if self.stalled(watch) {
                 self.late.insert(watch);
@@ -515,6 +515,8 @@ impl Watches {
                 let publication = self.publication(watch, signed(self.version), (shown, ran));
                 outbox.answer((&self.store, &mut *broken), watch, (publication, owes));
             }
+        } else if !owes {
+            outbox.pay((&self.store, broken), watch);
         }
         self.report(outbox);
         None

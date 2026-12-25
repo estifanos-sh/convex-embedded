@@ -178,12 +178,18 @@ impl Watches {
     }
 
     /// docs/spec/mutations/settlement.yaml, Answered; docs/spec/storage/outbox.md, Hidden
-    pub(in super::super) fn answers_later(&self, watch: Watch, shown: &Shown) -> bool {
-        self.loads(watch, shown)
-            && self
-                .watched
-                .get(&watch)
-                .is_some_and(|entry| !self.hides(&entry.reads))
+    pub(in super::super) fn owes(
+        &self,
+        watch: Watch,
+        shown: &Shown,
+        (holds, first): (bool, bool),
+    ) -> bool {
+        matches!(shown, Shown::Owed)
+            || (holds || first && self.loads(watch, shown))
+                && self
+                    .watched
+                    .get(&watch)
+                    .is_some_and(|entry| !self.hides(&entry.reads))
     }
 
     /// docs/spec/queries/watches.yaml, Holds
