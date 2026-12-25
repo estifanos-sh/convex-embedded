@@ -604,15 +604,19 @@ impl Keys {
     ) -> Result<Option<Barred>, StorageError> {
         // docs/spec/storage/outbox.md, Seals
         for (root, (table, row)) in &self.borne {
-            // docs/spec/sync/keys.yaml, Borne
-            let waits = matches!(self.signing.get(root), Some(Signed::Asked(_)))
-                || self.replayed.roots.contains_key(root);
-            if waits && unfiled_row(store, table, row)? {
+            if matches!(self.signing.get(root), Some(Signed::Asked(_)))
+                && unfiled_row(store, table, row)?
+            {
                 return Ok(Some(Barred::Every));
             }
         }
         if self.account.is_none() {
-            return Ok(None);
+            // docs/spec/storage/outbox.md, Seals
+            return Ok((self.replayed.roots.keys())
+                .filter_map(|root| queue.inserting(self.borne.get(root)?))
+                .min()
+                .and_then(|seq| u64::try_from(seq).ok())
+                .map(Barred::From));
         }
         for each in self.owed.of(&self.user) {
             if each.removed || !queue.holds(&(each.members.clone(), each.member.clone())) {
