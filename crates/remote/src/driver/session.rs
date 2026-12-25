@@ -1103,7 +1103,8 @@ impl Session {
                 base_version,
                 auth_update_attempted,
                 ..
-            } if (*auth_update_attempted == Some(false) && self.auth.unconfirmed())
+            } if matches!(self.auth, Auth::Unset)
+                || (*auth_update_attempted == Some(false) && self.auth.unconfirmed())
                 || base_version
                     .is_some_and(|base| base.saturating_add(1) < self.base.identity_version()) =>
             {

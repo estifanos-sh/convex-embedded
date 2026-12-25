@@ -142,8 +142,9 @@ Reconnect:
 
 Stale:
   rule: >-
-    An `AuthError` of a version the session moved past, or one the token update did not cause while a
-    token awaits confirmation, refuses nothing and restarts no socket.
+    An `AuthError` of a version the session moved past, one that comes while a new source's token is
+    unsent, or one the token update did not cause while a token awaits confirmation, refuses
+    nothing and restarts no socket.
   from: [principles.Convex]
 
 Refused:
