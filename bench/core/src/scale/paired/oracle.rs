@@ -10752,7 +10752,7 @@ impl Rooms {
             }
         }
         self.filed()?;
-        self.copied(&kept_refused)?;
+        self.copied(&kept_refused, &parted)?;
         let spaces = self.world.socket.rows("spaces")?;
         let held: BTreeSet<String> = spaces
             .iter()
@@ -11095,7 +11095,11 @@ impl Rooms {
     /// room's pages. The in-process deployment pages no other client, so `pages:blocks` is held
     /// by **online** instead, and a private space's sealed fields answer
     /// another client as envelopes, so its pages are held by **lost** and **online**.
-    fn copied(&mut self, kept_refused: &BTreeSet<(usize, usize)>) -> Result<(), String> {
+    fn copied(
+        &mut self,
+        kept_refused: &BTreeSet<(usize, usize)>,
+        parted: &BTreeSet<usize>,
+    ) -> Result<(), String> {
         for page in 0..self.pages.len() {
             for at in 0..DEVICES {
                 let Some(View {
@@ -11114,7 +11118,7 @@ impl Rooms {
                 {
                     continue;
                 }
-                let id = made.id.clone();
+                let (id, by) = (made.id.clone(), made.by);
                 // A missing create its maker keeps refused never landed, so no other client
                 // reads its page; its space still answers alike (docs/spec/mutations/revisions.yaml,
                 // Refused).
@@ -11135,6 +11139,15 @@ impl Rooms {
                         Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
                         _ => None,
                     };
+                    // A page queued in the partition its maker left never landed, so no client
+                    // asks the deployment for it; its maker's device, in another account, shows
+                    // none of it (Principle 6).
+                    if name == "pages:get"
+                        && parted.contains(&page)
+                        && (at != by || !matches!(shown, Some(Value::Object(_))))
+                    {
+                        continue;
+                    }
                     let deployed = self.deployed(at, name, &args)?;
                     if shown.as_ref().map(renamed) != deployed.as_ref().map(renamed) {
                         self.failed.push((
