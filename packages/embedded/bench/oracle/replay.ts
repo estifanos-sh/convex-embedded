@@ -2314,7 +2314,8 @@ export class Replay {
     at: number | undefined,
     whole = false,
   ): Promise<Map<string, string>> {
-    const held = record.held.length > 0 || this.#read(record).b !== undefined;
+    const read = this.#read(record);
+    const held = record.held.length > 0 || read.unfolded;
     const writer = Hex.encode(Writer.replica(replica).bytes);
     const inserts = record.local === undefined ? [] : [record.local];
     const request = {
@@ -2349,7 +2350,7 @@ export class Replay {
           ...(record.claims === undefined ? {} : { z: record.claims }),
           ...(record.files === undefined ? {} : { f: record.files }),
           ...(record.prepared === undefined ? {} : { v: true }),
-          ...this.#read(record),
+          ...(read.q === undefined ? {} : { q: read.q }),
         },
       ],
     };
@@ -2388,11 +2389,10 @@ export class Replay {
    * inserts, by hosted id, as `crates/remote` sends them (`q`): its own row, and every row a `count`
    * query before or after its write reads. A row a record of the call inserted, which no answer
    * named yet, goes unsent, a superset elsewhere: a row sent it did not read is handed unread.
-   * With them each held field of those rows it holds a record of that no fold folded (`b`). */
-  #read(record: Sent): {
-    q?: string;
-    b?: { table: string; rowId: string; name: string; field: string }[][];
-  } {
+   * `unfolded`: one of those rows holds a held field the record does not write that the device
+   * holds a record of no fold folded, so its call carries `held` as the device's does
+   * (`crates/remote`, `Member::Empty`). */
+  #read(record: Sent): { readonly q?: string; readonly unfolded: boolean } {
     if (
       record.name === "insert" ||
       record.name === "born" ||
@@ -2412,7 +2412,7 @@ export class Replay {
       record.name === "pin" ||
       record.name === "lay"
     )
-      return {};
+      return { unfolded: false };
     const split =
       record.name === "split" ||
       record.name === "join" ||
@@ -2430,24 +2430,12 @@ export class Replay {
       const rowId = this.#ids.get(key);
       return rowId === undefined ? [] : [{ key, table, rowId }];
     });
-    const unfolded = rows.flatMap(({ key, rowId }) =>
-      [...(this.#unfolded.get(key) ?? [])].flatMap((name) =>
-        record.held.some((each) => each.rowId === rowId && each.name === name)
-          ? []
-          : [
-              {
-                table,
-                rowId,
-                name,
-                field: Lineage.ref(table, rowId, name),
-              },
-            ],
+    const unfolded = rows.some(({ key, rowId }) =>
+      [...(this.#unfolded.get(key) ?? [])].some(
+        (name) => !record.held.some((each) => each.rowId === rowId && each.name === name),
       ),
     );
-    return {
-      ...(rows.length === 0 ? {} : { q: Packed.encode(rows) }),
-      ...(unfolded.length === 0 ? {} : { b: Paged.encode(unfolded) }),
-    };
+    return { ...(rows.length === 0 ? {} : { q: Packed.encode(rows) }), unfolded };
   }
 
   /** A record's answer: the outcome its draw expects, the model moved where it applied. */

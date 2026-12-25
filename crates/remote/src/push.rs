@@ -234,24 +234,6 @@ impl PushEnvelope {
     /// docs/spec/sync/push.yaml, Sent, Answered
     pub(crate) fn pushed(&self) -> Json<'_> {
         let mut entry = vec![("a", Json::Value(&self.args))];
-        paged(
-            &mut entry,
-            "b",
-            self.unfolded
-                .iter()
-                .map(|(table, row_id, name)| {
-                    Json::Object(vec![
-                        (
-                            "field",
-                            Json::Owned(Value::String(storage::reference(table, row_id, name))),
-                        ),
-                        ("name", Json::Text(name)),
-                        ("rowId", Json::Text(row_id)),
-                        ("table", Json::Text(table)),
-                    ])
-                })
-                .collect(),
-        );
         entry.push(("c", Json::Owned(count(self.counter))));
         listed(
             &mut entry,

@@ -105,20 +105,18 @@ export const pushedFieldValidator = () =>
   });
 export type PushedField = Infer<ReturnType<typeof pushedFieldValidator>>;
 
-/** A record's write of a field the device holds as chunks: its rows as minted at send, one a
- * container it changed by its address (root first, then `Fold.addresses` order), the argument
- * it took as its declared whole value and that argument's edit where it differs from the row, and
- * the pair its call keyed against ({@link Digested}). */
-/** A held field by its row and its reference, as a device names one it holds a record of that no
- * fold folded ({@link Batch}). */
-export const unfoldedValidator = () => v.object({ ...cellFields(), field: v.string() });
-
 /** A held field's place: its row and its name there. */
 export const cellFields = () => ({ ...rowValidator().fields, name: v.string() });
 
+/** A record's write of a field the device holds as chunks: its row, its reference
+ * (docs/spec/fields/lineage.yaml, Aliased), its rows as minted at send, one a container it changed
+ * by its address (root first, then `Fold.addresses` order), the argument it took as its declared
+ * whole value and that argument's edit where it differs from the row, and the pair its call keyed
+ * against ({@link Digested}). */
 export const heldFieldValidator = () =>
   v.object({
-    ...unfoldedValidator().fields,
+    ...cellFields(),
+    field: v.string(),
     counter: v.number(),
     rows: v.array(v.object({ address: v.array(v.string()), row: v.bytes() })),
     argument: v.optional(v.string()),
@@ -230,9 +228,6 @@ export const pushedValidator = () =>
     rows: v.optional(v.bytes()),
     /** {@link Reads}: the rows of tables holding held fields its device's run read. */
     reads: v.optional(v.array(rowValidator())),
-    /** {@link Batch}: each held field of those rows that holds a record of its device no fold
-     * folded, which the call's check reads `S` of. */
-    unfolded: v.optional(v.array(unfoldedValidator())),
     /** {@link Untyped}, {@link RefusedLaw} */
     failed: v.optional(failedValidator()),
     ...roomFramedFields(),
@@ -249,8 +244,7 @@ export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
  * `t` its time, `p` the eight-byte print of each row it wrote, `i` the id it
  * minted for each row it inserted, which names the row's table, joined by `,`, `w` its fields' rows
  * and `h` its held fields, each {@link Paged}, a held field's rows too, `d` its id paths, `e` and `u` how many functions it scheduled and upload URLs it made,
- * `f` its files, `q` the rows its run read ({@link Reads}) as one {@link Packed} string, `b` the
- * held fields of those rows that hold a record of its device no fold folded, {@link Paged}, `r` its
+ * `f` its files, `q` the rows its run read ({@link Reads}) as one {@link Packed} string, `r` its
  * revision checkpoints, `o` and `x` a stub's size and failure, `y` its room frames, `z` its claims of foreign room records, `j` the
  * sealed values its device sealed at the run's commit ({@link Image}) and `g` the roots of the
  * audience rows it inserted ({@link Borne}), `v` that it goes prepared first (docs/spec/sync/push.yaml,
@@ -283,7 +277,6 @@ export const sentValidator = () => {
     f: v.optional(pushed.files),
     r: v.optional(pushed.revisionCheckpoints),
     q: v.optional(v.string()),
-    b: v.optional(pagedValidator(unfoldedValidator())),
     o: pushed.oversize,
     x: pushed.failed,
     y: pushed.frames,
@@ -326,7 +319,6 @@ export function decodeSent(sent: SentRecord): Pushed {
     files: sent.f ?? [],
     revisionCheckpoints: sent.r ?? [],
     ...(sent.q === undefined ? {} : { reads: decodeReads(sent.q) }),
-    ...(sent.b === undefined ? {} : { unfolded: Paged.decode(sent.b) }),
     ...(sent.o === undefined ? {} : { oversize: sent.o }),
     ...(sent.x === undefined ? {} : { failed: sent.x }),
     ...(sent.y === undefined ? {} : { frames: sent.y }),
