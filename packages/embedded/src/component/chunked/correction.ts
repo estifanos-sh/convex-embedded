@@ -154,9 +154,19 @@ export class Correction {
       const item = [...address, Fold.segment(id)];
       const was = held.get(name);
       if (was !== undefined && equalValues(was, each)) return [{ kind: "unmoved", address: item }];
-      return contained.map((path) => {
+      return contained.flatMap((path): Lent[] => {
         const at = [...item, ...path];
-        return { kind: "view", address: at, view: views.view(at) };
+        const inner = new Fold(kind.item).at(path);
+        return [
+          { kind: "view", address: at, view: views.view(at) },
+          ...this.lent(
+            views,
+            inner,
+            at,
+            Fold.reached(each, path) ?? null,
+            was === undefined ? undefined : Fold.reached(was, path),
+          ),
+        ];
       });
     });
   }

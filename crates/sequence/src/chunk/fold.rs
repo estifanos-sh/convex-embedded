@@ -1232,15 +1232,9 @@ fn joined(view: &View<'_>) -> Text {
 fn identity(item: &Kind) -> Result<Identity, Error> {
     match item {
         Kind::Value => Ok(Identity::Value),
-        Kind::Map(fields)
-            if fields
-                .iter()
-                .all(|(_, inner)| inner.entries() || matches!(inner, Kind::Text | Kind::Rich)) =>
-        {
-            Ok(Identity::Id)
-        }
+        Kind::Map(_) => Ok(Identity::Id),
         _ => Err(Error::mismatch(
-            "a list or tree nested in a list item or tree node: the chunk core keys none",
+            "a list item or tree node that is neither a plain value nor an object",
         )),
     }
 }
@@ -1311,7 +1305,7 @@ impl<'a> Inner<'a> {
         written: &'w [Value],
         news: &[(ItemId, &'w Value)],
         views: &dyn Views,
-        (author, counter): ((super::key::Author, super::key::Tie), &mut i64),
+        (author, counter, born): By<'_>,
         out: &mut Vec<Edited>,
     ) -> Result<(), Error> {
         if self.contained.is_empty() {
@@ -1358,15 +1352,49 @@ impl<'a> Inner<'a> {
                 } else {
                     views.view(&address)?
                 };
-                let ops = ops_of(inner, &view, now, (author, counter, false), &mut Vec::new())?;
-                if !ops.is_empty() {
-                    out.push(Edited { address, ops });
-                }
+                edited(
+                    inner,
+                    &address,
+                    &view,
+                    now,
+                    views,
+                    (author, &mut *counter, born),
+                    out,
+                )?;
             }
         }
         Ok(())
     }
 }
+
+/// docs/spec/fields/kinds.yaml, Composed
+fn edited(
+    kind: &Kind,
+    address: &[String],
+    view: &View<'_>,
+    now: &Value,
+    views: &dyn Views,
+    (author, counter, born): By<'_>,
+    out: &mut Vec<Edited>,
+) -> Result<(), Error> {
+    let mut news = Vec::new();
+    let ops = ops_of(kind, view, now, (author, counter, born), &mut news)?;
+    if !ops.is_empty() {
+        out.push(Edited {
+            address: address.to_vec(),
+            ops,
+        });
+    }
+    if let Kind::List(item) | Kind::Tree(item) = kind
+        && let Value::Array(now) = now
+    {
+        Inner::new(item, address).diff(now, &news, views, (author, counter, born), out)?;
+    }
+    Ok(())
+}
+
+/// docs/spec/fields/merge.yaml, Born
+type By<'a> = ((super::key::Author, super::key::Tie), &'a mut i64, bool);
 
 /// docs/spec/fields/merge.yaml, Born
 pub const DICTIONARY: u32 = 1 << 31;
@@ -1374,30 +1402,31 @@ pub const DICTIONARY: u32 = 1 << 31;
 /// docs/spec/fields/merge.yaml, Born
 #[must_use]
 pub fn reserve(kind: &Kind, value: &Value) -> u32 {
-    let mut index = 0;
-    for address in addresses(kind) {
-        let Ok(Kind::List(_) | Kind::Tree(_)) = kind_at(kind, &address) else {
-            continue;
-        };
-        let items = if address.is_empty() {
-            Some(value)
-        } else {
-            reached(value, &address)
-        };
-        let Some(Value::Array(items)) = items else {
-            continue;
-        };
-        for item in items {
-            if let Some(Value::String(named)) = item.get("_id")
-                && let Some(id) = ItemId::decode(named)
-                && let super::key::Who::Index(who) = id.author.who()
-                && who + 1 < DICTIONARY
-            {
-                index = index.max(who + 1);
-            }
-        }
+    match (kind, value) {
+        (Kind::Map(fields), _) => fields
+            .iter()
+            .filter_map(|(key, inner)| value.get(key).map(|value| reserve(inner, value)))
+            .max()
+            .unwrap_or(0),
+        (Kind::List(item) | Kind::Tree(item), Value::Array(items)) => items
+            .iter()
+            .map(|each| past(each).max(reserve(item, each)))
+            .max()
+            .unwrap_or(0),
+        _ => 0,
     }
-    index
+}
+
+fn past(item: &Value) -> u32 {
+    if let Some(Value::String(named)) = item.get("_id")
+        && let Some(id) = ItemId::decode(named)
+        && let super::key::Who::Index(who) = id.author.who()
+        && who + 1 < DICTIONARY
+    {
+        who + 1
+    } else {
+        0
+    }
 }
 
 /// docs/spec/fields/merge.yaml, Born
@@ -1422,20 +1451,15 @@ pub fn diff(
             &empty
         };
         let view = views.view(&address)?;
-        let mut news = Vec::new();
-        let ops = ops_of(inner, &view, now, (author, counter, born), &mut news)?;
-        if !ops.is_empty() {
-            out.push(Edited {
-                address: address.clone(),
-                ops,
-            });
-        }
-        if let Kind::List(item) | Kind::Tree(item) = inner
-            && let Value::Array(written) = now
-        {
-            let inner = Inner::new(item, &address);
-            inner.diff(written, &news, views, (author, counter), &mut out)?;
-        }
+        edited(
+            inner,
+            &address,
+            &view,
+            now,
+            views,
+            (author, counter, born),
+            &mut out,
+        )?;
     }
     Ok(out)
 }
@@ -1445,7 +1469,7 @@ fn ops_of<'w>(
     kind: &Kind,
     view: &View<'_>,
     written: &'w Value,
-    (author, counter, born): ((super::key::Author, super::key::Tie), &mut i64, bool),
+    (author, counter, born): By<'_>,
     news: &mut Vec<(ItemId, &'w Value)>,
 ) -> Result<Vec<Op>, Error> {
     match kind {

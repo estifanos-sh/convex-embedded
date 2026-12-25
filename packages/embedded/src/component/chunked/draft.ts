@@ -76,7 +76,7 @@ export interface Folded {
 
 export interface Change {
   readonly draft: Draft | undefined;
-  readonly holder: { readonly draft: Draft; readonly id: ItemId } | undefined;
+  readonly holders: readonly { readonly draft: Draft; readonly id: ItemId }[];
   readonly ops: readonly Op[];
 }
 
@@ -348,11 +348,11 @@ export class Draft {
           out.bool(write.limit !== undefined);
           if (write.limit !== undefined) out.i64(write.limit);
           out.count(write.changes.length);
-          for (const { draft, holder, ops } of write.changes) {
+          for (const { draft, holders, ops } of write.changes) {
             out.bool(draft !== undefined);
             if (draft !== undefined) out.u32(index(draft));
-            out.bool(holder !== undefined);
-            if (holder !== undefined) {
+            out.count(holders.length);
+            for (const holder of holders) {
               out.u32(index(holder.draft));
               out.str(holder.id.text);
             }

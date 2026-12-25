@@ -439,7 +439,7 @@ impl Containers {
         while let Some((at, doc, number)) = self.unsaved_docs.pop_first() {
             let (docs, content) = match self.containers.get(&at) {
                 Some(held) => (&held.head, held.content),
-                None => (&gone, Content::Text),
+                None => (&gone, Content::List),
             };
             let written = match doc {
                 Doc::Chunk if matches!(content, Content::List | Content::Tree) => {

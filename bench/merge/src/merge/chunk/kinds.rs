@@ -1,7 +1,8 @@
 //! The kinds' gate through a field's render and diff (`fold::render`, `fold::diff`): a deployment
 //! holding one field of each kind as its containers (a root, and an object's nested text, rich
 //! text, list and tree each a container of its own, and each item's text and rich text in a list of
-//! texts and a tree of notes, docs/spec/fields/kinds.yaml, Composed), and writers that each round
+//! texts and a tree of notes, and the list or tree each item of a list holds,
+//! docs/spec/fields/kinds.yaml, Composed), and writers that each round
 //! read the field's value, change it as an application would and write it whole: `fold::diff`
 //! against the round's views, rows read back from their bytes, then every container folded in a
 //! shuffled commit order, the field rendered through each fold's view after every record
@@ -51,6 +52,8 @@ enum Name {
     Object,
     Texts,
     Notes,
+    Sublists,
+    Subtrees,
 }
 
 impl Name {
@@ -64,6 +67,8 @@ impl Name {
             Self::Object => "object",
             Self::Texts => "texts",
             Self::Notes => "notes",
+            Self::Sublists => "sublists",
+            Self::Subtrees => "subtrees",
         }
     }
 
@@ -95,11 +100,19 @@ impl Name {
                 ("body".to_owned(), Kind::Rich),
                 ("t".to_owned(), Kind::Text),
             ]))),
+            Self::Sublists => Kind::List(Box::new(Kind::Map(vec![(
+                "sub".to_owned(),
+                Kind::List(Box::new(object())),
+            )]))),
+            Self::Subtrees => Kind::List(Box::new(Kind::Map(vec![(
+                "o".to_owned(),
+                Kind::Map(vec![("tree".to_owned(), Kind::Tree(Box::new(object())))]),
+            )]))),
         }
     }
 }
 
-const NAMES: [Name; 8] = [
+const NAMES: [Name; 10] = [
     Name::Text,
     Name::Rich,
     Name::List,
@@ -108,6 +121,8 @@ const NAMES: [Name; 8] = [
     Name::Object,
     Name::Texts,
     Name::Notes,
+    Name::Sublists,
+    Name::Subtrees,
 ];
 
 const SHAPES: [(usize, usize); 3] = [(1, 30), (4, 20), (16, 8)];
@@ -449,19 +464,19 @@ fn fnv(hash: &mut u32, bytes: &[u8]) {
 }
 
 /// The field: a container an address, in `fold::addresses` order, then each item's containers in
-/// the order its list's or tree's renders made them; and an empty text and rich text, which an
-/// item put by a record not folded yet reads as its containers.
+/// the order its list's or tree's renders made them; and an empty text, rich text, list and tree,
+/// which an item put by a record not folded yet reads as its containers.
 struct Field {
     kind: Kind,
     containers: Vec<(Vec<String>, Container)>,
-    blank: [Container; 2],
+    blank: [Container; 4],
 }
 
 /// The containers a render reads, an item's the field holds none of yet read empty.
 struct Through<'a> {
     kind: &'a Kind,
     held: Vec<(Vec<String>, View<'a>)>,
-    blank: [View<'a>; 2],
+    blank: [View<'a>; 4],
 }
 
 impl fold::Views for Through<'_> {
@@ -472,6 +487,8 @@ impl fold::Views for Through<'_> {
         match kind_at(self.kind, address) {
             Ok(Kind::Text) if itemized(address) => Ok(self.blank[0]),
             Ok(Kind::Rich) if itemized(address) => Ok(self.blank[1]),
+            Ok(Kind::List(_)) if itemized(address) => Ok(self.blank[2]),
+            Ok(Kind::Tree(_)) if itemized(address) => Ok(self.blank[3]),
             _ => Err(sequence::Error::mismatch("kinds: a container it lacks")),
         }
     }
@@ -498,7 +515,12 @@ impl Field {
         Ok(Self {
             kind,
             containers,
-            blank: [Container::new(Kind::Text)?, Container::new(Kind::Rich)?],
+            blank: [
+                Container::new(Kind::Text)?,
+                Container::new(Kind::Rich)?,
+                Container::new(Kind::List(Box::new(Kind::Map(Vec::new()))))?,
+                Container::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))))?,
+            ],
         })
     }
 
@@ -509,7 +531,7 @@ impl Field {
             .iter()
             .map(|(address, container)| (address.clone(), container.held()))
             .collect();
-        let blank = [self.blank[0].held(), self.blank[1].held()];
+        let blank = self.blank.each_ref().map(Container::held);
         let mut views: Vec<(Vec<String>, View<'_>)> = held
             .iter()
             .filter(|(address, _)| at.is_none_or(|(key, _)| key != address.as_slice()))
@@ -521,7 +543,7 @@ impl Field {
         let through = Through {
             kind: &self.kind,
             held: views,
-            blank: [viewed(&blank[0]), viewed(&blank[1])],
+            blank: blank.each_ref().map(viewed),
         };
         fold::render(&self.kind, &through).map_err(fault)
     }
@@ -995,6 +1017,32 @@ fn noted(random: &mut Random, value: Option<&Value>) -> Out<Value> {
     Ok(crate::nested::flat(&Value::Array(roots)))
 }
 
+/// A list of items each holding a container, with one item put, dropped, moved or its container
+/// edited by `change`, which also fills a new item's.
+fn housed(
+    random: &mut Random,
+    value: Option<&Value>,
+    change: &mut dyn FnMut(&mut Random, Object) -> Out<Object>,
+) -> Out<Value> {
+    let mut out = items(value);
+    let r = random.next();
+    if out.is_empty() || r < 0.3 {
+        let at = random.below(out.len() + 1);
+        out.insert(at, Value::Object(change(random, Object::new())?));
+    } else if r < 0.45 {
+        out.remove(random.below(out.len()));
+    } else if r < 0.6 {
+        let moved = out.remove(random.below(out.len()));
+        out.insert(random.below(out.len() + 1), moved);
+    } else {
+        let at = random.below(out.len());
+        if let Some(item) = out.get_mut(at) {
+            *item = Value::Object(change(random, fields(Some(item)))?);
+        }
+    }
+    Ok(Value::Array(out))
+}
+
 fn write(name: Name, random: &mut Random, value: &Value, fresh: &mut usize) -> Out<Value> {
     Ok(match name {
         Name::Text => Value::String(edited(random, &text(Some(value)))),
@@ -1005,6 +1053,18 @@ fn write(name: Name, random: &mut Random, value: &Value, fresh: &mut usize) -> O
         Name::Object => changed(random, value, fresh)?,
         Name::Texts => texted(random, Some(value)),
         Name::Notes => noted(random, Some(value))?,
+        Name::Sublists => housed(random, Some(value), &mut |random, mut item| {
+            let sub = listed(random, item.get("sub"), fresh);
+            item.insert("sub", sub);
+            Ok(item)
+        })?,
+        Name::Subtrees => housed(random, Some(value), &mut |random, mut item| {
+            let mut o = fields(item.get("o"));
+            let tree = treed(random, o.get("tree"), LEVELS - 3, fresh)?;
+            o.insert("tree", tree);
+            item.insert("o", Value::Object(o));
+            Ok(item)
+        })?,
     })
 }
 

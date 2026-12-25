@@ -6,7 +6,6 @@ use crate::held::flush::{Doc, relaid};
 use crate::held::record::{Mutation, Pair, Phase, Version};
 use crate::held::view::lost;
 use rustc_hash::{FxHashMap, FxHashSet};
-use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self, Content, Doc as Read, Edited};
 use sequence::chunk::items::{Ids, Item, ItemId};
@@ -17,6 +16,7 @@ use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Span, count};
 use sequence::chunk::values::Valued;
+use sequence::{Kind, Writer};
 use std::collections::VecDeque;
 use value::Value;
 
@@ -528,32 +528,21 @@ impl Containers {
     /// docs/spec/fields/log.yaml, Born; docs/spec/sync/peers.yaml, Placed;
     /// docs/spec/sync/reclaim.yaml, Resent
     pub fn spell(&self, value: &mut Value, (from, index): (u32, u32)) {
-        for (address, _) in self.sequences() {
-            let Some(Value::Array(items)) = reached_mut(value, address) else {
-                continue;
-            };
-            for item in items {
-                let Value::Object(fields) = item else {
-                    continue;
-                };
-                for key in ["_id", "parent"] {
-                    if let Some(Value::String(text)) = fields.get_mut(key)
-                        && let Some(id) = ItemId::decode(text)
-                        && let Some(spelled) = spelled(id, (from, index))
-                    {
-                        *text = spelled.text();
-                    }
-                }
+        each_id_mut(&self.kind, value, &mut |text| {
+            if let Some(id) = ItemId::decode(text)
+                && let Some(spelled) = spelled(id, (from, index))
+            {
+                *text = spelled.text();
             }
-        }
+        });
     }
 
     pub(super) fn names(&self, value: &Value) -> bool {
-        self.sequences().any(|(address, _)| {
-            items(value, address)
-                .iter()
-                .any(|item| matches!(item.get("_id"), Some(Value::String(_))))
-        })
+        let mut named = false;
+        each_item(&self.kind, value, &mut |item| {
+            named |= matches!(item.get("_id"), Some(Value::String(_)));
+        });
+        named
     }
 
     /// docs/spec/fields/merge.yaml, Born
@@ -584,62 +573,17 @@ impl Containers {
         if !self.records.is_empty() {
             return Ok(None);
         }
-        let mut shown = None;
-        let mut out: Option<Value> = None;
-        for (address, tree) in self.sequences() {
-            let read = items(doc, address);
-            if tree
-                || read.is_empty()
-                || read.iter().any(|item| item.get("_id").is_some())
-                || !items(written, address).iter().any(unnamed_object)
-            {
-                continue;
-            }
-            let rendered: &Value = match &mut shown {
-                Some(rendered) => rendered,
-                None => shown.insert(
-                    fold::render(&self.kind, &self.shown(&Layer::new()))
-                        .map_err(crate::fields::engine)?,
-                ),
-            };
-            let held = items(rendered, address);
-            if held.len() != read.len()
-                || held
-                    .iter()
-                    .zip(read)
-                    .any(|(held, read)| unnamed(held) != *read)
-            {
-                continue;
-            }
-            let mut at: FxHashMap<Vec<u8>, VecDeque<usize>> = FxHashMap::default();
-            for (place, item) in read.iter().enumerate() {
-                at.entry(sequence::Key::of(item))
-                    .or_default()
-                    .push_back(place);
-            }
-            let ids: Vec<Option<Value>> = items(written, address)
-                .iter()
-                .map(|item| {
-                    if !unnamed_object(item) {
-                        return None;
-                    }
-                    let place = at.get_mut(&sequence::Key::of(item))?.pop_front()?;
-                    held.get(place)?.get("_id").cloned()
-                })
-                .collect();
-            if ids.iter().all(Option::is_none) {
-                continue;
-            }
-            let target = out.get_or_insert_with(|| written.clone());
-            if let Some(Value::Array(placed)) = reached_mut(target, address) {
-                for (item, id) in placed.iter_mut().zip(ids) {
-                    if let (Value::Object(fields), Some(id)) = (item, id) {
-                        fields.insert("_id", id);
-                    }
-                }
-            }
+        let mut unnamed = false;
+        each_item(&self.kind, written, &mut |item| {
+            unnamed |= unnamed_object(item);
+        });
+        if !unnamed || !bare(&self.kind, doc) {
+            return Ok(None);
         }
-        Ok(out)
+        let rendered =
+            fold::render(&self.kind, &self.shown(&Layer::new())).map_err(crate::fields::engine)?;
+        let mut out = written.clone();
+        Ok(adopt(&self.kind, &mut out, doc, &rendered).then_some(out))
     }
 
     /// docs/spec/sync/peers.yaml, Indexed
@@ -657,69 +601,43 @@ impl Containers {
             })
         };
         let mut moved = FxHashSet::default();
-        for (address, _) in self.sequences() {
-            for item in items(written, address) {
-                for key in ["_id", "parent"] {
-                    if let Some(Value::String(text)) = item.get(key)
-                        && let Some(id) = named(text)
-                        && Who::Index(
-                            self.owners
-                                .minter(id.counter)
-                                .map_or_else(|| self.own_index(), Retired::holds),
-                        ) != id.author.who()
-                    {
-                        moved.insert(id.counter);
-                    }
+        each_item(&self.kind, written, &mut |item| {
+            for key in ["_id", "parent"] {
+                if let Some(Value::String(text)) = item.get(key)
+                    && let Some(id) = named(text)
+                    && Who::Index(
+                        self.owners
+                            .minter(id.counter)
+                            .map_or_else(|| self.own_index(), Retired::holds),
+                    ) != id.author.who()
+                {
+                    moved.insert(id.counter);
                 }
             }
-        }
+        });
         if moved.is_empty() {
             return Ok(None);
         }
         let rendered =
             fold::render(&self.kind, &self.shown(&self.view)).map_err(crate::fields::engine)?;
         let mut held = FxHashMap::default();
-        for (address, _) in self.sequences() {
-            for item in items(&rendered, address) {
-                if let Some(Value::String(text)) = item.get("_id")
-                    && let Some(id) = named(text)
-                    && moved.contains(&id.counter)
-                {
-                    held.insert(id.counter, text.clone());
-                }
+        each_item(&self.kind, &rendered, &mut |item| {
+            if let Some(Value::String(text)) = item.get("_id")
+                && let Some(id) = named(text)
+                && moved.contains(&id.counter)
+            {
+                held.insert(id.counter, text.clone());
             }
-        }
+        });
         let mut out = written.clone();
-        for (address, _) in self.sequences() {
-            let Some(Value::Array(placed)) = reached_mut(&mut out, address) else {
-                continue;
-            };
-            for item in placed {
-                let Value::Object(fields) = item else {
-                    continue;
-                };
-                for key in ["_id", "parent"] {
-                    if let Some(Value::String(text)) = fields.get_mut(key)
-                        && let Some(id) = named(text)
-                        && let Some(now) = held.get(&id.counter)
-                    {
-                        now.clone_into(text);
-                    }
-                }
+        each_id_mut(&self.kind, &mut out, &mut |text| {
+            if let Some(id) = named(text)
+                && let Some(now) = held.get(&id.counter)
+            {
+                now.clone_into(text);
             }
-        }
+        });
         Ok(Some(out))
-    }
-
-    fn sequences(&self) -> impl Iterator<Item = (&[String], bool)> {
-        self.containers
-            .values()
-            .map(|held| (&held.address, held.content))
-            .filter_map(|(address, content)| match content {
-                Content::List => Some((address.as_slice(), false)),
-                Content::Tree => Some((address.as_slice(), true)),
-                Content::Text | Content::Marks | Content::Keyed => None,
-            })
     }
 
     /// docs/spec/fields/log.yaml, Flipped
@@ -1065,10 +983,56 @@ pub(crate) fn again(refusal: &StorageError) -> StorageError {
     }
 }
 
-fn items<'a>(value: &'a Value, address: &[String]) -> &'a [Value] {
-    match address.iter().try_fold(value, |at, key| at.get(key)) {
-        Some(Value::Array(items)) => items,
-        _ => &[],
+/// docs/spec/fields/kinds.yaml, Composed
+fn each_item(kind: &Kind, value: &Value, each: &mut dyn FnMut(&Value)) {
+    match (kind, value) {
+        (Kind::Map(fields), _) => {
+            for (key, inner) in fields {
+                if let Some(value) = value.get(key) {
+                    each_item(inner, value, each);
+                }
+            }
+        }
+        (Kind::List(kind) | Kind::Tree(kind), Value::Array(items)) => {
+            for item in items {
+                each(item);
+                each_item(kind, item, each);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn each_id_mut(kind: &Kind, value: &mut Value, each: &mut dyn FnMut(&mut String)) {
+    each_item_mut(kind, value, &mut |item| {
+        let Value::Object(fields) = item else {
+            return;
+        };
+        for key in ["_id", "parent"] {
+            if let Some(Value::String(text)) = fields.get_mut(key) {
+                each(text);
+            }
+        }
+    });
+}
+
+/// docs/spec/fields/kinds.yaml, Composed
+fn each_item_mut(kind: &Kind, value: &mut Value, each: &mut dyn FnMut(&mut Value)) {
+    match (kind, value) {
+        (Kind::Map(fields), Value::Object(object)) => {
+            for (key, inner) in fields {
+                if let Some(value) = object.get_mut(key) {
+                    each_item_mut(inner, value, each);
+                }
+            }
+        }
+        (Kind::List(kind) | Kind::Tree(kind), Value::Array(items)) => {
+            for item in items {
+                each(item);
+                each_item_mut(kind, item, each);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1076,12 +1040,107 @@ fn unnamed_object(item: &Value) -> bool {
     matches!(item, Value::Object(_)) && item.get("_id").is_none()
 }
 
-fn unnamed(item: &Value) -> Value {
+/// docs/spec/fields/kinds.yaml, Composed
+fn unnamed(kind: &Kind, item: &Value) -> Value {
+    let strip = &mut |item: &mut Value| {
+        if let Value::Object(fields) = item {
+            fields.remove("_id");
+        }
+    };
     let mut out = item.clone();
-    if let Value::Object(fields) = &mut out {
-        fields.remove("_id");
-    }
+    strip(&mut out);
+    each_item_mut(kind, &mut out, strip);
     out
+}
+
+/// docs/spec/fields/kinds.yaml, Opaque, Composed
+fn bare(kind: &Kind, read: &Value) -> bool {
+    match (kind, read) {
+        (Kind::Map(fields), _) => fields
+            .iter()
+            .any(|(key, inner)| read.get(key).is_some_and(|read| bare(inner, read))),
+        (Kind::List(item), Value::Array(items)) => {
+            (!items.is_empty() && items.iter().all(unnamed_object))
+                || items.iter().any(|each| bare(item, each))
+        }
+        (Kind::Tree(item), Value::Array(items)) => items.iter().any(|each| bare(item, each)),
+        _ => false,
+    }
+}
+
+/// docs/spec/fields/kinds.yaml, Opaque, Values, Composed; docs/spec/fields/base.yaml, Device
+fn adopt(kind: &Kind, written: &mut Value, read: &Value, held: &Value) -> bool {
+    let mut any = false;
+    match (kind, written) {
+        (Kind::Map(fields), Value::Object(object)) => {
+            for (key, inner) in fields {
+                if let (Some(written), Some(read), Some(held)) =
+                    (object.get_mut(key), read.get(key), held.get(key))
+                {
+                    any |= adopt(inner, written, read, held);
+                }
+            }
+        }
+        (Kind::List(item) | Kind::Tree(item), Value::Array(written)) => {
+            let (Value::Array(read), Value::Array(held)) = (read, held) else {
+                return false;
+            };
+            let bare = read.iter().all(unnamed_object);
+            if bare
+                && (held.len() != read.len()
+                    || held
+                        .iter()
+                        .zip(read)
+                        .any(|(held, read)| unnamed(item, held) != *read))
+            {
+                return false;
+            }
+            if bare && matches!(kind, Kind::List(_)) && written.iter().any(unnamed_object) {
+                let mut at: FxHashMap<Vec<u8>, VecDeque<usize>> = FxHashMap::default();
+                for (place, each) in read.iter().enumerate() {
+                    at.entry(sequence::Key::of(each))
+                        .or_default()
+                        .push_back(place);
+                }
+                for each in written.iter_mut().filter(|each| unnamed_object(each)) {
+                    let id = at
+                        .get_mut(&sequence::Key::of(each))
+                        .and_then(VecDeque::pop_front)
+                        .and_then(|place| held.get(place)?.get("_id"));
+                    if let (Value::Object(fields), Some(id)) = (each, id) {
+                        fields.insert("_id", id.clone());
+                        any = true;
+                    }
+                }
+            }
+            let ids = |items: &[Value]| -> FxHashMap<Vec<u8>, usize> {
+                items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(place, each)| Some((sequence::Key::of(each.get("_id")?), place)))
+                    .collect()
+            };
+            let (held_at, read_at) = (ids(held), ids(read));
+            for each in written {
+                let Some(id) = each.get("_id").map(sequence::Key::of) else {
+                    continue;
+                };
+                let Some(&place) = held_at.get(&id) else {
+                    continue;
+                };
+                let read = if bare {
+                    read.get(place)
+                } else {
+                    read_at.get(&id).and_then(|&place| read.get(place))
+                };
+                if let (Some(read), Some(held)) = (read, held.get(place)) {
+                    any |= adopt(item, each, read, held);
+                }
+            }
+        }
+        _ => {}
+    }
+    any
 }
 
 /// docs/spec/sync/peers.yaml, Indexed
@@ -1118,13 +1177,6 @@ pub(super) fn expected(op: &mut Op, id: &mut dyn FnMut(&mut ItemId) -> bool) -> 
         | Op::Put { .. }
         | Op::Keyed { item: None, .. } => false,
     }
-}
-
-fn reached_mut<'a>(value: &'a mut Value, address: &[String]) -> Option<&'a mut Value> {
-    address.iter().try_fold(value, |at, key| match at {
-        Value::Object(fields) => fields.get_mut(key),
-        _ => None,
-    })
 }
 
 /// docs/spec/mutations/admission.yaml, Reminted

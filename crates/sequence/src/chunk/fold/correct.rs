@@ -212,10 +212,17 @@ fn address(reader: &mut Reader<'_>) -> Result<Vec<String>, Error> {
 }
 
 fn listed(kind: &Kind, address: &[String]) -> Result<bool, Error> {
-    Ok(matches!(
-        kind_at(kind, address)?,
-        Kind::List(_) | Kind::Tree(_)
-    ))
+    let at = address
+        .iter()
+        .try_fold(kind, |at, key| {
+            if key.starts_with('$') {
+                at.item()
+            } else {
+                at.field(key)
+            }
+        })
+        .ok_or_else(|| Error::mismatch("an address its kind lacks"))?;
+    Ok(matches!(at, Kind::List(_) | Kind::Tree(_)))
 }
 
 fn id(text: &str) -> Result<ItemId, Error> {
@@ -326,7 +333,12 @@ pub(crate) fn correct(kind: &Kind, reader: &mut Reader<'_>, out: &mut Bytes) -> 
         let address = address(reader)?;
         let held = reader
             .bool()?
-            .then(|| Ok::<_, Error>((Base::read(reader)?, Documents::read(reader, false)?)))
+            .then(|| {
+                Ok::<_, Error>((
+                    Base::read(reader)?,
+                    Documents::read(reader, listed(kind, &address)?)?,
+                ))
+            })
             .transpose()?;
         views.push((address, held));
     }
@@ -480,7 +492,13 @@ impl Part {
             && let Kind::List(item) | Kind::Tree(item) = inner
             && let Value::Array(written) = &self.written
         {
-            Inner::new(item, &self.address).diff(written, &news, views, (author, counter), out)?;
+            Inner::new(item, &self.address).diff(
+                written,
+                &news,
+                views,
+                (author, counter, born),
+                out,
+            )?;
         }
         Ok(())
     }

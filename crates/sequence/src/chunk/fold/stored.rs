@@ -533,7 +533,8 @@ struct Lent {
 
 struct Change {
     part: Option<usize>,
-    holder: Option<(usize, ItemId)>,
+    /// docs/spec/fields/kinds.yaml, Composed
+    holders: Vec<(usize, ItemId)>,
     ops: Vec<Op>,
 }
 
@@ -681,14 +682,16 @@ impl Write {
             }
             bytes = ran.bytes;
             for (at, change) in record.changes.iter().enumerate() {
-                if let Some((holder, id)) = change.holder {
+                let mut standing = true;
+                for &(holder, id) in &change.holders {
                     let holder = folds.get_mut(holder).ok_or_else(absent)?;
                     match holder.stands(id) {
-                        Ok(stands) => ran.whole &= stands,
+                        Ok(stands) => standing &= stands,
                         Err(error) => drop(failed.get_or_insert(error)),
                     }
                 }
-                let Some(part) = change.part else {
+                ran.whole &= standing;
+                let Some(part) = change.part.filter(|_| standing) else {
                     ran.applied.push(Outcome {
                         change: at,
                         ops: Vec::new(),
@@ -756,18 +759,18 @@ impl Record {
         let mut changes = Vec::with_capacity(count.min(1024));
         for _ in 0..count {
             let part = reader.bool()?.then(|| index(reader, parts)).transpose()?;
-            let holder = if reader.bool()? {
+            let depth = reader.count()?;
+            let mut holders = Vec::with_capacity(depth.min(16));
+            for _ in 0..depth {
                 let at = index(reader, parts)?;
                 let id = ItemId::decode(&reader.str()?).ok_or_else(unnamed)?;
-                Some((at, id))
-            } else {
-                None
-            };
+                holders.push((at, id));
+            }
             let ops = match part {
                 Some(_) => Row::decode(reader.slice()?, Row::OWN, None)?.ops,
                 None => Vec::new(),
             };
-            changes.push(Change { part, holder, ops });
+            changes.push(Change { part, holders, ops });
         }
         Ok(Self {
             names,

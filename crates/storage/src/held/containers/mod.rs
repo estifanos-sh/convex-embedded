@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -704,11 +705,11 @@ pub struct Containers {
     pub kind: Kind,
     /// docs/spec/fields/kinds.yaml, Composed
     pub containers: BTreeMap<usize, Container>,
-    slots: FxHashMap<Vec<String>, usize>,
+    slots: BTreeMap<Vec<String>, usize>,
     /// docs/spec/fields/kinds.yaml, Composed
     next_slot: usize,
     /// docs/spec/fields/kinds.yaml, Composed
-    blanks: Box<[Docs; 2]>,
+    blanks: Box<[Docs; 4]>,
     view: Layer,
     refold: Refold,
     readers: Readers,
@@ -915,9 +916,9 @@ impl<'a> Viewed<'a> {
 /// docs/spec/fields/kinds.yaml, Composed
 pub(super) struct Shown<'a> {
     kind: &'a Kind,
-    slots: &'a FxHashMap<Vec<String>, usize>,
+    slots: &'a BTreeMap<Vec<String>, usize>,
     views: FxHashMap<usize, Viewed<'a>>,
-    blanks: [Viewed<'a>; 2],
+    blanks: [Viewed<'a>; 4],
 }
 
 impl Views for Shown<'_> {
@@ -934,10 +935,12 @@ impl Views for Shown<'_> {
         if !itemized(address) {
             return Err(unheld());
         }
-        let [text, marks] = &self.blanks;
+        let [text, marks, list, tree] = &self.blanks;
         match kind_at(self.kind, address).map_err(|_| unheld())? {
             Kind::Text => Ok(text.view()),
             Kind::Rich => Ok(marks.view()),
+            Kind::List(_) => Ok(list.view()),
+            Kind::Tree(_) => Ok(tree.view()),
             _ => Err(unheld()),
         }
     }
@@ -952,7 +955,7 @@ impl Containers {
     /// docs/spec/fields/merge.yaml, Born
     pub(super) fn first(kind: Kind, next: &mut Inc) -> Result<Self, StorageError> {
         let mut containers = BTreeMap::new();
-        let mut slots = FxHashMap::default();
+        let mut slots = BTreeMap::new();
         for (at, address) in fold::addresses(&kind).into_iter().enumerate() {
             let inner = kind_at(&kind, &address)?;
             let content = Content::of(&inner).map_err(crate::fields::engine)?;
@@ -973,7 +976,12 @@ impl Containers {
             containers,
             slots,
             next_slot: roots,
-            blanks: Box::new([Docs::item(Content::Text)?, Docs::item(Content::Marks)?]),
+            blanks: Box::new([
+                Docs::item(Content::Text)?,
+                Docs::item(Content::Marks)?,
+                Docs::item(Content::List)?,
+                Docs::item(Content::Tree)?,
+            ]),
             view: Layer::new(),
             refold: Refold::Fresh,
             readers: Readers::default(),
@@ -1066,10 +1074,7 @@ impl Containers {
         if let Some(held) = self.slot(address).and_then(|at| self.containers.get(&at)) {
             return Some(held.content);
         }
-        let kind = kind_at(&self.kind, address).ok()?;
-        (itemized(address) && matches!(kind, Kind::Text | Kind::Rich))
-            .then(|| Content::of(&kind).ok())
-            .flatten()
+        self.declared(address).map(|(_, content)| content)
     }
 
     /// docs/spec/fields/kinds.yaml, Composed
@@ -1089,8 +1094,7 @@ impl Containers {
     pub(super) fn declared(&self, address: &[String]) -> Option<(Kind, Content)> {
         let kind = kind_at(&self.kind, address).ok()?;
         let content = Content::of(&kind).ok()?;
-        (itemized(address) && matches!(content, Content::Text | Content::Marks))
-            .then_some((kind, content))
+        (itemized(address) && content != Content::Keyed).then_some((kind, content))
     }
 
     /// docs/spec/fields/kinds.yaml, Composed
@@ -1120,24 +1124,26 @@ impl Containers {
             let Ok(address) = self.addressed(record, edited) else {
                 continue;
             };
-            let Some(place) = address.iter().position(|key| key.starts_with('$')) else {
-                continue;
-            };
-            let parent = address.get(..place).and_then(|parent| self.slot(parent));
-            let id = address
-                .get(place)
-                .and_then(|key| key.strip_prefix('$'))
-                .and_then(ItemId::decode);
-            if let (Some(parent), Some(id)) = (parent, id) {
-                self.parted.insert((parent, id));
+            for (place, key) in address.iter().enumerate() {
+                let Some(id) = key.strip_prefix('$').and_then(ItemId::decode) else {
+                    continue;
+                };
+                if let Some(parent) = address.get(..place).and_then(|parent| self.slot(parent)) {
+                    self.parted.insert((parent, id));
+                }
             }
         }
     }
 
     /// docs/spec/fields/kinds.yaml, Composed
     pub(super) fn part(&mut self) {
+        if self.parted.is_empty() {
+            return;
+        }
+        let named = self.named_addresses();
         let mut kept = FxHashSet::default();
-        for (parent, id) in std::mem::take(&mut self.parted) {
+        let mut gone = BTreeSet::new();
+        for &(parent, id) in &self.parted {
             let Some(container) = self.containers.get(&parent) else {
                 continue;
             };
@@ -1152,57 +1158,70 @@ impl Containers {
             if standing {
                 continue;
             }
-            let (Kind::List(item) | Kind::Tree(item)) = &container.kind else {
-                continue;
-            };
             let mut base = container.address.clone();
             base.push(fold::segment(id));
-            for path in fold::contained(item) {
-                let mut address = base.clone();
-                address.extend(path);
-                let Some(at) = self.slot(&address) else {
-                    continue;
-                };
-                let named = self
-                    .records
-                    .values()
-                    .chain(self.foreign.values())
-                    .any(|record| {
-                        record
-                            .edits
-                            .iter()
-                            .any(|edited| self.slot_in(record, edited) == Some(at))
-                    })
-                    || self.retained.values().any(|landing| {
-                        landing.replaced.iter().any(|(each, _)| *each == at)
-                            || landing.undo.iter().any(|each| each.at == at)
-                            || landing.folded.iter().any(|record| {
-                                record
-                                    .edits
-                                    .iter()
-                                    .any(|edited| self.slot_in(record, edited) == Some(at))
-                            })
-                    });
-                if named {
+            let from = (Bound::Included(base.as_slice()), Bound::Unbounded);
+            for (address, &at) in self
+                .slots
+                .range::<[String], _>(from)
+                .take_while(|(address, _)| address.starts_with(&base))
+            {
+                let under = named.range(address.as_slice()..).next();
+                if under.is_some_and(|under| under.starts_with(address)) {
                     kept.insert((parent, id));
-                    continue;
+                } else {
+                    gone.insert(at);
                 }
-                self.slots.remove(&address);
-                self.view.remove(&at);
-                if let Some(gone) = self.containers.remove(&at) {
-                    let docs = &gone.head;
-                    self.unsaved_docs.extend(
-                        docs.chunks
-                            .keys()
-                            .map(|inc| (at, Doc::Chunk, *inc))
-                            .chain(docs.values.keys().map(|number| (at, Doc::Values, *number))),
-                    );
-                }
-                self.unsaved_shapes.insert(at);
-                self.unsaved_directories.insert(at);
             }
         }
         self.parted = kept;
+        for at in gone {
+            self.unhold(at);
+        }
+    }
+
+    /// docs/spec/fields/kinds.yaml, Composed
+    fn named_addresses(&self) -> BTreeSet<&[String]> {
+        let folded = self.retained.values().flat_map(|landing| &landing.folded);
+        self.records
+            .values()
+            .chain(self.foreign.values())
+            .chain(folded.map(|record| &**record))
+            .flat_map(|record| {
+                record
+                    .edits
+                    .iter()
+                    .filter_map(|edited| self.slot_in(record, edited))
+            })
+            .chain(self.retained.values().flat_map(|landing| {
+                let replaced = landing.replaced.iter().map(|(at, _)| *at);
+                replaced.chain(landing.undo.iter().map(|undo| undo.at))
+            }))
+            .filter_map(|at| Some(self.containers.get(&at)?.address.as_slice()))
+            .collect()
+    }
+
+    /// docs/spec/fields/kinds.yaml, Composed
+    fn unhold(&mut self, at: usize) {
+        let Some(gone) = self.containers.remove(&at) else {
+            return;
+        };
+        self.slots.remove(&gone.address);
+        self.view.remove(&at);
+        self.unsaved_maps.retain(|(each, _)| *each != at);
+        let docs = &gone.head;
+        let chunks = docs.chunks.keys().map(|inc| (at, Doc::Chunk, *inc));
+        let ids = docs.ids.keys().map(|number| (at, Doc::Ids, *number));
+        let values = docs.values.keys().map(|number| (at, Doc::Values, *number));
+        let maps = docs.maps.below(Inc::MAX).into_iter();
+        self.unsaved_docs.extend(
+            chunks
+                .chain(ids)
+                .chain(values)
+                .chain(maps.map(|inc| (at, Doc::Map, inc))),
+        );
+        self.unsaved_shapes.insert(at);
+        self.unsaved_directories.insert(at);
     }
 
     /// docs/spec/fields/kinds.yaml, Composed
@@ -1413,7 +1432,7 @@ impl Containers {
         &'a self,
         layers: &dyn Fn(usize) -> [Option<&'a Docs>; 2],
     ) -> Shown<'a> {
-        let [text, marks] = &*self.blanks;
+        let [text, marks, list, tree] = &*self.blanks;
         Shown {
             kind: &self.kind,
             slots: &self.slots,
@@ -1425,6 +1444,8 @@ impl Containers {
             blanks: [
                 Viewed::of(text, &[None, None]),
                 Viewed::of(marks, &[None, None]),
+                Viewed::of(list, &[None, None]),
+                Viewed::of(tree, &[None, None]),
             ],
         }
     }

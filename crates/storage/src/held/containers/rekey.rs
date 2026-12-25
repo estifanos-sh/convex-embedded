@@ -327,18 +327,26 @@ impl Rekey {
     /// docs/spec/fields/kinds.yaml, Composed
     fn held_address(&self, address: &[String], own: u32) -> Vec<String> {
         let mut address = address.to_vec();
-        let Some(place) = address.iter().position(|key| key.starts_with('$')) else {
-            return address;
-        };
-        let lane = address.get(..place).and_then(|parent| {
-            let at = self.addresses.iter().position(|held| held == parent)?;
-            self.lanes.get(at)
-        });
-        if let (Some(lane), Some(key)) = (lane, address.get_mut(place))
-            && let Some(mut id) = key.strip_prefix('$').and_then(ItemId::decode)
-            && lane.held(&mut id, own)
-        {
-            *key = fold::segment(id);
+        for place in 0..address.len() {
+            let Some(mut id) = address
+                .get(place)
+                .and_then(|key| key.strip_prefix('$'))
+                .and_then(ItemId::decode)
+            else {
+                continue;
+            };
+            let lane = address.get(..place).and_then(|parent| {
+                let at = self
+                    .addresses
+                    .iter()
+                    .position(|held| names(parent, own, held))?;
+                self.lanes.get(at)
+            });
+            if lane.is_some_and(|lane| lane.held(&mut id, own))
+                && let Some(key) = address.get_mut(place)
+            {
+                *key = fold::segment(id);
+            }
         }
         address
     }

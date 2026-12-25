@@ -2,7 +2,7 @@
 import type { Value } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
-import { type Kind, emptyValue, fieldKind, keyedItem } from "../schema";
+import { type Kind, emptyValue, fieldKind } from "../schema";
 import { equalValues, valueField, valueObject } from "../values";
 import { Chunk } from "./codec";
 import { type Item, ItemId } from "./items";
@@ -112,11 +112,12 @@ export class Fold {
   }
 
   /** {@link Composed} */
-  static empty(this: void): View {
+  static empty(this: void, kind: Kind): View {
+    const listed = kind.kind === "list" || kind.kind === "tree";
     return {
       router: new Router([{ inc: FIRST, version: 0, chars: 0 }]),
       maps: new KeyMaps(),
-      chunks: [new Chunk(FIRST, new Text())],
+      chunks: [listed ? Chunk.list(FIRST, new Text(), []) : new Chunk(FIRST, new Text())],
       ids: [],
       slots: [],
       values: [],
@@ -266,9 +267,9 @@ export class Fold {
   /** {@link Plain} */
   static #identity(item: Kind): Identity {
     if (item.kind === "value") return "value";
-    if (keyedItem(item)) return "id";
+    if (item.kind === "map") return "id";
     throw new EmbeddedInvariantError(
-      "sequence: a list or tree nested in a list item or tree node: the chunk core keys none",
+      "sequence: a list item or tree node that is neither a plain value nor an object",
     );
   }
 
@@ -293,17 +294,23 @@ export class Fold {
 
   /** {@link Born} */
   reserve(value: Value): number {
+    return Fold.#reserve(this.kind, value);
+  }
+
+  static #reserve(kind: Kind, value: Value): number {
     let index = 0;
-    for (const address of this.addresses) {
-      const inner = this.at(address).kind;
-      const items = address.length === 0 ? value : Fold.reached(value, address);
-      if ((inner !== "list" && inner !== "tree") || !Array.isArray(items)) continue;
-      for (const item of items) {
+    if (kind.kind === "map")
+      for (const [key, inner] of kind.fields) {
+        const held = valueField(value, key);
+        if (held !== undefined) index = Math.max(index, Fold.#reserve(inner, held));
+      }
+    else if ((kind.kind === "list" || kind.kind === "tree") && Array.isArray(value))
+      for (const item of value) {
         const named = valueField(item, "_id");
         const who = typeof named === "string" ? ItemId.decode(named)?.author.who : undefined;
         if (typeof who === "number" && who + 1 < DICTIONARY) index = Math.max(index, who + 1);
+        index = Math.max(index, Fold.#reserve(kind.item, item));
       }
-    }
     return index;
   }
 }

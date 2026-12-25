@@ -64,7 +64,8 @@ Values:
     prefix and suffix the base and the write hold alike match in place, as a text's are trimmed,
     and between them a value held twice is told apart by occurrence. A list of objects is
     identified by `_id`; an object item's plain keys are its value, each changed key one set, and
-    the keys its validator declares a count, set or cell, or a map of those, are its own entries:
+    the keys its validator declares a count, set or cell, those in its declared maps among them,
+    are its own entries:
     a write authors on them the keyed ops a map of those keys authors against the item's entries,
     each naming the item by its id, after the put that adds the item and before its sets, and they
     fold by the keyed law in commit order wherever the item stands, an op on an item the list no
@@ -87,14 +88,15 @@ Composed:
     anywhere else in a row is `EMBEDDED_DEFINITION`. A list item or tree node is a plain value or an object, never
     itself another kind, for it needs an `_id` to be named by. A field's containers are its root and each
     text, rich text, list and tree its declared maps hold, each addressed by the declared keys to
-    it; an object item's declared texts and rich texts are containers of their own, addressed by
-    its list's or tree's address, then `$` and the item's `_id` (no declared key spells it, for
-    Convex refuses a field name opening `$`), then the item's keys to it. An item's container is
+    it; an object item's declared texts, rich texts, lists and trees are containers of their own,
+    addressed by its list's or tree's address, then `$` and the item's `_id` (no declared key
+    spells it, for Convex refuses a field name opening `$`), then the item's keys to it, and so on
+    at each level. An item's container is
     made by its item's put, one empty chunk numbered from its own first incarnation, so every
     side that folds the put derives it from the address alone and never from a fold's count; a
     write of a new item diffs its containers from that empty one, of a held item from its view;
     the item renders each as its value, its kind's empty value included; and a dropped item takes
-    its containers with it, the drop's fold uncounting their documents and a pass scheduled in its
+    its containers, and all under them, with it, the drop's fold uncounting their documents and a pass scheduled in its
     transaction deleting them, which ends where a collected row has taken them first. A
     transaction reads a field's item containers as one range of the index, for Convex bounds the
     ranges one reads. The `_id` in an address names its writer as the record's ops do, a

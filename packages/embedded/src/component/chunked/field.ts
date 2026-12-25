@@ -189,6 +189,8 @@ export class Field {
   /** {@link Composed} */
   readonly #named = new Set<string>();
   /** {@link Composed} */
+  readonly #fallen = new Set<string>();
+  /** {@link Composed} */
   #gone: Part[] = [];
   readonly #root: Part;
   #adopted = false;
@@ -706,7 +708,9 @@ export class Field {
     return {
       view: (address) =>
         this.#parts.get(named(address))?.view ??
-        (housed(address) === undefined ? this.#part(address).view : Fold.empty()),
+        (housed(address) === undefined
+          ? this.#part(address).view
+          : Fold.empty(declared(this.kind, address))),
     };
   }
 
@@ -959,11 +963,8 @@ export class Field {
   #dropping(part: Part, ids: readonly ItemId[]): void {
     const kind = part.container.kind;
     if (kind.kind !== "list" && kind.kind !== "tree") return;
-    const paths = new Fold(kind.item).contained;
-    for (const id of ids) {
-      const segment = Fold.segment(id);
-      for (const path of paths) this.#named.add(named([...part.address, segment, ...path]));
-    }
+    if (new Fold(kind.item).contained.length === 0) return;
+    for (const id of ids) this.#fallen.add(named([...part.address, Fold.segment(id)]));
   }
 
   /** {@link Bounded} {@link Framed} {@link Follow} */
@@ -991,10 +992,14 @@ export class Field {
               return op.kind === "drop" ? op.items.ids.map((id) => id.resolved([own])) : [];
             }),
           );
-          const holder = this.#within(part);
+          const holders = this.#within(part);
           if (ops.length > 0) reached.add(part);
-          if (holder !== undefined) reached.add(holder.part);
-          return { address, part, holder, ops };
+          for (const holder of holders) {
+            reached.add(holder.part);
+            if (holder.part.container.housed !== undefined)
+              this.#named.add(named(holder.part.address));
+          }
+          return { address, part, holders, ops };
         },
       ),
     }));
@@ -1012,10 +1017,9 @@ export class Field {
             })),
             writes: writes.map((write) => ({
               ...write,
-              changes: write.changes.map(({ part, holder, ops }) => ({
+              changes: write.changes.map(({ part, holders, ops }) => ({
                 draft: ops.length === 0 ? undefined : part.draft,
-                holder:
-                  holder === undefined ? undefined : { draft: holder.part.draft, id: holder.id },
+                holders: holders.map((holder) => ({ draft: holder.part.draft, id: holder.id })),
                 ops,
               })),
             })),
@@ -1049,7 +1053,8 @@ export class Field {
   /** {@link Composed} */
   #ordered<T extends { readonly edited: Edited; readonly part: Part }>(changes: readonly T[]): T[] {
     const rank = ({ edited, part }: T): number => {
-      if (housed(edited.address) !== undefined) return 2;
+      const depth = edited.address.filter((key) => key.startsWith("$")).length;
+      if (depth > 0) return 1 + depth;
       const { content } = part.container;
       return content === "tree" ? 0 : content === "text" || content === "marks" ? 2 : 1;
     };
@@ -1079,24 +1084,31 @@ export class Field {
   }
 
   /** {@link Composed} */
-  #within({ address }: Part): { readonly part: Part; readonly id: ItemId } | undefined {
-    const at = address.findIndex((key) => key.startsWith("$"));
-    const id = ItemId.decode(address[at]?.slice(1) ?? "");
-    const part = this.#parts.get(named(address.slice(0, at)));
-    return id === undefined || part === undefined ? undefined : { part, id };
+  #within({ address }: Part): { readonly part: Part; readonly id: ItemId }[] {
+    return address.flatMap((key, at) => {
+      const id = key.startsWith("$") ? ItemId.decode(key.slice(1)) : undefined;
+      return id === undefined ? [] : [{ part: this.#part(address.slice(0, at)), id }];
+    });
   }
 
   /** {@link Composed} */
   #dropped(): void {
-    for (const name of this.#named) {
-      const part = this.#parts.get(name);
-      if (part === undefined) continue;
-      const holder = this.#within(part);
-      if (holder === undefined || holder.part.draft.placed(holder.id) !== undefined) continue;
+    if (this.#named.size === 0 && this.#fallen.size === 0) return;
+    const gone = [...this.#parts].filter(([name, part]) => {
+      const due =
+        this.#named.has(name) ||
+        part.address.some(
+          (key, at) =>
+            key.startsWith("$") && this.#fallen.has(named(part.address.slice(0, at + 1))),
+        );
+      return due && this.#within(part).some(({ part, id }) => part.draft.placed(id) === undefined);
+    });
+    for (const [name, part] of gone) {
       this.#parts.delete(name);
       this.#gone.push(part);
     }
     this.#named.clear();
+    this.#fallen.clear();
   }
 
   /** {@link Composed} */

@@ -3,7 +3,8 @@
  * (`bench/merge/src/merge/chunk/kinds.rs` is the Rust half, the same harness): a deployment
  * holding one field of each kind as its containers (a root, and an object's nested text, rich text,
  * list and tree each a container of its own, and each item's text and rich text in a list of texts
- * and a tree of notes, docs/spec/fields/kinds.yaml, Composed), and writers
+ * and a tree of notes, and the list or tree each item of a list holds,
+ * docs/spec/fields/kinds.yaml, Composed), and writers
  * that each round read the field's value, change it as an application would and write it whole:
  * `Fold.diff` against the round's views, rows read back from their bytes, then every container
  * folded in a shuffled commit order, the field rendered through each fold's view after every record
@@ -69,7 +70,17 @@ const ALPHABET = ["a", "b", "c", "é", "😀"] as const;
 
 const OBJECT: Kind = { kind: "map", fields: [] };
 
-type Name = "text" | "rich" | "list" | "values" | "tree" | "object" | "texts" | "notes";
+type Name =
+  | "text"
+  | "rich"
+  | "list"
+  | "values"
+  | "tree"
+  | "object"
+  | "texts"
+  | "notes"
+  | "sublists"
+  | "subtrees";
 
 const kindOf = (name: Name): Kind => {
   switch (name) {
@@ -118,6 +129,19 @@ const kindOf = (name: Name): Kind => {
           ],
         },
       };
+    case "sublists":
+      return {
+        kind: "list",
+        item: { kind: "map", fields: [["sub", { kind: "list", item: OBJECT }]] },
+      };
+    case "subtrees":
+      return {
+        kind: "list",
+        item: {
+          kind: "map",
+          fields: [["o", { kind: "map", fields: [["tree", { kind: "tree", item: OBJECT }]] }]],
+        },
+      };
   }
 };
 
@@ -136,6 +160,8 @@ const NAMES: readonly Name[] = [
   "object",
   "texts",
   "notes",
+  "sublists",
+  "subtrees",
 ];
 
 const CONFIGS: readonly Config[] = NAMES.flatMap((name) => [
@@ -272,7 +298,7 @@ class Container {
     let last: Uint8Array | undefined;
     for (const [own, ops] of records) {
       const write = { own, rank: undefined, judge: "none", limit: undefined } as const;
-      const changes = [{ draft, holder: undefined, ops }];
+      const changes = [{ draft, holders: [], ops }];
       const { ran, moved } = Draft.write({
         parts,
         writes: [{ ...write, changes }],
@@ -363,13 +389,15 @@ class Container {
 const itemized = (address: Address): boolean => address.some((key) => key.startsWith("$"));
 
 /** The field: a container an address, in `Fold.addresses` order, then each item's containers in
- * the order its list's or tree's renders made them; and an empty text and rich text, which an item
- * put by a record not folded yet reads as its containers. */
+ * the order its list's or tree's renders made them; and an empty text, rich text, list and tree,
+ * which an item put by a record not folded yet reads as its containers. */
 class Field implements Views {
   readonly containers = new Map<string, [Address, Container]>();
-  readonly #blank: readonly [Container, Container] = [
+  readonly #blank: readonly [Container, Container, Container, Container] = [
     new Container({ kind: "text" }),
     new Container({ kind: "rich" }),
+    new Container({ kind: "list", item: OBJECT }),
+    new Container({ kind: "tree", item: OBJECT }),
   ];
 
   constructor(readonly kind: Kind) {
@@ -384,6 +412,8 @@ class Field implements Views {
       const inner = kindAt(this.kind, address).kind;
       if (inner === "text") return this.#blank[0].view();
       if (inner === "rich") return this.#blank[1].view();
+      if (inner === "list") return this.#blank[2].view();
+      if (inner === "tree") return this.#blank[3].view();
     }
     throw new EmbeddedInvariantError("kinds: a container it lacks");
   }
@@ -610,6 +640,29 @@ const changed = (random: Random, value: Value, fresh: () => number): Value => {
   return out;
 };
 
+/** A list of items each holding a container, with one item put, dropped, moved or its container
+ * edited by `change`, which also fills a new item's. */
+const housed = (
+  random: Random,
+  value: Value | undefined,
+  change: (item: Record<string, Value>) => Value,
+): Value => {
+  const out = [...valueItems(value)];
+  const r = random.next();
+  if (out.length === 0 || r < 0.3) {
+    const at = random.below(out.length + 1);
+    out.splice(at, 0, change({}));
+  } else if (r < 0.45) out.splice(random.below(out.length), 1);
+  else if (r < 0.6) {
+    const [moved] = out.splice(random.below(out.length), 1);
+    out.splice(random.below(out.length + 1), 0, moved ?? null);
+  } else {
+    const at = random.below(out.length);
+    out[at] = change(fields(out[at]));
+  }
+  return out;
+};
+
 const write = (name: Name, random: Random, value: Value, fresh: () => number): Value => {
   switch (name) {
     case "text":
@@ -628,6 +681,16 @@ const write = (name: Name, random: Random, value: Value, fresh: () => number): V
       return texted(random, value);
     case "notes":
       return noted(random, value);
+    case "sublists":
+      return housed(random, value, (item) => ({
+        ...item,
+        sub: listed(random, item.sub, fresh),
+      }));
+    case "subtrees":
+      return housed(random, value, (item) => {
+        const o = fields(item.o);
+        return { ...item, o: { ...o, tree: treed(random, o.tree, LEVELS - 3, fresh) } };
+      });
   }
 };
 
