@@ -29,6 +29,11 @@ impl Identity<'_> {
         Ok(self.state()?.1.and_then(|state| state.user))
     }
 
+    /// docs/spec/sync/auth/partitions.yaml, Principal
+    pub fn principal(&self) -> Result<Option<String>, StorageError> {
+        self.store.read(principal)
+    }
+
     fn state(&self) -> Result<(String, Option<IdentityState>), StorageError> {
         self.store.read(state)
     }
@@ -192,6 +197,19 @@ impl Identity<'_> {
             Ok(kept)
         })
     }
+}
+
+/// docs/spec/sync/auth/partitions.yaml, Principal
+pub(in super::super) fn principal(txn: &Txn<'_>) -> Result<Option<String>, StorageError> {
+    let Some(state) = state(txn)?.1 else {
+        return Ok(None);
+    };
+    Ok(state.user.or_else(|| {
+        (state.identity.as_ref())
+            .and_then(|identity| identity.get("tokenIdentifier"))
+            .and_then(value::Value::as_str)
+            .map(str::to_owned)
+    }))
 }
 
 pub(in super::super) fn state(

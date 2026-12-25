@@ -158,7 +158,9 @@ impl Keyrings<'_> {
                         keys.keyrings_unpredecessor(principal, device);
                     }
                     keys.keyrings_conditions(principal, kept)
-                })
+                })?;
+                // docs/spec/storage/outbox.md, Seals
+                txn.queued_bore(kept.proposed.values())
             })
         })
     }

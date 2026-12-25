@@ -645,7 +645,7 @@ impl Sealer {
         (partition, changes): (String, u32),
         seed: &seal::Seed,
     ) -> Result<bool, StorageError> {
-        let user = match principal(store) {
+        let user = match store.identity().principal() {
             Ok(Some(user)) => user,
             Ok(None) => {
                 if self.held.failure().is_some() {
@@ -666,13 +666,18 @@ impl Sealer {
                 .or_insert((member.audience, member.user));
         }
         held.deleted.extend(self.deletes.iter().cloned());
+        let seated = match seatings(&self.readers, store, &user, !held.proposed.is_empty()) {
+            Ok(seated) => seated,
+            Err(error) => return self.unread(error),
+        };
         let unread = std::cell::RefCell::new(None);
-        let loaded = Keys::load(partition, user, seed, held, &|table, row| {
+        let resolve = |table: &str, row: &str| {
             named(store, table, row).unwrap_or_else(|error| {
                 unread.borrow_mut().get_or_insert(error);
                 None
             })
-        });
+        };
+        let loaded = Keys::load(partition, user, seed, held, (&resolve, &seated));
         if let Some(error) = unread.into_inner() {
             return self.unread(error);
         }
@@ -2770,7 +2775,7 @@ impl Sealer {
             user.to_owned(),
             seed,
             held,
-            &|_, row| Some(row.to_owned()),
+            (&|_, row| Some(row.to_owned()), &Seatings::new()),
         )
         .map_err(|error| error.to_string())?;
         self.stood = Some("bench".to_owned());
@@ -2883,7 +2888,7 @@ impl Sealer {
                 .as_ref()
                 .is_none_or(|unsent| unsent.partition() != partition)
         {
-            self.unsent = Some(Unsent::open(store, partition)?);
+            self.unsent = Some(Unsent::open(store, partition, &self.readers)?);
         }
         Ok(())
     }
@@ -3381,6 +3386,64 @@ impl Sealer {
     }
 }
 
+/// docs/spec/sync/keys.yaml, Borne
+pub(crate) type Seatings = BTreeMap<(String, String), (String, String)>;
+
+/// docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Seals
+fn seatings(
+    readers: &BTreeMap<String, Readers>,
+    store: &storage::Step<'_>,
+    user: &str,
+    waiting: bool,
+) -> Result<Seatings, storage::StorageError> {
+    let mut seated = Seatings::new();
+    if !waiting {
+        return Ok(seated);
+    }
+    let envelope = store.remote().envelope();
+    let mut previous: Option<i64> = None;
+    while let Some(queued) = envelope.whole(previous.map_or(Bound::Unbounded, Bound::Excluded))? {
+        let push = queued.push;
+        previous = Some(push.commit_seq);
+        for image in &push.after_images {
+            let storage::push::Image::Value {
+                table,
+                row_id,
+                value,
+                ..
+            } = image
+            else {
+                continue;
+            };
+            let Some(readers) = readers.get(table) else {
+                continue;
+            };
+            let (Some(audience), Some(member)) = (
+                value.get(&readers.audience).and_then(Value::as_str),
+                value.get(&readers.field).and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let inserted = || {
+                (push.inserts.iter())
+                    .any(|insert| insert.table == *table && insert.local_id == *row_id)
+            };
+            if member != user || !inserted() {
+                continue;
+            }
+            let row = named(store, &readers.table, audience)?;
+            let name = (
+                readers.table.clone(),
+                row.unwrap_or_else(|| audience.to_owned()),
+            );
+            seated
+                .entry(name)
+                .or_insert_with(|| (table.clone(), row_id.clone()));
+        }
+    }
+    Ok(seated)
+}
+
 /// docs/spec/sync/sealer.yaml, Owes
 fn written<'a>(
     images: &'a [storage::push::Image],
@@ -3752,19 +3815,6 @@ pub(crate) fn resolved(
         }
     }
     Ok(resolved)
-}
-
-/// docs/spec/sync/keys.yaml, Module, Rooted
-fn principal(store: &storage::Step<'_>) -> Result<Option<String>, storage::StorageError> {
-    if let Some(user) = store.identity().user()? {
-        return Ok(Some(user));
-    }
-    let (_, identity) = store.identity().read()?;
-    Ok(identity
-        .as_ref()
-        .and_then(|identity| identity.get("tokenIdentifier"))
-        .and_then(Value::as_str)
-        .map(str::to_owned))
 }
 
 /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/sealed.yaml, Opened

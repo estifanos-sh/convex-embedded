@@ -37,6 +37,7 @@ use storage::{
 };
 use value::{Digest, Hex, Object, RowId, Value, Writer};
 
+use crate::sealer::Seatings;
 use crate::stamped::{Stamped, Stamps};
 pub(crate) use acts::{Listed, Moved, Read, Status, Unverified, Wanted};
 pub(crate) use answers::Appended;
@@ -2074,7 +2075,7 @@ impl Keys {
         user: String,
         seed: &seal::Seed,
         held: KeyringsHeld,
-        resolve: Resolve<'_>,
+        (resolve, seated): (Resolve<'_>, &Seatings),
     ) -> Result<Self, seal::SealError> {
         let mut keys = Self::new(partition, user, Device::new(seed.bytes())?);
         let unsent = held.unanswered();
@@ -2126,7 +2127,7 @@ impl Keys {
             .collect();
         keys.pin_held();
         keys.anchor();
-        let proposed = keys.reroot_held(held.proposed.into_values().collect(), resolve);
+        let proposed = keys.reroot_held(held.proposed.into_values().collect(), (resolve, seated));
         keys.unsealing = (held.refused.iter())
             .filter_map(|refused| fixed::<KEY_ID>(&refused.sender))
             .collect();

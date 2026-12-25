@@ -70,7 +70,12 @@ under whose record is unanswered when it commits, whichever run signed it, that 
 the root it is signed under is not yet answered filed, that root's own call (sync/keys.yaml, Borne,
 Sender). Its values are those its push is withheld on (sync/keys.yaml, Withheld), derived by one
 function: its sealed arguments, its sealed after-images and the head of each sealed file it names.
-A `reseal` takes them again for what it sealed anew (sync/keys.yaml, Resealed). A power cut keeps
+A `reseal` takes them again for what it sealed anew (sync/keys.yaml, Resealed). A call that
+inserts this user's membership of an audience also keeps the root signed for that insert, whatever
+it seals, from the commit that keeps the signed root, which follows the call's own (sync/keys.yaml,
+Borne): a replay puts that root back borne by the call's membership insert. Where the device's keys
+are loaded, every push then waits until that root's log is read, a keyed root's once the account's
+keys open; where they are not, the root rides that insert as the call keeps it, its log unread. A power cut keeps
 them exactly when it keeps the call, and a corrupt end keeps them with the outbox, so a replay
 carries the root its run signed, never another, whether or not the device's keys are loaded.
 

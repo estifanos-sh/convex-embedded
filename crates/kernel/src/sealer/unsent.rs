@@ -9,6 +9,7 @@ use value::{Digest, Hex, Object, Value};
 
 use super::keys::{Appended, kept_calls, unfiled_row};
 use super::queue::Queue;
+use super::{Readers, Seatings};
 
 /// docs/spec/sync/sealer.yaml, Turn
 const APART: u64 = 1 << 63;
@@ -71,13 +72,22 @@ pub(crate) struct Unsent {
 
 impl Unsent {
     /// docs/spec/sync/keys.yaml, Unfiled, Borne
-    pub(crate) fn open(store: &storage::Step<'_>, partition: &str) -> Result<Self, StorageError> {
+    pub(crate) fn open(
+        store: &storage::Step<'_>,
+        partition: &str,
+        readers: &BTreeMap<String, Readers>,
+    ) -> Result<Self, StorageError> {
         let held = store.keyrings().held(partition)?;
         let again = held.unanswered();
-        let user = super::principal(store)?;
+        let user = store.identity().principal()?;
+        let seated = match &user {
+            Some(user) => super::seatings(readers, store, user, !held.proposed.is_empty())?,
+            None => Seatings::new(),
+        };
         let mut roots = BTreeMap::new();
         for proposed in held.proposed.into_values() {
-            if let Some((root, carried)) = Self::borne(store, user.as_deref(), proposed)? {
+            if let Some((root, carried)) = Self::borne(store, (user.as_deref(), &seated), proposed)?
+            {
                 roots.insert(root, carried);
             }
         }
@@ -105,7 +115,7 @@ impl Unsent {
     /// docs/spec/sync/keys.yaml, Borne
     fn borne(
         store: &storage::Step<'_>,
-        user: Option<&str>,
+        (user, seated): (Option<&str>, &Seatings),
         proposed: KeyringProposed,
     ) -> Result<Option<(Digest, Root)>, StorageError> {
         let KeyringProposed {
@@ -132,6 +142,7 @@ impl Unsent {
         let carrier = if unfiled_row(store, &table, &row)? {
             Some((table, row))
         } else {
+            let name = crate::sealer::named(store, &table, &row)?.unwrap_or_else(|| row.clone());
             let mut found = None;
             for each in owed {
                 if !each.removed
@@ -142,7 +153,7 @@ impl Unsent {
                     break;
                 }
             }
-            found
+            found.or_else(|| seated.get(&(table, name)).cloned())
         };
         Ok(Some((root, Root { carrier, calls })))
     }
@@ -373,8 +384,10 @@ pub struct Resent(Unsent, Queue);
 impl Resent {
     /// docs/spec/sync/keys.yaml, Unfiled
     pub fn open(store: &storage::EmbeddedStore, partition: &str) -> Result<Self, StorageError> {
-        crate::broken::stepped(store, |step| Unsent::open(step, partition))
-            .map(|unsent| Self(unsent, Queue::default()))
+        crate::broken::stepped(store, |step| {
+            Unsent::open(step, partition, &BTreeMap::new())
+        })
+        .map(|unsent| Self(unsent, Queue::default()))
     }
 
     #[must_use]

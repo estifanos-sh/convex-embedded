@@ -580,7 +580,10 @@ impl Txn<'_> {
         Ok((receipt, attempt))
     }
 
-    fn push_after(&self, from: Bound<i64>) -> Result<Option<String>, StorageError> {
+    pub(in crate::store) fn push_after(
+        &self,
+        from: Bound<i64>,
+    ) -> Result<Option<String>, StorageError> {
         let identity = self.identity_key.read();
         Ok(self
             .driver

@@ -195,6 +195,51 @@ impl Txn<'_> {
         ))
     }
 
+    /// docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne
+    pub(in super::super) fn queued_bore<'p>(
+        &self,
+        proposed: impl Iterator<Item = &'p crate::KeyringProposed>,
+    ) -> Result<(), StorageError> {
+        let mut user = None;
+        for proposed in proposed.filter(|proposed| !proposed.owed.is_empty()) {
+            if user.is_none() {
+                user = Some(crate::store::views::identity::principal(self)?);
+            }
+            let Some(Some(user)) = &user else {
+                return Ok(());
+            };
+            for seq in owing(proposed, user) {
+                self.queued_carry(seq, proposed)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/storage/outbox.md, Seals
+    fn queued_carry(
+        &self,
+        seq: i64,
+        proposed: &crate::KeyringProposed,
+    ) -> Result<(), StorageError> {
+        let Some(id) = self.push_after(std::ops::Bound::Excluded(seq - 1))? else {
+            return Ok(());
+        };
+        if (self.queued_push_held(&id)?).is_none_or(|push| push.commit_seq != seq) {
+            return Ok(());
+        }
+        let mut seals = self.queued_seals(&id)?;
+        if !carry(&mut seals, proposed) {
+            return Ok(());
+        }
+        let origin = crate::types::Origin::PushSeals(seals.clone());
+        self.origin_record_put(id.as_bytes(), &origin)?;
+        if let Some(mut call) = self.driver.outbox_read(&mut |outbox| outbox.read(&id))? {
+            call.seals = seals;
+            self.outbox_relaid(&id, &call)?;
+        }
+        Ok(())
+    }
+
     /// docs/spec/sync/keys.yaml, Resealed; docs/spec/storage/outbox.md, Named
     pub(in super::super) fn queued_resealed(
         &self,
@@ -249,7 +294,19 @@ impl Txn<'_> {
         let secrets = self.queued_seals(mutation_id)?.secrets;
         let entries = Vec::new();
         let handed = crate::outbox::Seals { entries, secrets };
-        let seals = self.pushed_seals(&push, &self.queued_sealed(mutation_id)?, handed)?;
+        let mut seals = self.pushed_seals(&push, &self.queued_sealed(mutation_id)?, handed)?;
+        if let Some(user) = crate::store::views::identity::principal(self)? {
+            let mut held = crate::KeyringsHeld::default();
+            let principal = self.identity_key.read();
+            self.driver
+                .keys(&mut |keys| keys.keyrings_unanswered(&principal, &mut held))?;
+            drop(principal);
+            for proposed in held.proposed.values() {
+                if owing(proposed, &user).any(|seq| seq == push.commit_seq) {
+                    carry(&mut seals, proposed);
+                }
+            }
+        }
         if seals.is_empty() {
             self.origin_delete(OriginKind::PushSeals, mutation_id.as_bytes())?;
         } else {
@@ -1161,6 +1218,35 @@ impl Txn<'_> {
         })?;
         Ok(push)
     }
+}
+
+/// docs/spec/storage/outbox.md, Seals
+fn owing<'a>(
+    proposed: &'a crate::KeyringProposed,
+    user: &'a str,
+) -> impl Iterator<Item = i64> + 'a {
+    (proposed.owed.iter())
+        .filter(move |owed| !owed.removed && owed.user == user)
+        .filter_map(|owed| i64::try_from(owed.push).ok())
+}
+
+/// docs/spec/storage/outbox.md, Seals
+fn carry(seals: &mut crate::outbox::Seals, proposed: &crate::KeyringProposed) -> bool {
+    if seals
+        .entries
+        .iter()
+        .any(|entry| entry.root == proposed.root)
+    {
+        return false;
+    }
+    let calls = proposed.staged.iter().chain([&proposed.append]);
+    seals
+        .entries
+        .extend(calls.map(|bytes| crate::outbox::SealEntry {
+            root: proposed.root,
+            bytes: bytes.clone(),
+        }));
+    true
 }
 
 /// docs/spec/storage/outbox.md, Coded; docs/spec/fields/sealed.yaml, Image

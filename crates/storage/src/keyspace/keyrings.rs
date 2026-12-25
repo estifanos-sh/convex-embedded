@@ -1189,7 +1189,7 @@ impl Keys<'_> {
         })
     }
 
-    fn keyrings_unanswered(
+    pub(crate) fn keyrings_unanswered(
         &self,
         principal: &str,
         held: &mut KeyringsHeld,

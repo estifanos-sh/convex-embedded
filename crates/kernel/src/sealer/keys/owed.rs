@@ -1,6 +1,7 @@
 //! docs/spec/sync/keys.yaml, Ordered
 
 use crate::handlers::Appended;
+use crate::sealer::Seatings;
 
 use super::verify::awaited;
 
@@ -524,7 +525,7 @@ impl Keys {
     pub(super) fn reroot_held(
         &mut self,
         proposed: Vec<KeyringProposed>,
-        resolve: Resolve<'_>,
+        (resolve, seated): (Resolve<'_>, &Seatings),
     ) -> Vec<KeyringProposed> {
         let mut rest = Vec::with_capacity(proposed.len());
         for kept in proposed {
@@ -534,7 +535,7 @@ impl Keys {
                 .and_then(|entry| seal::read(&entry.bytes, Entry::decode).ok());
             match first {
                 Some(entry) if matches!(entry.body.op, Op::Root { .. }) => {
-                    self.rerooted(kept, resolve);
+                    self.rerooted(kept, (resolve, seated));
                 }
                 _ => rest.push(kept),
             }
@@ -543,7 +544,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered, Hosted
-    fn rerooted(&mut self, kept: KeyringProposed, resolve: Resolve<'_>) {
+    fn rerooted(&mut self, kept: KeyringProposed, (resolve, seated): (Resolve<'_>, &Seatings)) {
         let KeyringProposed {
             root,
             append,
@@ -600,6 +601,10 @@ impl Keys {
                     !each.removed && each.user == self.user && unfiled(&each.members, &each.member)
                 })
                 .map(|each| (each.members.clone(), each.member.clone()))
+                .or_else(|| {
+                    let row = resolve(table, row).unwrap_or_else(|| row.clone());
+                    seated.get(&(table.clone(), row)).cloned()
+                })
         };
         if let Some(carrier) = carrier {
             self.borne.insert(root, carrier);

@@ -6,6 +6,8 @@ use super::{
 };
 use storage::EmbeddedStore;
 
+use crate::sealer::Seatings;
+
 /// docs/spec/sync/keys.yaml, Generation
 fn signer(seed: [u8; 32]) -> Result<(seal::Device, seal::layout::Public), seal::SealError> {
     let mut entropy = Entropy::new(seed);
@@ -50,7 +52,7 @@ impl Bench {
             user.to_owned(),
             &seed,
             held,
-            &|_, row| Some(row.to_owned()),
+            (&|_, row| Some(row.to_owned()), &Seatings::new()),
         )
         .map_err(|error| error.to_string())?;
         keys.label("Bench");
