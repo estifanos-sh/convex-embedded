@@ -509,6 +509,50 @@ impl Txn<'_> {
         self.waiting_queue(&partition, mutation_id, (path, args), outcome)
     }
 
+    /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
+    pub(in super::super) fn regate(
+        &self,
+        mutation_id: &str,
+        call: (&str, &value::Value),
+        gated: &crate::outbox::Outcome,
+    ) -> Result<(), StorageError> {
+        let from = self
+            .driver
+            .outbox_read(&mut |outbox| outbox.identity(mutation_id))?;
+        self.driver
+            .outbox_stage(crate::outbox::Frame::Settled(mutation_id.to_owned()))?;
+        self.forward_queue(mutation_id, call, gated)?;
+        // docs/spec/storage/outbox.md, Crossed
+        let Some(from) = from else {
+            return Ok(());
+        };
+        if let Some(waited) = self.laid_read(&from, mutation_id)? {
+            self.laid_delete(&from, mutation_id)?;
+            self.laid_write(mutation_id, waited)?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/storage/outbox.md, Parked
+    pub(in super::super) fn put_back(
+        &self,
+        identity: &str,
+        skipped: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<(String, bool)>, StorageError> {
+        let mut calls = self
+            .driver
+            .outbox_read(&mut |outbox| outbox.put_back(identity))?;
+        calls.retain(|(id, _)| !skipped(id));
+        for (id, strayed) in &calls {
+            if *strayed
+                && let Some(call) = self.driver.outbox_read(&mut |outbox| outbox.read(id))?
+            {
+                self.regate(id, (&call.path, &call.args), &call.outcome)?;
+            }
+        }
+        Ok(calls)
+    }
+
     /// docs/spec/storage/outbox.md, Coded, Refused
     fn waiting_queue(
         &self,

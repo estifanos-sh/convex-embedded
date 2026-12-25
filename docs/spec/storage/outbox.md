@@ -141,8 +141,10 @@ names no one, before
 it waits; the read that names the account, never renamed after, and the turn the store moves
 partition lay it again under the same mutation id in the place it held, the move in the partition
 entered, for a call keeps its place among the calls until it first runs (Named), so an open
-finds every gated call where the store stands, naming its account; an emptying puts each back with
-its account under the same mutation id. An open ends a gated call `signedOut` only when neither its
+finds every gated call where the store stands, naming its account. An emptying forgets where the
+store stood, and the lay a move makes is a later commit than the move's own, so a turn that puts
+calls back first lays every gated call filed elsewhere where the store stands: an emptying puts
+each back with its account under the same mutation id. An open ends a gated call `signedOut` only when neither its
 account nor its original unread source survives. A surviving source resumes its read; a named
 account waits on a provider naming it, and a run, a throw, a refusal or its account's signout
 settles it.

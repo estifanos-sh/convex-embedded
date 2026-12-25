@@ -280,25 +280,8 @@ impl Outbox<'_> {
         call: (&str, &Value),
         gated: &crate::outbox::Outcome,
     ) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                let from = txn
-                    .driver
-                    .outbox_read(&mut |outbox| outbox.identity(mutation_id))?;
-                txn.driver
-                    .outbox_stage(Frame::Settled(mutation_id.to_owned()))?;
-                txn.forward_queue(mutation_id, call, gated)?;
-                // docs/spec/storage/outbox.md, Crossed
-                let Some(from) = from else {
-                    return Ok(());
-                };
-                if let Some(waited) = txn.laid_read(&from, mutation_id)? {
-                    txn.laid_delete(&from, mutation_id)?;
-                    txn.laid_write(mutation_id, waited)?;
-                }
-                Ok(())
-            })
-        })
+        self.store
+            .read(|txn| txn.atomic(|| txn.regate(mutation_id, call, gated)))
     }
 
     /// docs/spec/storage/outbox.md, Forwarded, Crossed
@@ -389,11 +372,10 @@ impl Outbox<'_> {
                 let generation = txn.driver.generation();
                 let (mut cut, mut replays, mut waiting) = (Vec::new(), Vec::new(), Vec::new());
                 let answering = txn.queued_hidden(&queued)?;
-                for id in txn
-                    .driver
-                    .outbox_read(&mut |outbox| outbox.ids(&identity))?
-                {
-                    if held.contains(id.as_str()) || carrying.contains(&id.as_str()) {
+                let skipped = |id: &str| held.contains(id) || carrying.contains(&id);
+                for (id, strayed) in txn.put_back(&identity, &skipped)? {
+                    if strayed {
+                        replays.push(id);
                         continue;
                     }
                     if let Some(forwarded) = txn.forward_read(&identity, &id)? {

@@ -1099,7 +1099,8 @@ impl Called {
             })
             .collect();
         let stance = match self.outcome {
-            Outcome::Parked(_) | Outcome::Gated { .. } | Outcome::Refused { .. } => Stance::Parked,
+            Outcome::Gated { .. } => Stance::Gated,
+            Outcome::Parked(_) | Outcome::Refused { .. } => Stance::Parked,
             _ => Stance::Named,
         };
         (stands, stance)
@@ -2794,6 +2795,7 @@ struct Call {
 enum Stance {
     Named,
     Parked,
+    Gated,
 }
 
 /// docs/spec/storage/outbox.md, Base
@@ -3149,7 +3151,9 @@ impl Index {
         let vacated = held
             .vacated
             .take()
-            .filter(|(vacated, _, was)| vacated == id && *was == stance)
+            .filter(|(vacated, _, was)| {
+                vacated == id && (*was == Stance::Named) == (stance == Stance::Named)
+            })
             .map(|(_, at, _)| at);
         if let Some((at, entry)) =
             vacated.and_then(|at| held.calls.get_mut(at).map(|entry| (at, entry)))
@@ -6886,6 +6890,20 @@ impl Outbox {
             .flatten()
             .filter(|call| call.identity == identity)
             .map(|call| call.id.clone())
+            .collect())
+    }
+
+    /// docs/spec/storage/outbox.md, Parked
+    pub fn put_back(&mut self, identity: &str) -> Result<Vec<(String, bool)>, StorageError> {
+        Ok(self
+            .rows()?
+            .calls
+            .iter()
+            .flatten()
+            .filter_map(|call| {
+                let strayed = call.identity != identity;
+                (!strayed || call.stance == Stance::Gated).then(|| (call.id.clone(), strayed))
+            })
             .collect())
     }
 
