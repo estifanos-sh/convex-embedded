@@ -12,7 +12,7 @@ use crate::keyspace::record::{Record, Values};
 use crate::keyspace::replicas::ReplicaRecord;
 use crate::keyspace::table::Table;
 use crate::store::{
-    IDENTITY_STATE_META, MigrationStep, OriginCursor, StorageError, TablePlacement, Txn,
+    IDENTITY_STATE_META, MigrationStep, OriginCursor, REVISIONS, StorageError, TablePlacement, Txn,
     origin_record_check,
 };
 
@@ -210,7 +210,7 @@ impl Txn<'_> {
             for (key, value) in page {
                 let rest = key.get(from.len()..).unwrap_or_default();
                 if !carried(*table, rest)?
-                    || !self.candidate_held_carried(
+                    || !self.candidate_entry_carried(
                         *table,
                         rest,
                         candidate_generation,
@@ -316,14 +316,24 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/storage/migration.md, Policy
-    fn candidate_held_carried(
+    /// docs/spec/storage/migration.md, Policy, Carried
+    fn candidate_entry_carried(
         &self,
         table: Table,
         rest: &[u8],
         candidate_generation: i64,
         held: &mut Option<FxHashSet<(String, String)>>,
     ) -> Result<bool, StorageError> {
+        if matches!(table, Table::DirtyHeads | Table::DirtyHeadsByCommit) {
+            return self.driver.keys(&mut |keys| {
+                let mut fields = Fields::new(rest, 0);
+                fields.ordinal()?;
+                if table == Table::DirtyHeadsByCommit {
+                    fields.int()?;
+                }
+                Ok(keys.table_of(&mut fields)? == REVISIONS)
+            });
+        }
         if !matches!(
             table,
             Table::FieldHeld

@@ -388,18 +388,12 @@ impl Outbox<'_> {
                         OriginKind::PushEnvelope as i64,
                         id.as_bytes(),
                     )?;
-                    if record.is_some_and(|record| record.flags != ORIGIN_FLAGS_NONE) {
-                        cut.push(id);
-                    } else {
-                        replays.push(id);
+                    match record.filter(|record| record.flags != ORIGIN_FLAGS_NONE) {
+                        Some(record) => cut.push((id, record)),
+                        None => replays.push(id),
                     }
                 }
-                if !cut.is_empty() {
-                    txn.held_cut(&cut)?;
-                    for id in cut {
-                        txn.driver.outbox_stage(Frame::Settled(id))?;
-                    }
-                }
+                let undone = txn.cut_settle(cut)?;
                 let (mut requeued, loading) = txn.driver.outbox_read(&mut |outbox| {
                     let mut requeued = Requeued {
                         replays: Vec::with_capacity(replays.len()),
@@ -444,6 +438,7 @@ impl Outbox<'_> {
                 })?;
                 requeued.named = txn.held_awaited()?;
                 requeued.filed = txn.refused_file()?;
+                requeued.filed.extend(undone);
                 // docs/spec/storage/outbox.md, Crossed
                 for call in loading {
                     let waited = txn.laid_carry(&identity, &call.id)?;
@@ -658,6 +653,29 @@ impl Txn<'_> {
             }
         }
         Ok(sealed)
+    }
+
+    /// docs/spec/storage/migration.md, Policy
+    fn cut_settle(
+        &self,
+        cut: Vec<(String, crate::store::OriginRecord)>,
+    ) -> Result<Vec<crate::types::RowKey>, StorageError> {
+        let mut undone = Vec::new();
+        if cut.is_empty() {
+            return Ok(undone);
+        }
+        let (ids, records): (Vec<String>, Vec<_>) = cut.into_iter().unzip();
+        self.held_cut(&ids)?;
+        let now_ms = crate::clock::millis(self.store().clock.lock().next());
+        for record in &records {
+            if let Some(commit_seq) = crate::store::cut_commit_seq(record)? {
+                undone.extend(self.rev_cut(commit_seq, now_ms)?);
+            }
+        }
+        for id in ids {
+            self.driver.outbox_stage(Frame::Settled(id))?;
+        }
+        Ok(undone)
     }
 
     pub(crate) fn replayed_images(&self, images: Vec<Image>) -> Result<Vec<Image>, StorageError> {

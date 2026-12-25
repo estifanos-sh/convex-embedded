@@ -175,7 +175,7 @@ impl Table {
     ];
 
     /// docs/spec/storage/migration.md, Carried
-    pub(crate) const CARRIED: [Self; 47] = [
+    pub(crate) const CARRIED: [Self; 50] = [
         Self::FieldMeta,
         Self::FieldWindow,
         Self::FieldBases,
@@ -223,6 +223,9 @@ impl Table {
         Self::Counts,
         Self::Meta,
         Self::Restores,
+        Self::DirtyHeads,
+        Self::DirtyRevisionsBySeq,
+        Self::DirtyHeadsByCommit,
     ];
 
     /// docs/spec/storage/layout.md, Identity

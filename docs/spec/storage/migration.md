@@ -46,7 +46,8 @@ Each identity's queue is cut at the first mutation the schema refuses (by placem
 against the validator with collaborative fields optional), with what depends on it; each cut call
 stays a rejected revision, its `rejected` item carried by the cutover's commit (storage/outbox.md,
 Kept), and is settled in the outbox by the first reconcile of its partition after
-the cutover (storage/outbox.md, Reconcile), its held records leaving there each field the target
+the cutover (storage/outbox.md, Reconcile), its revision writes undone there as its refusal would
+undo them, its held records leaving there each field the target
 still holds as chunks, so no such row shows its write (one the cut placed on the device
 keeps it, the device's own row). The copy carries no held state of a field the target holds no
 more as chunks, so no record a call sent waits on a field nobody holds; its row keeps the
@@ -91,5 +92,7 @@ book, which no browse rebuilds on a schema change, the keyrings a device verifie
 state, whose cells stand on the rows the copy carries; and of the counts and the meta, only the
 upload count, the identity state and its results' confirmation, whether a restore refused a row,
 and of each partition the restore it owes and the ids of the rows its deletes recorded meanwhile
-(storage/outbox.md, Restored).
+(storage/outbox.md, Restored), and the revisions table's pending writes, which no push images: the
+rows they wrote are copied with them, so their call settles them after the cutover as before it
+(mutations/revisions.yaml, Refused).
 Nothing else of a generation outlives a schema change.

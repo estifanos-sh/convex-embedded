@@ -907,6 +907,29 @@ impl Txn<'_> {
         Ok(committed)
     }
 
+    /// docs/spec/storage/migration.md, Policy
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    pub(super) fn rev_cut(
+        &self,
+        commit_seq: i64,
+        now_ms: i64,
+    ) -> Result<Vec<RowKey>, StorageError> {
+        let identity = self.identity_key.read();
+        let rows = self
+            .driver
+            .keys(&mut |keys| keys.dirty_revisions_at(&identity, commit_seq))?;
+        let refused = crate::types::RemoteSettlementOutcome::Rejected {
+            rejection: crate::types::Rejection::Rejected,
+            schedules: Vec::new(),
+            targets: Vec::new(),
+            projections: Vec::new(),
+        };
+        self.rev_settle(commit_seq, &refused, now_ms)?;
+        Ok(rows)
+    }
+
     /// docs/spec/sync/pages.yaml, Applied
     #[cold]
     #[optimize(size)]

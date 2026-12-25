@@ -275,9 +275,10 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let table = self.store().runtime(table_name)?;
         let fields = source.decode(row.doc.data())?;
-        // docs/spec/mutations/revisions.yaml, Own
-        let own =
-            table_name == REVISIONS && devices_own(fields.get("origin").and_then(Value::as_str));
+        // docs/spec/mutations/revisions.yaml, Own; docs/spec/storage/migration.md, Carried
+        let own = table_name == REVISIONS
+            && (devices_own(fields.get("origin").and_then(Value::as_str))
+                || self.read_dirty_head(table_name, &row.id)?.is_some());
         if table.def.placement == TablePlacement::Replicated
             && !own
             && !self.document_carried(table_name, &row.id)?

@@ -76,6 +76,19 @@ pub(super) fn origin_disposition_decode(
     Ok(disposition)
 }
 
+/// docs/spec/storage/migration.md, Policy
+pub(super) fn cut_commit_seq(record: &OriginRecord) -> Result<Option<i64>, StorageError> {
+    let Some(prior) = origin_disposition_decode(record)?.prior_payload else {
+        return Ok(None);
+    };
+    let Origin::PushEnvelope(envelope) = Origin::decode(record.kind, &prior)? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        push_decode(record_mutation(record)?, &envelope)?.commit_seq,
+    ))
+}
+
 pub(super) fn origin_record_check(record: &OriginRecord) -> Result<(), StorageError> {
     match record.flags {
         ORIGIN_FLAGS_NONE => Origin::decode(record.kind, &record.payload).map(|_| ()),
