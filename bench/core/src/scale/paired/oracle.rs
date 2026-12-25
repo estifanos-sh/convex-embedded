@@ -5944,10 +5944,11 @@ impl Rooms {
 
     /// The reactions or visits that stand at the end, by the id they count: each pending as its
     /// device's process went ([`Self::stood`]) or still unanswered, whose exact laid call is still
-    /// in its device's outbox, gated and bound to an account no live provider of that device names
-    /// (docs/spec/runtime/kernel.yaml, Gated), or whose own forward the deployment refused
-    /// (docs/spec/mutations/revisions.yaml, Called). [`Self::waiting`]'s calls are not counted
-    /// again.
+    /// in its device's outbox, gated and waiting (docs/spec/runtime/kernel.yaml, Gated) for an
+    /// account no live provider of that device names, or one its store does not stand in while a
+    /// second tab's account holds the session ([`Self::turned`]; kernel.yaml, Admitted), or whose
+    /// own forward the deployment refused (docs/spec/mutations/revisions.yaml, Called).
+    /// [`Self::waiting`]'s calls are not counted again.
     fn standing(&mut self) -> Result<BTreeMap<String, u32>, String> {
         for at in 0..DEVICES {
             self.hand(at)?;
@@ -5972,13 +5973,17 @@ impl Rooms {
         let stood = self.stood.iter();
         let stood = stood.map(|(laid, stood)| (laid, stood.at, &stood.of));
         for (laid, at, of) in stood.chain(unanswered) {
+            let stands = (self.turned(at).then(|| self.tabs[at]?.account))
+                .flatten()
+                .map(|user| format!("session-{user}"));
             let held = if let Some(forward) = self.forwards.get(laid) {
                 refused.contains(forward)
             } else {
                 let core = &self.world.peer(at)?.driven.core;
                 let laid = core.outbox_call(laid).map_err(|error| error.to_string())?;
                 matches!(laid, Some(storage::outbox::Queued { gated: Some(Some(account)), .. })
-                    if !core.named_accounts().contains(&account))
+                    if !core.named_accounts().contains(&account)
+                        || stands.is_some_and(|stands| account.1 != stands))
             };
             if held {
                 *standing.entry(of.clone()).or_default() += 1;
