@@ -20,15 +20,15 @@ WebAssembly module in the browser, and make deterministic in the same places Con
 The engine is QuickJS-ng, the maintained fork of Fabrice Bellard's [QuickJS](https://bellard.org/quickjs/): a small interpreter
 written in C, with no JIT, that compiles JavaScript to bytecode and can run that bytecode without
 its parser. The runtime keeps one engine warm per store and gives each run a fresh `ctx`, rather
-than an isolate per run; Convex's runtime remains the specification, and the compatibility gate
-compares the two row by row (`docs/spec/runtime/handlers.yaml`, Engine). Why QuickJS-ng and not [V8](https://v8.dev/), [Hermes](https://github.com/facebook/hermes) or
+than an isolate per run; Convex's runtime remains the specification
+(`docs/spec/runtime/handlers.yaml`, Engine). Why QuickJS-ng and not [V8](https://v8.dev/), [Hermes](https://github.com/facebook/hermes) or
 [JavaScriptCore](https://docs.webkit.org/Deep%20Dive/JSC/JavaScriptCore.html), and what we changed in it, is told on [design history](../decisions.md).
 
 ## Where it sits
 
 - **Depends on:** `pack`, `icu`, `value`, [`temporal_rs`](https://github.com/boa-dev/temporal), RustCrypto crates, `encoding_rs`, `url`
   and `multer` (for `Request`/`Response` bodies).
-- **Used by:** `kernel`, `bench/core`, `bench/gate` and `tools/derive` (with `compile`). The
+- **Used by:** `kernel`, `bench/core` and `tools/derive` (with `compile`). The
   `pack` binary (`src/bin/pack.rs`, the `compile` feature) ships in the platform packages and is
   run by the bundler to compile a device pack.
 

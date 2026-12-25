@@ -93,32 +93,6 @@ export default defineConfig({
         },
       },
       {
-        // The compatibility gate's rows probe what Convex's runtime does with code a linter would
-        // refuse: floating promises, endless loops, thrown non-errors, untyped documents.
-        files: ["crates/runtime/gate/**"],
-        rules: {
-          "eslint/no-unused-expressions": "off",
-          "eslint/no-empty": "off",
-          "eslint/no-constant-condition": "off",
-          "eslint/no-eval": "off",
-          "typescript/await-thenable": "off",
-          "typescript/no-base-to-string": "off",
-          "typescript/no-floating-promises": "off",
-          "typescript/no-implied-eval": "off",
-          "typescript/no-unsafe-assignment": "off",
-          "typescript/no-unsafe-call": "off",
-          "typescript/no-unsafe-member-access": "off",
-          "typescript/no-unsafe-return": "off",
-          "typescript/only-throw-error": "off",
-          "typescript/require-array-sort-compare": "off",
-          "typescript/restrict-template-expressions": "off",
-          "typescript/unbound-method": "off",
-          "unicorn/no-single-promise-in-promise-methods": "off",
-          "unicorn/no-thenable": "off",
-          "unicorn/no-unnecessary-await": "off",
-        },
-      },
-      {
         // The device pack's shim is Convex's runtime: it reads the run's clock, which the engine
         // freezes, through `Date.now` and `performance`, and throws the plain errors Convex's
         // globals throw, as an application's code would.

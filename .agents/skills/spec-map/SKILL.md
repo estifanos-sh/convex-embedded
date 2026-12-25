@@ -156,7 +156,7 @@ Rules:
   heap), `docs/spec/sync/contracts.yaml` (`host`).
 - `Cargo.toml` profiles, `tools/build.ts`: `docs/engineering/size.yaml`.
 - `crates/runtime/`, `crates/icu/`, `crates/pack/`, `packages/embedded/src/runtime/`,
-  `src/bundler/device.ts`, `src/bundler/packer.ts`, `packages/embedded/bench/compat/`, `tools/icu.ts`: `docs/spec/runtime/`.
+  `src/bundler/device.ts`, `src/bundler/packer.ts`, `tools/icu.ts`: `docs/spec/runtime/`.
 - `packages/embedded/bench/`: `bench/SPEC.md` names the rule each product check holds; the
   checks' doc comments cite it.
 

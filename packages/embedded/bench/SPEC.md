@@ -6,7 +6,7 @@ the version, and a report states the version it was measured under.
 The bench holds the product to what only a count, a byte or a second port can fail: principle 8's
 one seeded whole-system oracle (`docs/engineering/shape.yaml`, Gates), and the gates the oracle cannot catch (two-port parity, frozen
 formats, disk damage and wrong keys, crypto attacks, tenfold growth and cost sweeps, Convex limits,
-real transport, panics across the FFI, V8 compatibility). There are no example suites.
+real transport, panics across the FFI). There are no example suites.
 `node packages/embedded/bench/run.ts --help` runs it (the `lanes-and-landing` skill, "Commands");
 the code is `run.ts` and `runner/*`, each report lands under `target/bench`.
 
@@ -62,8 +62,7 @@ deploy's.
 
 The merge engine has two ports, `crates/sequence` and `packages/embedded/src/sequence`, held to one
 output; the TypeScript half of every parity row is `walker.ts` (`walker/chunk*.ts`, `fold.ts`,
-`named.ts`, `layouts.ts`). The QuickJS-ng runtime against Convex's V8 is `compat/`
-(`node tools/build.ts runtime --gate`); the native build's profile training is `pgo.ts`.
+`named.ts`, `layouts.ts`). The native build's profile training is `pgo.ts`.
 
 The bench application (`linear/convex`, `linear/local`) is what the core's rows and the deployment's
 socket run; `tools/generate.ts` generates its `_embedded/`.

@@ -288,17 +288,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bench-gate"
-version = "0.0.0"
-dependencies = [
- "pack",
- "runtime",
- "serde_json",
- "storage",
- "value",
-]
-
-[[package]]
 name = "bench-merge"
 version = "0.0.0"
 dependencies = [

@@ -356,18 +356,3 @@ Failures:
     `EMBEDDED_DEFINITION`; an allocation QuickJS could not make or port bytes that are not a value's
     encoding, `EMBEDDED_INVARIANT`. What a handler throws is none of these: it settles its run.
   from: [errors/codes.Definition, errors/codes.Invariant, principles.Typed]
-
-Gate:
-  rule: >-
-    The compatibility gate's application (`crates/runtime/gate/convex`) is plain Convex functions,
-    each row answering its value or failure as JSON, which Convex's runtime on a local backend and
-    the device must give alike (`packages/embedded/bench/compat/gate.ts`): the globals Convex's
-    `udf-runtime` defines, their shapes and errors, `ctx.db`, timers, job order, determinism and
-    the language. A row answers only what its inputs determine: each database row starts from an
-    empty table and answers no id or creation time, its keys are fixed bytes neither runtime under
-    test generated, and what no device can match is removed before the answers compare (minified
-    identifiers, V8's and QuickJS's own wording of a class called without `new` or a value with no
-    iterator, stack locations, volatile network headers). A row calls what Convex's types refuse
-    where it probes the error Convex throws, and a module the gate also imports in Node makes a
-    runtime-only global at its first use.
-  from: [principles.Convex, principles.Typed]

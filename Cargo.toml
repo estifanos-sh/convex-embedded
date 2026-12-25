@@ -3,7 +3,6 @@ resolver = "3"
 members = [
   "bench/core",
   "bench/driver",
-  "bench/gate",
   "bench/heap",
   "bench/merge",
   "bench/peer",

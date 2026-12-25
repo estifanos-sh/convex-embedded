@@ -236,9 +236,7 @@
   },
   "devDependencies": {
     "@convex-dev/auth": "catalog:",
-    "@convex-dev/react-query": "catalog:",
     "@rspack/core": "catalog:",
-    "@tanstack/react-query": "catalog:",
     "@types/node": "catalog:",
     "@types/object-inspect": "catalog:",
     "@types/react": "catalog:",

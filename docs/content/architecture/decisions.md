@@ -460,9 +460,7 @@ the core's workloads cheaply:
 Around the patch: application modules evaluate at their first call, as Convex loads only the
 called function's module graph, which took the engine's heap at 400 modules from 15.38 MB to
 1.59 MB. WebAssembly was removed from the device (1.50 MB raw of the browser module). A nested call
-reuses the value its caller already decoded, and is metered to Convex's limits. The compatibility
-gate runs every function of a gate application on both engines and compares the answers row by
-row (`node tools/build.ts runtime --gate`).
+reuses the value its caller already decoded, and is metered to Convex's limits.
 
 **`Intl`.** The device's `Intl` is [ICU4C](https://icu.unicode.org/) 77.1 over the exact ICU data file Convex's runtime hands
 V8, pinned by digest; the rule was that [ICU4X](https://github.com/unicode-org/icu4x) would replace it only if it differed on no gate

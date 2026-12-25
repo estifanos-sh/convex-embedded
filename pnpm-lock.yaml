@@ -24,9 +24,6 @@ catalogs:
     '@convex-dev/bundle-analyzer':
       specifier: ^0.1.1
       version: 0.1.1
-    '@convex-dev/react-query':
-      specifier: ^0.1.0
-      version: 0.1.0
     '@convex-dev/sharded-counter':
       specifier: ^0.2.4
       version: 0.2.4
@@ -51,9 +48,6 @@ catalogs:
     '@tanstack/devtools':
       specifier: ^0.17.0
       version: 0.17.0
-    '@tanstack/react-query':
-      specifier: ^5.108.4
-      version: 5.108.4
     '@tanstack/redact':
       specifier: ^0.3.1
       version: 0.3.1
@@ -482,15 +476,9 @@ importers:
       '@convex-dev/auth':
         specifier: 'catalog:'
         version: 2.1.0(convex@1.52.0(react@19.3.0))(prettier@3.10.1)(react@19.3.0)(typescript@7.0.2)(zod@4.6.7)
-      '@convex-dev/react-query':
-        specifier: 'catalog:'
-        version: 0.1.0(@tanstack/react-query@5.108.4(@types/react@19.3.1)(react@19.3.0))(convex@1.52.0(react@19.3.0))
       '@rspack/core':
         specifier: 'catalog:'
         version: 2.3.4
-      '@tanstack/react-query':
-        specifier: 'catalog:'
-        version: 5.108.4(@types/react@19.3.1)(react@19.3.0)
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.7
@@ -1134,12 +1122,6 @@ packages:
     peerDependenciesMeta:
       react:
         optional: true
-
-  '@convex-dev/react-query@0.1.0':
-    resolution: {integrity: sha512-ULmBZCtAQDUePdBhUv7hj1Yy4QiCelhi6uEIOtMpjW8db6W9CFKvQwLt9heLngccFyMFfAZdOfSrT+cP4AH0Jw==}
-    peerDependencies:
-      '@tanstack/react-query': ^5.0.0
-      convex: ^1.29.3
 
   '@convex-dev/sharded-counter@0.2.4':
     resolution: {integrity: sha512-MUfwqij3guZMnurThVysdx9DxBpGlcqkueaP99VoFyr8AOc/gz4DDiuAj50+u+dSLlhcQzR/aWXPNiFYDUPHfg==}
@@ -3152,18 +3134,6 @@ packages:
   '@tanstack/devtools@0.17.0':
     resolution: {integrity: sha512-k0ElL62mtlJQ9hY8eSEBH67rG8my0a3WBEoYLH+RaKygqGrkuhtBVEf0WkgxooVsTY9inmBDrjDRL0VY5kUoYw==}
     engines: {node: '>=18'}
-
-  '@tanstack/query-core@5.108.4':
-    resolution: {integrity: sha512-2Ks5dlLWz4eXJrthOyG0qW3SLt3xx0RrQmAmN0rnmogiaaOYuWiAe6HAm9KE2b2v8nig+vraNz8fsfZ6fF6zFg==}
-
-  '@tanstack/react-query@5.108.4':
-    resolution: {integrity: sha512-GlTa94kfEKTVsbzXe58rFA3GZ0ZE7N1aFtbZAfOS3XxMv8YNn4C+8rsz40LorHLazdm5PsqCroWaYAR+ZkMXMQ==}
-    peerDependencies:
-      '@types/react': ^18 || ^19
-      react: 19.3.0
-    peerDependenciesMeta:
-      '@types/react':
-        optional: true
 
   '@tanstack/redact@0.3.1':
     resolution: {integrity: sha512-8A4SWi2RluvHj5j3/mifSPkUrhvmBLvvVXzM2DU7eTafvcWRXFLA/8cMe7ivZAbL7W1FMKZjitnIoP0sYIAWJA==}
@@ -7362,11 +7332,6 @@ snapshots:
     optionalDependencies:
       react: 19.3.0
 
-  '@convex-dev/react-query@0.1.0(@tanstack/react-query@5.108.4(@types/react@19.3.1)(react@19.3.0))(convex@1.52.0(react@19.3.0))':
-    dependencies:
-      '@tanstack/react-query': 5.108.4(@types/react@19.3.1)(react@19.3.0)
-      convex: 1.52.0(react@19.3.0)
-
   '@convex-dev/sharded-counter@0.2.4(convex@1.52.0(react@19.3.0))':
     dependencies:
       convex: 1.52.0(react@19.3.0)
@@ -9225,15 +9190,6 @@ snapshots:
       - csstype
       - utf-8-validate
     optional: true
-
-  '@tanstack/query-core@5.108.4': {}
-
-  '@tanstack/react-query@5.108.4(@types/react@19.3.1)(react@19.3.0)':
-    dependencies:
-      '@tanstack/query-core': 5.108.4
-      react: 19.3.0
-    optionalDependencies:
-      '@types/react': 19.3.1
 
   '@tanstack/redact@0.3.1(patch_hash=a2e3aa3b04c82126e4b3930e0300b63b0672f88cd7081e2e9c9033c640ae3996)(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.7)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))':
     dependencies:

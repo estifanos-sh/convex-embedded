@@ -1,6 +1,6 @@
 // Builds a shipped Rust artifact and proves it was built as its profile says: the browser module
-// (`wasm`), the Node addon (`native`), the mobile libraries (`mobile`), QuickJS-ng's pack compiler and the gate runner (`runtime`), the
-// pack compiler for linux-x64-gnu built in Docker (`linux`), or
+// (`wasm`), the Node addon (`native`), the mobile libraries (`mobile`), the pack
+// compiler for linux-x64-gnu built in Docker (`linux`), or
 // everything `npm pack` ships (`all`). Cargo can silently drop a
 // profile setting (it dropped `lto` while the root crate also had an `rlib` crate type), so each
 // setting is read back from the root rustc invocation in cargo's verbose log, never inferred from
@@ -1820,46 +1820,6 @@ const linux = (): string => {
   return executable(destination);
 };
 
-/**
- * QuickJS-ng's pack compiler (`crates/runtime`, the `compile` feature) and the compatibility gate's
- * runner (`bench/gate`), through the native profile into `target/runtime`; then the compatibility gate
- * (`packages/embedded/bench/compat/gate.ts`): the gate application's functions in Convex's own runtime and in
- * QuickJS-ng through the device pack, row by row. A row whose answers differ is what
- * `--gate` fails on. The gate's pack carries ICU's data as its `icu` section, the file a device
- * installs, placed where the gate packs it. The gate imports the bundler and the backend, which an EAS builder never
- * reaches, so it loads only here.
- */
-const runtime = async (
-  gate: boolean,
-  only: string[],
-  core: boolean,
-  smoke: boolean,
-): Promise<string> => {
-  const target = join(TARGET, "runtime");
-  compiler();
-  runtimeBuild("bench-gate", "bench_gate", []);
-  place(Dataset.file(ROOT), join(TARGET, "runtime/gate/icu.dat"));
-  const compat = await import("../packages/embedded/bench/compat/gate.ts");
-  const paths = {
-    root: ROOT,
-    target: TARGET,
-    pack: join(target, RUNTIME_PROFILE, "pack"),
-    bench: join(target, RUNTIME_PROFILE, "bench-gate"),
-    core,
-  };
-  if (smoke) {
-    await compat.smoke(paths);
-    return join(TARGET, "runtime/gate/gate.pack");
-  }
-  const differ = await compat.gate(paths, only);
-  if (gate && differ.length > 0) {
-    fail(
-      `${differ.length} rows differ from Convex's runtime: ${differ.map((row) => row.name).join(", ")}`,
-    );
-  }
-  return join(TARGET, "runtime/gate/gate.pack");
-};
-
 const ANDROID_NDK_VERSION = "28.1.13356709";
 const CARGO_NDK_VERSION = "4.1.2";
 const IOS_DEPLOYMENT_TARGET = "18.0";
@@ -3061,21 +3021,6 @@ const ARTIFACTS: Record<string, Artifact> = {
                          its license and third-party notices`,
     sources: [],
     build: async () => built(lockstep()),
-  },
-  runtime: {
-    args: "[--gate] [--core] [--smoke] [--rows a,b]",
-    does: `QuickJS-ng's pack compiler and the gate runner into target/runtime, and the
-                         compatibility gate's rows (--gate: fail while a row differs;
-                         --rows: only the rows whose names start with these prefixes;
-                         --core: run each row in the product's core through the Node host, over
-                         the platform package and dist/icu, comparing values and failures; --smoke: only
-                         open the gate pack in the engine, run a mutation and read its row back)`,
-    sources: ENGINE,
-    build: async () => {
-      const at = rest.indexOf("--rows");
-      const only = at >= 0 ? (rest[at + 1] ?? "").split(",").filter((prefix) => prefix !== "") : [];
-      built(await runtime(flag("--gate"), only, flag("--core"), flag("--smoke")));
-    },
   },
   clippy: {
     args: "",

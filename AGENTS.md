@@ -69,7 +69,7 @@ A bare `cargo` build needs the C sources once: `node tools/build.ts sources`.
   (React Native host), `bundler` (unplugin, Vite, Metro), `server` (replicated builders),
   `component` (the Convex component; `component/sequenced` the sequencer), `keyrings`, `sequence`
   (what the component still runs of the engine in TypeScript), `peer` (peer sessions), `local` (device-only function types),
-  `schema`, `lib`, `contract`, `devtools`. `bench/` there: the bench and the compatibility gate.
+  `schema`, `lib`, `contract`, `devtools`. `bench/` there: the bench.
 - `packages/platforms`: the platform packages, `darwin-arm64` and `linux-x64-gnu` (addon, pack
   compiler) and `react-native` (the React Native module; C++ in `cpp/`, `ios/`, `android/`).
 - `crates/`: `value` (codec, `Value`), `lsm` (storage engine), `storage` (the store), `seal`
@@ -80,7 +80,7 @@ A bare `cargo` build needs the C sources once: `node tools/build.ts sources`.
   in `docs/content/architecture/crates/index.md`. Their only bench feature is `counters`, which
   `tools/build.ts` refuses in a shipped build. `relay` is no product crate: the relay an operator runs, its own
   Cargo workspace.
-- `bench/` (never shipped): `core`, `driver`, `gate`, `merge`, `peer`, `store` (one bench binary a
+- `bench/` (never shipped): `core`, `driver`, `merge`, `peer`, `store` (one bench binary a
   domain over `trace`) and `heap` (counting allocator). `tools/derive`: the contract derivations.
 - `packages/kotlin`, `packages/swift`: the Android and iOS libraries over the core.
 - `demos/notes`: one notes app (`convex/`, `local/`, `lib/`, `web/`, `native/`, `swift/`,

@@ -14,7 +14,6 @@ exclude-dev = true
 exclude = [
   "bench-core",
   "bench-driver",
-  "bench-gate",
   "bench-merge",
   "bench-peer",
   "bench-store",

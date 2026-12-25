@@ -42,7 +42,6 @@
     "tools/**/*.ts",
     "packages/embedded/src/bundler/platform.ts",
     "packages/embedded/bench/run.ts",
-    "packages/embedded/bench/compat/v8.ts",
     "demos/notes/swift/Probe/drive.ts",
     "packages/embedded/bench/walker.ts",
     "packages/embedded/bench/scale.ts",
@@ -66,7 +65,6 @@
     "packages/embedded/bench/linear/convex/**/*.ts",
     "packages/embedded/bench/linear/convex/_embedded/transport/**/*.ts",
     "packages/embedded/bench/linear/local/*.ts",
-    "crates/runtime/gate/convex/*.ts",
     "packages/embedded/src/runtime/root.ts",
     "packages/embedded/src/component/local.ts"
   ],

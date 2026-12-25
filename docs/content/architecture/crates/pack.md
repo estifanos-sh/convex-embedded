@@ -28,7 +28,7 @@ pack compiler is built and why bytecode is compiled ahead of time is told on
 
 - **Depends on:** `sha2`; `ed25519-dalek` for manifest signatures; `libc` on Unix for memory mapping.
 - **Used by:** `runtime`, `icu`, `kernel`, `storage` (in the browser, its OPFS files serve the
-  pack), `host`, `node`, `bench/core`, `bench/gate` and `tools/derive`.
+  pack), `host`, `node`, `bench/core` and `tools/derive`.
 
 ## Main types
 
