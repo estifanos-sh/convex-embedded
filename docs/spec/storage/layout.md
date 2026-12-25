@@ -487,6 +487,12 @@ entry. An insert names an id the runtime minted in this transaction, which no ro
 reads nothing. A partition's rows are one range in id order, and a scan of them skips its order
 and index entries with one seek past the partition.
 
+A document is stored under a hosted id only while that id has a mapping: a page's or a push
+answer's landing files the mapping before the row, every other write rewrites a stored row or
+stores one under a minted id, and no write deletes a hosted id's mapping without filing another for
+it. So a page landing a row with no mapping writes its held fields without reading for a value they
+replace (docs/spec/fields/base.yaml, Unwritten).
+
 ## Vectors
 
 A vector index keeps its codes packed by group under its table's documents prefix, beside the

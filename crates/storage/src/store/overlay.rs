@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use value::{Object, Value};
 
-use super::fields::Roomed;
+use super::fields::{Roomed, Stored};
 use super::origin::Projection;
 use super::{
     CommitOptions, CommitSource, DeleteIn, DocWrite, Rendered, RowKey, StorageError, Txn,
@@ -456,7 +456,7 @@ impl Txn<'_> {
                 // docs/spec/sync/peers.yaml, Overlaid
                 if held.is_none() && !inserted {
                     let mut row = value::Shared::from(&Value::Object(fields));
-                    bound = self.fields_overlay(table, id, &mut row, kept_ids)?;
+                    bound = self.fields_overlay(table, id, &mut row, (kept_ids, Stored::Maybe))?;
                     let Ok(Value::Object(overlaid)) = row.value() else {
                         return Err(StorageError::corrupt("an overlaid row", id.to_owned()));
                     };

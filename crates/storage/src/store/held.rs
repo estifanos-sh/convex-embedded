@@ -8,6 +8,7 @@ use value::Value;
 
 use super::Txn;
 use super::batch::BatchRows;
+use super::fields::Stored;
 use super::replaced::{Kept, Named, Replaced};
 use crate::error::StorageError;
 use crate::fields::Kinds;
@@ -1933,6 +1934,7 @@ impl Txn<'_> {
         &self,
         (table, row, field): (&str, &str, &str),
         value: Option<&Value>,
+        stored: Stored,
     ) -> Result<Option<Value>, StorageError> {
         let name = super::reference(table, row, field);
         let runtime = self.store().runtime(table)?;
@@ -1947,7 +1949,11 @@ impl Txn<'_> {
                 held.stands(),
             )
         } else {
-            if let Some(was) = self.doc_at(table, row, field)?
+            let filed = match stored {
+                Stored::Maybe => self.doc_at(table, row, field)?,
+                Stored::Never => None,
+            };
+            if let Some(was) = filed
                 && was.as_ref() != value
             {
                 self.held_replace(&mut holds, (table, row, field), was.as_ref())?;

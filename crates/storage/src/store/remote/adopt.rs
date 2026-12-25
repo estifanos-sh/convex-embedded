@@ -8,6 +8,7 @@ use crate::types::{Birth, BoundIds, KeptIds, RecordOrder, RowKey};
 use std::borrow::Cow;
 use value::Value;
 
+use super::super::fields::Stored;
 use super::doc::Lineage;
 use super::{Found, Ids, Located, Resolved, Stood, adopt_batch};
 
@@ -88,7 +89,8 @@ impl Txn<'_> {
                     _ => KeptIds::default(),
                 };
                 let mut row = value::Shared::from(&row);
-                let bound = self.fields_overlay(table, local_id, &mut row, kept)?;
+                let bound =
+                    self.fields_overlay(table, local_id, &mut row, (kept, Stored::Maybe))?;
                 let held = self.doc_read(table, local_id)?;
                 let same = held.is_some_and(|held| held.encode() == row.bytes());
                 let doc_writes = if same {
@@ -282,6 +284,7 @@ impl Txn<'_> {
             if record.table == super::super::revision::REVISIONS {
                 self.rev_pulled(&mut record)?;
             }
+            let unmapped = matches!(&matched, Match::Found(found) if found.mapping.is_none());
             let mapping = match matched {
                 Match::Mapped(mapping) => mapping,
                 Match::Found(found) => self.projection_map_held(
@@ -397,7 +400,15 @@ impl Txn<'_> {
                     head.birth = from.birth(&record, &local_id, head.birth);
                     let mut row = record.row.clone();
                     let bound = match row.as_mut() {
-                        Some(row) => self.fields_overlay(&record.table, &local_id, row, kept)?,
+                        Some(row) => {
+                            // docs/spec/storage/layout.md, Documents
+                            let stored = if unmapped && local_id == record.server_document_id {
+                                Stored::Never
+                            } else {
+                                Stored::Maybe
+                            };
+                            self.fields_overlay(&record.table, &local_id, row, (kept, stored))?
+                        }
                         None => BoundIds::default(),
                     };
                     if let Some(mapping) = &unfiled {

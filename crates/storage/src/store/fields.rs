@@ -303,6 +303,13 @@ fn known_covers(known: &Frontier, row: &Row) -> bool {
         .all(|(writer, counter)| *writer == row.writer || known.get(writer) >= *counter)
 }
 
+/// docs/spec/storage/layout.md, Documents
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stored {
+    Maybe,
+    Never,
+}
+
 impl Txn<'_> {
     /// docs/spec/fields/log.yaml, Owed
     fn fields_deferred(
@@ -4216,7 +4223,7 @@ impl Txn<'_> {
         table: &str,
         id: &str,
         row: &mut value::Shared,
-        kept: KeptIds,
+        (kept, stored): (KeptIds, Stored),
     ) -> Result<BoundIds, StorageError> {
         let runtime = self.store().runtime(table)?;
         if runtime.def.merge_fields.is_empty() {
@@ -4228,7 +4235,9 @@ impl Txn<'_> {
         for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
             if super::held::holds(kind) {
                 let value = paged(row, &def.field)?;
-                if let Some(view) = self.held_view((table, id, &def.field), value.as_ref())? {
+                if let Some(view) =
+                    self.held_view((table, id, &def.field), value.as_ref(), stored)?
+                {
                     edits.push((def.field.as_str(), stays(view)));
                 }
                 continue;
