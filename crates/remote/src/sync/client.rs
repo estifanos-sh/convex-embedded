@@ -590,6 +590,12 @@ impl SyncClient {
         matches!(self.hold, Hold::Alone { .. })
     }
 
+    /// docs/spec/sync/auth/switch.yaml, Stale
+    #[must_use]
+    pub const fn unsent(&self) -> bool {
+        matches!(self.hold, Hold::Alone { token: Some(_), .. })
+    }
+
     /// docs/spec/sync/push.yaml, Resent
     pub fn carry(&mut self, carried: SessionRequestSeqNumber) {
         if let Hold::Alone {

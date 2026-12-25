@@ -1063,15 +1063,19 @@ impl Session {
         tick.received += 1;
         let transition = matches!(message, ServerMessage::Transition { .. });
         let refused = matches!(message, ServerMessage::AuthError { .. });
+        // docs/spec/sync/driver.yaml, Reach
+        if (transition || refused)
+            && !answered
+            && let Link::Open { answered, .. } = &mut self.link
+        {
+            *answered = true;
+        }
         match &message {
             ServerMessage::Transition {
                 start_version,
                 end_version,
                 ..
             } => {
-                if !answered && let Link::Open { answered, .. } = &mut self.link {
-                    *answered = true;
-                }
                 if end_version.identity > start_version.identity {
                     let now = self.clock.mono_ms();
                     let leeway = self.config.auth_refresh_token_leeway;
@@ -1103,11 +1107,7 @@ impl Session {
                 base_version,
                 auth_update_attempted,
                 ..
-            } if matches!(self.auth, Auth::Unset)
-                || (*auth_update_attempted == Some(false) && self.auth.unconfirmed())
-                || base_version
-                    .is_some_and(|base| base.saturating_add(1) < self.base.identity_version()) =>
-            {
+            } if self.passed_over(*base_version, *auth_update_attempted) => {
                 return Received::Nothing;
             }
             ServerMessage::AuthError { .. } => self.rejected(),
@@ -1132,6 +1132,19 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// docs/spec/sync/auth/switch.yaml, Stale
+    fn passed_over(
+        &self,
+        base_version: Option<crate::sync::IdentityVersion>,
+        attempted: Option<bool>,
+    ) -> bool {
+        matches!(self.auth, Auth::Unset)
+            || self.base.unsent()
+            || (attempted == Some(false) && self.auth.unconfirmed())
+            || base_version
+                .is_some_and(|base| base.saturating_add(1) < self.base.identity_version())
     }
 
     /// docs/spec/sync/remote.yaml, Linked
