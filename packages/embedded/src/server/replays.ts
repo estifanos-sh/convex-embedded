@@ -493,7 +493,7 @@ export class Replays {
           new Bases(
             ctx,
             installation,
-            Bases.named(pushed.fields),
+            Bases.named(pushed.fields, ReplicaName.held(step.replicaId).writer.hex),
             async (table: string, field: string, value: Value) =>
               await capture().lineages.hosted(table, field, value),
             (table: string, field: string, value: Value) =>

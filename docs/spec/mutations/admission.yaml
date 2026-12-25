@@ -54,7 +54,10 @@ Superseded:
 Writer:
   rule: >-
     A push admits only its replica id's writer's records; another is `EMBEDDED_INVALID_ARGUMENT`.
-  from: [principles.Authorization, principles.Typed]
+    It reads a field for a record only as that writer (fields/log.yaml, Reads): a record carrying
+    a field row of another writer is refused so before any field's log is read for it or its
+    handler runs.
+  from: [fields/log.Reads, principles.Authorization, principles.Typed]
 
 Bound:
   rule: >-

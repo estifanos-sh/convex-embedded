@@ -170,7 +170,18 @@ pub struct Argued {
     pub field: String,
     pub argument: String,
     pub shown: bool,
-    pub twin: bool,
+    pub form: Forged,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Harness
+#[cfg(feature = "counters")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Forged {
+    Row,
+    /// docs/spec/fields/log.yaml, Entrusted
+    Twin,
+    /// docs/spec/mutations/admission.yaml, Writer
+    Foreign,
 }
 
 #[cfg(feature = "counters")]
@@ -215,6 +226,15 @@ pub(crate) fn argued(
             } else {
                 None
             };
+            let row = match (forged.form, sequence::fold::Row::decode(&row)) {
+                (Forged::Foreign, Ok(mut own)) => {
+                    if let Some(last) = own.writer.0.last_mut() {
+                        *last ^= 1;
+                    }
+                    own.encode()
+                }
+                _ => row.clone(),
+            };
             let named = |argument: Option<String>, grant| push::FieldRow {
                 table: forged.table.clone(),
                 row_id: forged.row_id.clone(),
@@ -225,7 +245,7 @@ pub(crate) fn argued(
                 delta: None,
                 seed: None,
             };
-            if forged.twin {
+            if forged.form == Forged::Twin {
                 rows.push(named(None, None));
             }
             rows.push(named(Some(forged.argument.clone()), grant));

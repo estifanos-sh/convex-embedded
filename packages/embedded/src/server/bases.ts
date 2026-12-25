@@ -41,6 +41,7 @@ import type {
   Digested,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Writer } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Calls, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 
@@ -172,10 +173,17 @@ export class Bases {
       cap?: string | undefined;
       upTo?: bigint | undefined;
     }[],
+    writer: string,
   ): RecordField[] {
     return fields.map(({ table, rowId, field, row, delta, seed, argument, cap, upTo }) => {
       const ref = Lineage.ref(table, rowId, field);
       const decoded = Bases.#decode(row, (bytes) => Row.decode(bytes));
+      /** {@link Writer} */
+      if (decoded.writer.hex !== writer)
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "a pushed field row names another writer than its record's",
+        );
       return {
         table,
         rowId,

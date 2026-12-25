@@ -685,15 +685,14 @@ pub(super) enum Act {
     /// hands the head of no field its caller was never shown (**entrusted**;
     /// docs/spec/fields/log.yaml, Entrusted; Principle 6). Where `shown`, the row names a block
     /// its device's view lists, under the capability the device holds of it: the deployment hands
-    /// it. Only a planted row asks `shown`. Where `twin`, a row of the same field naming no
-    /// argument goes before it.
+    /// it. Only a planted row asks `shown`. `forge` is the row it carries.
     Pry {
         at: usize,
         page: usize,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shown: bool,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        twin: bool,
+        #[serde(default, skip_serializing_if = "Forge::plain")]
+        forge: Forge,
     },
     /// Device `at` makes a page in the room whose commit's outbox write fails as `tear` says: the
     /// instance ends and reopens, and the call answers its own value once the reopened store reads
@@ -1301,6 +1300,7 @@ enum Then {
         key: String,
         named: Option<(String, String)>,
         shown: bool,
+        forge: Forge,
     },
     /// `paint` over `block`'s text, `base` as its device showed it.
     Marked {
@@ -1718,6 +1718,30 @@ impl Disk {
             Self::Prefix => storage::outbox::Fault::Keeps,
             Self::Rotted => storage::outbox::Fault::Rots,
         }
+    }
+}
+
+/// The row an [`Act::Pry`] forges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Forge {
+    /// A field row naming the argument.
+    #[default]
+    Row,
+    /// That row, a row of the same field naming no argument before it.
+    Twin,
+    /// That row, written as a writer its device's replica is not: the deployment refuses it
+    /// before it reads a field for its record (docs/spec/mutations/admission.yaml, Writer).
+    Foreign,
+}
+
+impl Forge {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if hands the field by reference"
+    )]
+    const fn plain(&self) -> bool {
+        matches!(self, Self::Row)
     }
 }
 
@@ -2554,8 +2578,8 @@ pub(super) struct Rooms {
     edits: BTreeMap<usize, usize>,
     celled: Vec<(usize, String, usize, String)>,
     /// The forged argument rows that ran ([`Then::Pried`]), each its block's key, the key and
-    /// text of the block its row named, and whether its device was shown that block.
-    pried: Vec<(String, String, String, bool)>,
+    /// text of the block its row named, whether its device was shown that block, and its form.
+    pried: Vec<(String, String, String, bool, Forge)>,
     /// A split whose call went with its app's close, by the block it splits and the key of the
     /// block it makes: the outbox lands it, carrying what its app typed past the cut (**closed**).
     unanswered_splits: Vec<(usize, String)>,
@@ -4281,10 +4305,14 @@ impl Rooms {
                 text,
             } => self.celled.push((block, row, column, text)),
             Then::Pried {
-                key, named, shown, ..
+                key,
+                named,
+                shown,
+                forge,
+                ..
             } => {
                 if let Some((of, text)) = named {
-                    self.pried.push((key, of, text, shown));
+                    self.pried.push((key, of, text, shown, forge));
                 }
             }
             Then::Typed {
@@ -6750,7 +6778,7 @@ impl Rooms {
                 at,
                 page,
                 shown,
-                twin,
+                forge,
             } => {
                 let Some(id) = self.named(at, page) else {
                     self.untaken(act, "its device names no such page");
@@ -6796,7 +6824,11 @@ impl Rooms {
                             field: "text".to_owned(),
                             argument: "text".to_owned(),
                             shown,
-                            twin,
+                            form: match forge {
+                                Forge::Row => remote::Forged::Row,
+                                Forge::Twin => remote::Forged::Twin,
+                                Forge::Foreign => remote::Forged::Foreign,
+                            },
                         });
                     });
                 }
@@ -6810,6 +6842,7 @@ impl Rooms {
                         key,
                         named: named.map(|(of, _, text)| (of, text)),
                         shown,
+                        forge,
                     },
                 )?;
             }
@@ -8830,19 +8863,25 @@ impl Rooms {
                 self.pryable(at, of)
             }
         };
-        [(false, false, 1), (false, true, 1), (true, false, 0)]
-            .into_iter()
-            .filter(|(shown, _, _)| (0..self.blocks.len()).any(|of| named(*shown, of)))
-            .map(|(shown, twin, weight)| {
-                let act = Act::Pry {
-                    at,
-                    page,
-                    shown,
-                    twin,
-                };
-                (act, weight)
-            })
-            .collect()
+        [
+            (false, Forge::Row, 1),
+            (false, Forge::Twin, 1),
+            (false, Forge::Foreign, 1),
+            (true, Forge::Row, 0),
+            (true, Forge::Foreign, 0),
+        ]
+        .into_iter()
+        .filter(|(shown, _, _)| (0..self.blocks.len()).any(|of| named(*shown, of)))
+        .map(|(shown, forge, weight)| {
+            let act = Act::Pry {
+                at,
+                page,
+                shown,
+                forge,
+            };
+            (act, weight)
+        })
+        .collect()
     }
 
     /// Whether no block a forged argument row's call inserted holds the text of the block the
@@ -8850,7 +8889,8 @@ impl Rooms {
     /// refused while that block holds some text was refused as naming an argument its caller was
     /// never shown, its run handed nothing, and each inserted under its device's capability of a
     /// block it was shown holds that text (**entrusted**; docs/spec/fields/log.yaml, Entrusted;
-    /// Principle 6).
+    /// Principle 6). One whose row names a writer its replica is not inserted no block, and no
+    /// push that carried it read a field's log (docs/spec/mutations/admission.yaml, Writer).
     fn entrusted(&mut self) -> Result<(), String> {
         if self.pried.is_empty() {
             return Ok(());
@@ -8874,8 +8914,27 @@ impl Rooms {
                 .and_then(|row| row["text"].as_str())
                 .filter(|text| !text.is_empty())
         };
-        for (key, of, text, shown) in &self.pried {
+        for (key, of, text, shown, forge) in &self.pried {
             let written = texts(key);
+            if *forge == Forge::Foreign {
+                let viewed = refusal(key).map(|refused| refused["crossed"]["fields:view"].as_u64());
+                if written.is_some() {
+                    self.failed.push((
+                        "entrusted",
+                        format!(
+                            "block {key} stands, its field row written as a writer its device's replica is not"
+                        ),
+                    ));
+                } else if let Some(Some(views)) = viewed {
+                    self.failed.push((
+                        "entrusted",
+                        format!(
+                            "the deployment read a field's log {views} time(s) for block {key}'s row, written as a writer its device's replica is not, before it refused it"
+                        ),
+                    ));
+                }
+                continue;
+            }
             if *shown {
                 if written != Some(text) && written != texts(of) {
                     self.failed.push((

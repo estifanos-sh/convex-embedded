@@ -426,8 +426,9 @@ class Socket {
   logged: string[] = [];
   /** Each record a device core's session pushed that the deployment refused, in order: the seat
    * that sent it, its mutation id (the seed its device laid it under), function, the ids it
-   * minted for the rows it inserted, the refusal's code, reason and message, and the id a
-   * `NOT_FOUND` refusal names. */
+   * minted for the rows it inserted, the refusal's code, reason and message, the id a
+   * `NOT_FOUND` refusal names, and the application's calls of the component in the pushes that
+   * carried it, by name. */
   readonly rejected: {
     seat: number;
     mutation: string;
@@ -437,12 +438,20 @@ class Socket {
     reason: string | null;
     missing: string | null;
     message: string | null;
+    crossed: Record<string, number>;
   }[] = [];
   /** Each record a device core's session pushed, by its writer and counter: its mutation id (the
-   * seed its device laid it under), function and the ids it minted for the rows it inserted. */
+   * seed its device laid it under), function, the ids it minted for the rows it inserted, and the
+   * application's calls of the component in the pushes that carried it so far, by name. */
   readonly #records = new Map<
     string,
-    { mutation: string; path: string; args: unknown; inserts: string[] }
+    {
+      mutation: string;
+      path: string;
+      args: unknown;
+      inserts: string[];
+      crossed: Record<string, number>;
+    }
   >();
   /** Each application mutation a device core's committed push ran, in order: the seat that sent
    * it, its function and the subject it ran as, `null` signed out. */
@@ -821,12 +830,12 @@ class Socket {
       this.#registry.identity = this.#runner(request);
     }
     let response: Record<string, JSONValue>;
+    const crossing = new Map(this.#registry.entered);
     try {
       if (name === this.#failing || Socket.#failed(args, this.#failing))
         throw new Error(Socket.#limit);
       const calls = this.#registry.calls;
       const called = new Map(this.#registry.called);
-      const crossing = new Map(this.#registry.entered);
       const reading = new Map(this.#registry.read);
       const stepping = { ...this.#registry.stepped };
       const user = this.#session.user;
@@ -847,6 +856,7 @@ class Socket {
           const accounted = Socket.#accounted(request, run.counter);
           this.applied.push({ seat: this.#seat, ...run, carried, outcome, wrote, accounted });
         }
+        const crossed = this.#crossed(crossing);
         const length = (list: unknown): number => (Array.isArray(list) ? list.length : 0);
         const segments: unknown = Reflect.get(
           Object(Reflect.get(Object(value), "trace")),
@@ -856,7 +866,7 @@ class Socket {
           {
             calls: this.#registry.calls - calls,
             components: this.#components(called),
-            crossed: this.#crossed(crossing),
+            crossed,
             stepped: {
               calls: this.#registry.stepped.calls - stepping.calls,
               bytes: this.#registry.stepped.bytes - stepping.bytes,
@@ -886,6 +896,7 @@ class Socket {
           },
           String(Reflect.get(Object(request), "replicaId")),
         );
+        this.#crossings(request, crossed);
         this.#answered(request, value);
         const refused: unknown = Reflect.get(Object(value), "refused");
         if (refused !== undefined) this.#refuse(request, Reflect.get(Object(refused), "data"));
@@ -907,7 +918,10 @@ class Socket {
     } catch (error) {
       const data: unknown = Reflect.get(Object(error), "data");
       const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
-      if (own && name === "embedded:push") this.#refuse(request, data);
+      if (own && name === "embedded:push") {
+        this.#crossings(request, this.#crossed(crossing));
+        this.#refuse(request, data);
+      }
       response = {
         success: false,
         result: error instanceof Error ? error.message : String(error),
@@ -1181,7 +1195,21 @@ class Socket {
         inserts: String(Reflect.get(Object(record), "i") ?? "")
           .split(",")
           .filter((id) => id !== ""),
+        crossed: this.#records.get(at)?.crossed ?? {},
       });
+    }
+  }
+
+  /** A push that ran, whole or thrown, crossed into the component as `crossed` counts: the
+   * records it carried hold those calls. */
+  #crossings(request: unknown, crossed: Record<string, number>): void {
+    for (const record of Socket.#carried(request)) {
+      const held = this.#records.get(
+        `${String(Reflect.get(Object(request), "replicaId"))} ${String(Reflect.get(Object(record), "c"))}`,
+      );
+      if (held === undefined) continue;
+      for (const [name, calls] of Object.entries(crossed))
+        held.crossed[name] = (held.crossed[name] ?? 0) + calls;
     }
   }
 
@@ -1207,7 +1235,7 @@ class Socket {
       const reason: unknown =
         Reflect.get(Object(data), "reason") ?? Reflect.get(Object(error), "reason");
       const message: unknown = Reflect.get(Object(data), "message");
-      const { mutation, path, inserts } = pushed;
+      const { mutation, path, inserts, crossed } = pushed;
       this.rejected.push({
         seat: this.#seat,
         mutation,
@@ -1217,6 +1245,7 @@ class Socket {
         reason: typeof reason === "string" ? reason : null,
         missing: typeof missing === "string" ? missing : null,
         message: typeof message === "string" ? message : null,
+        crossed: { ...crossed },
       });
     }
   }

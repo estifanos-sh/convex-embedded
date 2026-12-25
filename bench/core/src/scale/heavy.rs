@@ -188,7 +188,8 @@ impl Socket {
 
     /// Each record a device core pushed that the deployment refused so far, in order: its seat,
     /// mutation id, function, the ids it minted for the rows it inserted, the refusal's code,
-    /// reason and message, and the id a `NOT_FOUND` refusal names.
+    /// reason and message, the id a `NOT_FOUND` refusal names, and the application's calls of the
+    /// component in the pushes that carried it, by name (`crossed`).
     pub(super) fn rejected(&mut self) -> Result<Vec<serde_json::Value>, String> {
         let answer = self.line(r#"{"rejected":true}"#)?;
         Ok(answer["rejected"].as_array().cloned().unwrap_or_default())
