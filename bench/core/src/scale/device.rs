@@ -153,7 +153,7 @@ pub(super) struct Driven {
     /// The provider each token read the core asked and its host has not answered names.
     asked: BTreeMap<u32, u32>,
     /// The token the host last answered each provider's read with.
-    tokens: BTreeMap<u32, Option<String>>,
+    tokens: BTreeMap<u32, String>,
     /// The providers whose source the host last set to none: signed out, so the host answers each
     /// of their token reads with no token (docs/spec/runtime/kernel.yaml, Admitted).
     pub(super) sourceless: BTreeSet<u32>,
@@ -720,7 +720,11 @@ impl Driven {
                         self.watched.remove(watch);
                     }
                     CoreInput::Token { op, token, .. } => {
-                        if let Some(provider) = self.asked.remove(op) {
+                        // A signed-in report held behind the client's writes may leave after
+                        // a later read named no one (docs/spec/runtime/kernel.yaml, Released).
+                        if let Some(provider) = self.asked.remove(op)
+                            && let Some(token) = token
+                        {
                             self.tokens.insert(provider, token.clone());
                         }
                     }
@@ -835,11 +839,7 @@ impl Driven {
                         }
                         identities.push((
                             provider,
-                            tokens
-                                .get(&provider)
-                                .cloned()
-                                .flatten()
-                                .filter(|_| authenticated),
+                            tokens.get(&provider).cloned().filter(|_| authenticated),
                         ));
                     }
                     CoreEffect::Attend { client } => {
