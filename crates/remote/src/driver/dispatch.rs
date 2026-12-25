@@ -955,7 +955,9 @@ impl PushLane {
 
     /// docs/spec/sync/push.yaml, Resent
     pub(crate) fn alone(&self, session: &mut Session) -> RemoteResult<()> {
-        match (self.resent.through().is_some(), session.base.alone()) {
+        let sends = (self.resent.through())
+            .is_some_and(|through| self.shared.is_none_or(|below| through < below));
+        match (sends, session.base.alone()) {
             (true, false) => session.leave()?,
             (false, true) => session.base.rejoin(),
             (true, true) | (false, false) => {}

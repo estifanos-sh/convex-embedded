@@ -186,7 +186,9 @@ Resent:
     records waiting again, each in its call (Batch). A close Convex marks as load (1013: a full queue, a conflict past
     Convex's retries) or the network's leaves each record in the state it was. A push a reset refuses
     (sync/reset.md, Held) ran nothing and ends the alone pass, for a session alone holds no query
-    subscription and only the identity read ends that hold. An answer a
+    subscription and only the identity read ends that hold; so does a root that withholds that
+    record (sync/keys.yaml, Borne), for only a read ends that hold, and the record goes alone once
+    it may. An answer a
     socket took with it, a commit's among them, is answered again from the receipt, and what the
     device learns of a counter is its receipt (`lean/Embedded/Appended.lean`, `mode_resent`,
     `stub_isolated`, `stub_head`, `committed_never_stubbed`, `answers_true`, `known_true`).
