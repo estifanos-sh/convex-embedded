@@ -2360,6 +2360,9 @@ struct Made {
     call: &'static str,
     /// Its device's store was emptied since (docs/spec/mutations/revisions.yaml, Own).
     emptied: bool,
+    /// The deployment did not hold it as that store emptied, so its outbox replays it
+    /// (docs/spec/storage/outbox.md, Hidden).
+    replayed: bool,
     amid: BTreeSet<&'static str>,
     since: Since,
 }
@@ -4265,6 +4268,7 @@ impl Rooms {
                     made: Some(Made {
                         by: at,
                         emptied: false,
+                        replayed: false,
                         call: if from.is_some() {
                             "blocks:split"
                         } else {
@@ -4351,6 +4355,7 @@ impl Rooms {
                 let removed = Made {
                     by: at,
                     emptied: false,
+                    replayed: false,
                     call: "blocks:remove",
                     amid: self.episodes.get(at).cloned().unwrap_or_default(),
                     since: if self.reached(at) {
@@ -11755,6 +11760,20 @@ impl Rooms {
         if let Some(found) = self.landed() {
             return Ok(Some(("landed", found)));
         }
+        // Every replayed write is answered by a quiet, so its excuse ends once the quiet's releases
+        // are checked.
+        if matches!(act, Act::Quiet) {
+            for at in 0..DEVICES {
+                self.unkept(at, usize::MAX);
+            }
+            for made in self
+                .blocks
+                .iter_mut()
+                .filter_map(|block| block.made.as_mut())
+            {
+                made.replayed = false;
+            }
+        }
         if let Some(found) = self.granted() {
             return Ok(Some(("granted", found)));
         }
@@ -11989,12 +12008,12 @@ impl Rooms {
                 .get_mut(at)
                 .and_then(|peer| peer.driven.turns.as_mut())
                 .map_or_else(Vec::new, std::mem::take);
-            for upto in turns {
+            for (upto, online) in turns {
                 self.unkept(at, upto);
                 for page in 0..self.pages.len() {
                     if let Some(found) = self
                         .agreed(at, page, upto)
-                        .or_else(|| self.vanished(at, page, upto))
+                        .or_else(|| self.vanished(at, page, upto, online))
                     {
                         return Some(found);
                     }
@@ -12018,6 +12037,11 @@ impl Rooms {
             .take_while(|emptied| emptied.published < upto)
             .count();
         for super::Emptied { blocks, .. } in peer.emptied.drain(..met) {
+            for block in &mut self.blocks {
+                if let Some(made) = block.made.as_mut().filter(|made| made.by == at) {
+                    made.replayed = !blocks.contains(&block.key);
+                }
+            }
             for made in &mut self.pages {
                 if let Some(Some(view)) = made.views.get_mut(at) {
                     view.listed.retain(|key| {
@@ -12056,8 +12080,10 @@ impl Rooms {
     /// ([`Self::reverting`]), or the deployment no longer holding it): a block a release showed
     /// leaves only once a release shows its removal or its move, never while one page of a
     /// transition has landed and another stands at the version before (Principle 4;
-    /// docs/spec/queries/watches.yaml, Landed). What it found where one vanished.
-    fn vanished(&mut self, at: usize, page: usize, upto: usize) -> Option<String> {
+    /// docs/spec/queries/watches.yaml, Landed), or, out of the deployment's reach, the block is
+    /// one the device's emptied store replays (docs/spec/storage/outbox.md, Hidden). What it found
+    /// where one vanished.
+    fn vanished(&mut self, at: usize, page: usize, upto: usize, online: bool) -> Option<String> {
         let view = self.pages.get(page)?.views.get(at)?.as_ref()?;
         if view
             .levels
@@ -12090,6 +12116,11 @@ impl Rooms {
                     .position(|made| made.key == **key)
                     .is_some_and(|block| {
                         !self.away(block)
+                            && (online
+                                || !self.blocks[block]
+                                    .made
+                                    .as_ref()
+                                    .is_some_and(|made| made.by == at && made.replayed))
                             && !self.pending.iter().any(|pending| {
                                 matches!(pending.then, Then::Remove { block: removing } if removing == block)
                             })

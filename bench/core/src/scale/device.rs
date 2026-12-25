@@ -168,9 +168,10 @@ pub(super) struct Driven {
     /// only for a gate that reads them.
     pub(super) settles: Option<Vec<Settlement>>,
     /// The length of `published` at the end of each release that published any, a `landed` effect
-    /// or the reply's end closing it, kept only for a gate that reads them
+    /// or the reply's end closing it, and whether the core's watches then read the deployment's
+    /// copy, kept only for a gate that reads them
     /// (docs/spec/queries/watches.yaml, Landed, Transition).
-    pub(super) turns: Option<Vec<usize>>,
+    pub(super) turns: Option<Vec<(usize, bool)>>,
     /// The length of `published` as the core emptied its store, the first time since it was last
     /// taken, noted only where `turns` are kept.
     pub(super) emptied: Option<usize>,
@@ -790,6 +791,7 @@ impl Driven {
         let ended = &mut self.ended;
         let settles = &mut self.settles;
         let turns = &mut self.turns;
+        let online = self.core.connected();
         let wake = &mut self.wake;
         let mut publishing = false;
         let slots = &mut self.host.slots;
@@ -846,7 +848,7 @@ impl Driven {
                     CoreEffect::Landed { at } => {
                         *landed = Some(at);
                         if publishing && let Some(turns) = turns.as_mut() {
-                            turns.push(published.as_ref().map_or(0, Vec::len));
+                            turns.push((published.as_ref().map_or(0, Vec::len), online));
                         }
                         publishing = false;
                     }
@@ -956,7 +958,7 @@ impl Driven {
                 }
             }
             if publishing && let Some(turns) = turns.as_mut() {
-                turns.push(published.as_ref().map_or(0, Vec::len));
+                turns.push((published.as_ref().map_or(0, Vec::len), online));
             }
             Ok(busy)
         })
