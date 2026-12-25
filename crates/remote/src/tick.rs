@@ -118,6 +118,8 @@ pub(crate) fn bounded_cause(message: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMutationSettlement {
     pub mutation_id: String,
+    /// docs/spec/storage/outbox.md, Hidden
+    pub committed_at: Option<i64>,
     /// docs/spec/sync/keys.yaml, Borne
     pub commit_seq: i64,
     pub function: String,

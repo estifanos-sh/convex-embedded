@@ -428,6 +428,18 @@ impl View {
     }
 }
 
+/// docs/spec/storage/outbox.md, Hidden
+struct Hidden {
+    tables: BTreeSet<String>,
+    replay: Replay,
+}
+
+/// docs/spec/storage/outbox.md, Hidden
+enum Replay {
+    Queued,
+    Replied(Option<i64>),
+}
+
 /// docs/spec/runtime/dispatch.yaml, Scoped
 #[derive(Default)]
 pub(super) struct Hosts {
@@ -464,7 +476,9 @@ pub(super) struct Hosts {
     /// docs/spec/runtime/dispatch.yaml, Formed
     uploads: usize,
     /// docs/spec/storage/outbox.md, Hidden
-    hidden: BTreeMap<String, BTreeSet<String>>,
+    hidden: BTreeMap<String, Hidden>,
+    /// docs/spec/storage/outbox.md, Hidden
+    stalled: bool,
     #[cfg(feature = "counters")]
     written: u64,
     #[cfg(feature = "counters")]
@@ -705,20 +719,65 @@ impl Watches {
 
     /// docs/spec/storage/outbox.md, Hidden
     pub(crate) fn hide(&mut self, writes: BTreeMap<String, BTreeSet<String>>, outbox: &mut Outbox) {
-        let before = std::mem::replace(&mut self.hosts.hidden, writes);
-        let shown: BTreeSet<String> = before
-            .into_iter()
-            .filter(|(mutation, _)| !self.hosts.hidden.contains_key(mutation))
-            .flat_map(|(_, tables)| tables)
-            .collect();
+        let before = std::mem::take(&mut self.hosts.hidden);
+        for (mutation, tables) in writes {
+            let replay = Replay::Queued;
+            self.hosts
+                .hidden
+                .insert(mutation, Hidden { tables, replay });
+        }
+        let mut shown = BTreeSet::new();
+        for (mutation, hidden) in before {
+            if matches!(hidden.replay, Replay::Replied(_)) {
+                self.hosts.hidden.insert(mutation, hidden);
+            } else if !self.hosts.hidden.contains_key(&mutation) {
+                shown.extend(hidden.tables);
+            }
+        }
         self.show(shown, outbox);
     }
 
     /// docs/spec/storage/outbox.md, Hidden
-    pub(crate) fn reveal(&mut self, mutation: &str, outbox: &mut Outbox) {
-        if let Some(tables) = self.hosts.hidden.remove(mutation) {
-            self.show(tables, outbox);
+    pub(crate) fn replied(
+        &mut self,
+        mutation: &str,
+        (refused, at): (bool, Option<i64>),
+        outbox: &mut Outbox,
+    ) {
+        if refused {
+            if let Some(hidden) = self.hosts.hidden.remove(mutation) {
+                self.show(hidden.tables, outbox);
+            }
+        } else if let Some(hidden) = self.hosts.hidden.get_mut(mutation) {
+            hidden.replay = Replay::Replied(at);
         }
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden
+    pub(crate) fn hiding(&self) -> bool {
+        !self.hosts.hidden.is_empty()
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden
+    pub(crate) fn paced(&mut self, (owed, through): (bool, Option<i64>), outbox: &mut Outbox) {
+        let moved = std::mem::replace(&mut self.hosts.stalled, !owed) == owed;
+        let mut shown = BTreeSet::new();
+        self.hosts.hidden.retain(|_, hidden| match hidden.replay {
+            Replay::Queued => {
+                if moved {
+                    shown.extend(hidden.tables.iter().cloned());
+                }
+                true
+            }
+            Replay::Replied(at) => {
+                let landed = through.is_some_and(|through| at.is_none_or(|at| through >= at));
+                if landed {
+                    shown.append(&mut hidden.tables);
+                }
+                !landed
+            }
+        });
+        self.show(shown, outbox);
     }
 
     /// docs/spec/storage/outbox.md, Hidden
@@ -739,10 +798,10 @@ impl Watches {
         !self.hosts.hidden.is_empty()
             && self.online()
             && super::readers::tables(reads).any(|table| {
-                self.hosts
-                    .hidden
-                    .values()
-                    .any(|hidden| hidden.contains(table))
+                self.hosts.hidden.values().any(|hidden| {
+                    (!self.hosts.stalled || matches!(hidden.replay, Replay::Replied(_)))
+                        && hidden.tables.contains(table)
+                })
             })
     }
 

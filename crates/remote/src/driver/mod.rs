@@ -730,6 +730,17 @@ impl RemoteDriver {
         }
     }
 
+    /// docs/spec/storage/outbox.md, Hidden
+    #[must_use]
+    pub fn paced(&self, liftable: bool) -> (bool, Option<i64>) {
+        let through = (!self.authenticating())
+            .then(|| self.through())
+            .flatten()
+            .map(i64::from);
+        let owed = self.pushes.owed(!self.uploads.retrying(), liftable);
+        (owed, through)
+    }
+
     /// docs/spec/sync/remote.yaml, Listed
     pub fn listed(&mut self) -> bool {
         self.directory.moved()

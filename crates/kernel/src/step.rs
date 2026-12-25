@@ -409,6 +409,18 @@ impl Core {
             }
         }
         self.online_landed(now, turned == Some(true));
+        self.paced();
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden
+    fn paced(&mut self) {
+        let ClientState::Active(client) = &self.client else {
+            return;
+        };
+        if self.watches.hiding() {
+            let liftable = self.outbox.sealer.liftable(&self.store);
+            self.watches.paced(client.paced(liftable), &mut self.outbox);
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Turn; docs/spec/sync/keys.yaml, Held

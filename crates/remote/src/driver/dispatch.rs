@@ -493,10 +493,19 @@ const UNKEYED: &str = "a collaborative field's write was refused before it was k
 /// docs/spec/sync/keys.yaml, Stubbed
 const UNFILED: &str = "the deployment refused the sender record this write is sealed under";
 
+/// docs/spec/storage/outbox.md, Hidden
+#[derive(Clone, Copy, Default)]
+enum Stall {
+    #[default]
+    Owed,
+    Upload,
+    Floor,
+}
+
 /// docs/spec/sync/remote.yaml, Batched
 enum Next {
     /// docs/spec/sync/remote.yaml, Batched
-    Hold,
+    Hold(Stall),
     /// docs/spec/sync/remote.yaml, Keyless; docs/spec/sync/peers.yaml, Waited
     Wait(Keys),
     /// docs/spec/sync/reclaim.yaml, Sealed
@@ -990,6 +999,8 @@ pub(crate) struct PushLane {
     pub(crate) followed: Vec<String>,
     /// docs/spec/sync/remote.yaml, Keyless
     pub(crate) keys: Keys,
+    /// docs/spec/storage/outbox.md, Hidden
+    stall: Stall,
     /// docs/spec/fields/sequencer.yaml, Lag
     gone: BTreeSet<String>,
 }
@@ -2109,6 +2120,17 @@ impl PushLane {
         Ok(())
     }
 
+    /// docs/spec/storage/outbox.md, Hidden
+    pub(crate) fn owed(&self, uploading: bool, liftable: bool) -> bool {
+        self.lane != Lane::Stopped
+            && !self.retry.waiting()
+            && match self.stall {
+                Stall::Owed => true,
+                Stall::Upload => uploading,
+                Stall::Floor => liftable,
+            }
+    }
+
     /// docs/spec/storage/durability.md, Sent
     pub(crate) const fn syncing(&self) -> bool {
         self.synced.asked.is_some()
@@ -2239,6 +2261,7 @@ impl PushLane {
     ) -> RemoteResult<()> {
         #[cfg(feature = "counters")]
         crate::KEYLESS.with_borrow_mut(|keyless| keyless.entered += 1);
+        self.stall = Stall::Owed;
         if self.call.is_some() {
             return self.follow(session);
         }
@@ -2319,7 +2342,10 @@ impl PushLane {
                 limit,
             )
         })? {
-            Next::Hold => return Ok(()),
+            Next::Hold(stall) => {
+                self.stall = stall;
+                return Ok(());
+            }
             Next::Wait(keys) => {
                 self.keys = keys;
                 return Ok(());
@@ -2524,6 +2550,7 @@ impl PushLane {
         let mut minting = Mints::default();
         let mut queued = Some(front);
         let mut waits = None;
+        let mut stall = Stall::Owed;
         while let Some(mut item) = queued.take() {
             if fields.landing(&item.push)?
                 || limit
@@ -2567,6 +2594,7 @@ impl PushLane {
             );
             let mut ids = Resolved::new(store);
             if !bind(&mut ids, &mut envelope)? {
+                stall = Stall::Upload;
                 break;
             }
             #[cfg(feature = "counters")]
@@ -2574,8 +2602,11 @@ impl PushLane {
             if limit
                 .through
                 .is_some_and(|through| envelope.counter > through)
-                || limit.below.is_some_and(|below| envelope.counter >= below)
             {
+                break;
+            }
+            if limit.below.is_some_and(|below| envelope.counter >= below) {
+                stall = Stall::Floor;
                 break;
             }
             // docs/spec/sync/keys.yaml, Withheld
@@ -2695,7 +2726,7 @@ impl PushLane {
         if asked.is_empty() && records.is_empty() {
             #[cfg(feature = "counters")]
             crate::keyless(matches!(waits, Some(Keys::Keyless { .. })));
-            return Ok(waits.map_or(Next::Hold, Next::Wait));
+            return Ok(waits.map_or(Next::Hold(stall), Next::Wait));
         }
         let held = if minting.entries.is_empty() {
             // docs/spec/fields/log.yaml, Prepared

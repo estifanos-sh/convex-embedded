@@ -9,7 +9,7 @@ use crate::handlers::cursor::Cursor;
 use crate::outbox::Outbox;
 use value::{Digest, Domain};
 
-use super::{Last, Shown, Stand, Start, withheld};
+use super::{Last, Replay, Shown, Stand, Start, withheld};
 
 /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/queries/watches.yaml, Holds
 #[derive(Default)]
@@ -177,19 +177,14 @@ impl Watches {
                 .is_some_and(|entry| entry.view.last.stands())
     }
 
-    /// docs/spec/mutations/settlement.yaml, Answered; docs/spec/storage/outbox.md, Hidden
+    /// docs/spec/mutations/settlement.yaml, Answered
     pub(in super::super) fn owes(
         &self,
         watch: Watch,
         shown: &Shown,
         (holds, first): (bool, bool),
     ) -> bool {
-        matches!(shown, Shown::Owed)
-            || (holds || first && self.loads(watch, shown))
-                && self
-                    .watched
-                    .get(&watch)
-                    .is_some_and(|entry| !self.hides(&entry.reads))
+        matches!(shown, Shown::Owed) || holds || first && self.loads(watch, shown)
     }
 
     /// docs/spec/queries/watches.yaml, Holds
@@ -244,6 +239,10 @@ impl Watches {
 
     /// docs/spec/queries/watches.yaml, Stood; docs/spec/sync/auth/partitions.yaml, Partition
     pub(crate) fn switched(&mut self, outbox: &mut Outbox) -> u64 {
+        // docs/spec/storage/outbox.md, Hidden
+        self.hosts
+            .hidden
+            .retain(|_, hidden| matches!(hidden.replay, Replay::Queued));
         self.hosts.newest.clear();
         for entry in self.watched.values_mut() {
             entry.view.record = super::Record::Nothing;

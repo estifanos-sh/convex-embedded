@@ -136,9 +136,7 @@ Holds:
     or the reconnect answers it. Every write it owes an answer for, none that Unreturned keeps it
     from, resolves only once it answers at or after the write (mutations/settlement.yaml, Answered),
     one loading with no answer to keep included, as a Convex mutation resolves with the transition
-    its queries show it in, save over a table a replayed write hides (storage/outbox.md, Hidden),
-    which holds none, loading or keeping its answer, since a device that cannot send that write
-    never answers it; the session ends that
+    its queries show it in; the session ends that
     wait by the answer, a refusal, or a move off `online`, which runs the watch again from the
     store. A run that met a file whose bytes are pending, which a standing session may never read
     (files/hosted.yaml, Absent), and a run of an identity awaiting admission (runtime/kernel.yaml,

@@ -308,6 +308,11 @@ impl Client {
         }
     }
 
+    /// docs/spec/storage/outbox.md, Hidden
+    pub(crate) fn paced(&self, liftable: bool) -> (bool, Option<i64>) {
+        self.driver.paced(liftable)
+    }
+
     pub(crate) fn listed(&mut self) -> bool {
         self.driver.listed()
     }
