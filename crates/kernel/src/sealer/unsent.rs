@@ -27,7 +27,6 @@ enum Carried {
     Rides(Carrier),
     Alone,
     Waits(Carrier),
-    Refused,
 }
 
 /// docs/spec/sync/keys.yaml, Borne
@@ -182,10 +181,11 @@ impl Unsent {
             Some(outboxed) => outboxed,
             None => held.outboxed.insert(store.outbox().inserted()?),
         };
+        // docs/spec/sync/keys.yaml, Borne, Declined
         Ok(if outboxed.contains(carrier) {
             Carried::Waits(carrier.clone())
         } else {
-            Carried::Refused
+            Carried::Alone
         })
     }
 
@@ -291,10 +291,6 @@ impl Unsent {
                         .entry(carrier)
                         .or_default()
                         .push((record, bytes));
-                }
-                Carried::Refused => {
-                    self.untold = true;
-                    self.unkept.refused.push(record);
                 }
             }
         }

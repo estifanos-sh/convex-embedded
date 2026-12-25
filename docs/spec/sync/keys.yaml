@@ -1350,7 +1350,10 @@ Borne:
     (storage/outbox.md, Seals) is held until the account's keys open, since its `Key` wraps to the
     account; its `Key` entry names as recipients the members its call's wraps do; and a sender
     record put back with it is sent once that root is filed, and filed on the device once its log
-    verifies the record's generation. An audience row no filed root names
+    verifies the record's generation. A record whose carrier is neither queued nor in the outbox,
+    as an emptied store's replay leaves one filed before the emptying, is sent, or trails, as one
+    with no carrier: its carrier's row is not yet read back, so only the deployment can say its
+    root never filed (Declined). An audience row no filed root names
     is owed one, whoever inserted it: a queued insert of it sends the root its store holds, from
     the kept bytes, whether or not keys are loaded, the sender records signed under it trailing; with
     no root held, the device signs one once its keys load, carried by that insert; and the push
