@@ -35,7 +35,7 @@ export class Swaps {
       const computed = opens.reads(held);
       const met =
         computed ??
-        (held instanceof ArrayBuffer
+        (held instanceof ArrayBuffer && (opens.argued(held) || this.capture.moved(table, id, field))
           ? [hasher.reset(Domain.VALUE).fixed(new Uint8Array(held)).finish()]
           : undefined);
       if (met === undefined || !Swaps.#same(met, reads))

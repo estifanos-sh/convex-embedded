@@ -634,9 +634,11 @@ Image:
     writing nothing. The record carries those envelopes as its sealed
     after-images (`j`), each naming its row, field and the digests it was computed from, and the
     deployment's replay stores each where its run wrote the device's result: an image is stored
-    only in a declared sealed field its run wrote, or whose row's audience its run moved, so a
-    record writes no field the application's handler did not, whatever bytes its sender has read;
-    any other image is refused `EMBEDDED_REJECTED` `superseded`, writing nothing. Where the row holds
+    only in a declared sealed field its run wrote, or whose row's audience its run moved, and
+    over stored bytes, rather than the result of a `ctx.open`, only where the run carried them: a
+    sealed argument, a row it inserted or an audience it moved. So a record writes no field the
+    application's handler did not and replaces no value the handler chose, whatever bytes its
+    sender has read; any other image is refused `EMBEDDED_REJECTED` `superseded`, writing nothing. Where the row holds
     the result of a `ctx.open` that met other envelopes than the after-image names, an edit having
     committed after the device read them, admission refuses the record `EMBEDDED_REJECTED` with
     `data.reason` `superseded`, writing nothing, its device keeping it as a `rejected` revision

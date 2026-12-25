@@ -1212,6 +1212,19 @@ export class Capture implements HostedReader {
     return this.#enveloped.get(table, rowId)?.has(field) === true;
   }
 
+  /** {@link Image}: whether the run inserted the row, or moved the audience of its sealed
+   * `field`. */
+  moved(table: string, rowId: string, field: string): boolean {
+    if (this.ledger.inserted(rowId)) return true;
+    const audience = this.installation.sealed.get(table)?.get(field)?.audience;
+    const prior = this.#priors.get(table, rowId, field);
+    return (
+      audience !== undefined &&
+      prior !== undefined &&
+      this.left(table, rowId)?.[audience] !== prior.audience
+    );
+  }
+
   #envelopes(table: string, rowId: string): Map<string, AudienceHandle | undefined> {
     let held = this.#enveloped.get(table, rowId);
     if (held === undefined)
