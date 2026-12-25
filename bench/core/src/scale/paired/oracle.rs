@@ -2302,7 +2302,7 @@ enum Maker {
     /// since the split.
     Split {
         at: usize,
-        page: Value,
+        page: (usize, Value),
         from: usize,
         mutation: String,
         absent: Option<String>,
@@ -2325,7 +2325,7 @@ enum Landed {
 /// mutation whose patch of the source must be kept, whether its device could hold the source's
 /// landed copy, and the blocks it made.
 struct Patches {
-    page: Value,
+    page: (usize, Value),
     key: String,
     row: String,
     emptied: bool,
@@ -2636,8 +2636,8 @@ pub(super) struct Rooms {
     /// The application mutations the world's setup ran, which no call of the oracle's made.
     setup: usize,
     searches: Searches,
-    /// The rows [`Self::disclosed`] judges once the world is quiet, each naming an id no row of the
-    /// deployment carried as it was shown.
+    /// The rows [`Self::disclosed`] has yet to judge, each naming an id no row of the deployment
+    /// has carried since it was shown.
     delivered: Vec<Delivered>,
     /// The files the devices attached (**filed**).
     attached: Vec<Attached>,
@@ -9894,7 +9894,8 @@ impl Rooms {
                 // collaborative value (Called).
                 let mut kept = None;
                 if let (Some(id), Some(row)) = (self.named(at, page), row) {
-                    self.block_revisions(at, &id, &row, &mut |revision| {
+                    let barred = self.barred(&lists, at, page);
+                    self.block_revisions((at, barred), &id, &row, &mut |revision| {
                         let keeps = |held: Option<&Value>| {
                             held.and_then(|held| held.get("text"))
                                 .and_then(Value::as_str)
@@ -10613,7 +10614,7 @@ impl Rooms {
             .filter_map(|row| Some((row["key"].as_str()?, lineage(row)?)))
             .collect();
         for block in missing {
-            match self.making(block, &records)? {
+            match self.making(block, &records, &lists)? {
                 Maker::Unkept => lost.push(block),
                 Maker::Kept => {}
                 Maker::Split {
@@ -10631,7 +10632,7 @@ impl Rooms {
                             .or_else(|| from.row.as_ref()?.as_str().map(str::to_owned))?;
                         Some((from.key.clone(), row))
                     });
-                    let (Some(named), Some((key, row))) = (page.as_str(), source) else {
+                    let (Some(named), Some((key, row))) = (page.1.as_str(), source) else {
                         lost.push(block);
                         continue;
                     };
@@ -10644,7 +10645,7 @@ impl Rooms {
                             .get(from)
                             .is_some_and(|from| from.made.is_none())
                             || self.removed(from)
-                                && matches!(self.making(from, &records)?, Maker::Unkept));
+                                && matches!(self.making(from, &records, &lists)?, Maker::Unkept));
                     let landed = if proven && !held {
                         Landed::Never
                     } else {
@@ -10678,7 +10679,8 @@ impl Rooms {
                 wanted,
             } = &mut patches;
             let source = Value::String(row.clone());
-            self.block_revisions(at, page, &source, &mut |revision| {
+            let barred = self.barred(&lists, at, page.0);
+            self.block_revisions((at, barred), &page.1, &source, &mut |revision| {
                 if let Some(mutation) = revision.get("mutationId").and_then(Value::as_str)
                     && let Some((landed, _)) = wanted.get(mutation)
                     && patched(revision, row, (key, *landed))
@@ -10689,8 +10691,8 @@ impl Rooms {
             })?;
             // docs/spec/storage/outbox.md, Rejected: an emptied store may file the source's
             // refusal under its hosted id, so the page's refusals name it by its key.
-            if *emptied && !wanted.is_empty() {
-                let page = [("id", page.clone())];
+            if *emptied && barred.is_none() && !wanted.is_empty() {
+                let page = [("id", page.1.clone())];
                 self.history(at, ("rev:refused", &page), &mut |revision| {
                     let named = revision.get("value").and_then(|value| value.get("key"));
                     if let Some(mutation) = revision.get("mutationId").and_then(Value::as_str)
@@ -11059,6 +11061,7 @@ impl Rooms {
         &mut self,
         block: usize,
         records: &BTreeMap<(String, String, String), Option<String>>,
+        lists: &[Option<Unsaved>],
     ) -> Result<Maker, String> {
         let Some(made) = self.blocks.get(block) else {
             return Ok(Maker::Unkept);
@@ -11090,10 +11093,25 @@ impl Rooms {
                     Some((named.0, absent.clone()))
                 })
         };
-        self.block_revisions(at, &id, &row, &mut |revision| {
+        let barred = self.barred(lists, at, page);
+        self.block_revisions((at, barred), &id, &row, &mut |revision| {
             found = refusal(revision);
             found.is_some()
         })?;
+        if barred.is_some() {
+            return Ok(match (found, from) {
+                (None, _) => Maker::Unkept,
+                (Some(_), None) => Maker::Kept,
+                (Some((mutation, absent)), Some(from)) => Maker::Split {
+                    at,
+                    page: (page, id),
+                    from,
+                    mutation,
+                    absent,
+                    emptied,
+                },
+            });
+        }
         // docs/spec/mutations/revisions.yaml, Own: an emptied store no longer proves the row
         // absent, so its history answers the deployment's copy; the page's refusals still name it.
         if emptied && found.is_none() {
@@ -11129,7 +11147,7 @@ impl Rooms {
             None => Maker::Kept,
             Some(from) => Maker::Split {
                 at,
-                page: id,
+                page: (page, id),
                 from,
                 mutation,
                 absent,
@@ -11140,15 +11158,58 @@ impl Rooms {
 
     /// Block `row`'s revisions of page `id` on device `at` (`rev:block`), newest first, each handed
     /// to `visit` until it answers true or the list is done; a page still loading ends the walk.
+    /// Where its account was expelled from the page's space the walk is of `barred`, the refusals
+    /// its device keeps ([`Self::barred`]).
     fn block_revisions(
         &mut self,
-        at: usize,
+        (at, barred): (usize, Option<&[Value]>),
         id: &Value,
         row: &Value,
         visit: &mut dyn FnMut(&Value) -> bool,
     ) -> Result<(), String> {
+        if let Some(kept) = barred {
+            let of = |revision: &&Value| {
+                revision.get("table").and_then(Value::as_str) == Some("blocks")
+                    && revision.get("rowId") == Some(row)
+            };
+            // The store keeps a revision's row value encoded; the app's list decodes it.
+            let read = |revision: &Value| {
+                let mut read = revision.clone();
+                if let (Value::Object(fields), Some(Value::Bytes(row))) =
+                    (&mut read, revision.get("value"))
+                    && let Ok(row) = Value::decode(row)
+                {
+                    fields.insert("value", row);
+                }
+                read
+            };
+            let mut newest: Vec<Value> = kept.iter().filter(of).map(read).collect();
+            newest.sort_by(|a, b| created(b).total_cmp(&created(a)));
+            let _found = newest.iter().any(visit);
+            return Ok(());
+        }
         let args = [("id", id.clone()), ("block", row.clone())];
         self.history(at, ("rev:block", &args), visit).map(drop)
+    }
+
+    /// Every `rejected` revision device `at` keeps, where its account was expelled from page
+    /// `page`'s space: the app's own access check refuses that account the page's revisions
+    /// (Principle 6), as Convex's would, so what the device keeps stands for what its app would
+    /// list (Principle 5; docs/spec/mutations/revisions.yaml, Refused), none while its Not saved
+    /// list loads. None where the account reads the page.
+    fn barred<'a>(
+        &self,
+        lists: &'a [Option<Unsaved>],
+        at: usize,
+        page: usize,
+    ) -> Option<&'a [Value]> {
+        let space = &self.pages.get(page)?.space;
+        self.removed
+            .get(at)?
+            .as_ref()
+            .filter(|expelled| expelled.space == *space)?;
+        let read = lists.get(at).and_then(Option::as_ref);
+        Some(read.map_or(&[][..], |list| list.kept.as_slice()))
     }
 
     /// The revisions `query` pages to device `at` for `args`, newest first, each handed to `visit`
@@ -11972,8 +12033,10 @@ impl Rooms {
     /// account is the one the token of the provider's last admission names, none before its first
     /// or where it named none, and a row is compared by its ids as the deployment spells them, each
     /// minted id by the row carrying it as its lineage (docs/spec/storage/ids.md, First). A row
-    /// naming an id no row of the deployment carries yet waits until the world is quiet, when such
-    /// an id names a row the deployment never held, as written. What it found where one did.
+    /// naming an id no row of the deployment carries yet waits for the first step one does, and is
+    /// held to what the deployment answers then, before a later act can change who reads it; in a
+    /// quiet world such an id names a row the deployment never held, as written. What it found
+    /// where one did.
     fn disclosed(&mut self, quiet: bool) -> Result<Option<String>, String> {
         let users: Vec<&'static str> = self.world.peers.iter().map(|peer| peer.user).collect();
         let mut delivered = Vec::new();
@@ -12012,9 +12075,7 @@ impl Rooms {
             }
             driven.read = published.len();
         }
-        if quiet {
-            delivered.append(&mut self.delivered);
-        }
+        delivered.append(&mut self.delivered);
         let (mut read, mut lineages) = (BTreeMap::new(), BTreeMap::new());
         for Delivered {
             at,
