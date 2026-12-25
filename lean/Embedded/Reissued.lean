@@ -38,9 +38,12 @@ value (`current_newer`).
 
 The theorems cover the follow. A logged field's tail is read under the capability's bound alone,
 no digest (fields/feeds.yaml, Tail), so the receipt's commit adds to it only rows of the insert's
-own transaction, and a birth logs none (fields/log.yaml, Born); a write to the minted id before
-the insert commits reads it missing (storage/ids.md, Behind). Only the record's settle stamps the
-receipt's commit, so the bound never moves.
+own transaction: none for a field born bare (fields/log.yaml, Born), and for a list or tree the
+insert started its one start row, the caller's own write, which the first answer's bound leaves
+out and the receipt's covers. So the receipt's capability reads more than the first answer's only
+by the caller's own row. A write to the minted id before the insert commits reads it missing
+(storage/ids.md, Behind). Only the record's settle stamps the receipt's commit, so the bound never
+moves.
 
 What the model leaves out: a capability's seal names its caller, and a receipt answers only the
 writer bound to it (mutations/admission.yaml, Bound). The argument hand-off needs only a
