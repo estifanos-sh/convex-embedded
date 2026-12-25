@@ -2,7 +2,7 @@
 
 use super::{
     BTreeMap, Code, Digest, Entropy, Entry, Failure, Hex, KeyringEntry, KeyringsHeld, Keys, Log,
-    Moved, Object, Op, Owed, Read, Share, Unopened, Value, Wanted, bytes_of, eras,
+    Moved, Object, Op, Owed, Read, Unopened, Value, Wanted, bytes_of,
 };
 use storage::EmbeddedStore;
 
@@ -99,31 +99,6 @@ impl Bench {
         self.sealed(audience, place, plaintext, true)
     }
 
-    /// docs/spec/fields/sealed.yaml, Unkeyed
-    pub fn seal_stored(
-        &mut self,
-        store: &EmbeddedStore,
-        audience: (&str, &str),
-        place: (&str, &str),
-        plaintext: &[u8],
-    ) -> Result<Vec<u8>, String> {
-        let keys = &self.keys;
-        let resolved = crate::broken::stepped(store, |step| {
-            crate::sealer::resolved(step, keys, &[audience])
-        })
-        .map_err(|error| error.to_string())?;
-        self.keys
-            .seal(
-                &mut self.entropy,
-                audience,
-                place,
-                plaintext,
-                &|_, row| resolved.get(row).cloned(),
-                true,
-            )
-            .map_err(|unsealed| Self::unopened(&unsealed))
-    }
-
     fn unopened(unsealed: &Unopened) -> String {
         match unsealed {
             Unopened::Unloaded => "loading".to_owned(),
@@ -150,33 +125,6 @@ impl Bench {
                 asking,
             )
             .map_err(|unsealed| Self::unopened(&unsealed))
-    }
-
-    /// docs/spec/sync/sealer.yaml, Needed
-    pub fn restarted(&mut self) -> bool {
-        self.answer(vec![remote::KeyringAnswer::Restarted])
-    }
-
-    /// docs/spec/fields/sealed.yaml, Audience
-    pub fn reseal(
-        &mut self,
-        audiences: [(&str, &str); 2],
-        place: (&str, &str),
-        envelope: &[u8],
-    ) -> Result<Vec<u8>, String> {
-        super::super::resealed(
-            &mut self.keys,
-            &mut self.entropy,
-            audiences,
-            place,
-            envelope,
-            &|_, row| Some(row.to_owned()),
-            false,
-        )
-        .map_err(|unsealed| {
-            let failure = *unsealed.failure;
-            failure.refusal.or(failure.code).unwrap_or(failure.message)
-        })
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
@@ -483,21 +431,6 @@ impl Bench {
             .map_err(|error| error.to_string())
     }
 
-    /// docs/spec/sync/keys.yaml, Rooted
-    pub fn root_rows(&mut self, table: &str, rows: &[String]) -> Result<u64, String> {
-        let before = self.keys.counted.rooting;
-        for row in rows {
-            self.keys
-                .root_row(
-                    &mut self.entropy,
-                    &(table.to_owned(), row.clone()),
-                    (false, false),
-                )
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(self.keys.counted.rooting - before)
-    }
-
     /// docs/spec/sync/keys.yaml, Trusted; docs/spec/sync/sealer.yaml, Counted
     #[must_use]
     pub const fn leaned(&self) -> u64 {
@@ -529,17 +462,6 @@ impl Bench {
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub fn unkept(&self) -> usize {
-        self.keys
-            .unkept
-            .logs
-            .iter()
-            .map(|(_, entries)| entries.len())
-            .sum()
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
     pub fn add(
         &mut self,
         audience: (&str, &str),
@@ -548,16 +470,6 @@ impl Bench {
         verified: bool,
     ) -> Result<(), String> {
         self.joined(audience, user, root, (verified, false))
-    }
-
-    /// docs/spec/sync/keys.yaml, Sealer
-    pub fn enrol(
-        &mut self,
-        audience: (&str, &str),
-        user: &str,
-        root: [u8; 32],
-    ) -> Result<(), String> {
-        self.joined(audience, user, root, (true, true))
     }
 
     /// docs/spec/sync/keys.yaml, Sealer
@@ -606,14 +518,6 @@ impl Bench {
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
-    pub fn root_with(&mut self, code: [u8; seal::CODE]) -> Result<(), String> {
-        *self.keys.found = Some(Vec::new());
-        self.keys
-            .root_account(&mut self.entropy, &Code::new(code), None)
-            .map_err(|error| error.to_string())
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
     pub fn found(&mut self, roots: &[[u8; 32]]) -> bool {
         let value = Value::Array(
             roots
@@ -628,12 +532,6 @@ impl Bench {
             }],
             &std::collections::BTreeSet::new(),
         )
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub fn pinned(&self, user: &str) -> Option<[u8; 32]> {
-        self.keys.pins.get(user).copied()
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
@@ -665,12 +563,6 @@ impl Bench {
         self.keys.delivered(audience.0, audience.1, user, member);
     }
 
-    /// docs/spec/sync/keys.yaml, Generation
-    pub fn removable(&self, audience: (&str, &str), user: &str) -> Result<(), String> {
-        super::super::rekeyable(&self.keys, audience, user)
-            .map_err(|failure| failure.refusal.or(failure.code).unwrap_or(failure.message))
-    }
-
     /// docs/spec/sync/sealer.yaml, Counted
     pub fn remove(&mut self, audience: (&str, &str), user: &str) -> Result<bool, String> {
         let name = (audience.0.to_owned(), audience.1.to_owned());
@@ -688,27 +580,6 @@ impl Bench {
         };
         self.keys
             .remove(&mut self.entropy, &name, owed, false)
-            .map_err(|error| error.to_string())
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    pub fn revoke(&mut self, device: &[u8; 32]) -> Result<bool, String> {
-        self.keys
-            .revoke(&mut self.entropy, device)
-            .map_err(|error| error.to_string())
-    }
-
-    /// docs/spec/sync/keys.yaml, Linked
-    pub fn relink(&mut self) -> Result<bool, String> {
-        self.keys
-            .relink(&mut self.entropy)
-            .map_err(|error| error.to_string())
-    }
-
-    /// docs/spec/sync/keys.yaml, Labeled, Approved
-    pub fn relabel(&mut self) -> Result<bool, String> {
-        self.keys
-            .relabel(&mut self.entropy)
             .map_err(|error| error.to_string())
     }
 
@@ -743,25 +614,6 @@ impl Bench {
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
-    pub fn rotate(&mut self) -> Result<bool, String> {
-        Ok(self.keys.rekey_stale(&mut self.entropy))
-    }
-
-    /// docs/spec/sync/keys.yaml, Succeeded
-    pub fn reroot(&mut self) -> Result<bool, String> {
-        self.keys
-            .reroot(&mut self.entropy)
-            .map_err(|error| error.to_string())
-    }
-
-    /// docs/spec/sync/keys.yaml, Reappended
-    pub fn reappend(&mut self) -> Result<bool, String> {
-        self.keys
-            .reappend(&mut self.entropy)
-            .map_err(|error| error.to_string())
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
     #[must_use]
     pub const fn reappended(&self) -> (u64, [u64; 6]) {
         (self.keys.counted.reappended, self.keys.counted.dropped)
@@ -786,16 +638,6 @@ impl Bench {
                 .audiences
                 .get(&name)
                 .map_or_default(|held| held.ring.length()),
-        )
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub fn sealing_root(&self, audience: (&str, &str)) -> (Option<[u8; 32]>, u64) {
-        let name = (audience.0.to_owned(), audience.1.to_owned());
-        (
-            self.keys.audiences.get(&name).and_then(|held| held.root()),
-            self.keys.counted.succeeded,
         )
     }
 
@@ -1017,11 +859,6 @@ impl Bench {
         Self::ended(self.keys.unlock(&mut self.entropy, text, true))
     }
 
-    /// docs/spec/sync/sealer.yaml, Counted
-    pub fn leave(&mut self, device: &str) -> Result<bool, String> {
-        Self::ended(self.keys.leave(&mut self.entropy, device, true))
-    }
-
     fn halted(failure: &Failure) -> String {
         format!(
             "{} {}: {}",
@@ -1038,22 +875,6 @@ impl Bench {
             Moved::Refused(code, message) => Err(format!("{code}: {message}")),
             Moved::Halted(failure) => Err(Self::halted(&failure)),
         }
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    pub fn invite(&mut self, audience: (&str, &str), url: &str) -> Result<Option<String>, String> {
-        let name = Some((audience.0.to_owned(), audience.1.to_owned()));
-        match self.keys.invite(&mut self.entropy, name, url, true) {
-            Moved::Linked(linked) => Ok(Some(linked.token)),
-            Moved::Done | Moved::Entered(_) | Moved::Waits => Ok(None),
-            Moved::Refused(code, message) => Err(format!("{code}: {message}")),
-            Moved::Halted(failure) => Err(Self::halted(&failure)),
-        }
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    pub fn present(&mut self, host: &mut dyn Share) {
-        self.keys.present(host);
     }
 
     /// docs/spec/sync/keys.yaml, Borne
@@ -1084,33 +905,10 @@ impl Bench {
         self.keys.trusting.get()
     }
 
-    /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub fn carrying(&self) -> u64 {
-        self.keys.carrying.get()
-    }
-
     /// docs/spec/sync/keys.yaml, Trusted; docs/spec/sync/sealer.yaml, Counted
     #[must_use]
     pub fn resolving(&self) -> u64 {
         self.keys.resolving.get()
-    }
-
-    /// docs/spec/sync/keys.yaml, Removed
-    #[must_use]
-    pub fn withheld(&self) -> Option<u64> {
-        self.keys.withheld()
-    }
-
-    /// docs/spec/sync/peers.yaml, Room
-    #[must_use]
-    pub fn rooms(&self, device: &[u8; 32]) -> Vec<(usize, usize)> {
-        self.keys
-            .seats_since(None)
-            .iter()
-            .filter_map(|name| self.keys.seated(device, name))
-            .map(|seated| (seated.log.len(), seated.deleted.len()))
-            .collect()
     }
 
     /// docs/spec/sync/peers.yaml, Room
@@ -1119,73 +917,6 @@ impl Bench {
         let handed = self.keys.seats_since(self.seen.as_ref()).contains(&name);
         self.seen = Some(self.keys.seen(0));
         handed
-    }
-
-    /// docs/spec/sync/peers.yaml, Scope; docs/spec/sync/keys.yaml, Approved
-    #[must_use]
-    pub fn approval(&self, device: &[u8; 32]) -> Option<Result<usize, (Digest, usize)>> {
-        let own = (
-            remote::link::room::Tables::new(),
-            std::rc::Rc::new(
-                |_: &remote::link::room::Resolve<'_>, _: &str, _: &str, _: Option<&Value>| {
-                    Ok(false)
-                },
-            ) as remote::link::room::Rule,
-        );
-        match self.keys.account(device, own)? {
-            crate::rooms::Approval::Approved(seated) => Some(Ok(seated.members.len())),
-            crate::rooms::Approval::Awaited { root, length } => Some(Err((root, length))),
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Eras
-    #[must_use]
-    pub fn era(&self, (table, row): (&str, &str)) -> Option<(u32, u32)> {
-        let held = self
-            .keys
-            .audiences
-            .get(&(table.to_owned(), row.to_owned()))?;
-        let (chain, _) = eras(held, held.ring.log.as_ref()?);
-        chain.last().map(|(_, era)| (era.successions, era.removals))
-    }
-
-    /// docs/spec/sync/keys.yaml, Slot
-    #[must_use]
-    pub fn predecessors(&self) -> Vec<[u8; 32]> {
-        self.keys.predecessors()
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub fn restored_at(&self) -> Option<u64> {
-        self.keys.restored_at()
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    pub fn restored(&mut self, queued: u64) {
-        self.keys.restored(queued);
-    }
-
-    /// docs/spec/sync/keys.yaml, Leave
-    pub fn convicted(&mut self, devices: &[[u8; 32]]) -> bool {
-        self.keys.convict(devices.iter().copied().collect())
-    }
-
-    /// docs/spec/sync/keys.yaml, Anchored
-    #[must_use]
-    pub fn anchors(&self) -> usize {
-        self.keys.anchors.len()
-    }
-
-    /// docs/spec/sync/keys.yaml, Healed
-    pub fn heal(&mut self) -> bool {
-        self.keys.heal(&mut self.entropy)
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub fn account_of(&self, user: &str) -> Option<[u8; 32]> {
-        self.keys.pins.get(user).copied()
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
@@ -1260,27 +991,6 @@ impl Bench {
     #[must_use]
     pub fn scanned(&self) -> u64 {
         self.keys.scanned.get()
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    pub fn rekey(&mut self, audience: (&str, &str)) -> Result<bool, String> {
-        let name = (audience.0.to_owned(), audience.1.to_owned());
-        self.keys
-            .rekey(&mut self.entropy, &name, &[], Vec::new(), None)
-            .map_err(|error| error.to_string())
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub fn unverified(&self) -> Vec<String> {
-        match self.keys.status(true) {
-            Read::Held(status) => status
-                .unverified
-                .into_iter()
-                .map(|(user, _)| user)
-                .collect(),
-            Read::Unloaded | Read::Unheld | Read::Refused(_) => Vec::new(),
-        }
     }
 
     /// docs/spec/sync/sealer.yaml, Counted

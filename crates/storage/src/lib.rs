@@ -67,18 +67,9 @@ pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Walked
 #[cfg(feature = "counters")]
 pub static PAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// docs/spec/mutations/revisions.yaml, Shown
-#[cfg(feature = "counters")]
-pub static WAS_KEPT: [std::sync::atomic::AtomicU64; 2] = [
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-];
 /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/principles.yaml, Cost
 #[cfg(feature = "counters")]
 pub static RINGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// docs/spec/principles.yaml, Cost
-#[cfg(feature = "counters")]
-pub static GAPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/principles.yaml, Cost
 #[cfg(feature = "counters")]
 pub static HOSTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -98,26 +89,12 @@ pub static HELD_COMPARED: [std::sync::atomic::AtomicU64; 4] = [
 ];
 #[cfg(feature = "counters")]
 pub static COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-#[cfg(feature = "counters")]
-pub static HELD_SHOWN: [std::sync::atomic::AtomicU64; 2] = [
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-];
 /// docs/spec/search/cost.yaml, Search
 #[cfg(feature = "counters")]
 pub static SEARCHED: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
 ];
-/// docs/spec/search/cost.yaml, Search
-#[cfg(feature = "counters")]
-pub static VECTORED: [std::sync::atomic::AtomicU64; 2] = [
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-];
-/// docs/spec/storage/layout.md, `RoomKeys`
-#[cfg(feature = "counters")]
-pub static ROWED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/sync/peers.yaml, Superseded
 #[cfg(feature = "counters")]
 pub static FRAMED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -130,12 +107,6 @@ pub static PENDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// docs/spec/runtime/limits/documents.yaml, Measured
 #[cfg(feature = "counters")]
 pub static KEYED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// docs/spec/sync/peers.yaml, Walked
-#[cfg(feature = "counters")]
-pub static PROJECTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// docs/spec/mutations/revisions.yaml, Archive
-#[cfg(feature = "counters")]
-pub static DECODED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "counters")]
 thread_local! {
     /// docs/spec/storage/layout.md, `OriginLog`
@@ -204,9 +175,6 @@ impl Walked {
         })
     }
 }
-/// docs/spec/sync/reclaim.yaml, Wait
-#[cfg(feature = "counters")]
-pub static REPLICA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "counters")]
 pub static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/search/cost.yaml, Write
@@ -221,9 +189,6 @@ pub static REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// docs/spec/sync/reclaim.yaml, Rotate
 #[cfg(feature = "counters")]
 pub static UNTAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// docs/spec/sync/reclaim.yaml, Rotate
-#[cfg(feature = "counters")]
-pub static STRANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "counters")]
 pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();
 /// docs/spec/storage/end.md, Failed

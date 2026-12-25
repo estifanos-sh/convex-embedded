@@ -184,17 +184,6 @@ impl Keys {
         }
     }
 
-    #[cfg(feature = "counters")]
-    pub(crate) fn restored_at(&self) -> Option<u64> {
-        self.predecessors.values().copied().min()
-    }
-
-    /// docs/spec/sync/keys.yaml, Slot
-    #[cfg(feature = "counters")]
-    pub(crate) fn predecessors(&self) -> Vec<[u8; 32]> {
-        self.predecessors.keys().copied().collect()
-    }
-
     /// docs/spec/sync/keys.yaml, Healed, Trusted
     pub(super) fn heal(&mut self, entropy: &mut Entropy) -> bool {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {

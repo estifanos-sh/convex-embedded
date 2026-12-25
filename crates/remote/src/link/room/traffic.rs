@@ -218,15 +218,6 @@ impl Stream {
             })?
             .0)
     }
-
-    /// docs/spec/sync/peers.yaml, Own
-    pub fn answered(&mut self, principal: Principal) -> Result<Moved, storage::StorageError> {
-        Ok(self
-            .order(None, |room, _| {
-                room.answered(&principal.writer, principal.counter);
-            })?
-            .1)
-    }
 }
 
 impl Draft<'_> {
@@ -432,8 +423,6 @@ impl Draft<'_> {
     }
 }
 
-impl Stream {}
-
 impl Draft<'_> {
     fn departing(order: &Order<'_, '_>, table: &str, row: &str) -> Option<Named> {
         (!order.departed(table, row)).then(|| Named {
@@ -487,8 +476,6 @@ impl Draft<'_> {
     }
 }
 
-impl Stream {}
-
 impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Landed; docs/spec/sync/pages.yaml, Echo
     pub fn land_in(
@@ -523,16 +510,6 @@ impl Stream {
                     .collect()
             })?
             .0)
-    }
-
-    /// docs/spec/sync/peers.yaml, Projected
-    pub fn project(
-        &mut self,
-        record: Record<'_>,
-        ours: &storage::room::Ours<'_>,
-    ) -> Result<Vec<Named>, storage::StorageError> {
-        self.lend(|_, order| Draft::projected(order, record, ours))?
-            .0
     }
 }
 

@@ -25,17 +25,6 @@ pub(crate) struct Mem {
     pub(crate) ranges: Ranged,
     /// docs/spec/storage/lsm.yaml, Merged
     pub(crate) pierced: Notes,
-    /// docs/spec/storage/lsm.yaml, Counted, Slabs, Backlog
-    #[cfg(feature = "counters")]
-    pub(crate) installing: Option<Install>,
-}
-
-/// docs/spec/storage/lsm.yaml, Counted, Slabs, Backlog
-#[cfg(feature = "counters")]
-pub(crate) struct Install {
-    pub(crate) reserved: u64,
-    pub(crate) own: u64,
-    pub(crate) installed: u64,
 }
 
 /// docs/spec/storage/segments.md, Sorted
@@ -70,8 +59,6 @@ impl Clone for Mem {
             sorted: self.sorted.clone(),
             ranges: self.ranges.clone(),
             pierced: self.pierced.clone(),
-            #[cfg(feature = "counters")]
-            installing: None,
         }
     }
 }
@@ -84,8 +71,6 @@ impl Default for Mem {
             sorted: None,
             ranges: Ranged::default(),
             pierced: Notes::default(),
-            #[cfg(feature = "counters")]
-            installing: None,
         }
     }
 }
@@ -292,33 +277,9 @@ impl Mem {
         let Some(sorted) = advanced? else {
             return Ok(false);
         };
-        #[cfg(feature = "counters")]
-        {
-            self.installing = Some(Install {
-                reserved: (self.memtables().map(Memtable::held).sum::<usize>()
-                    + self.sorted.as_deref().map_or_default(Sorted::held)
-                    + sorted.held()) as u64,
-                own: (self.memtables().map(Memtable::own).sum::<usize>()
-                    + self.sorted.as_deref().map_or_default(Sorted::own)
-                    + sorted.own()) as u64,
-                installed: (sorted.held() - sorted.own()) as u64,
-            });
-        }
         self.sorted = Some(Arc::new(sorted));
         self.sealed = None;
         Ok(true)
-    }
-
-    /// docs/spec/storage/lsm.yaml, Counted, Backlog
-    #[cfg(feature = "counters")]
-    pub(crate) fn reserved(&self) -> u64 {
-        let draft = match &self.sealed {
-            Some(Sealed::Drafted(_, _, draft)) => draft.held(),
-            Some(Sealed::Held(..)) | None => 0,
-        };
-        (self.memtables().map(Memtable::held).sum::<usize>()
-            + self.sorted.as_deref().map_or_default(Sorted::held)
-            + draft) as u64
     }
 
     /// docs/spec/storage/lsm.yaml, Backlog
@@ -329,36 +290,6 @@ impl Mem {
         };
         (self.memtables().map(Memtable::slack).sum::<usize>()
             + self.sorted.as_deref().map_or_default(Sorted::slack)
-            + draft) as u64
-    }
-
-    /// docs/spec/storage/lsm.yaml, Counted, Backlog
-    #[cfg(feature = "counters")]
-    pub(crate) fn drafted(&self) -> u64 {
-        match &self.sealed {
-            Some(Sealed::Drafted(_, _, draft)) => draft.slack() as u64,
-            Some(Sealed::Held(..)) | None => 0,
-        }
-    }
-
-    /// docs/spec/storage/lsm.yaml, Counted, Backlog
-    #[cfg(feature = "counters")]
-    pub(crate) fn laid(&self) -> u64 {
-        match &self.sealed {
-            Some(Sealed::Drafted(_, _, draft)) => draft.laid() as u64,
-            Some(Sealed::Held(..)) | None => 0,
-        }
-    }
-
-    /// docs/spec/storage/lsm.yaml, Counted, Backlog
-    #[cfg(feature = "counters")]
-    pub(crate) fn own(&self) -> u64 {
-        let draft = match &self.sealed {
-            Some(Sealed::Drafted(_, _, draft)) => draft.own(),
-            Some(Sealed::Held(..)) | None => 0,
-        };
-        (self.memtables().map(Memtable::own).sum::<usize>()
-            + self.sorted.as_deref().map_or_default(Sorted::own)
             + draft) as u64
     }
 

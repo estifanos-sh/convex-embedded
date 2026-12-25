@@ -381,13 +381,6 @@ impl Fan {
         self.visits
     }
 
-    #[cfg(feature = "counters")]
-    pub(crate) fn watch_of(&self, subscriber: u32) -> Option<u32> {
-        self.subscribers
-            .get(&subscriber)
-            .map(|subscribed| subscribed.watch)
-    }
-
     /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn forget(&mut self, subscriber: u32) -> Option<(u32, i64)> {
         let watch = self.subscribers.get(&subscriber)?.watch;

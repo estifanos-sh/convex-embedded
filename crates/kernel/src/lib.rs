@@ -81,8 +81,6 @@ pub use crate::sealer::Share;
 pub use crate::sealer::Withholder;
 pub use crate::setup::{Setup, Unit};
 use crate::slot::Slot;
-#[cfg(feature = "counters")]
-pub use crate::watches::Queued;
 use crate::watches::Watches;
 
 mod carry;
@@ -125,21 +123,6 @@ pub fn dial(deployment: &str, header: Option<String>) -> Option<(String, String)
         config.deployment_url.sync_url(),
         config.convex_client_header.as_ref().to_owned(),
     ))
-}
-
-/// docs/spec/runtime/kernel.yaml, Diffed, Gauged
-#[cfg(feature = "counters")]
-#[must_use]
-pub fn edits(previous: &[u8], next: &[u8]) -> Option<usize> {
-    let mut shape = edits::Shape::of(previous)?;
-    edits::between(previous, &mut shape, next).map(|(edits, _, _)| edits.len())
-}
-
-/// docs/spec/runtime/kernel.yaml, Diffed, Gauged
-#[cfg(feature = "counters")]
-#[must_use]
-pub fn diff_scanned(previous: &[u8], next: &[u8]) -> Option<(usize, usize)> {
-    edits::walked(previous, next)
 }
 
 /// docs/spec/storage/durability.md, Asked

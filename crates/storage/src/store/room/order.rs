@@ -1382,12 +1382,6 @@ impl Room {
             .any(|(_, _, turn, op)| self.motion(me, *turn, *op) == Motion::Depart)
     }
 
-    /// docs/spec/sync/peers.yaml, Departed
-    #[must_use]
-    pub fn moves(&self) -> usize {
-        self.frames.values().map(|held| held.motions.len()).sum()
-    }
-
     /// docs/spec/sync/peers.yaml, Own
     pub fn answered(&mut self, writer: &[u8; 17], counter: u64) {
         if let Some(key) = self.principals.get(&(*writer, counter)).copied()

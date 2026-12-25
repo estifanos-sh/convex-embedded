@@ -1105,26 +1105,6 @@ impl Handlers {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    pub(crate) fn held(&self) -> value::region::Held {
-        self.script.engine().map_or_default(runtime::Engine::held)
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    pub(crate) fn allocated(&self) -> u64 {
-        self.script
-            .engine()
-            .map_or_default(runtime::Engine::allocated)
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    pub(crate) fn memory(&self) -> runtime::Memory {
-        self.script.engine().map_or_default(runtime::Engine::memory)
-    }
-
     /// docs/spec/queries/watches.yaml, Rebuilt
     fn draw<const N: usize>(&mut self, based: bool) -> [u8; N] {
         let drawn = if based { [0; 32] } else { self.entropy.read() };

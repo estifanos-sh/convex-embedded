@@ -480,12 +480,6 @@ impl Watch {
         self.open.len()
     }
 
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    pub(crate) fn follows(&self) -> usize {
-        self.filed.len()
-    }
-
     /// docs/spec/fields/sequencer.yaml, Lag
     pub(crate) fn listed(&self, name: &str, seats: &super::rows::Seats) -> bool {
         Name::decode(name)

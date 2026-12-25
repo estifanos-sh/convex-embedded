@@ -1138,12 +1138,6 @@ impl Txn<'_> {
                 filed.push(field);
                 continue;
             }
-            #[cfg(feature = "counters")]
-            {
-                use std::sync::atomic::Ordering::Relaxed;
-                crate::HELD_SHOWN[0].fetch_add(1, Relaxed);
-                crate::HELD_SHOWN[1].fetch_add(view.encode().len() as u64, Relaxed);
-            }
             rendered.push(field);
             let runtime = self.store().runtime(&place.table)?;
             // docs/spec/storage/ids.md, First

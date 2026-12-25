@@ -361,11 +361,6 @@ impl Edits {
         }
     }
 
-    #[cfg(feature = "counters")]
-    pub(super) fn len(&self) -> usize {
-        self.rows.len() + self.fresh.len()
-    }
-
     /// docs/spec/queries/watches.yaml, Unreturned
     pub(super) fn heard(&self) -> impl Iterator<Item = u32> + use<'_> {
         self.rows().map(|(number, _)| number)

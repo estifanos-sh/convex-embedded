@@ -218,9 +218,6 @@ struct Journaled {
     frozen: Option<Frozen>,
     live: Mem,
     log: Log,
-    /// docs/spec/storage/lsm.yaml, Backlog
-    #[cfg(feature = "counters")]
-    crossed: [u64; 2],
 }
 
 /// docs/spec/storage/segments.md, Fold; docs/spec/storage/close.md, Steps
@@ -318,15 +315,6 @@ pub(crate) struct State {
     pub(crate) manifest: Manifest,
     /// docs/spec/storage/maintenance.md, Debt
     pub(crate) debt: u64,
-    /// docs/spec/storage/lsm.yaml, Counted, Backlog
-    #[cfg(feature = "counters")]
-    pub(crate) crossed: [u64; 2],
-    /// docs/spec/storage/lsm.yaml, Counted, Backlog
-    #[cfg(feature = "counters")]
-    pub(crate) whole: Option<u64>,
-    /// docs/spec/storage/lsm.yaml, Counted, Backlog
-    #[cfg(feature = "counters")]
-    target: u64,
     pub(crate) stage: Stage,
     pub(crate) asked: Asked,
     /// docs/spec/storage/lsm.yaml, Planned
@@ -369,60 +357,8 @@ impl State {
     fn sort(&mut self, budget: u64, filtered: fn(&[u8]) -> bool) -> Result<bool, Error> {
         let frozen = self.frozen.as_ref().map(|frozen| &frozen.mem);
         let mut below = Below::new(frozen, &self.segments, filtered);
-        let sorted = self.live.sort(budget, &mut below);
-        #[cfg(feature = "counters")]
-        self.replaced();
-        sorted
+        self.live.sort(budget, &mut below)
     }
-
-    /// docs/spec/storage/lsm.yaml, Counted, Backlog
-    #[cfg(feature = "counters")]
-    pub(crate) fn logged(&self) {
-        sampled(
-            self.target + self.crossed[0] + self.crossed[1],
-            &self.live,
-            None,
-            self.frozen.as_ref().map(|frozen| &frozen.mem),
-        );
-    }
-
-    /// docs/spec/storage/lsm.yaml, Counted, Slabs, Backlog
-    #[cfg(feature = "counters")]
-    pub(crate) fn replaced(&mut self) {
-        if let Some(installing) = self.live.installing.take() {
-            sampled(
-                self.target + self.crossed[0] + self.crossed[1],
-                &self.live,
-                Some(&installing),
-                self.frozen.as_ref().map(|frozen| &frozen.mem),
-            );
-        }
-    }
-}
-
-/// docs/spec/storage/lsm.yaml, Counted, Slabs, Backlog
-#[cfg(feature = "counters")]
-fn sampled(
-    base: u64,
-    mem: &Mem,
-    installing: Option<&crate::version::Install>,
-    other: Option<&Mem>,
-) {
-    let (reserved, own) = installing.map_or_else(
-        || (mem.reserved(), mem.own()),
-        |installing| (installing.reserved, installing.own + installing.installed),
-    );
-    let reserved = reserved + other.map_or_default(Mem::reserved);
-    crate::counted::REPLACED.fetch_max(reserved, std::sync::atomic::Ordering::Relaxed);
-    let drafts = [Some(mem), other]
-        .into_iter()
-        .flatten()
-        .map(|mem| mem.drafted() + mem.laid())
-        .sum::<u64>();
-    crate::counted::EXCEEDED.fetch_max(
-        reserved.saturating_sub(base + drafts + own + other.map_or_default(Mem::own)),
-        std::sync::atomic::Ordering::Relaxed,
-    );
 }
 
 impl Engine {
@@ -503,8 +439,6 @@ impl Engine {
             frozen,
             live,
             mut log,
-            #[cfg(feature = "counters")]
-            crossed,
         } = Self::journaled(journal, &manifest, &segments, &options, fresh, &mut stamp)?;
         if let Some(frozen) = frozen.as_ref().and_then(|frozen| frozen.log.as_ref()) {
             log.inherit(frozen);
@@ -524,12 +458,6 @@ impl Engine {
             slots,
             manifest,
             debt: 0,
-            #[cfg(feature = "counters")]
-            crossed,
-            #[cfg(feature = "counters")]
-            whole: None,
-            #[cfg(feature = "counters")]
-            target: REPLAYED * options.backlog,
             stage: Stage::Open,
             asked: Asked::Rest,
             merges: Vec::new(),
@@ -575,8 +503,6 @@ impl Engine {
     ) -> Result<Journaled, Error> {
         let filtered = options.filtered;
         let from = manifest.frozen.map_or(manifest.first, |(_, first)| first);
-        #[cfg(feature = "counters")]
-        let mut crossed = [0u64; 2];
         let mut frozen = manifest
             .frozen
             .map(|(generation, _)| (Mem::default(), 0u64, generation));
@@ -599,8 +525,6 @@ impl Engine {
                 return;
             };
             let span = Log::spanned(payload.len()) as u64;
-            #[cfg(feature = "counters")]
-            let side = usize::from(frozen.is_some() && sequence < manifest.first);
             let (into, below) = match &mut frozen {
                 Some((mem, bytes, _)) if sequence < manifest.first => {
                     *bytes += span;
@@ -612,8 +536,6 @@ impl Engine {
                 }
             };
             let before = into.memtable.held();
-            #[cfg(feature = "counters")]
-            let slack = into.slack();
             let mut along = into.shelve(ops.iter().filter_map(|op| match op {
                 Framed::Write(key, value) => Some((*key, Some(*value))),
                 Framed::Delete(key) => Some((*key, None)),
@@ -626,17 +548,6 @@ impl Engine {
             unsorted = into
                 .settle(before, *stamp, &mut Below::new(below, segments, filtered))
                 .err();
-            // docs/spec/storage/lsm.yaml, Backlog
-            #[cfg(feature = "counters")]
-            {
-                crossed[side] = crossed[side].max((span + into.slack()).saturating_sub(slack));
-                Self::resampled(
-                    REPLAYED * options.backlog + crossed[0] + crossed[1],
-                    side,
-                    frozen.as_mut().map(|(mem, _, _)| mem),
-                    &mut live,
-                );
-            }
             next += 1;
             durable = durable.max(synced);
         };
@@ -668,24 +579,7 @@ impl Engine {
             fold: Fold::Unplanned,
         });
         let log = Log::journaled(journal, manifest.store, (next, live_bytes, durable));
-        Ok(Journaled {
-            frozen,
-            live,
-            log,
-            #[cfg(feature = "counters")]
-            crossed,
-        })
-    }
-
-    /// docs/spec/storage/lsm.yaml, Counted, Slabs, Backlog
-    #[cfg(feature = "counters")]
-    fn resampled(base: u64, side: usize, frozen: Option<&mut Mem>, live: &mut Mem) {
-        let (mem, other) = match frozen {
-            Some(frozen) if side == 1 => (frozen, Some(&*live)),
-            frozen => (live, frozen.map(|frozen| &*frozen)),
-        };
-        let installing = mem.installing.take();
-        sampled(base, mem, installing.as_ref(), other);
+        Ok(Journaled { frozen, live, log })
     }
 
     /// docs/spec/storage/lsm.yaml, Opened
@@ -881,12 +775,6 @@ impl Engine {
     }
 
     /// docs/spec/storage/lsm.yaml, Clock
-    #[cfg(feature = "counters")]
-    pub fn cached(&self) -> [u64; 2] {
-        [self.cache.bytes() as u64, self.cache.entries() as u64]
-    }
-
-    /// docs/spec/storage/lsm.yaml, Clock
     pub fn uncache(&self) {
         self.cache.clear();
     }
@@ -932,19 +820,6 @@ impl Engine {
             Self::levels(&state),
             self.bound(),
         ])
-    }
-
-    /// docs/spec/storage/lsm.yaml, Counted, Backlog
-    #[cfg(feature = "counters")]
-    pub fn logged(&self) -> Result<(), Error> {
-        self.state()?.logged();
-        Ok(())
-    }
-
-    /// docs/spec/storage/lsm.yaml, Counted
-    #[cfg(feature = "counters")]
-    pub fn generation(&self) -> Result<u64, Error> {
-        Ok(self.state()?.manifest.generation)
     }
 
     #[cfg(feature = "counters")]
@@ -1059,12 +934,6 @@ impl Transaction {
             None if self.overlay.ranges.covers(key) => Ok(None),
             None => Engine::owned(&*self.version()?, key, self.admit),
         }
-    }
-
-    /// docs/spec/storage/lsm.yaml, Point
-    #[cfg(feature = "counters")]
-    pub fn read_with(&self, key: &[u8], visit: &mut dyn FnMut(&[u8])) -> Result<bool, Error> {
-        self.read_as(key, self.admit, visit)
     }
 
     /// docs/spec/storage/lsm.yaml, Point

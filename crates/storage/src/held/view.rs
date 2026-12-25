@@ -83,10 +83,6 @@ const fn walked(_: u32) {}
 #[cfg(feature = "counters")]
 pub static LOOKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// docs/spec/principles.yaml, Cost
-#[cfg(feature = "counters")]
-pub static WROTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 fn width(bytes: &[u8], len: u32) -> usize {
     let mut at = 0;
     for _ in 0..len {
@@ -1083,8 +1079,6 @@ impl View {
             let (before, ()) = self.tree.prefix(found);
             let from = before.items + u64::from(found.item);
             self.tree.write(from, from + n, write);
-            #[cfg(feature = "counters")]
-            WROTE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             at += u32::try_from(n).map_err(|_| lost("length"))?;
         }
         Ok(())

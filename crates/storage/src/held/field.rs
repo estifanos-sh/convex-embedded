@@ -339,14 +339,10 @@ impl Field {
         let mut under = None;
         let mut stranding = Vec::new();
         for record in self.recorded() {
-            #[cfg(feature = "counters")]
-            crate::STRANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             while retired
                 .next_if(|retired| retired.through < record.counter)
                 .is_some()
             {
-                #[cfg(feature = "counters")]
-                crate::STRANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 under = None;
             }
             if record.stage.landed() {
@@ -409,12 +405,6 @@ impl Field {
             self.refuse(counters)?;
         }
         Ok(unkeyed)
-    }
-
-    #[must_use]
-    pub fn unanswered(&self) -> bool {
-        self.recorded()
-            .any(|record| !record.stage.landed() && self.owners().of(record.counter).is_none())
     }
 
     /// docs/spec/fields/log.yaml, Unshown
@@ -1186,15 +1176,6 @@ impl Field {
         match self {
             Self::Text(_) => false,
             Self::Kinds(containers) => containers.fed(writer, counter),
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Placed
-    #[must_use]
-    pub fn members(&self) -> std::collections::BTreeSet<Writer> {
-        match self {
-            Self::Text(_) => std::collections::BTreeSet::new(),
-            Self::Kinds(containers) => containers.members(),
         }
     }
 

@@ -1,6 +1,6 @@
 use std::cell::{Ref, RefCell};
 
-use crate::{Reader, Refusal, Writer};
+use crate::{Reader, Refusal};
 
 /// docs/spec/runtime/value.yaml, Parted
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -44,10 +44,6 @@ impl Parts {
     /// docs/spec/runtime/value.yaml, Parted
     pub(crate) fn take(&self) -> Vec<Vec<u8>> {
         self.pieces.take()
-    }
-
-    pub fn encode(&self, out: &mut Writer) {
-        out.parts(self);
     }
 
     /// docs/spec/runtime/value.yaml, Parted

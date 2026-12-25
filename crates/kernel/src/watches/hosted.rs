@@ -313,11 +313,6 @@ impl View {
             })
     }
 
-    #[cfg(feature = "counters")]
-    pub(super) fn held(&self) -> u64 {
-        self.edits.len() as u64
-    }
-
     pub(super) fn new(args: &Value, hosted: bool) -> Self {
         let id = match args.pointer("/paginationOpts/id") {
             Some(Value::String(id)) => id.clone(),

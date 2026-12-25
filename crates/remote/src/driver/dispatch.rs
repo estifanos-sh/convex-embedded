@@ -250,8 +250,6 @@ impl Unanswered {
     }
 
     fn stands(&mut self, store: &storage::Step<'_>, rows: &RowsLane) -> RemoteResult<bool> {
-        #[cfg(feature = "counters")]
-        let _projected = crate::Projected::open();
         let mut passed = Vec::new();
         for _ in 0..2 {
             while let Some(mut row) = self.ahead.pop() {
@@ -1176,12 +1174,6 @@ impl PushLane {
         self.taken = Some(0);
     }
 
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    pub(crate) fn follows(&self) -> usize {
-        self.watch.follows()
-    }
-
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Sealed
     #[cfg(feature = "counters")]
     pub(crate) fn smuggle(&mut self, id: [u8; 16]) {
@@ -1191,13 +1183,6 @@ impl PushLane {
     #[cfg(feature = "counters")]
     pub(crate) fn walked(&self) -> u64 {
         self.held.as_ref().map_or_default(|held| held.counts.walked)
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) fn deferred(&self) -> (u64, usize) {
-        self.held
-            .as_ref()
-            .map_or_default(|held| (held.counts.deferred, held.deferring().len()))
     }
 
     #[cfg(feature = "counters")]

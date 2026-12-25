@@ -90,8 +90,6 @@ impl Filter {
         let Some(hash) = hash else {
             return true;
         };
-        #[cfg(feature = "counters")]
-        crate::counted::FILTERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let words = self.bytes.as_chunks::<8>().0;
         let lines = (self.bytes.len() / LINE) as u64;
         Self::probes(hash, lines).all(|(word, mask)| {

@@ -382,25 +382,6 @@ pub struct Addressed {
 }
 
 impl Addressed {
-    pub fn encode(&self, own: Tie) -> Result<Vec<u8>, crate::Error> {
-        let mut out = Bytes::new();
-        out.count(self.edits.len());
-        for edited in &self.edits {
-            out.count(edited.address.len());
-            for key in &edited.address {
-                out.str(key);
-            }
-            let mut row = Bytes::new();
-            ops(
-                &mut row,
-                &edited.ops,
-                &mut Names::named(Row::OWN, Some(own)),
-            )?;
-            out.bytes(&row.finish());
-        }
-        Ok(out.finish())
-    }
-
     pub fn decode(bytes: &[u8], own: Tie) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
         let n = reader.count()?;

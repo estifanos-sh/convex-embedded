@@ -66,7 +66,7 @@ pub use saved::{Kept, Minted, Remnant, Saved};
 pub use session::{Member, Members, ROOMED, reindexed};
 pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};
 #[cfg(feature = "counters")]
-pub use view::{LOOKED, WALKED, WROTE};
+pub use view::{LOOKED, WALKED};
 
 /// docs/spec/fields/log.yaml, Unrendered
 pub const SHOWN: u32 = u32::MAX;

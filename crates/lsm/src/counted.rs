@@ -411,54 +411,14 @@ pub enum Touch {
     Visited,
 }
 
-/// docs/spec/storage/lsm.yaml, Clock
-pub static CACHE: AtomicU64 = AtomicU64::new(0);
-
 /// docs/spec/storage/lsm.yaml, Counted
 pub static HELD: AtomicU64 = AtomicU64::new(0);
-
-/// docs/spec/storage/lsm.yaml, Counted, Backlog
-pub static REPLACED: AtomicU64 = AtomicU64::new(0);
-
-/// docs/spec/storage/lsm.yaml, Counted, Backlog
-pub static LOGGED: AtomicU64 = AtomicU64::new(0);
-
-/// docs/spec/storage/lsm.yaml, Counted, Backlog
-pub static PASSED: AtomicU64 = AtomicU64::new(0);
-
-/// docs/spec/storage/lsm.yaml, Counted, Backlog
-pub static UNRETIRED: AtomicU64 = AtomicU64::new(0);
-
-/// docs/spec/storage/lsm.yaml, Counted, Backlog
-pub static EXCEEDED: AtomicU64 = AtomicU64::new(0);
-
-/// docs/spec/storage/lsm.yaml, Built
-pub static RESERVED: AtomicU64 = AtomicU64::new(0);
 
 /// docs/spec/storage/lsm.yaml, Built
 pub static COLD: AtomicU64 = AtomicU64::new(0);
 
 /// docs/spec/storage/lsm.yaml, Built
-pub static OUTGROWN: AtomicU64 = AtomicU64::new(0);
-
-/// docs/spec/storage/lsm.yaml, Built
-pub(crate) fn outgrown(held: usize, now: usize) {
-    if now != held {
-        OUTGROWN.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-/// docs/spec/storage/lsm.yaml, Built
-pub static RETAINED: AtomicU64 = AtomicU64::new(0);
-
-/// docs/spec/storage/lsm.yaml, Built
 pub static WRITTEN: AtomicU64 = AtomicU64::new(0);
-
-/// docs/spec/storage/lsm.yaml, Bounded
-pub static FILTERED: AtomicU64 = AtomicU64::new(0);
-
-/// docs/spec/storage/lsm.yaml, Bounded
-pub static WAITED: AtomicU64 = AtomicU64::new(0);
 
 /// docs/spec/storage/lsm.yaml, Counted
 pub static SPANS: Spans = Spans::new(&SLOTS_HELD);

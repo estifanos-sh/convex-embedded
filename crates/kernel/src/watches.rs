@@ -99,21 +99,6 @@ pub(crate) struct Watches {
     kept_visits: u64,
     #[cfg(feature = "counters")]
     kept_rows: u64,
-    #[cfg(feature = "counters")]
-    why: BTreeMap<Watch, Queued>,
-    #[cfg(feature = "counters")]
-    causes: Vec<(Watch, Queued)>,
-}
-
-/// docs/spec/runtime/kernel.yaml, Gauged
-#[cfg(feature = "counters")]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Queued {
-    Opened,
-    Owed,
-    Landed,
-    Bounded,
-    Other,
 }
 
 /// docs/spec/runtime/kernel.yaml, Watched
@@ -173,10 +158,6 @@ impl Watches {
             kept_visits: 0,
             #[cfg(feature = "counters")]
             kept_rows: 0,
-            #[cfg(feature = "counters")]
-            why: BTreeMap::new(),
-            #[cfg(feature = "counters")]
-            causes: Vec::new(),
         }
     }
 
@@ -210,8 +191,6 @@ impl Watches {
         self.reopened(watch);
         self.trail(watch);
         self.rescope(watch, outbox);
-        #[cfg(feature = "counters")]
-        self.because(watch, Queued::Opened);
         self.again(watch);
     }
 
@@ -305,28 +284,8 @@ impl Watches {
     }
 
     #[cfg(feature = "counters")]
-    pub(crate) fn held(&self) -> u64 {
-        self.watched
-            .values()
-            .map(|watched| watched.view.held())
-            .sum()
-    }
-
-    #[cfg(feature = "counters")]
     pub(crate) const fn shown_refiled(&self) -> u64 {
         self.readers.shown_refiled()
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) fn because(&mut self, watch: Watch, cause: Queued) {
-        if self.watched.contains_key(&watch) && !self.queued.contains(&watch) {
-            self.why.entry(watch).or_insert(cause);
-        }
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) fn causes(&self) -> &[(Watch, Queued)] {
-        &self.causes
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
@@ -339,8 +298,6 @@ impl Watches {
         while let Some(watch) = self.queued.pop_first() {
             if self.stalled(watch) {
                 self.late.insert(watch);
-                #[cfg(feature = "counters")]
-                self.why.remove(&watch);
                 continue;
             }
             self.late.remove(&watch);
@@ -356,11 +313,6 @@ impl Watches {
             entry.kept = None;
             entry.split.clone_from(&pins.split);
             self.runs += 1;
-            #[cfg(feature = "counters")]
-            {
-                let cause = self.why.remove(&watch).unwrap_or(Queued::Other);
-                self.causes.push((watch, cause));
-            }
             return Some(Due {
                 watch,
                 run: entry.run,
@@ -858,8 +810,6 @@ impl Watches {
                 continue;
             }
             outbox.owe(watch, at);
-            #[cfg(feature = "counters")]
-            self.because(watch, Queued::Owed);
             self.again(watch);
         }
         at

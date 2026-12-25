@@ -136,8 +136,6 @@ impl Ledger {
 
     /// docs/spec/sync/driver.yaml, Heard
     pub(super) fn file(&mut self, obligation: Obligation, list: &dyn Fn() -> List) {
-        #[cfg(feature = "counters")]
-        crate::OBLIGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.filed.contains_key(&obligation) {
             return;
         }
@@ -160,8 +158,6 @@ impl Ledger {
 
     /// docs/spec/sync/driver.yaml, Heard
     pub(super) fn end(&mut self, obligation: &Obligation) {
-        #[cfg(feature = "counters")]
-        crate::OBLIGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let Some(Filed { number, list }) = self.filed.remove(obligation) else {
             return;
         };

@@ -368,11 +368,6 @@ impl Identity {
     }
 
     #[cfg(feature = "counters")]
-    pub(crate) fn visits(&self) -> u64 {
-        self.visits + self.claims.visits()
-    }
-
-    #[cfg(feature = "counters")]
     fn visit(&mut self, count: u64) {
         self.visits += count;
     }

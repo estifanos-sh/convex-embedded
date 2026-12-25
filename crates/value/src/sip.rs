@@ -20,14 +20,6 @@ impl Sip {
         }
     }
 
-    /// docs/spec/sync/push.yaml, Answered
-    #[must_use]
-    pub fn hash(&self, bytes: &[u8]) -> [u8; 8] {
-        let mut feed = self.feed();
-        feed.update(bytes);
-        feed.finish()
-    }
-
     /// docs/spec/runtime/value.yaml, Unbuilt
     #[must_use]
     pub(crate) const fn feed(&self) -> Feed {

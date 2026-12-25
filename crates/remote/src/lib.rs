@@ -44,48 +44,13 @@ pub use tick::{
 #[cfg(feature = "counters")]
 pub static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// docs/spec/sync/driver.yaml, Heard
-#[cfg(feature = "counters")]
-pub static SEEKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// docs/spec/sync/pages.yaml, Lent
 #[cfg(feature = "counters")]
 pub static LENDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// docs/spec/sync/pages.yaml, Known, Lent
-#[cfg(feature = "counters")]
-pub static LOANED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// docs/spec/sync/peers.yaml, Waited
 #[cfg(feature = "counters")]
 pub static HOLDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// docs/spec/sync/peers.yaml, Waited
-#[cfg(feature = "counters")]
-pub static STANDINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// docs/spec/sync/peers.yaml, Waited
-#[cfg(feature = "counters")]
-struct Projected(u64);
-
-#[cfg(feature = "counters")]
-impl Projected {
-    fn open() -> Self {
-        Self(storage::PROJECTED.load(std::sync::atomic::Ordering::Relaxed))
-    }
-}
-
-#[cfg(feature = "counters")]
-impl Drop for Projected {
-    fn drop(&mut self) {
-        let read = storage::PROJECTED.load(std::sync::atomic::Ordering::Relaxed) - self.0;
-        STANDINGS.fetch_add(read, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-/// docs/spec/sync/driver.yaml, Heard
-#[cfg(feature = "counters")]
-pub static OBLIGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// docs/spec/sync/remote.yaml, Opened
 #[cfg(feature = "counters")]
@@ -381,14 +346,6 @@ impl Drop for Resolutions {
 /// docs/spec/sync/link.yaml, Counted
 #[cfg(feature = "counters")]
 pub static HELD_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// docs/spec/sync/remote.yaml, Tabled
-#[cfg(feature = "counters")]
-pub static POSTS_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// docs/spec/files/upload.yaml, Answer
-#[cfg(feature = "counters")]
-pub static ANSWERS_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// docs/spec/fields/log.yaml, Matched
 #[cfg(feature = "counters")]

@@ -61,12 +61,6 @@ impl Keys {
     }
 
     /// docs/spec/storage/lsm.yaml, Built
-    #[cfg(feature = "counters")]
-    fn held(&self) -> usize {
-        self.places.held() + self.pages.len()
-    }
-
-    /// docs/spec/storage/lsm.yaml, Built
     fn clear(&mut self) {
         self.places.clear();
         self.pages.truncate(1);
@@ -121,12 +115,6 @@ impl<P> Closed<P> {
 
     pub(crate) fn first(&self, number: usize) -> &[u8] {
         self.firsts.get(number)
-    }
-
-    /// docs/spec/storage/lsm.yaml, Built
-    #[cfg(feature = "counters")]
-    pub(crate) fn held(&self) -> usize {
-        self.places.held() + self.firsts.held()
     }
 
     /// docs/spec/storage/lsm.yaml, Built

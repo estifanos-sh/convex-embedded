@@ -117,10 +117,6 @@ impl Keys<'_> {
         if let Some(staged) = recorded.lock().slot(slot).held(version, key.as_bytes()) {
             return visited(&staged, visit);
         }
-        #[cfg(feature = "counters")]
-        if matches!(slot, Slot::Replica) {
-            crate::REPLICA.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
         let mut read = None;
         let spelled = key.as_bytes().to_vec();
         self.read_with(key, &mut |bytes| read = Some(bytes.to_vec()))?;

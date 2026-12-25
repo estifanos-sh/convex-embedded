@@ -1134,11 +1134,6 @@ pub(crate) fn captured(txn: &Txn<'_>) -> Result<usize, StorageError> {
 }
 
 fn projected(record: &OriginRecord) -> Result<Option<Projection>, StorageError> {
-    #[cfg(feature = "counters")]
-    crate::PROJECTED.fetch_add(
-        record.payload.len() as u64,
-        std::sync::atomic::Ordering::Relaxed,
-    );
     let Origin::RemoteProjection {
         head,
         row,

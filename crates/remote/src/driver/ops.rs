@@ -303,13 +303,6 @@ impl Operations {
     }
 
     fn claims(&mut self) -> &mut UploadClaims {
-        #[cfg(feature = "counters")]
-        if Arc::strong_count(&self.claims) > 1 {
-            crate::POSTS_VISITED.fetch_add(
-                self.claims.len() as u64,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-        }
         Arc::make_mut(&mut self.claims)
     }
 
@@ -325,10 +318,6 @@ impl Operations {
     pub fn answers(&self) -> Vec<(OpId, Result<crate::upload::RemoteUploadReply, String>)> {
         self.answers
             .iter()
-            .inspect(|_| {
-                #[cfg(feature = "counters")]
-                crate::ANSWERS_VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            })
             .map(|(op, answer)| (*op, answer.clone()))
             .collect()
     }

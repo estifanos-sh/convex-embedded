@@ -136,8 +136,6 @@ impl Txn<'_> {
                         vectors.scan(Group::Filter(*position, key), &mut take)?;
                     }
                 }
-                #[cfg(feature = "counters")]
-                crate::VECTORED[0].fetch_add(read, std::sync::atomic::Ordering::Relaxed);
                 candidates.retain(|(_, upper)| !upper.is_some_and(|upper| floor.out(upper)));
                 Ok(())
             })?;
@@ -161,8 +159,6 @@ impl Txn<'_> {
                     Ok(())
                 })?;
                 let Some(id) = id else { continue };
-                #[cfg(feature = "counters")]
-                crate::VECTORED[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if let Some(vector) = documents.vector_of(index, &id)? {
                     let score = score(&query.normalized, &vector);
                     exact.offer(score);

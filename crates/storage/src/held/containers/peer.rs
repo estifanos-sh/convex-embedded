@@ -10,7 +10,6 @@ use sequence::chunk::keyed;
 use sequence::chunk::op::Op;
 use sequence::chunk::text::Span;
 use sequence::{Kind, Writer};
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use super::{Containers, Draft, Landed, Layer, Rank};
@@ -384,16 +383,6 @@ impl Containers {
                 self.rooms.remove(&writer);
             }
         }
-    }
-
-    /// docs/spec/sync/peers.yaml, Placed
-    #[must_use]
-    pub fn members(&self) -> BTreeSet<Writer> {
-        self.foreign
-            .values()
-            .filter(|record| record.room().is_some())
-            .filter_map(|record| record.writer)
-            .collect()
     }
 
     /// docs/spec/sync/peers.yaml, Enrolled

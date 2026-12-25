@@ -15,8 +15,6 @@ use std::sync::Arc;
 use value::Value;
 
 use super::{Base, Containers, Docs, Draft, Kept, Layer, Rank, Shown, Traces, merge};
-#[cfg(feature = "counters")]
-use super::{Room, Tables};
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Containers {
@@ -498,19 +496,6 @@ impl Containers {
             }
         }
         Ok(edits)
-    }
-
-    #[cfg(feature = "counters")]
-    pub fn tables(&self) -> Tables {
-        Tables {
-            placed: Room {
-                capacity: self.foreign.capacity(),
-                slot: size_of::<(Dot, Draft)>(),
-            },
-            reads: self.readers.room(),
-            ranks: size_of::<(Rank, Dot)>(),
-            unsaved: size_of::<Dot>(),
-        }
     }
 
     #[cfg(feature = "counters")]

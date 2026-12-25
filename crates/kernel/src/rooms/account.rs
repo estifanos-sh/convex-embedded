@@ -7,14 +7,7 @@ use remote::link::room::{Author, Rule, Tables};
 
 /// docs/spec/sync/peers.yaml, Scope; docs/spec/sync/keys.yaml, Approved
 pub(crate) enum Approval {
-    #[cfg_attr(
-        not(feature = "counters"),
-        expect(dead_code, reason = "docs/spec/principles.yaml, Explicit")
-    )]
-    Awaited {
-        root: Digest,
-        length: usize,
-    },
+    Awaited,
     Approved(Box<Seated>),
 }
 
@@ -36,10 +29,7 @@ impl Approval {
             .find(|(key, _)| key == device)
             .map(|(_, place)| author(*place))
         else {
-            return Self::Awaited {
-                root,
-                length: log.len().saturating_sub(1),
-            };
+            return Self::Awaited;
         };
         let members = devices
             .iter()

@@ -623,15 +623,6 @@ impl Driver {
     }
 
     #[cfg(feature = "counters")]
-    pub(crate) fn spared(&self) -> (u64, u64) {
-        let spare = self.spare.lock();
-        (
-            spare.keys.len() as u64,
-            spare.keys.iter().map(|bytes| bytes.capacity() as u64).sum(),
-        )
-    }
-
-    #[cfg(feature = "counters")]
     pub(crate) fn tally(&self) -> Result<[u64; 2], lsm::Error> {
         self.engine.tally()
     }
@@ -648,12 +639,6 @@ impl Driver {
         Ok([keys, versions, live + frozen])
     }
 
-    /// docs/spec/storage/maintenance.md, Called
-    #[cfg(feature = "counters")]
-    pub(crate) fn logs(&self) -> Result<[u64; 2], StorageError> {
-        self.engine.logs().map_err(|error| self.failed(error))
-    }
-
     pub(crate) fn uncache(&self) {
         self.engine.uncache();
     }
@@ -661,11 +646,6 @@ impl Driver {
     #[cfg(feature = "counters")]
     pub(crate) fn memory(&self) -> Result<[u64; 7], lsm::Error> {
         self.engine.resident()
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) fn batched(&self) -> u64 {
-        self.outbox.lock().batched()
     }
 
     pub fn counters(&self) -> lsm::Counters {

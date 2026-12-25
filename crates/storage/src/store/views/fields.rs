@@ -32,39 +32,10 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn writers(&self) -> u64 {
-        self.store
-            .read(|txn| Ok::<_, StorageError>(txn.replica_writers_count()))
-            .unwrap_or(0)
-    }
-
-    #[must_use]
-    pub fn replayed(&self) -> u64 {
-        self.store
-            .read(|txn| Ok::<_, StorageError>(txn.fields_replayed_count()))
-            .unwrap_or(0)
-    }
-
-    #[must_use]
-    pub fn retried(&self) -> u64 {
-        self.store
-            .read(|txn| Ok::<_, StorageError>(txn.fields_retried_count()))
-            .unwrap_or(0)
-    }
-
     #[must_use]
     pub fn walked(&self) -> u64 {
         self.store
             .read(|txn| Ok::<_, StorageError>(txn.fields_walked_count()))
-            .unwrap_or(0)
-    }
-
-    #[must_use]
-    pub fn flipped(&self) -> u64 {
-        self.store
-            .read(|txn| Ok::<_, StorageError>(txn.fields_flipped_count()))
             .unwrap_or(0)
     }
 
@@ -562,13 +533,6 @@ impl Fields<'_> {
     pub fn reclock(&self, counter: u64, clock: u64) -> Result<(), StorageError> {
         self.store
             .read(|txn| txn.atomic(|| txn.fields_reclock(counter, clock)))
-    }
-
-    pub fn forget(&self) {
-        drop(self.store.read(|txn| {
-            txn.fields_forget();
-            Ok::<_, StorageError>(())
-        }));
     }
 
     #[must_use]

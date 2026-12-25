@@ -32,11 +32,6 @@ impl Engine {
         state: &mut State,
         segments: Vec<u64>,
     ) -> Result<Option<Frozen>, Error> {
-        #[cfg(feature = "counters")]
-        {
-            state.logged();
-            state.crossed = [0, state.crossed[0]];
-        }
         let mem = state.live.clone();
         state.log.order()?;
         let frozen = state
@@ -129,10 +124,6 @@ impl Engine {
                 }
                 let mut mem = std::mem::take(&mut state.live);
                 mem.hold();
-                #[cfg(feature = "counters")]
-                {
-                    state.crossed = [0, state.crossed[0]];
-                }
                 state.frozen = Some(Frozen {
                     left: mem.work(),
                     log: None,
@@ -148,8 +139,6 @@ impl Engine {
             if frozen.fold != Fold::Unplanned {
                 None
             } else if self.held(&state) {
-                #[cfg(feature = "counters")]
-                crate::counted::WAITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return Ok((0, Progress::Held));
             } else {
                 Self::fold_plan(&mut state)
@@ -274,10 +263,6 @@ impl Engine {
             state.slots.publish(&next, &self.cipher).map(|()| {
                 state.manifest = next;
                 state.log.retire(&state.manifest);
-                #[cfg(feature = "counters")]
-                {
-                    state.crossed[1] = 0;
-                }
                 state.frozen.take()
             })
         };
@@ -363,10 +348,6 @@ impl Engine {
         state.stage = Stage::Closed;
         state.live = Mem::default();
         state.frozen = None;
-        #[cfg(feature = "counters")]
-        {
-            state.crossed = [0; 2];
-        }
         state.segments = Arc::new([]);
         state.retired = Vec::new();
         self.publish(&mut state);

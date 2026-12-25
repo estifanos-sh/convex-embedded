@@ -188,12 +188,6 @@ impl Client {
         self.driver.stall()
     }
 
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    pub(crate) fn follows(&self) -> usize {
-        self.driver.follows()
-    }
-
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Taken
     #[cfg(feature = "counters")]
     pub(crate) const fn remint(&mut self) {

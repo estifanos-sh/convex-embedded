@@ -3102,7 +3102,7 @@ impl Sealer {
         }
         let account = self.account(device).and_then(|approval| match approval {
             crate::rooms::Approval::Approved(account) => Some(*account),
-            crate::rooms::Approval::Awaited { .. } => None,
+            crate::rooms::Approval::Awaited => None,
         });
         seats.insert(crate::rooms::Place::Account, account);
         *unplaced = unnamed;

@@ -195,8 +195,7 @@ Settled:
     the runs that changed and the run just driven, each run's awaited effects kept by run, never
     scanned; a held run whose promise awaits no effect fails `Returned promise will never resolve`,
     Convex's text. A run starts with no continuation data, as each Convex function starts with an
-    empty async context. The scale gate counts the effect entries a lookup examines and the held
-    runs a settle examines.
+    empty async context.
   from: [Port, principles.Cost, principles.Events]
 
 Unhandled:

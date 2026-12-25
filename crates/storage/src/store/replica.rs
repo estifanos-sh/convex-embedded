@@ -195,14 +195,6 @@ impl Txn<'_> {
             .find(|each| each.writer() == *writer))
     }
 
-    /// docs/spec/sync/reclaim.yaml, Fresh, Sealed
-    #[cfg(feature = "counters")]
-    pub(crate) fn replica_writers_count(&self) -> u64 {
-        self.store()
-            .writers
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
     pub(super) fn replica_writers(&self) -> Result<Vec<Writer>, StorageError> {
         #[cfg(feature = "counters")]
         self.store()

@@ -561,11 +561,6 @@ impl Room {
             && self.entry(header).is_some_and(|(log, _)| log == header.log)
     }
 
-    #[must_use]
-    pub fn waits(&self) -> usize {
-        self.ahead.len()
-    }
-
     pub fn convicted(&self) -> impl Iterator<Item = Author> + '_ {
         self.cuts.keys().copied()
     }

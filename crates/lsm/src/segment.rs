@@ -301,16 +301,12 @@ impl Builder {
         #[cfg(feature = "counters")]
         crate::counted::AEAD.seal(&nonce);
         Self::room(&mut self.out, size);
-        #[cfg(feature = "counters")]
-        let capacity = self.out.capacity();
         self.out.extend_from_slice(&head);
         let start = self.out.len();
         self.out.extend_from_slice(packed);
         let data = Block::data(&self.cipher, self.id, at, head);
         let tag = self.cipher.seal(&data, &nonce, &mut self.out[start..]);
         self.out.extend_from_slice(&tag);
-        #[cfg(feature = "counters")]
-        crate::counted::outgrown(capacity, self.out.capacity());
         self.fresh = true;
         self.buffered += packed.len();
         std::mem::swap(&mut self.block, &mut self.last_block);
@@ -378,10 +374,6 @@ impl Builder {
 
     /// docs/spec/storage/lsm.yaml, Built
     fn hold(out: &mut Vec<u8>, bytes: usize) {
-        #[cfg(feature = "counters")]
-        if out.capacity() < bytes {
-            crate::counted::RESERVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
         out.reserve(bytes.saturating_sub(out.len()));
     }
 
@@ -399,12 +391,8 @@ impl Builder {
         let data = Segment::unit_data(kind, &self.cipher, self.id, at);
         let tag = self.cipher.seal(&data, &nonce, &mut self.unit);
         Self::room(&mut self.out, self.unit.len() + TAG);
-        #[cfg(feature = "counters")]
-        let capacity = self.out.capacity();
         self.out.extend_from_slice(&self.unit);
         self.out.extend_from_slice(&tag);
-        #[cfg(feature = "counters")]
-        crate::counted::outgrown(capacity, self.out.capacity());
         self.unit.len() + TAG
     }
 
@@ -548,11 +536,6 @@ impl Sealed {
             parts,
             packer: Some(this.packer),
         };
-        #[cfg(feature = "counters")]
-        crate::counted::RETAINED.fetch_max(
-            (scratch.blocks.held() + scratch.parts.held()) as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
         #[cfg(feature = "counters")]
         crate::counted::WRITTEN.fetch_max(
             scratch.out.capacity() as u64,

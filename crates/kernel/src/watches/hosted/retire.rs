@@ -55,8 +55,6 @@ impl Watches {
             {
                 self.hosts.bounded += 1;
             }
-            #[cfg(feature = "counters")]
-            self.because(behind, super::super::Queued::Bounded);
             self.again(behind);
         }
     }

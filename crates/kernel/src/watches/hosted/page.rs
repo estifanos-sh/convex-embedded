@@ -36,8 +36,6 @@ impl Watches {
                     && (!written || self.whole(watch, broken))
             });
         let Some(mut kept) = kept else {
-            #[cfg(feature = "counters")]
-            self.because(watch, super::super::Queued::Landed);
             self.again(watch);
             return;
         };

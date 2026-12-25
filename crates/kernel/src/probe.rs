@@ -1,10 +1,5 @@
 //! docs/spec/runtime/kernel.yaml, Gauged
 
-#[cfg(feature = "counters")]
-use crate::handlers::Handlers;
-#[cfg(feature = "counters")]
-use crate::watches::Queued;
-
 use super::{ClientState, Core};
 
 impl Core {
@@ -28,27 +23,6 @@ impl Core {
         matches!(&self.client, ClientState::Active(client) if !client.ended())
     }
 
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn script_memory(&self) -> Option<runtime::Memory> {
-        self.handlers.as_ref().map(Handlers::memory)
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn script_allocated(&self) -> u64 {
-        self.handlers.as_ref().map_or_default(Handlers::allocated)
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn script_held(&self) -> Option<value::region::Held> {
-        self.handlers.as_ref().map(Handlers::held)
-    }
-
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/ids.yaml, Prefix
     #[cfg(feature = "counters")]
     pub fn forge(&mut self, of: &str) {
@@ -63,16 +37,6 @@ impl Core {
     #[cfg(feature = "counters")]
     pub const fn miswrite(&mut self) {
         self.peers.rooms.miswritten = Some([0x5a; 32]);
-    }
-
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn follows(&self) -> usize {
-        match &self.client {
-            ClientState::Active(client) => client.follows(),
-            ClientState::Idle(_) => 0,
-        }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Taken
@@ -94,44 +58,10 @@ impl Core {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    pub fn store_uncache(&self) {
-        self.store.uncache();
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn store_memory(&self) -> [u64; 7] {
-        self.store.maintenance().memory().unwrap_or_default()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn store_operations(&self) -> u64 {
-        self.store.maintenance().counters().operations
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn store_idled(&self) -> u64 {
-        self.store.maintenance().counters().idled
-    }
-
     /// docs/spec/storage/maintenance.md, Called, Unit
     #[cfg(feature = "counters")]
     pub fn store_unpaid(&self) -> Result<bool, storage::StorageError> {
         self.store.maintenance().unpaid()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn store_steps(&self) -> u64 {
-        self.store.maintenance().steps()
     }
 
     /// docs/spec/runtime/kernel.yaml, Gauged
@@ -195,13 +125,6 @@ impl Core {
         self.store.maintenance().outbox_call(id)
     }
 
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn field_renders(&self) -> u64 {
-        self.store.fields().rendered()
-    }
-
     /// docs/spec/mutations/revisions.yaml, Refused
     #[cfg(feature = "counters")]
     pub fn refused_all(&self) -> Result<Vec<value::Value>, storage::StorageError> {
@@ -259,13 +182,6 @@ impl Core {
             .collect()
     }
 
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn store_spared(&self) -> (u64, u64) {
-        self.store.maintenance().spared()
-    }
-
     #[cfg(feature = "counters")]
     #[must_use]
     pub const fn scope_written(&self) -> u64 {
@@ -298,27 +214,6 @@ impl Core {
     #[must_use]
     pub const fn watch_runs(&self) -> u64 {
         self.watches.runs()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn watch_held(&self) -> u64 {
-        self.watches.held()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn watch_causes(&self) -> &[(u32, Queued)] {
-        self.watches.causes()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn watch_of(&self, subscriber: u32) -> Option<u32> {
-        self.outbox.fan.watch_of(subscriber)
     }
 
     /// docs/spec/runtime/kernel.yaml, Gauged
@@ -368,13 +263,6 @@ impl Core {
         self.handlers
             .as_ref()
             .is_some_and(|handlers| handlers.seals(name, args))
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn claimant_visits(&self) -> u64 {
-        self.identity.visits()
     }
 
     /// docs/spec/runtime/kernel.yaml, Gauged

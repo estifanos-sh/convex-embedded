@@ -602,30 +602,6 @@ impl Bases {
         }
     }
 
-    pub fn advance(&mut self, row: &Row) {
-        match self.0.binary_search_by(|(held, _)| held.cmp(&row.writer)) {
-            Ok(at) => {
-                let base = &mut self.0[at].1;
-                if row.counter > base.counter {
-                    base.counter = row.counter;
-                    base.stamp = row.stamp;
-                    base.frontier.0.clone_from(&row.frontier.0);
-                }
-            }
-            Err(at) => self.0.insert(
-                at,
-                (
-                    row.writer,
-                    Base {
-                        counter: row.counter,
-                        stamp: row.stamp,
-                        frontier: row.frontier.clone(),
-                    },
-                ),
-            ),
-        }
-    }
-
     /// docs/spec/fields/merge.yaml, Named
     #[cfg(feature = "counters")]
     #[must_use]
@@ -673,25 +649,6 @@ impl Bases {
             op.write(&mut out, &mut ids);
         }
         out.finish()
-    }
-
-    /// docs/spec/fields/log.yaml, Spelled
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn log(&mut self, row: &Row) -> Vec<u8> {
-        let mut closed = row.clone();
-        if let Some(base) = self
-            .get(&row.writer)
-            .filter(|base| base.counter < row.counter)
-        {
-            for (writer, counter) in base.frontier.entries() {
-                closed.frontier.raise(*writer, *counter);
-            }
-            closed.frontier.raise(row.writer, base.counter);
-        }
-        let bytes = self.spell(&closed);
-        self.advance(&closed);
-        bytes
     }
 
     /// docs/spec/fields/merge.yaml, Named

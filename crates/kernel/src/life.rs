@@ -75,12 +75,6 @@ impl Core {
         self.store.unlaid()
     }
 
-    /// docs/spec/sync/sealer.yaml, Stood
-    #[cfg(feature = "counters")]
-    pub fn unpinned(&self) -> Result<(), StorageError> {
-        self.store.unpinned()
-    }
-
     /// docs/spec/sync/auth/partitions.yaml, Principal
     #[cfg(feature = "counters")]
     #[must_use]
@@ -98,12 +92,6 @@ impl Core {
     #[cfg(feature = "counters")]
     pub fn fail_sync(&self, fault: storage::outbox::Fault) {
         self.store.fail_sync(fault);
-    }
-
-    /// docs/spec/storage/outbox.md, Damaged
-    #[cfg(feature = "counters")]
-    pub fn rot(&self) -> Result<(), StorageError> {
-        self.store.rot()
     }
 
     /// docs/spec/storage/end.md, Sync

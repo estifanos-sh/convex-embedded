@@ -800,13 +800,6 @@ impl Memtable {
         self.writer().slack
     }
 
-    /// docs/spec/storage/lsm.yaml, Counted, Backlog
-    #[cfg(feature = "counters")]
-    pub(crate) fn own(&self) -> usize {
-        let cursor = self.writer();
-        cursor.words * size_of::<AtomicU32>() + made(cursor.slots) * size_of::<Slot>() - cursor.keys
-    }
-
     /// docs/spec/storage/lsm.yaml, Counted
     #[cfg(feature = "counters")]
     pub(crate) fn tally(&self) -> [u64; 2] {

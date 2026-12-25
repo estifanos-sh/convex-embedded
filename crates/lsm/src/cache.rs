@@ -396,18 +396,6 @@ impl Cache {
 
     /// docs/spec/storage/lsm.yaml, Clock
     #[cfg(feature = "counters")]
-    pub(crate) fn entries(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .blocks
-            .values()
-            .map(HashMap::len)
-            .sum()
-    }
-
-    /// docs/spec/storage/lsm.yaml, Clock
-    #[cfg(feature = "counters")]
     pub(crate) fn bytes(&self) -> usize {
         self.state
             .lock()
@@ -502,13 +490,9 @@ impl Cache {
                     .front
                     .map_or(u64::MAX, |cold| held.ticket(cold));
                 if held.ticket(oldest) < cold {
-                    #[cfg(feature = "counters")]
-                    crate::counted::CACHE.fetch_add(1, Ordering::Relaxed);
                     held.mark(oldest, Mark::Cold);
                 }
             }
-            #[cfg(feature = "counters")]
-            crate::counted::CACHE.fetch_add(1, Ordering::Relaxed);
             let Some(dropped) = held.lists[0].front.and_then(|oldest| held.remove(oldest)) else {
                 break;
             };

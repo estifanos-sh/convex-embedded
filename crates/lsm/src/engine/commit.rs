@@ -153,34 +153,6 @@ impl Engine {
             .frozen
             .as_ref()
             .map(|frozen| frozen.log.as_ref().map_or_default(Log::size) + frozen.mem.slack());
-        #[cfg(feature = "counters")]
-        {
-            let logs = frozen.unwrap_or_default() + Self::backlog(&state);
-            crate::counted::LOGGED.fetch_max(logs, std::sync::atomic::Ordering::Relaxed);
-            state.crossed[0] = state.crossed[0].max(appended);
-            state.replaced();
-            state.logged();
-            crate::counted::PASSED.fetch_max(
-                logs.saturating_sub(
-                    REPLAYED * self.options.backlog
-                        + state.crossed[0]
-                        + state.crossed[1]
-                        + state.live.drafted(),
-                ),
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            let generation = state.frozen.as_ref().map(|frozen| frozen.generation);
-            if generation.is_some() && generation == state.whole {
-                crate::counted::UNRETIRED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            let room = (REPLAYED * self.options.backlog)
-                .saturating_sub(frozen.unwrap_or_default() + backlog);
-            state.whole = generation.filter(|_| {
-                Self::backlog(&state) > self.options.backlog
-                    && !state.asked.failed()
-                    && appended >= room
-            });
-        }
         let pay = if Self::backlog(&state) <= self.options.backlog || state.asked.failed() {
             None
         } else if let Some(frozen) = frozen {

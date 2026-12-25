@@ -386,8 +386,6 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, _| {
-                #[cfg(feature = "counters")]
-                crate::ROWED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 visit(&mut fields)?;
                 Ok(true)
             },
@@ -424,8 +422,6 @@ impl Keys<'_> {
             .text(row);
         let mut rowed = false;
         self.range(prefix, None, lsm::Order::Asc, 1, &mut |_, _| {
-            #[cfg(feature = "counters")]
-            crate::ROWED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             rowed = true;
             Ok(false)
         })?;

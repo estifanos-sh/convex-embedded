@@ -4045,15 +4045,12 @@ impl Txn<'_> {
             return Ok(());
         }
         #[cfg(feature = "counters")]
-        crate::WAS_KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        #[cfg(feature = "counters")]
         for retired in self.replica_writers()?.iter().filter(|each| **each != own) {
             if !self
                 .driver
                 .keys(&mut |keys| keys.field_own_after(at, retired, 0, 1))?
                 .is_empty()
             {
-                crate::WAS_KEPT[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 break;
             }
         }
@@ -4130,29 +4127,9 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/storage/fields/cost.md, Reopen
-    pub(crate) fn fields_replayed_count(&self) -> u64 {
-        self.store()
-            .replayed
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    pub(crate) fn fields_retried_count(&self) -> u64 {
-        self.store()
-            .retried
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
     pub(crate) fn fields_walked_count(&self) -> u64 {
         self.store()
             .walked
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// docs/spec/fields/log.yaml, Flipped
-    pub(crate) fn fields_flipped_count(&self) -> u64 {
-        self.store()
-            .flipped
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 

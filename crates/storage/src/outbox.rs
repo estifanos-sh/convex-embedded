@@ -4099,43 +4099,10 @@ struct Rejoin {
 }
 
 impl Outbox {
-    /// docs/spec/storage/outbox.md, Compact
-    #[cfg(feature = "counters")]
-    pub(crate) const fn span(&self) -> (u64, u64) {
-        (self.end, self.index.live())
-    }
-
-    /// docs/spec/storage/outbox.md, Batch, Recycled
-    #[cfg(feature = "counters")]
-    pub(crate) fn batched(&self) -> u64 {
-        (self.index.batches.capacity() * size_of::<Batch>()) as u64
-    }
-
     /// docs/spec/storage/end.md, Sync
     #[cfg(feature = "counters")]
     pub const fn fail(&mut self, fault: Fault) {
         self.fault = fault;
-    }
-
-    /// docs/spec/storage/outbox.md, Damaged
-    #[cfg(feature = "counters")]
-    pub(crate) fn rot(&mut self) -> Result<(), StorageError> {
-        let Some(spot) = self
-            .rows()?
-            .calls
-            .iter()
-            .flatten()
-            .map(|call| call.spot)
-            .max_by_key(|spot| spot.at)
-        else {
-            return Ok(());
-        };
-        let file = self.files[self.current].as_ref();
-        let at = spot.at + HEAD as u64 + 8;
-        let mut byte = [0];
-        file.read(at, &mut byte).map_err(io)?;
-        file.write(at, &[byte[0] ^ 0x40]).map_err(io)?;
-        file.sync().map_err(io)
     }
 
     /// docs/spec/storage/end.md, Sync

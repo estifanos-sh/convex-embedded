@@ -50,7 +50,7 @@ Claude Code under `.claude/skills`); load the ones your task touches:
    not run again on code that hasn't changed.
 4. Red first, green after: the lane's own row, once before the change and once after. Beyond it, only
    the rows your task names, likewise, and at most your domain's `--race gates --rows <group>`. A red
-   row is reported, not chased. The oracle's seeds and the scale gates run behind `main`.
+   row is reported, not chased. The oracle's seeds and the gates run behind `main`.
 5. Never run the oracle beyond the one case your task names, another race, a sweep,
    `vp run checks`, a platform build, a simulator, a live run on cloud previews (the release
    audit's alone) or a deploy. A change to a codec or a hash domain carries the files

@@ -758,15 +758,6 @@ impl Draft<'_> {
     }
 }
 
-impl Stream {
-    /// docs/spec/sync/peers.yaml, Superseded
-    pub fn claims(&mut self, named: &[Named], push: &str) -> Result<Vec<Claim>, StorageError> {
-        Ok(self
-            .lend(|stream, order| stream.claiming(order, named, push))?
-            .0)
-    }
-}
-
 impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Superseded
     pub fn claiming(
@@ -798,12 +789,6 @@ impl Stream {
         Ok(self
             .order(None, |room, _| room.claims_mut().settle(push, rejected))?
             .1)
-    }
-
-    /// docs/spec/sync/peers.yaml, Superseded
-    #[must_use]
-    pub fn claimants(&self) -> usize {
-        self.room(|room| room.claims().len()).unwrap_or(0)
     }
 }
 

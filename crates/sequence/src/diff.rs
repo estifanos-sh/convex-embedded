@@ -399,16 +399,6 @@ fn plain(item: Option<&Kind>, tree: bool, value: &Value) -> Value {
 }
 
 impl<'a> Diff<'a> {
-    /// docs/spec/fields/kinds.yaml, Diff
-    pub fn edits(
-        base: &'a dyn Base,
-        written: &Value,
-        writer: Writer,
-        clock: u64,
-    ) -> Result<Vec<Edit>, Error> {
-        Self::named(base, written, writer, clock, clock..clock)
-    }
-
     /// docs/spec/fields/log.yaml, Matched
     pub fn named(
         base: &'a dyn Base,

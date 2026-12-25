@@ -48,12 +48,6 @@ impl Maintenance<'_> {
         self.store.driver.steps()
     }
 
-    /// docs/spec/storage/outbox.md, Compact
-    #[cfg(feature = "counters")]
-    pub fn outbox_span(&self) -> (u64, u64) {
-        self.store.driver.outbox_read(&mut |outbox| outbox.span())
-    }
-
     /// docs/spec/storage/outbox.md, Frame, Records, Coded
     #[cfg(feature = "counters")]
     pub fn outbox_anatomy(&self) -> Result<crate::outbox::Anatomy, StorageError> {
@@ -122,11 +116,6 @@ impl Maintenance<'_> {
     #[cfg(feature = "counters")]
     pub fn outbox_call(&self, id: &str) -> Result<Option<crate::outbox::Queued>, StorageError> {
         self.store.driver.outbox_read(&mut |outbox| outbox.call(id))
-    }
-
-    #[cfg(feature = "counters")]
-    pub fn spared(&self) -> (u64, u64) {
-        self.store.driver.spared()
     }
 
     #[cfg(feature = "counters")]
@@ -200,24 +189,12 @@ impl Maintenance<'_> {
         self.store.driver.close_held()
     }
 
-    /// docs/spec/storage/outbox.md, Batch
-    #[cfg(feature = "counters")]
-    pub fn batched(&self) -> u64 {
-        self.store.driver.batched()
-    }
-
     #[cfg(feature = "counters")]
     pub fn census(&self) -> Result<[u64; 3], StorageError> {
         self.store
             .driver
             .census()
             .map_err(|error| self.store.driver.failed(error))
-    }
-
-    /// docs/spec/storage/maintenance.md, Called
-    #[cfg(feature = "counters")]
-    pub fn logs(&self) -> Result<[u64; 2], StorageError> {
-        self.store.driver.logs()
     }
 
     pub fn counters(&self) -> lsm::Counters {

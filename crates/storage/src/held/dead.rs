@@ -24,8 +24,6 @@ pub struct Dead {
 
 /// docs/spec/principles.yaml, Cost
 fn least(removal: &Removal) -> u64 {
-    #[cfg(feature = "counters")]
-    crate::GAPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     removal.0
 }
 

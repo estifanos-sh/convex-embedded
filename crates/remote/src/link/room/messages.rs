@@ -6,8 +6,6 @@ use super::reading::{Draft, Effect};
 use super::types::{Message, Principal, statement};
 use super::{Author, BTreeMap, Frame, Greeted, Header, Out, Stream};
 
-impl Stream {}
-
 impl Draft<'_> {
     pub(super) fn message(&mut self, order: &mut Order<'_, '_>, link: u32, message: Message) {
         match message {

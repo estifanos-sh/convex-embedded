@@ -72,11 +72,6 @@ impl Rooms<'_> {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Headed, Superseded
-    pub fn pushed(&self, mutation_id: &str) -> Result<Vec<crate::room::Pushed>, StorageError> {
-        self.store.read(|txn| txn.queued_frames(mutation_id))
-    }
-
     /// docs/spec/sync/peers.yaml, Scope
     pub fn projected(
         &self,
@@ -88,16 +83,6 @@ impl Rooms<'_> {
     /// docs/spec/sync/peers.yaml, Scope, Switched
     pub fn rowing(&self, table: &str, id: &str) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.room_rowing(table, id))
-    }
-
-    /// docs/spec/sync/peers.yaml, Walked
-    #[cfg(feature = "counters")]
-    pub fn units(&self, table: &str, row: &str) -> Result<bool, StorageError> {
-        self.store.read(|txn| {
-            Ok(txn
-                .origin_projection(table, row)?
-                .is_some_and(|projection| !projection.units.is_empty()))
-        })
     }
 
     /// docs/spec/sync/peers.yaml, Waited

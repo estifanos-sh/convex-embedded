@@ -58,12 +58,6 @@ impl<T> Pages<T> {
     }
 
     /// docs/spec/storage/lsm.yaml, Built
-    #[cfg(feature = "counters")]
-    pub(crate) fn held(&self) -> usize {
-        self.pages.len()
-    }
-
-    /// docs/spec/storage/lsm.yaml, Built
     pub(crate) fn clear(&mut self) {
         self.pages.truncate(1);
         if let Some(page) = self.pages.first_mut() {

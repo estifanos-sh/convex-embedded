@@ -32,7 +32,7 @@ size claim depends on (`spike-method`) is the one exception to the lane's build 
 ## Land (the coordinator)
 
 A branch lands when its reviews and its own rows pass; only a lost write or a disclosure holds one.
-The oracle's seeds and the scale gates (`--race gates`), by one runner, the
+The oracle's seeds and the gates (`--race gates`), by one runner, the
 sweeps, repeat runs and the Swift and Kotlin builds run behind `main`, and what they find is fixed
 after. A lost write or a disclosure found there is fixed or reverted before the next deploy; it does
 not stop landings.
@@ -95,7 +95,7 @@ this table names. `vp <name>` is a Vite+ built-in; `vp run <name>` a `package.js
 | Task                                 | Command                                                                                                                              |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
 | Every static check                   | `vp run checks` (the tasks in `vite.config.ts`; `hosts` compiles the Swift and Kotlin libraries, `lean` the proofs)                  |
-| Scale gates                          | `node packages/embedded/bench/run.ts --race gates` (`--rows` picks groups; `--help` lists them)                                      |
+| Gates                                | `node packages/embedded/bench/run.ts --race gates` (`--rows` picks groups; `--help` lists them)                                      |
 | Seeded oracle                        | `node packages/embedded/bench/run.ts --race oracle` (`--n`, `--seed`, `--side deployment\|device`; `packages/embedded/bench/SPEC.md`) |
 | Fetch the external C and C++ sources | `node tools/build.ts sources`                                                                                                        |
 | Regenerate everything derived        | `node tools/generate.ts` (`--check` fails on drift)                                                                                  |

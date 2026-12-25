@@ -844,13 +844,6 @@ impl RemoteDriver {
         std::mem::take(&mut self.session.effects)
     }
 
-    /// docs/spec/sync/remote.yaml, Staged
-    #[cfg(feature = "counters")]
-    pub fn discard(&mut self, names: &mut dyn Namer, page_id: &str) -> RemoteResult<()> {
-        self.rows
-            .discard(&mut self.session, names, &mut self.pulls, page_id)
-    }
-
     /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     pub fn refuse_write(&self) {
@@ -905,13 +898,6 @@ impl RemoteDriver {
         self.pushes.walked()
     }
 
-    /// docs/spec/sync/reclaim.yaml, Wait; docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn deferred(&self) -> (u64, usize) {
-        self.pushes.deferred()
-    }
-
     /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     #[must_use]
@@ -938,13 +924,6 @@ impl RemoteDriver {
     #[must_use]
     pub const fn looks(&self) -> u64 {
         self.session.base.looks()
-    }
-
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn follows(&self) -> usize {
-        self.pushes.follows()
     }
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Taken

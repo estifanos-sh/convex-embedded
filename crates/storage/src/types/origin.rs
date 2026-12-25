@@ -87,11 +87,6 @@ impl Residue {
     pub(crate) fn leading(projection: &[u8]) -> Result<Self, StorageError> {
         let mut values = Values::new(projection);
         let standing = Self::decode(values.int()?)?;
-        #[cfg(feature = "counters")]
-        crate::PROJECTED.fetch_add(
-            (projection.len() - values.remaining()) as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
         Ok(standing)
     }
 

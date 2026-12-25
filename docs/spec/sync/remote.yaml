@@ -516,7 +516,7 @@ Metered:
 
 Counted:
   rule: >-
-    The driver reports to the bench and the scale gates what its lanes did (records its mints
+    The driver reports to the bench what its lanes did (records its mints
     read, chunk answers held back, open reads, transitions, page pairs, lookups,
     outstanding and stale operations), and frees its parts one at a time for the bench to count
     what each holds; no product path reads them.

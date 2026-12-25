@@ -50,13 +50,6 @@ pub(crate) fn between(
     }
 }
 
-/// docs/spec/runtime/kernel.yaml, Diffed, Gauged
-#[cfg(feature = "counters")]
-pub(crate) fn walked(previous: &[u8], next: &[u8]) -> Option<(usize, usize)> {
-    let (out, walked) = edit(previous, &mut Shape::of(previous)?, next)?;
-    Some((out.made.len(), walked))
-}
-
 fn edit<'a>(previous: &[u8], shape: &mut Shape, next: &'a [u8]) -> Option<(Edits<'a>, usize)> {
     let mut pair = Pair::new(previous, next);
     let mut out = Edits::default();

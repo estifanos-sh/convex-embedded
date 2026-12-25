@@ -255,25 +255,6 @@ impl Draft {
         }
     }
 
-    /// docs/spec/storage/lsm.yaml, Counted, Backlog
-    #[cfg(feature = "counters")]
-    pub(crate) fn held(&self) -> usize {
-        self.writer.held()
-    }
-
-    /// docs/spec/storage/lsm.yaml, Counted, Backlog
-    #[cfg(feature = "counters")]
-    pub(crate) const fn laid(&self) -> usize {
-        self.writer.laid
-    }
-
-    /// docs/spec/storage/lsm.yaml, Counted, Backlog
-    #[cfg(feature = "counters")]
-    pub(crate) fn own(&self) -> usize {
-        self.writer.blocks.len() * size_of::<(u32, u32)>()
-            + self.writer.index.len() * size_of::<Restart>()
-    }
-
     /// docs/spec/storage/lsm.yaml, Backlog
     pub(crate) const fn slack(&self) -> usize {
         self.writer.reserved - self.writer.laid
@@ -519,12 +500,6 @@ impl Sorted {
     /// docs/spec/storage/lsm.yaml, Slabs, Backlog
     pub(crate) const fn held(&self) -> usize {
         self.held
-    }
-
-    /// docs/spec/storage/lsm.yaml, Counted, Backlog
-    #[cfg(feature = "counters")]
-    pub(crate) fn own(&self) -> usize {
-        self.blocks.len() * size_of::<(u32, u32)>() + self.restarts.len() * size_of::<Restart>()
     }
 
     /// docs/spec/storage/lsm.yaml, Backlog

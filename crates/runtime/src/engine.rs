@@ -84,12 +84,6 @@ pub(crate) struct State {
     /// docs/spec/runtime/engine.yaml, Settled
     outstanding: FxHashMap<u64, u32>,
     next_effect: u64,
-    /// docs/spec/runtime/engine.yaml, Settled
-    #[cfg(feature = "counters")]
-    visits: u64,
-    /// docs/spec/runtime/engine.yaml, Settled
-    #[cfg(feature = "counters")]
-    examined: u64,
     pending: BTreeMap<u64, Held>,
     /// docs/spec/runtime/engine.yaml, Settled
     ready: BTreeSet<u64>,
@@ -484,10 +478,6 @@ impl Engine {
             effects: FxHashMap::default(),
             outstanding: FxHashMap::default(),
             next_effect: 0,
-            #[cfg(feature = "counters")]
-            visits: 0,
-            #[cfg(feature = "counters")]
-            examined: 0,
             pending: BTreeMap::new(),
             ready: BTreeSet::new(),
             deferred: Vec::new(),
@@ -754,10 +744,6 @@ impl Engine {
     ) -> Result<(), ScriptError> {
         let ctx = self.ctx();
         let state = state(ctx);
-        #[cfg(feature = "counters")]
-        {
-            state.visits += 1;
-        }
         let Some(Awaited {
             run,
             settle: [resolve, reject],
@@ -827,15 +813,6 @@ impl Engine {
         self.heap.region.held()
     }
 
-    /// docs/spec/runtime/engine.yaml, Memory
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn allocated(&self) -> u64 {
-        self.heap
-            .allocated
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
     /// docs/spec/runtime/engine.yaml, Declared
     #[cfg(feature = "counters")]
     #[must_use]
@@ -844,13 +821,6 @@ impl Engine {
         // SAFETY: docs/spec/runtime/engine.yaml, Declared, Freed
         unsafe { crate::sys::JS_ComputeMemoryUsage(self.rt(), &raw mut memory) };
         memory
-    }
-
-    /// docs/spec/runtime/engine.yaml, Settled
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn visits(&self) -> u64 {
-        state(self.ctx()).visits
     }
 
     /// docs/spec/runtime/engine.yaml, Registered
@@ -1021,10 +991,6 @@ impl Engine {
         let engine = state(ctx);
         engine.ready.insert(again);
         let candidates = std::mem::take(&mut engine.ready);
-        #[cfg(feature = "counters")]
-        {
-            engine.examined += candidates.len() as u64;
-        }
         let ready: Vec<u64> = candidates
             .into_iter()
             .filter(|run| {
