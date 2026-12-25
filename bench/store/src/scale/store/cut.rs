@@ -3,7 +3,7 @@
 use crate::fixture::fresh;
 use std::path::Path;
 use storage::{
-    AuthoritativeRow, EmbeddedStore, Rejection, RemoteIdMap, RemoteRowTarget,
+    AuthoritativeRow, ColumnDef, EmbeddedStore, IndexDef, Rejection, RemoteIdMap, RemoteRowTarget,
     RemoteSettlementOutcome, RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError,
     StoreSchema, TableDef, TablePlacement, Value,
 };
@@ -184,6 +184,28 @@ fn prepared(store: &EmbeddedStore, schema: &StoreSchema) -> Result<i64, StorageE
     }
 }
 
+/// [`notes`] with an index more, which no upgrade installs without a copy
+/// (docs/spec/storage/migration.md, Widened).
+fn indexed() -> StoreSchema {
+    let mut schema = notes();
+    schema.hash = "2".repeat(64);
+    for table in &mut schema.tables {
+        if table.name == NOTES {
+            let table = std::sync::Arc::make_mut(table);
+            table.columns.push(ColumnDef {
+                name: "text".to_owned(),
+                field: Some("text".to_owned()),
+            });
+            table.indexes.push(IndexDef {
+                name: "by_text".to_owned(),
+                fields: vec!["text".to_owned()],
+                columns: None,
+            });
+        }
+    }
+    schema
+}
+
 /// Where an upgrade ends before its cutover.
 #[derive(Clone, Copy)]
 pub enum Upgrade {
@@ -202,8 +224,7 @@ pub fn downgraded(dir: &Path, held: usize, end: Upgrade) -> Result<(u64, u64), S
         Upgrade::Materialized => "materialized",
     };
     let (path, store, _) = unanswered(dir, &format!("scale-downgraded-{held}-{label}"), held)?;
-    let mut target = notes();
-    target.hash = "2".repeat(64);
+    let target = indexed();
     match end {
         Upgrade::Copied => {
             let generation = prepared(&store, &target)?;
@@ -321,8 +342,7 @@ pub fn partly(dir: &Path, held: usize, first: First) -> Result<u64, StorageError
             "a row's second write went with its first".to_owned(),
         ));
     }
-    let mut target = notes();
-    target.hash = "2".repeat(64);
+    let target = indexed();
     migrated(&store, &target, None)?;
     let after = images(&store)?;
     store.close()?;
@@ -348,8 +368,7 @@ pub enum Crashed {
 /// or its close and reopen falling after the copy, the binding and a materialization unit in turn:
 /// the stores that went on under the crashed instance's writer.
 pub fn edged(dir: &Path, held: usize, crashed: Crashed) -> Result<u64, StorageError> {
-    let mut target = notes();
-    target.hash = "2".repeat(64);
+    let target = indexed();
     let copied = |store: &EmbeddedStore| -> Result<(), StorageError> {
         let generation = prepared(store, &target)?;
         while !store.migration().copy().step(generation)?.done {}
@@ -491,8 +510,7 @@ pub fn resumed(dir: &Path, held: usize) -> Result<(u64, u64, Checked), StorageEr
     }
     store.close()?;
     drop(store);
-    let mut target = notes();
-    target.hash = "2".repeat(64);
+    let target = indexed();
     let whole = fresh(dir, &format!("scale-resumed-{held}-whole"));
     image(&path, &whole)?;
     let store = reopen(&whole, false)?;
