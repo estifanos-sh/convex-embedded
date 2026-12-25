@@ -1627,7 +1627,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             maximumRowsRead?: number;
             numItems: number;
           };
-          where: { lineage?: string; rowId: string; table: string };
+          where: {
+            hosted?: string;
+            lineage?: string;
+            rowId: string;
+            table: string;
+          };
         },
         {
           continueCursor: string;
@@ -1822,6 +1827,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
+          hosted?: string;
           lineage?: string;
           paginationOpts: {
             cursor: string | null;

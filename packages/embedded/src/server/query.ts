@@ -628,9 +628,13 @@ export function replicatedRunQuery(
       let bound = args;
       if (where !== undefined) {
         const lineage = await lineages.bound(String(where.table), String(where.rowId));
-        bound = { ...args, where: { ...where, lineage } };
+        bound = { ...args, where: { ...where, lineage, hosted: where.rowId } };
       } else if (component.endsWith("/rev/placed"))
-        bound = { ...args, lineage: await lineages.refusal(String(args.place)) };
+        bound = {
+          ...args,
+          lineage: await lineages.refusal(String(args.place)),
+          hosted: args.place,
+        };
       return projectComponentQueryResult(
         replicated,
         component,

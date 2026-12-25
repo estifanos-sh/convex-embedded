@@ -39,7 +39,7 @@ type CallRevision = Extract<Revision, { subject: "call" }>;
 type Notice = Extract<Revision, { subject: "notice" }>;
 type Refusal = Extract<Revision, { origin: "rejected" }>;
 type Origin = Exclude<Revision["origin"], "rejected" | "replaced" | "unseen">;
-type Where = { table: string; rowId: string; lineage?: string };
+type Where = { table: string; rowId: string; lineage?: string; hosted?: string };
 /** docs/spec/mutations/revisions.yaml, Kept */
 type Of = { subject: "row"; table: string; rowId: string };
 type Position = { createdAt: number; revId: string };
@@ -58,7 +58,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
 
   /** {@link Replicas}, {@link Scoped} */
   async list(
-    { table, rowId, lineage }: Where,
+    { table, rowId, lineage, hosted = lineage }: Where,
     paginationOpts: PaginationOptions,
     disclose = false,
   ) {
@@ -67,7 +67,8 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         "EMBEDDED_INVALID_ARGUMENT",
         "A row's revisions are listed only inside a replicated function.",
       );
-    const page = await this.#page(JSON.stringify([table, lineage]), paginationOpts, (position) =>
+    const scoped = [JSON.stringify([table, hosted]), JSON.stringify([table, lineage])] as const;
+    const page = await this.#page(scoped, paginationOpts, (position) =>
       this.#descending(
         "by_table_and_rowid_and_createdat_and_revid",
         position === undefined
@@ -88,7 +89,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
 
   /** {@link Refused} */
   async refused(paginationOpts: PaginationOptions) {
-    const page = await this.#page(JSON.stringify("unseen"), paginationOpts, (position) =>
+    const page = await this.#page([JSON.stringify("unseen")], paginationOpts, (position) =>
       this.#descending(
         "by_origin_and_createdat_and_revid",
         position === undefined
@@ -112,9 +113,17 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /** {@link Refused} */
-  async placed(place: string, paginationOpts: PaginationOptions, lineage = place) {
-    const scope = JSON.stringify(["rejected", lineage]);
-    const page = await this.#page(scope, paginationOpts, (position) =>
+  async placed(
+    place: string,
+    paginationOpts: PaginationOptions,
+    lineage = place,
+    hosted = lineage,
+  ) {
+    const scoped = [
+      JSON.stringify(["rejected", hosted]),
+      JSON.stringify(["rejected", lineage]),
+    ] as const;
+    const page = await this.#page(scoped, paginationOpts, (position) =>
       this.#descending(
         "by_origin_and_place_and_createdat_and_revid",
         position === undefined
@@ -420,14 +429,14 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   }
 
   async #page(
-    scoped: string,
+    [minted, taken]: readonly [string, string?],
     opts: PaginationOptions,
     ranges: (position: Position | undefined) => AsyncIterable<Revision>[],
   ) {
-    const scope = Cursor.scope("revisions", scoped);
+    const scope = (scoped: string) => Cursor.scope("revisions", scoped);
     let answer: Answer;
     try {
-      answer = Answer.open(opts, scope);
+      answer = Answer.open(opts, [scope(minted), taken === undefined ? undefined : scope(taken)]);
     } catch (error) {
       if (error instanceof EmbeddedError) throw hostedFailure(error);
       throw error;

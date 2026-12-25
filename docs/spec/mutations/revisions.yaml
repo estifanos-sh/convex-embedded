@@ -441,10 +441,12 @@ Validators:
 
 Bound:
   rule: >-
-    A page of a row's revisions, or of its place's refusals, binds its cursors to the row as every
-    replica names it, by its lineage id, since a device's cursor is carried to the deployment's run
-    of the same page.
-  from: [Replicas, queries/pagination.Cursors]
+    A cursor is a wire value, so a page of a row's revisions, or of its place's refusals, binds its
+    cursors to the row by the hosted id where the replica knows it, else by its lineage id, and
+    takes a cursor bound by either: a row since removed may have left the deployment no lineage, so
+    only a cursor minted before its hosted id was known is refused there, restarting a paginated
+    hook and refusing a mutation's replay (`lean/Embedded/RowNames.lean`).
+  from: [Replicas, queries/pagination.Cursors, fields/lineage.Filed]
 
 Parent:
   rule: >-

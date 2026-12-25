@@ -28,6 +28,7 @@ import Embedded.ReadFiles
 import Embedded.Batched
 import Embedded.Issued
 import Embedded.Passes
+import Embedded.RowNames
 import Embedded.Reads
 import Embedded.Depth
 import Embedded.Copied

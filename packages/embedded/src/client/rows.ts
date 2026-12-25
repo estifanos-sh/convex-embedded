@@ -38,7 +38,7 @@ export class Rows {
   read(table: string, cursor: string | null): Promise<RowPage> {
     return this.core.trace.span("runtime.rows", { table }, async () => {
       const scope = Cursor.scope("devtools", table);
-      const after = Cursor.read(cursor, scope)?.key;
+      const after = Cursor.read(cursor, [scope])?.key;
       const { schemas } = await this.core.layout;
       const page: Listed<Record<string, unknown>> = schemas.has(table)
         ? await this.table(table, after)

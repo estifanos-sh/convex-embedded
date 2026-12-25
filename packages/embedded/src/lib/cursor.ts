@@ -82,12 +82,15 @@ export class Cursor {
   }
 
   /** {@link Scoped} */
-  static read(text: string | null | undefined, scope: string): Cursor | undefined {
+  static read(
+    text: string | null | undefined,
+    scopes: readonly (string | undefined)[],
+  ): Cursor | undefined {
     if (text === null || text === undefined) return undefined;
     const cursor = Cursor.decode(text);
     if (cursor === undefined)
       throw new EmbeddedInvalidArgumentError("Failed to parse cursor", true);
-    if (cursor.scope !== scope)
+    if (!scopes.includes(cursor.scope))
       throw new EmbeddedInvalidArgumentError(
         "InvalidCursor: Tried to run a query starting from a cursor, but it looks like this cursor is from a different query.",
         true,

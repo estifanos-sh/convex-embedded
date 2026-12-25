@@ -37,7 +37,12 @@ const created = { ...row, revId: v.optional(v.string()), replay: replay.optional
 const retained = { ...created, origin: revisionStandingValidator };
 const listed = {
   // docs/spec/fields/lineage.yaml, Row
-  where: v.object({ table: v.string(), rowId: v.string(), lineage: v.optional(v.string()) }),
+  where: v.object({
+    table: v.string(),
+    rowId: v.string(),
+    lineage: v.optional(v.string()),
+    hosted: v.optional(v.string()),
+  }),
   paginationOpts: paginationOptsValidator(),
 };
 // docs/spec/mutations/revisions.yaml, Newest
@@ -50,6 +55,7 @@ const noticed = { place: v.string() };
 const placed = {
   place: v.string(),
   lineage: v.optional(v.string()),
+  hosted: v.optional(v.string()),
   paginationOpts: paginationOptsValidator(),
 };
 /** docs/spec/mutations/revisions.yaml, Replicas */
@@ -127,7 +133,7 @@ export const revisionFunctions = {
     args: placed,
     returns: revisionPlacedPageValidator,
     handler: (ctx: QueryCtx, args: ObjectType<typeof placed>) =>
-      new Revisions(ctx).placed(args.place, args.paginationOpts, args.lineage),
+      new Revisions(ctx).placed(args.place, args.paginationOpts, args.lineage, args.hosted),
   },
 
   /** docs/spec/mutations/revisions.yaml, Refused */

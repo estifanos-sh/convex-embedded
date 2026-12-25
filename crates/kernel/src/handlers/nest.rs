@@ -14,6 +14,9 @@ use super::state::{EffectsMark, Frame, Staged};
 /// docs/spec/runtime/dispatch.yaml, Nested
 const LIST: &str = "_component/embedded/rev:list";
 
+/// docs/spec/mutations/revisions.yaml, Bound
+const PLACED: &str = "_component/embedded/rev:placed";
+
 /// docs/spec/runtime/dispatch.yaml, Nested
 const SESSION: &str = "_reference/childComponent/auth/public/getSession";
 const SESSION_NAME: &str = "_component/auth/public:getSession";
@@ -133,6 +136,8 @@ impl Session<'_, '_> {
             .unwrap_or_else(|| Value::Object(Object::new()));
         if name == LIST {
             self.lineage(&mut args)?;
+        } else if name == PLACED {
+            self.placed(&mut args)?;
         }
         // docs/spec/runtime/shim.yaml, Spelled
         let arguments = count(argument.get("size")).unwrap_or_else(|| 2 + args.size());
@@ -261,9 +266,32 @@ impl Session<'_, '_> {
             .meter
             .addressed(row, kept, lineage != row, false, &[])
             .map_err(authored)?;
+        let hosted = self.env.store.fields().hosted(table, &lineage);
         let mut place = place.clone();
+        place.insert("hosted", Value::String(hosted.map_err(authored)?));
         place.insert("lineage", Value::String(lineage));
         fields.insert("where", Value::Object(place));
+        Ok(())
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Bound
+    fn placed(&mut self, args: &mut Value) -> Result<(), Fault> {
+        let Value::Object(fields) = args else {
+            return Ok(());
+        };
+        let Some(place) = fields.get("place").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let Some(id) = value::RowId::decode(place) else {
+            return Ok(());
+        };
+        let ids = self.env.store.id();
+        let Some(table) = ids.owner(id).map_err(authored)? else {
+            return Ok(());
+        };
+        let hosted = self.env.store.fields().hosted(&table, place);
+        let hosted = hosted.map_err(authored)?;
+        fields.insert("hosted", Value::String(hosted));
         Ok(())
     }
 

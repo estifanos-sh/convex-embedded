@@ -35,14 +35,19 @@ export class Answer {
     private readonly endCursor: string | null,
   ) {}
 
-  static open(options: PaginationOptions, scope: string, journal?: Journal): Answer {
+  static open(
+    options: PaginationOptions,
+    scopes: readonly [string, string?],
+    journal?: Journal,
+  ): Answer {
+    const [scope] = scopes;
     Answer.check(options);
-    const cursor = Cursor.read(options.cursor, scope);
+    const cursor = Cursor.read(options.cursor, scopes);
     const anchor = cursor?.pin === undefined ? undefined : journal?.anchor?.(cursor.pin);
-    const start = anchor === undefined ? cursor : Cursor.read(anchor, scope);
+    const start = anchor === undefined ? cursor : Cursor.read(anchor, scopes);
     const key = `${scope}\0${options.cursor ?? ""}`;
     const endCursor = options.endCursor ?? journal?.pinned?.(key) ?? null;
-    return new Answer(scope, key, start, Cursor.read(endCursor, scope), endCursor);
+    return new Answer(scope, key, start, Cursor.read(endCursor, scopes), endCursor);
   }
 
   /** {@link Answered} */
