@@ -17,6 +17,10 @@ a re-seed is that is not the one the text stands at, and for every writer named 
 last record folded, zero where none. Without room it leaves the text out and answers: no run fails
 for a chunk. The run reads nothing of the text's past.
 
+Subscribing again. The device subscribes a page again, naming what it holds, when the names no
+longer serve a text, when an answer under them did not land, or when a transition landed that
+passed a text over for room; and only where what it would name differs, the order included.
+
 Landing. A transition's answers are of one snapshot, and its rows land with the text each answer
 that lands brings into step: every chunk on any device; the chunks changed since a version on a
 device at that version, or since a fold on a device at a later fold; a skipped read on a device
@@ -51,19 +55,25 @@ first answer.
   in its place (`hold_ends`). Refused, ended by the answer alone (`one_end_strands`). A device that
   stops holding a text keeps its records (`bare_keeps`).
 - A run brings the texts in the order the names list them, the one landed longest ago first,
-  passing over one that does not fit. A text that fits by itself is left out only when one listed
-  before it was brought (`left_behind`). Its transition lands, the row withheld and its edits
-  still recorded (`pass_keeps`), and fewer texts stand before it on the next run
-  (`passed_advances`). Refused, an order typing can hold (`row_order_starves`).
-- The limit holds a text left out with none listed before it brought, under current names, and no
-  other: such a text does not fit by itself (`limit_only`, `passed_over`). From that answer the
-  device records no more edits of it, and the newest answer lands once each edit already made left
-  the queue and a transition at or past its commit arrived, in whatever order (`limit_ends`,
-  `limit_fixed`), the row ahead of chunks the device keeps to name (`trail_keeps`). Refused: a
-  transition counted only once the queue is empty, which a refusal settling last never follows
-  (`late_refusal`); edits still recorded (`recording_extends`).
-- A record that would have to be keyed again on a row no page returns is refused and kept
-  (`refused_kept`).
+  passing over one that does not fit (`fare_fill`). A text that fits by itself is left out only
+  when one listed before it took room (`left_behind`, `passed_took`). Its transition lands, the row
+  withheld and its edits still recorded (`pass_keeps`), and that landing subscribes the page again,
+  the text brought now listed behind it (`passed_asks`), so fewer texts stand before it under each
+  new names (`passed_advances`), and listed first it is brought or is the limit's (`first_fares`).
+  Refused: an order typing can hold (`row_order_starves`); no reason to subscribe again for a text
+  passed over, whose names serve and whose run then never comes (`passed_asks`).
+- The limit holds a text left out of all the room the run has, under current names, and no other:
+  such a text does not fit by itself (`limit_only`), and a text skipped or as large before it
+  takes no room (`none_took`, `skipped_limit`, `passed_over`). From that answer the device records
+  no more edits of it, and the newest answer lands once each edit already made left the queue and
+  a transition at or past its commit arrived, in whatever order (`limit_ends`, `limit_fixed`), the
+  row ahead of chunks the device keeps to name (`trail_keeps`). Refused: a transition counted only
+  once the queue is empty, which a refusal settling last never follows (`late_refusal`); edits
+  still recorded (`recording_extends`).
+- A queued edit the deployment answers must be keyed again, or whose writer is retired, on a text
+  the limit holds or a row no page returns, is refused and kept, at that answer or the one that
+  leaves its text out, whichever is later (`refused_kept`). Refused, waiting for chunks to key it
+  against, which never come and hold the push lane (`keyless_strands`).
 - A row at the pair named costs its text no read (`skip_free`); a keystroke costs the chunk state
   and one chunk, and chunks changed since the page subscribed are brought again (`keystrokes`).
 
@@ -1358,11 +1368,17 @@ theorem bare_keeps (d : Device) (mine : Nat) (h : Head) :
 
 /-- A run brings the texts in the order their names list them, each that fits the room left,
 passing over one that does not: it never throws for a chunk. The device lists first the text it
-landed longest ago. `needs` are the sizes of what each would bring. -/
+landed longest ago. `needs` are the sizes of what each would bring, nothing where its row stands
+at the pair named. -/
 def fill (room : Nat) : List Nat → List Bool
   | [] => []
   | need :: rest =>
     if need ≤ room then true :: fill (room - need) rest else false :: fill room rest
+
+/-- The room a run has left after the texts listed. -/
+def spare (room : Nat) : List Nat → Nat
+  | [] => room
+  | need :: rest => if need ≤ room then spare (room - need) rest else spare room rest
 
 theorem fill_length : ∀ (needs : List Nat) (room : Nat), (fill room needs).length = needs.length
   | [], _ => rfl
@@ -1370,60 +1386,107 @@ theorem fill_length : ∀ (needs : List Nat) (room : Nat), (fill room needs).len
     simp only [fill]
     split <;> simp [fill_length rest]
 
-/-- Texts left out take no room from those listed after them. -/
-theorem fill_passed (room : Nat) (rest : List Nat) :
-    ∀ before : List Nat, (fill room before).all (· = false) = true →
-      fill room (before ++ rest) = fill room before ++ fill room rest := by
-  intro before
-  induction before with
-  | nil => intro _; rfl
-  | cons b bs ih =>
-    intro none
-    by_cases small : b ≤ room
-    · simp [fill, small] at none
-    · simp only [fill, small, ite_false, List.all_cons, Bool.and_eq_true] at none
-      simp [fill, small, ih none.2]
+theorem spare_le : ∀ (needs : List Nat) (room : Nat), spare room needs ≤ room
+  | [], _ => Nat.le_refl _
+  | need :: rest, room => by
+    simp only [spare]
+    split
+    · exact Nat.le_trans (spare_le rest _) (Nat.sub_le _ _)
+    · exact spare_le rest _
 
-/-- A text that fits by itself is left out only when one listed before it was brought. -/
-theorem left_behind (room need : Nat) (fits : need ≤ room) (after before : List Nat)
-    (none : (fill room before).all (· = false) = true) :
-    fill room (before ++ need :: after)
-      = fill room before ++ true :: fill (room - need) after := by
-  rw [fill_passed room _ before none]
-  simp [fill, fits]
+theorem fill_append (rest : List Nat) : ∀ (before : List Nat) (room : Nat),
+    fill room (before ++ rest) = fill room before ++ fill (spare room before) rest
+  | [], _ => rfl
+  | need :: more, room => by
+    simp only [List.cons_append, fill, spare]
+    split <;> simp [fill_append rest more]
 
-/-- The limit holds a text left out with none listed before it brought, and no other: such a text
-does not fit by itself beside the page's own reads. -/
-theorem limit_only (room need : Nat) (after before : List Nat)
-    (none : (fill room before).all (· = false) = true)
-    (left : fill room (before ++ need :: after) = fill room before ++ false :: fill room after) :
-    room < need := by
+/-- How a text fares in a run. -/
+inductive Fare where
+  | brought
+  /-- Left out, a text listed before it having taken room. -/
+  | passed
+  /-- Left out of all the room the run has: the limit's. -/
+  | limit
+deriving DecidableEq, Repr
+
+/-- A text of size `need`, listed after `before`. -/
+def fare (room need : Nat) (before : List Nat) : Fare :=
+  if need ≤ spare room before then .brought
+  else if spare room before < room then .passed
+  else .limit
+
+/-- The run brings a text exactly where it fares so. -/
+theorem fare_fill (room need : Nat) (before after : List Nat) :
+    (fill room (before ++ need :: after))[before.length]?
+      = some (decide (fare room need before = .brought)) := by
+  rw [fill_append, List.getElem?_append_right (by simp [fill_length])]
+  by_cases fits : need ≤ spare room before
+  · simp [fill_length, fill, fare, fits]
+  · by_cases took : spare room before < room <;> simp [fill_length, fill, fare, fits, took]
+
+/-- A text that fits by itself is left out only when one listed before it took room: it is never
+the limit's. -/
+theorem left_behind (room need : Nat) (fits : need ≤ room) (before : List Nat) :
+    fare room need before ≠ .limit := by
+  have under := spare_le before room
+  unfold fare
+  split
+  · simp
+  · split
+    · simp
+    · omega
+
+/-- The limit holds a text left out of all the room the run has, and no other: such a text does
+not fit by itself beside the page's own reads. -/
+theorem limit_only (room need : Nat) (before : List Nat)
+    (limit : fare room need before = .limit) : room < need := by
   cases Nat.lt_or_ge room need with
   | inl large => exact large
-  | inr fits =>
-    rw [left_behind room need fits after before none] at left
-    simpa using List.append_cancel_left left
+  | inr fits => exact absurd limit (left_behind room need fits before)
 
-/-- A text passed over, one listed before it brought, is not held by the limit. Each text brought
-lands and is listed behind it from then on, so fewer stand before it on the next run, until it is
-brought or none before it is. -/
-theorem passed_advances (room : Nat) (before : List Nat)
-    (brought : (fill room before).any id = true) :
-    ((fill room before).filter (!·)).length < before.length := by
-  rw [← fill_length before room]
-  generalize fill room before = took at brought ⊢
-  induction took with
-  | nil => simp at brought
-  | cons b bs ih =>
-    cases b with
-    | true =>
-      simp only [Bool.not_true, Bool.false_eq_true, not_false_eq_true, List.filter_cons_of_neg,
-        List.length_cons]
-      exact Nat.lt_succ_of_le (List.length_filter_le _ _)
-    | false =>
-      simp only [List.any_cons, id, Bool.false_or] at brought
-      simp only [Bool.not_false, List.filter_cons_of_pos, List.length_cons]
-      exact Nat.succ_lt_succ (ih brought)
+/-- A text whose read is skipped and one that does not fit by itself take no room. -/
+theorem none_took (room : Nat) : ∀ before : List Nat, (∀ b ∈ before, b = 0 ∨ room < b) →
+    spare room before = room
+  | [], _ => rfl
+  | b :: bs, each => by
+    have rest := none_took room bs fun b member => each b (List.mem_cons_of_mem _ member)
+    rcases each b (List.mem_cons_self ..) with zero | large
+    · simp [spare, zero, rest]
+    · simp [spare, Nat.not_le.mpr large, rest]
+
+/-- So a text too large by itself, listed after texts skipped or as large, is the limit's. -/
+theorem skipped_limit (room need : Nat) (large : room < need) (before : List Nat)
+    (each : ∀ b ∈ before, b = 0 ∨ room < b) : fare room need before = .limit := by
+  simp [fare, none_took room before each, Nat.not_le.mpr large]
+
+/-- Listed first, a text is brought or is the limit's. -/
+theorem first_fares (room need : Nat) :
+    fare room need [] = if need ≤ room then .brought else .limit := by
+  simp [fare, spare]
+
+theorem spare_left : ∀ (before : List Nat) (room : Nat),
+    (fill room before).all (· = false) = true → spare room before = room
+  | [], _, _ => rfl
+  | b :: bs, room, off => by
+    by_cases small : b ≤ room
+    · simp [fill, small] at off
+    · simp only [fill, small, ite_false, List.all_cons, Bool.and_eq_true] at off
+      simp [spare, small, spare_left bs room off.2]
+
+/-- A text passed over stands behind one the run brought. -/
+theorem passed_took (room need : Nat) (before : List Nat)
+    (passed : fare room need before = .passed) : (fill room before).any id = true := by
+  cases some : (fill room before).any id with
+  | true => rfl
+  | false =>
+    have none : (fill room before).all (· = false) = true := by
+      rw [List.all_eq_true]
+      intro flag member
+      have off := List.any_eq_false.mp some flag member
+      simpa using off
+    simp only [fare, spare_left before room none, Nat.lt_irrefl, ite_false] at passed
+    split at passed <;> cases passed
 
 /-- A text that never fits by itself takes no room from the others. -/
 theorem passed_over (room need : Nat) (large : room < need) (rest : List Nat) :
@@ -1458,6 +1521,12 @@ inductive Tick where
   or let go. -/
   | settled (commit : Option Nat)
   | transition (time : Nat)
+  /-- The deployment answers one of those edits that it must be keyed again, a re-key having
+  deleted the maps its keys name (`embeddedRekey`, docs/spec/fields/merge.yaml, Floor), or its
+  writer is retired. The chunks that would key it are the ones that never fit, so it leaves the
+  queue refused `EMBEDDED_REJECTED`, kept as a rejected revision (`refused_kept`), and each later
+  unsent edit of the row with it, a tick of its own (docs/spec/fields/log.yaml, Unshown). -/
+  | unkeyed
   /-- The session stops pushing. -/
   | stopped
   /-- The user edits the text again. -/
@@ -1470,6 +1539,7 @@ that writes it runs on the deployment, and waits for it out of reach
 def Ahead.step (records : Bool) (a : Ahead) : Tick → Ahead
   | .settled commit => { a with queued := a.queued - 1, last := max a.last (commit.getD 0) }
   | .transition time => { a with seen := max a.seen time }
+  | .unkeyed => { a with queued := a.queued - 1 }
   | .stopped => { a with pushing := false }
   | .typed => if records then { a with queued := a.queued + 1 } else a
 
@@ -1481,6 +1551,7 @@ def Ahead.lands (a : Ahead) : Bool :=
 def settles : List Tick → Nat
   | [] => 0
   | .settled _ :: rest => settles rest + 1
+  | .unkeyed :: rest => settles rest + 1
   | _ :: rest => settles rest
 
 theorem queued_run (ticks : List Tick) : ∀ a : Ahead,
@@ -1491,7 +1562,7 @@ theorem queued_run (ticks : List Tick) : ∀ a : Ahead,
     intro a
     rw [List.foldl_cons, ih]
     cases tick <;> simp [Ahead.step, settles]
-    omega
+    all_goals omega
 
 theorem seen_run (ticks : List Tick) : ∀ a : Ahead,
     a.seen ≤ (ticks.foldl (Ahead.step false) a).seen ∧
@@ -1523,6 +1594,7 @@ theorem last_run (bound : Nat) (ticks : List Tick) : ∀ a : Ahead, a.last ≤ b
       | none => simpa [Ahead.step] using low
       | some t => exact Nat.max_le.mpr ⟨low, each t (List.mem_cons_self ..)⟩
     | transition time => exact low
+    | unkeyed => exact low
     | stopped => exact low
     | typed => simpa [Ahead.step] using low
 
@@ -1563,6 +1635,23 @@ theorem late_refusal :
         (2, false) = (0, false) := by
   decide
 
+/-- Refused: a queued edit that must be keyed again waits for the chunks to key it against
+(docs/spec/sync/remote.yaml, Keyless). No dispatch reads the queue while it waits, and its text's
+chunks never come: whatever follows, the queue stands as it stood. -/
+def waits (wait : Nat × Bool) : Tick → Nat × Bool
+  | .unkeyed => (wait.1, true)
+  | .settled _ => if wait.2 then wait else (wait.1 - 1, false)
+  | _ => wait
+
+theorem keyless_strands (queued : Nat) (ticks : List Tick) :
+    ticks.foldl waits (queued, true) = (queued, true) := by
+  induction ticks with
+  | nil => rfl
+  | cons tick rest ih =>
+    have here : waits (queued, true) tick = (queued, true) := by cases tick <;> rfl
+    rw [List.foldl_cons, here]
+    exact ih
+
 /-- Refused: edits still recorded. A user who types as each edit settles is never answered. -/
 theorem recording_extends (rounds : Nat) :
     (((List.replicate rounds [Tick.settled none, .typed]).flatten ++ [Tick.transition 9]).foldl
@@ -1601,12 +1690,116 @@ theorem pass_keeps (d : Device) (mine writer index : Nat) :
       d.pass.held = d.held ∧ d.pass.names mine = d.names mine := by
   exact ⟨rfl, rfl, rfl, rfl⟩
 
+/-! ## A page of several texts -/
+
+/-- The texts a device holds of a page's rows, the one landed longest ago first: the order its
+subscription's names list them. -/
+abbrev Page := List (Nat × Device)
+
+def Page.names (p : Page) (mine : Nat) : List (Nat × Names) :=
+  p.map fun held => (held.1, held.2.names mine)
+
+/-- What a transition that lands makes of a text. -/
+inductive Fate where
+  | landed (d : Device)
+  | passed
+  | limit
+deriving DecidableEq, Repr
+
+def Fate.left : Fate → Bool
+  | .landed _ => false
+  | _ => true
+
+def stays (held : (Nat × Device) × Fate) : Option (Nat × Device) :=
+  match held.2 with
+  | .landed _ => none
+  | .passed => some (held.1.1, held.1.2.pass)
+  | .limit => some (held.1.1, held.1.2.trail)
+
+def moves (held : (Nat × Device) × Fate) : Option (Nat × Device) :=
+  match held.2 with
+  | .landed d => some (held.1.1, d)
+  | _ => none
+
+/-- A transition lands: each text landed is listed behind every text left out. -/
+def Page.settle (p : Page) (fates : List Fate) : Page :=
+  (p.zip fates).filterMap stays ++ (p.zip fates).filterMap moves
+
+/-- The names serve every text the device holds of the page's rows. -/
+def Page.served (p : Page) (mine : Nat) (listed : List (Nat × Names)) : Bool :=
+  p.all fun held => (listed.lookup held.1).any (held.2.served mine ·)
+
+/-- The device subscribes the page again: the names no longer serve a text, an answer under them
+did not land, or a transition landed that passed a text over; and only where what it would name
+differs, the order of the texts included. -/
+def Page.again (p : Page) (mine : Nat) (listed : List (Nat × Names))
+    (unlanded passed : Bool) : Bool :=
+  (!p.served mine listed || unlanded || passed) && decide (p.names mine ≠ listed)
+
+/-- Two texts, the second passed over as the first is brought. The transition lands, the second
+is listed first, and the device subscribes again though every name but the order may stand: under
+the new names the second is brought or is the limit's (`first_fares`). Refused, no such reason to
+subscribe: the names serve both texts, nothing asks for a run that lists the second first, and
+every later run brings the first again. -/
+theorem passed_asks (a b mine : Nat) (apart : a ≠ b) (first landed second : Device) :
+    let page : Page := [(a, first), (b, second)]
+    let next := page.settle [.landed landed, .passed]
+    next = [(b, second.pass), (a, landed)] ∧ next.again mine (page.names mine) false true = true ∧
+      (next.names mine = [(b, second.names mine), (a, landed.names mine)]) := by
+  have settled : Page.settle [(a, first), (b, second)] [.landed landed, .passed]
+      = [(b, second.pass), (a, landed)] := rfl
+  refine ⟨settled, ?_, rfl⟩
+  have differs : Page.names [(b, second.pass), (a, landed)] mine
+      ≠ Page.names [(a, first), (b, second)] mine := by
+    intro same
+    simp only [Page.names, List.map_cons, List.cons.injEq, Prod.mk.injEq] at same
+    exact apart same.1.1.symm
+  simp only [Page.again, settled, Bool.or_true, Bool.true_and, decide_eq_true_eq]
+  exact differs
+
+theorem stays_fewer : ∀ (before : Page) (fates : List Fate), fates.length = before.length →
+    fates.any (!·.left) = true → ((before.zip fates).filterMap stays).length < before.length
+  | [], [], _, landed => by simp at landed
+  | [], _ :: _, same, _ => by simp at same
+  | _ :: _, [], same, _ => by simp at same
+  | held :: rest, fate :: fates, same, landed => by
+    have short : ((rest.zip fates).filterMap stays).length ≤ rest.length :=
+      Nat.le_trans (List.length_filterMap_le _ _) (by simp [List.length_zip]; omega)
+    cases fate with
+    | landed d =>
+      have gone : stays (held, Fate.landed d) = none := rfl
+      rw [List.zip_cons_cons, List.filterMap_cons_none gone, List.length_cons]
+      omega
+    | passed =>
+      have fewer := stays_fewer rest fates (by simpa using same) (by simpa [Fate.left] using landed)
+      have kept : stays (held, Fate.passed) = some (held.1, held.2.pass) := rfl
+      rw [List.zip_cons_cons, List.filterMap_cons_some kept, List.length_cons, List.length_cons]
+      omega
+    | limit =>
+      have fewer := stays_fewer rest fates (by simpa using same) (by simpa [Fate.left] using landed)
+      have kept : stays (held, Fate.limit) = some (held.1, held.2.trail) := rfl
+      rw [List.zip_cons_cons, List.filterMap_cons_some kept, List.length_cons, List.length_cons]
+      omega
+
+/-- A text passed over stands behind one the run brought (`passed_took`). That one lands and is
+listed behind it from then on, so fewer texts stand before it under the next names, until none
+does. -/
+theorem passed_advances (before after : Page) (text : Nat) (d : Device) (fates later : List Fate)
+    (same : fates.length = before.length) (landed : fates.any (!·.left) = true) :
+    ∃ pre post, (before ++ (text, d) :: after).settle (fates ++ .passed :: later)
+      = pre ++ (text, d.pass) :: post ∧ pre.length < before.length := by
+  refine ⟨(before.zip fates).filterMap stays,
+    (after.zip later).filterMap stays ++
+      ((before ++ (text, d) :: after).zip (fates ++ .passed :: later)).filterMap moves,
+    ?_, stays_fewer before fates same landed⟩
+  simp [Page.settle, List.zip_append same.symm, List.filterMap_append, stays]
+
 /-! ## A record no page can key again -/
 
 /-- A record on a row no page returns asks nothing: the device keeps it until a page brings chunks
-that hold it (`kept`). One that would have to be keyed again there, its maps deleted by a re-key
-or its writer retired, is refused `EMBEDDED_REJECTED` and kept as a rejected revision
-(docs/spec/fields/log.yaml, Unshown). -/
+that hold it (`kept`). One that would have to be keyed again, its maps deleted by a re-key or its
+writer retired, on such a row or on a text the limit holds, is refused `EMBEDDED_REJECTED` and
+kept as a rejected revision (docs/spec/fields/log.yaml, Unshown): no chunks come to key it. -/
 def Device.refuse (d : Device) (r : Rec) : Device :=
   { d with pending := d.pending.erase r, rejected := r :: d.rejected }
 
