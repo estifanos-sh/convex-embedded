@@ -5962,8 +5962,9 @@ impl Rooms {
     /// in its device's outbox, gated and waiting (docs/spec/runtime/kernel.yaml, Gated) for an
     /// account no live provider of that device names, or one its store does not stand in while a
     /// second tab's account holds the session ([`Self::turned`]; kernel.yaml, Admitted), or whose
-    /// own forward the deployment refused (docs/spec/mutations/revisions.yaml, Called).
-    /// [`Self::waiting`]'s calls are not counted again.
+    /// own forward the deployment refused (docs/spec/mutations/revisions.yaml, Called) or is
+    /// still filed under a partition its store has left (docs/spec/sync/auth/partitions.yaml,
+    /// Unpushed). [`Self::waiting`]'s calls are not counted again.
     fn standing(&mut self) -> Result<BTreeMap<String, u32>, String> {
         for at in 0..DEVICES {
             self.hand(at)?;
@@ -5992,7 +5993,12 @@ impl Rooms {
                 .flatten()
                 .map(|user| format!("session-{user}"));
             let held = if let Some(forward) = self.forwards.get(laid) {
+                let core = &self.world.peer(at)?.driven.core;
+                let queued = core
+                    .outbox_call(forward)
+                    .map_err(|error| error.to_string())?;
                 refused.contains(forward)
+                    || queued.is_some_and(|queued| queued.partition != core.store_partition())
             } else {
                 let core = &self.world.peer(at)?.driven.core;
                 let laid = core.outbox_call(laid).map_err(|error| error.to_string())?;
