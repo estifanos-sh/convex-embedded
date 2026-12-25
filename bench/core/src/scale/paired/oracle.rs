@@ -2567,6 +2567,9 @@ pub(super) struct Rooms {
     /// space and no app rule refuses its own user's create, so once quiet the deployment holds
     /// each (**lost**, principles.NoLoss).
     spaces: BTreeMap<String, usize>,
+    /// Those of [`Self::spaces`] made private, which seal a block's text
+    /// (docs/spec/fields/sealed.yaml, Audience).
+    private: BTreeSet<String>,
     /// Where each device's sync thread turned slow ([`Act::Slow`]): the pages made until then.
     slowed: [Option<usize>; DEVICES],
     /// The pages made while a disk that then lost frames held them unsynced: each lost with them
@@ -2783,6 +2786,7 @@ impl Rooms {
             orphaned: Vec::new(),
             bindable: BTreeMap::new(),
             spaces: BTreeMap::new(),
+            private: BTreeSet::new(),
             slowed: [None; DEVICES],
             unkept: Vec::new(),
             foreigners: Vec::new(),
@@ -4283,6 +4287,7 @@ impl Rooms {
             Then::Space => {
                 if let Some(id) = value.as_str() {
                     self.spaces.insert(id.to_owned(), at);
+                    self.private.insert(id.to_owned());
                 }
                 if self.pages.len() < PAGES {
                     self.call(
@@ -4533,6 +4538,9 @@ impl Rooms {
             Then::Shared { sealed } => {
                 if let Some(id) = value.as_str() {
                     self.spaces.insert(id.to_owned(), at);
+                    if sealed {
+                        self.private.insert(id.to_owned());
+                    }
                 }
                 if let Some(shared) = self.shared.get_mut(at) {
                     *shared = Some((value.clone(), sealed));
@@ -6946,6 +6954,13 @@ impl Rooms {
                     self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
+                if self.sealing(page) {
+                    self.untaken(
+                        act,
+                        "its page's space seals the text the forge is marked in",
+                    );
+                    return Ok(());
+                }
                 let named = if shown {
                     (0..self.blocks.len()).find_map(|of| {
                         let (key, text) = self
@@ -9091,9 +9106,20 @@ impl Rooms {
             && !self.away(of)
     }
 
+    /// Whether page `page` is in a space that seals a block's text: [`Act::Pry`] marks the
+    /// record it forges in that text, so it cannot find one there.
+    fn sealing(&self, page: usize) -> bool {
+        self.place(page)
+            .as_str()
+            .is_some_and(|space| self.private.contains(space))
+    }
+
     /// [`Act::Pry`] into `page`, offered while the deployment holds a block it can name; its
     /// `shown` form unweighted, while the device lists a block of some text.
     fn prying(&self, at: usize, page: usize) -> Vec<(Act, u32)> {
+        if self.sealing(page) {
+            return Vec::new();
+        }
         let named = |shown: bool, of: usize| {
             if shown {
                 self.shown_text(at, of)
