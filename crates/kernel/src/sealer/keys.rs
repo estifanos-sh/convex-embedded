@@ -1117,6 +1117,16 @@ impl Audience {
         self.paged.remove(&(at, handle));
     }
 
+    /// docs/spec/sync/keys.yaml, Ordered
+    fn flying(&self) -> impl Iterator<Item = &Owed> {
+        let proposed = self
+            .ring
+            .proposed
+            .iter()
+            .flat_map(|proposed| &proposed.owed);
+        proposed.chain(self.ring.ordered.iter().flat_map(|ordered| &ordered.owed))
+    }
+
     /// docs/spec/sync/sealer.yaml, Asked; docs/spec/sync/keys.yaml, Sender
     fn fail(&mut self) {
         self.failed = true;

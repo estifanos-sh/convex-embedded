@@ -279,7 +279,9 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/sealer.yaml, Owes
     pub(super) fn pay(&mut self, mut owed: Owed) {
-        self.lift(&owing(&owed));
+        let debt = owing(&owed);
+        self.lift(&debt);
+        self.owed.removing.remove(&(owed.push, debt));
         self.seats.touch(&(owed.table.clone(), owed.row.clone()));
         owed.settled = true;
         self.settled.insert(settled(&owed), owed.clone());
@@ -815,6 +817,8 @@ pub(super) struct Ledger {
     /// docs/spec/sync/keys.yaml, Trusted
     trusting: BTreeSet<(String, String)>,
     under: Option<(Digest, u64)>,
+    /// docs/spec/sync/keys.yaml, Preceded
+    removing: BTreeSet<(u64, Debt)>,
 }
 
 struct Lodged {
@@ -844,9 +848,17 @@ fn unindex<K: Ord, D: Ord>(index: &mut BTreeMap<K, BTreeSet<D>>, at: &K, key: &D
 }
 
 impl Ledger {
+    /// docs/spec/sync/keys.yaml, Preceded
+    pub(super) fn removing(&self) -> impl Iterator<Item = &(u64, Debt)> {
+        self.removing.iter()
+    }
+
     fn insert(&mut self, owed: Owed) {
         let key = owing(&owed);
         self.remove(&key);
+        if owed.removed && !owed.settled {
+            self.removing.insert((owed.push, key.clone()));
+        }
         for row in indexed(&owed, None) {
             self.rows.entry(row).or_default().insert(key.clone());
         }

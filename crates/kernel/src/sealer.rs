@@ -794,17 +794,21 @@ impl Sealer {
             },
             borne => borne,
         };
-        let Some(floor) = self.held.keys().and_then(keys::Keys::withheld) else {
-            return Ok(borne);
+        // docs/spec/sync/keys.yaml, Preceded
+        let held = match self.held.keys() {
+            None if self.sealing() => self.queue.deleting(store)?,
+            None => None,
+            Some(keys) => match keys.withheld() {
+                Some(floor) => {
+                    let floor = i64::try_from(floor).unwrap_or(i64::MAX);
+                    envelope
+                        .after(floor.checked_sub(1))?
+                        .map(|queued| queued.push.counter)
+                }
+                None => None,
+            },
         };
-        let floor = i64::try_from(floor).unwrap_or(i64::MAX);
-        let held = envelope
-            .after(Some(floor))?
-            .map(|queued| queued.push.counter);
-        Ok(match (held, borne) {
-            (Some(held), Some(borne)) => Some(held.min(borne)),
-            (held, borne) => held.or(borne),
-        })
+        Ok(held.into_iter().chain(borne).min())
     }
 
     /// docs/spec/storage/outbox.md, Hidden

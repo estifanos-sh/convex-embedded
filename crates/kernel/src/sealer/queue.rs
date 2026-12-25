@@ -110,6 +110,19 @@ impl Queue {
         })
     }
 
+    /// docs/spec/sync/keys.yaml, Preceded
+    pub(crate) fn deleting(&self, store: &storage::Step<'_>) -> Result<Option<u64>, StorageError> {
+        let Some(seq) = self.deleted.keys().next() else {
+            return Ok(None);
+        };
+        Ok(store
+            .remote()
+            .envelope()
+            .borne(Bound::Included(*seq))?
+            .filter(|borne| borne.seq == *seq)
+            .map(|borne| borne.counter))
+    }
+
     /// docs/spec/sync/keys.yaml, Borne
     pub(crate) fn holds(&self, carrier: &Carrier) -> bool {
         self.rows.contains(carrier)

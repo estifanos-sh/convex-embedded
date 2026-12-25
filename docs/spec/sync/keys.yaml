@@ -1507,9 +1507,16 @@ Residual:
 
 Preceded:
   rule: >-
-    The remover keeps its owe in its store, and appends each `Remove` it owes before it pushes any
-    record it queued after the delete that owes it, so none of its later sealed records reaches the
-    deployment before the removal it made is ordered.
+    The remover keeps its owe in its store, and pushes neither the record that owes it nor any
+    record it queued after until the deployment orders each `Remove` it owes, so a removal never
+    lands while its account is still a member and an emptied store keeps what it owes in the queued
+    record (storage/outbox.md, Seals) (`lean/Embedded/Removing.lean`, `removed_first`,
+    `owed_while_queued`, `drains`). The hold ends without a `Remove` only where this device can
+    order none: its account holds no key, the audience row has no keyring, the deployment refuses
+    it the keyring's read, the keyring is split, or its verified log does not name its account. A
+    user the log does not name a member, with no `Add` of them left to order, holds nothing. While
+    its keys are not loaded the device holds from the first queued record that deletes a membership
+    row, since what that record owes is not yet read.
   from: [Removed]
 
 Moved:

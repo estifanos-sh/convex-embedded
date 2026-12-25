@@ -7,7 +7,7 @@ use seal::layout::{Kind, Name};
 use storage::{KeyringAudience, KeyringHeal, KeyringLink, KeyringPin, KeyringPredecessor};
 use value::Digest;
 
-use super::Keys;
+use super::{Debt, Found, Keys};
 
 impl Keys {
     /// docs/spec/sync/keys.yaml, Deleted
@@ -20,28 +20,52 @@ impl Keys {
         })
     }
 
-    /// docs/spec/sync/keys.yaml, Removed
+    /// docs/spec/sync/keys.yaml, Preceded
     pub(crate) fn withheld(&self) -> Option<u64> {
-        let own = self.account.as_ref()?.root;
-        let removals = self
+        let own = self.account.as_ref().map(|account| account.root);
+        let removal = self
             .owed
-            .values()
-            .filter(|owed| owed.removed)
-            .filter(|owed| {
-                let name = (owed.table.clone(), owed.row.clone());
-                self.names(&name, &owed.user) == Some(true) && self.holds(&name, &own)
-            });
+            .removing()
+            .find(|(_, debt)| self.removes(debt, own))
+            .map(|(push, _)| *push);
+        let Some(own) = own else {
+            return removal;
+        };
         let holders = self.unadded.iter().filter_map(|key| {
             let name = (key.0.clone(), key.1.clone());
             self.holds(&name, &own)
                 .then(|| self.deleted.get(key).map(|deleted| deleted.queued))
                 .flatten()
         });
-        removals
-            .map(|owed| owed.push)
-            .chain(holders)
+        holders
             .chain(self.predecessors.values().copied())
+            .map(|queued| queued.saturating_add(1))
+            .chain(removal)
             .min()
+    }
+
+    /// docs/spec/sync/keys.yaml, Preceded
+    fn removes(&self, debt: &Debt, own: Option<Digest>) -> bool {
+        let Some(own) = own else {
+            return self.unkeyed() != Some(true);
+        };
+        let (name, user) = ((debt.1.clone(), debt.2.clone()), &debt.3);
+        self.audiences.get(&name).is_none_or(|held| {
+            if held.failed || held.ring.split() {
+                return false;
+            }
+            let (Some(log), Some(named)) = (&held.ring.log, held.ring.name()) else {
+                return !matches!(held.found, Found::Unrooted | Found::Refused) || !held.read();
+            };
+            if held.ring.settled(log.length()) && log.rooted(named, &own).is_err() {
+                return false;
+            }
+            self.names(&name, user) != Some(false)
+                || held
+                    .flying()
+                    .chain(self.owed.about(&name))
+                    .any(|owed| !owed.removed && owed.user == *user)
+        })
     }
 
     /// docs/spec/sync/keys.yaml, Slot
