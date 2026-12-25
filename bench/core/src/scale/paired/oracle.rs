@@ -10153,10 +10153,13 @@ impl Rooms {
                 if let Some(kept) = kept {
                     // `rev:newest` orders revisions by `createdAt`, each saving device's own clock,
                     // so another device's savepoint can stand over the refusal however early it
-                    // was saved, as another block's newer refusal can.
+                    // was saved, as another block's newer refusal can, or a later write's
+                    // displaced value (docs/spec/mutations/revisions.yaml, Origin).
                     if shown.as_ref().is_some_and(|shown| {
-                        (shown.get("origin").and_then(Value::as_str) == Some("savepoint")
-                            || rejected(shown).is_some())
+                        (matches!(
+                            shown.get("origin").and_then(Value::as_str),
+                            Some("savepoint" | "replaced")
+                        ) || rejected(shown).is_some())
                             && created(shown) >= kept
                     }) {
                         continue;
