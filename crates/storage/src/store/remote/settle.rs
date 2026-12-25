@@ -777,17 +777,27 @@ impl Txn<'_> {
             .outbox_stage(crate::outbox::Frame::Settled(op_id.to_owned()))?;
         self.header_delete(commit_seq)?;
         self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())?;
-        self.origin_delete_held(OriginKind::PushAuthor, op_id.as_bytes())?;
-        self.origin_delete_held(OriginKind::PushReads, op_id.as_bytes())?;
-        self.origin_delete_held(OriginKind::PushShown, op_id.as_bytes())?;
-        self.origin_delete_held(OriginKind::PushReplayed, op_id.as_bytes())?;
         let framed = self.push_frames_settle(op_id, owes)?;
-        self.origin_delete_held(OriginKind::PushWritten, op_id.as_bytes())?;
-        self.origin_delete_held(OriginKind::PushSealed, op_id.as_bytes())?;
-        self.origin_delete_held(OriginKind::PushAllocated, op_id.as_bytes())?;
-        self.origin_delete_held(OriginKind::PushSeals, op_id.as_bytes())?;
+        self.push_records_delete(op_id)?;
         self.queued_drain()?;
         Ok(framed)
+    }
+
+    /// docs/spec/storage/layout.md, `OriginLog`
+    pub(in super::super) fn push_records_delete(&self, op_id: &str) -> Result<(), StorageError> {
+        for kind in [
+            OriginKind::PushAuthor,
+            OriginKind::PushReads,
+            OriginKind::PushShown,
+            OriginKind::PushReplayed,
+            OriginKind::PushWritten,
+            OriginKind::PushSealed,
+            OriginKind::PushAllocated,
+            OriginKind::PushSeals,
+        ] {
+            self.origin_delete_held(kind, op_id.as_bytes())?;
+        }
+        Ok(())
     }
 
     /// docs/spec/mutations/revisions.yaml, Archive
@@ -813,6 +823,22 @@ impl Txn<'_> {
             }
         }
         Ok(fields)
+    }
+
+    /// docs/spec/storage/migration.md, Policy; docs/spec/sync/peers.yaml, Unsigned
+    pub(in super::super) fn cut_frames_settle(
+        &self,
+        op_id: &str,
+    ) -> Result<Option<crate::store::views::outbox::CutFrames>, StorageError> {
+        let Some(first) = self.queued_frames(op_id)?.into_iter().next() else {
+            return Ok(None);
+        };
+        Ok(Some(crate::store::views::outbox::CutFrames {
+            mutation_id: op_id.to_owned(),
+            room: first.room,
+            header: first.header,
+            rooms: self.push_frames_settle(op_id, Owes::Whole)?,
+        }))
     }
 
     /// docs/spec/sync/peers.yaml, Own, Unsigned, Unmade

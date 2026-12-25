@@ -47,7 +47,8 @@ against the validator with collaborative fields optional), with what depends on 
 is settled in the outbox by the first reconcile of its partition after the cutover
 (storage/outbox.md, Reconcile), whose commit keeps it as a refusal would (storage/outbox.md,
 Rejected): a `rejected` revision of each row it wrote in a table the target replicates, and the
-call with its arguments. That commit undoes its revision writes and takes its held records out of
+call with its arguments; its room frames owe a `rejected` of every unit (sync/peers.yaml,
+Unsigned). That commit undoes its revision writes and takes its held records out of
 each field the target still holds as chunks, the row's revision holding what the write showed
 there, so no such row shows its write (one the cut placed on the device
 keeps it, the device's own row). The copy carries no held state of a field the target holds no

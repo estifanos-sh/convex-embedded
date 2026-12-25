@@ -273,7 +273,7 @@ pub use store::views::deployment::Epoch;
 pub use store::views::fields::Fields;
 pub use store::views::file::{CHUNK_BYTES, CHUNK_ROOM, FileBody};
 pub use store::views::outbox::{
-    Batch, Held, Maker, Opened, Quotes, Replayed, Requeued, Waited, Witness,
+    Batch, CutFrames, Held, Maker, Opened, Quotes, Replayed, Requeued, Waited, Witness,
 };
 pub use store::views::replica::{Replica, ReplicaName, Rotated};
 pub use store::walk;

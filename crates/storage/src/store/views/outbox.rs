@@ -100,6 +100,16 @@ pub struct Requeued {
     pub named: Vec<(u64, Vec<String>)>,
     /// docs/spec/storage/outbox.md, Refused
     pub filed: Vec<crate::types::RowKey>,
+    /// docs/spec/storage/migration.md, Policy
+    pub cut: Vec<CutFrames>,
+}
+
+/// docs/spec/sync/peers.yaml, Unsigned
+pub struct CutFrames {
+    pub mutation_id: String,
+    pub room: String,
+    pub header: Vec<u8>,
+    pub rooms: Vec<(String, Vec<u32>)>,
 }
 
 pub struct Replayed {
@@ -387,7 +397,7 @@ impl Outbox<'_> {
                         _ => replays.push(id),
                     }
                 }
-                let undone = txn.cut_settle(cut)?;
+                let (undone, refused) = txn.cut_settle(cut)?;
                 let (mut requeued, loading) = txn.driver.outbox_read(&mut |outbox| {
                     let mut requeued = Requeued {
                         replays: Vec::with_capacity(replays.len()),
@@ -433,6 +443,7 @@ impl Outbox<'_> {
                 requeued.named = txn.held_awaited()?;
                 requeued.filed = txn.refused_file()?;
                 requeued.filed.extend(undone);
+                requeued.cut = refused;
                 // docs/spec/storage/outbox.md, Crossed
                 for call in loading {
                     let waited = txn.laid_carry(&identity, &call.id)?;
@@ -653,9 +664,9 @@ impl Txn<'_> {
     fn cut_settle(
         &self,
         cut: Vec<(String, Vec<u8>)>,
-    ) -> Result<Vec<crate::types::RowKey>, StorageError> {
+    ) -> Result<(Vec<crate::types::RowKey>, Vec<CutFrames>), StorageError> {
         if cut.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         let mut ids = Vec::with_capacity(cut.len());
         let (mut pushes, mut envelopes) = (Vec::new(), Vec::new());
@@ -677,10 +688,15 @@ impl Txn<'_> {
                 undone.extend(filed.rows);
             }
         }
+        let mut refused = Vec::new();
         for id in ids {
+            refused.extend(self.cut_frames_settle(&id)?);
+            self.origin_delete(OriginKind::PushCut, id.as_bytes())?;
+            self.origin_delete(OriginKind::PushLaid, id.as_bytes())?;
+            self.push_records_delete(&id)?;
             self.driver.outbox_stage(Frame::Settled(id))?;
         }
-        Ok(undone)
+        Ok((undone, refused))
     }
 
     pub(crate) fn replayed_images(&self, images: Vec<Image>) -> Result<Vec<Image>, StorageError> {

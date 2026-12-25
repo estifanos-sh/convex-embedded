@@ -615,7 +615,13 @@ impl Core {
             (rejected, settlement.committed_at),
             &mut self.outbox,
         );
-        self.peers.settled(&self.store, settlement, rejected);
+        if let Some(principal) = settlement.framed {
+            self.peers.settled(
+                &self.store,
+                (principal, &settlement.mutation_id),
+                (rejected, &settlement.rooms),
+            );
+        }
         let moved = self.peers.drive(
             &self.store,
             self.client.active().and_then(Client::paged),

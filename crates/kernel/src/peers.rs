@@ -464,20 +464,14 @@ impl Peers {
     pub(crate) fn settled(
         &mut self,
         store: &EmbeddedStore,
-        settlement: &remote::RemoteMutationSettlement,
-        rejected: bool,
+        (principal, mutation_id): (remote::link::room::Principal, &str),
+        (rejected, rooms): (bool, &[(String, Vec<u32>)]),
     ) {
-        if let Some(principal) = settlement.framed {
-            self.room_work(
-                store,
-                RoomWork::Settled(
-                    principal,
-                    settlement.mutation_id.clone(),
-                    rejected,
-                    settlement.rooms.clone(),
-                ),
-            );
-        }
+        let settled = (mutation_id.to_owned(), rejected, rooms.to_vec());
+        self.room_work(
+            store,
+            RoomWork::Settled(principal, settled.0, settled.1, settled.2),
+        );
     }
 
     /// docs/spec/runtime/kernel.yaml, Listened
