@@ -65,7 +65,7 @@ impl Keys {
             // docs/spec/sync/keys.yaml, Trusted
             if *user != self.user
                 && !matches!(named, Name::Row { keyed: false, .. })
-                && self.owed.trusting(&name)
+                && self.owed.barred(&name)
             {
                 return false;
             }

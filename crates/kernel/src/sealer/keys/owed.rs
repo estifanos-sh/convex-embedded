@@ -816,6 +816,8 @@ pub(super) struct Ledger {
     woken: BTreeSet<Debt>,
     /// docs/spec/sync/keys.yaml, Trusted
     trusting: BTreeSet<(String, String)>,
+    /// docs/spec/sync/keys.yaml, Trusted
+    barred: BTreeSet<(String, String)>,
     under: Option<(Digest, u64)>,
     /// docs/spec/sync/keys.yaml, Preceded
     removing: BTreeSet<(u64, Debt)>,
@@ -917,6 +919,7 @@ impl Ledger {
     }
 
     fn reopen(&mut self) {
+        self.barred.clear();
         for name in std::mem::take(&mut self.trusting) {
             if let Some(debts) = self.rows.get(&name) {
                 self.woken.extend(debts.iter().cloned());
@@ -939,6 +942,7 @@ impl Ledger {
     }
 
     pub(super) fn wake_all(&mut self) {
+        self.barred.clear();
         self.woken.extend(self.debts.keys().cloned());
     }
 
@@ -959,8 +963,14 @@ impl Ledger {
     }
 
     /// docs/spec/sync/keys.yaml, Trusted
-    pub(super) fn trusting(&self, name: &(String, String)) -> bool {
-        self.trusting.contains(name)
+    pub(super) fn barred(&self, name: &(String, String)) -> bool {
+        self.barred.contains(name)
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    pub(super) fn bar(&mut self, name: &(String, String)) {
+        self.barred.insert(name.clone());
+        self.trust(name);
     }
 
     /// docs/spec/sync/keys.yaml, Trusted

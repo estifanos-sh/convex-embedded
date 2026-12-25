@@ -517,7 +517,7 @@ impl Keys {
                     if log.rooted(&audience_name(&name), &account).is_ok()
                         && !self.vouched(&name, log, &account, &resolve)
                     {
-                        self.owed.trust(&name);
+                        self.owed.bar(&name);
                         continue;
                     }
                     let named = audience.ring.name().cloned();
