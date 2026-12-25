@@ -38,10 +38,6 @@ export class Slots {
     return name.length >= prefix.length && prefix.every((byte, at) => name[at] === byte);
   }
 
-  get live(): Slot[] {
-    return this.entries.filter((slot) => slot.value !== undefined);
-  }
-
   write(out: Bytes): void {
     out.count(this.entries.length);
     let prev: Uint8Array = new Uint8Array();

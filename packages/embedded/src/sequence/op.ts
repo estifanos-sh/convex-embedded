@@ -5,7 +5,6 @@ import { Reader } from "../lib/reader";
 import { Writer as Bytes } from "../lib/writer";
 import type { Id } from "./id";
 import { Writers } from "./codec";
-import type { Marks } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Expected } from "../../../../docs/spec/fields/ids.yaml";
 
 export type Step = { readonly key: string } | { readonly item: Id };
@@ -20,37 +19,7 @@ export type Change =
       readonly to: number;
       readonly key: string;
       readonly value: Value | undefined;
-      /** {@link Marks} */
-      readonly covers: readonly (readonly [Id, number])[];
-    }
-  | {
-      readonly kind: "place";
-      readonly parent: Id | undefined;
-      readonly rank: number;
-      readonly values: readonly Value[];
-    }
-  | {
-      readonly kind: "retract";
-      readonly parent: Id | undefined;
-      readonly rank: number;
-      readonly id: Id;
-    }
-  | {
-      readonly kind: "move";
-      readonly from: Id | undefined;
-      readonly at: number;
-      readonly to: Id | undefined;
-      readonly rank: number;
-      readonly id: Id;
-    }
-  | { readonly kind: "assign"; readonly key: string; readonly value: Value }
-  | { readonly kind: "unset"; readonly key: string }
-  | { readonly kind: "add"; readonly value: Value }
-  | { readonly kind: "remove"; readonly value: Value }
-  // docs/spec/fields/conflicts.yaml, Exact
-  | { readonly kind: "count"; readonly delta: number }
-  | { readonly kind: "cell"; readonly value: Value }
-  | { readonly kind: "clear" };
+    };
 
 export function writePath(out: Bytes, path: Path, ids: Writers): void {
   out.count(path.length);

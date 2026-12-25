@@ -126,7 +126,7 @@ export class Engine {
       const [from, end, key] = [reader.u32(), reader.u32(), reader.str()];
       const value = reader.bool() ? reader.value() : undefined;
       reader.count();
-      return { kind: "mark", from, to: end, key, value, covers: [] };
+      return { kind: "mark", from, to: end, key, value };
     });
   }
 

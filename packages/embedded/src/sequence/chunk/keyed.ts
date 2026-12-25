@@ -190,13 +190,6 @@ export class Keyeds {
     return unkeyed("entry its kind does not hold");
   }
 
-  edits(slots: readonly Slots[], written: Value): [string[], Edit][] {
-    const entries = new Entries(slots);
-    const out: [string[], Edit][] = [];
-    Keyeds.#at(this.kind, [], { entries, from: 0, to: entries.length, prefix: 0 }, written, out);
-    return out;
-  }
-
   static *#live(held: Held): Generator<[number, Slot]> {
     for (let at = held.from; at < held.to; at++) {
       const slot = held.entries.get(at);

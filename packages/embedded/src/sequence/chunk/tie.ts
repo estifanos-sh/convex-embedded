@@ -28,8 +28,4 @@ export class Tie {
   equal(other: Tie): boolean {
     return this === other || (this.hi === other.hi && this.lo === other.lo);
   }
-
-  get seed(): number {
-    return (this.hi ^ this.lo) >>> 0;
-  }
 }

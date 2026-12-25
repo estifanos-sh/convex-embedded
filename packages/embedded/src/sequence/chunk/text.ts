@@ -174,32 +174,4 @@ export class Text {
     }
     return { pieces, walked };
   }
-
-  at(index: number): Span | undefined {
-    let rest = index;
-    for (const seg of this.segs) {
-      if (rest < seg.len) return { run: seg.run, off: seg.off + rest, len: 1 };
-      rest -= seg.len;
-    }
-    return undefined;
-  }
-
-  spans(from: number, to: number): Span[] {
-    const out: Span[] = [];
-    let start = 0;
-    for (const seg of this.segs) {
-      const end = start + seg.len;
-      const [lo, hi] = [Math.max(from, start), Math.min(to, end)];
-      if (lo < hi) out.push({ run: seg.run, off: seg.off + lo - start, len: hi - lo });
-      if (end >= to) break;
-      start = end;
-    }
-    return out;
-  }
-
-  position(router: Router, key: Key): number {
-    let n = 0;
-    for (const seg of this.segs) n += seg.below(router, key);
-    return n;
-  }
 }

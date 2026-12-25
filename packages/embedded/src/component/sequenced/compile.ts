@@ -216,8 +216,6 @@ export class Compile {
           ? undefined
           : { kind: "mark", first, last, key: change.key, value: change.value };
       }
-      default:
-        return undefined;
     }
   }
 

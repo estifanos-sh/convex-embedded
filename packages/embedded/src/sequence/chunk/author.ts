@@ -29,10 +29,6 @@ export class Author {
     return this.minter === other.minter ? 0 : this.minter === "device" ? -1 : 1;
   }
 
-  get own(): boolean {
-    return namedPlace(this.who) === 0;
-  }
-
   resolved(names: readonly number[]): Author {
     const place = namedPlace(this.who);
     if (place === undefined) return this;

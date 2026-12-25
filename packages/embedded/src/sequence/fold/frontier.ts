@@ -30,21 +30,4 @@ export class Frontier {
   get entries(): readonly (readonly [Writer, number])[] {
     return this.#known;
   }
-
-  equals(other: Frontier): boolean {
-    return (
-      this.#known.length === other.#known.length &&
-      this.#known.every(
-        ([writer, counter], at) =>
-          other.#known[at]?.[0].hex === writer.hex && other.#known[at]?.[1] === counter,
-      )
-    );
-  }
-
-  raise(writer: Writer, counter: number): void {
-    const at = this.#find(writer);
-    const held = this.#known[at];
-    if (held !== undefined && held[0].hex === writer.hex) held[1] = Math.max(held[1], counter);
-    else if (counter > 0) this.#known.splice(at, 0, [writer, counter]);
-  }
 }

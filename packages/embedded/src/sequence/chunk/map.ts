@@ -39,11 +39,6 @@ export class KeyMap {
     readonly entries: readonly Moved[],
   ) {}
 
-  step(run: Run, off: number): [Run, number] | undefined {
-    const [piece] = this.moved({ run, off, len: 1 });
-    return piece === undefined ? undefined : [piece.run, piece.off];
-  }
-
   moved(span: Span): Span[] {
     const out: Span[] = [];
     let o = span.off;

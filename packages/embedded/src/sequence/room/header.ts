@@ -1,6 +1,5 @@
 /** {@link Headed} {@link Checked} */
 import { Reader } from "../../lib/reader";
-import { Writer } from "../../lib/writer";
 import { Writer as Owner_ } from "../writer";
 import { type Author, type Era, Rank } from "./rank";
 import { Reference } from "./reference";
@@ -93,36 +92,5 @@ export class Header {
           Rank.eras(this.era, reference.era) < 0,
       )
     );
-  }
-
-  rank(op: number): Rank {
-    return new Rank(this.era, this.depth, this.author, this.turn, op);
-  }
-
-  encode(): Uint8Array {
-    const fixed = new Uint8Array(88 + WRITER + 32 + 8 + 32);
-    const view = new DataView(fixed.buffer);
-    view.setUint32(0, this.author.account, true);
-    view.setUint32(4, this.author.device, true);
-    view.setUint32(8, this.turn, true);
-    view.setUint32(12, this.anchor, true);
-    fixed.set(this.log.subarray(0, 32), 16);
-    view.setUint32(48, this.era.successions, true);
-    view.setUint32(52, this.era.removals, true);
-    fixed.set(this.body.subarray(0, 32), 56);
-    fixed.set(this.writer.subarray(0, WRITER), 88);
-    fixed.set(this.commit.subarray(0, 32), 88 + WRITER);
-    view.setBigUint64(88 + WRITER + 32, this.counter, true);
-    fixed.set(this.chain.subarray(0, 32), 88 + WRITER + 32 + 8);
-    const out = new Writer(
-      fixed.length + 3 + 32 * this.deletes.length + 60 * this.references.length,
-    );
-    out.raw(fixed);
-    out.bool(this.whole);
-    out.count(this.deletes.length);
-    for (const deleted of this.deletes) out.raw(deleted);
-    out.count(this.references.length);
-    for (const reference of this.references) reference.encode(out);
-    return out.finish();
   }
 }

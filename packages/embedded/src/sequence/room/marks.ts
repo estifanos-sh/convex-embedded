@@ -33,14 +33,6 @@ export class Marks {
   }
 
   /** {@link Ranked} */
-  decides(scope: Scope, author: Author, turn: number): boolean {
-    const held = this.#scoped(scope);
-    if (held === undefined) return false;
-    const mark = held.marks[Marks.#find(held.marks, author)];
-    return mark !== undefined && Rank.authors(mark.author, author) === 0 && turn < mark.mark;
-  }
-
-  /** {@link Ranked} */
   take(scope: Scope, author: Author, turn: number): void {
     const next = Math.min(turn + 1, 0xffffffff);
     let held = this.#scoped(scope);

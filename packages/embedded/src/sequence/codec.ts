@@ -31,17 +31,6 @@ export class Writers {
     this.#name(out, writer);
   }
 
-  spelled(writer: Writer): void {
-    if (this.#slots.has(writer.hex)) return;
-    this.#slots.set(writer.hex, this.#last.length);
-    this.#last.push(0);
-  }
-
-  held(writer: Writer): void {
-    this.#writers.push(writer);
-    this.#last.push(0);
-  }
-
   id(out: Bytes, id: Id): void {
     const slot = this.#name(out, id.writer);
     out.i64(id.clock - (this.#last[slot] ?? 0));
