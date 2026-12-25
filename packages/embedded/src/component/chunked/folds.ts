@@ -106,13 +106,11 @@ export class Folds {
       },
     ];
     const encoded: Uint8Array[] = [];
-    let held = 0;
     let bytes = 0;
     for (const each of folds.reverse()) {
       const fold = Folds.#encode(each);
-      held += each.records.length;
       bytes += fold.length;
-      if (held > weight || bytes > room) break;
+      if (bytes > room || (encoded.length > 0 && bytes > weight)) break;
       encoded.push(fold);
     }
     if (encoded.length === 0) return undefined;

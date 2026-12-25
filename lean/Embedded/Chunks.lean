@@ -23,8 +23,9 @@ documents read and three written, and this model counts the bodies and maps besi
   a value of one-byte characters is counted from its length alone (`lay_count`): 400,000 of
   them under main's bound are 128 chunks of 3,125 (`large`). Every body a fold writes, and the
   head's own chunk, is within the bound or a single character (`fold_fit`, `head_fit`). The
-  folds a head keeps never outweigh its own state, its first chunk and its route, so a head is
-  at most twice that (`head_bound`); a fold that splits keeps none.
+  folds a head keeps outweigh its own state, its first chunk and its route, only where it keeps
+  one, so a head is at most twice that, or that and its newest fold (`head_bound`); a fold that
+  splits keeps none.
 * **Three costs**, each beside the law's four reads and three writes (`costs`): the first edit
   of a large unstarted field, where it takes no chunk over the bound, reads no body and writes
   the one chunk it touches, none where that is the head's; a split reads the chunk if a fold
@@ -86,6 +87,9 @@ def ent : Nat := 15
 
 def bytes (c : Chunk) : Nat :=
   over + seg * runs c + size c
+
+/-- A kept fold's bytes beside its records: its version, digest, counter, entries and flag. -/
+def framed : Nat := 50
 
 def fits (B : Bound) (c : Chunk) : Bool :=
   c.length ≤ B.chars && bytes c ≤ B.bytes
@@ -415,21 +419,27 @@ def Op.bytes : Op → Nat
   | .del _ => seg
 
 def weigh (ring : List (List Op)) : Nat :=
-  (ring.map fun r => (r.map Op.bytes).sum).sum
+  (ring.map fun r => framed + (r.map Op.bytes).sum).sum
 
-/-- The folds a head keeps, the oldest dropped while their bytes outweigh `bound`. -/
+/-- The folds a head keeps, the oldest dropped while their bytes outweigh `bound`, never the
+newest. -/
 def kept (bound : Nat) : List (List Op) → List (List Op)
   | [] => []
-  | r :: rs => if weigh (r :: rs) ≤ bound then r :: rs else kept bound rs
+  | [r] => [r]
+  | r :: q :: rs => if weigh (r :: q :: rs) ≤ bound then r :: q :: rs else kept bound (q :: rs)
 
-theorem kept_bound (bound : Nat) (ring : List (List Op)) : weigh (kept bound ring) ≤ bound := by
+theorem kept_bound (bound : Nat) (ring : List (List Op)) :
+    weigh (kept bound ring) ≤ bound ∨ (kept bound ring).length ≤ 1 := by
   induction ring with
-  | nil => simp [kept, weigh]
+  | nil => simp [kept]
   | cons r rs ih =>
-    unfold kept
-    split
-    · assumption
-    · exact ih
+    cases rs with
+    | nil => simp [kept]
+    | cons q qs =>
+      unfold kept
+      split
+      · exact Or.inl ‹_›
+      · exact ih
 
 /-- The head's own state in bytes: its first chunk and its route. -/
 def Lay.own (l : Lay) : Nat :=
@@ -444,13 +454,13 @@ def Lay.keep (l : Lay) (cuts : Nat) (ring : List (List Op)) : Lay :=
   { l with ring := if cuts = 0 then kept l.own ring else [] }
 
 theorem keep_bound (l : Lay) (cuts : Nat) (ring : List (List Op)) :
-    (l.keep cuts ring).bytes ≤ 2 * (l.keep cuts ring).own := by
+    (l.keep cuts ring).bytes ≤ 2 * (l.keep cuts ring).own ∨ (l.keep cuts ring).ring.length ≤ 1 := by
   simp only [Lay.keep, Lay.bytes, Lay.own]
   split
-  · have := kept_bound (Chunks.bytes l.head + ent * l.route.length) ring
-    omega
-  · simp only [weigh, List.map_nil, List.sum_nil]
-    omega
+  · rcases kept_bound (Chunks.bytes l.head + ent * l.route.length) ring with h | h
+    · exact Or.inl (by omega)
+    · exact Or.inr h
+  · exact Or.inr (Nat.zero_le _)
 
 /-- A fold's text: the ops land, the head's chunk is cut where it is over, its pieces after the
 first new documents, and the route is settled. A fold that cut keeps no fold; another keeps its
@@ -470,11 +480,12 @@ def fold (B : Bound) (l : Lay) (text : List Char) (bodies : Nat → Option Chunk
     writes := new.map (fun p => (p.1.id, some p.2)) ++ r.2.1
     maps := cuts }
 
-/-- The folds a head keeps never outweigh its own state: a head is at most twice its first
-chunk and its route. -/
+/-- A head's kept folds outweigh its own state only where it keeps one: a head is at most twice
+its first chunk and its route, or those and its newest fold. -/
 theorem head_bound (B : Bound) (l : Lay) (text : List Char) (bodies : Nat → Option Chunk)
     (ops : List Op) :
-    (fold B l text bodies ops).lay.bytes ≤ 2 * (fold B l text bodies ops).lay.own :=
+    (fold B l text bodies ops).lay.bytes ≤ 2 * (fold B l text bodies ops).lay.own ∨
+      (fold B l text bodies ops).lay.ring.length ≤ 1 :=
   keep_bound _ _ _
 
 theorem numbered_chunks (next : Nat) (first : Key) (stored : Bool) (cs : List Chunk) :
@@ -625,7 +636,7 @@ theorem costs :
       String.ofList split.2.text = "abcdefgxyzhijkl" ∧
       split.2.lay.route.map (fun e => (e.id, e.size, e.stored)) =
         [(1, 3, false), (4, 3, true), (5, 3, true), (3, 3, false)] ∧
-      (again.2.lay.ring.length, split.2.lay.ring.length) = (2, 0) := by
+      (again.2.lay.ring.length, split.2.lay.ring.length) = (1, 0) := by
   decide
 
 /-- **A boundary is a key, place and tie** (review, round 1). `abc` takes writer 0's `x` at
