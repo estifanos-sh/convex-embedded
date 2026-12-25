@@ -205,7 +205,7 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 28 alone (the formats of betas before it are not read: Frozen): big-endian
+This version writes and reads format 29 alone (the formats of betas before it are not read: Frozen): big-endian
 integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
 the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
@@ -215,7 +215,7 @@ the flash or of a 16 KiB kernel's cache holds both.
 | Bytes | Header field                                                                                                          |
 | ----- | --------------------------------------------------------------------------------------------------------------------- |
 | 0–7   | `CEOUTBOX`                                                                                                            |
-| 8     | the format, `0x1C`                                                                                                    |
+| 8     | the format, `0x1D`                                                                                                    |
 | 9     | `0x01` when the other file of calls is left (Left), `0x00` otherwise                                                  |
 | 10    | `0x01` when the outbox was shut (closed with its last sync landed), `0x00` otherwise                                  |
 | 11    | zero                                                                                                                  |
@@ -230,11 +230,11 @@ the flash or of a 16 KiB kernel's cache holds both.
 
 Each payload is sealed (Frame), so no two lays of one epoch mix and the region's checksum confirms
 no guess of a payload without the key. A header copy is valid when its magic and the checksum of
-its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x1C` and its tag holds. A file
-of calls is of another format when a copy of its header is valid and its byte 8 is not `0x1C`,
+its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x1D` and its tag holds. A file
+of calls is of another format when a copy of its header is valid and its byte 8 is not `0x1D`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 28's whole layout: it holds no kept file's name in
+This section, Frame, Records and Items are format 29's whole layout: it holds no kept file's name in
 a header, no kept index's counts of the items a copy and the moves since it laid and of the
 partitions cleared since, and no chunk sealed apart from an item (Kept, Compact).
 
@@ -250,29 +250,29 @@ Counted), so no outbox nonce meets one of the engine's. A copy re-seals each fra
 and carries each whose does not, its payload sealed under 3 at its length, and the rest of a run
 whose length cannot be trusted in such frames of at most 64 KiB (Damaged), so a copy never makes
 damage read and never joins it to the partition's next run. In a file of calls the payload is one or
-more records (Records), and a record of kind 3 to 5 holds one UTF-8 JSON object:
+more records (Records). A record of kind 3 to 5 is in the value codec's primitives (Coded):
 
-| Payload                                    | Holds                                                                                                        |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| `{"settled":[ID,...]}`                     | calls never to replay: answered or cut by a migration                                                        |
-| `{"bound":[[FROM,TO],...],"identity":KEY}` | renames in `KEY`'s partition: a device id to its insert's hosted id, or a recorded insert id to its replay's |
-| `{"kept":[[KEY,AT,LENGTH],...],"in":F}`    | the kept index (Shelved): the runs of kept file `F` that hold each partition's kept items                    |
+| Kind   | Body                                                                                    | Holds                                                                                                             |
+| ------ | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `0x03` | a count, then each mutation id as Coded writes one                                      | `settled`: calls never to replay, answered or cut by a migration                                                  |
+| `0x04` | the partition, a count, then each rename's two ids                                      | `bound`: renames in that partition, a device id to its insert's hosted id or a recorded insert id to its replay's |
+| `0x05` | the kept file `0` or `1`, a count, then each run's partition, offset and length, `u64`s | `kept`, the kept index (Shelved): the runs of that kept file that hold each partition's kept items                |
 
 ## Records
 
 A payload is one or more records, each its kind (one byte), its body's length (`u32`) and its body,
 so a commit's frame holds everything its transaction wrote under one seal.
 
-| Kind   | Body                                                                                                                                                                                                           |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0x03` | `{"settled":...}`                                                                                                                                                                                              |
-| `0x04` | `{"bound":...}`                                                                                                                                                                                                |
-| `0x05` | `{"kept":...}`, the kept index                                                                                                                                                                                 |
-| `0x07` | a committed write in the value codec (Coded)                                                                                                                                                                   |
-| `0x08` | a row's base in the value codec (Base)                                                                                                                                                                         |
-| `0x09` | the kept items a commit carries (Kept), one LZ4 block then its length, `u32`, as a batch's: the partition, then each item's kind (Items), table and row, then a row's or a revision's creation time and fields |
-| `0x80` | the store the batches after it are of: its 16-byte id (Batch)                                                                                                                                                  |
-| `0x81` | a batch: `u64` sequence, `u64` synced, then the engine's operations as its log frame lays them, as one LZ4 block, then their length, `u32` (Batch)                                                             |
+| Kind   | Body                                                                                                                                               |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0x03` | `settled` (Frame)                                                                                                                                  |
+| `0x04` | `bound` (Frame)                                                                                                                                    |
+| `0x05` | `kept`, the kept index (Frame)                                                                                                                     |
+| `0x07` | a committed write in the value codec (Coded)                                                                                                       |
+| `0x08` | a row's base in the value codec (Base)                                                                                                             |
+| `0x09` | the kept items a commit carries (Kept), one LZ4 block then its length, `u32`, as a batch's: the partition, then each item (Items)                  |
+| `0x80` | the store the batches after it are of: its 16-byte id (Batch)                                                                                      |
+| `0x81` | a batch: `u64` sequence, `u64` synced, then the engine's operations as its log frame lays them, as one LZ4 block, then their length, `u32` (Batch) |
 
 A kind from `0x80` is the store's, its body of the store's layout and never frozen: a version that
 does not know it passes it over, as it passes the store it cannot read (Recovery). A kind below
@@ -361,35 +361,29 @@ storage/maintenance.md, Recycle).
 
 ## Items
 
-A kept file holds items, each reached only through the kept index: a frame whose payload is one
-UTF-8 JSON object of one kind, a file's followed by its bytes.
+A kept file holds items, each reached only through the kept index: a frame whose payload is its
+partition, a length and UTF-8 bytes, then one item, a file's followed by its bytes. A commit's
+record of items (Records) is that partition and then each item it carries.
 A revision's item is its own kind, never a row of the store's revisions table, so the table's
 name and fields stay the store's layout (mutations/revisions.yaml, Kept).
 
-| Payload                                                         | Holds                                                                                                                                                                                                                                                                        |
-| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `{"row":[TABLE,ID,VALUE],"identity":KEY}`                       | a kept row (Kept), `VALUE` its fields and `_creationTime` as Convex JSON                                                                                                                                                                                                     |
-| `{"file":ID,"identity":KEY,"meta":[TYPE,URL,CREATED],"size":N}` | a kept file (Kept): its content type and the deployment URL it was last served at or `null`, `sealed` for a sealed file (fields/sealed.yaml, Stated), its creation time, and its `N` bytes as the chunk frames after it                                                      |
-| `{"pair":[TABLE,FROM,TO],"identity":KEY}`                       | a kept pair (Kept): a device id `FROM` of `TABLE` and the hosted id its row is filed under, or the id a replay minted again for it                                                                                                                                           |
-| `{"gone":[TABLE,ID],"identity":KEY}`                            | a kept row's deletion (Kept)                                                                                                                                                                                                                                                 |
-| `{"rejected":[ID,VALUE],"identity":KEY}`                        | a `rejected` or `replaced` revision (Kept), `ID` its row of the revisions table and `VALUE` its fields and `_creationTime` as Convex JSON                                                                                                                                    |
-| `{"retracted":ID,"identity":KEY}`                               | a revision moved out of `rejected` and `replaced`, or removed (Kept)                                                                                                                                                                                                         |
-| `{"job":[ID,VALUE],"identity":KEY}`                             | a job its device ended (Kept), `ID` its row of `_scheduled_functions` and `VALUE` its kind, path, arguments, due time, state, creation and update times, error and scheduling call                                                                                           |
-| `{"frame":[ROOM,AUTHOR,TURN,BYTES],"identity":KEY}`             | one of this device's own room frame records (Kept): its room, room author and turn, and `BYTES`, Convex bytes holding the store's contract id as a value-codec string, then the record as the store's `RoomFrames` lays it (storage/layout.md, RoomKeys), a length and bytes |
-| `{"unframed":[ROOM,AUTHOR,TURN],"identity":KEY}`                | that record let go                                                                                                                                                                                                                                                           |
-| `{"pushed":[MUTATION,BYTES],"identity":KEY}`                    | a queued push's room frames (Kept): `BYTES`, Convex bytes holding the store's contract id, then the count of its rooms, then each room's id and its frames as the store's `PushFrames` record lays them, each a length and bytes                                             |
-| `{"unpushed":[MUTATION],"identity":KEY}`                        | that push settled                                                                                                                                                                                                                                                            |
+An item is a byte, its kind, with `0x10` set where its row is an id minted of its table, then the
+table and the row, a minted one as its 16 bytes and any other a length and UTF-8 bytes, then what
+its kind holds:
 
-In a commit's record an item is a byte, its kind (`0x00` a row, `0x01` a `gone`, `0x02` a
-`rejected`, `0x03` a `retracted`, `0x04` a `job`, `0x05` a `frame`, `0x06` an `unframed`, `0x07` a
-`pushed`, `0x08` an `unpushed`), with `0x10` set where its row is an id minted of
-its table, then the table, a revision's empty and a job's `_scheduled_functions`, and the row, a
-minted one as its 16 bytes, then for a row or a `rejected` its creation time and its fields in the
-value codec, and for a `job` its fields in the value codec. A `frame`'s and an `unframed`'s table
-is `_rooms/` then the room and its row the author and the turn in decimal with `:` between, a
-`pushed`'s and an `unpushed`'s table `_pushed` and its row the mutation id; a `frame` and a
-`pushed` hold their `BYTES` after the row, a length and bytes. A compaction writes each as the
-payload above.
+| Kind   | Holds                                                                                                                                                                                                                                                                                                                                          |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0x00` | a kept row (Kept): its creation time, then its fields in the value codec, a length and bytes                                                                                                                                                                                                                                                   |
+| `0x01` | `gone`, a kept row's deletion (Kept): nothing                                                                                                                                                                                                                                                                                                  |
+| `0x02` | a `rejected` or `replaced` revision (Kept), its table empty and its row that of the revisions table: its creation time and fields, as a row's                                                                                                                                                                                                  |
+| `0x03` | `retracted`, a revision moved out of `rejected` and `replaced`, or removed (Kept), its table empty: nothing                                                                                                                                                                                                                                    |
+| `0x04` | a job its device ended (Kept), its table `_scheduled_functions` and its row the job: its kind, path, arguments, due time, state, creation and update times, error and scheduling call, in the value codec, a length and bytes                                                                                                                  |
+| `0x05` | `frame`, one of this device's own room frame records (Kept), its table `_rooms/` then the room and its row the author and the turn in decimal with `:` between: the store's contract id as a value-codec string, then the record as the store's `RoomFrames` lays it (storage/layout.md, RoomKeys), a length and bytes, all a length and bytes |
+| `0x06` | `unframed`, that record let go: nothing                                                                                                                                                                                                                                                                                                        |
+| `0x07` | `pushed`, a queued push's room frames (Kept), its table `_pushed` and its row the mutation id: the store's contract id, then the count of its rooms, then each room's id and its frames as the store's `PushFrames` record lays them, each a length and bytes, all a length and bytes                                                          |
+| `0x08` | `unpushed`, that push settled: nothing                                                                                                                                                                                                                                                                                                         |
+| `0x09` | a kept pair (Kept), its row a device id of its table: the hosted id its row is filed under, or the id a replay minted again for it, a length and UTF-8 bytes                                                                                                                                                                                   |
+| `0x0A` | a kept file (Kept), its table empty and its row the file: its content type and the deployment URL it was last served at, `sealed` for a sealed file (fields/sealed.yaml, Stated), each `0` or `1` and a length and UTF-8 bytes, its creation time, `i64`, and its size, `u64`, its bytes the chunk frames after it                             |
 
 A chunk frame's payload is the file's bytes as they stand, never encoded; the chunks after a file's
 item hold its `N` bytes in order, each of any length, so a keep or a restore holds one chunk at a
@@ -471,7 +465,7 @@ An id reads through every rename chaining from it. A rename is bound in the part
 minted the device id it renames, and a row of another partition that holds its spelling names no row
 there, as its store's own references leave it; a compaction writes each kept row of a partition that
 bound renames since the region again at the end of its kept file, read through them, each of its
-`rejected` items with its `VALUE` read through them and its `ROW` as filed (mutations/revisions.yaml,
+`rejected` items with its fields read through them and its row as filed (mutations/revisions.yaml,
 Denial), and each of its `gone` and `retracted` items as it lies, all in the order they held, after
 the move dropped the runs of every partition the region clears, and names those runs instead of
 the partition's row and revision runs, its file and pair runs named as they were (Shelved), the
