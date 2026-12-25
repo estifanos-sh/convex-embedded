@@ -932,18 +932,33 @@ fn named<'a>(
 impl Row {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
+        Self::encoded(
+            &self.writer,
+            (self.counter, self.stamp),
+            &self.frontier,
+            &self.ops,
+        )
+    }
+
+    /// docs/spec/fields/merge.yaml, Row
+    pub(crate) fn encoded(
+        writer: &Writer,
+        (counter, stamp): (u64, u64),
+        frontier: &Frontier,
+        ops: &[Op],
+    ) -> Vec<u8> {
         let mut out = Bytes::new();
         let mut ids = Writers::default();
-        out.raw(&self.writer.0);
-        out.u64(self.counter);
-        out.u64(self.stamp);
-        out.count(self.frontier.0.len());
-        for (writer, counter) in &self.frontier.0 {
+        out.raw(&writer.0);
+        out.u64(counter);
+        out.u64(stamp);
+        out.count(frontier.0.len());
+        for (writer, counter) in &frontier.0 {
             ids.writer(&mut out, writer);
             out.u64(*counter);
         }
-        out.count(self.ops.len());
-        for op in &self.ops {
+        out.count(ops.len());
+        for op in ops {
             op.write(&mut out, &mut ids);
         }
         out.finish()

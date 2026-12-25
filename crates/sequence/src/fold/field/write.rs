@@ -20,7 +20,9 @@ impl Fold {
         mint: (&Writer, u64),
         written: &Value,
     ) -> Result<Vec<Op>, Error> {
-        self.diffed((frontier, None), dot, (mint, 0), written)
+        Ok(self
+            .diffed((frontier, None), dot, (mint, 0), written)?
+            .to_vec())
     }
 
     /// docs/spec/fields/log.yaml, Unrendered
@@ -31,7 +33,9 @@ impl Fold {
         mint: (&Writer, u64),
         written: &Value,
     ) -> Result<Vec<Op>, Error> {
-        self.diffed((Some(frontier), Some(shown)), dot, (mint, 0), written)
+        Ok(self
+            .diffed((Some(frontier), Some(shown)), dot, (mint, 0), written)?
+            .to_vec())
     }
 
     /// docs/spec/fields/log.yaml, Mapped
@@ -43,7 +47,21 @@ impl Fold {
         minted: u64,
         written: &Value,
     ) -> Result<Vec<Op>, Error> {
-        self.diffed((frontier, None), dot, (mint, minted), written)
+        Ok(self
+            .diffed((frontier, None), dot, (mint, minted), written)?
+            .to_vec())
+    }
+
+    /// docs/spec/fields/kinds.yaml, Diff; docs/spec/principles.yaml, Cost
+    #[cfg(feature = "component")]
+    pub(crate) fn write_held(
+        &mut self,
+        frontier: Option<&Frontier>,
+        dot: (&Writer, u64),
+        mint: (&Writer, u64),
+        written: &Value,
+    ) -> Result<Arc<[Op]>, Error> {
+        self.diffed((frontier, None), dot, (mint, 0), written)
     }
 
     /// docs/spec/fields/merge.yaml, Positioned
@@ -53,7 +71,7 @@ impl Fold {
         dot: (&Writer, u64),
         (mint, minted): ((&Writer, u64), u64),
         written: &Value,
-    ) -> Result<Vec<Op>, Error> {
+    ) -> Result<Arc<[Op]>, Error> {
         if frontier.is_some_and(|frontier| self.rows.below(frontier, Some(dot.0))) {
             return Err(Self::beneath_floor());
         }
@@ -86,7 +104,7 @@ impl Fold {
             mint.1..mint.1 + minted,
         )?;
         Mint::renumber(&mut edits, *mint.0, mint.1);
-        self.author(frontier, dot, mint, &edits)
+        self.authored(frontier, dot, mint, edits)
     }
 
     /// docs/spec/fields/merge.yaml, Unsettled

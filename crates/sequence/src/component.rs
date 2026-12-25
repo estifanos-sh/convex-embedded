@@ -196,20 +196,18 @@ fn folded(
             let (writer, counter) = dot(reader)?;
             let (minter, clock) = dot(reader)?;
             let written = Value::read(reader)?;
-            let ops = fold.write(
+            let ops = fold.write_held(
                 frontier.as_ref(),
                 (&writer, counter),
                 (&minter, clock),
                 &written,
             )?;
-            let row = Row {
-                writer,
-                counter,
-                stamp: 0,
-                frontier: Frontier::default(),
-                ops,
-            };
-            out.raw(&row.encode());
+            out.raw(&Row::encoded(
+                &writer,
+                (counter, 0),
+                &Frontier::default(),
+                &ops,
+            ));
         }
         SETTLE => {
             let (writer, counter) = dot(reader)?;

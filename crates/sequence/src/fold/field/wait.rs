@@ -4,6 +4,7 @@ use crate::error::Error;
 use crate::id::{SAFE, Writer};
 use crate::op::{Edit, Path};
 use rustc_hash::FxHashMap;
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -273,10 +274,21 @@ impl Fold {
     pub fn author(
         &mut self,
         frontier: Option<&Frontier>,
-        (writer, counter): (&Writer, u64),
-        (minter, mut clock): (&Writer, u64),
+        dot: (&Writer, u64),
+        mint: (&Writer, u64),
         edits: &[Edit],
     ) -> Result<Vec<Op>, Error> {
+        Ok(self.authored(frontier, dot, mint, edits)?.to_vec())
+    }
+
+    /// docs/spec/fields/merge.yaml, Resolved; docs/spec/principles.yaml, Cost
+    pub(super) fn authored<E: Borrow<Edit>>(
+        &mut self,
+        frontier: Option<&Frontier>,
+        (writer, counter): (&Writer, u64),
+        (minter, mut clock): (&Writer, u64),
+        edits: impl IntoIterator<Item = E, IntoIter: ExactSizeIterator>,
+    ) -> Result<Arc<[Op]>, Error> {
         if frontier.is_some_and(|frontier| self.rows.below(frontier, Some(writer))) {
             return Err(Self::beneath_floor());
         }
@@ -290,6 +302,7 @@ impl Fold {
         let at = self.rows.add(writer, counter, PENDING);
         self.rows.metas[at as usize].pending = true;
         let (seen, lens) = self.position(frontier, at);
+        let edits = edits.into_iter();
         let mut ops: Vec<Op> = Vec::with_capacity(edits.len());
         let mut refused = None;
         for edit in edits {
@@ -297,7 +310,7 @@ impl Fold {
                 self.caught(lens);
             }
             let resolved = self
-                .resolve(edit, (&seen, lens), minter, &mut clock)
+                .resolve(edit.borrow(), (&seen, lens), minter, &mut clock)
                 .and_then(|op| {
                     if clock > SAFE + 1 {
                         return Err(Self::exhausted());
@@ -328,6 +341,7 @@ impl Fold {
         self.rows.metas[at as usize].sum = Op::sum(&ops);
         let dot = (self.rows.metas[at as usize].writer, counter);
         self.order += 1;
+        let ops: Arc<[Op]> = ops.into();
         self.enter(
             dot,
             Held {
@@ -335,7 +349,7 @@ impl Fold {
                 stamp: PENDING,
                 order: self.order,
                 frontier: named,
-                ops: Arc::from(ops.as_slice()),
+                ops: Arc::clone(&ops),
                 second: super::super::delta::Second::Same,
                 first: None,
                 at: Some(at),
