@@ -350,6 +350,24 @@ pub(super) struct Heard<'a> {
     edits: &'a mut Edits,
     records: &'a mut Records,
     watch: Reader,
+    quiet: Quiet,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Readback
+#[derive(Default)]
+struct Quiet(Option<(String, bool)>);
+
+impl Quiet {
+    fn over(&mut self, store: &storage::Step<'_>, table: &str) -> Result<bool, StorageError> {
+        if let Some((asked, quiet)) = &self.0
+            && asked == table
+        {
+            return Ok(*quiet);
+        }
+        let quiet = store.remote().doc().quiet(table)?;
+        self.0 = Some((table.to_owned(), quiet));
+        Ok(quiet)
+    }
 }
 
 impl Edits {
@@ -358,6 +376,7 @@ impl Edits {
             edits: self,
             records,
             watch,
+            quiet: Quiet::default(),
         }
     }
 
@@ -413,7 +432,9 @@ impl Heard<'_> {
             edits,
             records,
             watch,
+            quiet,
         } = self;
+        *quiet = Quiet::default();
         if edits.partition.as_deref() != Some(partition) {
             edits.partition = Some(partition.to_owned());
             for (number, _) in std::mem::take(&mut edits.rows)
@@ -454,7 +475,7 @@ impl Heard<'_> {
         if let Some((_, Some(Hold::Free))) = known {
             return Ok(Hold::Free);
         }
-        let hold = hold(store, id)?;
+        let hold = hold(store, id, &mut self.quiet)?;
         let number = match known {
             Some((number, _)) => number,
             None => self.records.hear(id, shared, self.watch),
@@ -565,6 +586,7 @@ impl Heard<'_> {
             edits,
             records,
             watch,
+            quiet: _,
         } = self;
         let pass = edits.pass;
         let mut keep = |(number, edit): &(u32, Edit)| {
@@ -1006,7 +1028,7 @@ pub(super) fn alone(
 }
 
 /// docs/spec/queries/watches.yaml, Overlay
-fn hold(store: &storage::Step<'_>, id: &str) -> Result<Hold, StorageError> {
+fn hold(store: &storage::Step<'_>, id: &str, quiet: &mut Quiet) -> Result<Hold, StorageError> {
     // docs/spec/runtime/dispatch.yaml, Readback
     let Some(row) = value::RowId::decode(id) else {
         return Ok(Hold::Free);
@@ -1027,6 +1049,9 @@ fn hold(store: &storage::Step<'_>, id: &str) -> Result<Hold, StorageError> {
         return Ok(Hold::Edit);
     }
     // docs/spec/runtime/dispatch.yaml, Readback
+    if matches!(row, value::RowId::Hosted { .. }) && quiet.over(store, table)? {
+        return Ok(Hold::Free);
+    }
     match store.id().resolve(table, row)? {
         Locus::Unbound { .. } if !matches!(row, value::RowId::Minted { .. }) => Ok(Hold::Free),
         filing @ (Locus::Unbound { .. } | Locus::Minted { hosted: None, .. }) => {

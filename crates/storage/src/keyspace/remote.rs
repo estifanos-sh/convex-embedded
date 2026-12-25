@@ -897,6 +897,12 @@ impl Keys<'_> {
             .transpose()
     }
 
+    pub(crate) fn settled_in(&mut self, identity: &str, table: &str) -> Result<bool, StorageError> {
+        let key = self.scoped(Table::RemoteSettledRows, identity)?;
+        let prefix = self.table_named(key, table)?;
+        self.held(&prefix)
+    }
+
     pub(crate) fn settled_at(
         &mut self,
         identity: &str,

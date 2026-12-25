@@ -738,6 +738,14 @@ impl RemoteDoc<'_> {
         })
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Readback
+    pub fn quiet(&self, table: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            Ident::decode(table)?;
+            txn.quiet(table)
+        })
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Readback; docs/spec/sync/peers.yaml, Overlaid
     pub fn rendered(&self, table: &str, local_document_id: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| {

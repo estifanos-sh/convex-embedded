@@ -183,6 +183,17 @@ impl Txn<'_> {
         }
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Readback
+    pub(in super::super) fn quiet(&self, table: &str) -> Result<bool, StorageError> {
+        if self.rooms_rowed()? {
+            return Ok(false);
+        }
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            Ok(!keys.dirty_in(&identity, table)? && !keys.settled_in(&identity, table)?)
+        })
+    }
+
     pub(in super::super) fn remote_settled_at(
         &self,
         table: &str,

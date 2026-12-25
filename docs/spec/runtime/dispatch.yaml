@@ -502,6 +502,10 @@ Readback:
     `_id` is a row id: a list item's or tree node's names none, so a run that returns its own row
     stands over a copy that lacks it whatever nodes the row holds. A row is applied at the newest
     commit of the applied writes holding it (sync/pages.yaml, Applied).
+    A row named by a hosted id of a replicated table is free without that asking while its table
+    holds no queued write and no applied one unreleased (sync/pages.yaml, Applied) and the store
+    holds no room row (sync/peers.yaml, Overlaid), since its document is then the landed one; the
+    three are asked once a table for the reads of one result, which write nothing.
   from:
     [
       queries/watches.Overlay,
