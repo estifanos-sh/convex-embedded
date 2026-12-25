@@ -54,6 +54,7 @@ import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/v
 import { Contexts } from "../../src/bundler/contexts";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
+import { Transport } from "../../src/server/transport";
 import { EntropyStream } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { record } from "../../src/lib/record";
@@ -336,9 +337,6 @@ type Counted = {
   components: Record<string, number>;
   /** The application's calls of the component among {@link components}, by name. */
   crossed: Record<string, number>;
-  /** The application's runs of a record through its transport, a record's step each: their count,
-   * bytes and documents read and written (docs/spec/fields/log.yaml, Hold). */
-  stepped: { calls: number; bytes: number; read: number; written: number };
   /** The documents each function called read, those it called included, by name. */
   reads: Record<string, number>;
   read: number;
@@ -824,10 +822,12 @@ class Socket {
     const name = String(frame.udfPath);
     this.#store.lost = undefined;
     this.#registry.applied.splice(0);
-    if (own && name === "embedded:push") {
+    let runner: string | null = null;
+    if (own && Socket.#pushing(name)) {
       const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
       this.#recorded(request);
       this.#registry.identity = this.#runner(request);
+      runner = this.#registry.identity?.subject ?? null;
     }
     let response: Record<string, JSONValue>;
     const crossing = new Map(this.#registry.entered);
@@ -837,7 +837,6 @@ class Socket {
       const calls = this.#registry.calls;
       const called = new Map(this.#registry.called);
       const reading = new Map(this.#registry.read);
-      const stepping = { ...this.#registry.stepped };
       const user = this.#session.user;
       const value = await this.#registry
         .mutation(name, jsonToConvex(Array.isArray(args) ? (args[0] ?? {}) : {}))
@@ -846,9 +845,11 @@ class Socket {
           this.#registry.keeping = false;
         });
       const spent = this.#store.spent;
-      if (own && name === "embedded:push") {
+      if (own && Socket.#pushing(name)) {
         const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
         const outcomes = Socket.#told(request, value);
+        if (name !== "embedded:push")
+          this.#registry.applied.push(Socket.#ran(request, runner, false));
         const carried = Reflect.get(Object(request), "carried") === true;
         for (const run of this.#registry.applied.splice(0)) {
           const outcome = run.counter === null ? null : (outcomes.get(run.counter) ?? null);
@@ -867,12 +868,6 @@ class Socket {
             calls: this.#registry.calls - calls,
             components: this.#components(called),
             crossed,
-            stepped: {
-              calls: this.#registry.stepped.calls - stepping.calls,
-              bytes: this.#registry.stepped.bytes - stepping.bytes,
-              read: this.#registry.stepped.read - stepping.read,
-              written: this.#registry.stepped.written - stepping.written,
-            },
             reads: this.#reads(reading),
             read: spent?.documentsRead ?? 0,
             bytes: spent?.bytesRead ?? 0,
@@ -918,9 +913,24 @@ class Socket {
     } catch (error) {
       const data: unknown = Reflect.get(Object(error), "data");
       const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
-      if (own && name === "embedded:push") {
+      if (own && Socket.#pushing(name)) {
         this.#crossings(request, this.#crossed(crossing));
-        this.#refuse(request, data);
+        if (name === "embedded:push") this.#refuse(request, data);
+        else {
+          const outcomes = Socket.#told(
+            request,
+            Reflect.get(Object(data), "embeddedAnswered") ?? null,
+          );
+          const run = Socket.#ran(request, runner, true);
+          this.applied.push({
+            seat: this.#seat,
+            ...run,
+            carried: Reflect.get(Object(request), "carried") === true,
+            outcome: run.counter === null ? null : (outcomes.get(run.counter) ?? null),
+            wrote: 0,
+            accounted: Socket.#accounted(request, run.counter),
+          });
+        }
       }
       response = {
         success: false,
@@ -1159,6 +1169,26 @@ class Socket {
           : convexToJson(Registry.value(Reflect.get(Object(data), "code") ?? null)),
       logged: this.logged,
     });
+  }
+
+  /** Whether `name` is a push: `embedded:push`, or a module's own transport
+   * (docs/spec/mutations/replay.yaml, Transport). */
+  static #pushing(name: string): boolean {
+    return (
+      name === "embedded:push" ||
+      (name.startsWith(`${Transport.MODULE}/`) && name.endsWith(`:${Transport.RUN}`))
+    );
+  }
+
+  /** The run a module's push made of its record, as `subject`; `undone` where its call failed. */
+  static #ran(request: unknown, subject: string | null, undone: boolean): Applied {
+    const record = Socket.#carried(request)[0];
+    return {
+      path: String(Reflect.get(Object(record), "n")),
+      counter: Number(Reflect.get(Object(record), "c")),
+      subject,
+      undone,
+    };
   }
 
   /** The records a push carries, in counter order. */

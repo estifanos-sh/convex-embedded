@@ -25,7 +25,7 @@ export class Transport {
   /** {@link TransportLaw} */
   static readonly READ = WIRE_SURFACE.read.argument;
   /** {@link Runs} */
-  static readonly RUN = "embeddedRun";
+  static readonly RUN = WIRE_SURFACE.run;
   /** {@link Rekeyed} */
   static readonly REKEY = "embeddedRekey";
 

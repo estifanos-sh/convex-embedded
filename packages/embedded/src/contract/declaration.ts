@@ -6,7 +6,9 @@ export const WIRE_DECLARATION = {
       pull: "embedded:pull",
       push: "embedded:push",
     },
+    /** docs/spec/mutations/replay.yaml, Transport */
     transport: "_embedded/transport",
+    run: "embeddedRun",
     /** docs/spec/sync/pages.yaml, Transport */
     read: { module: "_embedded/read", argument: "embeddedRead", args: "args" },
     recordTag: "embedded-record:",

@@ -1,4 +1,7 @@
-use storage::{CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
+use storage::{
+    CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_TRANSPORT_MODULE,
+    WIRE_TRANSPORT_RUN,
+};
 
 use crate::{
     ConvexArgs, RemoteError, RemoteResult,
@@ -13,6 +16,14 @@ pub(crate) fn pull_function() -> RemoteResult<RemoteFunction> {
 
 pub(crate) fn push_function() -> RemoteResult<RemoteFunction> {
     RemoteFunction::parse(WIRE_ENDPOINT_PUSH)
+}
+
+/// docs/spec/mutations/replay.yaml, Transport
+pub(crate) fn run_function(function: &str) -> RemoteResult<RemoteFunction> {
+    let module = function
+        .split_once(':')
+        .map_or(function, |(module, _)| module);
+    RemoteFunction::parse(&[WIRE_TRANSPORT_MODULE, "/", module, ":", WIRE_TRANSPORT_RUN].concat())
 }
 
 /// docs/spec/sync/drift.yaml, Diverged; docs/spec/sync/reset.md, Denied

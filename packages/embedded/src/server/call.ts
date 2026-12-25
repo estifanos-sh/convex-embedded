@@ -1,10 +1,5 @@
-import { ConvexError, type Value } from "convex/values";
-import {
-  type GenericDataModel,
-  type GenericDocument,
-  type GenericMutationCtx,
-  getFunctionName,
-} from "convex/server";
+import type { Value } from "convex/values";
+import type { GenericDataModel, GenericDocument, GenericMutationCtx } from "convex/server";
 
 import { ReplicaWriter } from "../component/replicawriter";
 import { Loaded } from "../component/loaded";
@@ -20,7 +15,7 @@ import { Hex } from "../lib/digest";
 import { Reader } from "../lib/reader";
 import { readEntry } from "../lib/sealed";
 import { Seal } from "../lib/seal";
-import { hostedError, inadmissible, limited } from "../lib/error";
+import { hostedError, inadmissible, limited, unwound, vouched } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
@@ -40,19 +35,15 @@ import {
   type Final,
   type Granted,
   type HandedRow,
-  type Judgment,
   type Push,
   preparedCrossing,
-  routedAnswerCrossing,
+  type Judgment,
   type PushAnswer,
   type Pushed,
   type RecordAnswer,
   type Step,
   type Stepped,
   type Submission,
-  type Thrown,
-  type Routed,
-  routedCrossing,
   steppedCrossing,
 } from "./batch";
 import { Unfiled } from "../component/unfiled";
@@ -64,7 +55,6 @@ import { Inserts } from "./inserts";
 import type { Installation } from "./installation";
 import { Lineages } from "./lineage";
 import { Paged } from "./paged";
-import { Nest } from "./nest";
 import { Principal } from "./principal";
 import { ensureReplicated, unplaced } from "./query";
 import { Cells } from "../lib/cells";
@@ -76,7 +66,6 @@ import { Session } from "./session";
 import { Snapped } from "./snapped";
 import { Settle } from "./settle";
 import { disclosedOf, entryOf, valueOf } from "./settles";
-import { Transport } from "./transport";
 import type {
   Born,
   Collected,
@@ -90,6 +79,7 @@ import type { Aliased, FieldRef, Shared } from "../../../../docs/spec/fields/lin
 import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type {
+  Answered as AnsweredLaw,
   Batch as BatchLaw,
   Refused as RefusedLaw,
   Resent as ResentLaw,
@@ -103,12 +93,7 @@ import type { Session as SessionLaw } from "../../../../docs/spec/mutations/admi
 const PUSH = "embedded:push";
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Run = NonNullable<Crossable["run"]>;
-/** {@link Hold} */
-type Ran =
-  | { readonly kind: "answered"; readonly answer: PushAnswer }
-  | { readonly kind: "failed"; readonly error: unknown }
-  | { readonly kind: "thrown"; readonly thrown: Thrown }
-  | { readonly kind: "judged"; readonly judgment: Judgment; readonly admission?: Value };
+type Told = Extract<Judgment, { kind: "told" }>["told"];
 /** {@link SessionLaw} */
 type Caller =
   | { readonly kind: "unread" }
@@ -146,29 +131,14 @@ export class Call {
     });
   }
 
-  /** {@link Hold}, {@link BatchLaw} */
-  static async push(ctx: Ctx, request: Push, installation: Installation): Promise<PushAnswer> {
-    const { call, record, ran } = await Call.#route(ctx, request, installation);
-    switch (ran?.kind) {
-      case "answered":
-        return ran.answer;
-      case "failed":
-        throw ran.error;
-      case "thrown":
-      case "judged":
-      case undefined:
-        return await call.#file(record, ran);
-    }
-  }
-
-  /** {@link Hold}, {@link RefusedLaw} */
-  static async #route(
+  /** {@link Hold}, {@link BatchLaw}, {@link RefusedLaw} */
+  static async push(
     ctx: Ctx,
     request: Push,
     installation: Installation,
-  ): Promise<{ readonly call: Call; readonly record?: Crossable; readonly ran?: Ran }> {
-    const { records: sent, ...push } = request;
-    const [pushed] = sent;
+    replaying: ReadonlyMap<string, Replays>,
+  ): Promise<PushAnswer> {
+    const [pushed] = request.records;
     // docs/spec/mutations/admission.yaml, Session
     const reads =
       request.partition !== undefined ||
@@ -177,93 +147,23 @@ export class Call {
       request.succeeds !== undefined ||
       pushed?.roots !== undefined;
     const opened = reads ? await Session.open(ctx) : new Session(undefined);
-    const session = opened.read;
-    const call = new Call(opened.served(ctx), opened, request, installation);
+    const served = opened.served(ctx);
+    const call = new Call(served, opened, request, installation);
     const principal = reads ? await call.#principal() : undefined;
-    if (pushed === undefined) return { call };
+    if (pushed === undefined) return await call.#file();
     const record = await call.#record(pushed, principal);
     if (
       record.unrun !== undefined ||
       unplaced(installation.manifest, pushed.functionName, "mutation") !== undefined
     )
-      return { call, record };
-    const ran = await Call.#nest(
-      ctx,
-      installation,
-      new Transport(new Transport(pushed.functionName).module).run,
-      { push, record, ...(session === undefined ? {} : { session }), token: Nest.token() },
-    );
-    return { call, record, ran };
-  }
-
-  /** {@link Hold} */
-  static async #nest(
-    this: void,
-    ctx: Ctx,
-    installation: Installation,
-    transport: Transport["run"],
-    routed: Routed,
-  ): Promise<Ran> {
-    const carried = { [Transport.FIELD]: routedCrossing.encode(routed) };
-    const size = DocumentSize.value([carried]);
-    if (size > LIMITS.functionArgumentBytes) {
-      const error = inadmissible(
-        "limitExceeded",
-        Limit.arguments(getFunctionName(transport), size),
+      return await call.#file(record);
+    // docs/spec/mutations/replay.yaml, Transport
+    if (!replaying.has(pushed.functionName))
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `a push's call runs no mutation ${pushed.functionName}`,
       );
-      return { kind: "failed", error };
-    }
-    const { push } = routed;
-    try {
-      const answer = routedAnswerCrossing.decode(
-        await ctx.runMutation(transport, carried, {
-          transactionLimits: await new Meter(ctx).residual(
-            Meter.file(
-              { epoch: push.epoch !== null, answered: push.acked >= 0 },
-              installation.loads.context(Meter.module(installation.component.fields.push)),
-            ),
-          ),
-        }),
-      );
-      return { kind: "answered", answer };
-    } catch (error) {
-      const parted = decodeValue(Nest.parted(error, routed.token));
-      const unfiled = parted === undefined ? undefined : Unfiled.decode(new ConvexError(parted));
-      if (unfiled?.kind === "judged") return unfiled;
-      if (unfiled?.kind === "thrown") return { kind: "thrown", thrown: unfiled.thrown };
-      const limit = await Runs.limit(new Meter(ctx), error);
-      if (limit === undefined) return { kind: "failed", error };
-      return { kind: "judged", judgment: { kind: "refused", error: Runs.limited(limit) } };
-    }
-  }
-
-  /** {@link Hold} */
-  static async routed(
-    ctx: Ctx,
-    carried: unknown,
-    replaying: ReadonlyMap<string, Replays>,
-  ): Promise<PushAnswer> {
-    const { push, record, session, token } = routedCrossing.decode(carried);
-    const opened = new Session(session);
-    const served = opened.served(ctx);
-    const target = replaying.get(record.pushed.functionName);
-    if (target === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "a push routed a mutation its module lacks");
-    const call = new Call(
-      served,
-      opened,
-      { ...push, records: [record.pushed] },
-      target.installation,
-    );
-    if (session !== undefined) await call.#principal();
-    return await call.#pass(record, new Runs(served, replaying)).catch(async (error: unknown) => {
-      const kind = Unfiled.decode(error)?.kind;
-      if ((kind === "judged" || kind === "thrown") && error instanceof ConvexError)
-        throw Nest.part(token, error.data);
-      const limit = await Runs.limit(new Meter(served), error);
-      if (limit === undefined) throw error;
-      throw Nest.part(token, Runs.past(limit).data);
-    });
+    return await call.#pass(record, new Runs(served, replaying));
   }
 
   /** {@link SessionLaw} */
@@ -310,26 +210,29 @@ export class Call {
   }
 
   /** {@link Hold}, {@link ResentLaw} */
-  async #file(record?: Crossable, run?: Run): Promise<PushAnswer> {
+  async #file(record?: Crossable): Promise<PushAnswer> {
     // docs/spec/mutations/admission.yaml, Session
     await this.#principal();
-    // docs/spec/fields/log.yaml, Prepared
-    const pushes = run?.kind === "thrown" ? this.request.records : [];
-    const handed = await this.#imaged(await this.#crossing(), pushes);
-    const crossed = await this.#cross({
-      ...this.#take(handed, pushes).args,
-      records: record === undefined ? [] : [run === undefined ? record : { ...record, run }],
-    });
+    const { args } = this.#take(new Handed(await this.#crossing()), []);
+    return await this.#filed(
+      await this.#cross({ ...args, records: record === undefined ? [] : [record] }),
+    );
+  }
+
+  /** {@link Hold} */
+  async #filed(crossed: CrossAnswer): Promise<PushAnswer> {
     await this.#enter(crossed.final);
     return await this.#answers(crossed);
   }
 
   async #cross(crossing: CrossingArgs): Promise<CrossAnswer> {
     Call.#budgeted(crossing);
-    const crossed: CrossReply = await this.#guarded.runMutation(
-      this.installation.component.fields.push,
-      { request: crossing },
-    );
+    const crossed: CrossReply = await this.#guarded
+      .runMutation(this.installation.component.fields.push, { request: crossing })
+      .catch((error: unknown) => {
+        // docs/spec/errors/codes.yaml, Forged
+        throw vouched(error);
+      });
     if ("embeddedUnfiled" in crossed) {
       const unfiled = Unfiled.decode(crossed);
       if (unfiled === undefined)
@@ -345,44 +248,93 @@ export class Call {
   async #pass(record: Crossable, runs: Runs): Promise<PushAnswer> {
     const { pushed } = record;
     const asked = await this.#crossing();
-    let imaged: Promise<Handed> | undefined;
-    const image = async () => await (imaged ??= this.#imaged(asked, [pushed]));
-    const fielded = this.#framings(this.#fields(pushed));
-    const stepped = await this.#step(asked, image, record, runs);
-    const handed = this.#take(await image(), [pushed]);
-    if (
-      stepped.kind === "thrown" &&
-      (stepped.wrote || stepped.thrown.error.code === "EMBEDDED_INADMISSIBLE")
-    )
-      throw Unfiled.encode(stepped);
-    const run: Run =
-      stepped.kind === "thrown"
-        ? { kind: "thrown", thrown: stepped.thrown }
-        : await this.#submitted(fielded, stepped.ran, stepped.wrote);
-    const size = handed.bytes + DocumentSize.value([{ ...record, run }]);
-    if (size > LIMITS.functionArgumentBytes)
-      throw Unfiled.encode({
-        kind: "judged",
-        judgment: {
-          kind: "refused",
-          error: Runs.limited(Limit.arguments(pushed.functionName, size)),
-        },
-      });
-    const crossed = await this.#cross({ ...handed.args, records: [{ ...record, run }] });
-    await this.#enter(
-      crossed.final,
-      stepped.kind === "ran" && crossed.final.filed > 0 ? stepped.ran : undefined,
-    );
-    return await this.#answers(crossed);
+    try {
+      // docs/spec/fields/log.yaml, Snapshot
+      const image = await this.#imaged(asked, [pushed]);
+      const fielded = this.#framings(this.#fields(pushed));
+      const stepped = await this.#step(asked, image, record, runs);
+      if (stepped.kind === "prepared") return await this.#filed(stepped.crossed);
+      const handed = this.#take(image, [pushed]);
+      const run: Run =
+        stepped.kind === "thrown"
+          ? { kind: "thrown", thrown: stepped.thrown }
+          : await this.#submitted(fielded, stepped.ran);
+      const size = handed.bytes + DocumentSize.value([{ ...record, run }]);
+      if (size > LIMITS.functionArgumentBytes)
+        throw Runs.past(Limit.arguments(pushed.functionName, size));
+      const crossed = await this.#cross({ ...handed.args, records: [{ ...record, run }] });
+      if (!crossed.final.applied) {
+        const [answered] = crossed.answers;
+        if (answered === undefined)
+          throw hostedError("EMBEDDED_INVARIANT", "a record's crossing answered nothing");
+        const { outcome, readyThrough, clock, reseal } = answered;
+        throw Call.#told({
+          outcome,
+          readyThrough,
+          ...(clock === undefined ? {} : { clock }),
+          ...(reseal === undefined ? {} : { reseal }),
+        });
+      }
+      await this.#enter(crossed.final, stepped.kind === "ran" ? stepped.ran : undefined);
+      return await this.#answers(crossed);
+    } catch (error) {
+      const judgment = await this.#judged(error);
+      if (judgment === undefined) throw error;
+      throw this.#failed(pushed, judgment);
+    }
+  }
+
+  /** {@link RefusedLaw} */
+  async #judged(error: unknown): Promise<Judgment | undefined> {
+    const unfiled = Unfiled.decode(error);
+    if (unfiled !== undefined) return unfiled.kind === "judged" ? unfiled.judgment : undefined;
+    const limit = await Runs.limit(new Meter(this.ctx), error);
+    return limit === undefined ? undefined : { kind: "refused", error: Runs.limited(limit) };
+  }
+
+  /** {@link RefusedLaw} */
+  static #told(this: void, told: Told): ReturnType<typeof Unfiled.encode> {
+    return Unfiled.encode({ kind: "judged", judgment: { kind: "told", told } });
+  }
+
+  /** {@link RefusedLaw}, {@link AnsweredLaw} */
+  #failed(pushed: Pushed, judgment: Judgment) {
+    const carried = this.request.carried === true;
+    if (judgment.kind === "refused")
+      return unwound(
+        { embeddedFailed: carried ? { code: judgment.error.code, reason: "" } : judgment.error },
+        "embeddedFailed",
+      );
+    const { outcome, readyThrough, clock, reseal } = judgment.told;
+    const answer: PushAnswer = {
+      answers: [
+        encodeAnswer(
+          {
+            outcome,
+            readyThrough,
+            rows: [],
+            ...(clock === undefined || carried ? {} : { clock }),
+            ...(reseal === undefined || carried ? {} : { reseal }),
+          },
+          pushed.counter,
+        ),
+      ],
+      ...(outcome === "unbound" ? { unbound: true as const } : {}),
+      trace: { segments: [], read: 0, written: 0, contexts: 0 },
+    };
+    return unwound({ embeddedAnswered: answer }, "embeddedAnswered");
   }
 
   /** {@link Hold}, {@link ResentLaw} */
   async #step(
     crossing: CrossingArgs,
-    image: () => Promise<Handed>,
+    image: Handed,
     record: Crossable,
     runs: Runs,
-  ): Promise<Exclude<Handled, { kind: "prepare" }>> {
+  ): Promise<
+    | Exclude<Handled, { kind: "prepare" }>
+    | { readonly kind: "prepared"; readonly crossed: CrossAnswer }
+  > {
     const { pushed } = record;
     if (pushed.prepared !== true) {
       const first = await runs.run(Runs.step(crossing, pushed), this.#snapped);
@@ -390,8 +342,12 @@ export class Call {
     }
     let prepared: Step["prepared"];
     try {
-      const { args } = this.#take(await image(), [pushed]);
-      await this.#cross({ ...args, records: [{ ...record, run: { kind: "prepare" } }] });
+      const { args } = this.#take(image, [pushed]);
+      // docs/spec/sync/push.yaml, Refused
+      return {
+        kind: "prepared",
+        crossed: await this.#cross({ ...args, records: [{ ...record, run: { kind: "prepare" } }] }),
+      };
     } catch (error) {
       const first = Unfiled.decode(error);
       if (first?.kind !== "prepared") throw error;
@@ -404,17 +360,12 @@ export class Call {
   }
 
   /** {@link Hold} */
-  async #submitted(
-    fielded: Rows<ReadonlyMap<string, true>>,
-    stepped: Stepped,
-    wrote: boolean,
-  ): Promise<Run> {
-    const { owed, wrote: _wrote, refiled: _refiled, ...filed } = stepped;
+  async #submitted(fielded: Rows<ReadonlyMap<string, true>>, stepped: Stepped): Promise<Run> {
+    const { owed, refiled: _refiled, ...filed } = stepped;
     const owing = await this.#owing(fielded, owed);
     return {
       kind: "ran",
       ran: steppedCrossing.encode({ ...filed, ...(owing.length === 0 ? {} : { owing }) }),
-      wrote,
     };
   }
 
@@ -746,7 +697,7 @@ export class Call {
       (this.session.asked || Call.#tells(crossed)) &&
       (await this.#principal())?.key !== crossed.identity
     )
-      throw Unfiled.encode({ kind: "judged", judgment: { kind: "again" } });
+      throw Call.#told({ outcome: "unbound", readyThrough: -1 });
     const asked = request.asked ?? [];
     const mints: Map<string, string>[] = [];
     const born: { table: string; rowId: string }[] = [];

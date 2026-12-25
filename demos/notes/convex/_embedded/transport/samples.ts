@@ -18,5 +18,3 @@ const $transports = new Transports($app, "samples").register([
 ]);
 
 export const { appended, filled, lock, malformed, oversized, roundTrip, workspace } = $transports;
-
-export const embeddedRun = new Transports($app, "samples").runs();

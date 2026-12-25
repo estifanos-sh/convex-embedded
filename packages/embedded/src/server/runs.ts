@@ -27,8 +27,8 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
 /** {@link Hold}, docs/spec/fields/sealed.yaml, Rooted */
 export type Ran =
   | { readonly kind: "prepare" }
-  | { readonly kind: "ran"; readonly ran: Stepped; readonly wrote: boolean }
-  | { readonly kind: "thrown"; readonly thrown: Thrown; readonly wrote: boolean };
+  | { readonly kind: "ran"; readonly ran: Stepped }
+  | { readonly kind: "thrown"; readonly thrown: Thrown };
 
 /** {@link RunsLaw}, {@link Hold} */
 export class Runs {
@@ -84,7 +84,6 @@ export class Runs {
       new Transport(step.functionName).spelled,
     );
     const standing = await ctx.meta.getTransactionMetrics();
-    const wrote = async (): Promise<boolean> => await Runs.#wrote(ctx, standing);
     const { pushed, functionName, args } = step;
     const roots = pushed.roots?.length ?? 0;
     const reserve = Runs.#reserve(step, functionName, args, roots, target.installation);
@@ -93,17 +92,13 @@ export class Runs {
     try {
       const ran = await target.replay(guarded, step.args, step, opened, snapped);
       await Runs.#held(ctx, standing, reserve, crossing);
-      return {
-        kind: "ran",
-        ran,
-        wrote: ran.wrote || (await wrote()),
-      };
+      return { kind: "ran", ran };
     } catch (error) {
       const unfiled = Unfiled.decode(error);
       try {
         if (unfiled?.kind !== "thrown") throw error;
         await Runs.#held(ctx, standing, reserve, crossing);
-        return { ...unfiled, wrote: unfiled.wrote || (await wrote()) };
+        return unfiled;
       } catch (error) {
         if (Unfiled.decode(error) !== undefined) throw error;
         // docs/spec/runtime/limits/transactions.yaml, Started
@@ -114,15 +109,6 @@ export class Runs {
         });
       }
     }
-  }
-
-  /** docs/spec/sync/push.yaml, Refused */
-  static async #wrote(this: void, ctx: Ctx, standing: TransactionMetrics): Promise<boolean> {
-    const { documentsWritten, functionsScheduled } = await ctx.meta.getTransactionMetrics();
-    return (
-      documentsWritten.used > standing.documentsWritten.used ||
-      functionsScheduled.used > standing.functionsScheduled.used
-    );
   }
 
   /** {@link Guarded}, {@link Started} */

@@ -768,8 +768,6 @@ export type Owed = {
 export type Submission = Infer<ReturnType<typeof steppedValidator>>;
 export type Stepped = Submission & {
   readonly owed: readonly Owed[];
-  /** docs/spec/sync/push.yaml, Refused */
-  readonly wrote: boolean;
 };
 /** {@link Hold} */
 export const steppedCrossing = new Crossed(steppedValidator);
@@ -801,18 +799,19 @@ export const thrownValidator = () =>
   });
 export type Thrown = Infer<ReturnType<typeof thrownValidator>>;
 
-/** {@link Hold} */
+/** {@link Hold}, docs/spec/sync/push.yaml, Refused */
 export const judgmentValidator = () =>
   v.union(
-    v.object({ kind: v.literal("stale") }),
     v.object({
       kind: v.literal("refused"),
       error: errorValidator(),
       held: v.optional(v.array(heldAnswerValidator())),
     }),
-    v.object({ kind: v.literal("again") }),
-    /** docs/spec/sync/keys.yaml, Resealed */
-    v.object({ kind: v.literal("reseal"), reseal: v.array(resealValidator()) }),
+    /** docs/spec/sync/push.yaml, Refused */
+    v.object({
+      kind: v.literal("told"),
+      told: answerValidator().pick("outcome", "readyThrough", "clock", "reseal"),
+    }),
   );
 export type Judgment = Infer<ReturnType<typeof judgmentValidator>>;
 
@@ -820,12 +819,8 @@ export type Judgment = Infer<ReturnType<typeof judgmentValidator>>;
 export const unfiledValidator = () =>
   v.union(
     v.object({ kind: v.literal("prepared"), step: v.any() }),
-    v.object({ kind: v.literal("thrown"), thrown: thrownValidator(), wrote: v.boolean() }),
-    v.object({
-      kind: v.literal("judged"),
-      judgment: judgmentValidator(),
-      admission: v.optional(v.any()),
-    }),
+    v.object({ kind: v.literal("thrown"), thrown: thrownValidator() }),
+    v.object({ kind: v.literal("judged"), judgment: judgmentValidator() }),
   );
 export type Unfile = Infer<ReturnType<typeof unfiledValidator>>;
 /** {@link Hold} */
@@ -834,14 +829,9 @@ export const unfiledCrossing = new Crossed(unfiledValidator);
 /** {@link Hold}, docs/spec/sync/push.yaml, Refused, Resent */
 export const runValidator = () =>
   v.union(
-    v.object({ kind: v.literal("ran"), ran: v.any(), wrote: v.boolean() }),
+    v.object({ kind: v.literal("ran"), ran: v.any() }),
     v.object({ kind: v.literal("prepare") }),
     v.object({ kind: v.literal("thrown"), thrown: thrownValidator() }),
-    v.object({
-      kind: v.literal("judged"),
-      judgment: judgmentValidator(),
-      admission: v.optional(v.any()),
-    }),
   );
 
 /** {@link Hold} */
@@ -867,7 +857,8 @@ export type CrossingArgs = Infer<ReturnType<typeof crossingValidator>>;
 export const finalValidator = () =>
   v.object({
     ...patchValidator().fields,
-    filed: v.number(),
+    /** docs/spec/sync/push.yaml, Refused */
+    applied: v.boolean(),
     entered: pagedValidator(enteredValidator()),
     /** docs/spec/sync/peers.yaml, Housed */
     units: v.array(writtenValidator()),

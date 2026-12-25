@@ -126,31 +126,18 @@ Carried:
 
 Replay:
   rule: >-
-    A push makes no admit: its one crossing, inside its record's nested call after the handler
+    A push makes no admit: its one crossing, after the handler
     (fields/log.yaml, Hold), reads the admission row and settles in the same call, so a push makes
     one component call, two for a record prepared first (one preparing it before its run, one
-    filing it after) or one its crossing judged it will not file as ran (fields/log.yaml, Hold),
-    and three for a prepared-first record
-    whose filing crossing refuses it (preparing, the attempted settle rolled back with its run, and
-    the refusal crossing: sync/push.yaml, Refused), and its
-    record's run holds the crossing after it back besides its own settle, a prepared-first run's
-    limits leaving out what its preparing crossing spent,
+    filing it after), and its record's run holds the crossing after it back besides its own
+    settle, a prepared-first run's limits leaving out what its preparing crossing spent,
     since a rollback restores no read, range or schedule the run spent, so the crossing never
     crosses a limit its handler's run was let spend. The crossing pays once the component's load, the stamp of a
     push naming no epoch (the deployment's first), the one row holding the stamp and the epoch, the
     replica's admission row and bind (mutations/admission.yaml, Bound), a replica admitted before
     bound by its admission row alone, a new one by its root's last ancestry row, and the answers the
-    push asked again (mutations/admission.yaml, Asked); the refusal
-    crossing, after the attempted settle threw, is a call of the module it loaded, which spends that
-    module's context again as it starts (Guarded), within what the push holds back for the settle
-    (`settleIndexRanges`, the component's context, the settle's own range, and the admission row's
-    reread and its range, since the first crossing's rollback took its read's result with it:
-    mutations/replay.yaml, Held), the stamp and the bind standing in the same transaction: of the
-    replica's rows it reads its admission row and, for a new replica, its root's last ancestry row, which it files the replica beside, the row holding its prefix (fields/ids.yaml, Prefix) and the newest claim of its writer (mutations/admission.yaml, Marked), both within the settles a new replica's prediction adds, and a field's capability check reads the secret. The
-    record's handler runs as one nested call whose `transactionLimits` leave what filing that
-    call's judgment outside it costs, a crossing of its own (fields/log.yaml, Hold): the `fields`
-    module's load, the admit and a settle, past the one read the call's transaction counts past its
-    cap; and before the crossing after its run, ran or thrown, the push holds the run to the
+    push asked again (mutations/admission.yaml, Asked); of the
+    replica's rows it reads its admission row and, for a new replica, its root's last ancestry row, which it files the replica beside, the row holding its prefix (fields/ids.yaml, Prefix) and the newest claim of its writer (mutations/admission.yaml, Marked), both within the settles a new replica's prediction adds, and a field's capability check reads the secret. And before the crossing after its run, ran or thrown, the push holds the run to the
     device's prediction (Predicted), the one rule both ports hold
     (`crates/kernel/src/handlers/meter.rs`, `replays`; `packages/embedded/src/component/meter.ts`,
     `Meter.replays`): a run whose spend with it passes a Convex limit is judged refused
@@ -162,8 +149,10 @@ Replay:
     share of Convex's reads holds (`bytesRead / indexRanges`) for each: the deployment for each
     root the push carries, the device for each audience whose root an insert of its run carries
     (an audience row it inserted and roots, or the caller's membership it inserted of a row no root
-    of the device names), once an audience however many of its memberships the run inserted. So a record crossing a limit, its handler's throw, the user
-    timeout or memory exhausted settles refused, archived `rejected`, never retried
+    of the device names), once an audience however many of its memberships the run inserted. So a record crossing a limit, or whose handler throws, is refused (sync/push.yaml,
+    Refused), archived `rejected`, and one the user timeout or memory exhaustion ends fails untyped
+    (sync/push.yaml, Resent) and is refused `EMBEDDED_REJECTED`, never `limitExceeded`: no error
+    of it reaches the push, and a production client is told no message
     (mutations/replay.yaml, Run). The
     handler's call holds back the one read of each row the push writes after it, its held rows'
     once the record is not pure and the rows whose plain writes its seats carry
@@ -214,7 +203,7 @@ Replay:
     endpoint's own module context Convex adds to the transaction as the push starts, before the
     record, as the build counted it. The device's prediction (Predicted) holds the same terms: the
     push's context, the admit, the record's call's load, the replay's settle and the refusal's, the
-    crossing that files a rolled run's judgment, its
+    crossing that files a refusal, held back though a later call now files it, its
     log, a row's once a record however often its run writes it, each insert's lineage, a field's
     log row, and a mixed record's inline settle of its row, so it never admits a record
     the deployment refuses.

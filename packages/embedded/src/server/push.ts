@@ -20,6 +20,7 @@ import {
   redacted,
   replicaRefused,
   sealedSince,
+  unmade,
 } from "../lib/error";
 import {
   contractValidator,
@@ -34,6 +35,7 @@ import {
   sentPushValidator,
 } from "./batch";
 import type { Installation } from "./installation";
+import type { Replays } from "./replays";
 import { Lineages } from "./lineage";
 import { Settles } from "./settles";
 import { ensureReplicated } from "./query";
@@ -180,7 +182,10 @@ export class Push {
     Promise<PushAnswer | UploadAnswer | Kept | OpenAnswer | null>
   >;
 
-  constructor(private readonly installation: Installation) {
+  constructor(
+    private readonly installation: Installation,
+    private readonly replaying: ReadonlyMap<string, Replays> = new Map(),
+  ) {
     this.mutation = mutationGeneric({
       get args() {
         return { request: pushRequestValidator() };
@@ -211,8 +216,20 @@ export class Push {
     });
   }
 
+  /** {@link ReplayTransport} */
+  records(
+    module: string,
+  ): RegisteredMutation<"public", { request: SentPush }, Promise<PushAnswer>> {
+    return mutationGeneric({
+      get args() {
+        return { request: sentPushValidator() };
+      },
+      handler: async (ctx, { request }) => await this.push(ctx, request, module),
+    });
+  }
+
   /** {@link CarriedLaw}, {@link Batch} */
-  private async push(ctx: Ctx, sent: SentPush): Promise<PushAnswer> {
+  private async push(ctx: Ctx, sent: SentPush, module?: string): Promise<PushAnswer> {
     wireContractId(sent.contract);
     const request = decodeSentPush(sent);
     if (
@@ -224,7 +241,23 @@ export class Push {
     if (request.records.length > 1)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A push call carries one record.");
     if (request.carried === true) Push.#carried(request);
-    return await Call.push(ctx, request, this.installation);
+    // docs/spec/mutations/replay.yaml, Transport
+    const [pushed] = request.records;
+    if (
+      module !== undefined &&
+      (pushed === undefined ||
+        request.asked !== undefined ||
+        new Transport(pushed.functionName).module !== module)
+    )
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "A module's transport takes one record of its own module, and asks nothing.",
+      );
+    try {
+      return await Call.push(ctx, request, this.installation, this.replaying);
+    } catch (error) {
+      throw unmade(error);
+    }
   }
 
   /** {@link Members} */

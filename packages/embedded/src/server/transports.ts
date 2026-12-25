@@ -1,10 +1,7 @@
 import { Loaded } from "../component/loaded";
 import {
-  internalMutationGeneric,
   internalQueryGeneric,
   queryGeneric,
-  type GenericDataModel,
-  type GenericMutationCtx,
   type RegisteredMutation,
   type RegisteredQuery,
 } from "convex/server";
@@ -14,8 +11,7 @@ import { EmbeddedDefinitionError, hostedError, inadmissible } from "../lib/error
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
-import { routedAnswerCrossing } from "./batch";
-import { Call } from "./call";
+import { Push } from "./push";
 import { Evaluation } from "./evaluation";
 import { Meter } from "../component/meter";
 import { worded, validateJson } from "../client/validate";
@@ -38,8 +34,6 @@ import type {
   Transport as ReplayTransport,
   Stale,
 } from "../../../../docs/spec/mutations/replay.yaml";
-
-type Ctx = GenericMutationCtx<GenericDataModel>;
 
 type Carried<Function> = Function extends { isMutation: true }
   ? RegisteredMutation<"internal", Record<string, unknown>, unknown>
@@ -131,7 +125,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
   }
 
   /** {@link ReplayTransport} */
-  runs(): RegisteredMutation<"internal", Record<string, unknown>, unknown> {
+  runs(): ReturnType<Push["records"]> {
     if (Object.hasOwn(this.app, Transport.RUN))
       throw new EmbeddedDefinitionError(`${this.module}:${Transport.RUN} is reserved.`);
     const replaying = new Map(
@@ -151,14 +145,12 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           : [];
       }),
     );
-    return internalMutationGeneric({
-      get args() {
-        return { [Transport.FIELD]: v.any() };
-      },
-      handler: async (ctx: Ctx, { [Transport.FIELD]: carried }: Record<string, unknown>) => {
-        return routedAnswerCrossing.encode(await Call.routed(ctx, carried, replaying));
-      },
-    });
+    const [first] = replaying.values();
+    if (first === undefined)
+      throw new EmbeddedDefinitionError(`${this.module} has no replicated mutation to run.`);
+    const run = new Push(first.installation, replaying).records(this.module);
+    Object.assign(run, { __embeddedPlacement: "transport" });
+    return run;
   }
 
   static #registered(

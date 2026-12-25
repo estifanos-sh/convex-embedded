@@ -10,5 +10,3 @@ export const experimental_reuseContext = true;
 const $transports = new Transports($app, "people").register(["me", "name"]);
 
 export const { me, name } = $transports;
-
-export const embeddedRun = new Transports($app, "people").runs();

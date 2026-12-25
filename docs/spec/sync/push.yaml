@@ -120,7 +120,7 @@ Answered:
     never its reserved field (runtime/schema.yaml, Versioned). The answer
     names each insert's hosted id by place, `null` for one the run did not make, which the device
     binds its minted ids to, and its effects lists only where non-empty, paged as Sent
-    pages its lists. It names the verdict of each field held as chunks, which its push judged, and no logged field's, whose value the settle decides and the device takes from the field's feed (fields/merge.yaml, Verdicts; fields/log.yaml, Feed).
+    pages its lists. It names the verdict of each field held as chunks, which its push judged, and no logged field's, whose value the settle decides and the device takes from the field's feed (fields/merge.yaml, Verdicts; fields/log.yaml, Feed). A call that must keep nothing its handler wrote fails with this answer in its error's data (Refused), and the device takes it as it takes any.
   from:
     [
       Sent,
@@ -135,38 +135,29 @@ Refused:
   rule: >-
     Every record's outcome is filed by the deployment in counter order, so counters stay spent in
     order on both sides (mutations/admission.yaml, Counter; Behind). The push runs its record's
-    handler in one nested `ctx.runMutation`, Convex's subtransaction, the handler's return
-    validator among the nested call's work, since Convex commits a subtransaction before it checks
-    `returns`. The push's crossings, what rolls the nested call back and where its judgment is filed
-    are fields/log.yaml, Hold. A handler that throws having written nothing but patches, which wait
-    for the crossing, is filed refused inside the nested call; one that wrote what no crossing holds
-    back (an insert, a delete, a schedule or its cancel, a file, a nested call), or that met a
-    limit, is undone with the nested call and filed refused outside it. A patch that the schema, a
-    document limit or a field limit refuses throws where the handler makes it, as Convex's does;
-    what an admitted patch writes still waits for the crossing. A handler whose query, range read or
-    nested call flushes the patches it held for the crossing has written them. A handler's throw is
-    filed refused only for its writer's next counter run on the deployment's arguments
-    (mutations/replay.yaml, Admitted), so no handler's throw on a stale view is filed. The nested
-    call's limits keep back every crossing after the handler, the attempted settle's reads and
-    answers and the refusal crossing's costs alike, for its rollback undoes the handler's writes and
-    schedules, not the reads, ranges and schedules they spent; a prepared-first record's limits also
-    leave out what its preparing crossing spent. Every throw returns to the push: an
-    application error, a Convex limit, the user timeout and running out of memory alike, for Convex
-    runs a nested call in an isolate of its own (`SUBFUNCTIONS_IN_SAME_ISOLATE`, off by default) and
-    hands its caller each of those as an error it can catch. The reads of a failed nested call stay
-    in the push's read set and count against its limits, and so do the functions it scheduled and
-    their arguments' bytes, which Convex's rollback of a subtransaction does not restore, so the
-    push hands the call `transactionLimits` that keep back what filing a refusal costs: its writer's
-    receipt and admission, and the functions and arguments bytes filing schedules: a collection pass
-    a refusal schedules for rows gone (runtime/limits/transactions.yaml). The push then files the
-    refusal on the record's receipt (its first error, `EMBEDDED_REJECTED` with the error's reason
-    and data, or `EMBEDDED_INADMISSIBLE` `limitExceeded`), spends its counter and answers it. A
-    record past the argument bound goes as a stub (counter, clock, mutation, size and seed), which
-    the push files refused `limitExceeded` the same way. A failure Convex makes uncatchable fails
-    the call untyped, and Resent decides what goes again: a nested system timeout, a system table's
-    write limit or an internal error closes the socket 1011; the push's own 15 s system timeout,
-    which keeps running while the push waits on its nested call, answers the call an error result,
-    and Convex runs the next call; a conflict past Convex's retries closes the socket 1013.
+    handler in its own transaction (mutations/replay.yaml, Transport), its return validator among
+    that work, and a refusal files nothing in the call that judges it. A handler that throws still
+    crosses to be judged (fields/log.yaml, Hold), for a throw is a refusal only for its writer's
+    next counter run on the deployment's arguments (mutations/replay.yaml, Admitted), so no
+    handler's throw on a stale view is one. A refused record fails its call with its refusal in the
+    error's data: its first error, `EMBEDDED_REJECTED` with the error's reason and data, or
+    `EMBEDDED_INADMISSIBLE` `limitExceeded` for a Convex limit its run or its crossing met.
+    Convex keeps nothing of a failed call, and the error's message is fixed, so no log holds its
+    data. A patch that the schema, a document limit or a field limit refuses throws where the
+    handler makes it, as Convex's does; what an admitted patch writes waits for the crossing. So
+    does every other judgment of a record whose handler ran fail its call, the answer a push would
+    give in the error's data (Answered): its outcome, the counter admitted through, its clock and
+    the handles to reseal, and no row, chunk, grant, effect, held verdict or timing. A record at a
+    filed counter whose handler ran is answered `filed`, its receipt asked for in a call that runs
+    no handler (mutations/admission.yaml, Asked). A carried record's failed call holds its outcome
+    or its code alone. An error Embedded did not make is logged and replaced before a push's call
+    fails with it, so only Embedded writes the keys the device reads. The device sends a
+    refused record again as its stub (Resent), which runs no handler, and the push files its
+    refusal on the record's receipt, spends its counter and answers it. A record past the argument
+    bound goes as a stub (counter, clock, mutation, size and seed), which the push files refused
+    `limitExceeded` the same way. A failure that is no error the push catches, a system table's
+    write limit, the user timeout, running out of memory or a conflict past Convex's retries among
+    them, fails the call untyped, and Resent decides what goes again.
   from: [Batch, Behind, Resent, principles.Convex, principles.NoLoss, principles.Typed]
 
 Resent:

@@ -451,7 +451,6 @@ export class Replays {
           })),
           files: run.files.claims,
         },
-        wrote: run.wrote,
       });
     }
     const inserts = Inserts.match(
@@ -798,7 +797,6 @@ export class Replays {
       ...(refiled.length === 0 ? {} : { refiled }),
       ...(outweighed.length === 0 ? {} : { outweighed }),
       owed,
-      wrote: run.wrote,
       argued: [...argued].map(([argument, digest]) => ({ argument, digest })),
       files: run.files.claims,
       audiences: capture.cross().map(({ table, row, refuse, message }) => ({

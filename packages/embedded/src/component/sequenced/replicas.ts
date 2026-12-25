@@ -428,7 +428,7 @@ export class Replicas {
   }
 
   /** {@link Resend} {@link Counter} {@link Clock} */
-  answer(): Answered | undefined {
+  answer(entry: "pushed" | "asked" = "pushed"): Answered | undefined {
     if (this.unbound) return Replicas.unbound();
     const readyThrough = this.row?.readyThrough ?? -1;
     const { envelope, clock, gap } = this.claimed;
@@ -445,7 +445,7 @@ export class Replicas {
       },
     );
     return Replicas.#answered(
-      Outcome.admit({ kind: "pushed" }, admit),
+      Outcome.admit({ kind: entry }, admit),
       readyThrough,
       held,
       this.claimed.keyed,

@@ -556,6 +556,29 @@ export class EmbeddedDefinitionError extends EmbeddedError {
 /** {@link Stale} */
 export const EMBEDDED_SNAPSHOT_STALE = "EMBEDDED_SNAPSHOT_STALE";
 
+/** {@link Forged} */
+export function unmade(error: unknown): unknown {
+  if (builtData(error) !== undefined) return error;
+  console.error(error);
+  return new Error("The push failed with an error that is not the library's, which its log holds.");
+}
+
+/** {@link Forged} */
+export function unwound<Data extends Record<string, Value>>(
+  data: Data,
+  named?: string,
+): ConvexError<Data> {
+  const { stackTraceLimit } = Error;
+  Error.stackTraceLimit = 0;
+  try {
+    const thrown = vouched(new ConvexError(data));
+    if (named !== undefined) thrown.message = named;
+    return thrown;
+  } finally {
+    Error.stackTraceLimit = stackTraceLimit;
+  }
+}
+
 /** {@link Hosted} */
 export function hostedError(
   code: EmbeddedErrorCode | typeof EMBEDDED_SNAPSHOT_STALE,

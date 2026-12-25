@@ -175,7 +175,11 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<
       if (file === undefined) continue;
       const entries = Object.entries(this.graph.manifest[moduleId] ?? {});
       const names = entries.flatMap(([name, entry]) => (replicated(entry) ? [name] : [])).sort();
-      const replays = entries.some(([, entry]) => replicated(entry) && entry.kind === "mutation");
+      // docs/spec/mutations/replay.yaml, Transport
+      const replays = entries.some(
+        ([, entry]) =>
+          replicated(entry) && entry.kind === "mutation" && entry.visibility === "public",
+      );
       if (names.length > 0) sources.set(...this.#transport(moduleId, file, names, replays));
       const reads = entries
         .flatMap(([name, entry]) =>

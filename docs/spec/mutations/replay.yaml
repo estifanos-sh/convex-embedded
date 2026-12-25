@@ -6,7 +6,11 @@ Transport:
     A replicated mutation runs on the deployment through its module's generated internal transport,
     the one wrapper sync/pages.yaml Transport states, so the mutation registers exactly the
     arguments and return value it declares and a call of it no replicated mutation runs is a hosted
-    run. Convex validates the mutation's own arguments there; `embeddedTransport`, the
+    run. The device calls that module's `embeddedRun` with a record it sends whole, a public
+    mutation that is `embedded:push`'s own push of a record and nothing else, holding the module's
+    public replicated mutations alone: a call naming another module's function, or asking a
+    counter, is refused and writes nothing, one naming no public replicated mutation of the module
+    runs nothing, and `embedded:push` runs no handler. Convex validates the mutation's own arguments there; `embeddedTransport`, the
     transport's answer, and what a crossing (`fields:push`) is handed and answers, which only the
     deployment's own push and runs build from what the push already validated, carry no validator
     Convex would parse and check again on every call;

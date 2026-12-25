@@ -50,7 +50,7 @@ struct Call {
 /// docs/spec/sync/remote.yaml, Relayed
 #[derive(Default)]
 struct Taken {
-    sent: Option<(Carry, SerializedArgs)>,
+    sent: Option<(Carry, String, SerializedArgs)>,
     returned: Vec<Carry>,
 }
 
@@ -122,7 +122,7 @@ impl Carries {
         }
         let taken = taken?;
         self.returned(&taken.returned);
-        let Some((sent, args)) = taken.sent else {
+        let Some((sent, function, args)) = taken.sent else {
             return Ok(());
         };
         // docs/spec/storage/durability.md, Marker
@@ -140,7 +140,8 @@ impl Carries {
                 return Err(error);
             }
         }
-        let called = protocol::push_function()
+        // docs/spec/mutations/replay.yaml, Transport
+        let called = protocol::run_function(&function)
             .and_then(|function| session.mutation_args(Waiter::Carry, function, args));
         if let Err(error) = called {
             self.returned(std::slice::from_ref(&sent));
@@ -228,7 +229,8 @@ impl Carries {
             return Ok(taken);
         }
         let args = call(vec![raw()]).args();
-        taken.sent = queued.pop_front().map(|sent| (sent, args));
+        let function = envelope.function;
+        taken.sent = queued.pop_front().map(|sent| (sent, function, args));
         Ok(taken)
     }
 

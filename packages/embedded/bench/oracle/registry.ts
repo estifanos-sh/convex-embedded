@@ -36,7 +36,6 @@ import {
 import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
 import { DocumentSize } from "../../src/lib/size";
-import { routedCrossing } from "../../src/server/batch";
 import { Transport } from "../../src/server/transport";
 import { Refusals } from "./refusals";
 import { type Ctx, type Doc, type Handed, type Tabled, type Used, Versions } from "./store";
@@ -240,10 +239,6 @@ export class Registry {
   /** The application's calls of the component, by the function called: the crossings the owner's
    * one call an operation counts (11-09), never a component function's own nested calls. */
   readonly entered = new Map<string, number>();
-  /** The application's runs of a record through its transport that returned, each a record's step
-   * of its push (docs/spec/fields/log.yaml, Hold): their count, the bytes of their arguments and
-   * answers as Convex's JSON carries them, and the documents they read and wrote. */
-  readonly stepped = { calls: 0, bytes: 0, read: 0, written: 0 };
   /** The application mutations a caller's request ran through their transport, each the function
    * a record's step names or a forward calls and the subject of the identity it ran as, `null`
    * signed out: who each push's records and forwards ran as (docs/spec/runtime/kernel.yaml,
@@ -688,7 +683,7 @@ export class Registry {
         const logged = (undone: boolean): void => {
           if (job !== null || !called.startsWith(`${Transport.MODULE}/`)) return;
           const subject = this.identity?.subject ?? null;
-          this.applied.push({ ...Registry.#named(called, given), subject, undone });
+          this.applied.push({ path: new Transport(called).target, counter: null, subject, undone });
         };
         this.#crossing(name, called);
         const nested = async (): Promise<{ held: unknown; json: JSONValue }> => {
@@ -699,7 +694,6 @@ export class Registry {
         };
         const end = await calls.turn();
         const reading = ctx.used.documentsRead;
-        const writing = ctx.used.documentsWritten;
         try {
           validate(called);
           const { held: answered, json: answer } = await this.#globals.run(async () => {
@@ -712,12 +706,6 @@ export class Registry {
           });
           this.#cross(called, json, answer);
           logged(false);
-          if (called.startsWith(`${Transport.MODULE}/`) && called.endsWith(`:${Transport.RUN}`)) {
-            this.stepped.calls += 1;
-            this.stepped.bytes += bytes + JSON.stringify(answer).length;
-            this.stepped.read += ctx.used.documentsRead - reading;
-            this.stepped.written += ctx.used.documentsWritten - writing;
-          }
           return answered;
         } catch (error) {
           if (!this.keeping) restore?.();
@@ -730,19 +718,6 @@ export class Registry {
         }
       }),
     };
-  }
-
-  /** The function and counter of the record the transport call `called` of `given` carries, or
-   * the function a forward calls. */
-  static #named(
-    this: void,
-    called: string,
-    given: unknown,
-  ): { path: string; counter: number | null } {
-    if (!called.endsWith(`:${Transport.RUN}`))
-      return { path: new Transport(called).target, counter: null };
-    const { pushed } = routedCrossing.decode(Reflect.get(Object(given), Transport.FIELD)).record;
-    return { path: pushed.functionName, counter: pushed.counter };
   }
 
   /** A nested query's or mutation's throw as its caller catches it: convex-backend formats the thrown value

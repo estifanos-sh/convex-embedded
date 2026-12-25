@@ -143,6 +143,7 @@ export const answerValidator = () =>
       v.literal("taken"),
       v.literal("stale"),
       v.literal("reseal"),
+      v.literal("filed"),
     ),
     readyThrough: v.number(),
     /** docs/spec/sync/keys.yaml, Resealed */

@@ -275,8 +275,17 @@ const logged = async (
   const from = admissions.from;
   const counter = args.envelope.mutationId;
   // docs/spec/mutations/replay.yaml, Admitted
-  if (replicas.answer() !== undefined)
-    throw Unfiled.encode({ kind: "judged", judgment: { kind: "again" } });
+  const behind = replicas.answer();
+  if (behind !== undefined) {
+    const { outcome, readyThrough, clock } = behind;
+    throw Unfiled.encode({
+      kind: "judged",
+      judgment: {
+        kind: "told",
+        told: { outcome, readyThrough, ...(clock === undefined ? {} : { clock }) },
+      },
+    });
+  }
   const dot = counter + 1;
   if (!args.rendering) ensureDeferred(args);
   const writer = new Writer(new Uint8Array(args.writer));
@@ -436,6 +445,11 @@ type Admitted =
   | { readonly kind: "asked"; readonly admissions: Admissions }
   | { readonly kind: "viewed"; readonly admissions: Admissions };
 type Render = Patch["rendered"][number];
+/** docs/spec/sync/push.yaml, Refused */
+type Found =
+  | Extract<Judgment, { kind: "refused" }>
+  | { readonly kind: "stale" }
+  | { readonly kind: "reseal"; readonly reseal: NonNullable<Answer["reseal"]> };
 
 /** {@link Hold} */
 interface Unflushed {
@@ -463,6 +477,8 @@ export class Cross {
   /** {@link Admitted}, {@link Resend} */
   #admitted: Admitted = { kind: "unread" };
   #reclaimed: number | undefined;
+  /** docs/spec/sync/push.yaml, Refused */
+  #applied = false;
   /** {@link Snapshot} */
   readonly #snapped = new Rows<HandedRow>();
   readonly #minted = new Map<string, string>();
@@ -521,23 +537,13 @@ export class Cross {
           : own.kind === "judged"
             ? own.judgment
             : undefined;
-      const unfiled = judgment === undefined ? own : this.#cut(judgment);
+      const unfiled: Unfile | undefined =
+        judgment === undefined ? own : { kind: "judged", judgment };
       if (unfiled === undefined) throw error;
       const answer = Unfiled.encode(unfiled);
       if (own === undefined || Meter.wrote(standing, await meter.used())) throw answer;
       return answer.data;
     }
-  }
-
-  /** docs/spec/sync/push.yaml, Refused */
-  #cut(judgment: Judgment): Unfile {
-    const read = this.#viewed?.admission;
-    // docs/spec/sync/push.yaml, Refused
-    const stamp = this.ctx.db.vars.commitTs;
-    const filed = read?.slot?.some(({ at }) => at === stamp) === true;
-    // docs/spec/sync/retention.yaml, Retired
-    const admission = read?.ended === undefined && !filed ? decodeValue(read) : undefined;
-    return { kind: "judged", judgment, ...(admission === undefined ? {} : { admission }) };
   }
 
   async #run(): Promise<CrossAnswer> {
@@ -580,10 +586,9 @@ export class Cross {
       let named;
       if (first === undefined) named = await Replicas.named(this.ctx.db, args.replicaId);
       else {
-        const carried = first.run?.kind === "judged" ? first.run.admission : undefined;
         this.#viewed =
-          this.#heads === undefined || carried !== undefined
-            ? await Admissions.view(this.ctx, new Writer(new Uint8Array(this.#writer)).hex, carried)
+          this.#heads === undefined
+            ? await Admissions.view(this.ctx, new Writer(new Uint8Array(this.#writer)).hex)
             : await this.#heads.view();
         named = this.#viewed.admission;
       }
@@ -676,7 +681,6 @@ export class Cross {
 
   /** {@link Bound} */
   async #unbind(): Promise<CrossAnswer> {
-    if (this.#inside) throw Unfiled.encode({ kind: "judged", judgment: { kind: "again" } });
     const { asked = [], records } = this.args;
     for (const _ of [...asked, ...records.slice(0, 1)]) this.#answer(Cross.#unbound());
     return { ...(await this.#finish()), unbound: true };
@@ -698,9 +702,7 @@ export class Cross {
 
   /** {@link RunsLaw} */
   async #record({ pushed, unrun, resent, stood, run }: Entry): Promise<void> {
-    const filed = this.#through !== undefined && pushed.counter <= this.#through;
-    if ((this.#reclaimed !== undefined || filed) && this.#inside)
-      throw Unfiled.encode({ kind: "judged", judgment: { kind: "again" } });
+    const through = this.#through;
     if (this.#reclaimed !== undefined) {
       this.#answer({
         outcome: Outcome.told({ kind: "after" }),
@@ -709,15 +711,17 @@ export class Cross {
       });
       return;
     }
-    if (filed) {
-      await this.#resent(pushed, resent ?? [], stood ?? []);
+    if (through !== undefined && pushed.counter <= through) {
+      // docs/spec/sync/push.yaml, Refused
+      if (run === undefined || run.kind === "prepare")
+        await this.#resent(pushed, resent ?? [], stood ?? []);
+      else this.#answer({ outcome: "filed", readyThrough: through, rows: [] });
       return;
     }
     if (unrun !== undefined) {
       await this.#refuse(pushed, unrun.error, unrun.gone);
       return;
     }
-    if (run?.kind === "judged") return await this.#judge(pushed, run.judgment);
     let prepared: readonly Prepared[] = [];
     const heads = this.#heads;
     if (heads !== undefined && (pushed.held ?? []).length > 0) {
@@ -814,7 +818,6 @@ export class Cross {
         throw Unfiled.encode({ kind: "prepared", step });
       }
       case "thrown":
-      case "judged":
       case undefined:
         throw hostedError("EMBEDDED_INVARIANT", `a push crossed for ${pushed.functionName} unrun`);
     }
@@ -853,7 +856,7 @@ export class Cross {
     argued: Ran["argued"],
     files: Ran["files"],
     audiences: readonly Deferral["root"][],
-  ): Promise<Extract<Judgment, { kind: "stale" | "refused" }> | undefined> {
+  ): Promise<Extract<Found, { kind: "stale" | "refused" }> | undefined> {
     const stale = await this.#stale(pushed, prepared, argued, files);
     if (stale && pushed.prepared !== true) return { kind: "stale" };
     if (stale)
@@ -887,27 +890,33 @@ export class Cross {
   }
 
   /** {@link Hold} */
-  async #judge(pushed: Sent, judgment: Judgment, returned = false): Promise<void> {
-    if (returned) throw Unfiled.encode(this.#cut(judgment));
-    switch (judgment.kind) {
-      case "stale":
-      case "reseal":
-        this.#answer({
-          ...(judgment.kind === "reseal" ? { reseal: judgment.reseal } : {}),
-          outcome: judgment.kind,
-          readyThrough: this.#through ?? -1,
-          rows: [],
-        });
-        return;
-      case "refused":
-        await this.#refuse(pushed, judgment.error, [], judgment.held);
-        return;
-      case "again": {
-        const told = (await this.#admissions.next(await this.#claimed(pushed))).answer();
-        if (told !== undefined) this.#answer({ ...told, rows: [] });
-        return;
-      }
+  async #judge(pushed: Sent, found: Found, returned = false): Promise<void> {
+    if (returned) throw this.#unfiled(found);
+    if (found.kind !== "refused") {
+      this.#answer({ ...this.#told(found), rows: [] });
+      return;
     }
+    const told = (await this.#admissions.next(await this.#claimed(pushed))).answer();
+    // docs/spec/sync/push.yaml, Refused
+    if (told === undefined) throw this.#unfiled(found);
+    this.#answer({ ...told, rows: [] });
+  }
+
+  /** docs/spec/sync/push.yaml, Refused */
+  #told(found: Exclude<Found, { kind: "refused" }>) {
+    return {
+      outcome: found.kind,
+      readyThrough: this.#through ?? -1,
+      ...(found.kind === "reseal" ? { reseal: found.reseal } : {}),
+    };
+  }
+
+  /** docs/spec/sync/push.yaml, Refused */
+  #unfiled(found: Found): ReturnType<typeof Unfiled.encode> {
+    return Unfiled.encode({
+      kind: "judged",
+      judgment: found.kind === "refused" ? found : { kind: "told", told: this.#told(found) },
+    });
   }
 
   /** {@link Hold} */
@@ -940,7 +949,7 @@ export class Cross {
       resealed = [],
     }: { senders?: readonly AudienceHandle[]; principal?: string; resealed?: readonly string[] },
     rooted: Rows<true> | undefined,
-  ): Promise<Extract<Judgment, { kind: "refused" | "reseal" }> | undefined> {
+  ): Promise<Extract<Found, { kind: "refused" | "reseal" }> | undefined> {
     const decided = await this.#senders.decide({ handles: senders, principal, resealed, rooted });
     switch (decided?.kind) {
       case undefined:
@@ -1004,14 +1013,12 @@ export class Cross {
     if (decided?.kind === "denied") throw hostedError("EMBEDDED_INVALID_ARGUMENT", DENIED);
     // docs/spec/fields/sealed.yaml, Audience; docs/spec/mutations/admission.yaml, Superseded
     if (!(await this.#senders.hold(record.room?.units ?? [])))
-      throw Unfiled.encode(
-        this.#cut({
-          kind: "refused",
-          error: await Runs.refusal(ctx, movedRefused(MOVED), undefined),
-        }),
-      );
+      throw this.#unfiled({
+        kind: "refused",
+        error: await Runs.refusal(ctx, movedRefused(MOVED), undefined),
+      });
     const sealed = await this.#sealed(record, decided?.rows);
-    if (sealed !== undefined) throw Unfiled.encode(this.#cut(sealed));
+    if (sealed !== undefined) throw this.#unfiled(sealed);
     const handed = new Map<string, Handed>();
     for (const { field, tail } of sent)
       handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));
@@ -1151,6 +1158,7 @@ export class Cross {
       if (births.has(field)) this.#born.set(field, ensureKind(kind));
     const digests = new Map(ran.digests.map(({ field, digest }) => [field, digest]));
     if (ran.push.rendering) await this.#render(ran, rendered, digests);
+    this.#applied = true;
     this.#answer({
       ...answered,
       rows: ran.rows,
@@ -1282,7 +1290,7 @@ export class Cross {
     stood: NonNullable<Entry["stood"]>,
   ): Promise<void> {
     const replicas = await this.#admissions.next(await this.#claimed(pushed));
-    const told = replicas.answer();
+    const told = replicas.answer("asked");
     if (told === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a resent record its admission row admits to run");
     this.#answer({ ...told, rows: [] });
@@ -1368,7 +1376,7 @@ export class Cross {
       ),
       segments: Object.entries(this.#spent.wire.spent).map(([name, ms]) => ({ name, ms })),
       final: {
-        filed: this.#answers.length - (this.args.asked ?? []).length,
+        applied: this.#applied,
         rendered: [...this.#rendered.entries()].map(([, , , render]) => render),
         entered: folded?.entered ?? [],
         units: this.#room.written,

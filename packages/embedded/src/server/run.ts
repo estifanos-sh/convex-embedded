@@ -95,7 +95,6 @@ export class Run {
   /** {@link Serial} */
   #state: { kind: "open" } | { kind: "settled" } = { kind: "open" };
   #joined = false;
-  #called = false;
   /** {@link Made} */
   readonly #checkpoints: Checkpoints;
   /** {@link Framed} */
@@ -316,11 +315,6 @@ export class Run {
     return this.#joined;
   }
 
-  /** docs/spec/sync/push.yaml, Refused */
-  get wrote(): boolean {
-    return this.#called || this.#removed > 0 || this.files.count > 0 || this.uploads.count > 0;
-  }
-
   get #standing(): Read {
     return Meter.more(this.#before, this.unmetered);
   }
@@ -539,7 +533,6 @@ export class Run {
       }),
       runMutation: mutationCall(async (reference, args, options) => {
         const path = componentPath(reference);
-        this.#called = true;
         if (path !== undefined)
           return await this.#embedded(reference, () => this.revisions.call(path, reference, args));
         const loads = installedPath(reference);

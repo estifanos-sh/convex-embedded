@@ -2349,6 +2349,13 @@ impl PushLane {
             .map(|plan| plan.send(session, batch, held, self.committed_at))
             .transpose()?;
         tick.push_attempted += asked.len() + records.len();
+        // docs/spec/mutations/replay.yaml, Transport
+        let function = match records.first() {
+            Some(ready) if matches!(ready.went, Entry::Pushed | Entry::Prepared) => {
+                protocol::run_function(&ready.envelope.function)?
+            }
+            _ => protocol::push_function()?,
+        };
         let args = PushCall {
             carried: false,
             epoch: &epoch,
@@ -2369,7 +2376,7 @@ impl PushLane {
             replayed: retired,
         }
         .args();
-        let request = session.mutation_args(Waiter::Push, protocol::push_function()?, args)?;
+        let request = session.mutation_args(Waiter::Push, function, args)?;
         // docs/spec/sync/push.yaml, Resent
         session.base.carry(request);
         session.borne.fly(records.iter().flat_map(Ready::borne));
