@@ -5375,7 +5375,16 @@ impl Rooms {
             },
         }])?;
         self.world.peers.push(carol);
+        // A held job, such as a reset's slice, keeps the world from settling
+        // (docs/spec/sync/reset.md, Slices).
+        let lagged = self.scheduler == Scheduler::Lagged;
+        if lagged {
+            self.world.socket.release()?;
+        }
         let settled = self.world.settle();
+        if lagged {
+            self.world.socket.hold()?;
+        }
         let answer = self
             .world
             .peers
