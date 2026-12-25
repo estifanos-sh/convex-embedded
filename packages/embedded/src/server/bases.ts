@@ -8,6 +8,7 @@ import type {
 } from "convex/server";
 import { type Value } from "convex/values";
 
+import { Engine } from "../component/engine";
 import { Meter, type Read } from "../component/meter";
 import { Domain } from "../lib/domain";
 import { EmbeddedError, hostedError, inadmissible } from "../lib/error";
@@ -21,7 +22,6 @@ import { logRanged } from "../component/sequenced/log";
 import { samePresent } from "../component/sequenced/same";
 import type { Shows } from "../component/sequenced/shows";
 import { fieldValue } from "../schema/field";
-import { Delta } from "../sequence/fold/delta";
 import { Row } from "../sequence/fold/row";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
@@ -60,7 +60,7 @@ export interface RecordField {
   readonly row: ArrayBuffer;
   readonly ranged: boolean;
   /** {@link Stated} */
-  readonly delta?: Delta | undefined;
+  readonly delta?: { readonly derived: Uint8Array | undefined } | undefined;
   readonly tail?: Tailed | undefined;
   /** {@link Digested} */
   readonly seed?: string | undefined;
@@ -193,7 +193,11 @@ export class Bases {
         ranged: logRanged(decoded),
         ...(delta === undefined
           ? {}
-          : { delta: Bases.#decode(delta, (bytes) => Delta.decode(bytes, decoded)) }),
+          : {
+              delta: Bases.#decode(delta, (bytes) => ({
+                derived: Engine.derived(new Uint8Array(row), bytes),
+              })),
+            }),
         ...(seed === undefined ? {} : { seed }),
         ...(argument === undefined ? {} : { argued: { cap, upTo } }),
       };
@@ -374,7 +378,7 @@ export class Bases {
       if (delta === undefined) return first;
       const { derived } = delta;
       if (derived === undefined) throw Bases.#unlogged();
-      return { ...first, row: arrayBuffer(derived.encode()), ranged: logRanged(derived) };
+      return { ...first, row: arrayBuffer(derived), ranged: logRanged(Row.decode(derived)) };
     });
     this.#filed = { form: "second", fields: Bases.#grouped(fields) };
   }

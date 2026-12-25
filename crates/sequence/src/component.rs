@@ -7,7 +7,7 @@ use value::{Reader, Value, Writer as Bytes};
 use crate::chunk::fold::correct::correct;
 use crate::chunk::fold::stored;
 use crate::codec::Writers;
-use crate::fold::{Fold, Frontier, Row};
+use crate::fold::{Fold, Frontier, Row, Second};
 use crate::id::{WRITER, Writer};
 use crate::windows::streamed;
 use crate::{Diff, Edit, Error, Kind};
@@ -24,6 +24,7 @@ const CORRECT: u8 = 8;
 const CHUNKS: u8 = 9;
 const CHANGES: u8 = 10;
 const WINDOWS: u8 = 11;
+const DERIVE: u8 = 12;
 
 const ANSWERED: u8 = 0;
 const INVARIANT: u8 = 1;
@@ -149,47 +150,32 @@ fn answered(held: &mut Option<Fold>, input: &[u8]) -> Result<Vec<u8>, Error> {
         });
         return Ok(out.finish());
     }
-    if verb == CORRECT {
-        correct(&kind(&mut reader)?, &mut reader, &mut out)?;
-        return Ok(out.finish());
+    match verb {
+        CORRECT => correct(&kind(&mut reader)?, &mut reader, &mut out)?,
+        CHUNKS => stored::write(kind, &mut reader, &mut out)?,
+        CHANGES => changes(&mut reader, &mut out)?,
+        WINDOWS => windows(&mut reader, &mut out)?,
+        DERIVE => derive(&mut reader, &mut out)?,
+        _ => folded(
+            held.as_mut().ok_or_else(unknown)?,
+            verb,
+            &mut reader,
+            &mut out,
+        )?,
     }
-    if verb == CHUNKS {
-        stored::write(kind, &mut reader, &mut out)?;
-        return Ok(out.finish());
-    }
-    if verb == CHANGES {
-        let kind = kind(&mut reader)?;
-        let base = Value::read(&mut reader)?;
-        let written = Value::read(&mut reader)?;
-        let (mut ids, mut edits, mut count) = (Writers::default(), Bytes::new(), 0);
-        Diff::prose(&kind, &base, &written, &mut |change| {
-            count += 1;
-            Edit {
-                path: Vec::new(),
-                change,
-            }
-            .write(&mut edits, &mut ids);
-        })?;
-        out.count(count);
-        out.raw(&edits.finish());
-        return Ok(out.finish());
-    }
-    if verb == WINDOWS {
-        let (base, written) = (reader.str()?, reader.str()?);
-        let cuts = streamed(&|| Box::new(base.chars()), &written).0;
-        out.count(cuts.len());
-        for cut in cuts {
-            for at in [cut.from, cut.to, cut.at, cut.len] {
-                out.u32(u32::try_from(at).map_err(|_| unknown())?);
-            }
-        }
-        return Ok(out.finish());
-    }
-    let fold = held.as_mut().ok_or_else(unknown)?;
+    Ok(out.finish())
+}
+
+fn folded(
+    fold: &mut Fold,
+    verb: u8,
+    reader: &mut Reader<'_>,
+    out: &mut Bytes,
+) -> Result<(), Error> {
     match verb {
         APPLY => fold.apply(&Row::decode(reader.rest())?)?,
         SPEND => {
-            let (writer, counter) = dot(&mut reader)?;
+            let (writer, counter) = dot(reader)?;
             fold.spend(&writer, counter)?;
         }
         FRONTIER => {
@@ -201,15 +187,15 @@ fn answered(held: &mut Option<Fold>, input: &[u8]) -> Result<Vec<u8>, Error> {
             }
         }
         VALUE => {
-            let frontier = seen(&mut reader)?;
-            fold.value(frontier.as_ref())?.write(&mut out);
+            let frontier = seen(reader)?;
+            fold.value(frontier.as_ref())?.write(out);
         }
         ENCODE => out.raw(&fold.encode()?),
         WRITE => {
-            let frontier = seen(&mut reader)?;
-            let (writer, counter) = dot(&mut reader)?;
-            let (minter, clock) = dot(&mut reader)?;
-            let written = Value::read(&mut reader)?;
+            let frontier = seen(reader)?;
+            let (writer, counter) = dot(reader)?;
+            let (minter, clock) = dot(reader)?;
+            let written = Value::read(reader)?;
             let ops = fold.write(
                 frontier.as_ref(),
                 (&writer, counter),
@@ -226,12 +212,55 @@ fn answered(held: &mut Option<Fold>, input: &[u8]) -> Result<Vec<u8>, Error> {
             out.raw(&row.encode());
         }
         SETTLE => {
-            let (writer, counter) = dot(&mut reader)?;
+            let (writer, counter) = dot(reader)?;
             fold.settle(&writer, counter, reader.u64()?)?;
         }
         _ => return Err(unknown()),
     }
-    Ok(out.finish())
+    Ok(())
+}
+
+fn changes(reader: &mut Reader<'_>, out: &mut Bytes) -> Result<(), Error> {
+    let kind = kind(reader)?;
+    let base = Value::read(reader)?;
+    let written = Value::read(reader)?;
+    let (mut ids, mut edits, mut count) = (Writers::default(), Bytes::new(), 0);
+    Diff::prose(&kind, &base, &written, &mut |change| {
+        count += 1;
+        Edit {
+            path: Vec::new(),
+            change,
+        }
+        .write(&mut edits, &mut ids);
+    })?;
+    out.count(count);
+    out.raw(&edits.finish());
+    Ok(())
+}
+
+fn windows(reader: &mut Reader<'_>, out: &mut Bytes) -> Result<(), Error> {
+    let (base, written) = (reader.str()?, reader.str()?);
+    let cuts = streamed(&|| Box::new(base.chars()), &written).0;
+    out.count(cuts.len());
+    for cut in cuts {
+        for at in [cut.from, cut.to, cut.at, cut.len] {
+            out.u32(u32::try_from(at).map_err(|_| unknown())?);
+        }
+    }
+    Ok(())
+}
+
+/// docs/spec/fields/log.yaml, Second
+fn derive(reader: &mut Reader<'_>, out: &mut Bytes) -> Result<(), Error> {
+    let row = Row::decode(reader.slice()?)?;
+    match Second::decode(Some(reader.rest()), &row)? {
+        Second::Either(delta) => {
+            out.bool(true);
+            out.raw(&delta.derive(&row).encode());
+        }
+        Second::Same | Second::Sole => out.bool(false),
+    }
+    Ok(())
 }
 
 fn dot(reader: &mut Reader<'_>) -> Result<(Writer, u64), Error> {

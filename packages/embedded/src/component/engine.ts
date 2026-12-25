@@ -14,7 +14,7 @@ import { checkFits, refuse } from "../sequence/fits";
 import type { Change } from "../sequence/op";
 import type { Kind } from "../sequence/schema";
 import type { Diff } from "../../../../docs/spec/fields/kinds.yaml";
-import type { Listed } from "../../../../docs/spec/fields/log.yaml";
+import type { Listed, Second } from "../../../../docs/spec/fields/log.yaml";
 import type { Typed } from "../../../../docs/spec/principles.yaml";
 
 const VERB = {
@@ -30,6 +30,7 @@ const VERB = {
   chunks: 9,
   changes: 10,
   windows: 11,
+  derive: 12,
 } as const;
 
 const STATUS = { answered: 0, invariant: 1, limited: 2, invalid: 3 } as const;
@@ -143,8 +144,17 @@ export class Engine {
     }));
   }
 
+  /** {@link Second} */
+  static derived(this: void, row: Uint8Array, delta: Uint8Array): Uint8Array | undefined {
+    const reader = Engine.#stateless("derive", (out) => {
+      out.bytes(row);
+      out.raw(delta);
+    });
+    return reader.bool() ? reader.rest : undefined;
+  }
+
   static #stateless(
-    verb: "correct" | "chunks" | "changes" | "windows",
+    verb: "correct" | "chunks" | "changes" | "windows" | "derive",
     write: (out: Bytes) => void,
   ): Reader {
     const engine = Engine.#kept ?? new Engine();
