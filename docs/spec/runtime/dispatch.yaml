@@ -463,10 +463,10 @@ Pinned:
     not, as a page with no copy or journal answers on a reopened or emptied store
     (queries/pagination.yaml, Journal), answers at the copy's end, a done one at its provisional
     end, and that end pins the read; only an `endCursor` the read asked keeps its own (Scoped);
-    offline, where no subscription forms, a run whose unpinned read that pin moved, or whose answer
-    was the copy though it read a write of the device's (queries/watches.yaml, OwnWrites), runs
-    again over the store to that end, so a page over a retained copy shows the device's pending
-    writes up to the copy's end, never the copy alone (principles.Deterministic). A served page
+    a run whose answer was the copy though it read a write of the device's (queries/watches.yaml,
+    OwnWrites), and offline, where no subscription forms, one whose unpinned read that pin moved,
+    runs again over the store to that end, so a page over a copy shows the device's pending writes
+    up to the copy's end, never the copy alone (principles.Deterministic). A served page
     carries the device's cursor, never the deployment's (queries/pagination.yaml, Unnamed): the
     asked `endCursor`, the provisional or pinned end of a done page, or the device's position where
     the deployment's cursor ends it, which holds once its rows were deleted (sync/pages.yaml, Stand;

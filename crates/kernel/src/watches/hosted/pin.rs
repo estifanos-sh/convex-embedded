@@ -338,7 +338,7 @@ impl Watches {
         }
         self.ended(watch, &before, outbox);
         // docs/spec/runtime/dispatch.yaml, Pinned
-        if !self.online() && (moved || served.writes == Writes::Owed) {
+        if served.writes == Writes::Owed || (moved && !self.online()) {
             self.again(watch);
         }
     }
