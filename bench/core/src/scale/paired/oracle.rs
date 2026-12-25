@@ -8827,6 +8827,19 @@ impl Rooms {
                     ));
                 }
             }
+            // A refused push that keeps no row keeps its call, as a replayed one does.
+            for (mutation, record) in &pushes {
+                let gone = self.withdrew(at, &Refusal::Call((*mutation).to_owned()));
+                if !signed_out && !gone && !kept.contains(*mutation) && !rowed.contains(mutation) {
+                    self.failed.push((
+                        "called",
+                        format!(
+                            "device {at} keeps no row and no call of {mutation} ({}), which the deployment refused",
+                            record["path"]
+                        ),
+                    ));
+                }
+            }
             let core = &self.world.peer(at)?.driven.core;
             for (_, mutation, path, partition) in
                 self.signed_off.iter().filter(|(of, ..)| *of == at)
