@@ -1186,6 +1186,13 @@ impl Sealer {
     }
 
     /// docs/spec/sync/sealer.yaml, Withheld
+    pub(crate) fn waits(&self, watch: u32) -> bool {
+        self.waiting
+            .iter()
+            .any(|held| matches!(held, Withheld::Publish { watch: each, .. } if *each == watch))
+    }
+
+    /// docs/spec/sync/sealer.yaml, Withheld
     pub(crate) fn supersede(&mut self, watch: u32) {
         self.withheld.remove(&watch);
         self.waiting.retain(

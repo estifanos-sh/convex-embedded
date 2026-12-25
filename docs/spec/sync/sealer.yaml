@@ -79,7 +79,9 @@ Withheld:
     A delivery whose sealed values wait on a key the deployment has not answered is held by the
     sealer, and a watch's newest publication delivered with a value unopened is kept; once a key
     moves, every held delivery and kept publication is handed back to deliver, to open, wait or
-    keep its envelope again (fields/sealed.yaml, Unkeyed, Delivered). A watch's publication
+    keep its envelope again (fields/sealed.yaml, Unkeyed, Delivered). A watch whose publication is
+    held answers no write until that one is handed back and published, or superseded
+    (mutations/settlement.yaml, Answered). A watch's publication
     supersedes every earlier one of it held or kept, so none lands after it; and a sealed file's read that loaded for a key runs the watches
     again at that key's answer. A publication refused for a value whose generation the log lacks
     (sync/keys.yaml, Sender) is kept beside that value, and it is handed back, or for a file the

@@ -1086,8 +1086,8 @@ impl Outbox {
         if let Some((at, answer)) = publication {
             self.publish((store, &mut *broken), watch, at, answer);
         }
-        // docs/spec/mutations/settlement.yaml, Answered
-        if !owes {
+        // docs/spec/mutations/settlement.yaml, Answered; docs/spec/sync/sealer.yaml, Withheld
+        if !owes && !self.sealer.waits(watch) {
             self.pay((store, &mut *broken), watch);
         }
     }
@@ -1215,6 +1215,10 @@ impl Outbox {
             match waiting {
                 Withheld::Publish { watch, at, answer } => {
                     self.publish((store, &mut *broken), watch, at, Some(answer));
+                    // docs/spec/sync/sealer.yaml, Withheld
+                    if !self.sealer.waits(watch) {
+                        self.pay((store, &mut *broken), watch);
+                    }
                 }
                 Withheld::Settle { call, answer } => {
                     self.settle((store, &mut *broken), call, answer);
