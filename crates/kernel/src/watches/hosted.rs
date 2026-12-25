@@ -802,7 +802,6 @@ impl Watches {
     /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(crate) fn started(&mut self, outbox: &mut Outbox) {
         self.hosts.fresh = true;
-        self.behind.clear();
         self.hosts.behind.clear();
         let late = std::mem::take(&mut self.late);
         if !late.is_empty() {
@@ -880,8 +879,6 @@ impl Watches {
                 | TickEvent::Landed(_)
                 | TickEvent::Diagnostic(_)
                 | TickEvent::PushError(_)
-                | TickEvent::Behind(..)
-                | TickEvent::Caught(..)
                 | TickEvent::PageBehind(_)
                 | TickEvent::PageCaught(_) => {}
             }

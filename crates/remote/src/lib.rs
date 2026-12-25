@@ -44,7 +44,7 @@ pub use tick::{
 #[cfg(feature = "counters")]
 pub static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// docs/spec/sync/driver.yaml, Follow
+/// docs/spec/sync/driver.yaml, Heard
 #[cfg(feature = "counters")]
 pub static SEEKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -83,7 +83,7 @@ impl Drop for Projected {
     }
 }
 
-/// docs/spec/sync/driver.yaml, Follow
+/// docs/spec/sync/driver.yaml, Heard
 #[cfg(feature = "counters")]
 pub static OBLIGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -405,6 +405,22 @@ pub static UNPRINTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 /// docs/spec/sync/pages.yaml, Fingerprint
 #[cfg(feature = "counters")]
 pub static UNRELEASED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// docs/spec/sync/pages.yaml, Restated
+#[cfg(feature = "counters")]
+pub static WEIGHED: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// docs/spec/sync/pages.yaml, Restated
+#[inline]
+pub(crate) fn weighed(held: usize, lacked: usize) {
+    #[cfg(feature = "counters")]
+    for (counter, bytes) in WEIGHED.iter().zip([held, lacked]) {
+        counter.fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(not(feature = "counters"))]
+    let _ = (held, lacked);
+}
 
 /// docs/spec/sync/link.yaml, Counted
 #[inline]

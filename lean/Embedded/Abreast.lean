@@ -1,8 +1,8 @@
 /-!
-docs/spec/fields/merge.yaml, Behind. A device behind a held text catches up today by a chunk read
-asked after its page, under that page's capability, which answers only while nothing folded since:
-beside a writer it never does (`read_starves`). This model is the rule that replaces the read. A
-page's own run brings each text's chunks with its rows, from its one snapshot, and nothing is asked
+docs/spec/sync/pages.yaml, Abreast, Brought, Restated. A device behind a held text caught up by a
+chunk read asked after its page, under that page's capability, which answers only while nothing
+folded since: beside a writer it never does (`read_starves`). This model is the rule that replaced
+the read. A page's own run brings each text's chunks with its rows, from its one snapshot, and nothing is asked
 after a page.
 
 Names. A page's subscription names, as it subscribes, the device's own writer, every other writer
@@ -44,15 +44,22 @@ first answer.
   the pair's entry, which leave the device at the text the write took back (`reverted_write`,
   `entry_named`); and the chunks changed since the counter of a re-seed named, a counter the next
   fold takes (`counter_reused`). A re-seed named stops serving once the device moves past it
-  (`seed_passes`).
+  (`seed_passes`). A write that removes the field is such a write, of the empty value
+  (`removed_lands`).
 - What a device names serves it, so it subscribes again at most once for what it holds
   (`names_serve`); a landing at a later fold leaves the names serving, so a device beside any
   number of writers subscribes its page once (`fold_serves`); an answer that does not land and
   left nothing out subscribes the page again (`held_asks`, `unlanded_asks`), and under the names
   the device then gives every answer lands but one that left the text out (`current_lands`).
-- The wait on a new subscription ends with its answer, its error, its page's removal or the socket,
-  follows a subscription that replaces it, and passes to a later transition, which lands or waits
-  in its place (`hold_ends`). Refused, ended by the answer alone (`one_end_strands`). A device that
+- The wait on a new subscription ends with its answer, its error or its page's removal, follows a
+  subscription that replaces it, passes to a later transition, which lands or waits in its place,
+  and outlasts a closed socket, which discards the held transition and asks the subscription again
+  (`hold_ends`). Refused, ended by the answer alone (`one_end_strands`). An applied write's release
+  waits with it, so a page shows its device's write through every turn (`release_waits`,
+  `release_follows`); refused, the release once the transition reached the write, which leaves a
+  page subscribed again without the row (`released_ahead`), a wait the socket's close ends while
+  what it held back stays read (`closed_ahead`), and the push's answer held in the release's
+  place, which a record sent alone never passes (`alone_strands`, `alone_passes`). A device that
   stops holding a text keeps its records (`bare_keeps`).
 - A run brings the texts in the order the names list them, the one landed longest ago first,
   passing over one that does not fit (`fare_fill`). A text that fits by itself is left out only
@@ -76,6 +83,12 @@ first answer.
   against, which never come and hold the push lane (`keyless_strands`).
 - A row at the pair named costs its text no read (`skip_free`); a keystroke costs the chunk state
   and one chunk, and chunks changed since the page subscribed are brought again (`keystrokes`).
+- An answer brings again what the text's last brought answer stood past, and new what was written
+  since (`sent_split`). The device subscribes the page again on the first answer that brings more
+  again than new, so a subscription brings at most three times what it brings new
+  (`restated_linear`). Refused: the names standing for a whole session, whose answers grow with
+  its square (`session_square`). A text typed in one chunk never subscribes again, its own
+  device's included, for each answer's chunk was written since the last (`one_chunk_stays`).
 
 A text is its chunks' positions, in order. A value stands for its digest. A snapshot's time is its
 place in the deployment's one history, so of two snapshots the earlier reaches the later by events
@@ -1168,6 +1181,19 @@ def reader : Device := ⟨some ⟨⟨0, .fold⟩, [[1]], (⟨0, .fold⟩, [[1]])
 def written : Head := start.step (.wrote [[2]])
 def reverted : Head := written.step (.wrote [[1]])
 
+/-- A plain write removes the field: its row holds the kind's empty value, a write as any other. -/
+def removed : Head := start.step (.wrote [])
+
+/-- The run brings a text its row no longer holds, every chunk of the empty value, and the device
+lands holding none of the old. Refused: a run that reads only the fields a row holds, which leaves
+the device at chunks its row no longer shows, under names that still serve. -/
+theorem removed_lands :
+    (removed.answer (reader.names 1) true).brought ≠ .skipped ∧
+      (reader.land (removed.answer (reader.names 1) true)).map (·.held.map (·.keys))
+        = some (some []) ∧
+      reader.served 1 (reader.names 1) = true := by
+  decide
+
 /-- The device once it landed the re-seed, under the names it subscribed with. -/
 def reseeded : Device :=
   ⟨some ⟨⟨1, .seed [[2]]⟩, [[2]], (⟨0, .fold⟩, [[2]]), 1, [(1, 0)]⟩, [], [], .step⟩
@@ -1327,17 +1353,18 @@ def Wait.step : Wait → Signal → Wait × Option Ended
   | .holds sub, .removed other => if other = sub then (.idle, some .bare) else (.holds sub, none)
   | .holds sub, .replaced other newer =>
     if other = sub then (.holds newer, none) else (.holds sub, none)
-  | .holds _, .closed => (.idle, some .discarded)
+  | .holds sub, .closed => (.holds sub, some .discarded)
   | .holds sub, .later lands => if lands then (.idle, some .landed) else (.holds sub, none)
   | .idle, _ => (.idle, none)
 
-/-- Each way a subscription can end ends the wait on it, a newer one takes it over, and a later
-transition ends it by landing or waits in the held one's place. -/
+/-- Each way a subscription can end ends the wait on it, a newer one takes it over, a later
+transition ends it by landing or waits in the held one's place, and a closed socket discards the
+held transition and leaves the wait on the subscription, which the next socket asks again. -/
 theorem hold_ends (sub newer : Nat) :
     (Wait.holds sub).step (.answered sub) = (.idle, some .landed) ∧
       (Wait.holds sub).step (.failed sub) = (.idle, some .bare) ∧
       (Wait.holds sub).step (.removed sub) = (.idle, some .bare) ∧
-      (Wait.holds sub).step .closed = (.idle, some .discarded) ∧
+      (Wait.holds sub).step .closed = (.holds sub, some .discarded) ∧
       (Wait.holds sub).step (.replaced sub newer) = (.holds newer, none) ∧
       (Wait.holds sub).step (.later true) = (.idle, some .landed) ∧
       (Wait.holds sub).step (.later false) = (.holds sub, none) := by
@@ -1355,6 +1382,208 @@ theorem one_end_strands (sub : Nat) (signals : List Signal)
     have other : s ≠ .answered sub := silent s (List.mem_cons_self ..)
     simp only [List.foldl_cons, other, ite_false]
     exact ih fun s member => silent s (List.mem_cons_of_mem _ member)
+
+/-! ## An applied write's release behind the held transition -/
+
+/-- A page beside one write of its device: the version its landed answer was read at, the version
+the session's transition reached, the wait on a subscription made again, and whether the write,
+pending or applied, still stands over the page. -/
+structure Cover where
+  landed : Nat
+  reached : Nat
+  wait : Wait
+  covered : Bool
+deriving DecidableEq, Repr
+
+inductive Turn where
+  /-- The page is subscribed again. -/
+  | restate (sub : Nat)
+  /-- The session's transition reaches a version, the page's answer in it: it lands, or waits. -/
+  | transit (version : Nat)
+  | signal (s : Signal)
+  /-- The applied write is released, and stands over the page no more. -/
+  | release
+deriving DecidableEq, Repr
+
+/-- `held` is the rule: an applied write is released only while no subscription made again is
+unanswered. Without it the write is released once the transition reached it, as it is where every
+answer lands as it arrives. A closed socket discards the held transition, and the next session's
+starts from what landed. -/
+def Cover.step (held : Bool) (written : Nat) (c : Cover) : Turn → Cover
+  | .restate sub => { c with wait := .holds sub }
+  | .transit version =>
+    if c.reached ≤ version then
+      match c.wait with
+      | .idle => { c with landed := version, reached := version }
+      | .holds _ => { c with reached := version }
+    else c
+  | .signal s =>
+    match c.wait.step s with
+    | (wait, some .discarded) => { c with wait := wait, reached := c.landed }
+    | (wait, some _) => { c with wait := wait, landed := c.reached }
+    | (wait, none) => { c with wait := wait }
+  | .release =>
+    if written ≤ c.reached ∧ (held = false ∨ c.wait = .idle) then { c with covered := false }
+    else c
+
+/-- The page shows the write: it stands over the page, or the landed answer was read at or after
+it. -/
+def Cover.shows (written : Nat) (c : Cover) : Bool := c.covered || decide (written ≤ c.landed)
+
+/-- A held wait stays held, its transition discarded or not, or ends. -/
+theorem Wait.step_holds (sub : Nat) (s : Signal) :
+    (∃ next, (Wait.holds sub).step s = (.holds next, none)) ∨
+      (Wait.holds sub).step s = (.holds sub, some .discarded) ∨
+      ∃ ended, (Wait.holds sub).step s = (.idle, some ended) := by
+  cases s <;> simp only [Wait.step] <;> (try split) <;> simp
+
+def Cover.Kept (written : Nat) (c : Cover) : Prop :=
+  c.landed ≤ c.reached ∧ (c.wait = .idle → c.landed = c.reached) ∧
+    (c.covered = false → written ≤ c.landed)
+
+theorem Cover.kept_step (written : Nat) (c : Cover) (kept : c.Kept written) (turn : Turn) :
+    (c.step true written turn).Kept written := by
+  obtain ⟨under, level, released⟩ := kept
+  cases turn with
+  | restate sub => exact ⟨under, fun idle => by simp [Cover.step] at idle, released⟩
+  | transit version =>
+    simp only [Cover.step]
+    split
+    · next ahead =>
+      cases wait : c.wait with
+      | idle =>
+        exact ⟨Nat.le_refl _, fun _ => rfl, fun bare => by
+          have := released bare
+          simp only
+          omega⟩
+      | holds sub =>
+        exact ⟨by simp only; omega, fun idle => by simp at idle, released⟩
+    · exact ⟨under, level, released⟩
+  | signal s =>
+    cases wait : c.wait with
+    | idle =>
+      have stays : c.wait.step s = (.idle, none) := by rw [wait]; cases s <;> rfl
+      simp only [Cover.step, stays]
+      exact ⟨under, fun _ => level wait, released⟩
+    | holds sub =>
+      rcases Wait.step_holds sub s with ⟨next, stays⟩ | closes | ⟨ended, ends⟩
+      · have same : c.step true written (.signal s) = { c with wait := .holds next } := by
+          simp [Cover.step, wait, stays]
+        rw [same]
+        exact ⟨under, fun idle => by simp at idle, released⟩
+      · have same : c.step true written (.signal s) =
+            { c with wait := .holds sub, reached := c.landed } := by
+          simp [Cover.step, wait, closes]
+        rw [same]
+        exact ⟨Nat.le_refl _, fun idle => by simp at idle, released⟩
+      · cases ended with
+        | discarded =>
+          have same : c.step true written (.signal s) =
+              { c with wait := .idle, reached := c.landed } := by
+            simp [Cover.step, wait, ends]
+          rw [same]
+          exact ⟨Nat.le_refl _, fun _ => rfl, released⟩
+        | landed =>
+          have same : c.step true written (.signal s) =
+              { c with wait := .idle, landed := c.reached } := by
+            simp [Cover.step, wait, ends]
+          rw [same]
+          exact ⟨Nat.le_refl _, fun _ => rfl, fun bare => Nat.le_trans (released bare) under⟩
+        | bare =>
+          have same : c.step true written (.signal s) =
+              { c with wait := .idle, landed := c.reached } := by
+            simp [Cover.step, wait, ends]
+          rw [same]
+          exact ⟨Nat.le_refl _, fun _ => rfl, fun bare => Nat.le_trans (released bare) under⟩
+  | release =>
+    simp only [Cover.step]
+    split
+    · next may =>
+      refine ⟨under, level, fun _ => ?_⟩
+      have idle : c.wait = .idle := by simpa using may.2
+      have := level idle
+      simp only
+      omega
+    · exact ⟨under, level, released⟩
+
+/-- Under the rule a page shows its device's write through every turn: the write is released only
+once the page's own answer, read at or after it, landed. -/
+theorem release_waits (written base : Nat) (turns : List Turn) :
+    ((turns.foldl (Cover.step true written) ⟨base, base, .idle, true⟩).shows written) = true := by
+  have kept : ∀ (turns : List Turn) (c : Cover), c.Kept written →
+      (turns.foldl (Cover.step true written) c).Kept written := by
+    intro turns
+    induction turns with
+    | nil => exact fun _ kept => kept
+    | cons turn rest ih => exact fun c kept => ih _ (c.kept_step written kept turn)
+  have ⟨_, _, released⟩ :=
+    kept turns ⟨base, base, .idle, true⟩ ⟨Nat.le_refl _, fun _ => rfl, fun bare => by simp at bare⟩
+  cases covered : (turns.foldl (Cover.step true written) ⟨base, base, .idle, true⟩).covered with
+  | true => simp [Cover.shows, covered]
+  | false => simp [Cover.shows, covered, released covered]
+
+/-- Refused, the write released once the transition reached it: a page subscribed again holds
+that transition, its landed answer is from before the write, and until its answer lands the page
+shows a list without the row its device wrote. -/
+theorem released_ahead :
+    (([Turn.restate 1, .transit 1, .release].foldl (Cover.step false 1) ⟨0, 0, .idle, true⟩).shows 1)
+      = false := by
+  decide
+
+/-- The hold ends with the wait: the answer of the subscription made again lands the held
+transition, and the write is released in the same turn. -/
+theorem release_follows (written sub : Nat) (c : Cover) (waits : c.wait = .holds sub)
+    (reached : written ≤ c.reached) :
+    let after := (c.step true written (.signal (.answered sub))).step true written .release
+    after.covered = false ∧ after.shows written = true := by
+  simp [Cover.step, Cover.shows, waits, Wait.step, reached]
+
+/-- Refused: a wait the socket's close ends while what it held back stays read, as a push's answer
+read before the close does. -/
+def Cover.shut (written : Nat) (c : Cover) : Turn → Cover
+  | .signal .closed => { c with wait := .idle }
+  | turn => c.step true written turn
+
+/-- The first turn of the next socket then passes it ahead of the page asked again, and the page
+shows a list without the row its device wrote. -/
+theorem closed_ahead :
+    (([Turn.restate 1, .transit 1, .signal .closed, .release].foldl (Cover.shut 1)
+      ⟨0, 0, .idle, true⟩).shows 1) = false := by
+  decide
+
+/-- A record sent alone (sync/push.yaml, Resent): whether its answer is taken up, and the wait on
+a subscription made again before it left the session. -/
+structure Alone where
+  applied : Bool
+  wait : Wait
+deriving DecidableEq, Repr
+
+inductive Lone where
+  /-- The record's answer is taken up, which returns the device to the session its subscriptions
+  go on. -/
+  | apply
+  /-- A subscription answers, on that session alone. -/
+  | answer (sub : Nat)
+deriving DecidableEq, Repr
+
+/-- `held` is the rule refused: the push's answer is taken up only while no subscription made
+again is unanswered. -/
+def Alone.step (held : Bool) (a : Alone) : Lone → Alone
+  | .apply => if held = true ∧ a.wait ≠ .idle then a else { a with applied := true }
+  | .answer sub => if a.applied then { a with wait := (a.wait.step (.answered sub)).1 } else a
+
+/-- Refused: held so, the record's answer waits for a subscription that only its own taking up
+lets answer, and neither ever passes. -/
+theorem alone_strands (sub : Nat) (turns : List Lone) :
+    turns.foldl (Alone.step true) ⟨false, .holds sub⟩ = ⟨false, .holds sub⟩ := by
+  induction turns with
+  | nil => rfl
+  | cons turn rest ih => cases turn <;> simpa [Alone.step] using ih
+
+/-- The answer taken up as it arrives, the subscription answers on the session it returns to. -/
+theorem alone_passes (sub : Nat) :
+    [Lone.apply, .answer sub].foldl (Alone.step false) ⟨false, .holds sub⟩ = ⟨true, .idle⟩ := by
+  simp [Alone.step, Wait.step]
 
 /-- The device stops holding a text. -/
 def Device.bare (d : Device) : Device := { d with held := none }
@@ -1843,5 +2072,96 @@ theorem keystrokes :
       (three.answer (d.names 1) true).brought.reads = 4 ∧
       (three.answer ⟨[1], none, none⟩ true).brought.reads = 4 := by
   decide
+
+/-! ## What a subscription brings again -/
+
+/-- The chunks a run brings under a fold named are those written at or before the version the
+text's last brought answer stood at, which the device holds since, and those written after it. -/
+theorem sent_split (named brought : Nat) (le : named ≤ brought) : ∀ chunks : List Chunk,
+    (chunks.filter (since named)).length
+      = (chunks.filter fun c => since named c && !since brought c).length
+        + (chunks.filter (since brought)).length
+  | [] => rfl
+  | c :: rest => by
+    have ih := sent_split named brought le rest
+    have past : since brought c = true → since named c = true := by
+      simp only [since, decide_eq_true_eq]
+      omega
+    cases a : since named c <;> cases b : since brought c <;>
+      simp_all <;> omega
+
+/-- One answer's documents by weight: `held`, written at or before the version the text's last
+brought answer stood at, and `lacked`, written since. -/
+structure Weighed where
+  held : Nat
+  lacked : Nat
+deriving DecidableEq, Repr
+
+def Weighed.sent (w : Weighed) : Nat := w.held + w.lacked
+
+/-- The device subscribes the page again, naming the version it holds, on an answer that brings
+more held than lacked: every later answer of that subscription would bring the held again. -/
+def Weighed.outweighs (w : Weighed) : Bool := decide (w.lacked < w.held)
+
+def sent (answers : List Weighed) : Nat := (answers.map Weighed.sent).sum
+
+def lacked (answers : List Weighed) : Nat := (answers.map (·.lacked)).sum
+
+/-- The answers of one subscription, `new` being what its earlier answers brought as lacked. An
+answer brings as held only a document one of them brought as lacked, changed since the names and
+not since; and none but the last outweighs, for that one ends the subscription. -/
+inductive Lived : Nat → List Weighed → Prop
+  | none (new : Nat) : Lived new []
+  | last (new : Nat) (w : Weighed) (again : w.held ≤ new) : Lived new [w]
+  | more (new : Nat) (w : Weighed) (rest : List Weighed) (again : w.held ≤ new)
+      (light : w.outweighs = false) (later : Lived (new + w.lacked) rest) : Lived new (w :: rest)
+
+theorem lived_linear (new : Nat) (answers : List Weighed) (lived : Lived new answers) :
+    sent answers ≤ new + 3 * lacked answers := by
+  induction lived with
+  | none new => simp [sent]
+  | last new w again =>
+    simp only [sent, lacked, Weighed.sent, List.map_cons, List.map_nil, List.sum_cons,
+      List.sum_nil]
+    omega
+  | more new w rest again light later ih =>
+    have under : w.held ≤ w.lacked := by
+      simpa [Weighed.outweighs, Nat.not_lt] using light
+    simp only [sent, lacked, Weighed.sent, List.map_cons, List.sum_cons] at ih ⊢
+    omega
+
+/-- A subscription brings at most three times what it brings new, however long it lives and
+wherever its edits fall. -/
+theorem restated_linear (answers : List Weighed) (lived : Lived 0 answers) :
+    sent answers ≤ 3 * lacked answers := by
+  simpa using lived_linear 0 answers lived
+
+/-- Refused: the names standing where the page subscribed for a whole session. One whose every
+fold writes a document not written before brings, on its k-th answer, the k − 1 before it again. -/
+def unrestated (n : Nat) : List Weighed := (List.range n).map fun k => ⟨k, 1⟩
+
+theorem session_square (n : Nat) : 2 * sent (unrestated n) = n * (n + 1) := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    have expand : (n + 1) * (n + 1 + 1) = n * (n + 1) + 2 * (n + 1) := by
+      rw [Nat.mul_add (n + 1) (n + 1) 1, Nat.add_mul n 1 (n + 1)]
+      omega
+    simp only [sent, unrestated, Weighed.sent, List.range_succ, List.map_append, List.map_cons,
+      List.map_nil, List.sum_append, List.sum_cons, List.sum_nil] at ih ⊢
+    omega
+
+/-- A text typed in one chunk: each answer brings the one chunk, written since the last, so none
+outweighs and the page is subscribed once, on the typing device as on a reader's. -/
+theorem one_chunk_stays (size : Nat) : ∀ n : Nat,
+    Lived 0 (List.replicate n ⟨0, size⟩) ∧ ∀ w ∈ List.replicate n (⟨0, size⟩ : Weighed),
+      w.outweighs = false := by
+  intro n
+  refine ⟨?_, fun w member => by simp [List.eq_of_mem_replicate member, Weighed.outweighs]⟩
+  suffices every : ∀ new, Lived new (List.replicate n ⟨0, size⟩) from every 0
+  induction n with
+  | zero => exact fun new => .none new
+  | succ n ih =>
+    exact fun new => .more new _ _ (Nat.zero_le _) (by simp [Weighed.outweighs]) (ih _)
 
 end Embedded.Abreast

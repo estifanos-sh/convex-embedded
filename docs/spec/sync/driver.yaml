@@ -289,154 +289,24 @@ Down:
       Failed: { Offline: Unreachable }
       Unreachable: { Offline: Unreachable }
 
-Follow:
+Heard:
   rule: >-
-    Where a held row's follow stands (fields/merge.yaml, Holds): unasked while no held query's
-    answer returns the row and no record of this device waits on it (sync/remote.yaml, Keyless), so
-    a record that comes to wait on an unasked row asks it; asked under the query it went as, naming the version the device holds
-    of each of the row's collaborative fields, until its answer, a refusal or the row leaving, the
-    rows asked in one turn that one held page discloses going as one query that names each with its
-    fields and is answered row by row in that order, so the device holds a follow a page, never a
-    row (a row no page discloses goes alone), and a row asking again, leaving or letting its query go
-    gives up only its own place in that query, whose answers for it are then stale, while its
-    other rows keep the query, which ends with the last of its rows to give its place up: so a row's
-    change costs that row alone (principles.Cost), and a query's rerun at most the rows it named,
-    since a subscription's arguments never change (principles.Convex); the deployment
-    answers a row past the first, in the one call the run makes into the component, only while the
-    room its run has left holds one more as costly as the costliest row of the query's last answer
-    the device names with it, or of the rows before it, a row's answer costing at least its own
-    read, and the rows past that come back unreached, leave the query without ending it and ask
-    again as one query of their own, so a page's first follow of any size runs as bounded steps and
-    never refuses (runtime/limits/transactions.yaml, Convex);
-    current under that query once it answered, the device holding what the answer landed, every
-    field of the row at the one version the answer read (`lean/Embedded/Held.lean`, `follow_same`,
-    `follow_row`), and the query standing: under one capability it answers again only the state
-    it read, a start that left the row as it stands, or `renew` once a fold wrote the row past its
-    `upTo` (fields/feeds.yaml, Renewed), so an answer moving the device's versions asks nothing
-    again, and the device asks again only for a row unreached, renewed, refused, handed another
-    capability while asked (fields/feeds.yaml, Reasked) or whose fields or
-    members change, or a row asking again or leaving (principles.Events). An answer is read against
-    the versions the device holds, never the ones its query named: one naming the device's
-    control lands nothing, for no version is issued again for another state (fields/merge.yaml,
-    Versioned), one carrying the fold that made the device's control lands only the folds past it,
-    and one that neither starts at the device's control nor carries that fold lands nothing, for
-    another answer moved the device past what the query can answer before its `renew`; a row
-    whose every field's answer agrees with the row its page holds, and on which no write of the
-    device waits, lets its query go and is unasked again, for every fold that moves a field
-    writes the row, which runs its page again (sync/pages.yaml, Watch) and hands a row entry the
-    answer does not agree with, the event that asks again: so no query stands only to answer
-    `renew`;
-    refused under that query once the deployment refused a field of it (fields/feeds.yaml,
-    CapabilityRefused), its typed code that field's place in the answer, so one row's refusal
-    leaves the query's other rows answered, until the query answers or a held query returns the row
-    again; renewed under that query once it answered a field of the row `renew` (fields/feeds.yaml,
-    Renewed), until the query answers or a held query returns the row again; a row asks whatever
-    pushes of its own stand unanswered, for a writer who types never has none and would be shown
-    nothing of another writer's fold meanwhile (principles.Events), save while every fold its pages
-    name past the versions the device holds can be of a push of the device the deployment
-    answered and another of its records of a field of the row stands unanswered, whose answer asks
-    again, so a queue of its own pushes costs one read (principles.Cost); ungranted while a field of the
-    row holds no capability, asked under no query and waiting on its row until a page carrying the
-    row hands one
-    (fields/feeds.yaml, Reasked). A refused or renewed row's state holds a wait, which begins at
-    that answer, or when a record of this device comes to wait on the row already renewed or
-    refused (sync/remote.yaml, Keyless); an ungranted row's holds one where a record of this device
-    waits on its field, begun at its return online. The
-    device numbers each answer it is owed when it comes to be owed, sent for or not: a page's next
-    landing, and the first landing of a query it holds no page of. A landing ends the number, a page
-    still owing one taking a new one; an answer that needs no landing, the page leaving and the
-    query closing each end it too, so a query opened again is owed anew. The wait records the newest
-    number when it begins and passes once none at or below it stands, so nothing opened later
-    lengthens it, and it costs one look at the oldest number however many pages the device holds
-    (principles.Cost). Where no record of this device waits on the row the wait is then spent
-    (`Spent`) and asks no page again; where one waits, each held page that discloses the row, one asleep woken for it
-    (sync/pages.yaml, Closed), is asked again once naming the row, and the wait passes once each of
-    those has answered or left. A page so asked keeps its number until the ask that names the row
-    is answered, the one exception to a landing ending it, for an ask sent before may land first. A capability any page hands meanwhile, one opened since
-    the wait began included, asks again and ends the wait; with none handed the wait is spent (`Spent`), the record is refused
-    (fields/log.yaml, Unshown) and the row's follow stands where it stood. The row leaves (`Left`) once no held page discloses it
-    (fields/feeds.yaml, Durable) and no write of this device waits on one of its fields, read when
-    a landed page carries or removes the row, a page closes, or the write settles, so the follows a
-    device holds track the rows its held queries return, never the rows it wrote; a page
-    disclosing the row again returns it (`Returned`), a page's first landing after the device opens
-    reading every row it lists, so a row held before a reopen returns as one landed after it. An answer or refusal for another
-    query is stale. A field the device holds no version of, or one below the field's floor, is
-    answered with its chunks whole, which land as records past a version do (`collect_same`). A
-    status answer of a writer's record waits unread while that writer's markers read stands failed,
-    and is lifted on the first transition where that read stands answered; a chunk answer waits
-    unread while its row waits at a bound (fields/merge.yaml, Holds), and on no markers read, for
-    it names its own field's folded push (sync/reclaim.yaml, Ahead); a subscriber holding such a
-    waiting want holds back all its wants, so its one payload is never lifted for a want that
-    cannot take it.
-  from:
-    [
-      fields/merge.Holds,
-      fields/disclosure.Capability,
-      fields/feeds.Renewed,
-      fields/log.Unlanded,
-      Ends,
-      principles.Cost,
-      principles.Explicit,
-      principles.OnePath,
-    ]
-  machine:
-    states:
-      Unasked: {}
-      Asked: { holds: { query: id, versions: opaque }, ends: [Answered, Refusal, Renewal] }
-      Current: { holds: { query: id, versions: opaque }, ends: [Answered, Refusal, Renewal] }
-      Refused:
-        { holds: { query: id, versions: opaque, wait: opaque }, ends: [Answered, Refusal, Renewal] }
-      Renewed:
-        { holds: { query: id, versions: opaque, wait: opaque }, ends: [Answered, Refusal, Renewal] }
-      Ungranted: { holds: { row: id, wait: opaque }, ends: [Paged] }
-    inputs:
-      Returned: {}
-      Answered: { holds: { query: id } }
-      Refusal: { holds: { query: id } }
-      Renewal: { holds: { query: id } }
-      Paged: { holds: { row: id } }
-      Agreed: {}
-      Left: {}
-      Spent: {}
-    transitions:
-      Unasked: { Returned: [Asked, Ungranted], Left: Unasked }
-      Asked:
-        {
-          Answered: [Current, Asked],
-          Refusal: Refused,
-          Renewal: Renewed,
-          Returned: Asked,
-          Left: Unasked,
-        }
-      Current:
-        {
-          Answered: [Current, Asked],
-          Refusal: Refused,
-          Renewal: Renewed,
-          Returned: Current,
-          Agreed: Unasked,
-          Left: Unasked,
-        }
-      Refused:
-        {
-          Answered: [Current, Asked],
-          Refusal: Refused,
-          Renewal: Renewed,
-          Returned: Asked,
-          Spent: Refused,
-          Left: Unasked,
-        }
-      Renewed:
-        {
-          Answered: [Current, Asked],
-          Refusal: Refused,
-          Renewal: Renewed,
-          Returned: Asked,
-          Spent: Renewed,
-          Left: Unasked,
-        }
-      Ungranted:
-        { Paged: [Asked, Ungranted], Spent: Ungranted, Returned: [Asked, Ungranted], Left: Unasked }
+    The device keeps which held pages return each row, read when a landed page carries or removes
+    the row or a page closes, a page's first landing after the device opens reading every row it
+    lists. It numbers each answer it is owed when it comes to be owed, sent for or not: a page's
+    next landing, and the first landing of a query it holds no page of. A landing ends the number,
+    a page still owing one taking a new one; an answer that needs no landing, the page leaving and
+    the query closing each end it too, so a query opened again is owed anew. A wait records the
+    newest number when it begins and passes once none at or below it stands, so nothing opened
+    later lengthens it, and it costs one look at the oldest number however many pages the device
+    holds (principles.Cost). A record of this device waiting for its field's keys
+    (sync/remote.yaml, Keyless) waits so; then each held page that returns the field's row, one
+    asleep woken for it (sync/pages.yaml, Closed), is asked again once naming the row, and the wait
+    passes once each of those has answered or left. A page so asked keeps its number until the ask
+    that names the row is answered, the one exception to a landing ending it, for an ask sent
+    before may land first. Chunks that key the record, brought meanwhile (sync/pages.yaml,
+    Brought), end the wait; with none brought the record is refused (fields/log.yaml, Unshown).
+  from: [fields/log.Unlanded, Ends, principles.Cost, principles.Explicit, principles.Events]
 
 Url:
   rule: >-

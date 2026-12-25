@@ -17,7 +17,6 @@ import Embedded.Acked
 import Embedded.Admit
 import Embedded.Ahead
 import Embedded.Unwritten
-import Embedded.Handed
 import Embedded.Rebase
 import Embedded.Kept
 import Embedded.RoomEmptied

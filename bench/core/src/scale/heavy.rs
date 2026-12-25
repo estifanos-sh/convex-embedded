@@ -33,9 +33,6 @@ pub(super) struct Socket {
     pub(super) heard: Option<Vec<String>>,
     /// The session whose frames `heard` keeps; every session's when none.
     pub(super) hearing: Option<u32>,
-    /// Whether a `follow` read naming more than one row goes with its second row's capabilities
-    /// forged, as another caller's would be (docs/spec/fields/feeds.yaml, `CapabilityRefused`).
-    pub(super) forging: bool,
     /// The documents the last [`Self::write`]'s transaction read and wrote, as the deployment
     /// counted them.
     pub(super) spent: Option<(u64, u64)>,
@@ -102,7 +99,6 @@ impl Socket {
             sent: BTreeMap::new(),
             heard: None,
             hearing: None,
-            forging: false,
             spent: None,
             closed: None,
             closes: Vec::new(),
@@ -470,49 +466,6 @@ impl Socket {
         self.answering(driven, &|_| false)
     }
 
-    /// The frame the core sent, parsed, and the text the deployment is handed in its place: forged
-    /// when `forging` and the frame adds a `follow` read naming more than one row.
-    fn framed(&self, message: &str) -> Result<(serde_json::Value, Option<String>), String> {
-        let mut frame: serde_json::Value =
-            serde_json::from_str(message).map_err(|error| error.to_string())?;
-        let forged = (self.forging && Self::forged(&mut frame)).then(|| frame.to_string());
-        Ok((frame, forged))
-    }
-
-    /// Forges the capabilities of the second row of each `follow` read `frame` adds that names
-    /// more than one row: whether it forged any.
-    fn forged(frame: &mut serde_json::Value) -> bool {
-        let mut forged = false;
-        let adds = frame["modifications"].as_array_mut().into_iter().flatten();
-        for add in adds {
-            let Some(request) = add
-                .get_mut("args")
-                .and_then(|args| args.get_mut(0))
-                .and_then(|arg| arg.get_mut("request"))
-                .filter(|request| request["kind"] == "follow")
-            else {
-                continue;
-            };
-            let Some(second) = request
-                .get_mut("rows")
-                .and_then(serde_json::Value::as_array_mut)
-                .and_then(|rows| rows.get_mut(1))
-            else {
-                continue;
-            };
-            let fields = second
-                .get_mut("fields")
-                .and_then(serde_json::Value::as_array_mut);
-            for field in fields.into_iter().flatten() {
-                if field.get("cap").is_some() {
-                    field["cap"] = serde_json::Value::String("f".repeat(64));
-                    forged = true;
-                }
-            }
-        }
-        forged
-    }
-
     /// Answers as [`Self::answer`] does, but never a frame `withheld` picks: the
     /// deployment has not answered it yet, as a slow one has not.
     pub(super) fn answering(
@@ -613,7 +566,8 @@ impl Socket {
         match effect {
             CoreEffect::Connect { socket, .. } => replies.push(self.connect(socket)?),
             CoreEffect::Send { socket, message } if socket == self.current => {
-                let (frame, forged) = self.framed(&message)?;
+                let frame: serde_json::Value =
+                    serde_json::from_str(&message).map_err(|error| error.to_string())?;
                 let kind = frame["type"].as_str().unwrap_or("").to_owned();
                 if withheld(&frame) || self.holds(&frame) {
                     self.withheld.push((socket, message));
@@ -646,8 +600,7 @@ impl Socket {
                     late("query") && (kind == "ModifyQuerySet" || !kept.is_empty())
                 });
                 *self.sent.entry(kind).or_default() += 1;
-                let handed = forged.as_ref().unwrap_or(&message);
-                let line = serde_json::json!({ "frame": handed }).to_string();
+                let line = serde_json::json!({ "frame": message }).to_string();
                 let hears = self.hearing.is_none_or(|session| session == self.session);
                 if let Some(heard) = self.heard.as_mut().filter(|_| hears) {
                     heard.push(message);

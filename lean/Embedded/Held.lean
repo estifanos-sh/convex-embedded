@@ -37,7 +37,7 @@ room row, its text, its marks and its items' nested containers alike, folds by t
 under the room's one principal, the held rule for every kind (`docs/spec/sync/peers.yaml,
 Folded`; owner, 2026-12-10).
 
-The follow (`docs/spec/fields/merge.yaml, Holds`; `docs/spec/sync/driver.yaml, Follow`) lands a
+The follow (`docs/spec/fields/merge.yaml, Holds`; `docs/spec/sync/driver.yaml, Heard`) lands a
 field as the records past the device's version, folded in cursor order by the fold the
 deployment's chunks are, or as the chunks whole where the device holds no version or one below
 the field's floor: `follow_same` proves either lands the chunks at the answer's version, and

@@ -5,9 +5,133 @@ use crate::{
     codec::Object,
     config::RemoteFunction,
     fields::Spans,
+    held::{Page, Version},
     pull::PullPage,
     sync::{Timestamp, Value},
 };
+
+/// docs/spec/sync/pages.yaml, Abreast
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Text {
+    pub table: Box<str>,
+    pub row: Box<str>,
+    pub name: Box<str>,
+    pub version: Option<Version>,
+    /// docs/spec/fields/log.yaml, Reseeded
+    pub adopted: bool,
+    pub pair: Option<Page>,
+}
+
+/// docs/spec/sync/pages.yaml, Abreast
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Named {
+    pub writer: Option<String>,
+    pub members: Vec<String>,
+    pub texts: Vec<Text>,
+    sorted: Vec<u32>,
+}
+
+impl Named {
+    #[must_use]
+    pub fn new(writer: Option<String>, members: Vec<String>, texts: Vec<Text>) -> Self {
+        let mut sorted: Vec<u32> = (0..u32::try_from(texts.len()).unwrap_or(u32::MAX)).collect();
+        sorted.sort_unstable_by_key(|at| texts.get(*at as usize).map(Text::key));
+        Self {
+            writer,
+            members,
+            texts,
+            sorted,
+        }
+    }
+
+    /// docs/spec/sync/pages.yaml, Abreast
+    #[must_use]
+    pub fn text(&self, table: &str, row: &str, name: &str) -> Option<&Text> {
+        let at = self
+            .sorted
+            .binary_search_by(|at| {
+                self.texts
+                    .get(*at as usize)
+                    .map(Text::key)
+                    .cmp(&Some((table, row, name)))
+            })
+            .ok()?;
+        self.texts.get(*self.sorted.get(at)? as usize)
+    }
+
+    /// docs/spec/sync/pages.yaml, Abreast
+    #[must_use]
+    pub fn serves(&self, now: &Self) -> bool {
+        self.writer == now.writer
+            && self.texts.len() == now.texts.len()
+            && now
+                .members
+                .iter()
+                .all(|member| self.members.binary_search(member).is_ok())
+            && now.texts.iter().all(|held| {
+                self.text(&held.table, &held.row, &held.name)
+                    .is_some_and(|named| {
+                        (named.pair.is_none() || held.pair.is_some())
+                            && match (held.version, named.version) {
+                                (None, None) => true,
+                                (Some(at), Some(since)) => {
+                                    (at == since && held.adopted == named.adopted)
+                                        || (!held.adopted
+                                            && !named.adopted
+                                            && since.counter <= at.counter)
+                                }
+                                _ => false,
+                            }
+                    })
+            })
+    }
+
+    fn value(&self) -> Value {
+        let texts = self
+            .texts
+            .iter()
+            .map(|text| {
+                let mut named = Object::default()
+                    .text("table", &text.table)
+                    .text("rowId", &text.row)
+                    .text("name", &text.name);
+                if let Some(version) = text.version {
+                    named = named.value("version", crate::push::version(version));
+                }
+                if text.adopted {
+                    named = named.value("adopted", Value::Boolean(true));
+                }
+                if let Some(pair) = text.pair {
+                    let mut row =
+                        Object::default().text("digest", &format!("{:032x}", pair.digest));
+                    if let Some(version) = pair.row {
+                        row = row.value("version", crate::push::version(version));
+                    }
+                    named = named.value("row", row.finish());
+                }
+                named.finish()
+            })
+            .collect();
+        let members = self
+            .members
+            .iter()
+            .map(|member| Value::String(member.clone()))
+            .collect();
+        let mut named = Object::default()
+            .value("members", Value::Array(members))
+            .value("texts", Value::Array(texts));
+        if let Some(writer) = &self.writer {
+            named = named.text("writer", writer);
+        }
+        named.finish()
+    }
+}
+
+impl Text {
+    fn key(&self) -> (&str, &str, &str) {
+        (&self.table, &self.row, &self.name)
+    }
+}
 
 /// docs/spec/sync/pages.yaml, Watch; docs/spec/sync/peers.yaml, Scope
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +141,8 @@ pub struct Open {
     pub scoped: Vec<storage::RemotePrint>,
     /// docs/spec/sync/pages.yaml, Known
     pub known: Vec<u8>,
+    /// docs/spec/sync/pages.yaml, Abreast
+    pub named: Option<std::sync::Arc<Named>>,
 }
 
 impl Open {
@@ -41,6 +167,9 @@ impl Open {
         }
         if !self.known.is_empty() {
             open = open.value("known", Value::Bytes(self.known.clone()));
+        }
+        if let Some(named) = &self.named {
+            open = open.value("named", named.value());
         }
         open.read("functionName")
     }
@@ -137,6 +266,19 @@ impl PageAnswer {
     pub fn at(mut self, snapshot: Option<Timestamp>) -> Self {
         if let Self::Rows { page, .. } = &mut self {
             page.read_at = snapshot;
+        }
+        self
+    }
+
+    /// docs/spec/sync/pages.yaml, Abreast
+    #[must_use]
+    pub fn under(mut self, named: Option<&Named>) -> Self {
+        if let (Self::Rows { page, .. }, Some(named)) = (&mut self, named) {
+            for text in &mut page.texts {
+                text.named = named
+                    .text(&text.table, &text.row, &text.name)
+                    .map(|named| (named.version, named.adopted));
+            }
         }
         self
     }

@@ -88,9 +88,9 @@ pub(super) const KINDS: [Kind; 7] = [
 const ROUNDS: usize = 6;
 const SEED: u32 = 1;
 const SLACK: f64 = 2.0;
-/// The operations that land an answer of the field whole: a sync, and a push or a refused
-/// write's push, whose answer from the twin's deployment carries every chunk of the field
-/// (`twin/deployment.rs`, `chunks`). A landing is judged by what its answer carries in bytes
+/// The operations that land an answer: a sync, and a push or a refused write's push, whose
+/// answer from the twin's deployment carries the chunks written since the version the device
+/// stands at (`twin/deployment.rs`, `chunks`). A landing is judged by what its answer carries in bytes
 /// and documents, each counter against its records and its answer bytes apart, red only where
 /// it outgrows both, and the answer bytes themselves against inputs that are not the wire: the
 /// bytes hold the runs and the characters it lands together, so a count that grows with the
@@ -102,8 +102,9 @@ const LANDS: [&str; 4] = [PUSH, REFUSE, "sync", "sync:held"];
 const ANSWERED: usize = 8;
 /// A held device's push and the landing of its answer.
 const PUSH: &str = "push";
-/// A held device's push answered refused and the landing of that answer, its chars walked judged
-/// by [`SPLITS`] as a push's.
+/// A held device's push answered refused and the landing of that answer, which keeps the value
+/// the record showed (docs/spec/mutations/revisions.yaml, Shown) and so is judged against the
+/// row's value too; its chars walked judged by [`SPLITS`] as a push's.
 const REFUSE: &str = "refuse";
 /// A held device's close before its reopen, its counts judged by `twin tails` per byte of what it
 /// closes: the entry bytes held unfolded and the bytes the merges under way owe
@@ -670,6 +671,8 @@ type Input = fn(&Sample) -> f64;
 fn inputs(op: &str, index: usize) -> &'static [Input] {
     if LANDS.contains(&op) && index == ANSWERED {
         &[records, valued, carried]
+    } else if op == REFUSE {
+        &[records, answered, valued]
     } else if LANDS.contains(&op) {
         &[records, answered]
     } else if op == REOPEN || CLOSES.contains(&op) {

@@ -460,12 +460,14 @@ Abreast:
     unstarted, said as a re-seed where it is one (fields/log.yaml, Reseeded), and the pair of the
     row they landed with, the version in the row's entry and its value's digest, only where their
     answer counted every writer now named. Past its run such a read takes each such field of each
-    row the run returned unmodified, sent whole or as its member alone (Known), whose pair is not
+    row the run returned unmodified, sent whole or as its member alone (Known), one the row does
+    not hold as its kind's empty value and none its result left out (Unreturned), whose pair is not
     the pair named, in the order the read names them and then the rows' own, and reads its chunk
     state in the read's snapshot, in the one crossing Sealed names: beside the row it brings the
     text's chunk list, the chunks changed since the version named, every chunk where none is named
     or the re-seed named is not the one the text stands at, and the index and last folded record
-    of each writer named, and it reads no fold of the text's past. A text is read only where the
+    of each writer named, and it reads no fold of the text's past; of a text never started it
+    brings the row's pair alone. A text is read only where the
     bytes the component stores of it and a document's fit what the transaction may still read, and
     its value fits, beside what the crossing names of every text it asks and a document's bytes
     kept free, what the crossing may be handed; its answer goes only where it fits what the
@@ -475,8 +477,55 @@ Abreast:
     it may be handed, is answered `left`: `passed` where it was never asked or the crossing
     brought a text before it, `limit` where it brought none. So a read never fails for a text
     (`lean/Embedded/Abreast.lean`, `fold_serves`, `seed_passes`, `counted_through`,
-    `passed_took`, `limit_only`, `skip_free`).
+    `passed_took`, `limit_only`, `skip_free`, `removed_lands`).
   from: [Sealed, Known, Reduced, principles.Convex, principles.Cost, principles.Authorization]
+
+Brought:
+  rule: >-
+    A device takes a text its page's run brought (Abreast) in the store pass that lands that
+    turn's transition (sync/remote.yaml, Transited), and only where it fits what the device holds
+    of the text: the device stands at the version the chunks stand at, every chunk came, or the
+    chunks are those changed since a version at or before the one the device stands at, no
+    re-seed between. Of the answers one turn holds for a text the last that fits lands, and a
+    `left` beside an answer that brings its chunks says nothing; one whose row waits at a bound
+    stays untaken, the newest that brings chunks alone, or the newest where none does
+    (fields/merge.yaml, Holds). A text none of whose answers fits, one answered `left` and
+    `passed`, and a held text whose row a landed page named past the pair the device holds,
+    nothing brought of it and no `limit` answered, each strand the pages that return its row
+    (Restated). A text answered `limit` and brought by no answer stays ahead of its chunks
+    (fields/base.yaml, Trailed) until a run that returns its row has room for it. Nothing else
+    brings a held field's chunks: the device asks no read of its own for them
+    (`lean/Embedded/Abreast.lean`, `take_whole`, `fold_serves`, `omitted_strands`).
+  from: [Abreast, principles.OnePath, principles.Events]
+
+Restated:
+  rule: >-
+    A held page is subscribed again, its answer kept and its watches answering on, once what the
+    device holds of the page's texts is neither what its subscription named nor a later state of
+    the same texts under the writers it named: a writer or member it did not name, a text held or
+    held no more, a re-seed, or a pair named of a text the device holds no pair of. It is
+    subscribed again too once an answer, landed or not, brought a text more bytes of documents
+    written at or before the version the text's last brought answer stood at than of documents
+    written since:
+    every later answer of that subscription would bring those again, so what a subscription
+    brings stays within three times what it brings new, where a session's would grow with its
+    square (`restated_linear`, `session_square`). The new
+    subscription names the texts in the order an answer last brought them, longest ago first, so
+    a text a crossing passed is asked before the texts it brought (`passed_asks`). It names no
+    fingerprint of a row a text of which is newly named or names another writer, and takes that
+    row whole: the write that moved those names rewrites the row (Rewritten), in a room only as
+    the room renders it, after the subscription is made, and an answer naming that row alone
+    would be read again (Known). No other read of the row is marked for it, so a read already
+    asked answers as it was asked. Until it answers, is
+    replaced in turn or its page leaves, the device takes up no page answer and releases no
+    applied write (Quiet), so no row lands beside chunks an older subscription named and no write
+    stops standing over a page that has not answered it (`lean/Embedded/Abreast.lean`, `Wait`,
+    `hold_ends`, `one_end_strands`, `release_waits`); a closed socket ends no such wait, the next
+    asking the subscription again (`closed_ahead`), and a push's answer waits on none
+    (`alone_strands`). A stranded page (Brought) whose names changed at all is subscribed
+    again, and it stands behind (queries/watches.yaml, Late) until that subscription, or one it
+    already holds unanswered, answers.
+  from: [Abreast, Watch, Rewritten, Known, principles.Events, principles.Cost]
 
 Stateless:
   rule: >-
@@ -579,7 +628,7 @@ Closed:
     end; its feed rides its pages' watches (fields/feeds.yaml, Tail), so a page of such a field
     keeps its watch, and a dormant page holding a row whose field a write follows anew is watched
     again, from the store's reopen where no session ran the write (the store offline), each until a push answer leaves no record of the field unanswered or owed; a page asked again for a record
-    waiting on its row (sync/driver.yaml, Follow) is watched until it answers; a lingering page
+    waiting on its row (sync/driver.yaml, Heard) is watched until it answers; a lingering page
     keeps the fields it names that are still unanswered or owed, exactly: a field moving (a settled
     record's, a local write's, a landed or let-go one, each reported by the store while any page
     names it, a refused capability included) is read once and joins or leaves the set of every
@@ -621,7 +670,8 @@ Dropped:
 
 Quiet:
   rule: >-
-    A release runs only once every held page has landed and nothing is opening or untaken.
+    A release runs only once every held page has landed and nothing is opening or untaken, the
+    first answer of a page subscribed again (Restated) among what is untaken.
   from: [Release, principles.Deterministic]
 
 Swap:

@@ -30,6 +30,8 @@
 //!   (docs/spec/storage/outbox.md, Kept);
 //! - **ran**: no device's core ends in a turn of its host, where only an act that ends a store
 //!   ends one (docs/spec/runtime/calls.yaml, Ended, Terminal);
+//! - **restated**: the documents the page answers the devices took brought them, held and new,
+//!   stay within three times those they brought new (docs/spec/sync/pages.yaml, Restated);
 //! - **marked**: no host finds two writes of one slot's marker asked at once, each a write the
 //!   core asked before the last was answered, and no frame leaves a device while its host's last
 //!   marker write was refused (docs/spec/storage/durability.md, Marker);
@@ -104,6 +106,9 @@ const PASTED: u32 = 64;
 const SPLIT_ROWS: f64 = 80.0;
 /// The keystrokes of a comment after its first.
 const BURST: usize = 3;
+/// The characters a keystroke into an odd block pastes: more than one chunk of a text holds
+/// (`storage::held::BOUND`), so a history's texts cross chunks.
+const POURED: usize = 5_000;
 /// The comments a thread's first page asks, the demo's (`demos/notes/lib/workspace.ts`, `PAGE`).
 const COMMENTS: f64 = 64.0;
 /// The sample pages of Alice's the world can open, with their blocks.
@@ -301,7 +306,8 @@ pub(super) enum Act {
         at: usize,
         page: usize,
     },
-    /// A keystroke at the end of `block` (`blocks:type`).
+    /// A keystroke at the end of `block` (`blocks:type`), a paste of [`POURED`] characters where
+    /// `block` is odd.
     Type {
         at: usize,
         block: usize,
@@ -2687,6 +2693,9 @@ impl Rooms {
     ) -> Result<Self, String> {
         drop(std::fs::remove_dir_all(dir));
         super::super::device::entropy_reset();
+        for weighed in &remote::WEIGHED {
+            weighed.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
         let (mut world, space, held) = super::space(pack, program, dir, entropy)?;
         let mut second = Peer::new("alice", 3, Driven::apart(pack, &dir.join("alice-second"))?);
         second.boot()?;
@@ -4900,11 +4909,18 @@ impl Rooms {
                         )?;
                         if page == Some(Value::Null) {
                             // No page its reader can read: its card is all the app shows.
-                            let kept = list.kept.iter();
-                            list.listed.extend(
-                                kept.filter(|kept| place.as_str() == Some(&place_of(kept)))
-                                    .cloned(),
-                            );
+                            let created = |kept: &Value| match kept.get("createdAt") {
+                                Some(Value::Float64(at)) => *at,
+                                _ => f64::NAN,
+                            };
+                            let mut placed: Vec<&Value> = (list.kept.iter())
+                                .filter(|kept| place.as_str() == Some(&place_of(kept)))
+                                .collect();
+                            placed.sort_by(|kept, other| {
+                                (created(other).total_cmp(&created(kept)))
+                                    .then_with(|| text(other, "revId").cmp(&text(kept, "revId")))
+                            });
+                            list.listed.extend(placed.into_iter().cloned());
                             continue;
                         }
                         // docs/spec/storage/ids.md, Unnamed
@@ -6883,6 +6899,7 @@ impl Rooms {
                     return Ok(());
                 };
                 let typed = match act {
+                    Act::Type { .. } if block % 2 == 1 => format!("{base}{}", "z".repeat(POURED)),
                     Act::Type { .. } => format!("{base}z"),
                     Act::Retype { .. } if base.starts_with('y') => "z".to_owned(),
                     Act::Retype { .. } => "y".to_owned(),
@@ -12214,7 +12231,19 @@ impl Rooms {
         })
     }
 
-    /// The step `act` taken and checked: the check that failed, if one did.
+    /// What the page answers this history's devices took brought them stays within three times
+    /// what they brought new: a document a device held is brought it again by no more answers
+    /// than weigh it against the new (**restated**; docs/spec/sync/pages.yaml, Restated).
+    fn restated() -> Option<String> {
+        let [held, lacked] =
+            [0, 1].map(|at| remote::WEIGHED[at].load(std::sync::atomic::Ordering::Relaxed));
+        (held > 2 * lacked).then(|| {
+            format!(
+                "the page answers the devices took brought {held} bytes of documents they held beside {lacked} new"
+            )
+        })
+    }
+
     /// No device's core ended in a turn of its host (**ran**; docs/spec/runtime/calls.yaml, Ended,
     /// Terminal).
     fn ran(&self) -> Option<String> {
@@ -12224,6 +12253,7 @@ impl Rooms {
         })
     }
 
+    /// The step `act` taken and checked: the check that failed, if one did.
     pub(super) fn step(&mut self, act: &Act) -> Result<Option<(&'static str, String)>, String> {
         self.act(act)?;
         self.account_stood();
@@ -12254,6 +12284,9 @@ impl Rooms {
         }
         if let Some(found) = self.granted() {
             return Ok(Some(("granted", found)));
+        }
+        if let Some(found) = Self::restated() {
+            return Ok(Some(("restated", found)));
         }
         if let Some(found) = self.printed() {
             return Ok(Some(("named", found)));

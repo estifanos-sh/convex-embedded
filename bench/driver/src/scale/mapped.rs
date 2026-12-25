@@ -5,7 +5,7 @@
 //!   hosted id resolved at most once in each of the two transactions the answer takes, its held
 //!   write and the read naming its rows' fields. And each row's id record written once, its mapping
 //!   and its head together. And the transactions the answer opens, at most as many at `10n` as at
-//!   `n`: the rows' fields are taken up in one read (docs/spec/sync/driver.yaml, Follow).
+//!   `n`: the rows' fields are taken up in one read (docs/spec/sync/remote.yaml, Transited).
 //! - `own`: a page of `n` and `10n` new rows, each filed under its lineage and naming itself by its
 //!   hosted id in a `v.id` field. Gated: each id record written once, and every row's document
 //!   names the row by its lineage (docs/spec/storage/ids.md, Reached). The same page carrying each

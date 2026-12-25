@@ -1,13 +1,13 @@
 //! `queried <pack> <socket> [dir]`: the query-set frames (`ModifyQuerySet`) a device sends, over
 //! the bench application's deployment in process (`heavy.rs`), for each rich-text keystroke into a
 //! note it holds (`notes:whole`) online, and for one reconnect with [`QUEUED`] keystrokes queued.
-//! A keystroke's follow is asked, asked again under the page's next capability once its push folds
-//! (docs/spec/fields/feeds.yaml, Renewed), and let go when its answer agrees with its page; a
-//! reconnect's frames do not grow with its queue (principles.Cost). Gated with them: the reconnect's queue drains, and
-//! so does a row's that
-//! follows its landed `body` and a `plain` the deployment wrote whole, whose queue holds a `plain`
-//! write naming a character the device has not landed before `body` keystrokes: that write, and
-//! every push behind it, waits on the follow the row then still asks (fields/log.yaml, Unlanded).
+//! A lone writer's keystroke changes no query: its page's subscription named the text at a version
+//! the device stays at or past (docs/spec/sync/pages.yaml, Restated); a reconnect sends the
+//! session's query set alone, whatever its queue (principles.Cost). Gated with them: the
+//! reconnect's queue drains, and so does a row's that holds its landed `body` and a `plain` the
+//! deployment wrote whole, whose queue holds a `plain` write naming a character the device has not
+//! landed before `body` keystrokes: that write, and every push behind it, waits on the chunks its
+//! page brings (fields/log.yaml, Unlanded).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -22,11 +22,8 @@ use crate::scale::scratch;
 
 const KEYSTROKES: u64 = 10;
 const QUEUED: u64 = 19;
-/// The query-set frames one keystroke may send: its row's follow asked, renewed and let go.
-const KEYSTROKE: u64 = 3;
-/// The query-set frames a reconnect may send: the session's query set, then its row's follow as one
-/// keystroke's.
-const RECONNECT: u64 = 1 + KEYSTROKE;
+/// The query-set frames a reconnect may send: the session's query set.
+const RECONNECT: u64 = 1;
 
 fn keystroke(id: &str) -> Value {
     let mut object = Object::new();
@@ -110,7 +107,7 @@ fn counted(pack: &str, program: &str, dir: &Path) -> Result<(u64, u64, bool), St
 
 /// Whether a reconnect drains a held note's queue of one `plain` write into the text the deployment
 /// wrote whole, a log the device has not landed, then `QUEUED` keystrokes into its landed `body`,
-/// whose follow an unanswered keystroke keeps standing across the offline.
+/// with a keystroke unanswered across the offline.
 fn mixed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     let mut socket = Socket::open(program)?;
     let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
@@ -155,7 +152,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let pass = typed <= KEYSTROKE * KEYSTROKES && reconnect <= RECONNECT && emptied && mixed;
+    let pass = typed == 0 && reconnect <= RECONNECT && emptied && mixed;
     println!(
         "queried {}",
         serde_json::json!({
@@ -170,7 +167,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "a held row's online keystroke changes the query set three times, a reconnect with 19 queued four and drains them, as it does behind an unlanded field's write (sync/driver.yaml, Follow; fields/log.yaml, Unlanded; principles.Cost)",
+            "gate": "a held row's online keystrokes change no query, a reconnect with 19 queued sends its query set alone and drains them, as it does behind an unlanded field's write (sync/pages.yaml, Restated; fields/log.yaml, Unlanded; principles.Cost)",
             "pass": pass,
         })
     );

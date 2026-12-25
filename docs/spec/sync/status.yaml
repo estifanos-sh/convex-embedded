@@ -143,8 +143,8 @@ Idle:
     field owes included, a row of the device's the feed has yet to bring, until no watched page
     lists it, fields/sequencer.yaml, Lag, and a held field's chunks asked once a page answer
     moved its row's field past the chunk answer the device holds, whose head trails the row it
-    shows until they land, fields/base.yaml, Trailed, only while its row is followed, since no
-    read brings them to a row that left, sync/driver.yaml, Follow), an empty store once attached
+    shows until they land, fields/base.yaml, Trailed, only while a held page returns its row, since no
+    read brings them to a row none returns, sync/pages.yaml, Brought), an empty store once attached
     and its first pull reported; each case reads `queued` until its own event. So a write an
     application makes once replication reads `idle` finds every held field of a followed row at
     the row it shows, offline too.

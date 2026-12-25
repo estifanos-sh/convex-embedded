@@ -560,31 +560,26 @@ Landed:
 
 Late:
   rule: >-
-    A page answer that names a held field's row at a pair its chunks have not read lands the row's
-    other fields in its turn, and the field once its chunk answer lands (fields/merge.yaml, Behind),
-    so between them the store holds the field at the version before; and a held page that already
-    landed whose transition answer waits on its watch replacement, re-run, push fence or id resolve
-    (sync/pages.yaml, Watch, Echo) lands once that follow-up answers while the transition's other
-    pages land in their turn. While that read is asked, or answered `renew` or refused with its wait
-    standing (sync/driver.yaml, Follow), the device online and unable to prove the row is not ahead
-    of each field it holds of it (fields/base.yaml, Handed), a run that read a field of the row,
-    or a watch of that held page, answers nothing and its watch still owes its run, so the core
-    releases none of its client's answers (Landed), the other pages' answers included, until the
-    read answers, leaves, its wait is spent or the proof holds, which runs every such watch again over what the
-    device holds: every answer of one transition reaches the client at one version, as Convex's
-    client lands a transition whole, never a list of rows beside an outline or another page still
-    naming the version before. The session that asked the read alone says when such a wait begins
-    and ends, so a reconnect or a renewed token, which leaves the read asked, ends none; a session
-    that replaces it begins with none, and offline none holds, the store being the device's whole
-    truth.
+    A held page that already landed whose transition answer waits on its watch replacement, re-run,
+    push fence or id resolve (sync/pages.yaml, Watch, Echo) lands once that follow-up answers while
+    the transition's other pages land in their turn, and a page whose answer left a held text's row
+    ahead of its chunks stands so until the subscription that names the text again answers
+    (sync/pages.yaml, Restated). Meanwhile, the device online, a watch of that held page answers
+    nothing and its watch still owes its run, so the core releases none of its client's answers
+    (Landed), the other pages' answers included, until the follow-up answers or the page leaves,
+    which runs every such watch again over what the device holds: every answer of one transition
+    reaches the client at one version, as Convex's client lands a transition whole, never a list of
+    rows beside an outline or another page still naming the version before. The session that asked
+    the follow-up alone says when such a wait begins and ends, so a reconnect or a renewed token,
+    which leaves it asked, ends none; a session that replaces it begins with none, and offline none
+    holds, the store being the device's whole truth.
   from:
     [
       Landed,
       Transition,
-      fields/merge.Behind,
-      fields/base.Handed,
       sync/pages.Watch,
       sync/pages.Echo,
+      sync/pages.Restated,
       principles.Convex,
       principles.Events,
     ]

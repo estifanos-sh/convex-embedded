@@ -210,57 +210,6 @@ fn regranted(store: &EmbeddedStore) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// A held field the device wrote with no capability held for its row, asked once the store holds
-/// one (docs/spec/fields/feeds.yaml, Reasked): the follows asked under it.
-fn granted(dir: &Path, unread: Unread) -> Result<Told, String> {
-    let (store, mut pages, row) = tagged(dir, "granted")?;
-    for page in pages.values_mut() {
-        page["changes"][0][0]["caps"] = serde_json::json!([]);
-    }
-    let place = ("notes".to_owned(), row.clone(), "tags".to_owned());
-    let (cap, up_to) = store
-        .fields()
-        .grant(&place.0, &place.1, &place.2)
-        .map_err(|error| error.to_string())?
-        .ok_or("the page granted the field nothing")?;
-    store
-        .fields()
-        .ungrant(&place, Some((&cap, up_to)))
-        .map_err(|error| error.to_string())?;
-    tails::patched(&store, &row, &relist("m")).map_err(|error| error.to_string())?;
-    let mut deployment = carrying(
-        Arc::clone(&store),
-        value::Entropy::new([5; 32]),
-        1,
-        Operations::default(),
-    )?
-    .holding(pages);
-    deployment.drain()?;
-    let follows = |deployment: &Deployment| {
-        deployment
-            .held
-            .values()
-            .filter(|request| request["kind"] == "follow")
-            .count()
-    };
-    if follows(&deployment) != 0 {
-        return Err("the field was asked with no capability".to_owned());
-    }
-    regranted(&store)?;
-    let ran = unread.over(&mut deployment, &|| (), |deployment| {
-        deployment.input(Input::Call {
-            call: 3,
-            command: PULL,
-        });
-    });
-    deployment.drain()?;
-    Ok(Told {
-        heard: follows(&deployment),
-        kept: 1,
-        ran,
-    })
-}
-
 /// A pushed insert applied: its settlement, told with its row, and the queue without it.
 fn settled(dir: &Path, unread: Unread) -> Result<Told, String> {
     let (store, entropy) = store(dir, "settled")?;
@@ -1117,9 +1066,9 @@ fn resent(dir: &Path, unread: Unread, thrown: &str) -> Result<Told, String> {
     })
 }
 
-/// A held record queued behind a push that carries none, its field's fold answered as passing it and
-/// one applied before it, and that push then answered: the fold's answer waits on, and is taken up
-/// once the record's own push is answered, both records it folded let go
+/// A held record queued behind a push that carries none, its page bringing its field's chunks as
+/// passing it and one applied before it, and that push then answered: what was brought waits on,
+/// and is taken up once the record's own push is answered, both records it folded let go
 /// (docs/spec/sync/reclaim.yaml, Wait).
 fn released(dir: &Path, unread: Unread) -> Result<Told, String> {
     let (mut deployment, request) = flying(dir, "released")?;
@@ -1142,12 +1091,11 @@ fn released(dir: &Path, unread: Unread) -> Result<Told, String> {
     });
     let (kept, _) = kept.map_err(|error| error.to_string())?;
     let (digest, folded) = kept.ok_or("no held field keeps a record")?;
-    let query = deployment
-        .held
-        .iter()
-        .find(|(_, request)| request["kind"] == "follow")
-        .map(|(query, _)| *query)
-        .ok_or("nothing follows the field")?;
+    let (query, id) = deployment
+        .watching
+        .first()
+        .cloned()
+        .ok_or("no page is watched")?;
     let fold = serde_json::json!({
         "kind": "followed",
         "control": { "counter": 1, "nonce": "1" },
@@ -1156,10 +1104,8 @@ fn released(dir: &Path, unread: Unread) -> Result<Told, String> {
         "folded": folded,
         "folds": [],
     });
-    let answer = serde_json::json!({
-        "follow": [[fold]],
-        "cost": { "databaseQueries": 1, "documentsRead": 1, "bytesRead": 1 },
-    });
+    let mut answer = deployment.answers(&id).ok_or("the page holds no answer")?;
+    answer["changes"][0][0]["texts"] = serde_json::json!([{ "name": "tags", "read": fold }]);
     let set = deployment.version.0;
     deployment.transition(set, &[(query, answer.to_string())]);
     deployment.drain()?;
@@ -1266,9 +1212,9 @@ type Case = (
     fn(&Path, Unread) -> Result<Told, String>,
 );
 
-const CASES: [Case; 32] = [
+const CASES: [Case; 31] = [
     (
-        "a fold's answer waiting on a record, a push before the record's answered",
+        "a brought text waiting on a record, a push before the record's answered",
         (3, "answers waiting and records then let go"),
         &[1],
         released,
@@ -1360,7 +1306,6 @@ const CASES: [Case; 32] = [
         &[1, 2],
         |dir, unread| refused(dir, unread, Resumes::Push),
     ),
-    ("a row's field granted anew", (1, "grants"), &[1], granted),
     ("a push applied", (1, "settlements"), &[1, 2], settled),
     (
         "a file uploaded, another to go",

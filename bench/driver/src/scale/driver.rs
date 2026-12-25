@@ -912,6 +912,11 @@ impl Deployment {
         self
     }
 
+    /// What the deployment answers page `id` with now.
+    pub(super) fn answers(&self, id: &str) -> Option<serde_json::Value> {
+        self.pages.get(id).cloned()
+    }
+
     /// Notes the identity read `query`, and answers the one the driver opened with for the
     /// partition the store stands in.
     fn identified(&mut self, query: u64) -> Option<(u64, String)> {
@@ -1478,7 +1483,7 @@ impl Deployment {
                             self.held.insert(query, request.clone());
                             updates.extend(self.markers.map(|answer| (query, answer.to_owned())));
                         }
-                        Some("follow" | "status" | "owed" | "tail") => {
+                        Some("status" | "owed" | "tail") => {
                             self.held.insert(query, request.clone());
                         }
                         _ if Self::failing(add) => failed.push(query),
@@ -3198,14 +3203,14 @@ fn dispatches(dir: &Path) -> Result<bool, String> {
     let (idle, queued) = (reopened(dir, false)?, reopened(dir, true)?);
     held &= report(
         "a placed record's writer named by a driver opened with nothing queued and with a push queued",
-        "follows naming it",
+        "page reads naming it",
         1,
-        as_i64(idle.follows),
-        as_i64(queued.follows),
+        as_i64(idle.pages),
+        as_i64(queued.pages),
         "1 each, no status read",
         [idle, queued]
             .iter()
-            .all(|read| read.follows == 1 && read.statuses == 0),
+            .all(|read| read.pages == 1 && read.statuses == 0),
     );
     Ok(held)
 }
@@ -3328,16 +3333,17 @@ pub(super) fn tagged(
     Ok((store, pages, row))
 }
 
-/// How a reopened driver learns a placed record's writer's index: the follow of its field names the
-/// writer and answers it, and no status read asks it (docs/spec/sync/peers.yaml, Tied).
+/// How a reopened driver learns a placed record's writer's index: its row's page names the writer
+/// and brings its index, and no status read asks it (docs/spec/sync/peers.yaml, Tied;
+/// docs/spec/sync/pages.yaml, Abreast).
 #[derive(Clone, Copy)]
 struct Named {
-    follows: usize,
+    pages: usize,
     statuses: usize,
 }
 
-/// The follows and the status reads naming a placed record's writer once its store is opened again,
-/// `queued` with a push unsent.
+/// The page reads and the status reads naming a placed record's writer once its store is opened
+/// again, `queued` with a push unsent.
 fn reopened(dir: &Path, queued: bool) -> Result<Named, String> {
     let (store, pages, row) = tagged(dir, &format!("reopened-{queued}"))?;
     let writer = sequence::Writer([2; sequence::WRITER]);
@@ -3360,24 +3366,18 @@ fn reopened(dir: &Path, queued: bool) -> Result<Named, String> {
             deployment.pushes.len()
         ));
     }
-    let held = || deployment.held.values();
     let naming = |request: &&serde_json::Value| {
-        request["rows"].as_array().into_iter().flatten().any(|row| {
-            row["fields"].as_array().into_iter().flatten().any(|field| {
-                field["members"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|member| member == named.as_str())
-            })
-        })
+        request["named"]["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|member| member == named.as_str())
     };
     Ok(Named {
-        follows: held()
-            .filter(|request| request["kind"] == "follow")
-            .filter(naming)
-            .count(),
-        statuses: held()
+        pages: deployment.reads.values().filter(naming).count(),
+        statuses: deployment
+            .held
+            .values()
             .filter(|request| request["kind"] == "status" && request["writer"] == named.as_str())
             .count(),
     })

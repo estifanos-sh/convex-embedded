@@ -95,29 +95,33 @@ pub struct Kept {
 }
 
 impl Chunks {
-    /// docs/spec/sync/driver.yaml, Follow
+    /// docs/spec/sync/pages.yaml, Abreast
     #[must_use]
-    pub(crate) fn connect(mut self, from: Option<Version>, at: Option<Version>) -> Option<Self> {
+    pub(crate) fn fits(
+        mut self,
+        (named, adopted): (Option<Version>, bool),
+        (at, reseeded): (Option<Version>, bool),
+    ) -> Option<Self> {
         let Self::Started {
             control, landing, ..
         } = &mut self
         else {
-            return (at.is_none() || from == at).then_some(self);
+            return (at.is_none() || named == at).then_some(self);
         };
         if Some(*control) == at {
             if !matches!(landing, Delivery::Chunks { raw: Some(_), .. }) {
                 *landing = Delivery::Folds(Vec::new());
             }
-        } else if from != at {
-            let (Delivery::Folds(folds), Some(held)) = (landing, at) else {
-                return None;
-            };
-            let made = folds.iter().position(|kept| {
-                u64::from(kept.counter) == held.counter && kept.nonce == held.nonce
-            })?;
-            folds.drain(..=made);
+            return Some(self);
         }
-        Some(self)
+        let every = named.is_none_or(|named| adopted && named != *control);
+        let since = match (at, named) {
+            (Some(at), Some(named)) => {
+                at == named || (!reseeded && !adopted && named.counter <= at.counter)
+            }
+            _ => false,
+        };
+        (every || since).then_some(self)
     }
 }
 
@@ -358,10 +362,7 @@ struct Tracks {
     folded: BTreeSet<(u64, Dot)>,
     /// docs/spec/principles.yaml, Cost
     writers: BTreeMap<Writer, usize>,
-    /// docs/spec/sync/driver.yaml, Follow; docs/spec/principles.yaml, Cost
-    pushes: BTreeMap<Writer, BTreeMap<u64, usize>>,
     owned: usize,
-    folds: usize,
 }
 
 const LOWEST: Dot = Dot {
@@ -383,19 +384,6 @@ impl Tracks {
         }
         if dot.owned().is_some() && !tracked.retracted {
             self.owned = self.owned.saturating_add_signed(by);
-        }
-        if tracked.folded.is_some() {
-            self.folds = self.folds.saturating_add_signed(by);
-            return;
-        }
-        let pushes = self.pushes.entry(tracked.writer).or_default();
-        let records = pushes.entry(tracked.ts).or_default();
-        *records = records.saturating_add_signed(by);
-        if *records == 0 {
-            pushes.remove(&tracked.ts);
-        }
-        if pushes.is_empty() {
-            self.pushes.remove(&tracked.writer);
         }
     }
 
@@ -555,38 +543,6 @@ impl Awaited {
         crate::visit(writers.len());
         writers.retain(|writer| self.holds(*writer));
         writers
-    }
-
-    /// docs/spec/sync/driver.yaml, Follow; docs/spec/principles.yaml, Cost
-    fn pushes(&self, writer: Writer) -> usize {
-        let base = self.base.pushes.get(&writer);
-        let held = base.map_or_default(BTreeMap::len);
-        let Some(staged) = &self.staged else {
-            return held;
-        };
-        let records = |pushes: Option<&BTreeMap<u64, usize>>, ts: &u64| {
-            pushes
-                .and_then(|pushes| pushes.get(ts))
-                .copied()
-                .unwrap_or(0)
-        };
-        let gone = staged.gone.pushes.get(&writer);
-        let left = |ts: &u64| records(base, ts) > records(gone, ts);
-        let added = staged.index.pushes.get(&writer).into_iter().flatten();
-        let added = added.filter(|(ts, _)| !left(ts)).count();
-        let emptied = gone.into_iter().flatten();
-        let emptied = emptied.filter(|(ts, _)| !left(ts)).count();
-        crate::visit(added + emptied);
-        (held + added).saturating_sub(emptied)
-    }
-
-    /// docs/spec/sync/link.yaml, Folded
-    fn waits(&self, writer: Writer) -> bool {
-        let folds = match &self.staged {
-            Some(staged) => self.base.folds + staged.index.folds > staged.gone.folds,
-            None => self.base.folds > 0,
-        };
-        folds || self.holds(writer)
     }
 
     /// docs/spec/fields/sequencer.yaml, Lag
@@ -843,31 +799,22 @@ fn replaced(fields: &mut Fields, name: &str, counter: i64) -> Out<Option<Settled
 type Respelled = (u32, u32);
 pub(crate) type Rows = BTreeMap<String, (u128, Arc<Value>)>;
 
-/// docs/spec/sync/link.yaml, Folded
-#[derive(Clone, Copy)]
-enum Listed {
-    Never,
-    Now(Page),
-    /// docs/spec/fields/base.yaml, Handed
-    Once(Option<Page>),
-}
-
-impl Listed {
-    const fn page(self) -> Option<Page> {
-        match self {
-            Self::Never => None,
-            Self::Now(page) => Some(page),
-            Self::Once(page) => page,
-        }
-    }
+/// docs/spec/sync/pages.yaml, Abreast
+pub(crate) struct Told {
+    pub version: Option<Version>,
+    pub adopted: bool,
+    pub pair: Option<Page>,
+    pub members: Vec<Writer>,
 }
 
 /// docs/spec/sync/link.yaml, Folded
 struct Hold {
     /// docs/spec/fields/log.yaml, Raw
     answered: Option<(Option<Version>, Page)>,
+    /// docs/spec/fields/log.yaml, Reseeded
+    adopted: bool,
     /// docs/spec/sync/link.yaml, Folded
-    page: Listed,
+    page: Option<Page>,
     /// docs/spec/sync/link.yaml, Folded
     paged: u64,
     /// docs/spec/fields/log.yaml, Confirmed
@@ -880,7 +827,6 @@ struct Hold {
     /// docs/spec/fields/log.yaml, Issued
     issued: Layer<i64, ()>,
     /// docs/spec/sync/link.yaml, Folded
-    ask: bool,
     /// docs/spec/fields/log.yaml, Confirmed
     row: Option<(u128, Arc<Value>, Option<Respelled>)>,
     /// docs/spec/fields/log.yaml, Reseeded, Flipped
@@ -898,6 +844,8 @@ struct Hold {
     framed: i64,
     /// docs/spec/sync/reclaim.yaml, Wait
     unanswered: i64,
+    /// docs/spec/sync/pages.yaml, Restated
+    brought: Option<Version>,
 }
 
 /// docs/spec/sync/peers.yaml, Tied, Indexed
@@ -1110,8 +1058,6 @@ pub struct Resumed {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wants {
     /// docs/spec/sync/link.yaml, Folded
-    pub chunks: Option<Option<Version>>,
-    /// docs/spec/sync/link.yaml, Folded
     pub status: BTreeMap<Writer, Option<u64>>,
 }
 
@@ -1171,7 +1117,7 @@ struct Move {
 
 enum Becomes {
     Kept(Tracked),
-    Refused { ask: bool },
+    Refused,
 }
 
 impl Verdicted {
@@ -1312,14 +1258,14 @@ impl Held {
             name.to_owned(),
             Hold {
                 answered: None,
-                page: Listed::Never,
+                adopted: false,
+                page: None,
                 paged: 0,
                 refused: false,
                 chunked: 0,
                 landed: None,
                 pending: Awaited::default(),
                 issued: Layer::default(),
-                ask: false,
                 row: None,
                 seeded: Seeded::Landed,
                 statused: Vec::new(),
@@ -1329,6 +1275,7 @@ impl Held {
                 fresh: 0,
                 framed: 0,
                 unanswered: i64::MIN,
+                brought: None,
             },
         );
     }
@@ -1345,28 +1292,8 @@ impl Held {
         self.fields.get(name).is_some_and(Self::agrees)
     }
 
-    /// docs/spec/fields/base.yaml, Handed
-    #[must_use]
-    pub fn abreast(&self, name: &str) -> bool {
-        self.fields
-            .get(name)
-            .is_some_and(|holding| match (holding.answered, holding.page) {
-                (Some((_, answered)), Listed::Now(page)) => answered == page,
-                (Some(_), Listed::Never) => true,
-                (Some(_), Listed::Once(_)) | (None, _) => false,
-            })
-    }
-
-    /// docs/spec/fields/base.yaml, Handed
-    #[must_use]
-    pub fn unanswered(&self, name: &str) -> bool {
-        self.fields
-            .get(name)
-            .is_none_or(|holding| holding.answered.is_none())
-    }
-
     fn agrees(holding: &Hold) -> bool {
-        match (holding.answered, holding.page.page()) {
+        match (holding.answered, holding.page) {
             (Some((_, answered)), Some(page)) => answered == page,
             (Some(_), None) => true,
             (None, _) => false,
@@ -1409,6 +1336,18 @@ impl Held {
             None | Some((None, _)) => held.seeded(),
         };
         Ok(keyed)
+    }
+
+    /// docs/spec/fields/log.yaml, Sown, Flipped
+    #[must_use]
+    pub fn sown(&self, fields: &Fields, name: &str) -> bool {
+        let seeded = fields.get(name).is_some_and(|field| {
+            matches!(field, Field::Text(_)) && field.origin().is_some() && field.control().is_none()
+        });
+        seeded
+            && self.fields.get(name).is_some_and(|holding| {
+                holding.answered.is_none() && holding.seeded == Seeded::Landed
+            })
     }
 
     /// docs/spec/fields/log.yaml, Unlanded
@@ -1972,21 +1911,16 @@ impl Held {
             if let Some(holding) = self.fields.get_mut(&name) {
                 holding.issued.remove(&counter);
             }
-            if let Becomes::Refused { ask: false } = becomes {
+            let Becomes::Kept(tracked) = becomes else {
                 continue;
-            }
+            };
             mark(&mut self.dirty, &name);
             let Some(holding) = self.fields.get_mut(&name) else {
                 continue;
             };
-            match becomes {
-                Becomes::Kept(tracked) => {
-                    holding.pending.insert(Dot::own(counter), tracked);
-                    if tracked.retracted {
-                        self.retracting.insert((tracked.ts, name, counter));
-                    }
-                }
-                Becomes::Refused { ask } => holding.ask |= ask,
+            holding.pending.insert(Dot::own(counter), tracked);
+            if tracked.retracted {
+                self.retracting.insert((tracked.ts, name, counter));
             }
         }
     }
@@ -2049,11 +1983,7 @@ impl Held {
             }
             Verdict::Refused(code) => {
                 Self::refuse(fields, verdicted, leaving, (name, *counter), code)?;
-                let ask = code == Code::Rejected;
-                if ask {
-                    held()?;
-                }
-                Becomes::Refused { ask }
+                Becomes::Refused
             }
         };
         verdicted.decided.moves.push(Move {
@@ -2161,7 +2091,6 @@ impl Held {
                     let holding = self.holding(name)?;
                     holding.answered = None;
                     holding.seeded = Seeded::Owed;
-                    holding.ask = true;
                     mark(&mut self.dirty, name);
                 }
             }
@@ -2487,6 +2416,7 @@ impl Held {
                 name,
                 Hold {
                     answered: old.answered,
+                    adopted: old.adopted,
                     page: old.page,
                     paged: old.paged,
                     refused: old.refused,
@@ -2494,7 +2424,6 @@ impl Held {
                     landed: old.landed,
                     pending: old.pending.stage(),
                     issued: old.issued.stage(),
-                    ask: old.ask,
                     row: old.row.clone(),
                     seeded: old.seeded,
                     statused: Vec::new(),
@@ -2507,6 +2436,7 @@ impl Held {
                     fresh: old.fresh,
                     framed: old.framed,
                     unanswered: old.unanswered,
+                    brought: old.brought,
                 },
             );
         }
@@ -2659,10 +2589,10 @@ impl Held {
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
-            if holding.page.page() != Some(*page) {
+            if holding.page != Some(*page) {
                 holding.paged = at;
             }
-            holding.page = Listed::Now(*page);
+            holding.page = Some(*page);
         }
         for (name, digest, value) in transition.rows {
             self.row(fields, &name, digest, Arc::new(value))?;
@@ -2695,7 +2625,6 @@ impl Held {
             if let Some(holding) = self.fields.get_mut(name)
                 && holding.answered.is_some()
                 && !self.deferred.contains_key(name)
-                && !holding.ask
                 && holding.chunked != at
             {
                 holding.chunked = at;
@@ -2770,26 +2699,31 @@ impl Held {
         Ok(left)
     }
 
-    /// docs/spec/sync/driver.yaml, Follow
+    /// docs/spec/sync/pages.yaml, Abreast
     #[must_use]
-    pub fn control(&self, name: &str) -> Option<Option<Version>> {
-        self.fields
-            .get(name)
-            .and_then(|holding| holding.answered.map(|(control, _)| control))
+    pub fn stands(&self, name: &str) -> (Option<Version>, bool) {
+        self.fields.get(name).map_or((None, false), |holding| {
+            let control = holding.answered.and_then(|(control, _)| control);
+            (control, holding.adopted)
+        })
     }
 
-    /// docs/spec/sync/driver.yaml, Follow
+    /// docs/spec/sync/pages.yaml, Abreast
     #[must_use]
-    pub(crate) fn owned(&self, name: &str) -> bool {
-        let Some(holding) = self.fields.get(name) else {
-            return false;
-        };
-        let (Some((Some(held), _)), Listed::Now(page)) = (holding.answered, holding.page) else {
-            return false;
-        };
-        let folds = (page.row).and_then(|shown| shown.counter.checked_sub(held.counter));
-        let pushes = u64::try_from(holding.pending.pushes(self.writer)).unwrap_or(u64::MAX);
-        !holding.ask && folds.is_some_and(|folds| folds > 0 && folds <= pushes)
+    pub(crate) fn tells(&self, name: &str) -> Option<Told> {
+        let holding = self.fields.get(name)?;
+        let mut members = holding.pending.writers();
+        members.extend(holding.rooms.writers.keys());
+        members.sort_unstable();
+        members.dedup();
+        members.retain(|writer| *writer != self.writer);
+        let (version, page) = holding.answered.unzip();
+        Some(Told {
+            version: version.flatten(),
+            adopted: holding.adopted,
+            pair: page.filter(|_| members.is_empty()),
+            members,
+        })
     }
 
     /// docs/spec/sync/link.yaml, Folded
@@ -2798,14 +2732,6 @@ impl Held {
         let Some(holding) = self.fields.get(name) else {
             return Wants::default();
         };
-        let behind = holding.answered.is_some() && !Self::agrees(holding);
-        let first = holding.answered.is_none();
-        // docs/spec/fields/log.yaml, Issued
-        let unlisted =
-            !matches!(holding.page, Listed::Now(_)) && holding.pending.waits(self.writer);
-        let waits = unlisted || holding.rooms.telling() || !holding.rooms.unnamed.is_empty();
-        let chunks = (behind || first || waits || holding.ask)
-            .then(|| holding.answered.and_then(|(control, _)| control));
         let mut status: BTreeMap<Writer, Option<u64>> = BTreeMap::new();
         for writer in holding.pending.writers() {
             if writer != self.writer {
@@ -2816,7 +2742,7 @@ impl Held {
             let record = status.entry(writer).or_default();
             *record = Some(record.unwrap_or(0));
         }
-        Wants { chunks, status }
+        Wants { status }
     }
 
     /// docs/spec/fields/sequencer.yaml, Lag
@@ -2882,14 +2808,7 @@ impl Held {
         self.lagged.len()
     }
 
-    /// docs/spec/sync/link.yaml, Folded
-    pub(crate) fn unseated(&mut self, name: &str) {
-        if let Some(holding) = self.fields.get_mut(name) {
-            holding.page = Listed::Once(holding.page.page());
-        }
-    }
-
-    /// docs/spec/sync/driver.yaml, Follow
+    /// docs/spec/sync/driver.yaml, Heard
     pub(crate) fn turned(&mut self, name: String) {
         if let Some(moved) = self.moved.as_mut() {
             moved.insert(name);
@@ -2971,13 +2890,7 @@ fn land(
                         ..Pair::default()
                     }),
             };
-            let stood = Pair {
-                control: field.control(),
-                row: None,
-                seed: field.origin(),
-            };
-            let foreign =
-                field.foreign(seed) || holding.seeded == Seeded::Owed || stood.replaced(seeded);
+            let foreign = foreign(holding, field, seed, seeded);
             holding.seeded = Seeded::Landed;
             let asked = own.filter(|_| Some(writer) == current);
             let retired = field.owners().retires(writer);
@@ -3000,8 +2913,8 @@ fn land(
                             chars.retire(retired)?;
                             Vec::new()
                         }
-                        Field::Kinds(held) => land_containers(
-                            held,
+                        Field::Kinds(kinds) => land_containers(
+                            kinds,
                             own,
                             (containers, docs),
                             maps,
@@ -3023,6 +2936,9 @@ fn land(
             } else {
                 holding.answered.and_then(|(control, _)| control)
             };
+            if raw.is_none() {
+                holding.brought = Some(control);
+            }
             field.raw_as(raw);
             field.started();
             if let Some(head) = head {
@@ -3032,9 +2948,96 @@ fn land(
                 holding.framed = field.frame(holding.framed, framed);
             }
             holding.answered = Some((head, page));
+            holding.adopted = head == Some(control) && seeded == Some(control);
         }
     }
     Ok(unkeyed)
+}
+
+/// docs/spec/fields/log.yaml, Reseeded
+fn foreign(holding: &Hold, field: &Field, seed: u128, seeded: Option<Version>) -> bool {
+    let stood = Pair {
+        control: field.control(),
+        row: None,
+        seed: field.origin(),
+    };
+    field.foreign(seed) || holding.seeded == Seeded::Owed || stood.replaced(seeded)
+}
+
+impl Held {
+    /// docs/spec/sync/pages.yaml, Restated
+    pub(crate) fn outweighs(&self, fields: &Fields, name: &str, chunks: &Chunks) -> Out<bool> {
+        let Chunks::Started {
+            seed,
+            seeded,
+            landing:
+                Delivery::Chunks {
+                    containers,
+                    docs,
+                    raw: None,
+                    ..
+                },
+            ..
+        } = chunks
+        else {
+            return Ok(false);
+        };
+        let (Some(holding), Some(field)) = (self.fields.get(name), fields.get(name)) else {
+            return Ok(false);
+        };
+        let brought = holding
+            .brought
+            .filter(|_| !foreign(holding, field, *seed, *seeded));
+        let mut weighed = Weighed::default();
+        let mut heads = Vec::with_capacity(containers.len());
+        for shape in containers {
+            let content = match field {
+                Field::Text(_) => Some(Content::Text),
+                Field::Kinds(kinds) => kinds.content_at(&shape.address),
+            };
+            let Some(content) = content else {
+                continue;
+            };
+            let mut head = Head::default();
+            shelved(content, shape.shelves.as_deref(), &mut head)?;
+            for (number, bytes) in &shape.docs {
+                weighed.weigh(brought, shelf(&shape.router, &head, *number), bytes);
+            }
+            heads.push((&shape.router, head));
+        }
+        for (number, bytes) in docs {
+            let laid = heads
+                .iter()
+                .find_map(|(router, head)| shelf(router, head, *number));
+            weighed.weigh(brought, laid, bytes);
+        }
+        crate::weighed(weighed.held, weighed.lacked);
+        Ok(weighed.held > weighed.lacked)
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Restated
+#[derive(Default)]
+struct Weighed {
+    held: usize,
+    lacked: usize,
+}
+
+impl Weighed {
+    fn weigh(&mut self, brought: Option<Version>, laid: Option<(Shelf, u32)>, document: &[u8]) {
+        match (brought, laid) {
+            (Some(brought), Some((_, written))) if u64::from(written) <= brought.counter => {
+                self.held += document.len();
+            }
+            _ => self.lacked += document.len(),
+        }
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Restated
+fn written(router: &Router, inc: Inc) -> Option<u32> {
+    let rank = router.rank(inc).ok()?;
+    router.entries().get(rank).map(|entry| entry.version)
 }
 
 /// docs/spec/fields/log.yaml, Unstarted
@@ -3046,6 +3049,7 @@ fn unstarted(holding: &mut Hold, field: &Field, page: Page, value: Option<Arc<Va
         holding.row = Some((page.digest, value, None));
     }
     holding.answered = Some((None, page));
+    holding.adopted = false;
 }
 
 impl Hold {
@@ -3276,11 +3280,10 @@ fn landing(
             .collect(),
         Chunks::Unstarted { .. } => Vec::new(),
     };
-    let unkeyed = land(holding, field, chunks, current)?;
+    let landed = land(holding, field, chunks, current)?;
     for (writer, counter) in fed {
         field.fed(writer, counter);
     }
-    holding.ask = false;
     holding.refused = false;
     holding.chunked = at;
     holding.fresh = holding.fresh.max(ts);
@@ -3288,7 +3291,7 @@ fn landing(
         holding.landed = Some((writer, ts));
         fold_answered(holding, BTreeSet::from([writer]), (at, ts));
     }
-    Ok(unkeyed)
+    Ok(landed)
 }
 
 /// docs/spec/fields/log.yaml, Issued
@@ -3298,7 +3301,7 @@ fn issued(
     writer: Writer,
     (ts, at): (u64, u64),
 ) -> Out<bool> {
-    let (Some((Some(from), answered)), Some(page)) = (holding.answered, holding.page.page()) else {
+    let (Some((Some(from), answered)), Some(page)) = (holding.answered, holding.page) else {
         return Ok(false);
     };
     let (Some(to), Seeded::Landed, None) = (page.row, holding.seeded, &holding.row) else {
@@ -3328,6 +3331,7 @@ fn issued(
     };
     holding.framed = field.frame(holding.framed, framed);
     holding.answered = Some((Some(to), page));
+    holding.adopted = false;
     holding.chunked = at;
     holding.fresh = holding.fresh.max(ts);
     for counter in landed {
@@ -3647,23 +3651,7 @@ fn land_containers(
             maps: shape.maps,
             ..Head::default()
         };
-        if let Some(shelves) = &shape.shelves {
-            let mut reader = Reader::new(shelves);
-            match content {
-                Content::List | Content::Tree => {
-                    head.index = Index::read(&mut reader).map_err(|_| broken("an index"))?;
-                }
-                Content::Keyed => {
-                    head.directory =
-                        Directory::read(&mut reader).map_err(|_| broken("a directory"))?;
-                }
-                Content::Marks => {
-                    head.valued =
-                        Valued::read(&mut reader).map_err(|_| broken("a value directory"))?;
-                }
-                Content::Text => {}
-            }
-        }
+        shelved(content, shape.shelves.as_deref(), &mut head)?;
         owned.push((heads.len(), shape.docs));
         heads.push((shape.address, content, head));
     }
@@ -3696,35 +3684,69 @@ fn land_containers(
 }
 
 /// docs/spec/fields/kinds.yaml, Composed
+fn shelved(content: Content, shelves: Option<&[u8]>, head: &mut Head) -> Out<()> {
+    let Some(shelves) = shelves else {
+        return Ok(());
+    };
+    let mut reader = Reader::new(shelves);
+    match content {
+        Content::List | Content::Tree => {
+            head.index = Index::read(&mut reader).map_err(|_| broken("an index"))?;
+        }
+        Content::Keyed => {
+            head.directory = Directory::read(&mut reader).map_err(|_| broken("a directory"))?;
+        }
+        Content::Marks => {
+            head.valued = Valued::read(&mut reader).map_err(|_| broken("a value directory"))?;
+        }
+        Content::Text => {}
+    }
+    Ok(())
+}
+
+/// docs/spec/fields/kinds.yaml, Composed
+#[derive(Clone, Copy)]
+enum Shelf {
+    Chunk,
+    Ids,
+    Slots,
+    Values,
+}
+
+/// docs/spec/fields/kinds.yaml, Composed
+fn shelf(router: &Router, head: &Head, number: Inc) -> Option<(Shelf, u32)> {
+    if let Some(written) = written(router, number) {
+        return Some((Shelf::Chunk, written));
+    }
+    if let Some(shelf) = head.index.get(number) {
+        return Some((Shelf::Ids, shelf.version));
+    }
+    if let Some(shelf) = head.directory.get(number) {
+        return Some((Shelf::Slots, shelf.version));
+    }
+    let mut valued = head.valued.shelves.iter();
+    valued
+        .find(|shelf| shelf.number == number)
+        .map(|shelf| (Shelf::Values, shelf.version))
+}
+
+/// docs/spec/fields/kinds.yaml, Composed
 fn laid(
     content: Content,
     head: &mut Head,
     number: Inc,
     bytes: &[u8],
 ) -> Option<Result<(), value::Refusal>> {
-    if head.router.holds(number) {
-        let chunk = if matches!(content, Content::List | Content::Tree) {
-            Chunk::decode_list(bytes, number)
-        } else {
-            Chunk::decode(bytes, number)
-        };
-        return Some(chunk.map(|chunk| head.chunks.push(chunk)));
-    }
-    if head.index.get(number).is_some() {
-        return Some(Ids::decode(bytes, number).map(|ids| head.ids.push(ids)));
-    }
-    if head.directory.get(number).is_some() {
-        return Some(Slots::decode(bytes, number).map(|slots| head.slots.push(slots)));
-    }
-    if head
-        .valued
-        .shelves
-        .iter()
-        .any(|shelf| shelf.number == number)
-    {
-        return Some(Values::decode(bytes, number).map(|values| head.values.push(values)));
-    }
-    None
+    let (shelf, _) = shelf(&head.router, head, number)?;
+    Some(match shelf {
+        Shelf::Chunk if matches!(content, Content::List | Content::Tree) => {
+            Chunk::decode_list(bytes, number).map(|chunk| head.chunks.push(chunk))
+        }
+        Shelf::Chunk => Chunk::decode(bytes, number).map(|chunk| head.chunks.push(chunk)),
+        Shelf::Ids => Ids::decode(bytes, number).map(|ids| head.ids.push(ids)),
+        Shelf::Slots => Slots::decode(bytes, number).map(|slots| head.slots.push(slots)),
+        Shelf::Values => Values::decode(bytes, number).map(|values| head.values.push(values)),
+    })
 }
 
 /// docs/spec/fields/log.yaml, Repointed

@@ -218,10 +218,6 @@ pub enum TickEvent {
     /// docs/spec/sync/link.yaml, Failed
     PushError(String),
     /// docs/spec/queries/watches.yaml, Late
-    Behind(storage::RowKey, Vec<String>),
-    /// docs/spec/queries/watches.yaml, Late
-    Caught(storage::RowKey, Vec<String>),
-    /// docs/spec/queries/watches.yaml, Late
     PageBehind(String),
     /// docs/spec/queries/watches.yaml, Late
     PageCaught(String),

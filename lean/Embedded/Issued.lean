@@ -525,8 +525,7 @@ theorem run_lands (pre : Log) (t : Took) (left : List Rec) (later : Sent)
 
 One device, index 1, typing into a text another writer, index 2, may write. A page answer that
 lands nothing asks the field's chunk read, whose answer lands the deployment's head: the model
-counts the read and takes its answer at once (the window it leaves open is
-docs/spec/fields/base.yaml, Handed). -/
+counts the read and takes its answer at once. -/
 
 structure Dev where
   v : Version := (0, .first)

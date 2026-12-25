@@ -146,7 +146,7 @@ impl Prints {
         })
     }
 
-    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/pages.yaml, Rewritten
+    /// docs/spec/sync/driver.yaml, Heard; docs/spec/sync/pages.yaml, Rewritten
     pub(crate) fn members<'a>(
         &'a self,
         names: &'a dyn Namer,

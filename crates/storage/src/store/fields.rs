@@ -2111,13 +2111,6 @@ impl Txn<'_> {
         caps: &[(String, String, i64)],
     ) -> Result<(), StorageError> {
         let identity = self.fields_identity();
-        if !caps.is_empty() {
-            self.store()
-                .held
-                .lock()
-                .granted
-                .push((table.to_owned(), row.to_owned()));
-        }
         for (field, cap, up_to) in caps {
             let at = Place {
                 identity: &identity,
@@ -2191,7 +2184,7 @@ impl Txn<'_> {
         self.fields_released(place)
     }
 
-    /// docs/spec/sync/pages.yaml, Paired; docs/spec/fields/feeds.yaml, Renewed, Reasked;
+    /// docs/spec/sync/pages.yaml, Paired; docs/spec/fields/feeds.yaml, Reasked;
     /// docs/spec/fields/log.yaml, Lapsed
     pub(super) fn fields_read_grant(
         &self,
@@ -2302,7 +2295,7 @@ impl Txn<'_> {
         self.fields_named(&members, &super::remote::Ids::default())
     }
 
-    /// docs/spec/sync/driver.yaml, Follow; docs/spec/storage/ids.md, Cost
+    /// docs/spec/sync/remote.yaml, Transited; docs/spec/storage/ids.md, Cost
     pub(super) fn fields_named(
         &self,
         members: &[RemoteMember],
@@ -2332,6 +2325,21 @@ impl Txn<'_> {
             }
         }
         Ok(names)
+    }
+
+    /// docs/spec/sync/pages.yaml, Abreast
+    pub(crate) fn fields_texts(
+        &self,
+        texts: &[(&str, &str, &str)],
+    ) -> Result<Vec<Option<String>>, StorageError> {
+        texts
+            .iter()
+            .map(|(table, hosted, field)| {
+                Ok(self
+                    .id_hosted(table, hosted)?
+                    .map(|mapping| super::reference(table, &mapping.local_id, field)))
+            })
+            .collect()
     }
 
     /// docs/spec/fields/log.yaml, Unlisted

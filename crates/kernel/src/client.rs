@@ -188,7 +188,7 @@ impl Client {
         self.driver.stall()
     }
 
-    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/remote.yaml, Counted
+    /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     pub(crate) fn follows(&self) -> usize {
         self.driver.follows()

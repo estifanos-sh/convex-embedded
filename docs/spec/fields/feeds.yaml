@@ -99,43 +99,22 @@ Unrevoked:
 Renewed:
   rule: >-
     A held field's control keeps `at`, the commit at which its fold last wrote the field's entry in
-    the application's row (fields/merge.yaml, Versioned), and a follow whose capability's `upTo` is
-    below it, or whose capability names a digest other than the value the row stores of the field
-    now (fields/disclosure.yaml, Capability), as a write no fold made leaves it, answers that field
-    `renew`, carrying nothing of its state, unstarted or adopted: the device keeps the version
-    it holds, reports nothing, and asks again under the capability the next page hands (Reasked),
-    its read holding while its wait stands (queries/watches.yaml, Late; sync/driver.yaml, Follow). That fold or write wrote the row, so
-    every held page returning it runs again past `at` and hands one; a row no page returns any
-    more is no longer followed, once no record of this device waits on it (sync/driver.yaml, Follow).
-  from:
-    [
-      fields/disclosure.Capability,
-      fields/merge.Versioned,
-      principles.Authorization,
-      principles.Events,
-    ]
+    the application's row (fields/merge.yaml, Versioned), and a follow read whose capability's
+    `upTo` is below it, or whose capability names a digest other than the value the row stores of
+    the field now (fields/disclosure.yaml, Capability), as a write no fold made leaves it, answers
+    that field `renew`, carrying nothing of its state, unstarted or adopted.
+  from: [fields/disclosure.Capability, fields/merge.Versioned, principles.Authorization]
 
 Reasked:
   rule: >-
-    A held field's `chunks` read goes under the capability the store holds for its row, and one
-    standing asked under an older when a page hands the row another is asked again under that one
-    at that landing (sync/driver.yaml, Follow), once for each capability handed, so a
-    row asks again no more often than its pages land. A row this
-    device inserted grants its collaborative fields to this device by its birth: the push answer
-    that settles the insert hands their capabilities, durable in the store like a page's, so this
-    device's own writes to that row do not wait for a page before reading its chunks. Before a page
-    or birth settlement handed one, it is not asked: it waits on its row, offline and online, until
-    a page or birth settlement carrying the row hands the capability, and the read goes under it.
-    Online, where a record waits on the read and the pages that could hand one answered without it,
-    the record is refused (sync/driver.yaml, Follow; fields/log.yaml, Unshown) and the read waits
-    on. A row this device inserted whose insert the deployment refused
-    left the device with that refusal (sync/pages.yaml, Rejected), and no page or settlement will
+    A row this device inserted grants its collaborative fields to this device by its birth: the
+    push answer that settles the insert hands their capabilities, durable in the store like a
+    page's, so a log field of that row is read before a page hands one. A read the deployment
+    refuses (`capabilityForeign`) is asked again under the capability the next page hands, once
+    per capability handed. A row this device inserted whose insert the deployment refused left
+    the device with that refusal (sync/pages.yaml, Rejected), and no page or settlement will
     carry it: its records wait on it no more and go, where the deployment reads it missing
-    (storage/ids.md, Behind; fields/log.yaml, Reseeded). No other event is waited for and no read goes without a capability. A read the deployment refuses
-    (`capabilityForeign`) is asked again under the capability the next page hands, once per
-    capability handed, so its answer lands and names the device's writer its index before a fresh
-    writer can succeed it (sync/reclaim.yaml, Owners): a read refused for good leaves that writer's
-    keys under its name, which no later writer of the device can write beside.
+    (storage/ids.md, Behind; fields/log.yaml, Reseeded). No read goes without a capability.
   from: [CapabilityRefused, Unrevoked, principles.Events, principles.NoLoss]
 
 Birth:
@@ -172,8 +151,8 @@ Durable:
     follows every disclosed field again once a subscribed page discloses it and releases the rest. The
     capability a page hands is stored with its row, in its transaction; one handed beside a row whose
     fingerprint the page holds is not (sync/pages.yaml, Unchanged), so the store may keep a
-    capability older than the page last handed. A refusal ends that gap: when a tail, an `open` or a
-    `chunks` read is refused under a capability older than the page's last answer, the device reads
+    capability older than the page last handed. A refusal ends that gap: when a tail or an `open`
+    is refused under a capability older than the page's last answer, the device reads
     that page again, once for every row refused together, and the answer hands each row's newer one;
     a page asleep by then, as the refusal leaves one that owed nothing else (sync/pages.yaml,
     Closed), is read once it is subscribed again; a row several pages disclose is asked of the one
@@ -181,9 +160,7 @@ Durable:
     (Unrevoked). The page keeps the bound of its last answer for this, none until a reopened page's
     first answer, which itself hands the rows refused before it (sync/pages.yaml, Rewritten). The
     page's write also keeps which held pages disclose each field, so a reopen costs the fields
-    followed, never a field held and not followed. The fields a page discloses are followed
-    together, one follow for the page's rows (sync/driver.yaml, Follow), so the deployment holds a
-    subscription a held page, never one a row.
+    followed, never a field held and not followed.
   from:
     [
       Unrevoked,

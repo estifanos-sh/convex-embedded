@@ -1514,22 +1514,20 @@ Unrendered:
 
 Unshown:
   rule: >-
-    A record waiting to be keyed (sync/remote.yaml, Keyless) on a held field whose capability the
-    device lost, dropped, refused or answered `renew`, where no page the device holds hands another
-    once each that discloses the row was asked again (sync/driver.yaml, Follow: none discloses it
-    any more, or none of them runs or returns it with one), is refused `EMBEDDED_REJECTED`, unsent,
-    and every later unsent record of the row's fields with it, each kept as a `rejected` revision
-    of what it showed; its push goes as its stub, and the records behind it go. Plain Convex's
-    handler would run there: this is harsher, for the device may read no more of the row than its
-    queries return (principles.Authorization), and the run at head would replace what others
-    wrote. No answer compares the version the record was made on with the head's, a `renew` carrying
-    nothing of the field's state, so the device cannot tell a text nobody else changed from one
-    somebody did, and a record whose text still stands is refused too. Offline the record waits.
+    A record waiting to be keyed (sync/remote.yaml, Keyless) on a held field whose chunks no page
+    the device holds brings, once each that returns the row was asked again (sync/driver.yaml,
+    Heard: none returns it any more, or none of them brings the chunks that key it), is refused
+    `EMBEDDED_REJECTED`, unsent, and every later unsent record of the row's fields with it, each
+    kept as a `rejected` revision of what it showed; its push goes as its stub, and the records
+    behind it go. Plain Convex's handler would run there: this is harsher, for the device may read
+    no more of the row than its queries return (principles.Authorization), and the run at head
+    would replace what others wrote. No answer tells the device a text nobody else changed from one
+    somebody did, so a record whose text still stands is refused too. Offline the record waits.
   from:
     [
       Sown,
       Settled,
-      sync/driver.Follow,
+      sync/driver.Heard,
       principles.Authorization,
       principles.NoLoss,
       principles.Events,
@@ -1599,7 +1597,9 @@ Sown:
     not landed commits on its own seed of the row's value, the first state that value is born as
     (fields/merge.yaml, Born), so the application writes back the ids it read, and its record goes
     at once keyed on that seed, as Convex's client sends a mutation waiting on no query
-    (principles.Convex); one that waits on chunks no capability reads never runs at head (Unshown).
+    (principles.Convex). A text of a row a page the device holds returns waits instead for that
+    page to bring its chunks (sync/pages.yaml, Brought), and a record that waits on chunks no
+    capability reads never runs at head (Unshown).
   from: [Unlanded, fields/merge.Born, principles.Convex]
 
 Resolved:
@@ -1866,8 +1866,7 @@ Stage:
 
 Follow:
   rule: >-
-    A held field lands by its follow: the device asks for the field at the control version it
-    holds, and the deployment answers, on the transition's one snapshot, every fold that took that
+    A follow read names a held field at a control version, and the deployment answers, on the transition's one snapshot, every fold that took that
     version to the control's, in order, each with the records it applied as it applied them (an op
     sent ahead that met what it names as that op, and an insert an ahead span met followed by the
     delete of what the span consumed, sync/peers.yaml, Ahead), its correction after a record's own
@@ -1898,8 +1897,6 @@ Follow:
     folds the records over the chunks it holds by the fold the deployment's chunks are, then
     finishes them at the fold's counter; so either answer lands the field at the version it read
     (`lean/Embedded/Held.lean`, `follow_same`), a remote write landing at the size of its record.
-    A device follows a row, never a field: one query asks for every held field of the row, each at
-    the version the device holds, and answers them on its one snapshot, so they land together
-    (fields/merge.yaml, Holds; `follow_row`; sync/driver.yaml, Follow). The follow is asked only
-    for rows a held query returned (fields/disclosure.yaml, Capability).
-  from: [fields/merge.Holds, fields/merge.Floor, sync/driver.Follow, principles.OnePath]
+    A device asks no follow read: its held fields land as its pages bring them
+    (sync/pages.yaml, Brought).
+  from: [fields/merge.Holds, fields/merge.Floor, principles.OnePath]

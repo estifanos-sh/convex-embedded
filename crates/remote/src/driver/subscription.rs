@@ -43,6 +43,8 @@ pub(crate) struct Settle {
     pub read_at: Option<Timestamp>,
     /// docs/spec/sync/remote.yaml, Staged
     pub kept: bool,
+    /// docs/spec/sync/pages.yaml, Abreast
+    pub texts: Vec<pull::PullText>,
 }
 
 /// docs/spec/sync/remote.yaml, Staged
@@ -253,7 +255,7 @@ impl PullLane {
                 .store
                 .step(Partition, |store| Ok(store.remote().page().write(&**page)))?,
             RemoteWrite::SubscriptionDelete => session.store.step(Partition, |store| {
-                // docs/spec/sync/driver.yaml, Follow
+                // docs/spec/sync/driver.yaml, Heard
                 self.paged
                     .moved
                     .extend(store.fields().disclosed(&pending.subscription)?);
@@ -340,10 +342,14 @@ impl PullLane {
             else {
                 return Err(RemoteError::protocol("held write lost its queue entry"));
             };
-            // docs/spec/sync/driver.yaml, Follow
+            let mut pages = pages;
+            // docs/spec/sync/pages.yaml, Abreast
             if let storage::HeldWritten::Landed(results) = &mut written {
                 for result in results {
                     self.paged.moved.extend(std::mem::take(&mut result.named));
+                }
+                for page in &mut pages {
+                    self.paged.brought.append(&mut page.texts);
                 }
             }
             units.push(Unit {

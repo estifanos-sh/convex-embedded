@@ -688,7 +688,7 @@ pub struct RemotePageWrite {
     pub tails: Vec<PageTail>,
     /// docs/spec/sync/peers.yaml, Landed
     pub landed: crate::room::LandedUnits,
-    /// docs/spec/sync/driver.yaml, Follow
+    /// docs/spec/sync/driver.yaml, Heard
     pub carried: Vec<RemoteMember>,
 }
 
@@ -907,11 +907,11 @@ pub struct RemotePageWriteResult {
     pub filed: Vec<String>,
     /// docs/spec/runtime/dispatch.yaml, Localized
     pub paired: Vec<String>,
-    /// docs/spec/fields/feeds.yaml, Renewed
+    /// docs/spec/sync/driver.yaml, Heard
     pub unlisted: Vec<String>,
     /// docs/spec/sync/peers.yaml, Switched
     pub landed: Vec<super::doc::RowKey>,
-    /// docs/spec/sync/driver.yaml, Follow
+    /// docs/spec/sync/remote.yaml, Transited
     pub named: Vec<String>,
 }
 

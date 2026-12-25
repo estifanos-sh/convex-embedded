@@ -224,7 +224,7 @@ Later:
     then opens the pages whose end is held, then those whose cursor is the deployment's own and for
     which none of those answers is owed, and then refuses each other page for which none is, the
     pages just opened counted as owed. A waiting page is itself an answer the device is owed
-    (sync/driver.yaml, Follow).
+    (sync/driver.yaml, Heard).
   from: [Positioned, sync/pages.Order, sync/pages.Stand, principles.Events, principles.Cost]
 
 Orphaned:
@@ -387,15 +387,19 @@ Stepped:
 
 Transited:
   rule: >-
-    The held fields' `chunks`, `status` and `markers` reads are held open on `embedded:pull` as
-    the held state names them: a read it stops naming closes, and one whose arguments change goes
-    as a fresh subscription. Every answer that moved since the last turn, with the pairs the page
-    answers named of held fields' rows, is one transition landed in one store pass, none where
-    nothing moved; each admission a markers read answered is cached, and a status answer of a
-    writer whose admission moved is answered again. A markers read names a member or retired writer,
-    never the current one (sync/reclaim.yaml, Ahead), so a rotation asks the retired writer's. A
-    turn reads each held field's place, hosted row and grant once, and a step needing only its place reads that alone.
-  from: [fields/merge.Holds, fields/merge.Behind, sync/reclaim.Ahead, principles.Cost]
+    The held fields' `status` and `markers` reads are held open on `embedded:pull` as the held state
+    names them: a read it stops naming closes, and one whose arguments change goes as a fresh
+    subscription. Every answer that moved since the last turn, with the texts the turn's pages
+    brought (sync/pages.yaml, Brought) and the pairs the page answers named of held fields' rows,
+    is one transition landed in one store pass, none where nothing moved; each admission a markers
+    read answered is cached, and a status answer of a writer whose admission moved is answered
+    again; a status answer of a writer's record waits unread while that writer's markers read
+    stands unanswered, and is lifted on the first transition where it stands answered. A markers
+    read names a member or retired writer, never the current one
+    (sync/reclaim.yaml, Ahead), so a rotation asks the retired writer's. A turn reads a held
+    field's place and hosted row once, and only while no held page returns the row it is filed
+    under.
+  from: [fields/merge.Holds, sync/pages.Brought, sync/reclaim.Ahead, principles.Cost]
 
 Keyless:
   rule: >-

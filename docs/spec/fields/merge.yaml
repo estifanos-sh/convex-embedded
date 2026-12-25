@@ -497,19 +497,6 @@ Versioned:
     Reseeded).
   from: [Last, principles.Cost, principles.NoLoss]
 
-Behind:
-  rule: >-
-    A device asks a held field's chunks again, at the control version its head stands at, the last
-    chunk answer's but for a raw one, which lands no chunk (fields/log.yaml, Raw), whenever a page
-    answer names the field's row at another pair than the last chunk answer read (the row's
-    version entry and its value's 16 B digest, a row without the field its kind's unwritten value),
-    and holds the read open while a held query returns the row, asked again from the version each
-    answer moves it to (sync/driver.yaml, Follow), so an answer whose pair is the page's ends no
-    read and a row's query set changes once an answer. The pair is read from the row the page
-    answer already carries (sync/pages.yaml, Lean), so it costs no read and no round trip of its
-    own, and a page answer that keeps the pair asks nothing.
-  from: [Versioned, sync/pages.Lean, sync/driver.Follow, principles.Cost]
-
 Unlogged:
   rule: >-
     A held field has no field log: a device never opens or seeds it through one, and an open naming
@@ -532,12 +519,12 @@ Holds:
     and those it replaced put back where they stood, every key a later re-key moved going through
     the maps the fold reads; a keyed container's docs are the ones it replaced. The device's own
     later records then fold over it, so a record keyed against an incarnation a landing after that
-    version made finds it. A held field's chunks land only by its chunks read, at the session
-    transition that answers it, never by a push's answer (fields/log.yaml, Hold), and every held
-    field of a row takes up its answer of one transition together, so the row's held fields stand
-    at one state. While the row waits at a bound below that transition (fields/log.yaml,
-    Unrendered), its held fields' answers stay untaken, the Convex client keeping each read's
-    latest result, so a held field never shows the row past the state its log fields render at;
+    version made finds it. A held field's chunks land only as a page brings them (sync/pages.yaml,
+    Brought), in the turn that lands the page's rows, never by a push's answer (fields/log.yaml,
+    Hold), and every held field of a row takes up what one transition brought together, so the
+    row's held fields stand at one state. While the row waits at a bound below that transition
+    (fields/log.yaml, Unrendered), what was brought of its held fields stays untaken, the newest of
+    each kept, so a held field never shows the row past the state its log fields render at;
     the turn that renders the row takes them up. Answers taken at a transition past the one the
     row's log fields last rendered through pin the row's next round there: their views are filed
     and kept unrendered, every landed log field is read through that transition, and the row

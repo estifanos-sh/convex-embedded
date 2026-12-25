@@ -35,6 +35,47 @@ pub struct PullChange {
     pub units: Option<Box<[u8]>>,
 }
 
+/// docs/spec/sync/pages.yaml, Abreast
+#[derive(Debug, Clone, PartialEq)]
+pub struct PullText {
+    pub table: Box<str>,
+    pub row: Box<str>,
+    pub name: Box<str>,
+    pub read: Shared,
+    /// docs/spec/sync/pages.yaml, Abreast
+    pub named: Option<(Option<crate::held::Version>, bool)>,
+}
+
+impl PullText {
+    /// docs/spec/sync/pages.yaml, Abreast
+    fn listed<'a>(
+        change: &Spans<'a>,
+        answer: &Shared,
+        scratch: &mut Spans<'a>,
+        texts: &mut Vec<Self>,
+    ) -> RemoteResult<()> {
+        let Some(brought) = change.optional_array("texts")? else {
+            return Ok(());
+        };
+        let (table, row) = (change.word("table")?, change.word("rowId")?);
+        for text in brought {
+            scratch.reopen(text)?;
+            scratch.only(&["name", "read"])?;
+            let read = answer
+                .part(scratch.required("read")?)
+                .ok_or_else(|| scratch.invalid("read", "a part of the answer"))?;
+            texts.push(Self {
+                table: table.into(),
+                row: row.into(),
+                name: scratch.word("name")?.into(),
+                read,
+                named: None,
+            });
+        }
+        Ok(())
+    }
+}
+
 impl PullChange {
     /// docs/spec/sync/pages.yaml, Lean
     fn decode<'a>(
@@ -300,7 +341,7 @@ pub enum Sent {
 impl PullMember {
     /// docs/spec/sync/pages.yaml, Known
     fn alone(item: &Spans<'_>) -> RemoteResult<(String, String, [u8; 8])> {
-        item.only(&["table", "rowId", "print"])?;
+        item.only(&["table", "rowId", "print", "texts"])?;
         let print = <[u8; 8]>::try_from(item.bytes("print")?)
             .map_err(|_| item.invalid("print", "a fingerprint's 8 bytes"))?;
         Ok((item.string("table")?, item.string("rowId")?, print))
@@ -445,6 +486,8 @@ pub struct PullPage {
     /// docs/spec/sync/pages.yaml, Lean, Applied
     pub members: Vec<PullMember>,
     pub changes: Vec<PullChange>,
+    /// docs/spec/sync/pages.yaml, Abreast
+    pub texts: Vec<PullText>,
     /// docs/spec/files/hosted.yaml, Rows
     pub files: Vec<storage::RemoteFile>,
     pub result: Option<PullResult>,
@@ -541,7 +584,7 @@ impl PullTail {
 }
 
 impl PullPage {
-    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/remote.yaml, Restored
+    /// docs/spec/sync/driver.yaml, Heard; docs/spec/sync/remote.yaml, Restored
     pub(crate) fn carried(&self, unlanded: bool) -> Vec<storage::RemoteMember> {
         let member = |member: &PullMember| storage::RemoteMember {
             table: member.table.to_string(),
@@ -573,6 +616,7 @@ impl PullPage {
         // docs/spec/sync/pages.yaml, Known
         let mut placed = Vec::with_capacity(items.len());
         let (mut alone, mut changes) = (Vec::new(), Vec::with_capacity(items.len()));
+        let mut texts = Vec::new();
         let (mut item, mut body) = (
             Spans::unread("pull change"),
             Spans::unread("a page change's fields"),
@@ -581,6 +625,7 @@ impl PullPage {
             item.reopen(bytes)?;
             let lone = item.present("print").is_some();
             placed.push(lone);
+            PullText::listed(&item, answer, &mut body, &mut texts)?;
             if lone {
                 alone.push(PullMember::alone(&item)?);
             } else {
@@ -634,6 +679,7 @@ impl PullPage {
         Ok(Self {
             members,
             changes,
+            texts,
             files,
             result: Some(result),
             read_at: None,

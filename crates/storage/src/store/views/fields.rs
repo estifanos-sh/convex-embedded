@@ -114,14 +114,14 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_follows(members))
     }
 
+    /// docs/spec/sync/pages.yaml, Abreast
+    pub fn texts(&self, texts: &[(&str, &str, &str)]) -> Result<Vec<Option<String>>, StorageError> {
+        self.store.read(|txn| txn.fields_texts(texts))
+    }
+
     /// docs/spec/sync/pages.yaml, Closed
     pub fn disclosed(&self, subscription: &str) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.fields_disclosed(subscription))
-    }
-
-    /// docs/spec/fields/base.yaml, Handed
-    pub fn unmoved(&self, name: &str) -> Result<bool, StorageError> {
-        self.store.read(|txn| txn.held_unmoved(name))
     }
 
     pub fn disclosers(&self, table: &str, row: &str) -> Result<Vec<String>, StorageError> {
@@ -263,7 +263,7 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_grant(table, row, field))
     }
 
-    /// docs/spec/fields/feeds.yaml, Renewed, Reasked
+    /// docs/spec/fields/feeds.yaml, Reasked
     pub fn read_grant(
         &self,
         table: &str,
@@ -334,7 +334,7 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_landed())
     }
 
-    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/pages.yaml, Closed
+    /// docs/spec/sync/driver.yaml, Heard; docs/spec/sync/pages.yaml, Closed
     pub fn listed(&self, names: Vec<String>) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.held_listed(names))
     }
@@ -342,12 +342,6 @@ impl Fields<'_> {
     /// docs/spec/fields/sequencer.yaml, Lag
     pub fn standing(&self, names: &[String]) -> Result<Vec<bool>, StorageError> {
         self.store.read(|txn| txn.held_standing(names))
-    }
-
-    /// docs/spec/fields/feeds.yaml, Reasked
-    pub fn granted(&self) -> Result<Vec<(String, String)>, StorageError> {
-        self.store
-            .read(|txn| Ok::<_, StorageError>(txn.held_granted()))
     }
 
     /// docs/spec/fields/sequencer.yaml, Lag

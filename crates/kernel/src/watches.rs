@@ -95,8 +95,6 @@ pub(crate) struct Watches {
     #[cfg(feature = "counters")]
     based: u64,
     /// docs/spec/queries/watches.yaml, Late
-    behind: BTreeMap<RowKey, Vec<String>>,
-    /// docs/spec/queries/watches.yaml, Late
     late: BTreeSet<Watch>,
     /// docs/spec/runtime/kernel.yaml, Reopened
     answered: Answered,
@@ -172,7 +170,6 @@ impl Watches {
             runs: 0,
             #[cfg(feature = "counters")]
             based: 0,
-            behind: BTreeMap::new(),
             late: BTreeSet::new(),
             answered: Answered::default(),
             budgets: Budgets::default(),
@@ -727,20 +724,10 @@ impl Watches {
 
     /// docs/spec/queries/watches.yaml, Late
     fn followed(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
-        let mut caught = BTreeMap::new();
         let mut pages_behind = BTreeSet::new();
         let mut pages_caught = BTreeSet::new();
         for event in &tick.events {
             match event {
-                TickEvent::Behind(row, fields) => {
-                    caught.remove(row);
-                    self.behind.insert(row.clone(), fields.clone());
-                }
-                TickEvent::Caught(row, fields) => {
-                    if self.behind.remove(row).is_some() {
-                        caught.insert(row.clone(), fields.clone());
-                    }
-                }
                 TickEvent::PageBehind(key) => {
                     pages_caught.remove(key.as_str());
                     self.hosts.behind.insert(key.clone());
@@ -768,23 +755,15 @@ impl Watches {
                 self.owe(stalled, outbox);
             }
         }
-        self.caught(&caught, &pages_caught, outbox);
+        self.caught(&pages_caught, outbox);
     }
 
     /// docs/spec/queries/watches.yaml, Late
-    fn caught(
-        &mut self,
-        rows: &BTreeMap<RowKey, Vec<String>>,
-        pages: &BTreeSet<&str>,
-        outbox: &mut Outbox,
-    ) {
-        if (rows.is_empty() && pages.is_empty()) || self.late.is_empty() {
+    fn caught(&mut self, pages: &BTreeSet<&str>, outbox: &mut Outbox) {
+        if pages.is_empty() || self.late.is_empty() {
             return;
         }
         let mut hit: BTreeSet<Reader> = BTreeSet::new();
-        if !rows.is_empty() {
-            self.readers.reach(&fielded(rows.iter()), &mut hit);
-        }
         for key in pages {
             hit.extend(self.holders(key));
         }
@@ -792,22 +771,14 @@ impl Watches {
         if hit.is_empty() {
             return;
         }
-        if self.online() {
-            if !self.hosts.behind.is_empty() {
-                hit.retain(|watch| {
-                    !self
-                        .watched
-                        .get(watch)
-                        .and_then(|entry| entry.view.held_key())
-                        .is_some_and(|key| self.hosts.behind.contains(key))
-                });
-            }
-            if !hit.is_empty() && !self.behind.is_empty() {
-                let mut still_behind: BTreeSet<Reader> = BTreeSet::new();
-                self.readers
-                    .reach(&fielded(self.behind.iter()), &mut still_behind);
-                hit.retain(|watch| !still_behind.contains(watch));
-            }
+        if self.online() && !self.hosts.behind.is_empty() {
+            hit.retain(|watch| {
+                !self
+                    .watched
+                    .get(watch)
+                    .and_then(|entry| entry.view.held_key())
+                    .is_some_and(|key| self.hosts.behind.contains(key))
+            });
         }
         for watch in &hit {
             self.late.remove(watch);
@@ -819,24 +790,13 @@ impl Watches {
 
     /// docs/spec/queries/watches.yaml, Late
     fn stalled(&self, watch: Watch) -> bool {
-        if !self.online() {
-            return false;
-        }
-        if !self.hosts.behind.is_empty()
+        self.online()
+            && !self.hosts.behind.is_empty()
             && self
                 .watched
                 .get(&watch)
                 .and_then(|entry| entry.view.held_key())
                 .is_some_and(|key| self.hosts.behind.contains(key))
-        {
-            return true;
-        }
-        if self.behind.is_empty() {
-            return false;
-        }
-        let mut hit: BTreeSet<Reader> = BTreeSet::new();
-        self.readers.reach(&fielded(self.behind.iter()), &mut hit);
-        hit.contains(&watch)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Localized
@@ -972,19 +932,4 @@ fn wholesale(change: &mut WatchChange, table: &str) {
 
 fn signed(version: u64) -> i64 {
     i64::try_from(version).unwrap_or(i64::MAX)
-}
-
-/// docs/spec/queries/watches.yaml, Late
-fn fielded<'a>(rows: impl Iterator<Item = (&'a RowKey, &'a Vec<String>)>) -> WatchChange {
-    WatchChange {
-        tables: Vec::new(),
-        rows: rows
-            .map(|(row, fields)| WatchedDoc {
-                table: row.table.clone(),
-                id: row.document_id.clone(),
-                doc: None,
-                fields: Some(fields.clone()),
-            })
-            .collect(),
-    }
 }

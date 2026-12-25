@@ -1,4 +1,4 @@
-//! docs/spec/sync/driver.yaml, Follow
+//! docs/spec/sync/driver.yaml, Heard
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -79,7 +79,7 @@ impl Dues {
     }
 }
 
-/// docs/spec/sync/driver.yaml, Follow
+/// docs/spec/sync/driver.yaml, Heard
 struct Filed {
     number: u64,
     /// docs/spec/sync/remote.yaml, Later
@@ -96,7 +96,7 @@ pub(super) enum Obligation {
     Named(Arc<str>),
 }
 
-/// docs/spec/sync/driver.yaml, Follow
+/// docs/spec/sync/driver.yaml, Heard
 #[derive(Default)]
 pub(super) struct Ledger {
     newest: u64,
@@ -104,7 +104,7 @@ pub(super) struct Ledger {
     owed: BTreeSet<u64>,
     /// docs/spec/fields/log.yaml, Unshown
     named: BTreeSet<u64>,
-    /// docs/spec/sync/driver.yaml, Follow
+    /// docs/spec/sync/driver.yaml, Heard
     moved: BTreeSet<Arc<str>>,
     /// docs/spec/sync/remote.yaml, Later
     lists: BTreeMap<List, Dues>,
@@ -119,12 +119,12 @@ pub(super) struct Ledger {
 }
 
 impl Ledger {
-    /// docs/spec/sync/driver.yaml, Follow
+    /// docs/spec/sync/driver.yaml, Heard
     pub(super) const fn newest(&self) -> u64 {
         self.newest
     }
 
-    /// docs/spec/sync/driver.yaml, Follow
+    /// docs/spec/sync/driver.yaml, Heard
     pub(super) fn answered(&self, through: u64) -> bool {
         self.owed.first().is_none_or(|oldest| *oldest > through)
     }
@@ -134,7 +134,7 @@ impl Ledger {
         self.named.first().is_none_or(|oldest| *oldest > through)
     }
 
-    /// docs/spec/sync/driver.yaml, Follow
+    /// docs/spec/sync/driver.yaml, Heard
     pub(super) fn file(&mut self, obligation: Obligation, list: &dyn Fn() -> List) {
         #[cfg(feature = "counters")]
         crate::OBLIGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -158,7 +158,7 @@ impl Ledger {
         self.filed.insert(obligation, Filed { number, list });
     }
 
-    /// docs/spec/sync/driver.yaml, Follow
+    /// docs/spec/sync/driver.yaml, Heard
     pub(super) fn end(&mut self, obligation: &Obligation) {
         #[cfg(feature = "counters")]
         crate::OBLIGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -383,7 +383,7 @@ impl Ledger {
         }
     }
 
-    /// docs/spec/sync/driver.yaml, Follow
+    /// docs/spec/sync/driver.yaml, Heard
     pub(super) fn moved(&mut self, page_id: &Arc<str>) {
         self.moved.insert(Arc::clone(page_id));
     }

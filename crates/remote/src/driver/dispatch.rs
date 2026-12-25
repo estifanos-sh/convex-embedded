@@ -363,11 +363,28 @@ impl Mints {
             if !keyed
                 && !Self::unborn(ids, &entry.table, &entry.row_id)?
                 && !Self::deleted(ids, &entry.table, &entry.row_id)?
+                && !Self::sown(store, held, entry)?
             {
                 return Ok(Some((entry.held.clone(), entry.counter)));
             }
         }
         Ok(None)
+    }
+
+    /// docs/spec/fields/log.yaml, Sown
+    fn sown(
+        store: &storage::Step<'_>,
+        held: &mut Held,
+        entry: &crate::push::HeldEntry,
+    ) -> RemoteResult<bool> {
+        let fields = store.fields();
+        let sown = fields.minted(&entry.held, |holds| {
+            Ok(held.sown(&holds.fields, &entry.held)
+                && held
+                    .named(&mut holds.fields, &entry.held, entry.counter)
+                    .map_err(storage::StorageError::from)?)
+        })?;
+        Ok(sown && fields.disclosers(&entry.table, &entry.row_id)?.is_empty())
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked
@@ -1159,7 +1176,7 @@ impl PushLane {
         self.taken = Some(0);
     }
 
-    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/remote.yaml, Counted
+    /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     pub(crate) fn follows(&self) -> usize {
         self.watch.follows()
@@ -1215,16 +1232,6 @@ impl PushLane {
     pub(crate) fn rebind(&mut self) {
         self.lane = Lane::Row;
         self.keys = Keys::Free;
-    }
-
-    /// docs/spec/sync/driver.yaml, Follow
-    pub(crate) fn spend(
-        &mut self,
-        session: &Session,
-        newest: Option<u64>,
-        answered: &dyn Fn(u64) -> bool,
-    ) -> RemoteResult<bool> {
-        self.watch.spend(session, newest, answered)
     }
 
     /// docs/spec/sync/remote.yaml, Settled
@@ -1290,35 +1297,14 @@ impl PushLane {
 
     /// docs/spec/sync/reclaim.yaml, Rotate
     fn held_of<'h>(
-        (slot, gone, watch): (
-            &'h mut Option<Held>,
-            &mut BTreeSet<String>,
-            &mut super::held::Watch,
-        ),
+        (slot, gone): (&'h mut Option<Held>, &mut BTreeSet<String>),
         session: &Session,
         writer: Writer,
         tick: &mut RemoteTick,
     ) -> RemoteResult<(&'h mut Held, HeldCall)> {
-        if slot.is_some() {
-            Self::took(watch, session)?;
-        }
         let held = Self::resumed((slot, gone), session, writer, tick)?;
         let bound = HeldCall::new(value::Hex::encode(&writer.0), true, Vec::new());
         Ok((held, bound))
-    }
-
-    /// docs/spec/fields/feeds.yaml, Reasked
-    fn took(watch: &mut super::held::Watch, session: &Session) -> RemoteResult<()> {
-        let hosted = session.store.step(Partition, |store| {
-            watch.granted.extend(store.fields().granted()?);
-            watch
-                .granted
-                .iter()
-                .map(|(table, row)| hosted_id_of(store, table, row))
-                .collect::<RemoteResult<Vec<_>>>()
-        })?;
-        watch.handed(hosted);
-        Ok(())
     }
 
     /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/push.yaml, Lost
@@ -1423,10 +1409,10 @@ impl PushLane {
         };
         let writer = replica.writer();
         let held = Self::resumed((&mut self.held, &mut self.gone), session, writer, tick)?;
+        seats.write(held.writer);
         for name in self.followed.drain(..) {
             held.hold(&name);
         }
-        Self::took(&mut self.watch, session)?;
         if !self.placed.is_empty() {
             held.placed(std::mem::take(&mut self.placed));
         }
@@ -1464,8 +1450,22 @@ impl PushLane {
         Ok(())
     }
 
-    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/remote.yaml, Keyless
-    pub(crate) fn unhanded(&mut self) -> RemoteResult<Option<super::held::Unhanded<'_>>> {
+    /// docs/spec/sync/pages.yaml, Abreast
+    pub(crate) fn restate(
+        &self,
+        paged: &super::held::Paged,
+        seats: &mut super::rows::Seats,
+    ) -> RemoteResult<()> {
+        match &self.held {
+            Some(held) => self.watch.restate(held, paged, seats),
+            None => Ok(()),
+        }
+    }
+
+    /// docs/spec/sync/remote.yaml, Keyless
+    pub(crate) fn unhanded(
+        &mut self,
+    ) -> RemoteResult<Option<(super::rows::Seat, &mut super::held::Waits)>> {
         let Keys::Keyless { field, .. } = &self.keys else {
             return Ok(None);
         };
@@ -1487,11 +1487,6 @@ impl PushLane {
         })?;
         self.keys = Keys::Keyed;
         Ok(())
-    }
-
-    /// docs/spec/fields/log.yaml, Prepared; docs/spec/sync/remote.yaml, Batched
-    pub(crate) fn withholding(&self) -> bool {
-        self.watch.withholding()
     }
 
     /// docs/spec/sync/peers.yaml, Status
@@ -1520,7 +1515,6 @@ impl PushLane {
         let Some(held) = self.held.as_mut().filter(|held| carried && held.busy()) else {
             return Ok(Taken::default());
         };
-        Self::took(&mut self.watch, session)?;
         let heard = session
             .store
             .step(Partition, |store| Ok(store.fields().heard()?))?;
@@ -1546,7 +1540,6 @@ impl PushLane {
         if !held.retracts(through) {
             return Ok(Taken::default());
         }
-        Self::took(&mut self.watch, session)?;
         let names = held.retracted(through);
         let (retracted, written) = session.store.step(Partition, |store| {
             Ok(store.fields().held(&names, |holds| {
@@ -1563,7 +1556,6 @@ impl PushLane {
         let Some(held) = self.held.as_mut() else {
             return Ok(Taken::default());
         };
-        Self::took(&mut self.watch, session)?;
         let deferring = held.deferring();
         if deferring.is_empty() {
             return Ok(Taken::default());
@@ -1599,7 +1591,7 @@ impl PushLane {
             return Ok(());
         };
         let (held, _) = Self::held_of(
-            (&mut self.held, &mut self.gone, &mut self.watch),
+            (&mut self.held, &mut self.gone),
             session,
             replica.writer(),
             tick,
@@ -1663,12 +1655,7 @@ impl PushLane {
     /// docs/spec/sync/reclaim.yaml, Taken
     fn rotated(&mut self, session: &Session, tick: &mut RemoteTick) -> RemoteResult<()> {
         let writer = session.replica()?.writer();
-        Self::held_of(
-            (&mut self.held, &mut self.gone, &mut self.watch),
-            session,
-            writer,
-            tick,
-        )?;
+        Self::held_of((&mut self.held, &mut self.gone), session, writer, tick)?;
         told(tick, self.held_heard(session)?);
         Ok(())
     }
@@ -1860,9 +1847,6 @@ impl PushLane {
                 Ok(store.fields().grants(&call.grants)?)
             })?;
             call.grants.clear();
-        }
-        if self.held.is_some() {
-            Self::took(&mut self.watch, session)?;
         }
         if let Some(call) = &self.call
             && call.held
@@ -2308,12 +2292,7 @@ impl PushLane {
             .store
             .step(Partition, |store| Ok(store.fields().succeeded()?))?
             .filter(|moved| moved.writer == batch);
-        let (held, bound) = Self::held_of(
-            (&mut self.held, &mut self.gone, &mut self.watch),
-            session,
-            writer,
-            tick,
-        )?;
+        let (held, bound) = Self::held_of((&mut self.held, &mut self.gone), session, writer, tick)?;
         let frame = PushCall {
             carried: false,
             epoch: &epoch,

@@ -947,7 +947,7 @@ impl RemoteDriver {
         self.session.base.looks()
     }
 
-    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/remote.yaml, Counted
+    /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn follows(&self) -> usize {
@@ -2647,7 +2647,6 @@ impl RemoteDriver {
 
     /// docs/spec/fields/feeds.yaml, Unrevoked, Durable
     fn reask(&mut self, names: &mut dyn Namer) -> RemoteResult<()> {
-        self.rows.ungranted.append(&mut self.pulls.paged.ungranted);
         if self.authenticating()
             || self.rows.ungranted.is_empty()
             || !self.rows.quiet(&self.session)
@@ -2657,18 +2656,16 @@ impl RemoteDriver {
         self.rows.reask(&mut self.session, names)
     }
 
-    /// docs/spec/sync/driver.yaml, Follow; docs/spec/fields/log.yaml, Unshown
+    /// docs/spec/sync/remote.yaml, Keyless; docs/spec/fields/log.yaml, Unshown
     fn unhanded(&mut self, names: &mut dyn Namer, tick: &mut RemoteTick) -> RemoteResult<bool> {
         if !self.session.open() || !self.rows.scoped() {
             return Ok(false);
         }
         self.rows.reckon(&self.session);
-        let (row, waits) = match self.pushes.unhanded()? {
-            None => return Ok(false),
-            Some(held::Unhanded::Asks) => return Ok(true),
-            Some(held::Unhanded::Waits(row, waits)) => (row, waits),
+        let Some((row, waits)) = self.pushes.unhanded()? else {
+            return Ok(false);
         };
-        if let Waits::Unwaited | Waits::Spent = waits {
+        if let Waits::Unwaited | Waits::Spent = *waits {
             let Some(newest) = self.rows.newest(&self.session) else {
                 return Ok(false);
             };
@@ -2689,18 +2686,6 @@ impl RemoteDriver {
         *waits = Waits::Spent;
         self.pushes.unshown(&self.session, tick, &row)?;
         Ok(true)
-    }
-
-    /// docs/spec/sync/driver.yaml, Follow; docs/spec/queries/watches.yaml, Late
-    fn spent(&mut self) -> RemoteResult<bool> {
-        if !self.session.open() || !self.rows.scoped() {
-            return Ok(false);
-        }
-        self.rows.reckon(&self.session);
-        let newest = self.rows.newest(&self.session);
-        let rows = &self.rows;
-        self.pushes
-            .spend(&self.session, newest, &|through| rows.answered_by(through))
     }
 
     /// docs/spec/fields/merge.yaml, Holds
@@ -2749,14 +2734,14 @@ impl RemoteDriver {
         if mismatched || self.authenticating() {
             return Ok(());
         }
+        // docs/spec/sync/pages.yaml, Abreast
+        self.rows.restate(&mut self.session, names)?;
+        self.rows.tell(&self.pulls.scope, tick);
         // docs/spec/fields/merge.yaml, Holds
-        if self.pushes.withholding() {
+        if self.pulls.paged.withholding() {
             self.held(names, tick)?;
         }
         if self.unhanded(names, tick)? {
-            self.held(names, tick)?;
-        }
-        if self.spent()? {
             self.held(names, tick)?;
         }
         Ok(())
@@ -2821,6 +2806,10 @@ impl RemoteDriver {
             }
             return Ok(Next::Fields(false));
         }
+        // docs/spec/sync/pages.yaml, Abreast
+        self.pushes
+            .restate(&self.pulls.paged, &mut self.rows.seats)?;
+        self.rows.restate(&mut self.session, names)?;
         Ok(Next::Queue {
             fenced,
             landed: false,
@@ -3237,7 +3226,7 @@ impl RemoteDriver {
         self.rows.unprint(names, &written.projection.unprinted);
         let downloads = written.downloads;
         let fed = std::mem::take(&mut written.fed);
-        // docs/spec/fields/feeds.yaml, Renewed
+        // docs/spec/sync/driver.yaml, Heard
         self.pulls
             .paged
             .moved

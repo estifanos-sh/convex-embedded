@@ -1266,9 +1266,8 @@ impl<'a> System<'a> {
         let device = self.devices.get_mut(d).ok_or("no device")?;
         let since = device
             .held
-            .wants(NAME)
-            .chunks
-            .flatten()
+            .stands(NAME)
+            .0
             .and_then(|control| u32::try_from(control.counter).ok());
         let chunks = self.deployment.chunks(device.writer, device.index, since)?;
         let copied = match &chunks {
@@ -1694,9 +1693,8 @@ impl<'a> System<'a> {
         // never the field whole (docs/spec/fields/log.yaml, Follow).
         let since = device
             .held
-            .wants(NAME)
-            .chunks
-            .flatten()
+            .stands(NAME)
+            .0
             .and_then(|control| u32::try_from(control.counter).ok());
         let judges: BTreeMap<i64, Judge> = device
             .records

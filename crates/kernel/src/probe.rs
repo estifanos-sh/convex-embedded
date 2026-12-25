@@ -72,7 +72,7 @@ impl Core {
         self.peers.rooms.miswritten = Some([0x5a; 32]);
     }
 
-    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/remote.yaml, Counted
+    /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn follows(&self) -> usize {
