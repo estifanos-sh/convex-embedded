@@ -18,8 +18,6 @@ catalog:
   vite-plus: ^1.8.0
   # Optional peer of vite-plus/vitest, so nothing installs it implicitly and the bench fails
   # at config load without it.
-  "@vitest/browser-playwright": ^5.1.1
-  playwright: ^1.65.1
   convex: ^1.52.0
   convex-helpers: ^0.1.136
   # Convex's bundle report for the deployment-side modules: `vp exec bundle-analyzer summary`.

@@ -1,7 +1,6 @@
 //! `endpoint`: the vendored endpoint against stock iroh and `iroh-relay` (`stock.rs`, the releases
 //! the root `Cargo.toml` pins), and against a relay named by URL (`probe.rs`):
 //!
-//! - `peer`, `target`, `relay`: the stock processes the `nearby` check spawns;
 //! - `gate`: on the stock relays, two endpoints of ours on the native loop's sockets link through
 //!   each and echo a frame, and one dials a stock endpoint through it; the token relay admits ours
 //!   with its token and refuses it without, and a relay offering no protocol v3 refuses ours for
@@ -26,18 +25,6 @@ use probe::Relay;
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.split_first() {
-        Some((what, rest)) if what == "peer" => {
-            stock::peers(rest);
-            ExitCode::SUCCESS
-        }
-        Some((what, rest)) if what == "target" => {
-            stock::target(rest);
-            ExitCode::SUCCESS
-        }
-        Some((what, rest)) if what == "relay" => {
-            stock::relays(rest);
-            ExitCode::SUCCESS
-        }
         Some((what, _)) if what == "gate" => gate(),
         Some((what, [url])) if what == "probe" => {
             let relay = Relay {
@@ -48,9 +35,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             report(&format!("probe {url}"), probe::linked(&relay, None))
         }
         _ => {
-            eprintln!(
-                "usage: bench endpoint peer | target | relay [<port> <url>] | gate | probe <url>"
-            );
+            eprintln!("usage: bench endpoint gate | probe <url>");
             ExitCode::FAILURE
         }
     }

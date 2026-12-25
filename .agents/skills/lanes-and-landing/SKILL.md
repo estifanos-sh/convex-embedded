@@ -117,7 +117,7 @@ this table names. `vp <name>` is a Vite+ built-in; `vp run <name>` a `package.js
   (`CONVEX_EMBEDDED_SOURCES` moves it). Every `build.ts` target and `vp run clippy`, `engines` and
   `checks` run it first; a build script never downloads.
 - Setup on a Mac: `cp .env.example .env.local` and set `VITE_CONVEX_URL`; `brew install elan-init`
-  for `lake`; `vp exec playwright install chromium webkit` in `packages/embedded` for the bench.
+  for `lake`.
   Mobile builds: `brew install --cask android-commandlinetools`,
   `sdkmanager 'ndk;28.1.13356709' 'platforms;android-37.0' 'build-tools;36.0.0'`,
   `brew install gradle openjdk@17`, `ANDROID_HOME=/opt/homebrew/share/android-commandlinetools`,

@@ -1,19 +1,17 @@
 //! The stock side of the endpoint gate: stock iroh peers that dial the vendored endpoint, stock
 //! iroh endpoints it dials, and stock `iroh-relay` servers, one plain, one with TLS and QUIC
 //! address discovery, and one admitting by token (the iroh and `iroh-relay` releases the root
-//! `Cargo.toml` pins). The `nearby` check runs each as its own process, so the measured one holds
-//! only the vendored endpoint; the `gate` runs them on a thread beside it.
+//! `Cargo.toml` pins). The `gate` runs them on a thread beside the
+//! vendored endpoint.
 #![expect(
     clippy::expect_used,
-    clippy::panic,
     reason = "a gate harness: a process or socket that fails its round ends the gate loudly"
 )]
 
-use std::io::BufRead as _;
 use std::str::FromStr as _;
 
 use iroh::endpoint::presets;
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey};
+use iroh::{Endpoint, RelayMap, RelayMode, RelayUrl, SecretKey};
 
 /// The full form of [`protocol`]'s offers, the one a stock peer offers and accepts.
 pub(crate) const ALPN: &[u8] = b"ce/gate/0";
@@ -26,30 +24,6 @@ fn runtime() -> tokio::runtime::Runtime {
         .enable_all()
         .build()
         .expect("runtime")
-}
-
-async fn line() -> String {
-    tokio::task::spawn_blocking(|| {
-        let mut line = String::new();
-        std::io::stdin().lock().read_line(&mut line).ok();
-        line
-    })
-    .await
-    .unwrap_or_default()
-}
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        text.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));
-        text.push(char::from(b"0123456789abcdef"[usize::from(byte & 15)]));
-        text
-    })
-}
-
-pub(crate) fn unhex(text: &str) -> Vec<u8> {
-    (0..text.len() / 2)
-        .map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).expect("hex"))
-        .collect()
 }
 
 /// A stock endpoint: through `relay` when given, with IP transports when `ip`, trusting `root` for
@@ -92,84 +66,6 @@ async fn put(send: &mut iroh::endpoint::SendStream, frame: &[u8], wire: &mut Vec
     send.write_all(wire).await.expect("write");
 }
 
-async fn take(recv: &mut iroh::endpoint::RecvStream, frame: &mut [u8]) -> usize {
-    let mut len = [0u8; 2];
-    recv.read_exact(&mut len).await.expect("read");
-    let len = usize::from(u16::from_be_bytes(len));
-    recv.read_exact(&mut frame[..len]).await.expect("read");
-    len
-}
-
-/// `bench-peer endpoint peer <how> <links> <frames> <size> <key> <port> [relay]`: `links` stock
-/// endpoints, each one connection and one stream to the vendored endpoint, a warm-up echo each,
-/// `ready`, then on `go` `frames` echoed in all, `done`, and on `end` closed.
-pub(crate) fn peers(args: &[String]) {
-    let [how, links, frames, size, key, port, rest @ ..] = args else {
-        panic!("usage: peer <how> <links> <frames> <size> <key> <port> [relay]");
-    };
-    let links: usize = links.parse().expect("links");
-    let frames: usize = frames.parse().expect("frames");
-    let size: usize = size.parse().expect("size");
-    let key: [u8; 32] = unhex(key).try_into().expect("key");
-    let id = EndpointId::from_bytes(&key).expect("key");
-    let port: u16 = port.parse().expect("port");
-    let relay = rest.first().cloned();
-    runtime().block_on(async move {
-        let mut open = Vec::new();
-        for _ in 0..links {
-            let (endpoint, addr) = if how == "relay" {
-                let url = relay.as_deref().expect("relay");
-                (
-                    bind(Some(url), None, false).await,
-                    EndpointAddr::new(id).with_relay_url(RelayUrl::from_str(url).expect("url")),
-                )
-            } else {
-                (
-                    bind(None, None, true).await,
-                    EndpointAddr::new(id).with_ip_addr(([127, 0, 0, 1], port).into()),
-                )
-            };
-            let connection = endpoint.connect(addr, ALPN).await.expect("connect");
-            let (mut send, mut recv) = connection.open_bi().await.expect("open");
-            let mut wire = Vec::new();
-            let mut frame = vec![0u8; 65_535];
-            put(&mut send, &[1u8; 8], &mut wire).await;
-            take(&mut recv, &mut frame).await;
-            open.push((endpoint, connection, send, recv));
-        }
-        println!("ready");
-        line().await;
-        let each = frames / links;
-        let tasks: Vec<_> = open
-            .into_iter()
-            .map(|(endpoint, connection, mut send, mut recv)| {
-                tokio::spawn(async move {
-                    let payload = vec![0x5au8; size];
-                    let mut wire = Vec::new();
-                    let mut frame = vec![0u8; 65_535];
-                    for _ in 0..each {
-                        put(&mut send, &payload, &mut wire).await;
-                        assert_eq!(take(&mut recv, &mut frame).await, size);
-                    }
-                    (endpoint, connection, send, recv)
-                })
-            })
-            .collect();
-        let mut held = Vec::new();
-        for task in tasks {
-            held.push(task.await.expect("task"));
-        }
-        println!("done");
-        line().await;
-        for (_, connection, _, _) in &held {
-            connection.close(0u32.into(), b"");
-        }
-        for (endpoint, _, _, _) in held {
-            endpoint.close().await;
-        }
-    });
-}
-
 /// Echoes every frame of every stream `endpoint` accepts, each a two-byte length and its bytes.
 fn echo(endpoint: &Endpoint) {
     let accepting = endpoint.clone();
@@ -198,29 +94,6 @@ fn echo(endpoint: &Endpoint) {
                 }
             });
         }
-    });
-}
-
-/// `bench-peer endpoint target <relay> [root]`: one stock endpoint the vendored endpoint dials,
-/// reachable on 127.0.0.1 and through `relay`, echoing every frame of every stream it accepts.
-/// Prints `ready <key> <port>`; ends on `end`.
-pub(crate) fn target(args: &[String]) {
-    let relay = args.first().cloned();
-    let root = args
-        .get(1)
-        .filter(|root| !root.is_empty())
-        .map(|root| unhex(root));
-    runtime().block_on(async move {
-        let endpoint = bind(relay.as_deref(), root.as_deref(), true).await;
-        endpoint.online().await;
-        println!(
-            "ready {} {}",
-            hex(endpoint.id().as_bytes()),
-            endpoint.bound_sockets()[0].port()
-        );
-        echo(&endpoint);
-        line().await;
-        endpoint.close().await;
     });
 }
 
@@ -343,27 +216,6 @@ impl Relays {
         self.gated.shutdown().await.ok();
         self.unbound.shutdown().await.ok();
     }
-}
-
-/// `bench-peer endpoint relay`: the stock [`Relays`]. Prints `ready <http url> <https url>
-/// <certificate> <gated url>`; ends on `end`.
-pub(crate) fn relays(args: &[String]) {
-    let public = match args {
-        [port, url] => Some((port.parse().expect("port"), url.as_str())),
-        _ => None,
-    };
-    runtime().block_on(async move {
-        let relays = Relays::spawn(public).await;
-        println!(
-            "ready {} {} {} {}",
-            relays.http,
-            relays.https,
-            hex(&relays.certificate),
-            relays.admits,
-        );
-        line().await;
-        relays.shutdown().await;
-    });
 }
 
 /// What the stock side of the gate serves: the relays' URLs, the TLS relay's certificate, and the

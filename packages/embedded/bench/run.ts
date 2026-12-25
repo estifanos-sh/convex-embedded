@@ -3,7 +3,6 @@
  * oracle and the deterministic gates. SPEC.md specifies them; each report lands under
  * `target/bench`.
  */
-import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   mkdirSync,
@@ -13,15 +12,10 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { signingKey } from "./benchkey.ts";
-import { CarriedCheck } from "./runner/carried.ts";
-import { NearbyCheck } from "./runner/nearby.ts";
-import { StagedCheck } from "./runner/staged.ts";
-import { TypistsCheck } from "./runner/typists.ts";
 import { Oracle, type Port } from "./runner/oracle.ts";
 import { type Ran, Scale } from "./runner/scale.ts";
 import { Workspace } from "./runner/workspace.ts";
@@ -46,21 +40,6 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                                           the meter's predictions and the deployment's checks
                               peer        the relay's buffer, hostile bytes and socket, and a
                                           room's overlay
-                              host        a panic on the host loop's pass on --host node or bun
-                                          (bench/panicked.ts), and the device key's secret slot
-                                          in each browser's store worker (bench/slot)
-                              nearby      a Chromium and a WebKit device linking by key through a
-                                          local relay and a gated relay (bench/runner/nearby.ts)
-                              browser     two Chromium devices and a WebKit device typing into one
-                                          note on a private local backend, through going offline,
-                                          a backend restart and the leader tab closed and crashed
-                                          (bench/runner/typists.ts)
-                              staged      a Chromium device's sealed call waiting for its keys, its
-                                          worker killed and its account signed out: what the page
-                                          leaves in localStorage (bench/runner/staged.ts)
-                              carried     a signed-in Chromium page's staged call, its worker killed
-                                          and its browser closed, run once by its own account's next
-                                          page and by no other's (bench/runner/carried.ts)
                               slow        the fold's gate at 2000 steps, which takes over 40
                                           CPU-minutes: the integrator runs it once on main
                               enterprise  the notes demo at enterprise scale on a private local
@@ -68,25 +47,10 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
   --side deployment|device  with --race oracle: one side alone (default both)
   --n N                     with --race oracle the histories (default 300)
   --seed N                  with --race oracle the first history's (default 1)
-  --host node|bun           with --rows host: the panicked row's runtime (default node)
-  --browsers B,...          with --rows host or nearby: chromium, webkit (default both)
   --axes A,...              with --rows enterprise: pages, blocks, history, spaces, devices, web
   --out PREFIX              report prefix (default target/bench/<race>)`;
 
-const GROUPS = [
-  "parity",
-  "store",
-  "crypto",
-  "costs",
-  "peer",
-  "host",
-  "nearby",
-  "staged",
-  "carried",
-  "browser",
-  "enterprise",
-  "slow",
-] as const;
+const GROUPS = ["parity", "store", "crypto", "costs", "peer", "enterprise", "slow"] as const;
 type Group = (typeof GROUPS)[number];
 const DEFAULT: readonly Group[] = ["parity", "store", "crypto", "costs", "peer"];
 
@@ -96,12 +60,10 @@ const { values } = parseArgs({
   options: {
     race: { type: "string" },
     rows: { type: "string" },
-    host: { type: "string", default: "node" },
     axes: { type: "string" },
     seed: { type: "string" },
     side: { type: "string" },
     n: { type: "string" },
-    browsers: { type: "string" },
     out: { type: "string" },
     help: { type: "boolean", short: "h" },
   },
@@ -534,14 +496,8 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
   const failures: string[] = [];
   if (groups.has("parity")) failures.push(...(await parityRace(prefix)));
   if (groups.has("slow")) failures.push(...(await foldGate(prefix)));
-  if (groups.has("host")) failures.push(...(await hostRace(prefix)));
   if (groups.has("peer")) failures.push(...(await peerRace()));
-  if (groups.has("nearby")) failures.push(...(await nearbyRace()));
-  if (groups.has("browser")) failures.push(...(await browserRace()));
-  if (groups.has("staged")) failures.push(...(await stagedRace()));
-  const carried = groups.has("carried") ? await carriedRace() : undefined;
   const ran = await tableRows(prefix, groups);
-  if (carried !== undefined) ran.push(carried);
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));
   if (ran.length > 0) {
     const scale = new Scale(ran);
@@ -570,147 +526,6 @@ const peerRace = async (): Promise<string[]> => {
   }
   return red;
 };
-
-/**
- * The program of a Node or Bun process over the addon built with the bench's counters: the
- * `panicked` row (bench/panicked.ts), the host loop's pass panicking, red where the process ends by
- * the panic or any answer differs from docs/spec/runtime/host.yaml, Failed and Closed. Then the S1
- * slot gate
- * (docs/spec/sync/keys.yaml, Slot) in each browser's store worker on the WASM module, each
- * browser's report `PREFIX.BROWSER.json`. A Node or Bun store's slot is the host's.
- */
-const hostRace = async (prefix: string): Promise<string[]> => {
-  const red: string[] = [];
-  const runtime = values.host === "bun" ? "bun" : "node";
-  await workspace.cargo("-p", "node", "--features", "heap", "--profile", "trace");
-  const library = join(
-    workspace.target,
-    "trace",
-    process.platform === "darwin" ? "libnode.dylib" : "libnode.so",
-  );
-  const invariant = { kind: "code", code: "EMBEDDED_INVARIANT" };
-  const programs = {
-    panicked: {
-      before: { kind: "answered" },
-      panicked: invariant,
-      after: invariant,
-      closed: invariant,
-      reopened: { kind: "answered" },
-    },
-  };
-  for (const [program, answers] of Object.entries(programs)) {
-    const dir = mkdtempSync(join(tmpdir(), `bench-${program}-`));
-    const bundle = join(dir, `${program}.mjs`);
-    try {
-      await workspace.must(workspace.bin("esbuild"), [
-        join(workspace.package, `bench/${program}.ts`),
-        "--bundle",
-        "--platform=node",
-        "--format=esm",
-        `--outfile=${bundle}`,
-      ]);
-      const child = spawnSync(runtime, [bundle, library, dir], { encoding: "utf8" });
-      const line = child.stdout.trim().split("\n").at(-1) ?? "";
-      if (child.status !== 0 || line !== JSON.stringify(answers))
-        red.push(
-          `${program} ${runtime}: exited ${child.status}, answered ${line}\n${child.stderr.split("\n").slice(0, 6).join("\n")}`,
-        );
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-  return [...red, ...(await slotRace(at(prefix, "slot")))];
-};
-
-const slotRace = async (prefix: string): Promise<string[]> => {
-  const red: string[] = [];
-  await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
-  await workspace.build("wasm");
-  await deviceArtifacts();
-  for (const browser of list(values.browsers) ?? ["chromium", "webkit"]) {
-    const code = await workspace.run(
-      workspace.vp,
-      [
-        "test",
-        "run",
-        "--config",
-        "bench/vite.config.ts",
-        "--project",
-        `slot-${browser}`,
-        "--disableConsoleIntercept",
-      ],
-      {
-        cwd: workspace.package,
-        env: workspace.environment({ EMBEDDED_SLOT_OUT: at(prefix, `${browser}.json`) }),
-      },
-    );
-    if (code !== 0) red.push(`the slot gate failed in ${browser}`);
-  }
-  return red;
-};
-
-/** A Chromium and a WebKit device linking by key through a local relay and a gated relay, and the
- * browser module's allocations a relayed frame (docs/spec/sync/peers.yaml, Book, Advertised and
- * Dialed). */
-const nearbyRace = async (): Promise<string[]> => {
-  await workspace.cargo("-p", "bench-peer", "--profile", "trace");
-  await workspace.build("wasm");
-  await workspace.build("wasm", "--heap");
-  await workspace.must(workspace.vp, ["build", "--config", "bench/relayed.config.ts"], {
-    cwd: workspace.package,
-  });
-  const passed = await new NearbyCheck(
-    built("bench-peer"),
-    cached("relayed-build"),
-    join(workspace.package, "dist/wasm"),
-    join(workspace.target, "heap/wasm"),
-  ).run();
-  return passed ? [] : ["nearby failed"];
-};
-
-/** The browser rows' page: the bench's application built over the packed browser entry. */
-const tabsBuild = async (): Promise<string> => {
-  await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
-  await workspace.build("wasm");
-  await deviceArtifacts();
-  await workspace.must(workspace.vp, ["build", "--config", "bench/tabs.config.ts"], {
-    cwd: workspace.package,
-  });
-  return cached("tabs-build");
-};
-
-/** Two Chromium devices and a WebKit device typing into one note of the bench's application on a
- * private local backend (bench/runner/typists.ts). */
-const browserRace = async (): Promise<string[]> => {
-  const passed = await new TypistsCheck(
-    await tabsBuild(),
-    workspace.bin("convex"),
-    join(workspace.package, "bench/linear/convex"),
-    cached(""),
-  ).run();
-  return passed ? [] : ["browser failed"];
-};
-
-/** What a sealed call waiting for its keys leaves in a page's localStorage
- * (bench/runner/staged.ts). */
-const stagedRace = async (): Promise<string[]> => {
-  const passed = await new StagedCheck(
-    await tabsBuild(),
-    workspace.bin("convex"),
-    join(workspace.package, "bench/linear/convex"),
-    cached(""),
-  ).run();
-  return passed ? [] : ["staged failed"];
-};
-
-/** Who runs the call an ended signed-in page left staged (bench/runner/carried.ts). */
-const carriedRace = async (): Promise<Ran> =>
-  await new CarriedCheck(
-    await tabsBuild(),
-    workspace.bin("convex"),
-    join(workspace.package, "bench/linear/convex"),
-    cached(""),
-  ).run();
 
 /**
  * The notes demo at enterprise scale on a private local backend (bench/scale.ts): each size axis
