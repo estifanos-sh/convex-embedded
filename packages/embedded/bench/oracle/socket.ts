@@ -432,15 +432,16 @@ class Socket {
   logged: string[] = [];
   /** Each record a device core's session pushed that the deployment refused, in order: the seat
    * that sent it, its mutation id (the seed its device laid it under), function, the ids it
-   * minted for the rows it inserted, the refusal's code, reason and message, the id a
-   * `NOT_FOUND` refusal names, and the application's calls of the component in the pushes that
-   * carried it, by name. */
+   * minted for the rows it inserted, the refusal's code, its data's where that names one, the
+   * code the answer itself carries (`answered`), reason and message, the id a `NOT_FOUND` refusal
+   * names, and the application's calls of the component in the pushes that carried it, by name. */
   readonly rejected: {
     seat: number;
     mutation: string;
     path: string;
     inserts: string[];
     code: JSONValue;
+    answered: string | null;
     reason: string | null;
     missing: string | null;
     message: string | null;
@@ -1296,7 +1297,8 @@ class Socket {
       if (outcome !== "rejected" && outcome !== "limitExceeded") continue;
       const error: unknown = Reflect.get(Object(answer), "error");
       const data: unknown = Reflect.get(Object(error), "data");
-      const code: unknown = Reflect.get(Object(data), "code") ?? Reflect.get(Object(error), "code");
+      const answered: unknown = Reflect.get(Object(error), "code");
+      const code: unknown = Reflect.get(Object(data), "code") ?? answered;
       const missing: unknown = code === "NOT_FOUND" ? Reflect.get(Object(data), "id") : undefined;
       const reason: unknown =
         Reflect.get(Object(data), "reason") ?? Reflect.get(Object(error), "reason");
@@ -1308,6 +1310,7 @@ class Socket {
         path,
         inserts,
         code: typeof code === "string" ? code : null,
+        answered: typeof answered === "string" ? answered : null,
         reason: typeof reason === "string" ? reason : null,
         missing: typeof missing === "string" ? missing : null,
         message: typeof message === "string" ? message : null,

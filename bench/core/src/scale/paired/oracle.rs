@@ -8597,17 +8597,23 @@ impl Rooms {
                 let refusal = forwards
                     .get(&mutation)
                     .or_else(|| replays.get(mutation.as_str()));
+                // A record's revision keeps the code its answer carried: a device lifts none out
+                // of the refusal's data (docs/spec/errors/codes.yaml, Typed).
                 let named = refusal.map(|forward| {
                     (
                         forward["path"].as_str().map(str::to_owned),
-                        forward["code"].as_str().map(|code| {
-                            if code.starts_with("EMBEDDED_") {
-                                code
-                            } else {
-                                "EMBEDDED_REJECTED"
-                            }
-                            .to_owned()
-                        }),
+                        forward
+                            .get("answered")
+                            .unwrap_or_else(|| &forward["code"])
+                            .as_str()
+                            .map(|code| {
+                                if code.starts_with("EMBEDDED_") {
+                                    code
+                                } else {
+                                    "EMBEDDED_REJECTED"
+                                }
+                                .to_owned()
+                            }),
                     )
                 });
                 let (path, args) = call_of(revision).unzip();
