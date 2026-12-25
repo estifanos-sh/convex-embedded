@@ -637,7 +637,8 @@ Image:
     only in a declared sealed field of a keyed audience's row that its run wrote, or whose
     audience it moved, and over stored bytes, rather than the result of a `ctx.open`, only where
     the run carried them: a sealed argument, or the bytes the field held at the run's first write that
-    names the audience field of a row whose audience it moved. So a record writes no field the
+    names the audience field of a row whose audience it moved, a `replace` naming every field, and
+    none where the field held nothing then. So a record writes no field the
     application's handler did not and replaces no value the handler chose, whatever bytes its
     sender has read; any other image is refused `EMBEDDED_REJECTED` `superseded`, writing nothing. Where the row holds
     the result of a `ctx.open` that met other envelopes than the after-image names, an edit having

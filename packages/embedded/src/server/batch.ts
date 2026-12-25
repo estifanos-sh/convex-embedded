@@ -1034,9 +1034,8 @@ const priorValidator = () =>
     table: v.string(),
     rowId: v.string(),
     field: v.string(),
-    audience: v.string(),
-    digest: v.string(),
-    moving: v.optional(v.string()),
+    held: v.optional(v.object({ audience: v.string(), digest: v.string() })),
+    named: v.optional(v.object({ moving: v.optional(v.string()) })),
   });
 export type Prior = Infer<ReturnType<typeof priorValidator>>;
 

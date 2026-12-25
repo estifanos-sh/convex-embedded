@@ -179,7 +179,7 @@ export class Capture implements HostedReader {
   /** {@link Forwarded} */
   readonly #moved = new Rows<true>();
   /** {@link Audience} */
-  readonly #priors = new Cells<Pick<Prior, "audience" | "digest" | "moving">>();
+  readonly #priors = new Cells<Pick<Prior, "held" | "named">>();
   /** {@link Accessors} */
   readonly #returned = new Returned();
   readonly #tops = new Map<string, ReadonlySet<string>>();
@@ -597,9 +597,10 @@ export class Capture implements HostedReader {
     current: GenericDocument | null,
     next: GenericDocument,
     { fields }: Celled,
+    replaced: boolean,
   ): void {
     if (current === null) return;
-    this.#prior(table, id, current, next, fields);
+    this.#prior(table, id, current, next, (field) => replaced || fields.includes(field));
     const readers = this.installation.memberships.get(table);
     if (readers === undefined) return;
     if ([readers.field, readers.audience].some((field) => !Object.is(current[field], next[field])))
@@ -619,13 +620,14 @@ export class Capture implements HostedReader {
 
   /** {@link Audience}, {@link File} */
   async attached(): Promise<void> {
-    for (const { table, rowId, field, audience: from, digest } of this.priors) {
+    for (const { table, rowId, field, held } of this.priors) {
       const declared = this.installation.sealed.get(table)?.get(field);
-      if (declared === undefined || !Capture.filed(declared.validator)) continue;
+      if (held === undefined || declared === undefined || !Capture.filed(declared.validator))
+        continue;
       const row = await this.known(table, rowId);
       const to = row?.[declared.audience];
-      if (typeof to !== "string" || to === from) continue;
-      if (this.#hasher.digest(row?.[field]) !== digest) continue;
+      if (typeof to !== "string" || to === held.audience) continue;
+      if (this.#hasher.digest(row?.[field]) !== held.digest) continue;
       if (await this.#plain(declared.table, to)) continue;
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
@@ -640,20 +642,30 @@ export class Capture implements HostedReader {
     id: string,
     current: GenericDocument,
     next: GenericDocument,
-    fields: readonly string[],
+    names: (field: string) => boolean,
   ): void {
     for (const { field, audience, validator } of this.installation.sealed.get(table)?.values() ??
       []) {
       const from = current[audience];
-      const held = current[field];
-      if (typeof from !== "string" || held === undefined) continue;
-      const named = fields.includes(audience);
-      if (!named && Object.is(from, next[audience]) && Value.equal(held, next[field])) continue;
-      if (!(typeof held === "string" ? Capture.filed(validator) : held instanceof ArrayBuffer))
-        continue;
-      const digest = this.#hasher.digest(held);
-      const moving = named ? { moving: digest } : {};
-      this.precede([{ table, rowId: id, field, audience: from, digest, ...moving }]);
+      const value = current[field];
+      const named = names(audience);
+      if (!named && Object.is(from, next[audience]) && Value.equal(value, next[field])) continue;
+      const bytes =
+        typeof value === "string" ? Capture.filed(validator) : value instanceof ArrayBuffer;
+      const held =
+        typeof from === "string" && bytes
+          ? { audience: from, digest: this.#hasher.digest(value) }
+          : undefined;
+      if (held === undefined && !named) continue;
+      this.precede([
+        {
+          table,
+          rowId: id,
+          field,
+          ...(held === undefined ? {} : { held }),
+          ...(named ? { named: held === undefined ? {} : { moving: held.digest } } : {}),
+        },
+      ]);
     }
   }
 
@@ -669,12 +681,8 @@ export class Capture implements HostedReader {
 
   /** {@link Audience} */
   precede(priors: readonly Prior[]): void {
-    for (const { table, rowId, field, ...prior } of priors) {
-      const kept = this.#priors.get(table, rowId, field);
-      if (kept === undefined) this.#priors.set(table, rowId, field, prior);
-      else if (kept.moving === undefined && prior.moving !== undefined)
-        this.#priors.set(table, rowId, field, { ...kept, moving: prior.moving });
-    }
+    for (const { table, rowId, field, ...prior } of priors)
+      this.#priors.set(table, rowId, field, { ...prior, ...this.#priors.get(table, rowId, field) });
   }
 
   /** {@link Seated} */
@@ -1188,12 +1196,8 @@ export class Capture implements HostedReader {
   }
 
   /** docs/spec/sync/keys.yaml, Resealed */
-  #found(
-    table: string,
-    rowId: string,
-    field: string,
-  ): Pick<Prior, "audience" | "digest"> | undefined {
-    return this.ledger.inserted(rowId) ? undefined : this.#priors.get(table, rowId, field);
+  #found(table: string, rowId: string, field: string): Prior["held"] {
+    return this.ledger.inserted(rowId) ? undefined : this.#priors.get(table, rowId, field)?.held;
   }
 
   /** {@link Audience} */
@@ -1243,9 +1247,9 @@ export class Capture implements HostedReader {
     const row = this.left(table, rowId);
     return (
       audience !== undefined &&
-      prior?.moving !== undefined &&
-      row?.[audience] !== prior.audience &&
-      this.#hasher.digest(row?.[field]) === prior.moving
+      prior?.named?.moving !== undefined &&
+      row?.[audience] !== prior.held?.audience &&
+      this.#hasher.digest(row?.[field]) === prior.named.moving
     );
   }
 

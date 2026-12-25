@@ -91,6 +91,7 @@ interface Rewrite {
   readonly merged: ReadonlyMap<string, ConvexValue | undefined>;
   readonly presence: ReadonlyMap<string, ConvexValue | undefined>;
   readonly written: Celled;
+  readonly replaced: boolean;
   readonly changed: boolean;
   readonly filed: Embedded | undefined;
 }
@@ -501,6 +502,7 @@ export class Recorder extends Capture implements HostedWriter {
       merged,
       presence,
       written,
+      replaced: false,
       changed,
       filed,
     });
@@ -516,7 +518,7 @@ export class Recorder extends Capture implements HostedWriter {
     this.envelop(table, id, current, next, rewrite.written);
     this.#rewrote(table, id);
     this.unkeyed(table, id, current, rewrite.presence);
-    this.move(table, id, current, next, rewrite.written);
+    this.move(table, id, current, next, rewrite.written, rewrite.replaced);
     if (filed !== undefined) this.#refile(table, id, decodeValue(filed.value));
     this.wrote(table, id, current === null ? undefined : next);
   }
@@ -622,6 +624,7 @@ export class Recorder extends Capture implements HostedWriter {
       merged,
       presence,
       written,
+      replaced: true,
       changed,
       filed,
     });
