@@ -592,23 +592,15 @@ impl Core {
                 self.reload(requeued.loading);
                 self.outbox.acks.reconciled();
                 self.floored();
+                let mut hidden = requeued.replayed;
+                for replay in &requeued.replays {
+                    hidden.insert(replay.id.clone(), replay.tables());
+                }
+                self.watches.hide(hidden, &mut self.outbox);
                 if requeued.replays.is_empty() {
                     self.unrejoined();
                     Carry::Land
                 } else {
-                    for replay in &requeued.replays {
-                        let tables = replay
-                            .inserts
-                            .iter()
-                            .map(|(table, _)| table)
-                            .chain(replay.images.iter().map(|image| match image {
-                                storage::push::Image::Value { table, .. }
-                                | storage::push::Image::Deleted { table, .. } => table,
-                            }))
-                            .cloned()
-                            .collect();
-                        self.watches.hide(replay.id.clone(), tables);
-                    }
                     self.replication.owe();
                     Carry::Replay(Replays {
                         left: requeued.replays.into(),

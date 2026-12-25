@@ -17,6 +17,7 @@
 )]
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 use std::sync::{Arc, Weak};
 
@@ -7038,6 +7039,16 @@ fn sealed_read(input: &mut value::Reader<'_>) -> Result<Vec<Sealed>, value::Refu
 }
 
 impl Carried {
+    /// docs/spec/storage/outbox.md, Hidden
+    #[must_use]
+    pub fn tables(&self) -> BTreeSet<String> {
+        let inserts = self.inserts.iter().map(|(table, _)| table);
+        let images = self.images.iter().map(|image| match image {
+            Image::Value { table, .. } | Image::Deleted { table, .. } => table,
+        });
+        inserts.chain(images).cloned().collect()
+    }
+
     /// docs/spec/fields/sealed.yaml, Image; docs/spec/storage/outbox.md, Replay
     pub fn sealed_images(&self) -> Result<Vec<SealedImage>, StorageError> {
         self.sealed

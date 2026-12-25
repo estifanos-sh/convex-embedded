@@ -1201,6 +1201,20 @@ impl Txn<'_> {
         }
     }
 
+    /// docs/spec/storage/outbox.md, Hidden
+    pub(in super::super) fn queued_hidden<'a>(
+        &self,
+        queued: &'a [String],
+    ) -> Result<Vec<&'a str>, StorageError> {
+        let mut hidden = Vec::new();
+        for id in queued {
+            if self.queued_replayed(id)?.is_some() {
+                hidden.push(id.as_str());
+            }
+        }
+        Ok(hidden)
+    }
+
     pub(in super::super) fn queued_push_stands(
         &self,
         mutation_id: &str,

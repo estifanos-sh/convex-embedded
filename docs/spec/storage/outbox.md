@@ -996,10 +996,11 @@ Origin record of kind `PushReplayed`, never in the outbox, whose format does not
 
 ## Hidden
 
-After such an open, no replayed write shows until the deployment answers it: offline the store
-answers without it, and online a watch that reads a table it writes loads until the deployment
-answers it, never showing a copy of the deployment's from before it, its run's error, or a refusal
-of the query (queries/watches.yaml, Holds).
+After such an open, no replayed write shows until the deployment answers it, across every later
+open, and it hides nothing from another partition: offline the store answers without it, and online
+a watch that reads a table it writes loads until the deployment answers it, never showing a copy of
+the deployment's from before it, its run's error, or a refusal of the query (queries/watches.yaml,
+Holds).
 A schema change keeps a write hidden that its source generation hid, a replayed one or one a clear
 kept (sync/auth/partitions.yaml, Clear).
 

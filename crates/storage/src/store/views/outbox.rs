@@ -1,6 +1,7 @@
 //! docs/spec/storage/outbox.md, Reconcile
 
 use rustc_hash::FxHashSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::scoped;
 use crate::arena::Arenas;
@@ -86,6 +87,8 @@ impl Waited {
 pub struct Requeued {
     /// docs/spec/storage/outbox.md, Reconcile
     pub replays: Vec<Carried>,
+    /// docs/spec/storage/outbox.md, Hidden
+    pub replayed: BTreeMap<String, BTreeSet<String>>,
     /// docs/spec/mutations/online.yaml, Offline
     pub waiting: Vec<(Carried, Forward, (Forwarded, Witness))>,
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked, Crossed
@@ -385,6 +388,7 @@ impl Outbox<'_> {
                 let held: FxHashSet<&str> = queued.iter().map(String::as_str).collect();
                 let generation = txn.driver.generation();
                 let (mut cut, mut replays, mut waiting) = (Vec::new(), Vec::new(), Vec::new());
+                let answering = txn.queued_hidden(&queued)?;
                 for id in txn
                     .driver
                     .outbox_read(&mut |outbox| outbox.ids(&identity))?
@@ -424,6 +428,11 @@ impl Outbox<'_> {
                     for id in given {
                         if !outbox.holds(id)? {
                             requeued.gone.push((*id).to_owned());
+                        }
+                    }
+                    for id in &answering {
+                        if let Some(call) = outbox.read(id)? {
+                            requeued.replayed.insert(call.id.clone(), call.tables());
                         }
                     }
                     for id in &replays {

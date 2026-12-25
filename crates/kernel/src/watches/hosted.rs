@@ -704,22 +704,34 @@ impl Watches {
     }
 
     /// docs/spec/storage/outbox.md, Hidden
-    pub(crate) fn hide(&mut self, mutation: String, tables: BTreeSet<String>) {
-        self.hosts.hidden.insert(mutation, tables);
+    pub(crate) fn hide(&mut self, writes: BTreeMap<String, BTreeSet<String>>, outbox: &mut Outbox) {
+        let before = std::mem::replace(&mut self.hosts.hidden, writes);
+        let shown: BTreeSet<String> = before
+            .into_iter()
+            .filter(|(mutation, _)| !self.hosts.hidden.contains_key(mutation))
+            .flat_map(|(_, tables)| tables)
+            .collect();
+        self.show(shown, outbox);
     }
 
     /// docs/spec/storage/outbox.md, Hidden
     pub(crate) fn reveal(&mut self, mutation: &str, outbox: &mut Outbox) {
-        let Some(tables) = self.hosts.hidden.remove(mutation) else {
-            return;
-        };
-        self.reach(
-            &WatchChange {
-                tables: tables.into_iter().collect(),
-                rows: Vec::new(),
-            },
-            outbox,
-        );
+        if let Some(tables) = self.hosts.hidden.remove(mutation) {
+            self.show(tables, outbox);
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden
+    fn show(&mut self, tables: BTreeSet<String>, outbox: &mut Outbox) {
+        if !tables.is_empty() {
+            self.reach(
+                &WatchChange {
+                    tables: tables.into_iter().collect(),
+                    rows: Vec::new(),
+                },
+                outbox,
+            );
+        }
     }
 
     /// docs/spec/storage/outbox.md, Hidden; docs/spec/queries/watches.yaml, Holds
