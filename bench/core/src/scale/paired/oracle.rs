@@ -12208,6 +12208,10 @@ impl Rooms {
         let users: Vec<&'static str> = self.world.peers.iter().map(|peer| peer.user).collect();
         let mut delivered = Vec::new();
         for at in 0..DEVICES {
+            // A tab of its device's own account reads its device's source, so an admission of
+            // either names both (docs/spec/runtime/kernel.yaml, Admitted).
+            let tab = self.tabs[at].as_ref().filter(|tab| !tab.other);
+            let shared = tab.map(|tab| tab.provider);
             let Some(peer) = self.world.peers.get_mut(at) else {
                 continue;
             };
@@ -12230,7 +12234,7 @@ impl Rooms {
                     let token = driven.identities[..publication.identity]
                         .iter()
                         .rev()
-                        .find(|(provider, _)| provider == made)
+                        .find(|(provider, _)| provider == made || shared == Some(*made))
                         .and_then(|(_, token)| token.clone());
                     delivered.push(Delivered {
                         at,
