@@ -239,8 +239,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       shown: boolean;
                       value?: any;
                       version: { counter: number; nonce: string };
-                    }
-                  | { kind: "collected" };
+                    };
                 outweighed?: true;
                 row: { index: number; records: ArrayBuffer; writer: string };
               }
@@ -601,8 +600,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                         shown: boolean;
                         value?: any;
                         version: { counter: number; nonce: string };
-                      }
-                    | { kind: "collected" };
+                      };
                   outweighed?: true;
                   row: { index: number; records: ArrayBuffer; writer: string };
                 }

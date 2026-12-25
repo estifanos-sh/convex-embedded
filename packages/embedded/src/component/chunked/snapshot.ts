@@ -165,14 +165,6 @@ export class Snapshot implements Reads {
     );
   }
 
-  names(field: string): Promise<Doc<"chunkNames">[]> {
-    return this.#range(
-      this.#held.names.filter((doc) => doc.field === field),
-      asked("names", field),
-      field,
-    );
-  }
-
   hosted(field: string): Promise<Doc<"chunkHosted"> | null> {
     return this.#one(
       this.#held.counters.find((doc) => doc.field === field),

@@ -53,7 +53,6 @@ import type {
 } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Ranged } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Folded, Indexed, Placed } from "../../../../../docs/spec/sync/peers.yaml";
-import type { Lag } from "../../../../../docs/spec/fields/sequencer.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 
 /** {@link Flipped} */
@@ -89,7 +88,7 @@ export interface Asked {
   readonly rowId: string;
   readonly name: string;
   readonly kind: Kind;
-  readonly value?: Value;
+  readonly value: Value;
   readonly rest: number;
   readonly entry?: Version;
   /** {@link Hold} */
@@ -127,8 +126,7 @@ export type Answer =
       readonly shown: boolean;
       /** docs/spec/fields/merge.yaml, Versioned */
       readonly entered: boolean;
-    }
-  | { readonly kind: "collected" };
+    };
 
 interface Given {
   n: number;
@@ -276,25 +274,6 @@ export class Folder {
         ...(name === undefined ? {} : { name }),
       },
     };
-  }
-
-  /** {@link Collected} {@link Lag} */
-  async #orphans(asked: Asked, control: Stored | null): Promise<Answer> {
-    if (control !== null) {
-      for (const doc of await this.store.bodies(asked.field))
-        await this.store.delete("chunkBodies", doc._id);
-      if (control.parts !== undefined) {
-        const bodies = new Bodies(this.store, asked.field);
-        bodies.delete(0);
-        await bodies.flush();
-      }
-      for (const doc of await this.store.maps(asked.field, ALL))
-        await this.store.delete("chunkMaps", doc._id);
-      for (const doc of await this.store.names(asked.field))
-        await this.store.delete("chunkNames", doc._id);
-      await this.store.delete("chunkHeads", control._id);
-    }
-    return { kind: "collected" };
   }
 
   /** {@link Born} */
@@ -504,11 +483,9 @@ export class Folder {
     const own = asked.own ?? [];
     let opened: { control: Omit<Fields<"chunkHeads">, "weight">; field: Field | undefined };
     if (stored === null) {
-      if (asked.value === undefined) return await this.#orphans(asked, null);
       if (own.length === 0) return { kind: "idle" };
       opened = await this.#start(asked, asked.read ?? asked.value, bodies, asked.digest);
     } else {
-      if (asked.value === undefined) return await this.#orphans(asked, stored);
       const read =
         asked.read !== undefined &&
         (asked.viewed === undefined || asked.viewed === stored.version.counter)
@@ -525,7 +502,6 @@ export class Folder {
     }
     const { control, field } = opened;
     if (field === undefined) throw new EmbeddedInvariantError("chunked: a control unread");
-    if (asked.value === undefined) return await this.#orphans(asked, stored);
     const given: Given = { n: field.control.writers, floored: false };
     const counter = field.control.version.counter + 1;
     const from =

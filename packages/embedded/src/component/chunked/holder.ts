@@ -24,15 +24,19 @@ export const ownedValidator = () =>
     principal: v.optional(v.string()),
   });
 
-export const askedValidator = () => ({
+export const fieldedValidator = () => ({
   field: v.string(),
   table: v.string(),
   rowId: v.string(),
   name: v.string(),
   kind: kindValidator(),
-  value: v.optional(v.any()),
+  value: v.any(),
   rest: v.number(),
   entry: v.optional(versionValidator()),
+});
+
+export const askedValidator = () => ({
+  ...fieldedValidator(),
   own: v.optional(v.array(ownedValidator())),
   /** docs/spec/sync/peers.yaml, Folded */
   room: v.optional(v.string()),
@@ -72,7 +76,6 @@ export const heldValidator = <Optional extends OptionalProperty>(value: VAny<Val
       shown: v.boolean(),
       entered: v.boolean(),
     }),
-    v.object({ kind: v.literal("collected") }),
   );
 export type Held = Infer<ReturnType<typeof heldValidator<"optional">>>;
 

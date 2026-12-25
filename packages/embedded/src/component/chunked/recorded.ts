@@ -98,12 +98,6 @@ export class Recorded implements Reads {
     return docs;
   }
 
-  async names(field: string): Promise<Doc<"chunkNames">[]> {
-    const docs = await this.reads.names(field);
-    this.#range(this.held.names, docs, asked("names", field));
-    return docs;
-  }
-
   async hosted(field: string): Promise<Doc<"chunkHosted"> | null> {
     return this.#one(this.held.counters, await this.reads.hosted(field), asked("hosted", field));
   }

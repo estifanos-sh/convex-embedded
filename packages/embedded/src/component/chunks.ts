@@ -24,7 +24,7 @@ import {
   renewedFollowValidator,
   startedValidator,
 } from "../server/batch";
-import { type Held, heldValidator } from "./chunked/holder";
+import { fieldedValidator, type Held, heldValidator } from "./chunked/holder";
 import { Ancestry } from "./sequenced/ancestry";
 import { Replicas } from "./sequenced/replicas";
 import { Capabilities } from "./sequenced/capabilities";
@@ -99,14 +99,7 @@ export type HostedField =
 /** {@link Hold} */
 export const hostingFieldValidator = () =>
   v.object({
-    field: v.string(),
-    table: v.string(),
-    rowId: v.string(),
-    name: v.string(),
-    kind: kindValidator(),
-    value: v.any(),
-    rest: v.number(),
-    entry: v.optional(versionValidator()),
+    ...fieldedValidator(),
     written: v.any(),
     framed: framedValidator(),
   });

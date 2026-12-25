@@ -35,7 +35,6 @@ export interface Reads {
   named(field: string, index: number): Promise<Doc<"chunkNames"> | null>;
   bodies(field: string): Promise<Doc<"chunkBodies">[]>;
   maps(field: string, since: number): Promise<Doc<"chunkMaps">[]>;
-  names(field: string): Promise<Doc<"chunkNames">[]>;
   hosted(field: string): Promise<Doc<"chunkHosted"> | null>;
 }
 
