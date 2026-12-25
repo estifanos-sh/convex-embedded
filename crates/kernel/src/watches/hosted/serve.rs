@@ -154,7 +154,7 @@ impl Watches {
         let (Proved::Runs(proved) | Proved::Based(proved)) = &mut kept.proved;
         proved.join(reads.proved.clone());
         if !(step.remote().settled()).unreleased(&reads.walked.tables())?
-            || (reads.walked).within(proved, &mut |table, first| alone(step, table, first))?
+            || (reads.walked).within(proved, &mut |walk, first| alone(step, walk, first))?
         {
             return Ok(Rows::Whole);
         }

@@ -203,9 +203,9 @@ Rebuilt:
     its link placed (sync/peers.yaml, Released), answers only if
     each interval it walked (runtime/dispatch.yaml, Tracked) is one the copy's own run covered,
     through the same encoded filter, or can hold no row but the device's own: a device-only table's,
-    its calls' revisions' (mutations/revisions.yaml, Called), or one whose first field is the id of
-    a row this device made and has not released, which no other client can have written under before
-    its push ran. The covered intervals are those the query walks without those writes. A run proves
+    its calls' revisions' (mutations/revisions.yaml, Called), its refusals' and their notices'
+    (mutations/revisions.yaml, Own, Refused), or one whose first field is the id of a row this device
+    made and has not released, which no other client can have written under before its push ran. The covered intervals are those the query walks without those writes. A run proves
     each it walked before the first read that met a table such a write is in, in the order it issues
     its reads, and that read's own where the handler cannot stop it: a `collect`, a `get`, or a page
     whose end is pinned, never a `first`, `unique`, `take` or stream. A read that stops at its limit

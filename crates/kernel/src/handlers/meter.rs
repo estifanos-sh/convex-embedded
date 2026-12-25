@@ -747,7 +747,7 @@ enum Met {
 }
 
 /// docs/spec/queries/watches.yaml, Rebuilt
-type Alone<'a> = &'a mut dyn FnMut(&str, Option<&ColValue>) -> Result<bool, StorageError>;
+type Alone<'a> = &'a mut dyn FnMut((&str, &str), Option<&ColValue>) -> Result<bool, StorageError>;
 
 /// docs/spec/queries/watches.yaml, Rebuilt
 #[derive(Clone, Default)]
@@ -783,7 +783,7 @@ impl Walked {
                         .key
                         .first()
                         .filter(|first| upper.key.first() == Some(first));
-                    if !covered && !alone(table, first)? {
+                    if !covered && !alone((table, index), first)? {
                         return Ok(false);
                     }
                 }

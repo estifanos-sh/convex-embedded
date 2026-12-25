@@ -968,10 +968,10 @@ impl Hold {
     }
 }
 
-/// docs/spec/queries/watches.yaml, Rebuilt; docs/spec/mutations/revisions.yaml, Called
+/// docs/spec/queries/watches.yaml, Rebuilt; docs/spec/mutations/revisions.yaml, Called, Own
 pub(super) fn alone(
     store: &storage::Step<'_>,
-    table: &str,
+    (table, walk): (&str, &str),
     first: Option<&storage::ColValue>,
 ) -> Result<bool, StorageError> {
     if !replicated(store, table) {
@@ -980,7 +980,13 @@ pub(super) fn alone(
     let Some(storage::ColValue::Text(first)) = first else {
         return Ok(false);
     };
-    if table == storage::REVISIONS && first == storage::CALLED {
+    // docs/spec/mutations/revisions.yaml, Own, Refused
+    if table == storage::REVISIONS
+        && (first == storage::CALLED
+            || walk.starts_with("by_origin_") && matches!(first.as_str(), "unseen" | "rejected")
+            || walk.starts_with("by_revid")
+                && (first.starts_with("archive:") || first.starts_with("notice:")))
+    {
         return Ok(true);
     }
     let Some(row) = value::RowId::decode(first) else {
