@@ -83,7 +83,8 @@ Composed:
   rule: >-
     Every kind stands alone as a field, and nests as a key of an `e.object`, a list item or a tree
     node, which declare their nested kinds in their validators, every other value plain; an `e.*`
-    anywhere else in a row is `EMBEDDED_DEFINITION`. A field's containers are its root and each
+    anywhere else in a row is `EMBEDDED_DEFINITION`. A list item or tree node is a plain value or an object, never
+    itself another kind, for it needs an `_id` to be named by. A field's containers are its root and each
     text, rich text, list and tree its declared maps hold, each addressed by the declared keys to
     it; an object item's declared texts and rich texts are containers of their own, addressed by
     its list's or tree's address, then `$` and the item's `_id` (no declared key spells it, for

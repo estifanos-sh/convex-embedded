@@ -31,6 +31,7 @@ import type { SealedValidator } from "./sealed";
 import { Veil } from "./veil";
 import type { Audience, File, Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Collaborative, Empty, Kinds } from "../../../../docs/spec/runtime/schema.yaml";
+import type { Composed } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Added, Sealer, Trusted } from "../../../../docs/spec/sync/keys.yaml";
 import type { Scope } from "../../../../docs/spec/mutations/revisions.yaml";
 
@@ -122,6 +123,15 @@ function set<T extends GenericValidator & { isOptional: "required" }>(
   });
 }
 
+/** {@link Composed} */
+function identified(item: GenericValidator): void {
+  const kind = fieldMeta.decode(item)?.merge?.kind;
+  if (kind !== undefined && kind !== "object")
+    throw new EmbeddedDefinitionError(
+      `e.${kind} stands as an object's key, never as an item or a node`,
+    );
+}
+
 /** {@link Kinds} */
 function list<T extends VObject<Record<string, unknown>, PropertyValidators>>(
   item: T,
@@ -130,6 +140,7 @@ function list<T extends GenericValidator & { isOptional: "required" }>(
   item: T,
 ): EmbeddedValue<VArray<T["type"][], T>>;
 function list(item: GenericValidator): EmbeddedValue<VArray<unknown[], GenericValidator>> {
+  identified(item);
   const plain = item.kind !== "object";
   const validator = plain
     ? v.array(item)
@@ -146,6 +157,7 @@ function tree<T extends VObject<Record<string, unknown>, PropertyValidators>>(
 ): EmbeddedValue<
   VArray<(T["type"] & { _id?: string; parent?: string | number })[], GenericValidator>
 > {
+  identified(node);
   if (Object.hasOwn(node.fields, "parent"))
     throw new EmbeddedDefinitionError("e.tree's node declares `parent`, which names its parent");
   const validator = v.array(

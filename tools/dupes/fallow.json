@@ -24,7 +24,7 @@
     "packages/embedded/src/browser/proxy.ts:667-678|packages/embedded/src/node/runner.ts:90-101",
     "packages/embedded/src/runtime/globals/globals.ts:39-48|packages/embedded/src/runtime/globals/globals.ts:49-57",
     "packages/embedded/src/runtime/globals/crypto/secret.ts:100-107|packages/embedded/src/runtime/globals/crypto/secret.ts:147-154",
-    "packages/embedded/src/schema/values.ts:168-174|packages/embedded/src/schema/values.ts:250-256",
+    "packages/embedded/src/schema/values.ts:180-186|packages/embedded/src/schema/values.ts:262-268",
     "demos/notes/convex/blocks.ts:304-308|demos/notes/convex/pages.ts:190-194|demos/notes/convex/pages.ts:60-64",
     "packages/embedded/src/sequence/chunk/ids.ts:91-99|packages/embedded/src/sequence/chunk/slots.ts:62-70|packages/embedded/src/sequence/chunk/values.ts:42-50",
     "packages/embedded/src/runtime/globals/temporal/plain-date-time.ts:116-127|packages/embedded/src/runtime/globals/temporal/zoned-date-time.ts:158-168",
