@@ -1,6 +1,7 @@
 import type {
   AdvancedRunQueryOptions,
   ArgsAndOptions,
+  FunctionArgs,
   FunctionReference,
   FunctionReference_future,
   FunctionReturnType,
@@ -13,10 +14,11 @@ import type { EmbeddedComponent } from "./define";
 import { referencePath } from "./hosted";
 import { Principal } from "./principal";
 import { GET_SESSION, Session } from "./session";
-import type { Caller, Sealed } from "../../../../docs/spec/sync/pages.yaml";
+import type { Abreast, Caller, Sealed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 
 type Keys = EmbeddedComponent["rows"]["page"];
+type Texts = EmbeddedComponent["chunks"]["abreast"];
 
 /** {@link Sealed} */
 export class Bounds {
@@ -89,6 +91,16 @@ export class Bounds {
   ring(): Promise<FunctionReturnType<Keys>> {
     this.#ring ??= this.ctx.runQuery(this.keys, {});
     return this.#ring;
+  }
+
+  /** {@link Abreast} */
+  async abreast(
+    texts: Texts,
+    asked: FunctionArgs<Texts>,
+  ): Promise<FunctionReturnType<Texts>["texts"]> {
+    const crossed = this.ctx.runQuery(texts, asked);
+    this.#ring ??= crossed;
+    return (await crossed).texts;
   }
 
   /** {@link Capability} */

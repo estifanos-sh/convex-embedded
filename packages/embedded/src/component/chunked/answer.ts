@@ -13,6 +13,7 @@ import type {
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed, Placed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Ahead, Sealed } from "../../../../../docs/spec/sync/reclaim.yaml";
+import type { Abreast } from "../../../../../docs/spec/sync/pages.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
 
@@ -83,6 +84,39 @@ export interface Nested {
 export class Answers {
   constructor(private readonly reads: ConvexReads) {}
 
+  /** {@link Abreast} */
+  static need(this: void, head: Stored): number {
+    return head.weight + (head.mapped?.weight ?? 0);
+  }
+
+  /** {@link Abreast} */
+  async abreast(
+    field: string,
+    kind: Kind,
+    row: { readonly value: Value; readonly digest: string },
+    entry: Version | undefined,
+    named: { readonly version?: Version; readonly adopted: boolean } | undefined,
+    writer: string | undefined,
+    roomed: readonly string[],
+    read: Stored,
+  ): Promise<Exclude<Chunks, { kind: "followed" }>> {
+    const answer = await this.#chunks(
+      field,
+      kind,
+      row,
+      entry,
+      named?.version,
+      writer,
+      [],
+      read,
+      roomed,
+      named?.adopted === true ? "reseed" : "chunks",
+    );
+    if (answer.kind === "followed")
+      throw new EmbeddedInvariantError("chunked: a page's run handed folds");
+    return answer;
+  }
+
   /** {@link Repointed}, {@link Reseeded}, {@link Follow} */
   async chunks(
     field: string,
@@ -95,15 +129,50 @@ export class Answers {
     read?: Stored,
     roomed: readonly string[] = [],
   ): Promise<Chunks> {
-    const held = await Field.open(this.reads, field, kind, { kind: "value", value }, read);
+    return await this.#chunks(
+      field,
+      kind,
+      { value },
+      entry,
+      version,
+      writer,
+      members,
+      read,
+      roomed,
+      "folds",
+    );
+  }
+
+  async #chunks(
+    field: string,
+    kind: Kind,
+    { value, digest }: { readonly value: Value; readonly digest?: string },
+    entry: Version | undefined,
+    named: Version | undefined,
+    writer: string | undefined,
+    members: readonly Asked[],
+    read: Stored | undefined,
+    roomed: readonly string[],
+    asked: "folds" | "chunks" | "reseed",
+  ): Promise<Chunks> {
+    const held = await Field.open(
+      this.reads,
+      field,
+      kind,
+      { kind: "value", value, ...(digest === undefined ? {} : { digest }) },
+      read,
+    );
     if (held === undefined) return { kind: "unstarted" };
     const control = held.control;
     const first = held.first;
     const adopted = first !== undefined;
     await held.lay();
     const raw = held.raw;
+    /** {@link Abreast} */
+    const version = asked === "reseed" && !sameVersion(named, control.version) ? undefined : named;
     const replaced = unseeded(version, control.seeded);
     const folds =
+      asked !== "folds" ||
       version === undefined ||
       sameVersion(version, FIRST) ||
       raw ||
@@ -152,7 +221,8 @@ export class Answers {
             : {}),
         });
       }
-      if (raw || (sameVersion(version, control.version) && !adopted)) continue;
+      if (raw || (sameVersion(version, control.version) && (!adopted || asked === "reseed")))
+        continue;
       for (const each of container.router.entries)
         if (each.version > since)
           docs.push({ inc: each.inc, chunk: await container.document(each.inc, "chunk") });

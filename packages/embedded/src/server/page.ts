@@ -6,6 +6,7 @@ import { record } from "../lib/record";
 import type { Installation } from "./installation";
 import { askValidator, pageRowsValidator, resultPartValidator, type Answered } from "./answer";
 import { invokeQueryCapture, type Refused, unplaced } from "./query";
+import { Abreast } from "./abreast";
 import { Bounds } from "./bounds";
 import { type Sealed, Spelled } from "./spelled";
 import { Evaluation } from "./evaluation";
@@ -175,7 +176,11 @@ export class Page {
       if (refused !== undefined) return Page.refused(refused);
       if (answered === undefined)
         throw hostedError("EMBEDDED_INVARIANT", "A page's run answered no page.");
-      return Spelled.encode(answered, await Page.#sealed(ctx, bounds, answered, upTo));
+      const texts =
+        request.named === undefined
+          ? undefined
+          : await new Abreast(this.installation, bounds).read(answered.changes, request.named);
+      return Spelled.encode(answered, await Page.#sealed(ctx, bounds, answered, upTo), texts);
     } catch (thrown) {
       const error = (await new Meter(ctx).refuse(thrown)) ?? thrown;
       const why = Page.failed(error);

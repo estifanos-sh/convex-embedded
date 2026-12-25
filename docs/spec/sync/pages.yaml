@@ -444,6 +444,31 @@ Attempt:
     pages the last session wrote.
   from: [Unchanged, principles.Cost, principles.NoLoss]
 
+Abreast:
+  rule: >-
+    A page's read may name what its device holds of its texts (`named`): the device's writer, every
+    other writer whose unmerged records it holds, and for each collaborative field it holds as
+    chunks (fields/merge.yaml, Holds) the control version they stand at, none where the field is
+    unstarted, said as a re-seed where it is one (fields/log.yaml, Reseeded), and the pair of the
+    row they landed with, the version in the row's entry and its value's digest, only where their
+    answer counted every writer now named. Past its run such a read takes each such field of each
+    row the run returned unmodified, sent whole or as its member alone (Known), whose pair is not
+    the pair named, in the order the read names them and then the rows' own, and reads its chunk
+    state in the read's snapshot, in the one crossing Sealed names: beside the row it brings the
+    text's chunk list, the chunks changed since the version named, every chunk where none is named
+    or the re-seed named is not the one the text stands at, and the index and last folded record
+    of each writer named, and it reads no fold of the text's past. A text is read only where the
+    bytes the component stores of it and a document's fit what the transaction may still read, and
+    its value fits, a document's bytes kept free, what the crossing may be handed; its answer goes
+    only where it fits what the crossing may still return, kept free alike. A text that does not
+    fit, one the engine refuses for a limit of its own (runtime/limits/transactions.yaml, Memory),
+    and each past the items one array holds (runtime/limits/documents.yaml, Bounds) is answered
+    `left`: `passed` where it was never asked or the crossing brought a text before it, `limit`
+    where it brought none. So a read never fails for a text
+    (`lean/Embedded/Abreast.lean`, `fold_serves`, `seed_passes`, `counted_through`,
+    `passed_took`, `limit_only`, `skip_free`).
+  from: [Sealed, Known, Reduced, principles.Convex, principles.Cost, principles.Authorization]
+
 Stateless:
   rule: >-
     No page result is stored. An open and its rerun are each a query, answering what its run returns

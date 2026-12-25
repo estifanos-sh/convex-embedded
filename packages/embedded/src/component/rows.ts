@@ -15,13 +15,6 @@ export const experimental_reuseContext = true;
 
 const keysValidator = () => v.object({ caps: v.bytes() });
 
-/** {@link Sealed} */
-const keys = (row: Contract["row"]): { caps: ArrayBuffer } => {
-  const caps = Secret.decode(row)?.caps;
-  if (caps === undefined) throw Contract.unsealed();
-  return { caps: caps.slice().buffer };
-};
-
 /** {@link Sealed}, {@link Refused}, {@link Priced} */
 export const page = query({
   get args() {
@@ -33,7 +26,7 @@ export const page = query({
   handler: async (ctx) => {
     const contract = await Contract.open(ctx.db);
     if ((await contract.stance()) !== "current") throw stateRefused();
-    return keys(contract.row);
+    return Secret.keys(contract.row);
   },
 });
 

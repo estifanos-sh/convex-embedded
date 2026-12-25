@@ -24,6 +24,72 @@ import type { FunctionReference } from "convex/server";
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
     chunks: {
+      abreast: FunctionReference<
+        "query",
+        "internal",
+        {
+          members: Array<string>;
+          texts: Array<{
+            entry?: { counter: number; nonce: string };
+            field: string;
+            kind: any;
+            named?: {
+              adopted: boolean;
+              version?: { counter: number; nonce: string };
+            };
+            row?: { digest: string; value: any };
+            rowId: string;
+          }>;
+          writer?: string;
+        },
+        {
+          caps: ArrayBuffer;
+          texts: Array<
+            | { kind: "unstarted" }
+            | {
+                adopted: boolean;
+                chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
+                control: { counter: number; nonce: string };
+                directory?: ArrayBuffer;
+                folded?: number;
+                kind: "started";
+                maps: Array<ArrayBuffer>;
+                members?: Array<{
+                  folded?: number;
+                  index?: number;
+                  next?: {
+                    from: number;
+                    index?: number;
+                    ready?: number;
+                    writer: string;
+                  };
+                  ready?: number;
+                  sealed?: true;
+                  writer: string;
+                }>;
+                nested: Array<{
+                  address: Array<string>;
+                  directory?: ArrayBuffer;
+                  docs?: Array<{ chunk: ArrayBuffer; inc: number }>;
+                  maps?: Array<ArrayBuffer>;
+                  router: ArrayBuffer;
+                }>;
+                own?: number;
+                raw?: any;
+                retired?: number;
+                router: ArrayBuffer;
+                row: {
+                  digest: string;
+                  version?: { counter: number; nonce: string };
+                };
+                seed: string;
+                seeded?: { counter: number; nonce: string };
+              }
+            | { kind: "left"; room: "limit" | "passed" }
+          >;
+        },
+        Name
+      >;
       follow: FunctionReference<
         "query",
         "internal",

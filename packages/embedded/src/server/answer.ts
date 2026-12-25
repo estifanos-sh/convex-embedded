@@ -2,6 +2,7 @@ import { v, type Infer, type Value as ConvexValue } from "convex/values";
 import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import { Value } from "../client/value";
+import { versionValidator } from "../component/chunked/version";
 import { type Seal, sealValidator } from "../component/seal";
 import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
@@ -27,6 +28,7 @@ import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Scope, Snapshot } from "../../../../docs/spec/sync/peers.yaml";
 import type {
+  Abreast,
   Caller,
   Fingerprint,
   Known,
@@ -114,6 +116,24 @@ export const resultPartValidator = () =>
 /** {@link Scope} */
 const scopedValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
+/** {@link Abreast} */
+const namedValidator = () =>
+  v.object({
+    writer: v.optional(v.string()),
+    members: v.array(v.string()),
+    texts: v.array(
+      v.object({
+        table: v.string(),
+        rowId: v.string(),
+        name: v.string(),
+        version: v.optional(versionValidator()),
+        adopted: v.optional(v.literal(true)),
+        row: v.optional(v.object({ version: v.optional(versionValidator()), digest: v.string() })),
+      }),
+    ),
+  });
+export type Named = Infer<ReturnType<typeof namedValidator>>;
+
 /** {@link Reduced} */
 export const askValidator = () =>
   v.object({
@@ -121,6 +141,8 @@ export const askValidator = () =>
     scoped: v.optional(v.array(scopedValidator())),
     /** {@link Known} */
     known: v.optional(v.bytes()),
+    /** {@link Abreast} */
+    named: v.optional(namedValidator()),
   });
 export type Ask = Infer<ReturnType<typeof askValidator>>;
 

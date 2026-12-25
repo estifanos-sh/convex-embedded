@@ -1,6 +1,11 @@
 import { type Infer, v } from "convex/values";
 
-import { hostedError } from "../lib/error";
+import { EmbeddedInadmissibleError, hostedError } from "../lib/error";
+import { LIMITS } from "../lib/limits";
+import { DocumentSize } from "../lib/size";
+import { stateRefused } from "../contract/wire";
+import { Contract } from "./contract";
+import { Secret } from "./sequenced/secret";
 import { Reserved } from "./reserved";
 import type { Usage } from "../lib/limit";
 import { mutation, type MutationCtx, query, type QueryCtx } from "./server";
@@ -32,6 +37,7 @@ import type { Indexed, Moved, Status } from "../../../../docs/spec/sync/peers.ya
 import type { Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Renewed } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Abreast, Sealed } from "../../../../docs/spec/sync/pages.yaml";
 
 export const experimental_reuseContext = true;
 
@@ -325,6 +331,97 @@ export const follow = query({
         bytesRead: costliest.bytesRead ?? 0,
       },
     };
+  },
+});
+
+const abreastValidator = () =>
+  v.union(
+    v.object({ kind: v.literal("unstarted") }),
+    startedValidator().extend({ adopted: v.boolean() }),
+    v.object({ kind: v.literal("left"), room: v.union(v.literal("limit"), v.literal("passed")) }),
+  );
+
+type Abreasted = Infer<ReturnType<typeof abreastValidator>>;
+
+/** {@link Abreast} */
+const RETURNED = LIMITS.functionResultBytes - LIMITS.documentBytes;
+
+/** {@link Abreast}, {@link Sealed} */
+export const abreast = query({
+  get args() {
+    return {
+      writer: v.optional(v.string()),
+      members: v.array(v.string()),
+      texts: v.array(
+        v.object({
+          field: v.string(),
+          rowId: v.string(),
+          kind: kindValidator(),
+          row: v.optional(v.object({ value: v.any(), digest: v.string() })),
+          entry: v.optional(versionValidator()),
+          named: v.optional(
+            v.object({ version: v.optional(versionValidator()), adopted: v.boolean() }),
+          ),
+        }),
+      ),
+    };
+  },
+  get returns() {
+    return v.object({ caps: v.bytes(), texts: v.array(abreastValidator()) });
+  },
+  handler: async (ctx, { writer, members, texts }) => {
+    const contract = await Contract.open(ctx.db);
+    if ((await contract.stance()) !== "current") throw stateRefused();
+    const meter = new Meter(ctx);
+    const db = new Reserved(ctx.db, meter);
+    db.passed();
+    const reads = new ConvexReads(
+      { ...ctx, db },
+      new Map(texts.map(({ field, rowId }) => [field, rowId] as const)),
+    );
+    const answers = new Answers(reads);
+    let returned = 0;
+    const read = async ({
+      field,
+      kind,
+      row,
+      entry,
+      named,
+    }: (typeof texts)[number]): Promise<Abreasted | undefined> => {
+      if (row === undefined) return undefined;
+      const head = await reads.head(field);
+      if (head === null) return { kind: "unstarted" };
+      const need = Answers.need(head) + LIMITS.documentBytes;
+      if (Meter.short(await meter.metrics(), { bytesRead: need }) !== undefined) return undefined;
+      const answer = await answers.abreast(
+        field,
+        ensureKind(kind),
+        row,
+        entry,
+        named,
+        writer,
+        members,
+        head,
+      );
+      if (answer.kind === "unstarted") return answer;
+      const started = { ...shipped(answer), adopted: answer.adopted };
+      const bytes = DocumentSize.value(started);
+      if (returned + bytes > RETURNED) return undefined;
+      returned += bytes;
+      return started;
+    };
+    const out: Abreasted[] = [];
+    let brought = false;
+    for (const asked of texts) {
+      const answer = await read(asked).catch((error: unknown) =>
+        error instanceof EmbeddedInadmissibleError && error.data.refusal === "limitExceeded"
+          ? undefined
+          : Reserved.spent(error),
+      );
+      out.push(answer ?? { kind: "left", room: brought ? "passed" : "limit" });
+      brought ||= answer?.kind === "started";
+    }
+    return { ...Secret.keys(contract.row), texts: out };
   },
 });
 

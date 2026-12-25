@@ -5,6 +5,7 @@ import { Contract } from "../contract";
 import type { Stood } from "../stamp";
 import type { Rotated } from "../../../../../docs/spec/sync/drift.yaml";
 import type { Capability } from "../../../../../docs/spec/fields/disclosure.yaml";
+import type { Sealed } from "../../../../../docs/spec/sync/pages.yaml";
 
 /** {@link Capability} */
 export class Secret {
@@ -15,6 +16,13 @@ export class Secret {
   /** {@link Rotated} */
   static decode(this: void, row: Stood): Secret | undefined {
     return row?.secret === undefined ? undefined : new Secret(new Uint8Array(row.secret));
+  }
+
+  /** {@link Sealed} */
+  static keys(this: void, row: Stood): { caps: ArrayBuffer } {
+    const caps = Secret.decode(row)?.caps;
+    if (caps === undefined) throw Contract.unsealed();
+    return { caps: caps.slice().buffer };
   }
 
   static async find(this: void, db: QueryCtx["db"]): Promise<Secret | undefined> {

@@ -91,7 +91,12 @@ export class Embedded {
   }
 
   version(name: string): Version | undefined {
-    const entry: unknown = this.versions[name];
+    return Embedded.entry(this.versions, name);
+  }
+
+  /** {@link Versioned} */
+  static entry(this: void, versions: unknown, name: string): Version | undefined {
+    const entry: unknown = record(versions)?.[name];
     if (typeof entry !== "object" || entry === null) return undefined;
     const counter: unknown = Reflect.get(entry, "counter");
     const nonce: unknown = Reflect.get(entry, "nonce");
