@@ -22,7 +22,6 @@ heap = { workspace = true }
 lsm = { workspace = true, features = ["counters"] }
 remote = { workspace = true, features = ["counters"] }
 rustc-hash = { workspace = true }
-seal = { workspace = true }
 sequence = { workspace = true, features = ["counters"] }
 storage = { workspace = true, features = ["counters"] }
 value = { workspace = true, features = ["counters"] }

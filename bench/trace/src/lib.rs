@@ -7,7 +7,6 @@
 )]
 #![expect(
     clippy::must_use_candidate,
-    clippy::should_implement_trait,
     reason = "a harness's library: its callers are the bench binaries"
 )]
 
@@ -88,24 +87,6 @@ pub fn one(item: impl Display, name: &str, unit: &str, n: u64, small: u64, large
     println!(
         "{}",
         gate(item, name, unit, (n, 10 * n), (small, large), "= 1", pass)
-    );
-    pass
-}
-
-/// A gate held to exactly `bound`, counted once; prints its line.
-pub fn exact(item: impl Display, name: &str, unit: &str, count: u64, bound: u64) -> bool {
-    let pass = count == bound;
-    println!(
-        "{}",
-        gate(
-            item,
-            name,
-            unit,
-            (1, 1),
-            (count, count),
-            &format!("= {bound}"),
-            pass
-        )
     );
     pass
 }

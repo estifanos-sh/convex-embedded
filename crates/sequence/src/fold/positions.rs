@@ -763,6 +763,7 @@ impl Positions {
         start
     }
 
+    /// docs/spec/fields/conflicts.yaml, Pass
     fn seat(
         &self,
         (left, right, side): (u32, u32, Side),

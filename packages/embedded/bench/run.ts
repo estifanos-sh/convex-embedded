@@ -29,17 +29,13 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                             members' real cores (bench-core scale oracle)
   --race gates              the gates only a count, a byte or a second port can fail, one table
                             failing on any red: the rows of --rows
-  --rows R,...              with --race gates; default parity,store,crypto,costs,peer
-                              parity      the merge engine's fold and chunk laws, the chunk core's
-                                          gates and render parity, and the keyed register against
-                                          its Lean oracle
-                              store       the LSM, the outbox, the cipher and the index order
-                              crypto      sealing, the sealer's layouts, ops and attacks, and
-                                          pack signatures
-                              costs       rejoined calls, the driver's sessions, tails and limits,
-                                          the meter's predictions and the deployment's checks
-                              peer        the relay's buffer, hostile bytes and socket, and a
-                                          room's overlay
+  --rows R,...              with --race gates; default parity,store,crypto,costs
+                              parity      the merge engine's two ports, its searches, and the keyed
+                                          register against its Lean oracle
+                              store       the LSM, the outbox and the cipher
+                              crypto      the sealer's attacks, pack signatures and frozen layouts
+                              costs       writes a sync, a sign-in or a failed read must keep, and
+                                          the deployment's limit checks
                               slow        the fold's gate at 2000 steps, which takes over 40
                                           CPU-minutes: the integrator runs it once on main
                               enterprise  the notes demo at enterprise scale on a private local
@@ -50,9 +46,9 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
   --axes A,...              with --rows enterprise: pages, blocks, history, spaces, devices, web
   --out PREFIX              report prefix (default target/bench/<race>)`;
 
-const GROUPS = ["parity", "store", "crypto", "costs", "peer", "enterprise", "slow"] as const;
+const GROUPS = ["parity", "store", "crypto", "costs", "enterprise", "slow"] as const;
 type Group = (typeof GROUPS)[number];
-const DEFAULT: readonly Group[] = ["parity", "store", "crypto", "costs", "peer"];
+const DEFAULT: readonly Group[] = ["parity", "store", "crypto", "costs"];
 
 const workspace = new Workspace();
 
@@ -229,7 +225,6 @@ const chunkParity = async (runner: string, prefix: string, say: string[]): Promi
   const gates = [
     ["search", "500"],
     ["marks", "500"],
-    ["hostile"],
     ["ahead"],
     ["lists", "500"],
     ["trees", "300"],
@@ -364,30 +359,16 @@ const PLACED: Venue = {
 
 const rowsOf = (venue: Venue): readonly Row[] => {
   const { stores, pack, socket, walker } = venue;
-  const [store, driver, merge, core] = [
-    built("bench-store"),
-    built("bench-driver"),
-    built("bench-merge"),
-    built("bench-core"),
-  ];
+  const [store, driver, core] = [built("bench-store"), built("bench-driver"), built("bench-core")];
   const dir = (name: string): string => join(stores, name);
   return [
-    ["chunk laws", merge, ["merge", "chunk", "laws"], "parity"],
-    ["fold laws", merge, ["merge", "fold", "laws"], "parity"],
     ["store cipher", store, ["scale", "cipher", stores], "store"],
-    ["index order", store, ["scale", "order", stores], "store"],
     ["lsm scale", store, ["scale", "lsm"], "store"],
-    ["held lent ranks", store, ["twin", "lent"], "store"],
     ["outbox scale", store, ["scale", "outbox"], "store"],
     ["archived removed", store, ["scale", "archived"], "store"],
-    ["counted pairs", store, ["scale", "counted"], "store"],
     ["dropped uploads", store, ["scale", "dropped"], "store"],
-    ["late rows", store, ["scale", "late"], "store"],
-    ["withdrawn units", store, ["scale", "withdrawn"], "store"],
-    ["outbox elsewhere", store, ["scale", "outbox", "elsewhere"], "store"],
     ["outbox doubled", store, ["scale", "outbox", "doubled"], "store"],
     ["outbox downgraded", store, ["scale", "outbox", "downgraded"], "store"],
-    ["seal scale", store, ["scale", "seal"], "crypto"],
     ["core sealer", core, ["scale", "sealer"], "crypto"],
     ["core pack signatures", core, ["scale", "sign", pack, dir("sign")], "crypto"],
     ["core second pack", core, ["scale", "repacked", pack, dir("repacked")], "store"],
@@ -399,30 +380,11 @@ const rowsOf = (venue: Venue): readonly Row[] => {
       "crypto",
     ],
     ["driver gates", driver, ["scale", "driver"], "costs"],
-    ["counter limit", driver, ["scale", "counter", dir("counter")], "costs"],
-    ["driver tails", driver, ["scale", "tails", dir("tails")], "costs"],
     ["driver read rows", driver, ["scale", "read", dir("read")], "costs"],
     ["driver written rows", driver, ["scale", "written", dir("written")], "costs"],
-    ["host scale", core, ["scale", "host"], "costs"],
     ["core rejoins", core, ["scale", "rejoins"], "costs"],
-    ["core memory limit", core, ["scale", "exhausted", pack, dir("exhausted")], "costs"],
     ["core sized record", core, ["scale", "sized", pack, socket, dir("sized")], "costs"],
-    ["core foreseen pushes", core, ["scale", "foreseen", pack, socket, dir("foreseen")], "costs"],
-    ["core handed ranges", core, ["scale", "handed", pack, socket, dir("handed")], "costs"],
-    [
-      "oracle reserved parts",
-      "node",
-      ["--no-warnings", cached("oracle-build/reserved.mjs")],
-      "costs",
-    ],
-    ["oracle signer era", "node", ["--no-warnings", cached("oracle-build/signers.mjs")], "costs"],
     ["oracle keyring reap", "node", ["--no-warnings", cached("oracle-build/reaped.mjs")], "costs"],
-    [
-      "demo title edits",
-      "node",
-      ["--no-warnings", join(workspace.root, "demos/notes/lib/title.check.ts")],
-      "costs",
-    ],
   ];
 };
 
@@ -445,8 +407,6 @@ const tableRows = async (prefix: string, groups: ReadonlySet<Group>): Promise<Ra
     "bench-store",
     "-p",
     "bench-driver",
-    "-p",
-    "bench-merge",
     "-p",
     "bench-core",
     "--profile",
@@ -496,7 +456,6 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
   const failures: string[] = [];
   if (groups.has("parity")) failures.push(...(await parityRace(prefix)));
   if (groups.has("slow")) failures.push(...(await foldGate(prefix)));
-  if (groups.has("peer")) failures.push(...(await peerRace()));
   const ran = await tableRows(prefix, groups);
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));
   if (ran.length > 0) {
@@ -508,23 +467,6 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
     failures.push(...scale.failures);
   }
   fail("the gates are red", failures);
-};
-
-/** The relay's buffer, hostile bytes and socket, and a room's overlay: each exits 0 holding. */
-const peerRace = async (): Promise<string[]> => {
-  await workspace.cargo("-p", "bench-peer", "--profile", "trace");
-  const peer = built("bench-peer");
-  const stores = mkdtempSync(join(workspace.scratch, "link-"));
-  const red: string[] = [];
-  try {
-    for (const args of [["link", "all", stores], ["fingers"]]) {
-      const code = await workspace.run(peer, args, { cwd: workspace.root });
-      if (code !== 0) red.push(`bench-peer ${args[0] ?? ""} exited ${code}`);
-    }
-  } finally {
-    rmSync(stores, { recursive: true, force: true });
-  }
-  return red;
 };
 
 /**

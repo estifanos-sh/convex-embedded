@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
-use remote::{Card, Carry, Input, KeyringAppend, KeyringReads, Operations, RemoteDriver, Turn};
+use remote::{Input, KeyringAppend, KeyringReads, Operations, RemoteDriver, Turn};
 use storage::{Name, Namer};
 
 /// The rows the driver's held prints name, each with the count of prints naming it.
@@ -17,14 +17,6 @@ pub struct Names {
     free: Vec<u32>,
     /// The releases that found no name to release.
     pub misnamed: u64,
-}
-
-impl Names {
-    /// The rows some held print names.
-    #[must_use]
-    pub fn live(&self) -> usize {
-        self.numbers.len()
-    }
 }
 
 impl Namer for Names {
@@ -155,12 +147,6 @@ impl Driven {
         self.synced(now);
     }
 
-    pub fn list(&mut self, now: value::Time, listing: Option<&Card>) {
-        let (driver, turn) = self.turn(now);
-        driver.list(turn, listing);
-        self.synced(now);
-    }
-
     pub fn keyrings(
         &mut self,
         now: value::Time,
@@ -173,16 +159,6 @@ impl Driven {
         self.synced(now);
     }
 
-    pub fn carry(&mut self, now: value::Time, records: Vec<Carry>) {
-        let (driver, turn) = self.turn(now);
-        driver.carry(turn, records);
-        self.synced(now);
-    }
-
-    pub fn rooms(&mut self) -> Vec<(String, String, Vec<u8>)> {
-        self.driver.rooms()
-    }
-
     pub fn unprint(&mut self, now: value::Time, unprinted: &[(String, [u8; 8])]) {
         let (driver, turn) = self.turn(now);
         driver.unprint(turn, unprinted);
@@ -192,13 +168,6 @@ impl Driven {
     #[must_use]
     pub fn retire(mut self) -> Operations {
         self.driver.retire(&mut self.names)
-    }
-
-    /// The names left once the driver retired.
-    #[must_use]
-    pub fn released(mut self) -> usize {
-        drop(self.driver.retire(&mut self.names));
-        self.names.live()
     }
 }
 

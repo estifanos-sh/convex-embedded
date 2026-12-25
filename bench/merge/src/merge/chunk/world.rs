@@ -335,18 +335,6 @@ impl Container {
         })
     }
 
-    /// Every chunk's text in router order.
-    pub(super) fn text(&self) -> Text {
-        Text::new(
-            self.router
-                .entries()
-                .iter()
-                .filter_map(|entry| self.store.chunks.get(&entry.inc))
-                .flat_map(|chunk| chunk.text.segs.iter().cloned())
-                .collect(),
-        )
-    }
-
     /// The value the field's value chunks hold for `id`.
     fn value(&self, id: u32) -> Out<&Value> {
         self.valued

@@ -37,7 +37,6 @@
     "packages/embedded/src/server/contexts.check.ts",
     "packages/embedded/src/server/builders.check.ts",
     "packages/embedded/src/server/parity.check.ts",
-    "demos/notes/lib/title.check.ts",
     "demos/notes/lib/theme.write.ts",
     "tools/**/*.ts",
     "packages/embedded/src/bundler/platform.ts",

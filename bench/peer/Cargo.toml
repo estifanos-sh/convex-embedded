@@ -16,12 +16,8 @@ host = { workspace = true, features = ["endpoint"] }
 iroh = { workspace = true }
 iroh-relay = { workspace = true }
 mio = { workspace = true }
-remote = { workspace = true }
-rustc-hash = { workspace = true }
 rustls = { workspace = true }
-sequence = { workspace = true }
 tokio = { workspace = true }
-value = { workspace = true }
 
 [lints]
 workspace = true

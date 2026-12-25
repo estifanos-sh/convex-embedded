@@ -13,7 +13,6 @@
 //!   its roots, whether every device ends on the head, and the work counted per op;
 //! - `fold typing <n>` counts typing at a text's and a list's end and front at `n` and `10n`;
 //! - `fold write <bytes>...` counts one keystroke's `Fold::write` allocations in a text of `bytes`;
-//! - `fold laws` counts the engine's cost laws at `n` and `10n` as `gate` lines (`fold/laws.rs`);
 //! - `fold sweep <writers> <seed> [purged] [cycles] [seeded] [grouped <steps>] [deep] [out.json]`
 //!   runs one seed of the gate's sweeps and prints its failures;
 //! - `fold seed <writers>...` counts finding a seed floor at each writer count and at 10x;
@@ -27,11 +26,10 @@ use sequence::{Change, Edit, Id, Kind, Step, Values, Writer};
 use serde_json::{Value as Json, json};
 use value::{Limits, Object, Value};
 
-mod laws;
 mod sweeps;
 mod traces;
 use sweeps::gate;
-use traces::{drain, seatings, shifted};
+use traces::{drain, seatings};
 
 type Fail = Box<dyn std::error::Error>;
 
@@ -3208,10 +3206,7 @@ fn waited(fold: &mut Fold, queue: &mut Vec<(&Row, bool)>) -> Result<(), sequence
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let result = match args.split_first() {
         Some((command, rest)) if command == "gate" => gate(rest),
-        Some((command, rest)) if command == "laws" => laws::run(rest.first().map(String::as_str)),
-        _ => {
-            Err("usage: bench-merge merge fold gate <steps> <writers>... | laws [gap|stale]".into())
-        }
+        _ => Err("usage: bench-merge merge fold gate <steps> <writers>...".into()),
     };
     match result {
         Ok(true) => Ok(()),

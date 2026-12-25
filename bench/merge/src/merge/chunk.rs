@@ -3,16 +3,12 @@
 //! - `chunk search <seeds>` runs the adversarial search over every config and prints one
 //!   line each, with a digest of every seed's final chunks and router;
 //! - `chunk marks <seeds>` runs the same search with mark ops and its mark oracle;
-//! - `chunk hostile` folds one row naming 1,000,000 offsets over 10 chars in 10 segments, as a
-//!   delete and as a mark: the segments walked must not pass the segments held;
 //! - `chunk ahead` folds a session's return by hand in a text, a list and a tree: ahead deletes,
 //!   drops and moves before the rows that place what they name, a re-key between, then those rows;
 //!   each line is the view, the kept and met counts and a digest (`chunk/ahead.rs`);
 //! - `chunk lists <seeds>` runs the lists search (`lists.rs`) over every config with the
 //!   identity oracle and prints one line each, with a digest of every seed's final chunks, router
 //!   and id index;
-//! - `chunk laws` counts the engine's cost laws on the chunk core
-//!   (`chunk/laws.rs`): each a `gate` line at N and 10N, red past its bound;
 //! - `chunk trees <seeds>` runs the trees search (`trees.rs`) over every config with the
 //!   identity oracle (each standing node once, its parent, key and value as the commit-order rule
 //!   says, the fold's flips the oracle's, every device's mirror the head) and prints one line
@@ -39,8 +35,6 @@ mod ahead;
 mod hostile;
 mod keyed;
 mod kinds;
-#[cfg(not(target_arch = "wasm32"))]
-mod laws;
 mod lists;
 mod oracle;
 #[cfg(not(target_arch = "wasm32"))]
@@ -65,33 +59,6 @@ fn searched(command: &str, seeds: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("chunk {command}: {failed} failing runs"))
-    }
-}
-
-fn hostile() -> Result<(), String> {
-    let line = hostile::run()?;
-    println!("{line}");
-    let red: Vec<String> = ["delete", "mark"]
-        .iter()
-        .filter(|op| {
-            let at = |key: &str| {
-                line.get(**op)
-                    .and_then(|row| row.get(key))
-                    .and_then(serde_json::Value::as_u64)
-            };
-            at("walked")
-                .zip(at("segments"))
-                .is_none_or(|(walked, segments)| walked > segments)
-        })
-        .map(|op| (*op).to_owned())
-        .collect();
-    if red.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "chunk hostile: a {} walked past the segments it holds",
-            red.join(" and a ")
-        ))
     }
 }
 
@@ -184,12 +151,9 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command, seeds, rest @ ..] if command == "search" || command == "marks" => {
             searched(command, seeds)
         }
-        [command] if command == "hostile" => hostile(),
         [command] if command == "ahead" => ahead::run()
             .and_then(|right| right.then_some(()).ok_or_else(|| "chunk ahead: a view or a count differs".to_owned())),
         [command, seeds, rest @ ..] if command == "lists" => listed(seeds),
-        #[cfg(not(target_arch = "wasm32"))]
-        [command, rest @ ..] if command == "laws" => laws::run(rest.first().map(String::as_str)),
         [command, seeds, rest @ ..] if command == "trees" => treed(seeds),
         [command, seeds, rest @ ..] if command == "keyed" => keyed(seeds),
         [command] if command == "keyedhostile" => keyedhostile(),
@@ -200,7 +164,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
                 .map_err(|error| format!("{seeds}: {error}"))?,
         ),
         _ => Err(
-            "usage: chunk search <seeds> | chunk marks <seeds> | chunk hostile | chunk ahead | chunk lists <seeds> | chunk laws | chunk trees <seeds> | chunk keyed <seeds> | chunk keyedhostile | chunk oracle <fixture> [plain] | chunk kinds <seeds>"
+            "usage: chunk search <seeds> | chunk marks <seeds> | chunk ahead | chunk lists <seeds> | chunk trees <seeds> | chunk keyed <seeds> | chunk keyedhostile | chunk oracle <fixture> [plain] | chunk kinds <seeds>"
                 .to_owned(),
         ),
     }

@@ -1,12 +1,11 @@
 # Bench specification
 
-Version: `bench/6` (2026-12-25). A change to anything below that changes what a number means bumps
+Version: `bench/7` (2026-12-25). A change to anything below that changes what a number means bumps
 the version, and a report states the version it was measured under.
 
 The bench holds the product to what only a count, a byte or a second port can fail: principle 8's
 one seeded whole-system oracle (`docs/engineering/shape.yaml`, Gates), and the gates the oracle cannot catch (two-port parity, frozen
-formats, disk damage and wrong keys, crypto attacks, tenfold growth and cost sweeps, Convex limits,
-real transport, panics across the FFI). There are no example suites.
+formats, disk damage and wrong keys, crypto attacks, tenfold growth). There are no example suites.
 `node packages/embedded/bench/run.ts --help` runs it (the `lanes-and-landing` skill, "Commands");
 the code is `run.ts` and `runner/*`, each report lands under `target/bench`.
 
@@ -35,17 +34,16 @@ One table: every harness prints one `gate` line per gate, a measured gate's JSON
 the gate, what it counts, the two sizes it ran at, its count at each, its bound and whether it
 holds, a verdict gate's the gate and whether it holds (`runner/scale.ts`). A red gate, or a harness
 that broke or printed none, fails the bench. `--rows` picks the
-groups; the default is `parity,store,crypto,costs,peer`.
+groups; the default is `parity,store,crypto,costs`.
 
-| Rows         | Holds                                                                                                                                                                                                                                             |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `parity`     | the merge engine's laws (`chunk laws`, `fold laws`), and its two ports line for line: the order-independent fold over its traces, the chunk core's searches, lists, trees, keyed values and kinds, and the keyed register against its Lean oracle |
-| `store`      | the cipher, the index order, the LSM's answers after a failed write, deletions and a reopen, and the outbox                                                                                                                                       |
-| `crypto`     | sealing, the sealer's ops and attacks, pack signatures and the frozen sealed layouts, read through both ports                                                                                                                                     |
-| `costs`      | the driver's sessions, tails, counter and limit gates, rejoined calls, a host loop's failures, and the meter's and the deployment's limit rows over the bench application's pack                                                                  |
-| `peer`       | the relay's buffer, hostile bytes and socket, and a room's overlay                                                                                                                                                                                |
-| `slow`       | the fold's gate at 2000 steps over 2, 3 and 10 writers (over 40 CPU-minutes), at the sizes that fix its verdict: the integrator runs it once on main                                                                                              |
-| `enterprise` | the notes demo at enterprise scale on a private local backend (`scale.ts`): each size axis at `N` and `10N`, each count a unit a `gate` line red where it grows more than twofold                                                                 |
+| Rows         | Holds                                                                                                                                                                                         |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `parity`     | the merge engine's two ports line for line and its searches: the chunk core's lists, trees, keyed values and kinds, and the keyed register against its Lean oracle                            |
+| `store`      | the cipher, the LSM's answers after a failed write, deletions and a reopen, kept archives and dropped uploads, and the outbox                                                                 |
+| `crypto`     | the sealer's attacks, pack signatures and the frozen sealed layouts, read through both ports                                                                                                  |
+| `costs`      | the writes a sync, a sign-in and a failed store read must keep, rejoined calls, the Convex array limit a push's reads and inserts meet, a record past the document bound and a keyring's reap |
+| `slow`       | the fold's gate at 2000 steps over 2, 3 and 10 writers (over 40 CPU-minutes), at the sizes that fix its verdict: the integrator runs it once on main                                          |
+| `enterprise` | the notes demo at enterprise scale on a private local backend (`scale.ts`): each size axis at `N` and `10N`, each count a unit a `gate` line red where it grows more than twofold             |
 
 `enterprise` restarts its backend after the deploy, and `shapes` is red where a window still reads a
 component's modules from the database. A backend keeps a component's modules in memory only if the

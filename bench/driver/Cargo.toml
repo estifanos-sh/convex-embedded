@@ -19,8 +19,6 @@ device = ["bench-store/device"]
 [dependencies]
 bench-store = { workspace = true }
 bench-trace = { workspace = true }
-heap = { workspace = true }
-lsm = { workspace = true, features = ["counters"] }
 remote = { workspace = true, features = ["counters"] }
 sequence = { workspace = true, features = ["counters"] }
 serde_json = { workspace = true }

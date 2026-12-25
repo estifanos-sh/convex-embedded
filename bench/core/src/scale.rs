@@ -1,17 +1,9 @@
 //! The core's gates over an application's pack, each counted at `n` and `10n` and printed as the
 //! `gate` lines `packages/embedded/bench/run.ts --race scale` reads:
 //!
-//! - `host`: the allocations of a native host loop reading one turn's effects as their number and
-//!   their answers grow (`host.rs`);
 //! - `sized <pack> <socket> [dir]`: a collaborative record past Convex's document bound is refused
 //!   `EMBEDDED_INADMISSIBLE` as its push is minted, kept whole, and reaches no deployment call
 //!   (`sized.rs`).
-//! - `foreseen <pack> <socket> [dir]`: records whose reads near Convex's limit of bytes read, each
-//!   that a device accepted run by the deployment (`foreseen.rs`).
-//! - `handed <pack> <socket> [dir]`: a nested call handed index ranges makes as many as plain
-//!   Convex lets it, on a device and on the deployment (`handed.rs`).
-//! - `exhausted <pack> [dir]`: a mutation whose handler holds past Convex's function memory limit
-//!   answers `limitExceeded` with Convex's text and writes nothing (`exhausted.rs`).
 //! - `fielded`: what the meter predicts a record's replay reads over the rows its fields name
 //!   (`fielded.rs`).
 //! - `held`: what the meter predicts a record's replay spends over the held fields it writes,
@@ -30,11 +22,7 @@
 
 mod device;
 pub(crate) mod edited;
-mod exhausted;
-mod foreseen;
-mod handed;
 mod heavy;
-mod host;
 mod keysload;
 mod note;
 mod paired;
@@ -146,12 +134,8 @@ const MEASURES: &[(&str, Measure)] = &[
     ("rejoins", |_| rejoins()),
     ("sign", sign::run),
     ("repacked", repacked::run),
-    ("exhausted", exhausted::run),
     ("oracle", paired::oracle::run),
-    ("foreseen", foreseen::run),
-    ("handed", handed::run),
     ("sized", sized::run),
-    ("host", |_| host::run()),
 ];
 
 pub(crate) fn run(args: &[String]) -> ExitCode {

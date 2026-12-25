@@ -10,7 +10,7 @@ mod merge;
 
 use std::process::ExitCode;
 
-use bench_trace::{HEAP, nested};
+use bench_trace::nested;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

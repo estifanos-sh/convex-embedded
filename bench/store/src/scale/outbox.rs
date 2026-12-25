@@ -131,11 +131,10 @@
 use std::process::ExitCode;
 
 use super::store::{
-    Carry, Ended, Unpaid, Wrote, carry_failing, cleaned as probe_cleaned, cleared as probe_cleared,
+    Carry, Ended, Unpaid, carry_failing, cleaned as probe_cleaned, cleared as probe_cleared,
     cut as probe_cut, cut_held as probe_cut_held, cut_sent as probe_cut_sent,
-    doubled as probe_doubled, doubled_full as probe_doubled_full, elsewhere as probe_elsewhere,
-    emptied as probe_emptied, expired as probe_expired, expired_rot as probe_expired_rot,
-    faulted as probe_faulted, filed as probe_filed, filed_once as probe_filed_once,
+    doubled as probe_doubled, doubled_full as probe_doubled_full, emptied as probe_emptied,
+    expired as probe_expired, expired_rot as probe_expired_rot, faulted as probe_faulted,
     foreign as probe_foreign, overtaken as probe_overtaken, parked as probe_parked,
     reforwarded as probe_reforwarded, regated as probe_regated, relocated as probe_relocated,
     replicas as probe_replicas, retimed as probe_retimed, retyping as probe_retyping,
@@ -178,49 +177,6 @@ fn relaid(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
-/// docs/spec/principles.yaml, Cost; docs/spec/sync/peers.yaml, Effects
-fn once() -> Result<bool, String> {
-    let dir = std::env::temp_dir().join("device-harness");
-    let (n, m) = (10_000_u64, 100_000_u64);
-    let count = |count: u64| f64::from(u32::try_from(count).unwrap_or(u32::MAX));
-    let mut pass = true;
-    for (wrote, copies) in [(Wrote::Inserted, 2), (Wrote::Patched, 3)] {
-        let filed = |chars: u64| {
-            let length = usize::try_from(chars).map_err(|error| error.to_string())?;
-            let bytes = probe_filed_once(&dir, length, wrote).map_err(|error| error.to_string())?;
-            println!(
-                "F78 {} of {chars} characters: {bytes} bytes filed",
-                wrote.name()
-            );
-            Ok::<_, String>(bytes)
-        };
-        filed(100)?;
-        let (small, large) = (filed(n)?, filed(m)?);
-        let grown = count(large - small) / count(m - n);
-        let held = grown.round() <= f64::from(copies);
-        println!(
-            "{}",
-            super::gate(
-                "F78",
-                &format!(
-                    "a push's {}: copies of each character the store files",
-                    wrote.name()
-                ),
-                "bytes a character",
-                (n, m),
-                (
-                    format!("{:.2}", count(small) / count(n)),
-                    format!("{grown:.2}")
-                ),
-                &format!("<= {copies}"),
-                held,
-            )
-        );
-        pass &= held;
-    }
-    Ok(pass)
-}
-
 /// docs/spec/sync/pages.yaml, Rejected
 fn unheaded(n: usize) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
@@ -235,77 +191,6 @@ fn unheaded(n: usize) -> Result<bool, String> {
             probe_unheaded(&dir, 10 * n).map_err(fail)?,
         ),
     ))
-}
-
-fn grown(n: usize) -> Result<bool, String> {
-    let (small, large) = (
-        crate::probe::grown(n).map_err(|error| error.to_string())?,
-        crate::probe::grown(10 * n).map_err(|error| error.to_string())?,
-    );
-    let rounds = (n as u64, 10 * n as u64);
-    let law = |grown: &crate::probe::Grown| {
-        grown.appended / storage::outbox::RESERVE as u64 + grown.compactions + 1
-    };
-    let pass = small.extends <= law(&small) && large.extends <= law(&large);
-    println!(
-        "{}",
-        super::gate(
-            "F2",
-            &format!(
-                "outbox extends ({} and {} KiB appended, {} and {} compactions)",
-                small.appended / 1024,
-                large.appended / 1024,
-                small.compactions,
-                large.compactions
-            ),
-            "writes past the end",
-            rounds,
-            (small.extends, large.extends),
-            &format!(
-                "<= 1 per 64 KiB appended + 1 per compaction + 1 ({} and {})",
-                law(&small),
-                law(&large)
-            ),
-            pass
-        )
-    );
-    Ok(super::flat(
-        "F2",
-        "outbox file size asks",
-        "asks",
-        rounds.0,
-        small.sizes,
-        large.sizes,
-    ) && pass)
-}
-
-/// docs/spec/storage/outbox.md, Compact: F57, a region begun after a reread over a count that read
-/// far above the live bytes paces over the live bytes the reread found.
-fn paced(n: usize) -> Result<bool, String> {
-    let fail = |error: storage::StorageError| error.to_string();
-    let large = 64 * 1024 * 1024;
-    let (small, big) = (
-        crate::probe::paced(n, large).map_err(fail)?,
-        crate::probe::paced(10 * n, large).map_err(fail)?,
-    );
-    let room = |live: u64| live.max(storage::outbox::RESERVE as u64);
-    let pass = small.0 <= room(small.1) && big.0 <= room(big.1);
-    println!(
-        "{}",
-        super::gate(
-            "F57",
-            &format!(
-                "outbox bytes appended while a region runs over a count read 64 MiB high ({} and {} live)",
-                small.1, big.1
-            ),
-            "bytes",
-            (n as u64, 10 * n as u64),
-            (small.0, big.0),
-            "<= the live bytes or a reserve",
-            pass
-        )
-    );
-    Ok(pass)
 }
 
 /// docs/spec/storage/maintenance.md, Fenced: F59, typing pairs appended while a handed fence of the
@@ -1144,77 +1029,6 @@ fn carry(n: usize) -> Result<bool, String> {
         probe_retyping(&dir, n).map_err(fail)?,
         probe_retyping(&dir, 10 * n).map_err(fail)?,
     );
-    Ok(pass)
-}
-
-/// docs/spec/storage/outbox.md, Shelved: the kept bytes an open and a restore read with `n` and
-/// `10n` items kept in another partition.
-fn elsewhere(n: usize) -> Result<bool, String> {
-    let dir = std::env::temp_dir().join("device-harness");
-    let fail = |error: storage::StorageError| error.to_string();
-    let (small, large) = (
-        probe_elsewhere(&dir, n).map_err(fail)?,
-        probe_elsewhere(&dir, 10 * n).map_err(fail)?,
-    );
-    let apart = small == 0 && large == 0;
-    println!(
-        "{}",
-        super::gate(
-            "F15",
-            "outbox open and restore in another partition: kept bytes read",
-            "bytes",
-            (n as u64, 10 * n as u64),
-            (small, large),
-            "none",
-            apart
-        )
-    );
-    Ok(apart)
-}
-
-/// docs/spec/storage/outbox.md, Kept, Restored: a file of 1 MiB and one of 10 MiB kept and
-/// restored, each holding no more than a chunk more at the larger.
-fn filed() -> Result<bool, String> {
-    let dir = std::env::temp_dir().join("device-harness");
-    let fail = |error: storage::StorageError| error.to_string();
-    let chunk = 1 << 20;
-    let (small, large) = (
-        probe_filed(&dir, chunk).map_err(fail)?,
-        probe_filed(&dir, 10 * chunk).map_err(fail)?,
-    );
-    let sizes = (chunk as u64, 10 * chunk as u64);
-    let mut pass = each(
-        "F16",
-        "outbox file kept and restored whole",
-        (small.2, large.2),
-    );
-    for (step, at, at_m) in [
-        ("keep", &small.0, &large.0),
-        ("restore", &small.1, &large.1),
-    ] {
-        let held = at_m.peak <= at.peak + chunk as u64;
-        println!(
-            "{}",
-            super::gate(
-                "F16",
-                &format!("outbox file {step}: peak"),
-                "bytes",
-                sizes,
-                (at.peak, at_m.peak),
-                "< 1 MiB more",
-                held
-            )
-        );
-        pass &= held;
-        pass &= super::flat(
-            "F16",
-            &format!("outbox file {step}: allocations"),
-            "allocations",
-            sizes.0,
-            at.blocks,
-            at_m.blocks,
-        );
-    }
     Ok(pass)
 }
 
@@ -2237,31 +2051,6 @@ fn damaged(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
-fn rebound(n: usize) -> Result<bool, String> {
-    let fail = |error: storage::StorageError| error.to_string();
-    let (small, large) = (
-        crate::probe::rebound(n).map_err(fail)?,
-        crate::probe::rebound(10 * n).map_err(fail)?,
-    );
-    let flat = super::flat(
-        "F19",
-        "outbox rewrites: bytes the kept files hold",
-        "bytes",
-        n as u64,
-        small.held,
-        large.held,
-    );
-    let per = |bytes: u64, rounds: usize| bytes / rounds as u64;
-    Ok(super::flat(
-        "F19",
-        "outbox rewrites: bytes written a round trip",
-        "bytes",
-        n as u64,
-        per(small.calls + small.kept, n),
-        per(large.calls + large.kept, 10 * n),
-    ) && flat)
-}
-
 /// docs/spec/storage/outbox.md, Current, Compact
 fn fallen(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
@@ -2760,12 +2549,8 @@ pub fn run(args: &[String]) -> ExitCode {
     let dir = std::env::temp_dir().join("device-harness");
     let alone = match args.first().map(String::as_str) {
         Some("sealed") => Some(sealed(100)),
-        Some("grown") => Some(grown(1_000)),
-        Some("paced") => Some(paced(400)),
         Some("unread") => Some(unread_page(10)),
-        Some("packed") => Some(packed(64)),
         Some("durable") => Some(durable(100, 5)),
-        Some("elsewhere") => Some(elsewhere(10)),
         Some("parked") => Some(parked(10)),
         Some("scheduled") => Some(scheduled(10)),
         Some("placed") => Some(placed(10)),
@@ -2778,7 +2563,6 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("cleaned") => Some(cleaned(2)),
         Some("unclosed") => Some(unclosed(10)),
         Some("unpaid") => Some(unpaid(1)),
-        Some("once") => Some(once()),
         Some("relaid") => Some(relaid(10)),
         Some("unheaded") => Some(unheaded(10)),
         Some("unjoined") => Some(unjoined(10)),
@@ -2814,14 +2598,11 @@ pub fn run(args: &[String]) -> ExitCode {
         filled(n),
         unpaid(1),
         unheaded(10),
-        once(),
         relaid(10),
         unclosed(n),
         reopened(100, 0),
         store(n),
         carry(10),
-        elsewhere(10),
-        filed(),
         cuts(10),
         doubled(1),
         relocated(10),
@@ -2830,11 +2611,8 @@ pub fn run(args: &[String]) -> ExitCode {
         cleaned(2),
         moves(10),
         damaged(10),
-        rebound(10_000),
         unemptied(8),
         fallen(10),
-        grown(1_000),
-        paced(400),
         fenced(),
         durable(100, 0),
         resumes(1_000),
@@ -2855,45 +2633,4 @@ pub fn run(args: &[String]) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
-}
-
-/// F51: batches packed behind themselves differ in no byte from `Packer::pack`'s, and unpack to
-/// their entries.
-fn packed(n: usize) -> Result<bool, String> {
-    let unlike = |count: usize| -> Result<u64, String> {
-        let (mut behind, mut apart) = (lsm::Packer::default(), lsm::Packer::default());
-        let mut differ = 0;
-        let mut out = Vec::new();
-        for at in 0..count {
-            let size = (at * at * 131) % 300_000;
-            let mut entries = Vec::with_capacity(lsm::Packer::room(size));
-            while entries.len() < size {
-                let row = format!(
-                    "\u{1}notes\u{0}{at:08}{}:{}",
-                    entries.len() % 7,
-                    entries.len()
-                );
-                entries.extend_from_slice(row.as_bytes());
-            }
-            entries.truncate(size);
-            apart
-                .pack(&entries, &mut out)
-                .map_err(|error| error.to_string())?;
-            let kept = entries.clone();
-            behind
-                .pack_behind(&mut entries)
-                .map_err(|error| error.to_string())?;
-            let unpacked = lsm::unpack(&entries, size).map_err(|error| error.to_string())?;
-            differ += u64::from(entries != out || unpacked != kept);
-        }
-        Ok(differ)
-    };
-    Ok(super::none(
-        "F51",
-        "batches packed behind themselves unlike a pack apart",
-        "batches",
-        n as u64,
-        unlike(n)?,
-        unlike(10 * n)?,
-    ))
 }

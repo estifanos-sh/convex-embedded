@@ -278,8 +278,6 @@ version = "0.0.0"
 dependencies = [
  "bench-store",
  "bench-trace",
- "heap",
- "lsm",
  "remote",
  "sequence",
  "serde_json",
@@ -292,10 +290,8 @@ name = "bench-merge"
 version = "0.0.0"
 dependencies = [
  "bench-trace",
- "heap",
  "sequence",
  "serde_json",
- "storage",
  "value",
 ]
 
@@ -309,12 +305,8 @@ dependencies = [
  "iroh",
  "iroh-relay",
  "mio",
- "remote",
- "rustc-hash",
  "rustls",
- "sequence",
  "tokio",
- "value",
 ]
 
 [[package]]
@@ -326,7 +318,6 @@ dependencies = [
  "lsm",
  "remote",
  "rustc-hash",
- "seal",
  "sequence",
  "storage",
  "value",

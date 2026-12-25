@@ -3,37 +3,8 @@
 use sequence::fold::{Fold, Form, Placed, Row, Side};
 use sequence::{Id, Writer};
 use std::collections::VecDeque;
-use value::{Object, Value};
 
 use super::Seated;
-
-pub(super) fn shifted(marks: &Value, at: usize) -> Value {
-    let Value::Array(marks) = marks else {
-        return Value::Array(Vec::new());
-    };
-    let moved = |value: Option<&Value>| match value {
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "a text's ranks stay far below 2^52"
-        )]
-        Some(Value::Float64(rank)) if *rank > at as f64 => Value::Float64(*rank + 1.0),
-        Some(held) => held.clone(),
-        None => Value::Null,
-    };
-    Value::Array(
-        marks
-            .iter()
-            .map(|mark| {
-                let mut out = Object::with_capacity(4);
-                out.insert("from", moved(mark.get("from")));
-                out.insert("key", mark.get("key").cloned().unwrap_or(Value::Null));
-                out.insert("to", moved(mark.get("to")));
-                out.insert("value", mark.get("value").cloned().unwrap_or(Value::Null));
-                Value::Object(out)
-            })
-            .collect(),
-    )
-}
 
 pub(super) fn drain(
     fold: &mut Fold,

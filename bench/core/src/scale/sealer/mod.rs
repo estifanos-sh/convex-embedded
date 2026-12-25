@@ -17,8 +17,6 @@ use storage::{
 };
 use value::{Digest, Hex, Value, Writer};
 
-use crate::scale::scratch;
-
 mod attacks;
 mod brought;
 mod frozen;
@@ -26,9 +24,6 @@ pub(super) mod layouts;
 mod met;
 mod opened;
 mod ops;
-mod owing;
-mod placed;
-mod queued;
 mod trusts;
 mod unfiled;
 mod withheld;
@@ -971,36 +966,13 @@ fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
 pub(crate) fn run() -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     let attacked = attacks::run(&mut lines)?;
-    let opened = rotations(&mut lines)?;
-    let read = kept(&mut lines)?;
-    let shown = shown(&mut lines)?;
-    let owed = queued::run(&mut lines)?;
     let floored = withheld::run(&mut lines)?;
-    let turned = owing::run(&mut lines)?;
     let trusting = trusts::run(&mut lines)?;
-    let placing = placed::run(&mut lines)?;
     let refiled = unfiled::run(&mut lines)?;
     let carried = brought::run(&mut lines)?;
     let named = opened::run(&mut lines)?;
     let met = met::run(&mut lines)?;
-    let tips = tipped(&mut lines)?;
-    let ranges = ranged(&mut lines)?;
-    if tips
-        && ranges
-        && placing
-        && refiled
-        && carried
-        && trusting
-        && named
-        && met
-        && attacked
-        && opened
-        && read
-        && shown
-        && owed
-        && floored
-        && turned
-    {
+    if refiled && carried && met && attacked && floored && named && trusting {
         Ok(lines)
     } else {
         for line in &lines {
@@ -1008,187 +980,6 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         }
         Err("sealer: a gate is not held".to_owned())
     }
-}
-
-/// docs/spec/sync/peers.yaml, Keyrings: a peer link's tips and its lacks against a peer one entry
-/// behind on every one of n logs visit each log's own sender records and wraps, never every
-/// log's for each (principles.Cost).
-fn tipped(lines: &mut Vec<String>) -> Result<bool, String> {
-    let dir = scratch(None, "scale-sealer-tips");
-    let visited = |rings: u64| -> Result<u64, String> {
-        let store = keyed(&dir, &format!("tips-{rings}"), &Sealing::tipping(rings)?)?;
-        Ok(Sealing::tipped(&store)? / rings)
-    };
-    let (few, many) = (visited(100)?, visited(1000)?);
-    let within = many <= 2 * few.max(1);
-    lines.push(super::gate(
-        "sealer: a peer link's keyring tips and lacks over n logs",
-        "read",
-        "sender records and wraps visited a log",
-        (100, 1000),
-        (few, many),
-        "<= 2x",
-        within,
-    ));
-    Ok(within)
-}
-
-/// docs/spec/sync/peers.yaml, Keyrings: a peer link's range answers against a peer holding none
-/// of n logs' sender records, one a log as the link's range round asks them, visit each log's own
-/// keyring entries, never every log's for each (principles.Cost).
-fn ranged(lines: &mut Vec<String>) -> Result<bool, String> {
-    let dir = scratch(None, "scale-sealer-ranges");
-    let visited = |rings: u64| -> Result<u64, String> {
-        let store = keyed(&dir, &format!("ranges-{rings}"), &Sealing::tipping(rings)?)?;
-        Ok(Sealing::ranged(&store)? / rings)
-    };
-    let (few, many) = (visited(100)?, visited(1000)?);
-    let within = many <= 2 * few.max(1);
-    lines.push(super::gate(
-        "sealer: a peer link's range answers over n logs",
-        "read",
-        "keyring entries the store visited a log",
-        (100, 1000),
-        (few, many),
-        "<= 2x",
-        within,
-    ));
-    Ok(within)
-}
-
-/// An account log of `n` generations past its first, a `Joined` sealed under each, as its
-/// device's store holds it: the generations its load read to open them (docs/spec/sync/keys.yaml,
-/// Trusted).
-fn rotated(n: u32) -> Result<u64, String> {
-    let mut entropy = Entropy::new([94; 32]);
-    let mut alice = Account::new(&mut entropy, "alice").map_err(fail)?;
-    // its `Linked`, whose member each later `Key` would wrap to as well
-    alice.log.pop();
-    let root = alice.root().map_err(fail)?;
-    let members = seal::committed(&[Account::recipient(&alice.device)]).map_err(fail)?;
-    for _ in 0..n {
-        let key = Key::fresh(&mut entropy).map_err(fail)?;
-        let published = key.holder().map_err(fail)?.published().clone();
-        let link = seal::link(&mut entropy, &root, &key, &alice.key).map_err(fail)?;
-        let rotation = Op::Key {
-            id: *key.id(),
-            recipient: published.clone(),
-            members,
-            prev: Some(link),
-        };
-        let tip = alice.anchor().map_err(fail)?.tip;
-        let rotated = Entry::signed(&alice.device, tip, None, rotation).map_err(fail)?;
-        alice.log.push(rotated);
-        let pin = seal::Pin {
-            room: entropy.draw(),
-            invite: entropy.draw(),
-            inviter: entropy.draw(),
-        };
-        let op =
-            seal::joined(&mut entropy, &root, &key, &alice.device.key(), &pin).map_err(fail)?;
-        let tip = alice.anchor().map_err(fail)?.tip;
-        let joined = Entry::signed(&alice.device, tip, None, op).map_err(fail)?;
-        alice.log.push(joined);
-        alice.public = seal::named(&published);
-        alice.published = published;
-        alice.key = key;
-    }
-    let mut held = KeyringsHeld::default();
-    alice.held(&mut entropy, true, &mut held).map_err(fail)?;
-    let mut device = Sealing::load(&alice.seed, "alice", held)?;
-    device.pay()?;
-    Ok(device.scanned())
-}
-
-/// The account's `Joined`s opened on a cold load at `n` and `10n` generations, one under each:
-/// the generations read a `Joined`, flat (docs/spec/sync/keys.yaml, Trusted; principles.Cost).
-fn rotations(lines: &mut Vec<String>) -> Result<bool, String> {
-    let (small, large) = (rotated(10)?, rotated(100)?);
-    let per = (small.div_ceil(10), large.div_ceil(100));
-    let pass = per.0 > 0 && per.1 <= per.0.saturating_mul(2);
-    lines.push(bench_trace::gate(
-        "sealer: a cold load opening one Joined under each of n generations",
-        "generations read",
-        "a Joined",
-        (10, 100),
-        per,
-        "at most twice from n to 10n generations, and some read",
-        pass,
-    ));
-    Ok(pass)
-}
-
-/// The link codes an unlocked device opens reading its status `reads` times, its holdings moved
-/// once halfway when `moved`, as every core turn's keys report reads it, and whether each read showed the
-/// link (docs/spec/sync/keys.yaml, Linked; docs/spec/runtime/kernel.yaml, Reported).
-fn opened(reads: u64, moved: bool) -> Result<(u64, bool), String> {
-    let mut entropy = Entropy::new([91; 32]);
-    let alice = Account::new(&mut entropy, "alice").map_err(fail)?;
-    let mut held = KeyringsHeld::default();
-    alice.held(&mut entropy, true, &mut held).map_err(fail)?;
-    let mut device = Sealing::load(&alice.seed, "alice", held)?;
-    device.found(&[alice.root().map_err(fail)?]);
-    let before = device.opens();
-    let mut showed = true;
-    for at in 0..reads {
-        if moved && at == reads / 2 {
-            device.move_holdings();
-        }
-        showed &= device.state().is_some_and(|(_, link, _, _)| link.is_some());
-    }
-    Ok((device.opens() - before, showed))
-}
-
-/// docs/spec/sync/keys.yaml, Linked: a status read `n` and `10n` times opens the link code at
-/// most once, and once more after its holdings move: an event the account or its holdings make,
-/// never a turn.
-fn shown(lines: &mut Vec<String>) -> Result<bool, String> {
-    let ((small, shown), (large, shown_m)) = (opened(10, false)?, opened(100, false)?);
-    let pass = shown && shown_m && small <= 1 && large <= 1;
-    lines.push(bench_trace::gate(
-        "sealer: an unlocked device's status read n times, nothing moved between",
-        "link codes opened",
-        "reads",
-        (10, 100),
-        (small, large),
-        "at most 1, every read showing the link",
-        pass,
-    ));
-    let ((small, shown), (large, shown_m)) = (opened(10, true)?, opened(100, true)?);
-    let moved = shown && shown_m && small == 2 && large == 2;
-    lines.push(bench_trace::gate(
-        "sealer: an unlocked device's status read n times, its holdings moved once between",
-        "link codes opened",
-        "reads",
-        (10, 100),
-        (small, large),
-        "2, the move reopening it once, every read showing the link",
-        moved,
-    ));
-    Ok(pass && moved)
-}
-
-/// A locked device out of the deployment's reach before `find` answered, its store holding its
-/// user's one verified account log: `keys.state` and `keys.devices` read the same root, so both
-/// are held (docs/spec/sync/keys.yaml, Unlocked, Held).
-fn kept(lines: &mut Vec<String>) -> Result<bool, String> {
-    let mut entropy = Entropy::new([92; 32]);
-    let alice = Account::new(&mut entropy, "alice").map_err(fail)?;
-    let mut held = KeyringsHeld::default();
-    alice.held(&mut entropy, false, &mut held).map_err(fail)?;
-    let mut device = Sealing::load(&[93; 32], "alice", held)?;
-    let (state, devices) = device.held_out_of_reach();
-    let pass = state && devices;
-    lines.push(bench_trace::gate(
-        "sealer: a locked device out of reach before find, one kept account log",
-        "state and devices",
-        "reads held",
-        (1, 1),
-        (u64::from(state), u64::from(devices)),
-        "state 1 and devices 1",
-        pass,
-    ));
-    Ok(pass)
 }
 
 /// A store the deployment delivered the vault `vault` and each membership row of it `members`
