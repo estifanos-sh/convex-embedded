@@ -2587,6 +2587,8 @@ pub(super) struct Rooms {
     trashes: [Option<u32>; DEVICES],
     /// The mark each block's writes made since the last quiet (**marked**).
     formatted: BTreeMap<usize, Formatted>,
+    /// How many of the deployment's refused records an earlier quiet judged (**marked**).
+    judged: usize,
     /// Each refusal a device removed, by its device and what it names (**called**).
     withdrawn: BTreeSet<(usize, Refusal)>,
     /// Each card a device's app cleared, by the refusal it showed.
@@ -2751,6 +2753,7 @@ impl Rooms {
             unanswered_splits: Vec::new(),
             trashes: Default::default(),
             formatted: BTreeMap::new(),
+            judged: 0,
             withdrawn: BTreeSet::new(),
             cleared: BTreeMap::new(),
             places: Default::default(),
@@ -10746,11 +10749,10 @@ impl Rooms {
     fn marked(&mut self, blocks: &[serde_json::Value]) -> Result<(), String> {
         // A mark refused FORBIDDEN, its painter a viewer by the time it was pushed, painted
         // nothing (docs/spec/principles.yaml, Authorization).
-        let forbidden: BTreeSet<String> = self
-            .world
-            .socket
-            .rejected()?
+        let rejected = self.world.socket.rejected()?;
+        let forbidden: BTreeSet<String> = rejected
             .iter()
+            .skip(std::mem::replace(&mut self.judged, rejected.len()))
             .filter(|record| record["code"].as_str() == Some("FORBIDDEN"))
             .filter_map(|record| record["mutation"].as_str().map(str::to_owned))
             .collect();
