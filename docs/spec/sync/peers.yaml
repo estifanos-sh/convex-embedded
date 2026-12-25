@@ -1845,7 +1845,8 @@ Folded:
     compares as one principal's, so a keyed entry's floor is the room rank of the write it holds and
     a write ranked at or below it is no work, in any commit order (`lean/Embedded/RoomOrder.lean`,
     `step_resets_comm`, `held_agree`); a record no frame made folds at its session's rank, another
-    principal's.
+    principal's. A record's correction numbers its ops on from the record's own at each container,
+    so it ranks above what it corrects (fields/log.yaml, Settled).
   from: [Ranked, Verified, fields/conflicts.Framed]
 
 Enrolled:

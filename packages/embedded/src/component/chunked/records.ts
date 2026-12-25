@@ -42,7 +42,18 @@ export class Records {
   }
 
   static folded(this: void, record: Logged): readonly Edited[] {
-    return record.retracted === true ? [] : [...record.ops, ...(record.correction ?? [])];
+    return record.retracted === true ? [] : Records.joined(record.ops, record.correction ?? []);
+  }
+
+  /** docs/spec/sync/peers.yaml, Folded */
+  static joined(this: void, first: readonly Edited[], then: readonly Edited[]): Edited[] {
+    const out = new Map<string, Edited>();
+    for (const { address, ops } of [...first, ...then]) {
+      const at = address.join("\u0000");
+      const held = out.get(at);
+      out.set(at, held === undefined ? { address, ops } : { address, ops: [...held.ops, ...ops] });
+    }
+    return [...out.values()];
   }
 
   encode(writer: string): Uint8Array {

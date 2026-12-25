@@ -13,7 +13,7 @@ import type { Asked } from "./check";
 import { Dictionary, type Entry } from "./dictionary";
 import { Field, PENDING } from "./field";
 import type { Further } from "./further";
-import { type Logged, writerTie } from "./records";
+import { type Logged, Records, writerTie } from "./records";
 import type { Tie } from "../../sequence/chunk/tie";
 import { type Snap, Snapshot } from "./snapshot";
 import { FIRST, type Pair, type Version, sameVersion, unseeded } from "./version";
@@ -238,13 +238,7 @@ export class Head {
   async respell(beside: Value, written: Value): Promise<Edited[]> {
     const put = await this.correct(beside);
     const dropped = await this.correct(written);
-    const out = new Map<string, Edited>();
-    for (const { address, ops } of [...put, ...dropped]) {
-      const at = address.join("\u0000");
-      const held = out.get(at);
-      out.set(at, held === undefined ? { address, ops } : { address, ops: [...held.ops, ...ops] });
-    }
-    return [...out.values()];
+    return Records.joined(put, dropped);
   }
 
   async verdict(
