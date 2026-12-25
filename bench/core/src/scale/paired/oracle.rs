@@ -2590,6 +2590,10 @@ pub(super) struct Rooms {
     /// The calls left laid naming no account whose source still stands, by device, provider and
     /// whether that source is its tab's.
     bindable: BTreeMap<(usize, u32, bool), Vec<Bindable>>,
+    /// The person each standing source's last token read named, by device and whether the source
+    /// is its tab's: a call made as it binds to them, another read pending or not
+    /// (docs/spec/runtime/kernel.yaml, Gated).
+    read: BTreeMap<(usize, bool), &'static str>,
     /// The device that made each space, by the id its `spaces:create` answered: no act removes a
     /// space and no app rule refuses its own user's create, so once quiet the deployment holds
     /// each (**lost**, principles.NoLoss).
@@ -2818,6 +2822,7 @@ impl Rooms {
             joining: Vec::new(),
             orphaned: Vec::new(),
             bindable: BTreeMap::new(),
+            read: BTreeMap::new(),
             spaces: BTreeMap::new(),
             stranded: BTreeSet::new(),
             private: BTreeSet::new(),
@@ -3195,7 +3200,10 @@ impl Rooms {
             _ => peer.token.clone(),
         };
         let provider = peer.provider;
-        let unread = self.world.unread(at, None);
+        let tabbed = peer.tab.as_ref().is_some_and(|(of, _)| *of == provider);
+        let read = self.read.get(&(at, tabbed)).copied();
+        let pending = self.world.unread(at, None);
+        let unread = pending && read.is_none();
         let renewed = self.world.renewed(&token);
         let named = self
             .world
@@ -3203,6 +3211,7 @@ impl Rooms {
             .iter()
             .map(|peer| peer.user)
             .find(|user| super::token(user) == renewed);
+        let named = read.filter(|_| pending).or(named);
         let bound = self.bound.entry((at, name.to_owned())).or_default();
         if unread {
             bound.unread += 1;
@@ -3901,6 +3910,8 @@ impl Rooms {
     /// calls it unbinds.
     fn resourced(&mut self, at: usize, (tab, own): (bool, bool)) -> BTreeSet<u32> {
         self.delivered();
+        self.read
+            .retain(|&(device, tabbed), _| device != at || if tabbed { !tab } else { !own });
         let unbound = self.unbindable(at, (tab, own));
         let gone: Vec<_> = self
             .bindable
@@ -3965,6 +3976,10 @@ impl Rooms {
             };
             for (provider, token) in std::mem::take(&mut peer.answered) {
                 let renewed = self.world.renewed(&token);
+                let tabbed =
+                    self.world.peers.get(at).is_some_and(|peer| {
+                        peer.tab.as_ref().is_some_and(|(of, _)| *of == provider)
+                    });
                 let Some(named) = self
                     .world
                     .peers
@@ -3972,8 +3987,10 @@ impl Rooms {
                     .map(|peer| peer.user)
                     .find(|user| super::token(user) == renewed)
                 else {
+                    self.read.remove(&(at, tabbed));
                     continue;
                 };
+                self.read.insert((at, tabbed), named);
                 for pending in self
                     .pending
                     .iter_mut()
