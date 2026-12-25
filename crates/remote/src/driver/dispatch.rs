@@ -26,7 +26,7 @@ use crate::{
         HeldCall, PushAnswer, PushCall, PushEnvelope, RecordAnswer, RejectionCode, ReplicaId,
         RuntimeWireIdentity,
     },
-    sync::{FunctionResult, SessionRequestSeqNumber, Timestamp},
+    sync::{ConvexError, FunctionResult, Returned, SessionRequestSeqNumber, Timestamp},
 };
 
 /// docs/spec/sync/push.yaml, Lost, Untyped, Durable
@@ -556,8 +556,18 @@ enum Resent {
     Alone {
         counter: u64,
     },
+    /// docs/spec/sync/push.yaml, Resent
+    Reasked {
+        counter: u64,
+    },
     /// docs/spec/sync/push.yaml, Untyped, Refused
     Stubbed {
+        counter: u64,
+        refusal: Refusal,
+        failed: value::Value,
+    },
+    /// docs/spec/sync/push.yaml, Refused
+    Unfiled {
         counter: u64,
         refusal: Refusal,
         failed: value::Value,
@@ -589,10 +599,13 @@ impl Resent {
     const fn outcome(&self) -> State {
         match self {
             Self::Stubbed { refusal, .. } => State::Stub(*refusal),
+            Self::Unfiled { refusal, .. } => State::Unfiled(*refusal),
             Self::Ended => State::Ended,
             Self::Prepared { .. } | Self::Isolated { .. } => State::Prepared,
             Self::Unloaded { .. } => State::Unloaded,
-            Self::Piped | Self::Alone { .. } | Self::Named { .. } => State::Queued,
+            Self::Piped | Self::Alone { .. } | Self::Reasked { .. } | Self::Named { .. } => {
+                State::Queued
+            }
         }
     }
 
@@ -619,6 +632,9 @@ impl Resent {
             Self::Stubbed {
                 counter, refusal, ..
             } if *counter == envelope.counter => State::Stub(*refusal),
+            Self::Unfiled {
+                counter, refusal, ..
+            } if *counter == envelope.counter => State::Unfiled(*refusal),
             Self::Prepared { counter } | Self::Isolated { counter }
                 if *counter == envelope.counter =>
             {
@@ -628,6 +644,8 @@ impl Resent {
             Self::Piped
             | Self::Alone { .. }
             | Self::Stubbed { .. }
+            | Self::Reasked { .. }
+            | Self::Unfiled { .. }
             | Self::Prepared { .. }
             | Self::Isolated { .. }
             | Self::Unloaded { .. }
@@ -640,9 +658,10 @@ impl Resent {
     fn entry<'a>(&'a self, envelope: &'a PushEnvelope, went: Entry) -> Json<'a> {
         match (self, went) {
             (_, Entry::Asked) => envelope.asked(),
-            (Self::Stubbed { failed, .. }, Entry::Stub(_) | Entry::Unfiled(_)) => {
-                envelope.failed(Json::Value(failed))
-            }
+            (
+                Self::Stubbed { failed, .. } | Self::Unfiled { failed, .. },
+                Entry::Stub(_) | Entry::Unfiled(_),
+            ) => envelope.failed(Json::Value(failed)),
             (_, Entry::Prepared) => envelope.prepared(),
             (Self::Named { counter, named }, Entry::Pushed) if *counter == envelope.counter => {
                 envelope.resealed(named)
@@ -653,10 +672,47 @@ impl Resent {
         }
     }
 
+    /// docs/spec/sync/push.yaml, Refused
+    fn failed(&mut self, record: &PushEnvelope, went: Entry, error: &value::Value) -> bool {
+        if !matches!(went, Entry::Pushed | Entry::Prepared) {
+            return false;
+        }
+        let refusal = match error.get("code").and_then(value::Value::as_str) {
+            Some("EMBEDDED_INADMISSIBLE") => Refusal::LimitExceeded,
+            _ => Refusal::Rejected,
+        };
+        let (state, _) = State::Wire(
+            went,
+            Wire::Answered(super::outcome::Answer::Failed(refusal)),
+        )
+        .step(Event::Deliver { gap: false });
+        let State::Unfiled(refusal) = state else {
+            return false;
+        };
+        *self = Self::Unfiled {
+            counter: record.counter,
+            refusal,
+            failed: value::Value::Object(std::iter::once(("error", error.clone())).collect()),
+        };
+        true
+    }
+
     /// docs/spec/sync/push.yaml, Resent
     fn untyped(&mut self, front: &PushEnvelope, entry: Entry, reason: &str) -> bool {
         let counter = front.counter;
-        *self = if self.through() == Some(counter) {
+        *self = if let Self::Unfiled {
+            counter: unfiled,
+            refusal,
+            failed,
+        } = self
+            && *unfiled == counter
+        {
+            Self::Stubbed {
+                counter,
+                refusal: *refusal,
+                failed: std::mem::replace(failed, value::Value::Null),
+            }
+        } else if self.through() == Some(counter) {
             let (_, effects) = State::Wire(entry, Wire::Sent).step(Event::Fail);
             match effects.iter().next() {
                 Some(Effect::Stubbed) => Self::Stubbed {
@@ -679,6 +735,8 @@ impl Resent {
         let through = match self {
             Self::Alone { counter, .. }
             | Self::Stubbed { counter, .. }
+            | Self::Unfiled { counter, .. }
+            | Self::Reasked { counter }
             | Self::Prepared { counter }
             | Self::Isolated { counter }
             | Self::Named { counter, .. } => Some(*counter),
@@ -692,7 +750,10 @@ impl Resent {
     /// docs/spec/sync/push.yaml, Resent; docs/spec/sync/reset.md, Held
     fn held(&mut self) {
         *self = match std::mem::take(self) {
-            Self::Alone { .. } | Self::Stubbed { .. } => Self::Piped,
+            Self::Alone { .. }
+            | Self::Reasked { .. }
+            | Self::Stubbed { .. }
+            | Self::Unfiled { .. } => Self::Piped,
             Self::Isolated { counter } => Self::Prepared { counter },
             held @ (Self::Piped
             | Self::Prepared { .. }
@@ -709,6 +770,8 @@ impl Resent {
             | Self::Stubbed { counter, .. }
             | Self::Isolated { counter } => Some(*counter),
             Self::Piped
+            | Self::Unfiled { .. }
+            | Self::Reasked { .. }
             | Self::Prepared { .. }
             | Self::Unloaded { .. }
             | Self::Named { .. }
@@ -978,6 +1041,8 @@ impl PushLane {
             Resent::Piped
             | Resent::Alone { .. }
             | Resent::Stubbed { .. }
+            | Resent::Unfiled { .. }
+            | Resent::Reasked { .. }
             | Resent::Prepared { .. }
             | Resent::Isolated { .. }
             | Resent::Named { .. }
@@ -1658,7 +1723,15 @@ impl PushLane {
                         self.taken = Some(self.taken.map_or(wire, |at| at.min(wire)));
                         continue;
                     }
+                    // docs/spec/sync/push.yaml, Resent
+                    Effect::Reask => {
+                        self.resent = Resent::Reasked { counter: wire };
+                        continue;
+                    }
                     Effect::Unask => {
+                        if matches!(self.resent, Resent::Reasked { counter } if counter == wire) {
+                            self.resent = Resent::Piped;
+                        }
                         self.unasked = Some(self.unasked.map_or(wire, |at| at.min(wire)));
                         continue;
                     }
@@ -1678,7 +1751,7 @@ impl PushLane {
                         continue;
                     }
                     // docs/spec/mutations/admission.yaml, Counter
-                    Effect::Resend => {
+                    Effect::Resend | Effect::File => {
                         break 'answers;
                     }
                     Effect::Forget => return Err(RemoteError::Epoch),
@@ -1856,6 +1929,14 @@ impl PushLane {
         if call.held && rekeyed(failed) {
             return Ok(Answer::Rekeyed);
         }
+        // docs/spec/sync/push.yaml, Refused
+        if let FunctionResult::ConvexError(thrown) = failed
+            && let Some(error) = thrown.data.get("embeddedFailed")
+            && let Some((record, went)) = call.sent.records.front()
+            && resent.failed(record, *went, error)
+        {
+            return Ok(Answer::Kept);
+        }
         // docs/spec/sync/push.yaml, Untyped
         let message = match failed {
             FunctionResult::ErrorMessage(message) => message.clone(),
@@ -1911,6 +1992,10 @@ impl PushLane {
         };
         let value = match result {
             FunctionResult::Value(value) => value,
+            // docs/spec/sync/push.yaml, Answered
+            FunctionResult::ConvexError(thrown) if answered(&thrown).is_some() => {
+                Returned::written(answered(&thrown).unwrap_or(&value::Value::Null))
+            }
             // docs/spec/sync/push.yaml, Untyped
             failed => {
                 let answer = Self::rolled(call, &mut self.resent, tick, &failed)?;
@@ -1920,7 +2005,7 @@ impl PushLane {
                 return self.unrun(session, tick, answer);
             }
         };
-        self.committed_at = committed_at;
+        self.committed_at = committed_at.or(self.committed_at);
         let PushAnswer {
             answers,
             landed,
@@ -2482,7 +2567,8 @@ impl PushLane {
             if order == Order::Held {
                 break;
             }
-            let asks = limit.asked.is_some_and(|asked| envelope.counter < asked);
+            let asks = limit.asked.is_some_and(|asked| envelope.counter < asked)
+                || matches!(failed, Resent::Reasked { counter } if *counter == envelope.counter);
             let event = if asks { Event::Ask } else { Event::Send };
             let Some(went) = failed
                 .state(&mut ids, &envelope, behind)?
@@ -2492,6 +2578,10 @@ impl PushLane {
             else {
                 break;
             };
+            // docs/spec/mutations/admission.yaml, Asked
+            if went != Entry::Asked && !asked.is_empty() {
+                break;
+            }
             if went != Entry::Asked && !shown.is_empty() {
                 let mut waited = Unanswered::read(store, shown)?;
                 if waited.stands(store, rows)? {
@@ -2910,6 +3000,11 @@ pub(super) fn hosted_id_of(
     text: &str,
 ) -> RemoteResult<Option<String>> {
     Ok(filing(store, table, text)?.and_then(Locus::hosted))
+}
+
+/// docs/spec/sync/push.yaml, Answered
+fn answered(thrown: &ConvexError) -> Option<&value::Value> {
+    thrown.data.get("embeddedAnswered")
 }
 
 /// docs/spec/sync/push.yaml, Untyped

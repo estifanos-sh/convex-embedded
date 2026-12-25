@@ -240,8 +240,8 @@ Reminted:
 
 Asked:
   rule: >-
-    A push may ask, before its record, the answers of the counters it heard a carrier's push
-    admitted, each named by its counter and its seed and no body, in counter order: the call's one
+    A push may ask, in a call of no record, the answers of the counters it heard a carrier's push
+    admitted, and of a record answered `filed` (sync/push.yaml, Refused), each named by its counter and its seed and no body, in counter order: the call's one
     crossing (runtime/limits/transactions.yaml, Replay) answers them all from their receipts, under the replica's Bound as its records run, each as Resend
     answers it, a seed its receipt does not hold answered `taken`, a counter past the replica's
     `readyThrough` `out-of-order`. So an author pays for what

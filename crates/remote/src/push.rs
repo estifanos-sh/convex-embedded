@@ -330,59 +330,53 @@ impl PushEnvelope {
 
     /// docs/spec/sync/peers.yaml, Headed, Superseded, Departed
     fn rooms<'a>(&'a self, entry: &mut Vec<(&'static str, Json<'a>)>) {
-        let framed = |room: &str, header: &[u8], signature: &[u8; 64]| {
-            Json::Object(vec![
-                ("header", Json::Owned(Value::Bytes(header.to_vec()))),
-                ("room", Json::Owned(Value::String(room.to_owned()))),
-                ("signature", Json::Owned(Value::Bytes(signature.to_vec()))),
-            ])
-        };
         listed(
             entry,
             "y",
             self.frames
                 .iter()
-                .map(|frame| framed(&frame.room, &frame.header, &frame.signature))
+                .map(|frame| header(&frame.room, &frame.header, &frame.signature))
                 .collect(),
         );
-        listed(
-            entry,
-            "z",
-            self.frames
-                .iter()
-                .flat_map(|frame| {
-                    frame.claims.iter().map(|claim| {
-                        Json::Object(vec![
-                            (
-                                "cells",
-                                Json::Owned(Value::Array(
-                                    claim
-                                        .cells
-                                        .iter()
-                                        .map(|(table, row, field)| {
-                                            let mut cell = value::Object::with_capacity(3);
-                                            cell.insert("cell", Value::String(field.clone()));
-                                            cell.insert("rowId", Value::String(row.clone()));
-                                            cell.insert("table", Value::String(table.clone()));
-                                            Value::Object(cell)
-                                        })
-                                        .collect(),
-                                )),
-                            ),
-                            ("counter", Json::Owned(count(claim.counter))),
-                            (
-                                "frame",
-                                framed(&frame.room, &claim.header, &claim.signature),
-                            ),
-                            (
-                                "writer",
-                                Json::Owned(Value::String(Hex::encode(&claim.writer))),
-                            ),
-                        ])
-                    })
+        listed(entry, "z", self.claims());
+    }
+
+    /// docs/spec/sync/peers.yaml, Superseded
+    fn claims(&self) -> Vec<Json<'_>> {
+        self.frames
+            .iter()
+            .flat_map(|frame| {
+                frame.claims.iter().map(|claim| {
+                    Json::Object(vec![
+                        (
+                            "cells",
+                            Json::Owned(Value::Array(
+                                claim
+                                    .cells
+                                    .iter()
+                                    .map(|(table, row, field)| {
+                                        let mut cell = value::Object::with_capacity(3);
+                                        cell.insert("cell", Value::String(field.clone()));
+                                        cell.insert("rowId", Value::String(row.clone()));
+                                        cell.insert("table", Value::String(table.clone()));
+                                        Value::Object(cell)
+                                    })
+                                    .collect(),
+                            )),
+                        ),
+                        ("counter", Json::Owned(count(claim.counter))),
+                        (
+                            "frame",
+                            header(&frame.room, &claim.header, &claim.signature),
+                        ),
+                        (
+                            "writer",
+                            Json::Owned(Value::String(Hex::encode(&claim.writer))),
+                        ),
+                    ])
                 })
-                .collect(),
-        );
+            })
+            .collect()
     }
 
     /// docs/spec/sync/push.yaml, Sent
@@ -501,8 +495,18 @@ impl PushEnvelope {
             (SENT_SEED, Json::Text(&self.mutation_id)),
             ("t", Json::Owned(Value::Float64(self.mutation_time_hlc))),
         ]);
+        listed(&mut entry, "z", self.claims());
         Json::Object(entry)
     }
+}
+
+/// docs/spec/sync/peers.yaml, Headed
+fn header<'a>(room: &str, header: &[u8], signature: &[u8; 64]) -> Json<'a> {
+    Json::Object(vec![
+        ("header", Json::Owned(Value::Bytes(header.to_vec()))),
+        ("room", Json::Owned(Value::String(room.to_owned()))),
+        ("signature", Json::Owned(Value::Bytes(signature.to_vec()))),
+    ])
 }
 
 /// docs/spec/sync/push.yaml, Sent
@@ -1359,6 +1363,7 @@ impl RecordAnswer {
             ("reclaimed", None) => Answer::Refused(RejectionCode::Reclaimed),
             ("taken", None) => Answer::Taken,
             ("stale", None) => Answer::Stale,
+            ("filed", None) => Answer::Filed,
             ("reseal", None) if !answer.reseal.is_empty() => Answer::Reseal,
             (
                 outcome @ ("rejected" | "limitExceeded"),

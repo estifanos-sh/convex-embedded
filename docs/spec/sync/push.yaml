@@ -182,7 +182,7 @@ Resent:
     fails untyped again there, the one call of a session nothing else shares, goes as a stub
     (Stubbed), which carries the record's seed, so a counter the deployment already filed answers its receipt (mutations/admission.yaml, Claim) and only a counter never filed is filed
     refused in the deployment's words (Refused): a record that committed is never stubbed, a 1011 from a query or another call refuses no valid write, a record whose failure is deterministic is
-    refused the first time it fails alone, and none is retried forever. A stub that fails untyped ends replication (Ended; Untyped). A record answered `stale` (fields/log.yaml, Prepared) is sent again once (Prepared), as its answer arrives, the same counter and seed, prepared first: a fresh call whose first crossing prepares it from the deployment's head and whose transaction runs its handler once on what it prepared, so it is never answered `stale` again and no wait follows it: its filing crossing that still finds an argument other than the one it prepared, which only a fault can cause, files the record refused `EMBEDDED_REJECTED`, the invariant its error's data (Refused), so its counter is spent in order and the device keeps it as a `rejected` revision from that receipt, its handler run no third time; one that fails untyped goes again alone, still prepared first (Isolated). Every record then queued behind it that names a field it names was made without what others wrote there too, so one `stale` speaks for all of them: each goes prepared first from its first call, in whatever state it is sent, until the last record then queued is answered. So a backlog behind another writer hears one `stale` however long it is, and one more for each `stale` answer lost before it is heard; the device keeps none of this in its store, and a restart hears `stale` once more (`lean/Embedded/Law.lean` decides one history of three records, `backlog_linear`, and the same with a `stale` answer lost, `backlog_lost`). A record answered `reseal` (sync/keys.yaml, Resealed) ends its pass as a `stale` one does, and waits (Unloaded), holding its mutation, sending nothing, for the commit that seals its values again or leaves them, then is sent again once (Named), the same counter and seed, naming the sender handles the `reseal` named, until it is answered. Once the record is answered the device sends the
+    refused the first time it fails alone, and none is retried forever. A stub that fails untyped ends replication (Ended; Untyped). A call whose error's data holds its record's refusal files nothing (Refused): the device sends that record again as its stub, on the session every record goes on, the refusal and the error's data with it (Unfiled), and tells no refusal before the stub's answer; an untyped failure of that stub sends it alone, still that stub (Stubbed). A record answered `filed` (Refused) asks its counter next (Reasked; mutations/admission.yaml, Asked), and is sent whole again only where the ask answers that nothing is filed. A record answered `stale` (fields/log.yaml, Prepared) is sent again once (Prepared), as its answer arrives, the same counter and seed, prepared first: a fresh call whose first crossing prepares it from the deployment's head and whose transaction runs its handler once on what it prepared, so it is never answered `stale` again and no wait follows it: its filing crossing that still finds an argument other than the one it prepared, which only a fault can cause, files the record refused `EMBEDDED_REJECTED`, the invariant its error's data (Refused), so its counter is spent in order and the device keeps it as a `rejected` revision from that receipt, its handler run no third time; one that fails untyped goes again alone, still prepared first (Isolated). Every record then queued behind it that names a field it names was made without what others wrote there too, so one `stale` speaks for all of them: each goes prepared first from its first call, in whatever state it is sent, until the last record then queued is answered. So a backlog behind another writer hears one `stale` however long it is, and one more for each `stale` answer lost before it is heard; the device keeps none of this in its store, and a restart hears `stale` once more (`lean/Embedded/Law.lean` decides one history of three records, `backlog_linear`, and the same with a `stale` answer lost, `backlog_lost`). A record answered `reseal` (sync/keys.yaml, Resealed) ends its pass as a `stale` one does, and waits (Unloaded), holding its mutation, sending nothing, for the commit that seals its values again or leaves them, then is sent again once (Named), the same counter and seed, naming the sender handles the `reseal` named, until it is answered. Once the record is answered the device sends the
     records waiting again, each in its call (Batch). A close Convex marks as load (1013: a full queue, a conflict past
     Convex's retries) or the network's leaves each record in the state it was. A push a reset refuses
     (sync/reset.md, Held) ran nothing and ends the alone pass, for a session alone holds no query
@@ -198,6 +198,8 @@ Resent:
       Piped: {}
       Alone: {}
       Stubbed: {}
+      Unfiled: {}
+      Reasked: {}
       Ended: {}
       Prepared: {}
       Isolated: {}
@@ -207,6 +209,8 @@ Resent:
       {
         Answered: {},
         Untyped: {},
+        Failed: {},
+        Filed: {},
         Again: {},
         Held: {},
         Stale: {},
@@ -218,6 +222,8 @@ Resent:
         {
           Answered: Piped,
           Untyped: Alone,
+          Failed: Unfiled,
+          Filed: Reasked,
           Again: Piped,
           Held: Piped,
           Stale: Prepared,
@@ -227,21 +233,43 @@ Resent:
         {
           Answered: Piped,
           Untyped: Stubbed,
+          Failed: Unfiled,
+          Filed: Reasked,
           Again: Alone,
           Held: Piped,
           Stale: Prepared,
           Reseal: Unloaded,
         }
       Prepared:
-        { Answered: Piped, Untyped: Isolated, Again: Prepared, Held: Prepared, Reseal: Unloaded }
+        {
+          Answered: Piped,
+          Untyped: Isolated,
+          Failed: Unfiled,
+          Filed: Reasked,
+          Again: Prepared,
+          Held: Prepared,
+          Reseal: Unloaded,
+        }
       Isolated:
-        { Answered: Piped, Untyped: Stubbed, Again: Isolated, Held: Prepared, Reseal: Unloaded }
+        {
+          Answered: Piped,
+          Untyped: Stubbed,
+          Failed: Unfiled,
+          Filed: Reasked,
+          Again: Isolated,
+          Held: Prepared,
+          Reseal: Unloaded,
+        }
       Stubbed: { Answered: Piped, Untyped: Ended, Again: Stubbed, Held: Piped }
+      Unfiled: { Answered: Piped, Untyped: Stubbed, Again: Unfiled, Held: Piped }
+      Reasked: { Answered: Piped, Untyped: Alone, Again: Reasked, Held: Piped }
       Unloaded: { Untyped: Unloaded, Again: Unloaded, Held: Unloaded, Resealed: Named }
       Named:
         {
           Answered: Piped,
           Untyped: Alone,
+          Failed: Unfiled,
+          Filed: Reasked,
           Again: Named,
           Held: Named,
           Stale: Prepared,
