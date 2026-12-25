@@ -25,10 +25,10 @@ export interface Asked {
 export class Check {
   constructor(private readonly reads: Reads) {}
 
-  async writer(writer: string): Promise<Snap> {
+  async writer(writer: string, born: boolean): Promise<Snap> {
     const recorded = new Recorded(this.reads);
     await recorded.admission(writer);
-    await recorded.floor();
+    if (born) await recorded.floor();
     return recorded.snap;
   }
 

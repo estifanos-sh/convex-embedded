@@ -261,6 +261,7 @@ export class Push {
     const checked = await this.source.check({
       writer: this.call.writer,
       whole: this.call.whole,
+      born: read.length < this.places.length,
       fields: read.map((place) => ({ ...place, ops: this.#ops.get(place.field) ?? [] })),
     });
     const viewed = new Map<string, Viewed>();

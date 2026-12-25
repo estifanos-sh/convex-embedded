@@ -59,7 +59,7 @@ export class Stale implements Source {
   /** {@link Hold} */
   async check(asking: Ask): Promise<Checked> {
     const check = new Check(this.#store);
-    const writer = await check.writer(asking.writer);
+    const writer = await check.writer(asking.writer, asking.born);
     const { row: stood } = await Contract.open(this.ctx.db);
     const fields: Checked["fields"][number][] = [];
     for (const { field, table, name, ops } of asking.fields) {

@@ -43,6 +43,8 @@ export interface Row extends Stored {
 export interface Ask {
   readonly writer: string;
   readonly whole: boolean;
+  /** docs/spec/sync/reset.md, Ids */
+  readonly born: boolean;
   readonly fields: readonly (Place & { readonly ops: readonly ArrayBuffer[] })[];
 }
 
