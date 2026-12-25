@@ -3259,11 +3259,17 @@ impl Rooms {
                 let signed = self
                     .world
                     .peer(at)
-                    .is_ok_and(|peer| self.world.renewed(&peer.token) == super::token(co));
+                    .is_ok_and(|peer| self.world.renewed(&peer.token) == super::token(co))
+                    || self.tabs[at].is_some_and(|tab| tab.account == Some(co));
                 // Made as `co`, it ran as `co` before the store moved, or ends `signedOut` where no
-                // provider names `co` (docs/spec/runtime/kernel.yaml, Gated).
+                // provider names `co`, a second tab's among them; run as `co`, it is unkeyed where
+                // the device holds none of its keys (docs/spec/runtime/kernel.yaml, Gated;
+                // docs/spec/fields/sealed.yaml, Unkeyed).
                 let codes = if signed { ACCOUNT } else { ACCOUNT_ENDED };
                 let mut allowed = vec![(codes, "docs/spec/runtime/kernel.yaml, Gated")];
+                if signed {
+                    allowed.push((UNHELD, "docs/spec/fields/sealed.yaml, Unkeyed"));
+                }
                 // Waiting holds no key: an unslotted device's keyed write is refused when it runs
                 // as one made unousted is (docs/spec/runtime/kernel.yaml, Slotted).
                 if self.unslotted(at) && then.keyed() {
