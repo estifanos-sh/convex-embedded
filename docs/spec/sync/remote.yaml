@@ -228,11 +228,23 @@ Later:
 
 Orphaned:
   rule: >-
-    A later page refused (Later) answers Convex's `InvalidCursor` text (queries/pagination.yaml,
-    Scoped) once, on its own query, releases the rows its retained result alone named, and is owed
-    no answer. Only a page held at the end it names opens it again, its refusal standing until it
-    lands.
-  from: [Later, queries/pagination.Scoped, principles.Convex, principles.NoLoss]
+    A later page refused (Later, Strayed) answers Convex's `InvalidCursor` text
+    (queries/pagination.yaml, Scoped) once, on its own query, releases the rows its retained
+    result alone named, and is owed no answer. Only a page held at the end it names opens it
+    again, its refusal standing until it lands.
+  from: [Later, Strayed, queries/pagination.Scoped, principles.Convex, principles.NoLoss]
+
+Strayed:
+  rule: >-
+    An open later page, asked or held, is refused (Orphaned) in the turn the last page of its
+    pagination stopping at the deployment cursor it was sent, itself sent another, comes to stop
+    at another cursor or at none: by an answer, as one with no journal may
+    (queries/pagination.yaml, Journal), by the deployment's refusal of it, by the driver dropping
+    it to read it again, or by this rule. Its pagination is the pages of its list under its
+    `paginationOpts.id` that a scope of this session names: a page its application closes leaves
+    it (sync/pages.yaml, Held), holding no cursor from then and refusing none, as one its halves
+    replace does.
+  from: [Later, sync/pages.Held, queries/pagination.Journal, principles.Deterministic]
 
 Restarted:
   rule: >-

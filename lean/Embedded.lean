@@ -104,6 +104,7 @@ import Embedded.Plain
 import Embedded.Told
 import Embedded.Moved
 import Embedded.Straight
+import Embedded.Strayed
 import Embedded.Line
 import Embedded.Typed
 import Embedded.Signed
