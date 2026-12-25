@@ -379,17 +379,19 @@ impl Watches {
             }
             Rows::Withheld => true,
         };
-        if (own || archived) && !withheld && !reads.unpinned() {
+        // docs/spec/storage/outbox.md, Hidden
+        let hidden = self.hides(&reads.set);
+        if (own || archived) && !withheld && !hidden && !reads.unpinned() {
             return Ok(Ok(Landed::Run(true)));
         }
-        if let Some(refused) = self.refusal(watch) {
+        if let Some(refused) = self.refusal(watch, reads) {
             return Ok(Err(refused));
         }
         let current = self.current(&key);
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Ok(Landed::Run(true)));
         };
-        if !current || !retained(step, &mut entry.view, &key)? {
+        if !current || hidden || !retained(step, &mut entry.view, &key)? {
             return Ok(Ok(Landed::Run(false)));
         }
         if (!self.online() && !withheld) || reads.waiting {
@@ -430,8 +432,11 @@ impl Watches {
         !self.online() || self.hosts.scope.landed(key)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Served
-    pub(super) fn refusal(&self, watch: Watch) -> Option<binding::CoreAnswer> {
+    /// docs/spec/runtime/dispatch.yaml, Served; docs/spec/storage/outbox.md, Hidden
+    pub(super) fn refusal(&self, watch: Watch, reads: &Reads) -> Option<binding::CoreAnswer> {
+        if self.hides(&reads.set) {
+            return None;
+        }
         let entry = self.watched.get(&watch)?;
         let held = entry.view.described.as_ref()?.held.as_ref()?;
         let refusal = self.hosts.refusals.get(held.key())?;

@@ -462,7 +462,7 @@ impl Watches {
         match local {
             Own::Local if halved => return Ok(Ok(self.halved(watch))),
             Own::Local => return Ok(Ok(Served::Run(Run::LOCAL))),
-            Own::Not if scoped && let Some(refused) = self.refusal(watch) => {
+            Own::Not if scoped && let Some(refused) = self.refusal(watch, reads) => {
                 return Ok(Err(refused));
             }
             Own::Not | Own::Read => {}
