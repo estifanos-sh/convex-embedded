@@ -59,9 +59,8 @@ pub(super) struct Socket {
     /// other session's core last connected.
     session: u32,
     seated: BTreeMap<u32, u32>,
-    /// Whether each page answer the deployment sends carries its first changed row twice, as the
-    /// live checks' tamper (`packages/embedded/bench/linear/tamper.ts`, `rows`) breaks it, and the
-    /// answers broken so.
+    /// Whether each page answer the deployment sends carries its first changed row twice, which
+    /// the store refuses as a duplicate row, and the answers broken so.
     pub(super) breaks: bool,
     pub(super) tampered: u64,
     /// The sessions whose socket the deployment sends no `Transition` on, as Convex's sync worker

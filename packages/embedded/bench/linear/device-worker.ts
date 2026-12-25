@@ -20,7 +20,6 @@ import { Holds } from "./holds";
 import type { StoreSchema } from "../../src/storage/types";
 import { Fault, Unlanded } from "./fault";
 import { Outage } from "./outage";
-import { Tamper, type Speaks } from "./tamper";
 import type { Asked, Told, Denial } from "./threaded";
 
 const require = createRequire(import.meta.url);
@@ -50,16 +49,6 @@ export interface DeviceWorkerData {
   readonly posts?: boolean;
   /** Whether every download is withheld, each told to the main thread, until it says otherwise. */
   readonly withhold?: boolean;
-  /** The side built against another wire contract from the first connection (`tamper.ts`). */
-  readonly speaks?: Speaks;
-  /** Whether each refusal of a reset reaches the device late (`Tamper.late`). */
-  readonly late?: boolean;
-  /** The marker whose records fail the push calls carrying them (`Tamper.poison`). */
-  readonly poison?: string;
-  /** Whether the calls `poison` fails are refused with a `ConvexError` (`Tamper.throws`). */
-  readonly throws?: boolean;
-  /** The URL upload reservations name instead (`Tamper.uploads`). */
-  readonly uploads?: string;
   /** Counts the `watches` frames posted to the page, its waiters woken at each (`Threaded.posted`). */
   readonly watched?: SharedArrayBuffer;
 }
@@ -141,15 +130,12 @@ class DeviceHost implements ThreadHost {
   private readonly calls: Calls;
   private readonly fault: Fault;
   private readonly unlanding = new Unlanded();
-  private readonly tamper = new Tamper();
   private store: NativeStore | undefined;
   private hosted: object | undefined;
   private readonly native: NativeHost;
   private readonly asked = new Map<number, () => void>();
   private next = 1;
   private tapped: boolean;
-  /** Hands the live socket's device a frame as received, the tamper's `deploy` among them. */
-  private deliver: ((text: string) => Promise<void>) | undefined;
   private readonly allocations = new Allocations();
   private readonly outage: Outage;
   private readonly withheld = new Withheld((told) => this.probe.postMessage(told));
@@ -189,11 +175,6 @@ class DeviceHost implements ThreadHost {
       bundle: data.bundle,
     });
     this.tapped = data.taps !== undefined;
-    this.tamper.speaks = data.speaks ?? null;
-    this.tamper.late = data.late === true;
-    this.tamper.poison = data.poison ?? null;
-    this.tamper.throws = data.throws === true;
-    this.tamper.uploads = data.uploads ?? null;
     this.outage = new Outage(this.tap(new WsDialer()), data.down === true, data.held === true);
     this.performers = {
       dialer: this.outage,
@@ -301,22 +282,6 @@ class DeviceHost implements ThreadHost {
       case "unland":
         this.unlanding.arm(asked.count);
         return this.reply(asked.id, this.unlanding.thrown);
-      case "tamper":
-        this.tamper.breaks = asked.breaks;
-        return this.reply(asked.id, this.tamper.tampered);
-      case "tampered":
-        await this.tamper.reaches(asked.count);
-        return this.reply(asked.id, this.tamper.tampered);
-      case "speaks":
-        this.tamper.speaks = asked.speaks;
-        return this.reply(asked.id, this.tamper.tampered);
-      case "rerun":
-        return this.reply(asked.id, this.tamper.rerun());
-      case "deploy": {
-        const deployed = this.tamper.deploy(asked.answer, asked.reruns);
-        if (deployed !== undefined) await this.deliver?.(deployed);
-        return this.reply(asked.id, this.tamper.tampered);
-      }
       case "online":
         await this.opened.remote.network(asked.online);
         return this.reply(asked.id, null);
@@ -391,10 +356,6 @@ class DeviceHost implements ThreadHost {
     this.probe.postMessage({ id, op: "answer", value } satisfies Told);
   }
 
-  /**
-   * `dialer`'s sockets, each frame handed to the main thread while a check taps them, and each
-   * received frame through the tamper.
-   */
   private heap(): number[] {
     const read: unknown = Reflect.get(Object(this.artifact.module), "heapRead");
     const counts: unknown = typeof read === "function" ? Reflect.apply(read, undefined, []) : [];
@@ -430,6 +391,7 @@ class DeviceHost implements ThreadHost {
     }
   }
 
+  /** `dialer`'s sockets, each frame counted, and handed to the main thread while a check taps them. */
   private tap(dialer: Dialer): Dialer {
     const { taps } = this.data;
     const told = (direction: "sent" | "received", text: string) => {
@@ -439,30 +401,16 @@ class DeviceHost implements ThreadHost {
     };
     return {
       dial: (socket, url, headers, events) => {
-        const withheld: string[] = [];
-        const deliver = async (text: string): Promise<void> => {
-          told("received", text);
-          await events.message(text);
-          this.tamper.delivered(text);
-        };
-        this.deliver = deliver;
         const line = dialer.dial(socket, url, headers, {
           open: () => events.open(),
           gone: (reason, code) => events.gone(reason, code),
-          message: async (received) => {
-            if (this.tamper.lost(received)) {
-              events.gone("the push's answer was lost");
-              line.close(1000, "the push's answer was lost");
-              return;
-            }
-            for (const text of this.tamper.order(this.tamper.frame(received), withheld))
-              await deliver(text);
+          message: async (text) => {
+            told("received", text);
+            await events.message(text);
           },
         });
         return {
-          send: (message) => {
-            const text = this.tamper.sent(message);
-            if (text === undefined) return;
+          send: (text) => {
             told("sent", text);
             line.send(text);
           },
@@ -578,8 +526,6 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
   const addon = text(fields?.addon);
   if (fields?.addon !== undefined && addon === undefined) return undefined;
   const taps = record(fields?.taps);
-  const poison = text(fields?.poison);
-  const uploads = text(fields?.uploads);
   return {
     path,
     bundle,
@@ -592,18 +538,7 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
     ...(fields?.held === true ? { held: true } : {}),
     ...(fields?.posts === true ? { posts: true } : {}),
     ...(fields?.withhold === true ? { withhold: true } : {}),
-    ...(fields?.late === true ? { late: true } : {}),
-    ...(poison === undefined ? {} : { poison }),
-    ...(fields?.throws === true ? { throws: true } : {}),
-    ...(uploads === undefined ? {} : { uploads }),
     ...(fields?.watched instanceof SharedArrayBuffer ? { watched: fields.watched } : {}),
-    ...(fields?.speaks === "device" ||
-    fields?.speaks === "deployment" ||
-    fields?.speaks === "older" ||
-    fields?.speaks === "rotated" ||
-    fields?.speaks === "unstamped"
-      ? { speaks: fields.speaks }
-      : {}),
   };
 }
 

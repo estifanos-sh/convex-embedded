@@ -6,7 +6,6 @@ import { ThreadRunner, type ThreadStart } from "../../src/node/runner";
 import { benchApplication } from "./application";
 import type { ThreadBundle } from "../../src/node/host";
 import type { DeviceWorkerData } from "./device-worker";
-import type { Breaks, Speaks } from "./tamper";
 import type { Recorded } from "../recorded";
 
 /** What the main thread asks the bench's store thread over its probe port. */
@@ -16,20 +15,6 @@ export type Asked =
   /** Arms the bench's fault: every store turn from the next on throws (`fault.ts`). */
   | { readonly op: "fault"; readonly id: number }
   | { readonly op: "unland"; readonly id: number; readonly count: number }
-  /** Arms or disarms the frames' tamper (`tamper.ts`), answered with the frames it altered. */
-  | { readonly op: "tamper"; readonly id: number; readonly breaks: Breaks | null }
-  | { readonly op: "tampered"; readonly id: number; readonly count: number }
-  /** Builds a side against another wire contract, or neither on `null` (`tamper.ts`). */
-  | { readonly op: "speaks"; readonly id: number; readonly speaks: Speaks | null }
-  /** Asks the queries a deploy runs again for the device (`Tamper.rerun`). */
-  | { readonly op: "rerun"; readonly id: number }
-  /** A deploy answering `answer` and `reruns` (`Tamper.deploy`). */
-  | {
-      readonly op: "deploy";
-      readonly id: number;
-      readonly answer: unknown;
-      readonly reruns: { queryId: number; value: unknown }[];
-    }
   /** Hands the core the network's change, as a browser's `online` and `offline` events do. */
   | { readonly op: "online"; readonly id: number; readonly online: boolean }
   /** Withholds every download as `downloads` says, and garbles each upload while `garbles`. */
@@ -95,16 +80,6 @@ export interface Instruments {
    * turns before it are the store's own.
    */
   readonly held?: boolean;
-  /** The side built against another wire contract from the first connection. */
-  readonly speaks?: Speaks;
-  /** Whether each refusal of a reset reaches the device late (`Tamper.late`). */
-  readonly late?: boolean;
-  /** The marker whose records fail the push calls carrying them (`Tamper.poison`). */
-  readonly poison?: string;
-  /** Whether the calls `poison` fails are refused with a `ConvexError` (`Tamper.throws`). */
-  readonly throws?: boolean;
-  /** The URL upload reservations name instead (`Tamper.uploads`). */
-  readonly uploads?: string;
   /** Each upload over a paced uplink: its size and POST, answered to the device after `answered`. */
   readonly posts?: {
     readonly posted: (size: number, post: [number, number]) => void;
@@ -196,8 +171,7 @@ export class Threaded {
     const { port1, port2 } = new MessageChannel();
     this.probe = port1;
     port1.on("message", (told: Told) => void this.told(port1, told));
-    const { taps, posts, speaks, late, poison, throws, uploads, withheld, sent, watched } =
-      this.instruments;
+    const { taps, posts, withheld, sent, watched } = this.instruments;
     const data: DeviceWorkerData = {
       path,
       bundle,
@@ -210,11 +184,6 @@ export class Threaded {
       ...(this.held ? { held: true } : {}),
       ...(posts === undefined ? {} : { posts: true }),
       ...(withheld === undefined && sent === undefined ? {} : { withhold: true }),
-      ...(speaks === undefined ? {} : { speaks }),
-      ...(late === true ? { late } : {}),
-      ...(poison === undefined ? {} : { poison }),
-      ...(throws === true ? { throws } : {}),
-      ...(uploads === undefined ? {} : { uploads }),
       ...(watched === undefined ? {} : { watched }),
     };
     return { data, transfer: [port2] };
