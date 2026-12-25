@@ -223,13 +223,9 @@ export class Page {
     { changes, files }: Answered,
     upTo: bigint,
   ): Promise<Sealed | undefined> {
-    if (
-      changes.some(({ row }) => row.merged.length > 0) ||
-      files.some(({ file }) => file?.served !== undefined)
-    )
-      await bounds.ring();
-    if (!changes.some(({ kind, row }) => kind === "whole" && row.merged.length > 0))
-      return undefined;
+    const sealing = changes.some(({ kind, row }) => kind === "whole" && row.merged.length > 0);
+    if (sealing || files.some(({ file }) => file?.served !== undefined)) await bounds.ring();
+    if (!sealing) return undefined;
     const identity = (await bounds.principal(ctx))?.key;
     const seal = await bounds.caps();
     return { upTo, identity, seal };

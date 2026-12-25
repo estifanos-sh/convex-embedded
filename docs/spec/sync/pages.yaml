@@ -196,9 +196,10 @@ Sealed:
     A page's cursors (`continueCursor`, `splitCursor`, the `cursor` and `endCursor` a page asks) are
     Convex's own, sealed by its `paginate` as on Convex, and the journal is Convex's too: the device
     holds and echoes each opaque, and the read mints no cursor or bound of its own. A page's read
-    calls the component for itself at most once, past its run, and only where its answer returns a
-    row's collaborative field, holds a stored file's URL or spells more than one chunk (Chunked), what its
-    run returned deciding and never an option or a size of its own. That call answers the secret its
+    calls the component for itself at most once, past its run, and only where its answer spells a
+    row's collaborative field (a row it names alone, Known, spells none), holds a stored file's URL
+    or spells more than one chunk (Chunked), what its run returned deciding and never an option or a
+    size of its own. That call answers the secret its
     capabilities and its chunks are sealed under, the stamp's (sync/drift.yaml, Rotated;
     fields/disclosure.yaml, Capability), and refuses a state of another contract (sync/reset.md,
     Refused). Any other page is plain: it reads the application's rows and the pairs of ids their
