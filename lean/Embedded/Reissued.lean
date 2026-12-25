@@ -25,6 +25,13 @@ ways to answer the same record again, its first answer lost:
   transaction left it (`reissued_birth`): the row did not exist before that commit, so no write
   lies between the first answer's bound and it.
 
+The value the transaction left is not always the value the handler's run wrote: a logged list or
+tree inserted with items that carry no `_id` is started by the same transaction, which names its
+items and leaves the row the named value (fields/merge.yaml, Assigned). The receipt keeps the digest
+of the named value. A digest of the run's value keys nothing: its capability answers no follow,
+and the record waiting on it is refused where the first answer's row was sealed over what the row
+stores (`unrendered_renews`, `unrendered_refused`). A field born unstarted is never renamed.
+
 Sealing at the receipt's commit over the row as it stands at the asking, which needs no digest
 kept, is no rule: a write no fold made moves the value and leaves the bound, so it discloses that
 value (`current_newer`).
@@ -51,15 +58,17 @@ structure Cap where
   disclosed : Nat
 deriving DecidableEq, Repr
 
-/-- The insert: its push's snapshot, its commit, the value its transaction left the field, and
-whether that transaction also started the field's head (a held field is born unstarted,
-fields/log.yaml, Born). -/
+/-- The insert: its push's snapshot, its commit, the value the handler's run wrote the field, the
+value its transaction left it, and whether that transaction also started the field's head (a held
+field is born unstarted, fields/log.yaml, Born). Only a started field is renamed. -/
 structure Birth where
   snapshot : Nat
   commit : Nat
+  ran : Nat
   value : Nat
   started : Bool
   before : snapshot < commit
+  bare : started = false → ran = value
 
 /-- The field as the deployment holds it: the value its row stores, how many folds wrote it since
 its birth, the commit of the last (fields/feeds.yaml, Renewed, `at`), whether its inserter may
@@ -115,7 +124,12 @@ def Birth.first (b : Birth) : Cap := { upTo := b.snapshot, disclosed := b.value 
 it keeps. -/
 def Birth.reissued (b : Birth) : Cap := { upTo := b.commit, disclosed := b.value }
 
-/-- The capability the deployment handed before: the asking push's snapshot, the row as it stands. -/
+/-- The receipt's commit over the value the handler's run wrote: a digest taken before the
+transaction named the value. -/
+def Birth.unrendered (b : Birth) : Cap := { upTo := b.commit, disclosed := b.ran }
+
+/-- The capability the deployment handed before: the asking push's snapshot, the row as it
+stands. -/
 def World.asking (w : World) : Cap := { upTo := w.now, disclosed := w.value }
 
 /-- The receipt's commit over the row as it stands: no digest kept. -/
@@ -232,7 +246,25 @@ theorem reissued_fate (b : Birth) (unstarted : b.started = false) (es : List Eve
     (b.world.run es).fate (some b.reissued) page = (b.world.run es).fate (some b.first) page := by
   simp [World.fate, reissued_first b unstarted es]
 
-def born : Birth := { snapshot := 1, commit := 2, value := 5, started := false, before := by decide }
+/-- Sealed over the run's value, a renamed field's capability answers no follow. -/
+theorem unrendered_renews (b : Birth) (renamed : b.ran ≠ b.value) :
+    b.world.follow b.unrendered = .renew := by
+  simp [World.follow, Birth.unrendered, Birth.world, renamed]
+
+/-- And the record waiting on it is refused, where the receipt's digest of the named value applies
+it (`reissued_applies`). -/
+theorem unrendered_refused (b : Birth) (renamed : b.ran ≠ b.value) :
+    b.world.fate (some b.unrendered) false = .refused := by
+  simp [World.fate, unrendered_renews b renamed]
+
+/-- A field born unstarted is sealed over the same value either way. -/
+theorem unrendered_bare (b : Birth) (unstarted : b.started = false) :
+    b.unrendered = b.reissued := by
+  simp [Birth.unrendered, Birth.reissued, b.bare unstarted]
+
+def born : Birth :=
+  { snapshot := 1, commit := 2, ran := 5, value := 5, started := false, before := by decide,
+    bare := by decide }
 
 /-- Sealed at the asking, a removed inserter reads what another writer folded since. -/
 theorem asking_newer :
