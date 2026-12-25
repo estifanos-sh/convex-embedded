@@ -937,6 +937,44 @@ impl Txn<'_> {
         })
     }
 
+    /// docs/spec/sync/keys.yaml, Owed, Moved
+    pub(super) fn run_changed(
+        &self,
+        table: &str,
+    ) -> Result<Vec<crate::types::Changed>, StorageError> {
+        let changed = self.with_run(&mut |run| {
+            Ok(run
+                .rows
+                .iter()
+                .filter(|touched| !touched.fresh && touched.table == table)
+                .map(|touched| crate::types::Changed {
+                    id: touched.id.clone(),
+                    before: value::Object::new(),
+                    after: touched.write().map(|write| write.data.clone()),
+                })
+                .collect::<Vec<_>>())
+        })?;
+        if changed.is_empty() {
+            return Ok(changed);
+        }
+        let runtime = self.store().runtime(table)?;
+        let mut held = Vec::with_capacity(changed.len());
+        for mut row in changed {
+            let Some(doc) = self.documents(&runtime, |documents| documents.read(&row.id))? else {
+                continue;
+            };
+            let data = &runtime.layout.data;
+            let (read, _) = data.object(&row.id, doc.creation_time(), doc.data(), &[])?;
+            if let value::Value::Object(before) =
+                value::Value::decode(&read).map_err(crate::data::unread)?
+            {
+                row.before = before;
+                held.push(row);
+            }
+        }
+        Ok(held)
+    }
+
     pub(super) fn run_delta(&self, table: &str) -> Result<i64, StorageError> {
         self.with_run(&mut |run| Ok(run.delta.get(table).copied().unwrap_or(0)))
     }

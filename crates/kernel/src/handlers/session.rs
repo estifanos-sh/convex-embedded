@@ -878,6 +878,10 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// docs/spec/sync/keys.yaml, Moved
+    #[expect(
+        clippy::set_contains_or_insert,
+        reason = "a row joins only once its check passed"
+    )]
     fn moving(
         &mut self,
         def: &TableDef,
@@ -906,19 +910,13 @@ impl<'a, 'e> Session<'a, 'e> {
             return Ok(());
         }
         self.owing(&def.name, "a write to")?;
-        if !self
-            .state
-            .moved
-            .iter()
-            .any(|(table, row, _)| *table == def.name && row == id)
-        {
+        let row = (def.name.clone(), id.to_owned());
+        if !self.state.removable.contains(&row) {
             self.env
                 .sealer
                 .removable(self.env.store, &def.name, &current)
                 .map_err(Box::new)?;
-            self.state
-                .moved
-                .push((def.name.clone(), id.to_owned(), current));
+            self.state.removable.insert(row);
         }
         Ok(())
     }
@@ -1662,34 +1660,20 @@ impl<'a, 'e> Session<'a, 'e> {
             return Err(mismatch("delete", &table, row.table().unwrap_or_default()));
         }
         self.state.meter.point(&def.name, &id).map_err(authored)?;
-        if self.state.mutation && self.env.sealer.houses(&def.name) {
-            self.state.unhoused.push((def.name.clone(), id.clone()));
-        }
         if self.state.mutation && self.env.sealer.membership(&def.name) {
             self.owing(&table, "a delete from")?;
-            let moved = self
+            if !self
                 .state
-                .moved
-                .iter()
-                .position(|(moved, row, _)| *moved == def.name && *row == id)
-                .map(|at| self.state.moved.swap_remove(at).2);
-            let unmoved = moved.is_none();
-            let before = match moved {
-                Some(before) => Some(before),
-                None => self
-                    .written(&def, &id)?
-                    .map(|before| Value::decode(&before))
-                    .transpose()
-                    .map_err(|refusal| page_fault(&refusal))?,
-            };
-            if let Some(before) = before {
-                if unmoved {
-                    self.env
-                        .sealer
-                        .removable(self.env.store, &def.name, &before)
-                        .map_err(Box::new)?;
-                }
-                self.state.removed.push((def.name.clone(), before));
+                .removable
+                .contains(&(def.name.clone(), id.clone()))
+                && let Some(before) = self.written(&def, &id)?
+            {
+                let before = Value::decode(&before).map_err(|refusal| page_fault(&refusal))?;
+                self.env
+                    .sealer
+                    .removable(self.env.store, &def.name, &before)
+                    .map_err(Box::new)?;
+                self.state.removable.insert((def.name.clone(), id.clone()));
             }
         }
         let write = RunWrite::Delete {

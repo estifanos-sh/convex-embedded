@@ -183,6 +183,14 @@ pub struct OverlayRow {
     pub fields: value::Object,
 }
 
+/// docs/spec/sync/keys.yaml, Owed
+#[derive(Debug, Clone)]
+pub struct Changed {
+    pub id: String,
+    pub before: value::Object,
+    pub after: Option<value::Object>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Overlay {
     pub rows: Vec<OverlayRow>,

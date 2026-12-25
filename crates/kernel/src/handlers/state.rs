@@ -439,12 +439,8 @@ pub(crate) struct State {
     pub(crate) forwarded: bool,
     /// docs/spec/sync/keys.yaml, Added
     pub(crate) members: bool,
-    /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) removed: Vec<(String, Value)>,
-    /// docs/spec/sync/keys.yaml, Gone
-    pub(crate) unhoused: Vec<(String, String)>,
-    /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) moved: Vec<(String, String, Value)>,
+    /// docs/spec/sync/keys.yaml, Generation
+    pub(crate) removable: FxHashSet<(String, String)>,
     /// docs/spec/sync/peers.yaml, Departed
     pub(crate) audienced: Vec<(String, String, Value, bool)>,
     /// docs/spec/fields/sealed.yaml, Opened, Image
@@ -512,9 +508,7 @@ impl State {
             based: false,
             forwarded: false,
             members: false,
-            removed: Vec::new(),
-            unhoused: Vec::new(),
-            moved: Vec::new(),
+            removable: FxHashSet::default(),
             audienced: Vec::new(),
             kept: crate::sealer::Kept::default(),
             device: placement == Placement::Local,

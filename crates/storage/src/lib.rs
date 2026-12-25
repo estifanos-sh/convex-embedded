@@ -285,8 +285,8 @@ pub use store::{
 pub use store::{CALLED, REVISIONS};
 pub use types::push;
 pub use types::{
-    AuthoritativeApplyResult, AuthoritativeRow, Birth, Borne, Bound, Budget, ColValue, ColumnDef,
-    CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, DocumentSize, FieldWrite,
+    AuthoritativeApplyResult, AuthoritativeRow, Birth, Borne, Bound, Budget, Changed, ColValue,
+    ColumnDef, CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, DocumentSize, FieldWrite,
     FileMetadata, FileSeal, FileState, FileStoreInput, Fingerprint, Forwarded, Handed, HeldRow,
     HeldWritten, HostedFile, IdMap, IdMappingContent, IndexDef, JobCompletion, Lease, Locus,
     Membership, MergeFieldDef, MergeFieldKind, MigrationCandidate, MigrationStep, MutationRecord,

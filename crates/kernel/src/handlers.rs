@@ -2018,14 +2018,21 @@ impl Handlers {
                 };
             }
         };
-        // docs/spec/sync/keys.yaml, Trusted
-        let removals = (state.removed.iter())
+        // docs/spec/sync/keys.yaml, Trusted, Owed
+        let unseated = match cx.sealer.unseated(cx.store) {
+            Ok(unseated) => unseated,
+            Err(error) => {
+                failure(cx);
+                return Ran::failed(authored(error));
+            }
+        };
+        let removals = (unseated.removed.iter())
             .map(|(table, before)| (table, before))
-            .chain((state.moved.iter()).map(|(table, _, before)| (table, before)));
+            .chain((unseated.moved.iter()).map(|(table, _, before)| (table, before)));
         for (table, before) in removals {
             if let Err(unsealed) = cx
                 .sealer
-                .signable(cx.store, (table, before), &state.unhoused)
+                .signable(cx.store, (table, before), &unseated.unhoused)
             {
                 failure(cx);
                 return Ran {
@@ -2125,8 +2132,8 @@ impl Handlers {
                 change,
                 scheduled,
                 pushed,
-                removed: std::mem::take(&mut state.removed),
-                moved: std::mem::take(&mut state.moved),
+                removed: unseated.removed,
+                moved: unseated.moved,
                 rendered,
             }),
             value: (!resolved).then_some(value),

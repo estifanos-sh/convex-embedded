@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use binding::{CoreAnswer, Failure, KeysDevice, KeysReport, KeysState};
 use remote::link::room::Resolve;
+use rustc_hash::FxHashSet;
 use seal::Entropy;
 use storage::{EmbeddedStore, FileSeal, KeyringDeleted, KeyringMember, KeyringsHeld, StorageError};
 use value::{Limits, Reader, RowId, Tag, Validator, Value};
@@ -87,6 +88,14 @@ pub(crate) struct Attachment {
     id: String,
     audience: (String, String),
     place: (String, String),
+}
+
+/// docs/spec/sync/keys.yaml, Owed, Gone
+#[derive(Default)]
+pub(crate) struct Unseated {
+    pub(crate) removed: Vec<(String, Value)>,
+    pub(crate) moved: Vec<(String, String, Value)>,
+    pub(crate) unhoused: FxHashSet<(String, String)>,
 }
 
 /// docs/spec/fields/sealed.yaml, Unkeyed
@@ -2519,12 +2528,41 @@ impl Sealer {
         Ok(swaps)
     }
 
+    /// docs/spec/sync/keys.yaml, Owed, Moved, Gone
+    pub(crate) fn unseated(&self, store: &storage::Step<'_>) -> Result<Unseated, StorageError> {
+        let mut unseated = Unseated::default();
+        if self.held.keys().is_none() {
+            return Ok(unseated);
+        }
+        for (table, readers) in &self.readers {
+            for changed in store.run().changed(table)? {
+                let before = Value::Object(changed.before);
+                let Some(after) = changed.after.map(Value::Object) else {
+                    unseated.removed.push((table.clone(), before));
+                    continue;
+                };
+                if readers.moves(&before, &after) {
+                    unseated.moved.push((table.clone(), changed.id, before));
+                }
+            }
+        }
+        if unseated.removed.is_empty() && unseated.moved.is_empty() {
+            return Ok(unseated);
+        }
+        for readers in self.readers.values() {
+            for row in store.run().overlay(&readers.table)?.deleted {
+                unseated.unhoused.insert((readers.table.clone(), row));
+            }
+        }
+        Ok(unseated)
+    }
+
     /// docs/spec/sync/keys.yaml, Trusted
     pub(crate) fn signable(
         &mut self,
         store: &storage::Step<'_>,
         (table, before): (&str, &Value),
-        unhoused: &[(String, String)],
+        unhoused: &FxHashSet<(String, String)>,
     ) -> Result<(), Unsealed> {
         let (Some(readers), Some(keys)) = (self.readers.get(table), self.held.keys_mut()) else {
             return Ok(());
@@ -2533,15 +2571,20 @@ impl Sealer {
             return Ok(());
         };
         // docs/spec/sync/keys.yaml, Gone
-        if (unhoused.iter()).any(|(table, row)| *table == readers.table && row == audience) {
+        if unhoused.contains(&(readers.table.clone(), audience.to_owned())) {
             return Ok(());
         }
         let Some(row) = named(store, &readers.table, audience).map_err(Failure::from)? else {
             return Ok(());
         };
+        // docs/spec/sync/keys.yaml, Rooted
+        let unfiled = value::Minted::decode(&row).is_some()
+            && hosted(store, &readers.table, &row)
+                .map_err(Failure::from)?
+                .is_none();
         let name = (readers.table.clone(), row);
         self.keyed |= keys.met(&name.0, &name.1);
-        match keys.signs_removal(&name, user, self.stance.online()) {
+        match keys.signs_removal(&name, user, self.stance.online(), unfiled) {
             Ok(()) => Ok(()),
             Err(Unopened::Unheld(what)) => Err(Unsealed::from(unheld(&format!(
                 "removing {user} from {}.{} needs {what}",
@@ -2549,11 +2592,6 @@ impl Sealer {
             )))),
             Err(unopened) => Err(unsealed_of(&unopened, &name.0, &name.1)),
         }
-    }
-
-    /// docs/spec/sync/keys.yaml, Gone
-    pub(crate) fn houses(&self, table: &str) -> bool {
-        self.readers.values().any(|readers| readers.table == table)
     }
 
     /// docs/spec/sync/keys.yaml, Generation

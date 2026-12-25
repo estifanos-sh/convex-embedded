@@ -39,6 +39,11 @@ impl Run<'_> {
         self.store.read(|txn| txn.run_overlay(table))
     }
 
+    /// docs/spec/sync/keys.yaml, Owed, Moved
+    pub fn changed(&self, table: &str) -> Result<Vec<crate::types::Changed>, StorageError> {
+        self.store.read(|txn| txn.run_changed(table))
+    }
+
     /// docs/spec/queries/watches.yaml, Rebuilt
     pub fn base(
         &self,
