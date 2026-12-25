@@ -23,9 +23,11 @@ refused one archived with its typed code (`kept_applied`, `kept_refused`); no an
 record neither settled nor held to go again (`delivered_held`), and a resend of an applied record
 is answered as it first was (`resend_answers_first`). A refused run files nothing and its call
 fails with the refusal (`refused_fails`), on which nothing settles: the record goes as its stub,
-and is told refused only on the answer that files it (`failed_pends`). A record fails
-alone at most twice before its replication ends typed, and an ended record goes again only from
-the store's replay or a rotation (`fail_bounded`, `ended_rests`). `step` is a function, so the
+on the session every record goes on, and is told refused only on the answer that files it
+(`failed_pends`). An untyped failure of that stub blames nothing yet: it goes alone, and only a
+stub that fails alone ends replication. So a record fails at most twice, or three times after a
+refusal, before its replication ends typed, and an ended record goes again only from the store's
+replay or a rotation (`fail_bounded`, `ended_rests`). `step` is a function, so the
 outcome is deterministic: one state and one event name one next state and one list of effects.
 -/
 
@@ -138,12 +140,14 @@ inductive Event where
 deriving DecidableEq, Repr
 
 /-- What a record goes as (docs/spec/sync/push.yaml, Refused, Untyped; admission.yaml,
-Asked): itself, its ask, its stub naming its call's failure and the refusal it is refused with, or
-its stub past the argument bound. -/
+Asked): itself, its ask, its stub naming the refusal it is refused with (`unfiled` after its call
+failed with that refusal, `stub` sent alone after an untyped failure), or its stub past the argument
+bound. -/
 inductive Entry where
   | pushed
   | asked
   | stub (r : Refusal)
+  | unfiled (r : Refusal)
   | oversize
   /-- Itself, prepared first (fields/log.yaml, Hold). -/
   | prepared
@@ -158,8 +162,11 @@ deriving DecidableEq, Repr
 
 inductive State where
   | queued
-  /-- To go as its stub naming its call's failure, refused `r`. -/
+  /-- To go alone as its stub, refused `r`, after an untyped failure. -/
   | stub (r : Refusal)
+  /-- Its call failed with `r`, which nothing has filed: to go as its stub, on the ordinary
+  session. -/
+  | unfiled (r : Refusal)
   /-- On the wire as `entry`. -/
   | wire (entry : Entry) (w : Wire)
   | applied (v : Verdict)
@@ -202,8 +209,10 @@ inductive Effect where
   | unbind
   | unask
   | forget
-  /-- It goes as its stub naming its call's failure. -/
+  /-- It goes alone as its stub. -/
   | stubbed
+  /-- It goes as its stub, on the ordinary session. -/
+  | files
   /-- It goes as its ask. -/
   | asks
   /-- It goes as its stub past the argument bound. -/
@@ -244,6 +253,7 @@ def admitted : Entry → Admit → State × List Effect
   | .pushed, .next => (.wire .pushed .live, [.admitted])
   | .prepared, .next => (.wire .prepared .live, [.admitted])
   | .stub r, .next => (.wire (.stub r) (.answered (.refused r.code)), [.refuse r.code])
+  | .unfiled r, .next => (.wire (.unfiled r) (.answered (.refused r.code)), [.refuse r.code])
   | .oversize, .next =>
     (.wire .oversize (.answered (.refused .inadmissible)), [.refuse .inadmissible])
 
@@ -263,7 +273,7 @@ def delivered (gap : Bool) : Entry → Answer → State × List Effect
   | _, .refused .reclaimed | _, .acked => (.refused .reclaimed, [.archive .reclaimed, .reclaim])
   | _, .refused c => (.refused c, [.archive c])
   -- Nothing is filed yet, so nothing is told: the record goes as its stub, which files it.
-  | _, .failed r => (.stub r, [.stubbed])
+  | _, .failed r => (.unfiled r, [.files])
   | .asked, .outOfOrder | .asked, .clock | .asked, .unbound => (.queued, [.unask, .resend])
   | _, .outOfOrder => match gap with
     | true => (.forgotten, [.forget])
@@ -277,6 +287,7 @@ def step : State → Event → State × List Effect
   | .queued, .send => (.wire .pushed .sent, [.push])
   | .queued, .ask => (.wire .asked .sent, [.asks])
   | .stub r, .send | .stub r, .ask => (.wire (.stub r) .sent, [.stubbed])
+  | .unfiled r, .send | .unfiled r, .ask => (.wire (.unfiled r) .sent, [.files])
   | .prepared, .send | .prepared, .ask => (.wire .prepared .sent, [.prepares])
   | .wire .pushed .sent, .past => (.wire .oversize .sent, [.oversize])
   | .wire entry .sent, .admit a => admitted entry a
@@ -287,14 +298,16 @@ def step : State → Event → State × List Effect
   | .wire entry (.answered a), .deliver gap => delivered gap entry a
   | .wire entry (.answered _), .lose => (.wire entry .sent, [])
   | .wire (.stub _) _, .fail => (.ended, [.end_])
+  | .wire (.unfiled r) _, .fail => (.stub r, [.stubbed])
   | .wire _ _, .fail => (.stub .rejected, [.stubbed])
   | .wire (.stub r) _, .close => (.stub r, [])
+  | .wire (.unfiled r) _, .close => (.unfiled r, [])
   | .wire .prepared _, .close => (.prepared, [])
   | .wire _ _, .close => (.queued, [])
-  | .queued, .replay | .stub _, .replay | .wire _ _, .replay | .forgotten, .replay
-  | .ended, .replay | .prepared, .replay => (.queued, [.replayed])
-  | .queued, .rotate | .stub _, .rotate | .ended, .rotate | .prepared, .rotate =>
-    (.queued, [.renamed])
+  | .queued, .replay | .stub _, .replay | .unfiled _, .replay | .wire _ _, .replay
+  | .forgotten, .replay | .ended, .replay | .prepared, .replay => (.queued, [.replayed])
+  | .queued, .rotate | .stub _, .rotate | .unfiled _, .rotate | .ended, .rotate
+  | .prepared, .rotate => (.queued, [.renamed])
   | s, _ => (s, [])
 
 /-! ## Laws -/
@@ -319,7 +332,7 @@ theorem settles_by_delivery (s : State) (e : Event) (h : s.final = false)
     ∃ entry a gap, s = .wire entry (.answered a) ∧ e = .deliver gap := by
   cases s with
   | applied _ | refused _ => simp [State.final] at h
-  | queued | stub _ | forgotten | ended | prepared =>
+  | queued | stub _ | unfiled _ | forgotten | ended | prepared =>
     cases e <;> (try rename_i b; cases b) <;> simp_all [step, State.final]
   | wire entry w =>
     cases w with
@@ -364,7 +377,7 @@ waits on its store's replay, or goes again prepared first. -/
 theorem delivered_held (gap : Bool) (entry : Entry) (a : Answer) :
     (delivered gap entry a).1.final = true ∨ (delivered gap entry a).1 = .queued ∨
       (delivered gap entry a).1 = .forgotten ∨ (delivered gap entry a).1 = .prepared ∨
-      ∃ r, (delivered gap entry a).1 = .stub r := by
+      ∃ r, (delivered gap entry a).1 = .unfiled r := by
   cases entry <;> cases a <;> (try rename_i c; cases c) <;> cases gap <;>
     simp [delivered, State.final]
 
@@ -405,16 +418,17 @@ theorem refused_fails (r : Ran) (h : ∀ v, r ≠ .wrote v) :
 its stub is answered, so a store that restarts before then has told nothing, runs the record
 again, and meets no state of its own to keep. -/
 theorem failed_pends (gap : Bool) (entry : Entry) (r : Refusal) :
-    delivered gap entry (.failed r) = (.stub r, [.stubbed]) ∧
-      step (.stub r) .replay = (.queued, [.replayed]) := by
+    delivered gap entry (.failed r) = (.unfiled r, [.files]) ∧
+      step (.unfiled r) .replay = (.queued, [.replayed]) := by
   cases entry <;> exact ⟨rfl, rfl⟩
 
-/-- A record fails alone at most twice before its replication ends typed: once as itself, its
-stub taking its place, once as its stub. -/
-theorem fail_bounded (w w' : Wire) (r' : Refusal) :
+/-- An untyped failure ends nothing until the record's stub has gone alone: a record sent whole, or
+the stub of a typed refusal, goes alone as its stub first, which keeps the refusal. -/
+theorem fail_bounded (w w' w'' : Wire) (r' r'' : Refusal) :
     step (.wire .pushed w) .fail = (.stub .rejected, [.stubbed]) ∧
-      step (.wire (.stub r') w') .fail = (.ended, [.end_]) := by
-  refine ⟨?_, ?_⟩ <;> cases w <;> cases w' <;> rfl
+      step (.wire (.unfiled r') w') .fail = (.stub r', [.stubbed]) ∧
+      step (.wire (.stub r'') w'') .fail = (.ended, [.end_]) := by
+  refine ⟨?_, ?_, ?_⟩ <;> cases w <;> cases w' <;> cases w'' <;> rfl
 
 /-- An ended record goes again only when its store replays it or its replica rotates. -/
 theorem ended_rests (e : Event) (h : e ≠ .replay) (h' : e ≠ .rotate) : step .ended e = (.ended, []) := by

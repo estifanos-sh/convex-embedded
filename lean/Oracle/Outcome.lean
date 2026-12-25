@@ -19,8 +19,7 @@ The trace: `domain`, `seed`, `n` and `ops`, each `["send", r]`, `["ask", r]`, `[
 `["admit", r, admit]` (`admit` one of `unbound`, `after`, `retired`, `taken`, `past`, `behind`,
 `sealed`, `next` or a receipt's outcome `merge`, `head`, `none`, `rejected`, `limitExceeded`),
 `["ran", r, run]` (`merge`, `head`, `none`, `threw`, `oversized`, `limit`), `["deliver", r, gap]`,
-`["stale", r]`, `["lose", r]`, `["fail", r]`, `["refused", r, refusal]`
-(`refusal` `rejected` or `limitExceeded`), `["close", r]`,
+`["stale", r]`, `["lose", r]`, `["fail", r]`, `["close", r]`,
 `["replay", r]` or `["rotate", r]`.
 -/
 
@@ -57,12 +56,14 @@ def entryJson : Entry → Json
   | .pushed => "pushed"
   | .asked => "asked"
   | .stub r => Json.arr #["stub", refusalJson r]
+  | .unfiled r => Json.arr #["unfiled", refusalJson r]
   | .oversize => "oversize"
   | .prepared => "prepared"
 
 def stateJson : State → Json
   | .queued => "queued"
   | .stub r => Json.arr #["stub", refusalJson r]
+  | .unfiled r => Json.arr #["unfiled", refusalJson r]
   | .wire x .sent => Json.arr #["sent", entryJson x]
   | .wire x .live => Json.arr #["live", entryJson x]
   | .wire x (.answered a) => Json.arr #["answered", entryJson x, answerJson a]
@@ -90,6 +91,7 @@ def effectJson : Effect → Json
   | .unask => "unask"
   | .forget => "forget"
   | .stubbed => "stub"
+  | .files => "file"
   | .asks => "ask"
   | .oversize => "oversize"
   | .prepare => "prepare"
@@ -247,7 +249,7 @@ def Gen.event (g : Gen) (s : State) : Gen × Event :=
   | .queued =>
     if r < 80 then (g, .send) else if r < 92 then (g, .ask)
     else if r < 96 then (g, .replay) else (g, .rotate)
-  | .stub _ => if r < 84 then (g, .send) else if r < 94 then (g, .ask) else (g, .replay)
+  | .stub _ | .unfiled _ => if r < 84 then (g, .send) else if r < 94 then (g, .ask) else (g, .replay)
   | .wire _ .sent =>
     if r < 11 then (g, .past)
     else if r < 82 then g.admit
