@@ -16,11 +16,9 @@
 //! reported beside it, and no conflict between two devices' pushes into disjoint rows or a push and a job.
 //!
 //! The push's own shape (owner rulings 12-10 and 12-11, LDG-2512; 1210-pushspeed §3.1): the
-//! endpoint's own code makes one nested call, its one crossing into the component, `fields:push`,
-//! which runs each record in a step of its own, a call of the application's run counted apart a
-//! record with the bytes it carries and the documents it reads and writes
-//! (docs/spec/fields/log.yaml, Hold). A component function's other nested calls are not the
-//! push's. The component
+//! endpoint's own code makes one nested call, its one crossing into the component, `fields:push`
+//! (docs/spec/fields/log.yaml, Hold), the application's run being the call itself. A component
+//! function's other nested calls are not the push's. The component
 //! causes no conflict plain Convex would not (owner ruling 12-11): none on its tables and none
 //! from its reads of the application's; the push's own write of its row is exempt, for two
 //! plain patches of one row conflict alike (principles.Convex). Each call's user and system time is the
@@ -134,10 +132,6 @@ struct Pushed {
     crossed: BTreeMap<String, u64>,
     /// Whether every push crossed once, into [`CROSSING`].
     once: bool,
-    /// Every push's steps of the application's run: calls, bytes, documents read and written.
-    stepped: [u64; 4],
-    /// Whether every push stepped the run once a record it answered.
-    stepping: bool,
     read: u64,
     written: u64,
     tabled: BTreeMap<String, BTreeMap<String, u64>>,
@@ -188,12 +182,10 @@ fn summed(by: &serde_json::Value) -> u64 {
 }
 
 /// The nested calls a push's own code made: every call, less those a component function made of
-/// its own and its records' steps, the application's runs of each record through its transport.
+/// its own.
 fn own(push: &serde_json::Value) -> u64 {
     let inner = summed(&push["components"]).saturating_sub(summed(&push["crossed"]));
-    count(push, "calls")
-        .saturating_sub(inner)
-        .saturating_sub(count(&push["stepped"], "calls"))
+    count(push, "calls").saturating_sub(inner)
 }
 
 /// The most nested calls a push's own code made, the most crossings one made, and every push's
@@ -513,14 +505,9 @@ fn pushed(
             pushes: u64::try_from(pushes.len()).unwrap_or(u64::MAX),
             calls: pushes
                 .iter()
-                .map(|push| count(push, "calls").saturating_sub(count(&push["stepped"], "calls")))
+                .map(|push| count(push, "calls"))
                 .max()
                 .unwrap_or(0),
-            stepped: ["calls", "bytes", "read", "written"]
-                .map(|key| pushes.iter().map(|push| count(&push["stepped"], key)).sum()),
-            stepping: pushes
-                .iter()
-                .all(|push| count(&push["stepped"], "calls") == count(push, "answered")),
             own,
             crossings,
             crossed,
@@ -656,16 +643,15 @@ fn per(count: u64, of: u64) -> f64 {
     ratio
 }
 
-const GATES: [&str; 13] = [
+const GATES: [&str; 12] = [
     "a keystroke push makes one component call, fields:push, at depths 1, 19 and 1000",
     "a keystroke push's own code makes one nested call, fields:push, at depths 1, 19 and 1000",
     "a warm push reads and writes at most each table's floor at depths 1, 19 and 1000: notes 2 and 1 a record answered, and 1 and 1 more where the call ends before its last record, admissions 2 and 1, receipts 0 and 1, chunkHeads 2 and 1, contracts 1 and 0, any other table none",
-    "a held warm push makes at most five nested calls besides its records' steps, its one view among them, at depths 1, 19 and 1000",
+    "a held warm push makes at most five nested calls, its one view among them, at depths 1, 19 and 1000",
     "two devices' pushes into disjoint rows meet no write conflict with each other or a job at depths 1, 19 and 1000",
     "every keystroke of both devices settles at depths 1, 19 and 1000",
     "a replica's first push writes its admission row once, an insert, and reads none of it",
     "a replica's first push reads at most a warm push's documents and writes at most theirs and its ancestry row",
-    "a push steps the application's run once a record it answers, at depths 1, 19 and 1000",
     "a warm push names its writer's answers acknowledged through at most two records before its own where the sync thread returns each fence before the next settlement, at depths 1, 19 and 1000",
     "a push behind another in its burst names acknowledged no answer settled after its fence began, at depths 1, 19 and 1000",
     "no push leaves while the sync thread holds every fence, at depths 1, 19 and 1000",
@@ -701,12 +687,6 @@ fn judged(pushed: &Pushed, warm: &Pushed) -> [bool; GATES.len()] {
             "most calls a push": pushed.calls,
             "most own calls a push": pushed.own,
             "most crossings a push": pushed.crossings,
-            "steps a record": {
-                "calls": (per(pushed.stepped[0], pushed.answered) * 10.0).round() / 10.0,
-                "bytes": (per(pushed.stepped[1], pushed.answered) * 10.0).round() / 10.0,
-                "read": (per(pushed.stepped[2], pushed.answered) * 10.0).round() / 10.0,
-                "written": (per(pushed.stepped[3], pushed.answered) * 10.0).round() / 10.0,
-            },
             "crossings by name a push": pushed.crossed.iter().map(|(name, calls)| (name.clone(), (per(*calls, pushed.pushes) * 10.0).round() / 10.0)).collect::<BTreeMap<_, _>>(),
             "read a keystroke": (read * 10.0).round() / 10.0,
             "written a keystroke": (written * 10.0).round() / 10.0,
@@ -739,7 +719,6 @@ fn judged(pushed: &Pushed, warm: &Pushed) -> [bool; GATES.len()] {
         settled,
         inserted,
         once,
-        pushed.stepping,
         pushed.lag <= u64::try_from(NAMED).unwrap_or(0),
         pushed.overnamed == 0,
         pushed.held.0 == 0,
