@@ -10414,7 +10414,7 @@ impl Rooms {
                 let row = made.row.as_ref().and_then(Value::as_str);
                 let parted = !held
                     && made.made.as_ref().is_some_and(|by| {
-                        !self.own(by.by) && credits.inserted(by.by, row) || self.ousted(by.by)
+                        (!self.own(by.by) || self.ousted(by.by)) && credits.inserted(by.by, row)
                     });
                 // A split of a block removed elsewhere is refused, and its device keeps the
                 // refusal of both rows it wrote (docs/spec/mutations/revisions.yaml, Archive).
