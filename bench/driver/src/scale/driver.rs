@@ -1351,6 +1351,9 @@ impl Deployment {
     /// A handler's refusal of a page's run.
     pub const REFUSED: &'static str = r#"{"refused":"no","code":"EMBEDDED_INVALID_ARGUMENT"}"#;
 
+    /// A page's answer the deployment withholds (docs/spec/sync/pages.yaml, Withheld).
+    pub const WITHHELD: &'static str = r#"{"withheld":"no","code":"EMBEDDED_FORBIDDEN"}"#;
+
     fn results(tick: &remote::RemoteTick) -> usize {
         tick.events
             .iter()

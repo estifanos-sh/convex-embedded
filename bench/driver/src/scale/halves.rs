@@ -48,17 +48,21 @@ struct Split {
     unclean: [u64; 2],
 }
 
+/// The rows page 0 asks for; page `id` asks for `id` more.
+const PAGE: u32 = 64;
+
 pub(super) fn row(at: usize) -> String {
     format!("r{at}")
 }
 
-/// The list's arguments as the page `id` of a paginated watch asks them: one query, so every
-/// page's but its `paginationOpts` are the same (docs/spec/sync/remote.yaml, Opened).
+/// The list's arguments as the page `id` of a paginated watch asks them: one pagination, so every
+/// page's but its `paginationOpts` are the same, and those name one `id`
+/// (docs/spec/sync/remote.yaml, Later). The pages differ by the rows they ask for.
 pub(super) fn args(id: u32) -> Value {
     let mut pagination = Object::new();
-    pagination.insert("numItems", Value::Float64(64.0));
+    pagination.insert("numItems", Value::Float64(f64::from(PAGE + id)));
     pagination.insert("cursor", Value::Null);
-    pagination.insert("id", Value::Float64(f64::from(id)));
+    pagination.insert("id", Value::Float64(0.0));
     let mut args = Object::new();
     args.insert("n", Value::Float64(0.0));
     args.insert("paginationOpts", Value::Object(pagination));
@@ -138,9 +142,9 @@ pub(super) fn answer(
 
 /// The page id a read asks as, and the fingerprints it names.
 fn asked(request: &serde_json::Value) -> (u64, BTreeSet<[u8; 8]>) {
-    let id = request["args"]["paginationOpts"]["id"]
+    let id = request["args"]["paginationOpts"]["numItems"]
         .as_u64()
-        .unwrap_or(0);
+        .map_or(0, |rows| rows.saturating_sub(u64::from(PAGE)));
     let known = request["known"]["$bytes"]
         .as_str()
         .map_or_else(Vec::new, unbase64)

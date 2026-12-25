@@ -8,6 +8,8 @@ use value::Value;
 use super::scope::Key;
 
 const PAGINATION: &str = "paginationOpts";
+/// docs/spec/sync/remote.yaml, Positioned
+pub(super) const CURSOR: &str = "/paginationOpts/cursor";
 
 /// docs/spec/sync/remote.yaml, Later
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -19,11 +21,15 @@ impl List {
         let mut hash = value::Hasher::new(value::Domain::SUBSCRIPTION_KEY);
         hash.bytes(function.as_bytes());
         if let Value::Object(args) = args {
-            let paged = usize::from(args.contains_key(PAGINATION));
+            let pagination = args.get(PAGINATION);
+            let paged = usize::from(pagination.is_some());
             hash.fixed(&[2, u8::from(paged == 1)]).object(
                 args.len() - paged,
                 &mut args.iter().filter(|(name, _)| *name != PAGINATION),
             );
+            if let Some(id) = pagination.and_then(|pagination| pagination.get("id")) {
+                hash.fixed(&[4]).value(id);
+            }
         } else {
             hash.fixed(&[3]).value(args);
         }
@@ -104,6 +110,9 @@ pub(super) struct Ledger {
     lists: BTreeMap<List, Dues>,
     later: BTreeMap<Key, Later>,
     wanted: BTreeMap<Place, BTreeSet<Key>>,
+    /// docs/spec/sync/remote.yaml, Strayed
+    sent: BTreeMap<Key, Place>,
+    sends: BTreeMap<Place, BTreeSet<Key>>,
     new: BTreeSet<Key>,
     alone: BTreeSet<List>,
     spent: BTreeSet<List>,
@@ -242,15 +251,59 @@ impl Ledger {
         !(self.new.is_empty() && self.alone.is_empty() && self.spent.is_empty())
     }
 
-    /// docs/spec/sync/remote.yaml, Later
-    pub(super) fn reach(&mut self, place: &Place) -> BTreeSet<Key> {
+    /// docs/spec/sync/remote.yaml, Later, Orphaned
+    pub(super) fn reach(&mut self, place: &Place, holds: bool) -> BTreeSet<Key> {
         #[cfg(feature = "counters")]
         crate::LATER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let keys = self.wanted.get(place).cloned().unwrap_or_default();
+        let mut keys = self.wanted.get(place).cloned().unwrap_or_default();
+        if !holds {
+            keys.retain(|key| !self.refused(key));
+        }
         for key in &keys {
             self.leave(key);
         }
         keys
+    }
+
+    /// docs/spec/sync/remote.yaml, Orphaned
+    pub(super) fn refused(&self, key: &Key) -> bool {
+        matches!(
+            self.later.get(key),
+            Some(Later {
+                stage: Stage::Refused,
+                ..
+            })
+        )
+    }
+
+    /// docs/spec/sync/remote.yaml, Strayed
+    pub(super) fn send(&mut self, key: &Key, to: Option<Place>) {
+        if self.sent.get(key) == to.as_ref() {
+            return;
+        }
+        let was = match to {
+            Some(to) => {
+                self.sends
+                    .entry(to.clone())
+                    .or_default()
+                    .insert(key.clone());
+                self.sent.insert(key.clone(), to)
+            }
+            None => self.sent.remove(key),
+        };
+        if let Some(was) = was
+            && let Some(keys) = self.sends.get_mut(&was)
+        {
+            keys.remove(key);
+            if keys.is_empty() {
+                self.sends.remove(&was);
+            }
+        }
+    }
+
+    /// docs/spec/sync/remote.yaml, Strayed
+    pub(super) fn sent(&self, place: &Place) -> Option<&BTreeSet<Key>> {
+        self.sends.get(place)
     }
 
     /// docs/spec/sync/remote.yaml, Later

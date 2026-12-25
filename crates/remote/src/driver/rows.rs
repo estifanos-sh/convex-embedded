@@ -6,7 +6,7 @@ use std::num::NonZeroU64;
 use std::ops::Bound;
 use std::sync::Arc;
 
-use super::ledger::{Endpoint, Ledger, List, Obligation, Place};
+use super::ledger::{CURSOR, Endpoint, Ledger, List, Obligation, Place};
 use super::prints::Prints;
 use super::{
     RemoteSubscription,
@@ -804,6 +804,21 @@ impl HeldPage {
             .as_ref()
             .map(|end| (end.cursor.as_str(), end.last.as_deref()))
     }
+
+    /// docs/spec/sync/remote.yaml, Strayed
+    fn sent(&self) -> Option<Place> {
+        let cursor = self.args().pointer(CURSOR)?.as_str()?;
+        Some((self.list(), Endpoint::End(cursor.to_owned())))
+    }
+
+    /// docs/spec/sync/remote.yaml, Strayed
+    fn stops(&self) -> Option<Place> {
+        let stops = (
+            self.list(),
+            Endpoint::End(self.end.as_deref()?.cursor.clone()),
+        );
+        (self.sent().as_ref() != Some(&stops)).then_some(stops)
+    }
 }
 
 /// docs/spec/sync/remote.yaml, Positioned
@@ -1099,6 +1114,10 @@ pub(crate) struct RowsLane {
     ends: BTreeSet<(Place, Arc<str>)>,
     /// docs/spec/sync/pages.yaml, Lent
     splits: BTreeSet<(Place, Arc<str>)>,
+    /// docs/spec/sync/remote.yaml, Strayed
+    left: BTreeSet<Place>,
+    strays: Vec<(Key, Place)>,
+    astray: BTreeSet<Key>,
     /// docs/spec/sync/remote.yaml, Refusals
     rereading: BTreeSet<(Key, String)>,
     /// docs/spec/sync/remote.yaml, Restored
@@ -1309,9 +1328,13 @@ impl RowsLane {
             self.pend(&page.scope, true);
         }
         let list = page.list();
+        let holds = self.holds(&page).is_some();
+        if self.subscribed.contains(&page.scope) {
+            self.ledger.send(&page.scope, page.sent());
+        }
         for end in page.end.iter().flat_map(|end| end.places()) {
             let place = (list, end);
-            self.reach(&place);
+            self.reach(&place, holds);
             self.ends.insert((place, Arc::clone(&page_id)));
         }
         for split in page.splits() {
@@ -1396,9 +1419,26 @@ impl RowsLane {
         Ok(())
     }
 
+    /// docs/spec/sync/remote.yaml, Strayed
+    fn holds(&self, page: &HeldPage) -> Option<Place> {
+        page.stops()
+            .filter(|_| self.subscribed.contains(&page.scope))
+    }
+
+    /// docs/spec/sync/remote.yaml, Strayed
+    fn met(&self, place: &Place) -> bool {
+        Self::marked(&self.ends, place.clone())
+            .filter_map(|page_id| self.pages.get(page_id))
+            .any(|page| {
+                #[cfg(feature = "counters")]
+                crate::LATER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.holds(page).is_some()
+            })
+    }
+
     /// docs/spec/sync/remote.yaml, Later
-    fn reach(&mut self, place: &Place) {
-        for key in self.ledger.reach(place) {
+    fn reach(&mut self, place: &Place, holds: bool) {
+        for key in self.ledger.reach(place, holds) {
             if self.back(&key) == Some(Mark::Orphaned) {
                 self.mark(&key, Mark::Reasked, true);
             }
@@ -1887,6 +1927,8 @@ impl RowsLane {
             self.opening.remove(key);
             self.front.remove(key);
             self.ledger.leave(key);
+            self.ledger.send(key, None);
+            self.astray.remove(key);
             self.unreread(key);
             self.repinning.remove(key);
             session.ops.journaled(key, None);
@@ -2018,6 +2060,21 @@ impl RowsLane {
             .collect();
         for page_id in awake {
             self.reseat(names, &page_id);
+            // docs/spec/sync/remote.yaml, Strayed
+            let Some(page) = self.pages.get(&page_id) else {
+                continue;
+            };
+            let sent = page.sent();
+            let held: Vec<Place> = self
+                .holds(page)
+                .iter()
+                .flat_map(|_| page.end.iter().flat_map(|end| end.places()))
+                .map(|end| (page.list(), end))
+                .collect();
+            self.ledger.send(key, sent);
+            for place in held {
+                self.reach(&place, true);
+            }
         }
         Ok(())
     }
@@ -2092,6 +2149,11 @@ impl RowsLane {
             self.pend(&held.scope, false);
         }
         let list = held.list();
+        if let Some(stopped) = self.holds(held)
+            && self.ledger.sent(&stopped).is_some()
+        {
+            self.left.insert(stopped);
+        }
         for end in held.end.iter().flat_map(|end| end.places()) {
             self.ends.remove(&((list, end), Arc::clone(page_id)));
         }
@@ -2116,8 +2178,15 @@ impl RowsLane {
         let mut args = subscription.pull_args.clone();
         let list = List::of(&subscription.pull_fn, &args);
         let found = |place: Place| {
-            Self::marked(&self.ends, place)
-                .find_map(|page_id| self.pages.get(page_id)?.end.as_deref())
+            let ends = || {
+                Self::marked(&self.ends, place.clone())
+                    .filter_map(|page_id| self.pages.get(page_id))
+            };
+            ends()
+                .find(|page| self.holds(page).is_some())
+                .or_else(|| ends().next())?
+                .end
+                .as_deref()
         };
         if let Some(cursor) = &subscription.cursor {
             let Some(row) = cursor.boundary.get("rowId").and_then(Value::as_str) else {
@@ -2133,10 +2202,7 @@ impl RowsLane {
             *slot = Value::String(end.cursor.clone());
             return Start::After { args };
         }
-        let Some(hosted) = args
-            .pointer("/paginationOpts/cursor")
-            .and_then(Value::as_str)
-        else {
+        let Some(hosted) = args.pointer(CURSOR).and_then(Value::as_str) else {
             return Start::First;
         };
         let wants = (list, Endpoint::End(hosted.to_owned()));
@@ -2289,6 +2355,7 @@ impl RowsLane {
     ) -> RemoteResult<()> {
         let page_id = self.page_key(page_id);
         let unit = self.discarded(session, names, pulls, &page_id)?;
+        self.stray(session, names, pulls)?;
         self.stage(session, names, pulls, &mut unit.into_iter())
     }
 
@@ -2364,6 +2431,7 @@ impl RowsLane {
                 self.untaken(names, &page_id, generation);
             }
         }
+        self.stray(session, names, pulls)?;
         self.stage(session, names, pulls, &mut unit.into_iter())
     }
 
@@ -2858,6 +2926,7 @@ impl RowsLane {
         paused: bool,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
+        self.stray(session, names, pulls)?;
         if !paused {
             self.recover(session, names, pulls, tick)?;
         }
@@ -2877,7 +2946,7 @@ impl RowsLane {
                     self.restore(session, names, pulls)?;
                     self.owed = false;
                     self.repin(session, names, pulls);
-                    self.supersede(pulls);
+                    self.stray(session, names, pulls)?;
                     self.reopening = false;
                     self.pass = Pass::Reconcile(Stage::Begin);
                 }
@@ -3169,6 +3238,7 @@ impl RowsLane {
             journal: None,
         };
         let mut held = held;
+        self.ledger.send(key, held.sent());
         let spent = self
             .standings
             .get_mut(key)
@@ -3514,6 +3584,13 @@ impl RowsLane {
                     tick,
                 );
             }
+            // docs/spec/sync/remote.yaml, Strayed
+            Then::Open { open, .. } if self.astray.remove(&open.scope) => {
+                self.unstand(session, standing);
+                let scope = open.scope.clone();
+                open.release(names);
+                self.reopen(scope);
+            }
             Then::Open { open, .. } => {
                 // docs/spec/sync/reset.md, Unanswered
                 if code.as_deref() != Some("EMBEDDED_PROTOCOL_MISMATCH") {
@@ -3688,6 +3765,12 @@ impl RowsLane {
     ) -> Vec<(PageAnswer, HeldPage)> {
         // docs/spec/sync/pages.yaml, Lent
         let lent = std::mem::take(&mut held.prints);
+        // docs/spec/sync/remote.yaml, Strayed
+        if self.astray.remove(&held.scope) {
+            lent.release(names);
+            self.reopen(held.scope);
+            return Vec::new();
+        }
         if let Some(PageAnswer::Withheld {
             refused,
             code,
@@ -3853,11 +3936,7 @@ impl RowsLane {
             let Some(subscription) = pulls.scope.get(&key) else {
                 continue;
             };
-            let pages = self
-                .entry_pages(&key)
-                .map(|(_, page_id)| Arc::clone(page_id))
-                .collect::<Vec<_>>();
-            if pages.is_empty() {
+            if self.entry_pages(&key).next().is_none() {
                 // docs/spec/queries/pagination.yaml, Repin
                 if self.opens(&key) {
                     opening.push(key);
@@ -3878,17 +3957,26 @@ impl RowsLane {
                 self.pins.insert(key, wanted);
                 continue;
             }
-            self.unreread(&key);
-            session.ops.journaled(&key, None);
-            for page_id in pages {
-                if let Some(page) = self.forget(&page_id) {
-                    page.release(names);
-                }
-                self.superseding.push(Self::key(&page_id));
-                self.superseded.push(Self::key(&page_id));
-            }
+            self.unhold(session, names, &key);
         }
         self.repinning.extend(opening);
+    }
+
+    /// docs/spec/sync/remote.yaml, Opened, Strayed
+    fn unhold(&mut self, session: &mut Session, names: &mut dyn Namer, key: &Key) {
+        self.unreread(key);
+        session.ops.journaled(key, None);
+        let pages = self
+            .entry_pages(key)
+            .map(|(_, page_id)| Arc::clone(page_id))
+            .collect::<Vec<_>>();
+        for page_id in pages {
+            if let Some(page) = self.forget(&page_id) {
+                page.release(names);
+            }
+            self.superseding.push(Self::key(&page_id));
+            self.superseded.push(Self::key(&page_id));
+        }
     }
 
     /// docs/spec/sync/remote.yaml, Opened
@@ -5241,6 +5329,7 @@ impl RowsLane {
         let subscription = pulls.scope.get(key)?;
         (self.entry_pages(key).next().is_none()
             && !self.opens(key)
+            && !self.ledger.refused(key)
             && self
                 .standings
                 .get(key)
@@ -5255,9 +5344,61 @@ impl RowsLane {
         pulls: &mut PullLane,
         key: &Key,
     ) -> RemoteResult<()> {
-        if self.mark(key, Mark::Orphaned, true) {
+        let marks = self
+            .standings
+            .get(key)
+            .is_some_and(|standing| !matches!(standing.back, Some(Mark::Invalid | Mark::Orphaned)));
+        if marks {
             Self::orphan(session, pulls, key)?;
+            self.mark(key, Mark::Orphaned, true);
             self.refusals.insert(key.clone(), Some(Refused::cursor()));
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/remote.yaml, Strayed
+    fn stray(
+        &mut self,
+        session: &mut Session,
+        names: &mut dyn Namer,
+        pulls: &mut PullLane,
+    ) -> RemoteResult<()> {
+        while let Some(place) = self.left.pop_first() {
+            if self.met(&place) {
+                continue;
+            }
+            let keys = self.ledger.sent(&place).cloned().unwrap_or_default();
+            for key in keys {
+                self.ledger.send(&key, None);
+                let row = pulls
+                    .scope
+                    .get(&key)
+                    .and_then(|subscription| subscription.cursor.as_deref())
+                    .and_then(|cursor| cursor.boundary.get("rowId"))
+                    .and_then(Value::as_str)
+                    .map(|row| Endpoint::Last(row.to_owned()));
+                let wants = (place.0, row.unwrap_or_else(|| place.1.clone()));
+                self.ledger.wait(&key, wants.clone());
+                self.ledger.refuse(&key);
+                if self.opens(&key) {
+                    self.astray.insert(key.clone());
+                }
+                if let Some(failing) = self.failing.remove(&key) {
+                    self.unstand(session, Some((failing.subscriber, 0)));
+                    failing.held.release(names);
+                }
+                self.unhold(session, names, &key);
+                self.strays.push((key, wants));
+            }
+        }
+        self.supersede(pulls);
+        while let Some((key, wants)) = self.strays.last().cloned() {
+            if self.met(&wants) {
+                self.reach(&wants, true);
+            } else {
+                self.abandoned(session, pulls, &key)?;
+            }
+            self.strays.pop();
         }
         Ok(())
     }
@@ -5408,6 +5549,7 @@ impl RowsLane {
                 });
             }
         }
+        self.stray(session, names, pulls)?;
         self.sweep(session, pulls, tick)?;
         self.supersede(pulls);
         tick.pull_attempted += pages.len();

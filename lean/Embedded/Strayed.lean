@@ -9,7 +9,8 @@ deployment cursor, the one a page of its list stops at (`docs/spec/sync/remote.y
 page that answers again with no journal (one whose run failed before its `paginate`,
 `docs/spec/queries/pagination.yaml`, Journal) may stop at another cursor. The page sent the cursor
 it left then starts where no page stops: the rows between the two are shown by neither page, or a
-row by both.
+row by both. A pager that sends no `id` is one pagination across its views, so two of its views
+open at once may hold a cursor for each other.
 
 The rule (`docs/spec/sync/remote.yaml`, Strayed): an open later page, asked or held, stands only
 while a page of its list stops at the cursor it was sent, or the last such page left. Once the last

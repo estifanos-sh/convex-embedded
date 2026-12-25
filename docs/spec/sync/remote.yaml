@@ -215,7 +215,8 @@ Opened:
 
 Later:
   rule: >-
-    A list is the entries of one query under one set of arguments, `paginationOpts` aside. A later
+    A list is one pagination: the entries of one query under one set of arguments and one
+    `paginationOpts.id`, the rest of `paginationOpts` aside. A later
     page opens once a page of its list is held that ends at its cursor, sent that page's deployment
     cursor; holding a page wakes only the pages that name its end. One no held page ends for waits,
     while a session is open, for the answers its list owed as its wait began, those of its waiting
@@ -230,20 +231,19 @@ Orphaned:
   rule: >-
     A later page refused (Later, Strayed) answers Convex's `InvalidCursor` text
     (queries/pagination.yaml, Scoped) once, on its own query, releases the rows its retained
-    result alone named, and is owed no answer. Only a page held at the end it names opens it
-    again, its refusal standing until it lands.
+    result alone named, and is owed no answer. Only a page holding the end it names (Strayed)
+    opens it again, its refusal standing until it lands.
   from: [Later, Strayed, queries/pagination.Scoped, principles.Convex, principles.NoLoss]
 
 Strayed:
   rule: >-
     An open later page, asked or held, is refused (Orphaned) in the turn the last page of its
-    pagination stopping at the deployment cursor it was sent, itself sent another, comes to stop
-    at another cursor or at none: by an answer, as one with no journal may
-    (queries/pagination.yaml, Journal), by the deployment's refusal of it, by the driver dropping
-    it to read it again, or by this rule. Its pagination is the pages of its list under its
-    `paginationOpts.id` that a scope of this session names: a page its application closes leaves
-    it (sync/pages.yaml, Held), holding no cursor from then and refusing none, as one its halves
-    replace does.
+    list holding the deployment cursor it was sent comes to stop at another cursor or at none: by
+    an answer, as one with no journal may (queries/pagination.yaml, Journal), by the deployment's
+    refusal of it, by the driver dropping it to read it again, or by this rule. A page holds the
+    cursor it stops at while a scope of this session names it, unless it was itself sent that
+    cursor: a page its application closes (sync/pages.yaml, Held) holds none from then and
+    refuses none, as one its halves replace does.
   from: [Later, sync/pages.Held, queries/pagination.Journal, principles.Deterministic]
 
 Restarted:
