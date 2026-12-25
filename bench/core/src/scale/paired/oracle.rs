@@ -5923,10 +5923,12 @@ impl Rooms {
         Ok(())
     }
 
-    /// The reactions or visits that stand at the end ([`Self::stood`]), by the id they count: the
-    /// exact laid call still in its device's outbox, gated and bound to an account no live provider
-    /// of that device names (docs/spec/runtime/kernel.yaml, Gated), or its own forward refused by
-    /// the deployment (docs/spec/mutations/revisions.yaml, Called).
+    /// The reactions or visits that stand at the end, by the id they count: each pending as its
+    /// device's process went ([`Self::stood`]) or still unanswered, whose exact laid call is still
+    /// in its device's outbox, gated and bound to an account no live provider of that device names
+    /// (docs/spec/runtime/kernel.yaml, Gated), or whose own forward the deployment refused
+    /// (docs/spec/mutations/revisions.yaml, Called). [`Self::waiting`]'s calls are not counted
+    /// again.
     fn standing(&mut self) -> Result<BTreeMap<String, u32>, String> {
         for at in 0..DEVICES {
             self.hand(at)?;
@@ -5939,17 +5941,28 @@ impl Rooms {
             .filter_map(|forward| forward["mutation"].as_str().map(str::to_owned))
             .collect();
         let mut standing = BTreeMap::new();
-        for (laid, stood) in &self.stood {
+        let unanswered = self.pending.iter().filter_map(|pending| {
+            let (Then::Reacted { comment: of } | Then::Visited { page: of, .. }) = &pending.then
+            else {
+                return None;
+            };
+            let laid = pending.mutation.as_ref()?;
+            let excused = matches!(pending.excuse, Excuse::Account | Excuse::Closed(_));
+            (!excused && !self.stood.contains_key(laid)).then_some((laid, pending.at, of))
+        });
+        let stood = self.stood.iter();
+        let stood = stood.map(|(laid, stood)| (laid, stood.at, &stood.of));
+        for (laid, at, of) in stood.chain(unanswered) {
             let held = if let Some(forward) = self.forwards.get(laid) {
                 refused.contains(forward)
             } else {
-                let core = &self.world.peer(stood.at)?.driven.core;
+                let core = &self.world.peer(at)?.driven.core;
                 let laid = core.outbox_call(laid).map_err(|error| error.to_string())?;
                 matches!(laid, Some(storage::outbox::Queued { gated: Some(Some(account)), .. })
                     if !core.named_accounts().contains(&account))
             };
             if held {
-                *standing.entry(stood.of.clone()).or_default() += 1;
+                *standing.entry(of.clone()).or_default() += 1;
             }
         }
         Ok(standing)
