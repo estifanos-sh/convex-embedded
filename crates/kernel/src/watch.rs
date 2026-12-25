@@ -158,7 +158,7 @@ impl Core {
                 self.outbox.answer(
                     (&self.store, &mut self.broken),
                     watch,
-                    Some((at, Some(refused))),
+                    (Some((at, Some(refused))), false),
                 );
             }
             Routed::Open { watch, request, .. }

@@ -427,6 +427,9 @@ impl Watches {
         }
         let ran = outcome.is_some();
         let awaits = outcome.as_ref().is_some_and(|(_, _, reads)| !reads.waiting);
+        let barred = outcome
+            .as_ref()
+            .is_some_and(|(_, _, reads)| reads.unreturned);
         let (shown, reads, kept) = match outcome {
             Some((done, value, reads)) => {
                 let kept = match &done {
@@ -502,13 +505,15 @@ impl Watches {
         drop(hearing);
         // docs/spec/runtime/dispatch.yaml, Pinned
         let holds = matches!(shown, hosted::Shown::Owed) || awaits && self.holds(watch, &shown);
-        self.hold(watch, holds || matches!(shown, hosted::Shown::Kept));
+        // docs/spec/mutations/settlement.yaml, Answered
+        let owes = holds || awaits && !barred && self.answers_later(watch, &shown);
+        self.hold(watch, owes || matches!(shown, hosted::Shown::Kept));
         if !holds {
             if self.stalled(watch) {
                 self.late.insert(watch);
             } else {
                 let publication = self.publication(watch, signed(self.version), (shown, ran));
-                outbox.answer((&self.store, &mut *broken), watch, publication);
+                outbox.answer((&self.store, &mut *broken), watch, (publication, owes));
             }
         }
         self.report(outbox);

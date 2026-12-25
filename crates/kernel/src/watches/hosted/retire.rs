@@ -170,19 +170,33 @@ impl Watches {
 
     /// docs/spec/queries/watches.yaml, Holds
     pub(in super::super) fn holds(&self, watch: Watch, shown: &Shown) -> bool {
-        matches!(shown, Shown::Unloaded)
-            && self.online()
+        self.loads(watch, shown)
             && self
                 .watched
                 .get(&watch)
-                .filter(|entry| {
-                    entry
-                        .view
-                        .described
-                        .as_ref()
-                        .is_some_and(|described| described.held.is_some())
-                })
                 .is_some_and(|entry| entry.view.last.stands())
+    }
+
+    /// docs/spec/mutations/settlement.yaml, Answered; docs/spec/storage/outbox.md, Hidden
+    pub(in super::super) fn answers_later(&self, watch: Watch, shown: &Shown) -> bool {
+        self.loads(watch, shown)
+            && self
+                .watched
+                .get(&watch)
+                .is_some_and(|entry| !self.hides(&entry.reads))
+    }
+
+    /// docs/spec/queries/watches.yaml, Holds
+    fn loads(&self, watch: Watch, shown: &Shown) -> bool {
+        matches!(shown, Shown::Unloaded)
+            && self.online()
+            && self.watched.get(&watch).is_some_and(|entry| {
+                entry
+                    .view
+                    .described
+                    .as_ref()
+                    .is_some_and(|described| described.held.is_some())
+            })
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/queries/watches.yaml, Holds

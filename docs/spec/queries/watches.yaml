@@ -135,6 +135,8 @@ Holds:
     write, which offline answers (OwnWrites). A run whose copy reads back, the deployment's answer,
     or the reconnect answers it. Every write it owes an answer for, none that Unreturned keeps it
     from, resolves only once it answers at or after the write (mutations/settlement.yaml, Answered),
+    one loading with no answer to keep included, save over a table a replayed write hides
+    (storage/outbox.md, Hidden), which a device that cannot send it never answers,
     as a Convex mutation resolves with the transition its queries show it in; the session ends that
     wait by the answer, a refusal, or a move off `online`, which runs the watch again from the
     store. A run that met a file whose bytes are pending, which a standing session may never read

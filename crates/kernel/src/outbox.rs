@@ -1081,12 +1081,15 @@ impl Outbox {
         &mut self,
         (store, broken): (&EmbeddedStore, &mut Broken),
         watch: u32,
-        publication: Option<(i64, Option<CoreAnswer>)>,
+        (publication, owes): (Option<(i64, Option<CoreAnswer>)>, bool),
     ) {
         if let Some((at, answer)) = publication {
             self.publish((store, &mut *broken), watch, at, answer);
         }
-        self.pay((store, &mut *broken), watch);
+        // docs/spec/mutations/settlement.yaml, Answered
+        if !owes {
+            self.pay((store, &mut *broken), watch);
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Shared
