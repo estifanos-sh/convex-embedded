@@ -109,7 +109,13 @@ wrote, which the client records as children of its `remote.push` span (`docs/spe
 Hosted). What a function cannot see, Convex's retries after a write conflict and its time outside
 the handler, arrives through a webhook log stream (Pro plan,
 [Log streams](https://docs.convex.dev/production/integrations/log-streams)) at
-`/telemetry/executions`, stored one row per function execution in `executions`:
+`/telemetry/executions`, stored one row per function execution in `executions` with its component,
+run reason, cached answer, mutation queue length, I/O bytes, index rows written and argument and
+result bytes. The receiver stores a span's `function`, `read` and `written` attributes under the
+log stream's names: `function.path`, `usage.database_read_documents` and
+`usage.database_write_documents`. Convex logs a call one function makes into a component inside its
+own transaction as no execution of its own, so a component row is a function Convex ran by itself,
+such as a scheduled job:
 
 1. Create a webhook stream, format `json`, whose URL is the deployment's
    `https://<name>.convex.site/telemetry/executions` (dashboard: Settings, Integrations; or
@@ -119,7 +125,8 @@ the handler, arrives through a webhook log stream (Pro plan,
    delivery is refused unsigned, and a stream whose first delivery was refused stands `failed`
    until it is saved again (dashboard, or `PATCH .../api/v1/integrations/<id>` with its URL).
 3. Read `npx convex run telemetry:summary '{"since":<ms>}'`: each span's and each function's
-   count, p50 and p95 over the window, read through every page of `telemetry:spans` and
+   count, p50 and p95 over the window, each function's retries, conflicts, cached answers, run
+   reasons and median sizes, and each component's total server time, read through every page of `telemetry:spans` and
    `telemetry:executions`, which a caller of its own pages with `paginationOpts`.
 
 ## Trying it on two devices

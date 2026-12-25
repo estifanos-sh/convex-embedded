@@ -23,6 +23,36 @@ export const spanEvent = v.object({
   attributes: v.array(spanAttribute),
 });
 
+/**
+ * One function execution as the deployment's `executions` table holds it, each field a log stream
+ * may leave out under Convex's name for it in camel case
+ * (https://docs.convex.dev/production/integrations/log-streams).
+ */
+export const execution = v.object({
+  requestId: v.string(),
+  path: v.string(),
+  componentPath: v.optional(v.string()),
+  runtime: v.optional(v.string()),
+  cached: v.optional(v.boolean()),
+  type: v.string(),
+  status: v.string(),
+  error: v.optional(v.string()),
+  runReason: v.optional(v.string()),
+  mutationQueueLength: v.optional(v.number()),
+  start: v.number(),
+  executionMs: v.number(),
+  userMs: v.optional(v.number()),
+  retries: v.number(),
+  conflict: v.optional(v.object({ table: v.string(), source: v.string() })),
+  read: v.number(),
+  written: v.number(),
+  databaseIoReadBytes: v.optional(v.number()),
+  databaseIoWriteBytes: v.optional(v.number()),
+  databaseWriteIndexRows: v.optional(v.number()),
+  functionArgsBytes: v.optional(v.number()),
+  functionReturnsBytes: v.optional(v.number()),
+});
+
 // What a space's members write, sealed to the space row's keyring in a private space and plain in
 // a shared one, whose row's `kind` says which (docs/spec/fields/sealed.yaml, Audience). A sealed
 // argument is sealed to the space its `space` argument names, or to the row it is written to
@@ -216,21 +246,8 @@ const schema = defineEmbeddedSchema({
     events: v.array(spanEvent),
   }).index("by_start", ["start"]),
   // Each function execution a webhook log stream posts to `/telemetry/executions`, keyed by its
-  // request id: the server time, retries and write conflicts beside the client spans.
-  executions: defineTable({
-    requestId: v.string(),
-    path: v.string(),
-    type: v.string(),
-    status: v.string(),
-    error: v.optional(v.string()),
-    start: v.number(),
-    executionMs: v.number(),
-    userMs: v.optional(v.number()),
-    retries: v.number(),
-    conflict: v.optional(v.object({ table: v.string(), source: v.string() })),
-    read: v.number(),
-    written: v.number(),
-  })
+  // request id: the server time, retries, write conflicts and usage beside the client spans.
+  executions: defineTable(execution)
     .index("by_request", ["requestId"])
     .index("by_start", ["start"]),
   recent: localTable({ page: v.id("pages"), at: v.number() })

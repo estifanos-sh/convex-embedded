@@ -3,11 +3,11 @@ import {
   paginationOptsValidator,
   paginationResultValidator,
 } from "convex/server";
-import { v } from "convex/values";
+import { type Infer, v } from "convex/values";
 
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, internalQuery } from "./_generated/server";
-import { spanAttribute, spanEvent } from "./schema";
+import { execution, spanAttribute, spanEvent } from "./schema";
 
 type SpanValue = string | number | boolean | string[];
 type Attribute = { key: string; value: SpanValue };
@@ -54,6 +54,13 @@ function decodeEvent(input: unknown): Event | undefined {
   return { name: fields.name, offset: fields.offset, attributes };
 }
 
+/** The client spans' attributes that hold what a log stream names otherwise, under its names. */
+const CONVEX = new Map([
+  ["function", "function.path"],
+  ["read", "usage.database_read_documents"],
+  ["written", "usage.database_write_documents"],
+]);
+
 function decodeSpan(input: unknown): Span | undefined {
   const fields = object(input);
   if (fields === undefined) return undefined;
@@ -69,7 +76,14 @@ function decodeSpan(input: unknown): Span | undefined {
     if (decoded === undefined) return undefined;
     events.push(decoded);
   }
-  return { name, start, end, ...(error === undefined ? {} : { error }), attributes, events };
+  return {
+    name,
+    start,
+    end,
+    ...(error === undefined ? {} : { error }),
+    attributes: attributes.map(({ key, value }) => ({ key: CONVEX.get(key) ?? key, value })),
+    events,
+  };
 }
 
 /** An exporter's POST body, or `undefined` for anything else. */
@@ -131,9 +145,6 @@ type Spanned = {
   events: { name: string; offset: number }[];
 };
 
-/** An execution as {@link executions} returns it. */
-type Ran = { path: string; executionMs: number; retries: number; conflicted: boolean };
-
 /** A window of time: from `since`, up to `until` when given. */
 const within = { since: v.number(), until: v.optional(v.number()) };
 
@@ -155,9 +166,7 @@ export const spans = internalQuery({
   handler: async (ctx, { since, until, paginationOpts }) => {
     const read = await ctx.db
       .query("telemetry")
-      .withIndex("by_start", (q) =>
-        until === undefined ? q.gte("start", since) : q.gte("start", since).lt("start", until),
-      )
+      .withIndex("by_start", (q) => q.gte("start", since).lt("start", until ?? Infinity))
       .paginate(paginationOpts);
     const page = read.page.map(({ name, platform, duration, events }) => ({
       name,
@@ -169,20 +178,7 @@ export const spans = internalQuery({
   },
 });
 
-type Execution = {
-  requestId: string;
-  path: string;
-  type: string;
-  status: string;
-  error?: string;
-  start: number;
-  executionMs: number;
-  userMs?: number;
-  retries: number;
-  conflict?: { table: string; source: string };
-  read: number;
-  written: number;
-};
+type Execution = Infer<typeof execution>;
 
 /** The receiver's own executions, which a stream to this deployment would report back each
  * delivery. */
@@ -200,14 +196,7 @@ function decodeExecution(input: unknown): Execution | undefined {
   if (typeof fn?.path === "string" && RECEIVER.has(fn.path)) return undefined;
   const usage = object(event.usage);
   const occ = object(event.occ_info);
-  const {
-    timestamp,
-    status,
-    error_message,
-    execution_time_ms,
-    user_execution_time_ms,
-    mutation_retry_count,
-  } = event;
+  const { timestamp, status, error_message, execution_time_ms } = event;
   if (
     typeof fn?.request_id !== "string" ||
     typeof fn.path !== "string" ||
@@ -217,22 +206,37 @@ function decodeExecution(input: unknown): Execution | undefined {
     typeof execution_time_ms !== "number"
   )
     return undefined;
-  const count = (value: unknown) => (typeof value === "number" ? value : 0);
+  const number = (value: unknown) => (typeof value === "number" ? value : undefined);
+  const string = (value: unknown) => (typeof value === "string" ? value : undefined);
+  // Convex's documentation puts a mutation's retry count and queue length on the event; a webhook
+  // of backend precompiled-2026-12-17 sends both under `function`.
+  const retries = number(fn.mutation_retry_count) ?? number(event.mutation_retry_count);
   return {
     requestId: fn.request_id,
     path: fn.path,
+    componentPath: string(fn.component_path),
+    runtime: string(fn.runtime),
+    cached: typeof fn.cached === "boolean" ? fn.cached : undefined,
     type: fn.type,
     status,
-    ...(typeof error_message === "string" ? { error: error_message.slice(0, ERROR) } : {}),
+    error: string(error_message)?.slice(0, ERROR),
+    runReason: string(event.run_reason),
+    mutationQueueLength: number(fn.mutation_queue_length) ?? number(event.mutation_queue_length),
     start: timestamp - execution_time_ms,
     executionMs: execution_time_ms,
-    ...(typeof user_execution_time_ms === "number" ? { userMs: user_execution_time_ms } : {}),
-    retries: count(mutation_retry_count),
-    ...(typeof occ?.table_name === "string" && typeof occ.write_source === "string"
-      ? { conflict: { table: occ.table_name, source: occ.write_source } }
-      : {}),
-    read: count(usage?.database_read_documents),
-    written: count(usage?.database_write_documents),
+    userMs: number(event.user_execution_time_ms),
+    retries: retries ?? 0,
+    conflict:
+      typeof occ?.table_name === "string" && typeof occ.write_source === "string"
+        ? { table: occ.table_name, source: occ.write_source }
+        : undefined,
+    read: number(usage?.database_read_documents) ?? 0,
+    written: number(usage?.database_write_documents) ?? 0,
+    databaseIoReadBytes: number(usage?.database_io_read_bytes),
+    databaseIoWriteBytes: number(usage?.database_io_write_bytes),
+    databaseWriteIndexRows: number(usage?.database_write_index_rows),
+    functionArgsBytes: number(usage?.function_args_bytes),
+    functionReturnsBytes: number(usage?.function_returns_bytes),
   };
 }
 
@@ -242,21 +246,6 @@ export function decodeExecutions(input: unknown): Execution[] | undefined {
   return input.flatMap((event) => decodeExecution(event) ?? []);
 }
 
-const execution = v.object({
-  requestId: v.string(),
-  path: v.string(),
-  type: v.string(),
-  status: v.string(),
-  error: v.optional(v.string()),
-  start: v.number(),
-  executionMs: v.number(),
-  userMs: v.optional(v.number()),
-  retries: v.number(),
-  conflict: v.optional(v.object({ table: v.string(), source: v.string() })),
-  read: v.number(),
-  written: v.number(),
-});
-
 /** One webhook delivery's function executions; a delivery the stream sends again adds nothing. */
 export const executed = internalMutation({
   args: { executions: v.array(execution) },
@@ -264,10 +253,10 @@ export const executed = internalMutation({
   handler: async (ctx, { executions }) => {
     for (const each of executions) {
       let known = false;
-      for await (const { path, start } of ctx.db
+      for await (const { componentPath, path, start } of ctx.db
         .query("executions")
         .withIndex("by_request", (q) => q.eq("requestId", each.requestId)))
-        if (path === each.path && start === each.start) {
+        if (componentPath === each.componentPath && path === each.path && start === each.start) {
           known = true;
           break;
         }
@@ -277,36 +266,21 @@ export const executed = internalMutation({
   },
 });
 
+/** An `executions` row, as {@link executions} returns it. */
+const ran = execution.extend({ _id: v.id("executions"), _creationTime: v.number() });
+
 /**
- * The function executions that started in the window, a page at a time: each one's path, server
- * time in milliseconds, retries and whether a write conflict retried it, raw so a caller merges
+ * The function executions that started in the window, a page at a time, raw so a caller merges
  * pages into one window's percentiles ({@link summary}).
  */
 export const executions = internalQuery({
   args: { ...within, paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(
-    v.object({
-      path: v.string(),
-      executionMs: v.number(),
-      retries: v.number(),
-      conflicted: v.boolean(),
-    }),
-  ),
-  handler: async (ctx, { since, until, paginationOpts }) => {
-    const read = await ctx.db
+  returns: paginationResultValidator(ran),
+  handler: async (ctx, { since, until, paginationOpts }) =>
+    await ctx.db
       .query("executions")
-      .withIndex("by_start", (q) =>
-        until === undefined ? q.gte("start", since) : q.gte("start", since).lt("start", until),
-      )
-      .paginate(paginationOpts);
-    const page = read.page.map(({ path, executionMs, retries, conflict }) => ({
-      path,
-      executionMs,
-      retries,
-      conflicted: conflict !== undefined,
-    }));
-    return { ...read, page };
-  },
+      .withIndex("by_start", (q) => q.gte("start", since).lt("start", until ?? Infinity))
+      .paginate(paginationOpts),
 });
 
 /**
@@ -318,6 +292,17 @@ const LARGEST = { numItems: 8192, maximumBytesRead: 15 * 2 ** 20 };
 
 const quantiles = v.object({ count: v.number(), p50: v.number(), p95: v.number() });
 
+/** The sizes of an execution {@link summary} reports the median of. */
+const SIZES = [
+  "read",
+  "written",
+  "databaseIoReadBytes",
+  "databaseIoWriteBytes",
+  "databaseWriteIndexRows",
+  "functionArgsBytes",
+  "functionReturnsBytes",
+] as const;
+
 /** The count, p50 and p95 of `samples`, sorted in place. */
 function quantiled(samples: number[]): { count: number; p50: number; p95: number } {
   samples.sort((a, b) => a - b);
@@ -326,11 +311,28 @@ function quantiled(samples: number[]): { count: number; p50: number; p95: number
   return { count: samples.length, p50: at(0.5), p95: at(0.95) };
 }
 
+/** What a set of executions of one function of one component added up to. */
+type Group = {
+  componentPath: string | undefined;
+  path: string;
+  runtime: string | undefined;
+  runs: Infer<typeof ran>[];
+};
+
+/** The median of the samples present, or `undefined` for none. */
+function median(samples: (number | undefined)[]): number | undefined {
+  const present = samples.flatMap((each) => each ?? []);
+  return present.length === 0 ? undefined : quantiled(present).p50;
+}
+
 /**
  * The window's percentiles, over every page of {@link spans} and {@link executions} read in turn:
  * the count, p50 and p95 in milliseconds of each span name's duration on each platform and of
- * each of its events' offset from the span's start, as the row `<span> <event>`; and per function
- * path, its executions' server time, retries and write conflicts.
+ * each of its events' offset from the span's start, as the row `<span> <event>`; per function of
+ * each component, its executions' server time, retries, write conflicts, cached answers, run
+ * reasons, longest mutation queue and median sizes; and each component's executions and server
+ * time in all, the application's own under `""`. A call one function makes into a component
+ * inside its own transaction is no execution of its own, so its time is its caller's.
  */
 export const summary = internalAction({
   args: within,
@@ -338,11 +340,21 @@ export const summary = internalAction({
     spans: v.array(v.object({ name: v.string(), platform: v.string(), ...quantiles.fields })),
     executions: v.array(
       v.object({
+        componentPath: v.optional(v.string()),
         path: v.string(),
+        runtime: v.optional(v.string()),
         ...quantiles.fields,
+        userP50: v.optional(v.number()),
         retries: v.number(),
         conflicts: v.number(),
+        cached: v.number(),
+        runReasons: v.record(v.string(), v.number()),
+        mutationQueueLength: v.optional(v.number()),
+        p50Sizes: v.record(v.string(), v.number()),
       }),
+    ),
+    components: v.array(
+      v.object({ componentPath: v.string(), count: v.number(), executionMs: v.number() }),
     ),
   }),
   handler: async (ctx, args) => {
@@ -364,18 +376,23 @@ export const summary = internalAction({
       }
       ({ continueCursor: cursor, isDone: done } = read);
     }
-    const ran = new Map<string, { durations: number[]; retries: number; conflicts: number }>();
+    const groups = new Map<string, Group>();
+    const components = new Map<string, { count: number; executionMs: number }>();
     for (let cursor: string | null = null, done = false; !done;) {
-      const read: PaginationResult<Ran> = await ctx.runQuery(internal.telemetry.executions, {
-        ...args,
-        paginationOpts: { ...LARGEST, cursor },
-      });
-      for (const { path, executionMs, retries, conflicted } of read.page) {
-        const group = ran.get(path) ?? { durations: [], retries: 0, conflicts: 0 };
-        group.durations.push(executionMs);
-        group.retries += retries;
-        group.conflicts += conflicted ? 1 : 0;
-        ran.set(path, group);
+      const read: PaginationResult<Infer<typeof ran>> = await ctx.runQuery(
+        internal.telemetry.executions,
+        { ...args, paginationOpts: { ...LARGEST, cursor } },
+      );
+      for (const run of read.page) {
+        const { componentPath, path, runtime, executionMs } = run;
+        const key = JSON.stringify([componentPath ?? "", path]);
+        const group = groups.get(key) ?? { componentPath, path, runtime, runs: [] };
+        group.runs.push(run);
+        groups.set(key, group);
+        const component = components.get(componentPath ?? "") ?? { count: 0, executionMs: 0 };
+        component.count += 1;
+        component.executionMs += executionMs;
+        components.set(componentPath ?? "", component);
       }
       ({ continueCursor: cursor, isDone: done } = read);
     }
@@ -383,14 +400,40 @@ export const summary = internalAction({
       spans: [...spanned.values()]
         .map(({ name, platform, samples }) => ({ name, platform, ...quantiled(samples) }))
         .sort((a, b) => a.name.localeCompare(b.name) || a.platform.localeCompare(b.platform)),
-      executions: [...ran]
-        .map(([path, { durations, retries, conflicts }]) => ({
-          path,
-          ...quantiled(durations),
-          retries,
-          conflicts,
-        }))
-        .sort((a, b) => a.path.localeCompare(b.path)),
+      executions: [...groups.values()]
+        .map(({ componentPath, path, runtime, runs }) => {
+          const reasons: Record<string, number> = {};
+          for (const { runReason } of runs)
+            if (runReason !== undefined) reasons[runReason] = (reasons[runReason] ?? 0) + 1;
+          const sizes: Record<string, number> = {};
+          for (const size of SIZES) {
+            const value = median(runs.map((run) => run[size]));
+            if (value !== undefined) sizes[size] = value;
+          }
+          const queued = runs.flatMap((run) => run.mutationQueueLength ?? []);
+          return {
+            componentPath,
+            path,
+            runtime,
+            ...quantiled(runs.map((run) => run.executionMs)),
+            userP50: median(runs.map((run) => run.userMs)),
+            retries: runs.reduce((sum, run) => sum + run.retries, 0),
+            conflicts: runs.filter((run) => run.conflict !== undefined).length,
+            cached: runs.filter((run) => run.cached === true).length,
+            runReasons: reasons,
+            mutationQueueLength:
+              queued.length === 0 ? undefined : queued.reduce((a, b) => Math.max(a, b)),
+            p50Sizes: sizes,
+          };
+        })
+        .sort(
+          (a, b) =>
+            (a.componentPath ?? "").localeCompare(b.componentPath ?? "") ||
+            a.path.localeCompare(b.path),
+        ),
+      components: [...components]
+        .map(([componentPath, total]) => ({ componentPath, ...total }))
+        .sort((a, b) => a.componentPath.localeCompare(b.componentPath)),
     };
   },
 });
