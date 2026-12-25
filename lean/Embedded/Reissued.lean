@@ -12,9 +12,9 @@ no fold wrote the field's entry past the bound, and `renew`, carrying nothing, o
 The first answer seals at its push's snapshot over the row as its transaction leaves it. Three
 ways to answer the same record again, its first answer lost:
 
-- `asking` (the deployment before this rule): seal at the asking push's snapshot over the row as
+- `asked` (the deployment before this rule): seal at the asking push's snapshot over the row as
   it stands then. No handler runs, so a caller is handed a capability of whatever the field holds
-  now, removed from the row's readers or not (`asking_newer`).
+  now, removed from the row's readers or not (`asked_newer`).
 - none: a record of the device waiting on the field goes only once a page hands a capability, and
   a row no held page returns refuses it (fields/log.yaml, Unshown), where the first answer would
   have keyed it (`none_refused`, `first_applies`).
@@ -133,7 +133,7 @@ def Birth.unrendered (b : Birth) : Cap := { upTo := b.commit, disclosed := b.ran
 
 /-- The capability the deployment handed before: the asking push's snapshot, the row as it
 stands. -/
-def World.asking (w : World) : Cap := { upTo := w.now, disclosed := w.value }
+def World.asked (w : World) : Cap := { upTo := w.now, disclosed := w.value }
 
 /-- The receipt's commit over the row as it stands: no digest kept. -/
 def Birth.current (b : Birth) (w : World) : Cap := { upTo := b.commit, disclosed := w.value }
@@ -270,9 +270,9 @@ def born : Birth :=
     bare := by decide }
 
 /-- Sealed at the asking, a removed inserter reads what another writer folded since. -/
-theorem asking_newer :
+theorem asked_newer :
     let w := born.world.run [.expel, .fold 7]
-    w.member = false ∧ w.follow w.asking = .read 1 7 := by decide
+    w.member = false ∧ w.follow w.asked = .read 1 7 := by decide
 
 /-- Sealed at the receipt's commit over the row as it stands, it reads a write no fold made. -/
 theorem current_newer :

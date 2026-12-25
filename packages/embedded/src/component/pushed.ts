@@ -114,7 +114,7 @@ export const pushedValidator = () =>
     ),
     /** docs/spec/fields/merge.yaml, Assigned */
     starts: v.optional(v.array(startValidator())),
-    /** docs/spec/fields/feeds.yaml, Birth: each row the run inserted, digested as the run left it. */
+    /** docs/spec/fields/feeds.yaml, Birth */
     births: v.optional(pagedValidator(birthValidator())),
     /** docs/spec/sync/peers.yaml, Headed */
     room: v.optional(roomPushValidator()),

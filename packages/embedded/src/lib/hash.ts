@@ -23,7 +23,7 @@ export class ValueHasher {
   }
 }
 
-/** {@link Canonical}: a value's digest, from its `Domain.PLAIN` hash. */
+/** {@link Canonical} */
 export function plainDigest(hash: string): string {
   return hash.slice(0, 32);
 }

@@ -108,15 +108,14 @@ export const bareValidator = () =>
   v.object({ field: v.string(), digest: v.string(), own: v.optional(v.number()) });
 export type Bare = Infer<ReturnType<typeof bareValidator>>;
 
-/** {@link Birth}: a row a record inserted and the digest of each collaborative field as the
- * insert's transaction left it. */
+/** {@link Birth} */
 export const birthValidator = () =>
   v.object({
     ...rowValidator().fields,
     digests: v.array(v.object({ name: v.string(), digest: v.string() })),
   });
 
-/** {@link Resend}: what an answer repeats of its record's receipt as the receipt keeps it. */
+/** {@link Resend} */
 const keptFields = () => ({
   error: v.optional(errorValidator()),
   fields: v.optional(v.array(committedValidator())),
