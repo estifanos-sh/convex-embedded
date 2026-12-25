@@ -1395,7 +1395,8 @@ impl Then {
 
     /// Whether the call needs the device's key: it seals a field, or it creates, seats in,
     /// shares, invites to or leaves a space, or comments, each of which the device signs
-    /// (docs/spec/sync/keys.yaml, Added, Borne, Invited).
+    /// (docs/spec/sync/keys.yaml, Added, Borne, Invited), or it is a `keys.unlock`, refused
+    /// while the keys did not load (Unlocked, Unlock).
     fn keyed(&self) -> bool {
         self.signs()
             || matches!(
@@ -1407,6 +1408,9 @@ impl Then {
                     | Self::Commented
                     | Self::Remarked { .. }
                     | Self::Shared { .. }
+                    | Self::Unlocked
+                    | Self::Approved { .. }
+                    | Self::Recovered
             )
     }
 }
