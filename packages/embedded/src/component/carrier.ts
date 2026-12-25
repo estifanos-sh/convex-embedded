@@ -31,11 +31,23 @@ export class Carrier {
   ) {}
 
   /** {@link Borne} */
+  static #carries(
+    this: void,
+    stood: Stood | undefined,
+    keyed: boolean,
+    inserted: ReadonlySet<string | null>,
+  ): boolean {
+    if (stood === undefined || !stood.lineaged || !stood.stands) return false;
+    const seated = stood.seats.some((seat) => inserted.has(seat));
+    return keyed ? seated || stood.born.some((id) => inserted.has(id)) : stood.keyless && seated;
+  }
+
+  /** {@link Borne} */
   async decide(keyrings: Keyrings, inserts: string | undefined): Promise<Decision> {
     const denied: Decision = { kind: "denied" };
     if (inserts === undefined) return denied;
     const rows = new Rows<true>();
-    const named: Array<{ table: string; row: string; keyed: boolean }> = [];
+    const named: Array<{ call: Append; table: string; row: string; keyed: boolean }> = [];
     for (const call of this.calls) {
       const ops = call.entries.map((bytes) => Keyrings.entry(bytes));
       const [first] = ops;
@@ -56,24 +68,22 @@ export class Carrier {
       const { table, row, keyed } = op.name;
       if (rows.has(table, row)) return denied;
       rows.set(table, row, true);
-      named.push({ table, row, keyed });
+      named.push({ call, table, row, keyed });
     }
     const facts = new Rows<(typeof this.stood)[number]>();
     for (const each of this.stood) facts.set(each.table, each.row, each);
     const inserted = new Set(Taken.decode(inserts));
-    for (const { table, row, keyed } of named) {
-      const stood = facts.get(table, row);
-      if (stood === undefined || !stood.lineaged || !stood.stands) return denied;
-      if (!keyed && (!stood.keyless || !stood.seats.some((seat) => inserted.has(seat))))
-        return denied;
-      if (
-        keyed &&
-        !stood.born.some((id) => inserted.has(id)) &&
-        !stood.seats.some((seat) => inserted.has(seat))
-      )
-        return denied;
-      if ((await keyrings.rooted(table, row)) !== "unrooted") return denied;
+    const unfiled = await keyrings.unfiled(this.calls);
+    const appended = new Set(unfiled);
+    for (const { call, table, row, keyed } of named) {
+      const carries = Carrier.#carries(facts.get(table, row), keyed, inserted);
+      // docs/spec/sync/keys.yaml, Borne
+      if (!appended.has(call)) {
+        if (!carries) rows.delete(table, row);
+        continue;
+      }
+      if (!carries || (await keyrings.rooted(table, row)) !== "unrooted") return denied;
     }
-    return { kind: "rooted", calls: this.calls, rows };
+    return { kind: "rooted", calls: unfiled, rows };
   }
 }

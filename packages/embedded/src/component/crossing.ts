@@ -1302,8 +1302,7 @@ export class Cross {
   static async #root(this: void, ctx: MutationCtx, decided: Decision): Promise<void> {
     if (decided.kind === "denied") return;
     const keyrings = new Keyrings(ctx);
-    for (const call of await keyrings.unfiled(decided.calls))
-      await keyrings.append(ctx, call, decided);
+    for (const call of decided.calls) await keyrings.append(ctx, call, decided);
   }
 
   /** {@link Admitted}, {@link Collected} */

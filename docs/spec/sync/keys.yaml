@@ -1324,8 +1324,11 @@ Borne:
     keyless root it carries names and the row, or its membership of the caller, each keyed root it
     carries names, each judged from the committed rows and never from the arguments sent again. A record carries no call but roots' own, or none of its calls is appended. A
     record its own push committed, whose answer a closed socket lost, goes again with its roots
-    (sync/push.yaml, Lost) and is answered from its receipt: the component appends none of the
-    roots it already holds, which that commit appended, so the resend never fails on them.
+    (sync/push.yaml, Lost) and is answered from its receipt. The component appends none of the
+    roots it already holds and refuses no record for carrying one: a resend's, which that commit
+    appended, or a later record's, whose Seals keep a root an earlier carrier filed
+    (storage/outbox.md, Seals). No append checks such a root's signature again, so its row is
+    excused a missing sender record only where the record carries it as an appended root's must.
     The root stays bound to its carrier across a push's answer, a session's end, a retry and a
     reopen, until the carrier's record lands or is refused. Whatever a push's answer holds, and
     when a session ends before it, the call is answered as unanswered and the device reads the
