@@ -1104,9 +1104,20 @@ export const transportedCrossing = new Crossed(transportedValidator);
 export const forwardedValidator = () => v.object({ value: v.any() });
 export type Forwarded = Infer<ReturnType<typeof forwardedValidator>>;
 
-/** docs/spec/storage/outbox.md, Twice */
+/** docs/spec/mutations/online.yaml, Barrier */
+export const barredValidator = () =>
+  v.union(v.literal("sealed"), v.literal("unheld"), v.literal("limit"));
+export type Barred = Infer<ReturnType<typeof barredValidator>>;
+
+/** docs/spec/storage/outbox.md, Twice; docs/spec/mutations/online.yaml, Barrier */
 export const refusedValidator = () =>
-  v.object({ refused: v.object({ message: v.string(), data: v.optional(v.any()) }) });
+  v.object({
+    refused: v.object({
+      message: v.string(),
+      data: v.optional(v.any()),
+      barred: v.optional(barredValidator()),
+    }),
+  });
 
 /** docs/spec/storage/outbox.md, Twice */
 export const outcomeValidator = () => v.union(forwardedValidator(), refusedValidator());

@@ -154,7 +154,9 @@ Unheld:
     (fields/sealed.yaml, Unkeyed), and the deployment runs the mutation, which waits for it while
     it is out of reach. A sealed call
     refuses online only once the deployment answered, for good, that the device holds no key it
-    needs (fields/sealed.yaml, Unkeyed); a sealed value read then is delivered as its envelope in
+    needs (fields/sealed.yaml, Unkeyed), a waiting call holding that argument in plain at its
+    barrier, as one of a space the device left is (mutations/online.yaml, Barrier); a sealed value
+    read then is delivered as its envelope in
     place and refuses nothing (fields/sealed.yaml, Delivered). A run that inserts or deletes a membership row the
     deployment may not decide refuses online too (sync/keys.yaml, Forwarded, Refused),
     on the device or on the

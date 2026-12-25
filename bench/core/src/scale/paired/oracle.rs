@@ -3750,8 +3750,8 @@ impl Rooms {
                 Expect::Either(vec![(PLAIN, "docs/spec/fields/sealed.yaml, Redacted")])
             }
             // A write into a space the device left is refused as a non-member's, by the
-            // application's throw, or `sealed` where its forward finds the device admitted to no
-            // keyring of it (docs/spec/mutations/online.yaml, Barrier).
+            // application's throw, or `EMBEDDED_UNHELD` where its forward finds the device holds
+            // no keyring of it (docs/spec/mutations/online.yaml, Barrier).
             _ if written
                 .as_ref()
                 .is_some_and(|space| self.has_quit(at, space)) =>

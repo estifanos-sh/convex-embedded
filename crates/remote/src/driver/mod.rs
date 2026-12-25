@@ -186,6 +186,7 @@ pub enum Sends {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     Sealed,
+    Unheld,
     Limit,
 }
 

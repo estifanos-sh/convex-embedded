@@ -778,6 +778,7 @@ impl Forward<'_> {
             Sent::Refusal(refusal) => {
                 let refusal = match refusal {
                     crate::Refusal::Sealed => "sealed",
+                    crate::Refusal::Unheld => "unheld",
                     crate::Refusal::Limit => "limit",
                 };
                 Object::default()

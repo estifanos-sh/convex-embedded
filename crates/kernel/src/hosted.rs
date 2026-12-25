@@ -475,7 +475,7 @@ impl Anchored {
 /// docs/spec/mutations/online.yaml, Barrier
 enum Plain {
     Sent,
-    Refused,
+    Refused(remote::Refusal),
     /// docs/spec/fields/sealed.yaml, Unkeyed, Looked
     Waits,
 }
@@ -1395,7 +1395,7 @@ impl Core {
             // docs/spec/mutations/online.yaml, Barrier
             let asked = match self.plain(&asked) {
                 Plain::Sent => asked,
-                Plain::Refused => asked.refusing(remote::Refusal::Sealed),
+                Plain::Refused(refusal) => asked.refusing(refusal),
                 Plain::Waits => return self.hosted.hold(asked, unsent),
             };
             let asked = if matches!(asked.args, Args::Mapped(_)) {
@@ -1450,14 +1450,14 @@ impl Core {
         };
         match keyless {
             Ok(true) => Plain::Sent,
-            Ok(false) => Plain::Refused,
+            Ok(false) => Plain::Refused(remote::Refusal::Sealed),
             Err(_) if !self.reaches() => Plain::Waits,
             Err(unsealed) => match unsealed.unready {
                 Some(loading) if self.calls.parks(&loading) == crate::calls::Parks::Parked => {
                     self.send_lookups();
                     Plain::Waits
                 }
-                _ => Plain::Refused,
+                _ => Plain::Refused(remote::Refusal::Unheld),
             },
         }
     }

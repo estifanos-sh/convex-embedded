@@ -103,7 +103,7 @@
     "crates/runtime/gate/convex/matrix.ts:128-132|crates/runtime/gate/convex/matrix.ts:382-386",
     "demos/notes/convex/pages.ts:165-172|demos/notes/convex/pages.ts:657-664",
     "packages/embedded/src/browser/proxy.ts:806-812|packages/embedded/src/node/runner.ts:180-187",
-    "packages/embedded/src/component/keyring.ts:1876-1883|packages/embedded/src/server/push.ts:292-298",
+    "packages/embedded/src/component/keyring.ts:1876-1883|packages/embedded/src/server/push.ts:295-301",
     "packages/embedded/src/runtime/globals/blobs/blob.ts:145-151|packages/embedded/src/runtime/globals/fetch/headers.ts:120-126",
     "demos/notes/convex/samples.ts:475-480|demos/notes/local/recent.ts:7-12",
     "packages/embedded/src/schema/analysis.ts:350-358|packages/embedded/src/schema/analysis.ts:426-434",

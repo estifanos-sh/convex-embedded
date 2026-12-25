@@ -1092,9 +1092,16 @@ impl Client {
                         outbox.settle_at((store, broken), call, answer, at, On::Deployment);
                     }
                     // docs/spec/storage/outbox.md, Twice
-                    Some(Forwarded::Refused { message, data }) => {
+                    Some(Forwarded::Refused {
+                        message,
+                        data,
+                        barred,
+                    }) => {
                         let answer = crate::hosted::threw(asked.path(), message, data);
                         self.kept(&asked, &answer);
+                        if let Some(barred) = barred {
+                            outbox.barred(call, barred);
+                        }
                         outbox.settle((store, broken), call, answer);
                     }
                     // docs/spec/storage/outbox.md, Late
@@ -1216,6 +1223,8 @@ enum Forwarded {
     Refused {
         message: String,
         data: Option<Value>,
+        /// docs/spec/mutations/online.yaml, Barrier
+        barred: Option<remote::Refusal>,
     },
     /// docs/spec/storage/outbox.md, Late
     Reclaimed,
@@ -1234,6 +1243,12 @@ impl Forwarded {
                 Some(Value::String(message)) => Some(Self::Refused {
                     message,
                     data: refused.remove("data"),
+                    barred: match refused.get("barred").and_then(Value::as_str) {
+                        Some("sealed") => Some(remote::Refusal::Sealed),
+                        Some("unheld") => Some(remote::Refusal::Unheld),
+                        Some("limit") => Some(remote::Refusal::Limit),
+                        _ => None,
+                    },
                 }),
                 _ => None,
             },

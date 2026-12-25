@@ -136,6 +136,8 @@ pub(crate) struct Call {
     witness: storage::Witness,
     /// docs/spec/fields/sealed.yaml, Quoted
     sealed: bool,
+    /// docs/spec/mutations/online.yaml, Barrier
+    barred: Option<remote::Refusal>,
     /// docs/spec/runtime/kernel.yaml, Found
     first: Option<u32>,
 }
@@ -491,11 +493,16 @@ impl Outbox {
     pub(crate) fn delivered(&mut self, call: CallId, answer: CoreAnswer) {
         self.tracking.remove(&call);
         // docs/spec/fields/sealed.yaml, Quoted
-        let (tracked, sealed) = self.calls.get_mut(&call).map_or((None, false), |record| {
-            record.witness = storage::Witness::Uncrossed;
-            (record.tracked.take(), std::mem::take(&mut record.sealed))
-        });
-        let told = Told::of(answer, sealed);
+        let (tracked, sealed, barred) =
+            (self.calls.get_mut(&call)).map_or((None, false, None), |record| {
+                record.witness = storage::Witness::Uncrossed;
+                let sealed = std::mem::take(&mut record.sealed);
+                (record.tracked.take(), sealed, record.barred.take())
+            });
+        let told = match barred {
+            Some(barred) => Told::barred(answer, sealed, barred),
+            None => Told::of(answer, sealed),
+        };
         let reopened = matches!(
             tracked,
             Some(
@@ -1068,6 +1075,11 @@ impl Outbox {
     /// docs/spec/fields/sealed.yaml, Quoted
     pub(crate) fn seal(&mut self, call: CallId) {
         self.record(call).sealed = true;
+    }
+
+    /// docs/spec/mutations/online.yaml, Barrier
+    pub(crate) fn barred(&mut self, call: CallId, barred: remote::Refusal) {
+        self.record(call).barred = Some(barred);
     }
 
     /// docs/spec/mutations/revisions.yaml, Called

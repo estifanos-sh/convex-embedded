@@ -668,11 +668,19 @@ export function inadmissible(refusal: AdmissionCode, message?: string) {
 }
 
 /** docs/spec/mutations/online.yaml, Barrier */
-export function sealedSince(): EmbeddedError {
+export function sealedArgument(): EmbeddedError {
   return new EmbeddedError(
     "EMBEDDED_REJECTED",
-    "The application now encrypts an argument this call was waiting to send unencrypted, so it was not run.",
+    "This call was waiting to send unencrypted an argument the application encrypts, so it was not run.",
     { data: { reason: "sealed" } },
+  );
+}
+
+/** docs/spec/mutations/online.yaml, Barrier */
+export function unheldAudience(): EmbeddedError {
+  return new EmbeddedError(
+    "EMBEDDED_UNHELD",
+    "This device holds no keyring of an audience this call's argument names, so it was not run.",
   );
 }
 

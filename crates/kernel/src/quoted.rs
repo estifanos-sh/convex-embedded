@@ -104,6 +104,22 @@ impl Told {
         Self { answer, recorded }
     }
 
+    /// docs/spec/mutations/online.yaml, Barrier
+    pub(crate) fn barred(answer: CoreAnswer, sealed: bool, barred: remote::Refusal) -> Self {
+        let mut named = answer.clone();
+        if let CoreAnswer::Threw { failure } = &mut named {
+            let (code, refusal) = match barred {
+                remote::Refusal::Sealed => (None, None),
+                remote::Refusal::Unheld => (Some("EMBEDDED_UNHELD"), None),
+                remote::Refusal::Limit => (Some("EMBEDDED_INADMISSIBLE"), Some("limitExceeded")),
+            };
+            failure.code = code.map(str::to_owned);
+            failure.refusal = refusal.map(str::to_owned);
+        }
+        let recorded = Recorded::of(&named, sealed).map(Box::new);
+        Self { answer, recorded }
+    }
+
     pub(crate) fn recorded(&self) -> Option<&Recorded> {
         self.recorded.as_deref()
     }

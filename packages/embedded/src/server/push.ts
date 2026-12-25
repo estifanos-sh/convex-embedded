@@ -19,13 +19,16 @@ import {
   peerRefused,
   redacted,
   replicaRefused,
-  sealedSince,
+  sealedArgument,
+  unheldAudience,
   unmade,
 } from "../lib/error";
 import {
   contractValidator,
   decodeSentPush,
+  type Barred,
   type Kept,
+  barredValidator,
   keptCrossing,
   keptValidator,
   type Push as Pushing,
@@ -130,7 +133,7 @@ const pushRequestValidator = () =>
     v.object({
       kind: v.literal("refuse"),
       ...waitingFields(),
-      refusal: v.union(v.literal("sealed"), v.literal("limit")),
+      refusal: barredValidator(),
     }),
     /** {@link Forward} */
     v.object({
@@ -353,16 +356,23 @@ export class Push {
   ): Promise<Kept | { unbound: true }> {
     const waiting = await Push.#waiting(ctx, request);
     if (waiting === undefined) return { unbound: true };
-    return await this.#refused(
-      ctx,
-      waiting,
-      request.refusal === "sealed"
-        ? sealedSince()
-        : inadmissible(
-            "limitExceeded",
-            "The call crossed one of Convex's transaction limits, so none of its writes were kept.",
-          ),
-    );
+    const { refusal } = request;
+    return await this.#refused(ctx, waiting, Push.#refusal(refusal), refusal);
+  }
+
+  /** {@link Barrier} */
+  static #refusal(this: void, kind: Barred): Error {
+    switch (kind) {
+      case "sealed":
+        return sealedArgument();
+      case "unheld":
+        return unheldAudience();
+      case "limit":
+        return inadmissible(
+          "limitExceeded",
+          "The call crossed one of Convex's transaction limits, so none of its writes were kept.",
+        );
+    }
   }
 
   /** {@link PartitionedLane} */
@@ -390,11 +400,13 @@ export class Push {
     ctx: Ctx,
     waiting: ForwardKey & { readonly epoch?: string | null },
     error: unknown,
+    barred?: Barred,
   ): Promise<Kept> {
     const meter = new Meter(ctx);
     try {
       const { requestId } = await ctx.meta.getRequestMetadata();
-      const outcome = { refused: redacted((await meter.refuse(error)) ?? error, requestId) };
+      const refused = redacted((await meter.refuse(error)) ?? error, requestId);
+      const outcome = { refused: { ...refused, ...(barred === undefined ? {} : { barred }) } };
       const forwards = new Forwards(this.installation.component);
       return (await forwards.file(ctx, { ...waiting, outcome })) ?? outcome;
     } catch (unfiled) {
